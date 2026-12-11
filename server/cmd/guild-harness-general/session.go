@@ -117,6 +117,7 @@ type PersistedSession struct {
 	SubagentPolicy     *PersistedSubagentPolicy `json:"subagent_policy,omitempty"`
 	Metadata           map[string]string        `json:"metadata,omitempty"`
 	Messages           []ChatMessage            `json:"messages,omitempty"`
+	ActivatedTools     []string                 `json:"activated_tools,omitempty"`
 	LastOccupiedTokens int32                    `json:"last_occupied_tokens,omitempty"`
 	CompactionCount    int                      `json:"compaction_count,omitempty"`
 	UpdatedAt          time.Time                `json:"updated_at"`

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,6 +40,32 @@ func envInt32Or(key string, fallback int32) int32 {
 		}
 	}
 	return fallback
+}
+
+// parseDeferToolsThreshold parses GUILD_HARNESS_DEFER_TOOLS_THRESHOLD.
+// Empty/invalid values return defaultDeferToolsThreshold (24); values <= 0 return -1 (disabled).
+func parseDeferToolsThreshold(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultDeferToolsThreshold
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil {
+		return defaultDeferToolsThreshold
+	}
+	if n <= 0 {
+		return -1
+	}
+	return n
+}
+
+func parseEnvBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 // newGRPCServer builds the h2c gRPC server configured per the Guild v0.9 harness contract.
@@ -90,14 +117,20 @@ func main() {
 	grpcAddr := envOr("GUILD_HARNESS_GRPC_ADDR", ":80")
 	healthAddr := envOr("GUILD_HARNESS_HEALTH_ADDR", ":8081")
 	dataDir := envOr("GUILD_HARNESS_DATA_DIR", "/data")
+	workspaceDir := envOr("GUILD_HARNESS_WORKSPACE_DIR", filepath.Join(dataDir, "workspace"))
+	disableSandboxTools := parseEnvBool(os.Getenv("GUILD_HARNESS_DISABLE_SANDBOX_TOOLS"))
 	authHeader := envOr("GUILD_HARNESS_AUTH_HEADER", "placeholder")
 	contextWindow := envInt32Or("GUILD_MODEL_CONTEXT_WINDOW", defaultContextWindow)
+	deferToolsThreshold := parseDeferToolsThreshold(os.Getenv("GUILD_HARNESS_DEFER_TOOLS_THRESHOLD"))
 
 	srv := NewHarnessServer(ServerConfig{
 		HarnessID:            defaultHarnessID,
 		Version:              Version,
 		DataDir:              dataDir,
+		WorkspaceDir:         workspaceDir,
+		DisableSandboxTools:  disableSandboxTools,
 		DefaultContextWindow: contextWindow,
+		DeferToolsThreshold:  deferToolsThreshold,
 		AuthHeader:           authHeader,
 		Logger:               logger,
 	})

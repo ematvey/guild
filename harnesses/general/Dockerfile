@@ -1,6 +1,7 @@
 # Multi-stage build for guild-harness-general: Primary General Harness
 # implementing guild.harness.v1.HarnessService natively with zero kagent
-# dependencies. Build context is the repository root.
+# dependencies and a rich Debian + Python/CLI sandbox for bash/file execution
+# inside Substrate gVisor Actors. Build context is the repository root.
 
 FROM golang:1.27-alpine AS gobuild
 WORKDIR /src/server
@@ -19,15 +20,59 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /out/guild-harness-general \
     ./cmd/guild-harness-general
 
-FROM gcr.io/distroless/static-debian12
-WORKDIR /app
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+       bash \
+       ca-certificates \
+       curl \
+       diffutils \
+       fd-find \
+       file \
+       gawk \
+       git \
+       jq \
+       less \
+       nodejs \
+       patch \
+       procps \
+       python3 \
+       python3-pip \
+       python3-venv \
+       ripgrep \
+       sqlite3 \
+       unzip \
+       zip \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
+    && mkdir -p /app /data/workspace
+
+RUN python3 -m venv /opt/sandbox-venv \
+    && /opt/sandbox-venv/bin/pip install --no-cache-dir \
+       requests \
+       httpx \
+       pyyaml \
+       pandas \
+       numpy \
+       scipy \
+       matplotlib \
+       openpyxl \
+       beautifulsoup4 \
+       lxml \
+       pillow \
+       pypdf \
+       tabulate
 
 COPY --from=gobuild /out/guild-harness-general /app/guild-harness-general
 
-ENV GUILD_HARNESS_GRPC_ADDR=:80 \
+ENV PATH="/opt/sandbox-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    GUILD_HARNESS_GRPC_ADDR=:80 \
     GUILD_HARNESS_HEALTH_ADDR=:8081 \
-    GUILD_HARNESS_DATA_DIR=/data
+    GUILD_HARNESS_DATA_DIR=/data \
+    GUILD_HARNESS_WORKSPACE_DIR=/data/workspace
 
+WORKDIR /data/workspace
 EXPOSE 80 8081
 
 ENTRYPOINT ["/app/guild-harness-general"]

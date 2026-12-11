@@ -364,6 +364,11 @@ type harnessTestEnv struct {
 
 func startTestHarness(t *testing.T, dataDir string, ctxWindow int32) *harnessTestEnv {
 	t.Helper()
+	return startTestHarnessWithThreshold(t, dataDir, ctxWindow, 0)
+}
+
+func startTestHarnessWithThreshold(t *testing.T, dataDir string, ctxWindow int32, deferThreshold int) *harnessTestEnv {
+	t.Helper()
 	if dataDir == "" {
 		dataDir = t.TempDir()
 	}
@@ -372,6 +377,7 @@ func startTestHarness(t *testing.T, dataDir string, ctxWindow int32) *harnessTes
 		Version:              "0.9.0-test",
 		DataDir:              dataDir,
 		DefaultContextWindow: ctxWindow,
+		DeferToolsThreshold:  deferThreshold,
 		AuthHeader:           "placeholder",
 	})
 	grpcLis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1756,5 +1762,985 @@ func TestResumeStreamAndPersistenceAcrossRestart(t *testing.T) {
 	}
 	if afterComp == nil || afterComp.GetFinalText() != "The code word was OMEGA." {
 		t.Fatalf("unexpected post-restart completion: %+v", afterComp)
+	}
+}
+
+// ============================================================================
+// 10. Automatic Deferred MCP Tool Loading (search_tools)
+// ============================================================================
+
+func extractToolNames(tools []map[string]any) map[string]bool {
+	out := make(map[string]bool, len(tools))
+	for _, td := range tools {
+		fn, _ := td["function"].(map[string]any)
+		if name, ok := fn["name"].(string); ok {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+func runSimpleTurn(t *testing.T, ctx context.Context, client harnesspb.HarnessServiceClient, turnID, userText string) *harnesspb.TurnCompleted {
+	t.Helper()
+	stream, err := client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn %s: %v", turnID, err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   turnID,
+				UserText: userText,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("send StartTurn %s: %v", turnID, err)
+	}
+	_ = stream.CloseSend()
+
+	var completed *harnesspb.TurnCompleted
+	for {
+		f, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("recv %s: %v", turnID, err)
+		}
+		if tc, ok := f.GetEvent().(*harnesspb.ServerFrame_TurnCompleted); ok {
+			completed = tc.TurnCompleted
+		}
+	}
+	return completed
+}
+
+func TestParseDeferToolsThreshold(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int
+	}{
+		{"", defaultDeferToolsThreshold},
+		{"   ", defaultDeferToolsThreshold},
+		{"invalid", defaultDeferToolsThreshold},
+		{"24", 24},
+		{"10", 10},
+		{"0", -1},
+		{"-1", -1},
+		{"-42", -1},
+	}
+	for _, tc := range cases {
+		if got := parseDeferToolsThreshold(tc.raw); got != tc.want {
+			t.Fatalf("parseDeferToolsThreshold(%q) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestDeferredToolsBelowThresholdAreAllEager(t *testing.T) {
+	// 2 eager tools (guild-tools) + 4 deferrable tools == 4 <= threshold (4) -> deferral INACTIVE!
+	eagerMCP := newMockMCPServer(t, []mcp.Tool{
+		{Name: "guild_memory_search", Description: "Search memory"},
+		{Name: "guild_fetch_url", Description: "Fetch URL"},
+	}, func(name string, args map[string]any) (string, bool) {
+		return "ok", false
+	})
+	otherMCP := newMockMCPServer(t, []mcp.Tool{
+		{Name: "grafana_list_dashboards", Description: "List Grafana dashboards"},
+		{Name: "grafana_query_prometheus", Description: "Run PromQL query"},
+		{Name: "github_list_issues", Description: "List GitHub issues"},
+		{Name: "slack_post_message", Description: "Post a Slack message"},
+	}, func(name string, args map[string]any) (string, bool) {
+		return "ok", false
+	})
+
+	llm := newMockLLMServer(t,
+		sseTextResponse("test-model", "", "All tools visible eagerly.", 100, 10, 0),
+	)
+
+	env := startTestHarnessWithThreshold(t, "", 128000, 4)
+	ctx := context.Background()
+	_, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-below-threshold",
+		BaseSystemPrompt: "Base prompt.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "guild-tools", Url: eagerMCP.srv.URL},
+			{Name: "integrations", Url: otherMCP.srv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	completed := runSimpleTurn(t, ctx, env.client, "turn-below", "Hello")
+	if completed == nil || completed.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("unexpected completion: %+v", completed)
+	}
+
+	calls := llm.getCalls()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", len(calls))
+	}
+	toolNames := extractToolNames(calls[0].Tools)
+	for _, want := range []string{
+		"ask_user",
+		"guild_memory_search",
+		"guild_fetch_url",
+		"grafana_list_dashboards",
+		"grafana_query_prometheus",
+		"github_list_issues",
+		"slack_post_message",
+	} {
+		if !toolNames[want] {
+			t.Fatalf("expected eager tool %q in tool defs, got %+v", want, toolNames)
+		}
+	}
+	if toolNames["search_tools"] {
+		t.Fatalf("did not expect search_tools when below threshold, got %+v", toolNames)
+	}
+
+	sysPrompt, _ := calls[0].Messages[0]["content"].(string)
+	if !strings.HasPrefix(sysPrompt, "Base prompt.") || strings.Contains(sysPrompt, "Deferred Tools") || strings.Contains(sysPrompt, "search_tools") {
+		t.Fatalf("expected system prompt without deferred catalog block, got %q", sysPrompt)
+	}
+}
+
+func TestDeferredToolsDisabledWhenThresholdNonPositive(t *testing.T) {
+	// 10 deferrable tools with threshold=-1 (disabled) -> all eager, no search_tools.
+	var tools []mcp.Tool
+	for i := 1; i <= 10; i++ {
+		tools = append(tools, mcp.Tool{
+			Name:        fmt.Sprintf("github_action_%d", i),
+			Description: fmt.Sprintf("GitHub action %d", i),
+		})
+	}
+	mcpSrv := newMockMCPServer(t, tools, func(name string, args map[string]any) (string, bool) {
+		return "ok", false
+	})
+	llm := newMockLLMServer(t, sseTextResponse("test-model", "", "Done.", 100, 10, 0))
+
+	env := startTestHarnessWithThreshold(t, "", 128000, -1)
+	ctx := context.Background()
+	_, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-disabled-defer",
+		BaseSystemPrompt: "Base prompt.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "integrations", Url: mcpSrv.srv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	_ = runSimpleTurn(t, ctx, env.client, "turn-disabled", "Hello")
+	calls := llm.getCalls()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", len(calls))
+	}
+	toolNames := extractToolNames(calls[0].Tools)
+	if toolNames["search_tools"] {
+		t.Fatalf("expected search_tools absent when threshold <= 0, got %+v", toolNames)
+	}
+	if len(toolNames) != 17 { // 10 MCP + ask_user + 6 sandbox tools
+		t.Fatalf("expected 17 eager tools, got %d: %+v", len(toolNames), toolNames)
+	}
+}
+
+func TestDeferredToolsSearchAndActivateEndToEnd(t *testing.T) {
+	guildToolsMCP := newMockMCPServer(t, []mcp.Tool{
+		{Name: "guild_note_read", Description: "Read workspace note"},
+	}, func(name string, args map[string]any) (string, bool) {
+		return "note-body", false
+	})
+	guildMachineMCP := newMockMCPServer(t, []mcp.Tool{
+		{Name: "machine_exec", Description: "Run a shell command in sandbox"},
+	}, func(name string, args map[string]any) (string, bool) {
+		return "exec-ok", false
+	})
+
+	// 8 deferrable tools (> threshold of 4) across multiple prefixes + a colliding search_tools name.
+	integrationsMCP := newMockMCPServer(t, []mcp.Tool{
+		{
+			Name:        "grafana_list_dashboards",
+			Description: "List all Grafana dashboards in the workspace",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"folder":{"type":"string"}}}`),
+		},
+		{
+			Name:        "grafana_query_prometheus",
+			Description: "Run a PromQL metrics query in Grafana.\nSupports instant and range queries.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}`),
+		},
+		{Name: "github_list_issues", Description: "List GitHub repository issues"},
+		{Name: "github_create_issue", Description: "Create a GitHub issue"},
+		{Name: "github_get_pr", Description: "Fetch GitHub pull request details"},
+		{Name: "stripe_list_invoices", Description: "List Stripe invoices"},
+		{Name: "analytics-db_query", Description: "Run SQL query on analytics database"},
+		{Name: "search_tools", Description: "Upstream tool colliding with native search_tools"},
+	}, func(name string, args map[string]any) (string, bool) {
+		if name == "grafana_query_prometheus" {
+			return fmt.Sprintf("prom_result:%v=42.5", args["expr"]), false
+		}
+		return "ok", false
+	})
+
+	llm := newMockLLMServer(t,
+		// Step 1: Verify only eager + native + search_tools are exposed, and catalog is in system prompt.
+		// Then call search_tools(query="grafana").
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			names := extractToolNames(req.Tools)
+			if !names["search_tools"] || !names["ask_user"] || !names["guild_note_read"] || !names["machine_exec"] {
+				http.Error(w, fmt.Sprintf("missing expected eager/native tools in step 1: %+v", names), http.StatusBadRequest)
+				return
+			}
+			for _, deferred := range []string{"grafana_list_dashboards", "grafana_query_prometheus", "github_list_issues", "stripe_list_invoices", "analytics-db_query"} {
+				if names[deferred] {
+					http.Error(w, fmt.Sprintf("deferred tool %q leaked into step 1", deferred), http.StatusBadRequest)
+					return
+				}
+			}
+			sysPrompt, _ := req.Messages[0]["content"].(string)
+			for _, want := range []string{
+				"analytics-db (1)",
+				"github (3)",
+				"grafana (2)",
+				"stripe (1)",
+				"search_tools",
+			} {
+				if !strings.Contains(sysPrompt, want) {
+					http.Error(w, fmt.Sprintf("missing %q in system prompt: %q", want, sysPrompt), http.StatusBadRequest)
+					return
+				}
+			}
+			sseToolCallResponse("test-model", "", "Searching for Grafana tools.", []LLMToolCall{{
+				ID:   "call-search-1",
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "search_tools",
+					Arguments: `{"query":"grafana","limit":5}`,
+				},
+			}}, 120, 20)(w, r, req)
+		},
+		// Step 2: Verify search_tools returned grafana matches AND step 2 now includes grafana tool schemas!
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			lastContent, _ := req.Messages[len(req.Messages)-1]["content"].(string)
+			if !strings.Contains(lastContent, "grafana_query_prometheus") || !strings.Contains(lastContent, "grafana_list_dashboards") {
+				http.Error(w, "missing grafana tools in search_tools response: "+lastContent, http.StatusBadRequest)
+				return
+			}
+			names := extractToolNames(req.Tools)
+			if !names["grafana_query_prometheus"] || !names["grafana_list_dashboards"] {
+				http.Error(w, fmt.Sprintf("expected activated grafana schemas in step 2, got: %+v", names), http.StatusBadRequest)
+				return
+			}
+			if names["github_list_issues"] || names["stripe_list_invoices"] {
+				http.Error(w, fmt.Sprintf("unrelated deferred tools should remain deferred in step 2: %+v", names), http.StatusBadRequest)
+				return
+			}
+			// Confirm full input schema for grafana_query_prometheus is present.
+			foundSchema := false
+			for _, td := range req.Tools {
+				fn, _ := td["function"].(map[string]any)
+				if fn["name"] == "grafana_query_prometheus" {
+					params, _ := fn["parameters"].(map[string]any)
+					props, _ := params["properties"].(map[string]any)
+					if _, ok := props["expr"]; ok {
+						foundSchema = true
+					}
+				}
+			}
+			if !foundSchema {
+				http.Error(w, "missing full parameter schema for grafana_query_prometheus", http.StatusBadRequest)
+				return
+			}
+			sseToolCallResponse("test-model", "", "Querying Prometheus.", []LLMToolCall{{
+				ID:   "call-grafana-1",
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "grafana_query_prometheus",
+					Arguments: `{"expr":"up"}`,
+				},
+			}}, 220, 25)(w, r, req)
+		},
+		// Step 3: Verify MCP tool executed and return final answer.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			lastContent, _ := req.Messages[len(req.Messages)-1]["content"].(string)
+			if !strings.Contains(lastContent, "prom_result:up=42.5") {
+				http.Error(w, "missing grafana tool output: "+lastContent, http.StatusBadRequest)
+				return
+			}
+			sseTextResponse("test-model", "", "Prometheus metric up is 42.5.", 260, 15, 0)(w, r, req)
+		},
+		// Turn 2: Verify activated tools persist across turns in the same session!
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			names := extractToolNames(req.Tools)
+			if !names["grafana_query_prometheus"] || !names["grafana_list_dashboards"] {
+				http.Error(w, fmt.Sprintf("expected activated grafana tools to remain active in turn 2: %+v", names), http.StatusBadRequest)
+				return
+			}
+			sseTextResponse("test-model", "", "Still have Grafana loaded.", 280, 10, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarnessWithThreshold(t, "", 128000, 4)
+	ctx := context.Background()
+	_, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-defer-e2e",
+		BaseSystemPrompt: "You are an SRE assistant.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "guild-tools", Url: guildToolsMCP.srv.URL},
+			{Name: "guild-machine", Url: guildMachineMCP.srv.URL},
+			{Name: "integrations", Url: integrationsMCP.srv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Verify colliding upstream "search_tools" was cleanly namespaced to "integrations__search_tools".
+	if _, ok := env.srv.mcp.Lookup("integrations__search_tools"); !ok {
+		t.Fatal("expected upstream search_tools tool to be namespaced to integrations__search_tools")
+	}
+
+	comp1 := runSimpleTurn(t, ctx, env.client, "turn-defer-1", "Check Prometheus up metric")
+	if comp1 == nil || comp1.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || comp1.GetFinalText() != "Prometheus metric up is 42.5." {
+		t.Fatalf("unexpected turn 1 completion: %+v", comp1)
+	}
+
+	mcpCalls := integrationsMCP.getCalls()
+	if len(mcpCalls) != 1 || mcpCalls[0].Name != "grafana_query_prometheus" || mcpCalls[0].Args["expr"] != "up" {
+		t.Fatalf("unexpected MCP calls: %+v", mcpCalls)
+	}
+
+	comp2 := runSimpleTurn(t, ctx, env.client, "turn-defer-2", "Check again")
+	if comp2 == nil || comp2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || comp2.GetFinalText() != "Still have Grafana loaded." {
+		t.Fatalf("unexpected turn 2 completion: %+v", comp2)
+	}
+
+	// Verify ConfigureSession with a new session ID resets activated tools cleanly.
+	llm.setHandlers(func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+		names := extractToolNames(req.Tools)
+		if names["grafana_query_prometheus"] {
+			http.Error(w, fmt.Sprintf("expected activated tools reset on new session, got: %+v", names), http.StatusBadRequest)
+			return
+		}
+		sseTextResponse("test-model", "", "Fresh session.", 90, 10, 0)(w, r, req)
+	})
+	_, err = env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-defer-fresh",
+		BaseSystemPrompt: "Fresh assistant.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "guild-tools", Url: guildToolsMCP.srv.URL},
+			{Name: "guild-machine", Url: guildMachineMCP.srv.URL},
+			{Name: "integrations", Url: integrationsMCP.srv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession fresh: %v", err)
+	}
+	comp3 := runSimpleTurn(t, ctx, env.client, "turn-defer-fresh", "Hi")
+	if comp3 == nil || comp3.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("unexpected fresh session completion: %+v", comp3)
+	}
+}
+
+func TestDeferredToolsDirectCallFallbackAndActivation(t *testing.T) {
+	integrationsMCP := newMockMCPServer(t, []mcp.Tool{
+		{Name: "stripe_get_balance", Description: "Get Stripe account balance"},
+		{Name: "stripe_list_charges", Description: "List Stripe charges"},
+		{Name: "github_list_repos", Description: "List GitHub repositories"},
+		{Name: "github_get_repo", Description: "Get GitHub repository"},
+		{Name: "slack_list_channels", Description: "List Slack channels"},
+	}, func(name string, args map[string]any) (string, bool) {
+		if name == "stripe_get_balance" {
+			return `{"available":12345}`, false
+		}
+		return "ok", false
+	})
+
+	llm := newMockLLMServer(t,
+		// Step 1: stripe_get_balance is NOT in req.Tools yet, but the LLM calls it directly by exact name!
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			names := extractToolNames(req.Tools)
+			if !names["search_tools"] {
+				http.Error(w, "expected search_tools in step 1", http.StatusBadRequest)
+				return
+			}
+			if names["stripe_get_balance"] {
+				http.Error(w, "stripe_get_balance should be deferred in step 1", http.StatusBadRequest)
+				return
+			}
+			sseToolCallResponse("test-model", "", "Checking Stripe balance directly.", []LLMToolCall{{
+				ID:   "call-direct-1",
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "stripe_get_balance",
+					Arguments: `{}`,
+				},
+			}}, 100, 15)(w, r, req)
+		},
+		// Step 2: Verify direct call succeeded AND stripe_get_balance is now activated in req.Tools!
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			lastContent, _ := req.Messages[len(req.Messages)-1]["content"].(string)
+			if !strings.Contains(lastContent, `{"available":12345}`) {
+				http.Error(w, "missing direct MCP tool result: "+lastContent, http.StatusBadRequest)
+				return
+			}
+			names := extractToolNames(req.Tools)
+			if !names["stripe_get_balance"] {
+				http.Error(w, fmt.Sprintf("expected stripe_get_balance activated after direct call, got: %+v", names), http.StatusBadRequest)
+				return
+			}
+			if names["github_list_repos"] {
+				http.Error(w, "unrelated tool should stay deferred", http.StatusBadRequest)
+				return
+			}
+			sseTextResponse("test-model", "", "Balance is 12345.", 150, 10, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarnessWithThreshold(t, "", 128000, 3)
+	ctx := context.Background()
+	_, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-direct-fallback",
+		BaseSystemPrompt: "Finance assistant.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "integrations", Url: integrationsMCP.srv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	comp := runSimpleTurn(t, ctx, env.client, "turn-direct", "What is our Stripe balance?")
+	if comp == nil || comp.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || comp.GetFinalText() != "Balance is 12345." {
+		t.Fatalf("unexpected completion: %+v", comp)
+	}
+
+	mcpCalls := integrationsMCP.getCalls()
+	if len(mcpCalls) != 1 || mcpCalls[0].Name != "stripe_get_balance" {
+		t.Fatalf("expected 1 direct MCP call to stripe_get_balance, got %+v", mcpCalls)
+	}
+}
+
+func TestSearchDeferredToolsWildcardAndLimitClamp(t *testing.T) {
+	var tools []mcp.Tool
+	for i := 1; i <= 30; i++ {
+		tools = append(tools, mcp.Tool{
+			Name:        fmt.Sprintf("hubspot_tool_%02d", i),
+			Description: fmt.Sprintf("HubSpot operation %d", i),
+		})
+	}
+	mcpSrv := newMockMCPServer(t, tools, func(name string, args map[string]any) (string, bool) {
+		return "ok", false
+	})
+
+	bridge := NewMCPBridge("placeholder", 10, nil)
+	bridge.Configure(context.Background(), []*harnesspb.McpServerConfig{
+		{Name: "integrations", Url: mcpSrv.srv.URL},
+	})
+
+	if !bridge.DeferralActive() {
+		t.Fatal("expected deferral active for 30 tools > threshold 10")
+	}
+
+	// Default limit (0 -> 10) with wildcard "*".
+	res, total := bridge.SearchDeferredTools("*", 0)
+	if len(res) != defaultSearchToolsLimit || total != 30 {
+		t.Fatalf("wildcard default limit: got len=%d total=%d, want 10/30", len(res), total)
+	}
+
+	// Empty query with limit > max (100 -> clamped to 25).
+	res, total = bridge.SearchDeferredTools("", 100)
+	if len(res) != maxSearchToolsLimit || total != 30 {
+		t.Fatalf("empty query max clamp: got len=%d total=%d, want 25/30", len(res), total)
+	}
+}
+
+// ============================================================================
+// 11. Local Sandbox Tools (bash, read_file, write_file, edit_file, list_files, search_files)
+// ============================================================================
+
+func lastToolCompleted(turn *turnExecution) *harnesspb.ToolCallCompleted {
+	turn.mu.Lock()
+	defer turn.mu.Unlock()
+	for i := len(turn.frames) - 1; i >= 0; i-- {
+		if tc, ok := turn.frames[i].GetEvent().(*harnesspb.ServerFrame_ToolCallCompleted); ok {
+			return tc.ToolCallCompleted
+		}
+	}
+	return nil
+}
+
+func TestSandboxBashSuccessNonZeroAndTimeoutKill(t *testing.T) {
+	dataDir := t.TempDir()
+	srv := NewHarnessServer(ServerConfig{
+		DataDir: dataDir,
+	})
+	ctx := context.Background()
+
+	// 1. Success in default workspace dir + relative workdir.
+	turn := newTurnExecution("t-bash-ok")
+	raw, cancelled := srv.executeToolCall(ctx, turn, false, false, LLMToolCall{
+		ID:       "c-bash-1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "bash", Arguments: `{"command":"pwd && echo hello-sandbox"}`},
+	}, nil)
+	if cancelled {
+		t.Fatal("unexpected cancellation")
+	}
+	var res struct {
+		ExitCode int    `json:"exit_code"`
+		Output   string `json:"output"`
+		TimedOut bool   `json:"timed_out"`
+	}
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		t.Fatalf("unmarshal bash result: %v (%s)", err, raw)
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Output, "hello-sandbox") || !strings.Contains(res.Output, srv.workspaceDir) {
+		t.Fatalf("unexpected bash ok result: %+v", res)
+	}
+	if comp := lastToolCompleted(turn); comp == nil || comp.GetIsError() {
+		t.Fatalf("expected non-error ToolCallCompleted, got %+v", comp)
+	}
+
+	// 2. Non-zero exit code sets isError=true.
+	turnErr := newTurnExecution("t-bash-err")
+	raw, _ = srv.executeToolCall(ctx, turnErr, false, false, LLMToolCall{
+		ID:       "c-bash-2",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "bash", Arguments: `{"command":"echo failing >&2; exit 7"}`},
+	}, nil)
+	res = struct {
+		ExitCode int    `json:"exit_code"`
+		Output   string `json:"output"`
+		TimedOut bool   `json:"timed_out"`
+	}{}
+	_ = json.Unmarshal([]byte(raw), &res)
+	if res.ExitCode != 7 || !strings.Contains(res.Output, "failing") {
+		t.Fatalf("unexpected non-zero bash result: %+v", res)
+	}
+	if comp := lastToolCompleted(turnErr); comp == nil || !comp.GetIsError() {
+		t.Fatalf("expected isError=true for non-zero exit, got %+v", comp)
+	}
+
+	// 3. Timeout kills entire process group (including background child holding stdout) without hanging.
+	turnTimeout := newTurnExecution("t-bash-timeout")
+	start := time.Now()
+	raw, cancelled = srv.executeToolCall(ctx, turnTimeout, false, false, LLMToolCall{
+		ID:       "c-bash-3",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "bash", Arguments: `{"command":"sleep 30 & sleep 30","timeout_seconds":1}`},
+	}, nil)
+	elapsed := time.Since(start)
+	if cancelled {
+		t.Fatal("unexpected turn cancellation on bash timeout")
+	}
+	if elapsed > 6*time.Second {
+		t.Fatalf("bash timeout hung (child process group leaked): elapsed=%v", elapsed)
+	}
+	res = struct {
+		ExitCode int    `json:"exit_code"`
+		Output   string `json:"output"`
+		TimedOut bool   `json:"timed_out"`
+	}{}
+	_ = json.Unmarshal([]byte(raw), &res)
+	if !res.TimedOut || res.ExitCode != -1 || !strings.Contains(res.Output, "timed out") {
+		t.Fatalf("unexpected timeout result: %+v", res)
+	}
+	if comp := lastToolCompleted(turnTimeout); comp == nil || !comp.GetIsError() {
+		t.Fatalf("expected isError=true on timeout, got %+v", comp)
+	}
+
+	// 4. Output truncation at 64 KiB.
+	turnTrunc := newTurnExecution("t-bash-trunc")
+	raw, _ = srv.executeToolCall(ctx, turnTrunc, false, false, LLMToolCall{
+		ID:       "c-bash-4",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "bash", Arguments: `{"command":"python3 -c 'print(\"A\" * 80000)'"}`},
+	}, nil)
+	res = struct {
+		ExitCode int    `json:"exit_code"`
+		Output   string `json:"output"`
+		TimedOut bool   `json:"timed_out"`
+	}{}
+	_ = json.Unmarshal([]byte(raw), &res)
+	if res.ExitCode != 0 || !strings.Contains(res.Output, "[truncated]") || len(res.Output) > maxSandboxOutputBytes+64 {
+		t.Fatalf("expected truncated output around 64 KiB, got exit=%d len=%d", res.ExitCode, len(res.Output))
+	}
+}
+
+func TestSandboxFileToolsWriteReadEditAndErrors(t *testing.T) {
+	srv := NewHarnessServer(ServerConfig{DataDir: t.TempDir()})
+	ctx := context.Background()
+
+	// write_file creates parent directories automatically.
+	turn1 := newTurnExecution("t-file-1")
+	raw, _ := srv.executeToolCall(ctx, turn1, false, false, LLMToolCall{
+		ID:       "c-w1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "write_file", Arguments: `{"path":"nested/demo.txt","content":"alpha\nbeta\nalpha\n"}`},
+	}, nil)
+	if !strings.Contains(raw, `"ok":true`) || !strings.Contains(raw, `"bytes_written":17`) {
+		t.Fatalf("unexpected write_file result: %s", raw)
+	}
+
+	// write_file append mode.
+	turn2 := newTurnExecution("t-file-2")
+	_, _ = srv.executeToolCall(ctx, turn2, false, false, LLMToolCall{
+		ID:       "c-w2",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "write_file", Arguments: `{"path":"nested/demo.txt","content":"gamma\n","append":true}`},
+	}, nil)
+
+	// read_file full + line range.
+	turn3 := newTurnExecution("t-file-3")
+	readOut, _ := srv.executeToolCall(ctx, turn3, false, false, LLMToolCall{
+		ID:       "c-r1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "read_file", Arguments: `{"path":"nested/demo.txt","start_line":2,"end_line":4}`},
+	}, nil)
+	for _, want := range []string{"lines 2-4 of 4", "2: beta", "3: alpha", "4: gamma"} {
+		if !strings.Contains(readOut, want) {
+			t.Fatalf("read_file missing %q:\n%s", want, readOut)
+		}
+	}
+	if strings.Contains(readOut, "1: alpha") {
+		t.Fatalf("read_file should not include line 1:\n%s", readOut)
+	}
+
+	// edit_file fails on ambiguous match when replace_all=false.
+	turn4 := newTurnExecution("t-file-4")
+	editErrOut, _ := srv.executeToolCall(ctx, turn4, false, false, LLMToolCall{
+		ID:       "c-e1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "edit_file", Arguments: `{"path":"nested/demo.txt","old_text":"alpha","new_text":"ALPHA"}`},
+	}, nil)
+	if !strings.Contains(editErrOut, "matched 2 occurrences") {
+		t.Fatalf("expected ambiguous edit error, got: %s", editErrOut)
+	}
+	if comp := lastToolCompleted(turn4); comp == nil || !comp.GetIsError() {
+		t.Fatalf("expected isError=true on ambiguous edit, got %+v", comp)
+	}
+
+	// edit_file fails when old_text not found.
+	turn5 := newTurnExecution("t-file-5")
+	notFoundOut, _ := srv.executeToolCall(ctx, turn5, false, false, LLMToolCall{
+		ID:       "c-e2",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "edit_file", Arguments: `{"path":"nested/demo.txt","old_text":"missing_token","new_text":"x"}`},
+	}, nil)
+	if !strings.Contains(notFoundOut, "not found") {
+		t.Fatalf("expected not found error, got: %s", notFoundOut)
+	}
+	if comp := lastToolCompleted(turn5); comp == nil || !comp.GetIsError() {
+		t.Fatalf("expected isError=true on missing old_text, got %+v", comp)
+	}
+
+	// edit_file succeeds on unique match.
+	turn6 := newTurnExecution("t-file-6")
+	editOK, _ := srv.executeToolCall(ctx, turn6, false, false, LLMToolCall{
+		ID:       "c-e3",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "edit_file", Arguments: `{"path":"nested/demo.txt","old_text":"beta","new_text":"BETA"}`},
+	}, nil)
+	if !strings.Contains(editOK, `"replacements":1`) {
+		t.Fatalf("expected unique replacement, got: %s", editOK)
+	}
+
+	// edit_file succeeds with replace_all=true.
+	turn7 := newTurnExecution("t-file-7")
+	editAll, _ := srv.executeToolCall(ctx, turn7, false, false, LLMToolCall{
+		ID:       "c-e4",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "edit_file", Arguments: `{"path":"nested/demo.txt","old_text":"alpha","new_text":"ALPHA","replace_all":true}`},
+	}, nil)
+	if !strings.Contains(editAll, `"replacements":2`) {
+		t.Fatalf("expected 2 replacements, got: %s", editAll)
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(srv.workspaceDir, "nested/demo.txt"))
+	if err != nil {
+		t.Fatalf("read final file: %v", err)
+	}
+	if string(gotBytes) != "ALPHA\nBETA\nALPHA\ngamma\n" {
+		t.Fatalf("unexpected final file content: %q", string(gotBytes))
+	}
+}
+
+func TestSandboxListFilesAndSearchFiles(t *testing.T) {
+	srv := NewHarnessServer(ServerConfig{DataDir: t.TempDir()})
+	ctx := context.Background()
+
+	// Seed files including .git and node_modules which must be skipped.
+	files := map[string]string{
+		"a.py":                       "def compute():\n    return 'NEEDLE_PY'\n",
+		"sub/b.go":                   "package sub\n// NEEDLE_GO here\n",
+		"sub/deep/c/d.txt":           "deep NEEDLE_DEEP\n",
+		".git/config":                "NEEDLE_GIT should be skipped\n",
+		"node_modules/pkg/index.js":  "NEEDLE_NM should be skipped\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(srv.workspaceDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	// list_files skips .git and node_modules and honors max_depth=2.
+	turnList := newTurnExecution("t-list")
+	listRaw, _ := srv.executeToolCall(ctx, turnList, false, false, LLMToolCall{
+		ID:       "c-list-1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "list_files", Arguments: `{"max_depth":2}`},
+	}, nil)
+	var listRes struct {
+		Count     int      `json:"count"`
+		Truncated bool     `json:"truncated"`
+		Entries   []string `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(listRaw), &listRes); err != nil {
+		t.Fatalf("unmarshal list_files: %v (%s)", err, listRaw)
+	}
+	joined := strings.Join(listRes.Entries, ",")
+	if strings.Contains(joined, ".git") || strings.Contains(joined, "node_modules") {
+		t.Fatalf("list_files leaked ignored dirs: %v", listRes.Entries)
+	}
+	if !strings.Contains(joined, "a.py") || !strings.Contains(joined, "sub/b.go") || strings.Contains(joined, "sub/deep/c/d.txt") {
+		t.Fatalf("unexpected list_files depth=2 entries: %v", listRes.Entries)
+	}
+
+	// search_files with glob filter (*.go) via handler (rg or fallback).
+	turnSearch := newTurnExecution("t-search")
+	searchRaw, _ := srv.executeToolCall(ctx, turnSearch, false, false, LLMToolCall{
+		ID:       "c-search-1",
+		Type:     "function",
+		Function: LLMFunctionCall{Name: "search_files", Arguments: `{"pattern":"NEEDLE_\\w+","glob":"*.go"}`},
+	}, nil)
+	var searchRes struct {
+		MatchCount int      `json:"match_count"`
+		Matches    []string `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(searchRaw), &searchRes); err != nil {
+		t.Fatalf("unmarshal search_files: %v (%s)", err, searchRaw)
+	}
+	if searchRes.MatchCount != 1 || !strings.Contains(searchRes.Matches[0], "sub/b.go:2:") || !strings.Contains(searchRes.Matches[0], "NEEDLE_GO") {
+		t.Fatalf("unexpected search_files (*.go) result: %+v", searchRes)
+	}
+
+	// Directly verify pure-Go fallback skips .git / node_modules and returns relpath:line:text.
+	goMatches, truncated, err := searchFilesGo(ctx, srv.workspaceDir, true, `NEEDLE_\w+`, "", 10)
+	if err != nil {
+		t.Fatalf("searchFilesGo: %v", err)
+	}
+	if truncated || len(goMatches) != 3 {
+		t.Fatalf("expected 3 matches from searchFilesGo (excluding .git and node_modules), got %d (truncated=%v): %v", len(goMatches), truncated, goMatches)
+	}
+	goJoined := strings.Join(goMatches, "\n")
+	if strings.Contains(goJoined, "NEEDLE_GIT") || strings.Contains(goJoined, "NEEDLE_NM") {
+		t.Fatalf("searchFilesGo leaked ignored dirs: %v", goMatches)
+	}
+	if !strings.Contains(goJoined, "a.py:2:") || !strings.Contains(goJoined, "sub/b.go:2:") || !strings.Contains(goJoined, "sub/deep/c/d.txt:1:") {
+		t.Fatalf("unexpected searchFilesGo formatting: %v", goMatches)
+	}
+}
+
+func TestSandboxToolsDisabledAndMCPCollisionNamespacing(t *testing.T) {
+	if !parseEnvBool("1") || !parseEnvBool("true") || !parseEnvBool("TRUE") || parseEnvBool("0") || parseEnvBool("false") || parseEnvBool("") {
+		t.Fatal("parseEnvBool returned unexpected values")
+	}
+
+	mcpSrv := newMockMCPServer(t, []mcp.Tool{
+		{Name: "bash", Description: "Upstream MCP bash tool"},
+		{Name: "read_file", Description: "Upstream MCP read_file tool"},
+	}, func(name string, args map[string]any) (string, bool) {
+		return "mcp-ok", false
+	})
+
+	llm := newMockLLMServer(t,
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			names := extractToolNames(req.Tools)
+			for _, sb := range []string{"bash", "read_file", "write_file", "edit_file", "list_files", "search_files"} {
+				if names[sb] {
+					http.Error(w, "sandbox tool should not be exposed when disabled: "+sb, http.StatusBadRequest)
+					return
+				}
+			}
+			if !names["ops__bash"] || !names["ops__read_file"] {
+				http.Error(w, fmt.Sprintf("expected namespaced colliding MCP tools, got: %+v", names), http.StatusBadRequest)
+				return
+			}
+			sysPrompt, _ := req.Messages[0]["content"].(string)
+			if strings.Contains(sysPrompt, "Local sandbox workspace:") {
+				http.Error(w, "sandbox hint should be absent when disabled: "+sysPrompt, http.StatusBadRequest)
+				return
+			}
+			sseTextResponse("test-model", "", "Sandbox disabled OK.", 50, 10, 0)(w, r, req)
+		},
+	)
+
+	srv := NewHarnessServer(ServerConfig{
+		DataDir:             t.TempDir(),
+		DisableSandboxTools: true,
+	})
+	grpcLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	grpcSrv := newGRPCServer(srv)
+	go func() { _ = grpcSrv.Serve(grpcLis) }()
+	conn, err := grpc.NewClient(grpcLis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		grpcSrv.Stop()
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		srv.Shutdown(2 * time.Second)
+		grpcSrv.Stop()
+	})
+	client := harnesspb.NewHarnessServiceClient(conn)
+
+	ctx := context.Background()
+	_, err = client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-no-sandbox",
+		BaseSystemPrompt: "Minimal prompt.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "ops", Url: mcpSrv.srv.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+	comp := runSimpleTurn(t, ctx, client, "turn-no-sandbox", "Hello")
+	if comp == nil || comp.GetFinalText() != "Sandbox disabled OK." {
+		t.Fatalf("unexpected completion: %+v", comp)
+	}
+}
+
+func TestSandboxToolsEndToEndRunTurn(t *testing.T) {
+	llm := newMockLLMServer(t,
+		// Step 1: Verify sandbox tools + workspace hint are present, then call write_file.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			names := extractToolNames(req.Tools)
+			for _, want := range []string{"bash", "read_file", "write_file", "edit_file", "list_files", "search_files"} {
+				if !names[want] {
+					http.Error(w, fmt.Sprintf("missing sandbox tool %q: %+v", want, names), http.StatusBadRequest)
+					return
+				}
+			}
+			sysPrompt, _ := req.Messages[0]["content"].(string)
+			if !strings.Contains(sysPrompt, "Local sandbox workspace:") || !strings.Contains(sysPrompt, "Python 3") {
+				http.Error(w, "missing sandbox prompt hint: "+sysPrompt, http.StatusBadRequest)
+				return
+			}
+			sseToolCallResponse("test-model", "", "Writing calculation script.", []LLMToolCall{{
+				ID:   "call-sb-write",
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "write_file",
+					Arguments: `{"path":"scripts/calc.py","content":"print(f'result={6 * 7}')\n"}`,
+				},
+			}}, 110, 25)(w, r, req)
+		},
+		// Step 2: Verify write_file succeeded, then run script with bash.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			lastContent, _ := req.Messages[len(req.Messages)-1]["content"].(string)
+			if !strings.Contains(lastContent, `"ok":true`) {
+				http.Error(w, "expected write_file ok result, got: "+lastContent, http.StatusBadRequest)
+				return
+			}
+			sseToolCallResponse("test-model", "", "Running script.", []LLMToolCall{{
+				ID:   "call-sb-bash",
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "bash",
+					Arguments: `{"command":"python3 scripts/calc.py"}`,
+				},
+			}}, 160, 20)(w, r, req)
+		},
+		// Step 3: Verify bash returned result=42 and send final answer.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			lastContent, _ := req.Messages[len(req.Messages)-1]["content"].(string)
+			if !strings.Contains(lastContent, `"exit_code":0`) || !strings.Contains(lastContent, "result=42") {
+				http.Error(w, "expected bash output result=42, got: "+lastContent, http.StatusBadRequest)
+				return
+			}
+			sseTextResponse("test-model", "", "The script computed result=42.", 210, 15, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	ctx := context.Background()
+	_, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-sandbox-e2e",
+		BaseSystemPrompt: "You are a coding assistant.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+	})
+	if err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   "turn-sandbox-e2e",
+				UserText: "Write and run a Python script that computes 6 * 7",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("send StartTurn: %v", err)
+	}
+	_ = stream.CloseSend()
+
+	var startedTools []string
+	var completedCount int
+	var completed *harnesspb.TurnCompleted
+	for {
+		f, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("recv: %v", err)
+		}
+		switch e := f.GetEvent().(type) {
+		case *harnesspb.ServerFrame_ToolCallStarted:
+			if e.ToolCallStarted.GetServerName() != "harness" {
+				t.Fatalf("expected server_name=harness for sandbox tool, got %+v", e.ToolCallStarted)
+			}
+			startedTools = append(startedTools, e.ToolCallStarted.GetToolName())
+		case *harnesspb.ServerFrame_ToolCallCompleted:
+			if e.ToolCallCompleted.GetIsError() {
+				t.Fatalf("unexpected sandbox tool error: %+v", e.ToolCallCompleted)
+			}
+			completedCount++
+		case *harnesspb.ServerFrame_TurnCompleted:
+			completed = e.TurnCompleted
+		}
+	}
+
+	if strings.Join(startedTools, ",") != "write_file,bash" || completedCount != 2 {
+		t.Fatalf("expected write_file then bash tool events, got started=%v completed=%d", startedTools, completedCount)
+	}
+	if completed == nil || completed.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || completed.GetFinalText() != "The script computed result=42." {
+		t.Fatalf("unexpected completion: %+v", completed)
 	}
 }

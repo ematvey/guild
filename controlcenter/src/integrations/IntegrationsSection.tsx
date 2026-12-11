@@ -531,7 +531,7 @@ export function IntegrationsSection({
       <EmptyState
         icon={Wrench}
         title="Manage workspace integrations"
-        hint="Pick an installed integration on the left to configure shared connections, Member Auth, Keycloak role access, and tool curation — or switch to Catalog to add a new one."
+        hint="Pick an installed integration on the left to configure shared connections, Member Auth, identity provider role access, and tool curation — or switch to Catalog to add a new one."
         action={
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => onDetailChange("catalog")}>
@@ -1350,7 +1350,7 @@ function CreateIntegrationForm({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="org">Everyone in org</SelectItem>
-                    <SelectItem value="roles">Keycloak roles</SelectItem>
+                    <SelectItem value="roles">Identity provider roles</SelectItem>
                     <SelectItem value="admins">Admins only</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1429,7 +1429,7 @@ function CreateIntegrationForm({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="org">Everyone in org</SelectItem>
-                    <SelectItem value="roles">Keycloak roles</SelectItem>
+                    <SelectItem value="roles">Identity provider roles</SelectItem>
                     <SelectItem value="admins">Admins only</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1439,7 +1439,7 @@ function CreateIntegrationForm({
             {sharedAudience === "roles" && (
               <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                  <span>Default Keycloak role:</span>
+                  <span>Default identity provider role:</span>
                   <CopyableCode value={defSharedRole} label="default shared role" />
                 </div>
                 <Input
@@ -1527,7 +1527,8 @@ function AccessMatrixView() {
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">Member access matrix</h1>
           <p className="text-xs text-muted-foreground">
-            Effective tools reachable per Member from Keycloak roles &amp; teams plus personal connection status.
+            Effective tools reachable per Member from identity provider roles &amp; teams plus personal connection
+            status.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void load()}>

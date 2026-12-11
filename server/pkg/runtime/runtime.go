@@ -2259,6 +2259,8 @@ func (r *Runtime) ensureThreadActor(
 		allowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
 	}
 
+	var createdActorUID string
+	var chatBound bool
 	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
 		Atespace:     atespace,
 		NamePrefix:   substrate.DefaultActorNamePrefix,
@@ -2281,10 +2283,23 @@ func (r *Runtime) ensureThreadActor(
 			}); cerr != nil {
 				return cerr
 			}
-			return r.store.BindChatActor(cbCtx, binding.ChatID, profile.ID, h.UID, h.Name)
+			createdActorUID = h.UID
+			if cerr := r.store.BindChatActor(cbCtx, binding.ChatID, profile.ID, h.UID, h.Name); cerr != nil {
+				return cerr
+			}
+			chatBound = true
+			return nil
 		},
 	})
 	if err != nil {
+		if createdActorUID != "" {
+			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = r.store.RevokeActorBinding(cleanCtx, createdActorUID)
+			if chatBound {
+				_ = r.store.ClearChatActor(cleanCtx, binding.ChatID)
+			}
+			cleanCancel()
+		}
 		return "", "", false, err
 	}
 
@@ -2334,13 +2349,14 @@ func (r *Runtime) provisionEphemeralActor(
 	if len(profile.MCPPolicy.ToolAllowlist) > 0 {
 		allowlist = append([]string(nil), profile.MCPPolicy.ToolAllowlist...)
 	}
+	var createdActorUID string
 	handle, err := r.subMgr.ProvisionActor(ctx, substrate.ActorSpec{
 		Atespace:     atespace,
 		NamePrefix:   namePrefix,
 		TemplateName: tmplName,
 		EgressPolicy: egressPolicy,
 		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
-			_, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
+			if _, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
 				ActorUID:      h.UID,
 				Atespace:      h.Atespace,
 				ActorName:     h.Name,
@@ -2353,11 +2369,19 @@ func (r *Runtime) provisionEphemeralActor(
 				ChatID:        &chatIDCopy,
 				ProfileID:     &profIDCopy,
 				ToolAllowlist: allowlist,
-			})
-			return cerr
+			}); cerr != nil {
+				return cerr
+			}
+			createdActorUID = h.UID
+			return nil
 		},
 	})
 	if err != nil {
+		if createdActorUID != "" {
+			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = r.store.RevokeActorBinding(cleanCtx, createdActorUID)
+			cleanCancel()
+		}
 		return "", "", err
 	}
 	return handle.UID, handle.Name, nil

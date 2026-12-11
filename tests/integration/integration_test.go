@@ -237,14 +237,14 @@ func TestKeycloakOIDCRBACGroupSyncRefreshAndRevocation(t *testing.T) {
 		t.Fatalf("expected engineering & finance teams, got %v", teamNames)
 	}
 
-	// Verify read-only admin mutation endpoints reject with 405 explaining Keycloak owns membership.
+	// Verify read-only admin mutation endpoints reject with 405 explaining the identity provider owns membership.
 	st, errBody := doJSON(t, http.MethodPost, srv.URL+"/api/v1/admin/users", token, map[string]string{"email": "x@example.com"})
-	if st != http.StatusMethodNotAllowed || !strings.Contains(errBody["error"].(map[string]any)["message"].(string), "Keycloak") {
-		t.Fatalf("expected 405 Keycloak message for POST /admin/users, got %d %v", st, errBody)
+	if st != http.StatusMethodNotAllowed || !strings.Contains(errBody["error"].(map[string]any)["message"].(string), "identity provider") {
+		t.Fatalf("expected 405 identity provider message for POST /admin/users, got %d %v", st, errBody)
 	}
 	st, errBody = doJSON(t, http.MethodPost, srv.URL+"/api/v1/admin/teams", token, map[string]string{"name": "Manual"})
-	if st != http.StatusMethodNotAllowed || !strings.Contains(errBody["error"].(map[string]any)["message"].(string), "Keycloak") {
-		t.Fatalf("expected 405 Keycloak message for POST /admin/teams, got %d %v", st, errBody)
+	if st != http.StatusMethodNotAllowed || !strings.Contains(errBody["error"].(map[string]any)["message"].(string), "identity provider") {
+		t.Fatalf("expected 405 identity provider message for POST /admin/teams, got %d %v", st, errBody)
 	}
 
 	// Verify Work vs Control surface contracts.

@@ -224,6 +224,8 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	childChatCopy := childChatID
 	profIDCopy := targetProfile.ID
 
+	var createdActorUID string
+	var chatBound bool
 	handle, err := r.subMgr.ProvisionActor(parentTurn.ctx, substrate.ActorSpec{
 		Atespace:     r.cfg.Atespace,
 		NamePrefix:   "sub",
@@ -247,13 +249,23 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 			}); cerr != nil {
 				return cerr
 			}
+			createdActorUID = h.UID
 			if cerr := r.store.BindChatActor(cbCtx, childChatID, targetProfile.ID, h.UID, h.Name); cerr != nil {
 				return cerr
 			}
+			chatBound = true
 			return r.store.UpdateSubagentActor(cbCtx, subRun.ID, childChatID, h.UID, h.Name)
 		},
 	})
 	if err != nil {
+		if createdActorUID != "" {
+			cleanCtx, cleanCancel := context.WithTimeout(context.WithoutCancel(parentTurn.ctx), 5*time.Second)
+			_ = r.store.RevokeActorBinding(cleanCtx, createdActorUID)
+			if chatBound {
+				_ = r.store.ClearChatActor(cleanCtx, childChatID)
+			}
+			cleanCancel()
+		}
 		_ = r.store.CompleteSubagentRun(context.Background(), subRun.ID, "failed", "", err.Error(), nil)
 		reject(fmt.Sprintf("provision subagent actor: %v", err))
 		return

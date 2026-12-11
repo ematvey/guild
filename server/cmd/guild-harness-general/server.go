@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,9 +43,14 @@ type ServerConfig struct {
 	HarnessID            string
 	Version              string
 	DataDir              string
+	WorkspaceDir         string
+	DisableSandboxTools  bool
 	DefaultContextWindow int32
-	AuthHeader           string
-	Logger               *slog.Logger
+	// DeferToolsThreshold controls automatic deferred MCP tool loading.
+	// Zero defaults to defaultDeferToolsThreshold (24); negative values disable deferral.
+	DeferToolsThreshold int
+	AuthHeader          string
+	Logger              *slog.Logger
 }
 
 // HarnessServer implements guild.harness.v1.HarnessService natively with zero kagent dependencies.
@@ -51,6 +59,8 @@ type HarnessServer struct {
 
 	harnessID            string
 	version              string
+	workspaceDir         string
+	disableSandboxTools  bool
 	defaultContextWindow int32
 	authHeader           string
 	store                *SessionStore
@@ -59,10 +69,11 @@ type HarnessServer struct {
 	httpClient           *http.Client
 	logger               *slog.Logger
 
-	mu         sync.RWMutex
-	configured bool
-	session    *PersistedSession
-	turns      map[string]*turnExecution
+	mu             sync.RWMutex
+	configured     bool
+	session        *PersistedSession
+	activatedTools map[string]bool
+	turns          map[string]*turnExecution
 
 	turnMu sync.Mutex
 	bgWG   sync.WaitGroup
@@ -79,25 +90,48 @@ func NewHarnessServer(cfg ServerConfig) *HarnessServer {
 	if cfg.DefaultContextWindow <= 0 {
 		cfg.DefaultContextWindow = defaultContextWindow
 	}
+	deferThreshold := cfg.DeferToolsThreshold
+	if deferThreshold == 0 {
+		deferThreshold = defaultDeferToolsThreshold
+	}
 	if strings.TrimSpace(cfg.AuthHeader) == "" {
 		cfg.AuthHeader = "placeholder"
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	workspaceDir := strings.TrimSpace(cfg.WorkspaceDir)
+	if workspaceDir == "" {
+		if strings.TrimSpace(cfg.DataDir) != "" {
+			workspaceDir = filepath.Join(strings.TrimSpace(cfg.DataDir), "workspace")
+		} else {
+			workspaceDir = filepath.Join(os.TempDir(), "guild-harness-workspace")
+		}
+	}
+	if abs, err := filepath.Abs(workspaceDir); err == nil {
+		workspaceDir = abs
+	}
+	if !cfg.DisableSandboxTools {
+		if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+			cfg.Logger.Warn("failed to create workspace directory", "dir", workspaceDir, "err", err)
+		}
+	}
 	return &HarnessServer{
 		harnessID:            cfg.HarnessID,
 		version:              cfg.Version,
+		workspaceDir:         workspaceDir,
+		disableSandboxTools:  cfg.DisableSandboxTools,
 		defaultContextWindow: cfg.DefaultContextWindow,
 		authHeader:           cfg.AuthHeader,
 		store:                NewSessionStore(cfg.DataDir),
 		llm:                  NewLLMClient(cfg.AuthHeader),
-		mcp:                  NewMCPBridge(cfg.AuthHeader, cfg.Logger),
+		mcp:                  NewMCPBridge(cfg.AuthHeader, deferThreshold, cfg.Logger),
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
-		logger: cfg.Logger,
-		turns:  make(map[string]*turnExecution),
+		logger:         cfg.Logger,
+		activatedTools: make(map[string]bool),
+		turns:          make(map[string]*turnExecution),
 	}
 }
 
@@ -189,6 +223,9 @@ func (s *HarnessServer) ConfigureSession(ctx context.Context, req *harnesspb.Con
 			next.Messages = make([]ChatMessage, len(existing.Messages))
 			copy(next.Messages, existing.Messages)
 		}
+		if len(existing.ActivatedTools) > 0 {
+			next.ActivatedTools = append([]string(nil), existing.ActivatedTools...)
+		}
 		next.LastOccupiedTokens = existing.LastOccupiedTokens
 		next.CompactionCount = existing.CompactionCount
 		resumed = len(existing.Messages) > 0 || existing.CompactionCount > 0
@@ -200,6 +237,12 @@ func (s *HarnessServer) ConfigureSession(ctx context.Context, req *harnesspb.Con
 	}
 
 	s.session = next
+	s.activatedTools = make(map[string]bool, len(next.ActivatedTools))
+	for _, name := range next.ActivatedTools {
+		if name != "" {
+			s.activatedTools[name] = true
+		}
+	}
 	s.configured = true
 	caps := s.capabilitiesLocked()
 	s.mu.Unlock()
@@ -708,6 +751,9 @@ func (s *HarnessServer) snapshotSession() *PersistedSession {
 		cp.Messages = make([]ChatMessage, len(s.session.Messages))
 		copy(cp.Messages, s.session.Messages)
 	}
+	if len(s.session.ActivatedTools) > 0 {
+		cp.ActivatedTools = append([]string(nil), s.session.ActivatedTools...)
+	}
 	if s.session.SubagentPolicy != nil {
 		sp := *s.session.SubagentPolicy
 		sp.AllowedProfiles = append([]string(nil), s.session.SubagentPolicy.AllowedProfiles...)
@@ -725,6 +771,7 @@ func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32
 	cp := make([]ChatMessage, len(messages))
 	copy(cp, messages)
 	s.session.Messages = cp
+	s.session.ActivatedTools = sortedMapKeys(s.activatedTools)
 	if lastOccupied >= 0 {
 		s.session.LastOccupiedTokens = lastOccupied
 	}
@@ -734,6 +781,59 @@ func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32
 	if err := s.store.SaveSession(s.session); err != nil {
 		s.logger.Warn("failed to persist session.json", "err", err)
 	}
+}
+
+func (s *HarnessServer) activateTools(names ...string) {
+	if len(names) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activatedTools == nil {
+		s.activatedTools = make(map[string]bool, len(names))
+	}
+	changed := false
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if !s.activatedTools[name] {
+			s.activatedTools[name] = true
+			changed = true
+		}
+	}
+	if changed && s.session != nil {
+		s.session.ActivatedTools = sortedMapKeys(s.activatedTools)
+	}
+}
+
+func (s *HarnessServer) snapshotActivatedTools() map[string]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.activatedTools) == 0 {
+		return nil
+	}
+	cp := make(map[string]bool, len(s.activatedTools))
+	for k, v := range s.activatedTools {
+		if v {
+			cp[k] = true
+		}
+	}
+	return cp
+}
+
+func sortedMapKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		if v {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartTurn, traceHeaders map[string]string) {
@@ -765,15 +865,20 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 		},
 	}})
 
-	systemPrompt := renderSystemPrompt(sess.BaseSystemPrompt, start.GetTurnInstructions())
 	contextLimit := sess.MaxContextTokens
 	if contextLimit <= 0 {
 		contextLimit = s.defaultContextWindow
 	}
 
 	s.mcp.EnsureDiscovered(turnCtx, traceHeaders)
+	systemPrompt := renderSystemPrompt(sess.BaseSystemPrompt, start.GetTurnInstructions())
+	if hint := s.sandboxPromptHint(); hint != "" {
+		systemPrompt = appendSystemPromptSection(systemPrompt, hint)
+	}
+	if catalog := s.mcp.DeferredCatalogPrompt(); catalog != "" {
+		systemPrompt = appendSystemPromptSection(systemPrompt, catalog)
+	}
 	subagentsEnabled := isSubagentEnabled(sess.SubagentPolicy)
-	tools := s.buildToolDefs(subagentsEnabled)
 
 	history := append([]ChatMessage(nil), sess.Messages...)
 	userMsg := s.buildUserMessage(turnCtx, start.GetUserText(), start.GetAttachments(), traceHeaders)
@@ -831,6 +936,7 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 
 		partID := fmt.Sprintf("step-%d", step+1)
 		var streamedText, streamedThinking bool
+		tools := s.buildToolDefs(subagentsEnabled)
 
 		resp, err := s.llm.StreamChatCompletion(
 			turnCtx,
@@ -1151,9 +1257,27 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 // ============================================================================
 
 func (s *HarnessServer) buildToolDefs(subagentsEnabled bool) []OpenAIToolDef {
-	mcpDefs := s.mcp.ToolDefs()
-	defs := make([]OpenAIToolDef, 0, len(mcpDefs)+4)
+	activated := s.snapshotActivatedTools()
+	mcpDefs := s.mcp.ActiveToolDefs(activated)
+	deferralActive := s.mcp.DeferralActive()
+	extra := 1
+	if !s.disableSandboxTools {
+		extra += 6
+	}
+	if subagentsEnabled {
+		extra += 3
+	}
+	if deferralActive {
+		extra++
+	}
+	defs := make([]OpenAIToolDef, 0, len(mcpDefs)+extra)
 	defs = append(defs, mcpDefs...)
+	if !s.disableSandboxTools {
+		defs = append(defs, sandboxToolDefs()...)
+	}
+	if deferralActive {
+		defs = append(defs, searchToolsToolDef())
+	}
 	defs = append(defs, askUserToolDef())
 	if subagentsEnabled {
 		defs = append(defs, spawnSubagentToolDef(), steerSubagentToolDef(), cancelSubagentToolDef())
@@ -1170,6 +1294,38 @@ func (s *HarnessServer) executeToolCall(
 	traceHeaders map[string]string,
 ) (result string, cancelled bool) {
 	switch tc.Function.Name {
+	case "search_tools":
+		return s.handleSearchToolsTool(turn, tc), false
+	case "bash":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleBashTool(ctx, turn, tc)
+	case "read_file":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleReadFileTool(turn, tc), false
+	case "write_file":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleWriteFileTool(turn, tc), false
+	case "edit_file":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleEditFileTool(turn, tc), false
+	case "list_files":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleListFilesTool(turn, tc), false
+	case "search_files":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleSearchFilesTool(ctx, turn, tc)
 	case "ask_user":
 		return s.handleAskUserTool(ctx, turn, unattended, tc)
 	case "spawn_subagent":
@@ -1212,6 +1368,85 @@ func emitSimpleToolError(turn *turnExecution, tc LLMToolCall, serverName, msg st
 	return string(payload)
 }
 
+func (s *HarnessServer) handleSearchToolsTool(turn *turnExecution, tc LLMToolCall) string {
+	argsJSON := canonicalizeJSON(tc.Function.Arguments)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      "search_tools",
+			ServerName:    "harness",
+			ArgumentsJson: argsJSON,
+		},
+	}})
+	startTime := time.Now()
+
+	var parsed struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &parsed); err != nil {
+		msg := fmt.Sprintf("invalid search_tools arguments: %v", err)
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+			ToolCallCompleted: &harnesspb.ToolCallCompleted{
+				CallId:        tc.ID,
+				IsError:       true,
+				ResultSummary: msg,
+				DurationMs:    time.Since(startTime).Milliseconds(),
+			},
+		}})
+		payload, _ := json.Marshal(map[string]any{"error": msg})
+		return string(payload)
+	}
+
+	type loadedToolItem struct {
+		Name        string `json:"name"`
+		Server      string `json:"server,omitempty"`
+		Description string `json:"description,omitempty"`
+	}
+
+	matches, totalMatches := s.mcp.SearchDeferredTools(parsed.Query, parsed.Limit)
+	names := make([]string, 0, len(matches))
+	items := make([]loadedToolItem, 0, len(matches))
+	for _, r := range matches {
+		names = append(names, r.ExposedName)
+		items = append(items, loadedToolItem{
+			Name:        r.ExposedName,
+			Server:      r.ServerName,
+			Description: truncateOneLine(r.Def.Function.Description, 160),
+		})
+	}
+	s.activateTools(names...)
+
+	var note string
+	switch {
+	case !s.mcp.DeferralActive():
+		note = "All MCP tools are already eagerly loaded."
+	case len(items) == 0:
+		note = "No matching deferred tools found. Try different keywords or '*' to list available tools."
+	case totalMatches > len(items):
+		note = fmt.Sprintf("Loaded top %d of %d matching tools; their schemas are available in the next step. Refine your query or increase limit (max %d) to see more.", len(items), totalMatches, maxSearchToolsLimit)
+	default:
+		note = fmt.Sprintf("Loaded %d matching tool(s); their schemas are available in the next step.", len(items))
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"query":         strings.TrimSpace(parsed.Query),
+		"loaded_count":  len(items),
+		"total_matches": totalMatches,
+		"tools":         items,
+		"note":          note,
+	})
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       false,
+			ResultSummary: truncateSummary(string(payload)),
+			DurationMs:    time.Since(startTime).Milliseconds(),
+		},
+	}})
+	return string(payload)
+}
+
 func (s *HarnessServer) handleMCPTool(
 	ctx context.Context,
 	turn *turnExecution,
@@ -1222,6 +1457,9 @@ func (s *HarnessServer) handleMCPTool(
 	route, ok := s.mcp.Lookup(tc.Function.Name)
 	if !ok {
 		return emitSimpleToolError(turn, tc, "mcp", fmt.Sprintf("unknown tool %q", tc.Function.Name)), false
+	}
+	if !route.Eager && s.mcp.DeferralActive() {
+		s.activateTools(route.ExposedName)
 	}
 
 	argsJSON := canonicalizeJSON(tc.Function.Arguments)
@@ -1736,6 +1974,32 @@ func (s *HarnessServer) handleCancelSubagentTool(turn *turnExecution, tc LLMTool
 // Built-in Tool Definitions & Helpers
 // ============================================================================
 
+func searchToolsToolDef() OpenAIToolDef {
+	return OpenAIToolDef{
+		Type: "function",
+		Function: OpenAIFunctionDef{
+			Name:        "search_tools",
+			Description: "Search deferred MCP tools by keyword (e.g. integration name or action) and load matching tool schemas for calling in the next step.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"query": {
+						"type": "string",
+						"description": "Search keywords (e.g. 'grafana', 'github issue', 'stripe'), or '*' to list available deferred tools."
+					},
+					"limit": {
+						"type": "integer",
+						"description": "Maximum number of matching tools to load (default 10, max 25).",
+						"minimum": 1,
+						"maximum": 25
+					}
+				},
+				"required": ["query"]
+			}`),
+		},
+	}
+}
+
 func askUserToolDef() OpenAIToolDef {
 	return OpenAIToolDef{
 		Type: "function",
@@ -1909,6 +2173,16 @@ func renderSystemPrompt(basePrompt, turnInstructions string) string {
 		return instr
 	}
 	return strings.TrimRight(basePrompt, "\n") + "\n\n" + instr
+}
+
+func appendSystemPromptSection(base, section string) string {
+	if strings.TrimSpace(section) == "" {
+		return base
+	}
+	if strings.TrimSpace(base) == "" {
+		return section
+	}
+	return strings.TrimRight(base, "\n") + "\n\n" + section
 }
 
 func isSubagentEnabled(pol *PersistedSubagentPolicy) bool {
@@ -2091,6 +2365,21 @@ func truncateSummary(s string) string {
 		return s
 	}
 	return s[:maxToolResultSummaryBytes] + "...(truncated)"
+}
+
+func truncateOneLine(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 func estimateHistoryTokens(msgs []ChatMessage) int32 {

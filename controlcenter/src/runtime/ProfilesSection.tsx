@@ -979,7 +979,7 @@ function ProfileEditor({
           </summary>
           <fieldset disabled={saving} className="space-y-4 border-t border-border p-4 sm:p-5">
             <Field
-              label="Allowed OIDC / Keycloak roles (optional)"
+              label="Allowed OIDC / identity provider roles (optional)"
               hint="Comma-separated role names allowed to use this profile. Leave empty to allow all workspace members."
             >
               <Input

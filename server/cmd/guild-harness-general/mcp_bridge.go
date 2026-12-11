@@ -5,12 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/mcp"
+)
+
+const (
+	defaultDeferToolsThreshold = 24
+	defaultSearchToolsLimit    = 10
+	maxSearchToolsLimit        = 25
 )
 
 // reservedToolNames are native control tools exposed by the harness itself.
@@ -20,6 +28,24 @@ var reservedToolNames = map[string]bool{
 	"spawn_subagent":  true,
 	"steer_subagent":  true,
 	"cancel_subagent": true,
+	"search_tools":    true,
+	"bash":            true,
+	"read_file":       true,
+	"write_file":      true,
+	"edit_file":       true,
+	"list_files":      true,
+	"search_files":    true,
+}
+
+// isEagerMCPServer reports whether tools from serverName stay eagerly loaded
+// even when deferred MCP tool loading is active.
+func isEagerMCPServer(serverName string) bool {
+	switch strings.ToLower(strings.TrimSpace(serverName)) {
+	case "guild-tools", "guild-machine":
+		return true
+	default:
+		return false
+	}
 }
 
 // MCPToolRoute maps an exposed OpenAI tool name back to its upstream MCP server and metadata.
@@ -30,24 +56,29 @@ type MCPToolRoute struct {
 	ServerURL        string
 	Headers          map[string]string
 	RequiresApproval bool
+	Eager            bool
 	Def              OpenAIToolDef
 }
 
 // MCPBridge discovers and dispatches tools across all configured Streamable HTTP MCP servers.
 type MCPBridge struct {
-	client     *mcp.Client
-	authHeader string
-	logger     *slog.Logger
+	client         *mcp.Client
+	authHeader     string
+	deferThreshold int
+	logger         *slog.Logger
 
-	mu         sync.RWMutex
-	configs    []*harnesspb.McpServerConfig
-	routes     map[string]MCPToolRoute
-	order      []string
-	discovered bool
+	mu              sync.RWMutex
+	configs         []*harnesspb.McpServerConfig
+	routes          map[string]MCPToolRoute
+	order           []string
+	eagerOrder      []string
+	deferrableOrder []string
+	discovered      bool
 }
 
 // NewMCPBridge constructs an MCPBridge backed by guild's reusable server/pkg/mcp.Client.
-func NewMCPBridge(authHeader string, logger *slog.Logger) *MCPBridge {
+// deferThreshold <= 0 disables deferred tool loading.
+func NewMCPBridge(authHeader string, deferThreshold int, logger *slog.Logger) *MCPBridge {
 	if strings.TrimSpace(authHeader) == "" {
 		authHeader = "placeholder"
 	}
@@ -58,10 +89,11 @@ func NewMCPBridge(authHeader string, logger *slog.Logger) *MCPBridge {
 	client := mcp.NewClient(policy)
 	client.HTTPClient = mcp.SafeHTTPClient(policy, 120*time.Second)
 	return &MCPBridge{
-		client:     client,
-		authHeader: authHeader,
-		logger:     logger,
-		routes:     make(map[string]MCPToolRoute),
+		client:         client,
+		authHeader:     authHeader,
+		deferThreshold: deferThreshold,
+		logger:         logger,
+		routes:         make(map[string]MCPToolRoute),
 	}
 }
 
@@ -78,6 +110,8 @@ func (b *MCPBridge) Configure(ctx context.Context, servers []*harnesspb.McpServe
 	b.configs = cloned
 	b.routes = make(map[string]MCPToolRoute)
 	b.order = nil
+	b.eagerOrder = nil
+	b.deferrableOrder = nil
 	b.discovered = false
 	b.mu.Unlock()
 
@@ -143,6 +177,8 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 
 	routes := make(map[string]MCPToolRoute, len(collected))
 	order := make([]string, 0, len(collected))
+	eagerOrder := make([]string, 0)
+	deferrableOrder := make([]string, 0, len(collected))
 	usedNames := make(map[string]bool, len(collected))
 
 	for _, item := range collected {
@@ -157,6 +193,7 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 		}
 		usedNames[exposed] = true
 
+		eager := isEagerMCPServer(item.name)
 		params := normalizeJSONSchema(item.tool.InputSchema)
 		route := MCPToolRoute{
 			ExposedName:      exposed,
@@ -165,6 +202,7 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 			ServerURL:        item.cfg.GetUrl(),
 			Headers:          b.buildHeaders(item.cfg.GetHeaders(), nil),
 			RequiresApproval: isApprovalRequired(item.cfg, item.name, rawName, exposed, item.tool.Annotations),
+			Eager:            eager,
 			Def: OpenAIToolDef{
 				Type: "function",
 				Function: OpenAIFunctionDef{
@@ -176,16 +214,43 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 		}
 		routes[exposed] = route
 		order = append(order, exposed)
+		if eager {
+			eagerOrder = append(eagerOrder, exposed)
+		} else {
+			deferrableOrder = append(deferrableOrder, exposed)
+		}
 	}
 
 	b.mu.Lock()
 	b.routes = routes
 	b.order = order
+	b.eagerOrder = eagerOrder
+	b.deferrableOrder = deferrableOrder
 	if anySucceeded {
 		b.discovered = true
 	}
+	deferActive := b.deferralActiveLocked()
 	b.mu.Unlock()
+
+	if deferActive {
+		b.logger.Info("deferred MCP tool loading active",
+			"eager_tools", len(eagerOrder),
+			"deferred_tools", len(deferrableOrder),
+			"threshold", b.deferThreshold,
+		)
+	}
 	return nil
+}
+
+func (b *MCPBridge) deferralActiveLocked() bool {
+	return b.deferThreshold > 0 && len(b.deferrableOrder) > b.deferThreshold
+}
+
+// DeferralActive reports whether deferred MCP tool loading is currently active.
+func (b *MCPBridge) DeferralActive() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.deferralActiveLocked()
 }
 
 // ToolDefs returns the OpenAI tool definitions for all currently discovered MCP tools.
@@ -199,6 +264,262 @@ func (b *MCPBridge) ToolDefs() []OpenAIToolDef {
 		}
 	}
 	return defs
+}
+
+// ActiveToolDefs returns the OpenAI tool definitions to expose to the LLM for the current step.
+// When deferral is inactive, all discovered MCP tools are returned eagerly.
+// When deferral is active, only always-eager server tools (guild-tools, guild-machine) and
+// tools explicitly present in activated are returned.
+func (b *MCPBridge) ActiveToolDefs(activated map[string]bool) []OpenAIToolDef {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if !b.deferralActiveLocked() {
+		defs := make([]OpenAIToolDef, 0, len(b.order))
+		for _, name := range b.order {
+			if r, ok := b.routes[name]; ok {
+				defs = append(defs, r.Def)
+			}
+		}
+		return defs
+	}
+	defs := make([]OpenAIToolDef, 0, len(b.eagerOrder)+len(activated))
+	for _, name := range b.order {
+		r, ok := b.routes[name]
+		if !ok {
+			continue
+		}
+		if r.Eager || activated[name] {
+			defs = append(defs, r.Def)
+		}
+	}
+	return defs
+}
+
+// DeferredCatalogPrompt returns a compact catalog index section to append to the system prompt
+// when deferral is active, or an empty string when deferral is inactive.
+func (b *MCPBridge) DeferredCatalogPrompt() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if !b.deferralActiveLocked() {
+		return ""
+	}
+	counts := make(map[string]int)
+	for _, name := range b.deferrableOrder {
+		r, ok := b.routes[name]
+		if !ok {
+			continue
+		}
+		group := deferredToolGroup(r)
+		counts[group]++
+	}
+	groups := make([]string, 0, len(counts))
+	for g := range counts {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+
+	parts := make([]string, 0, len(groups))
+	for _, g := range groups {
+		parts = append(parts, fmt.Sprintf("%s (%d)", g, counts[g]))
+	}
+	return fmt.Sprintf(
+		"## Deferred Tools (%d available on demand)\nTool groups: %s.\nCall `search_tools` with keywords (e.g. integration name or action) to load matching tool schemas before calling them.",
+		len(b.deferrableOrder),
+		strings.Join(parts, ", "),
+	)
+}
+
+func deferredToolGroup(r MCPToolRoute) string {
+	if idx := strings.IndexByte(r.ExposedName, '_'); idx > 0 {
+		return r.ExposedName[:idx]
+	}
+	if s := strings.TrimSpace(r.ServerName); s != "" {
+		return s
+	}
+	return r.ExposedName
+}
+
+// SearchDeferredTools scores all deferred MCP tools against query and returns up to limit matches
+// along with the total number of matching deferred tools.
+func (b *MCPBridge) SearchDeferredTools(query string, limit int) ([]MCPToolRoute, int) {
+	if limit <= 0 {
+		limit = defaultSearchToolsLimit
+	}
+	if limit > maxSearchToolsLimit {
+		limit = maxSearchToolsLimit
+	}
+
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if !b.deferralActiveLocked() {
+		return nil, 0
+	}
+
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" || trimmed == "*" {
+		total := len(b.deferrableOrder)
+		n := limit
+		if n > total {
+			n = total
+		}
+		out := make([]MCPToolRoute, 0, n)
+		for _, name := range b.deferrableOrder[:n] {
+			if r, ok := b.routes[name]; ok {
+				out = append(out, r)
+			}
+		}
+		return out, total
+	}
+
+	rawQuery := strings.ToLower(trimmed)
+	tokens := tokenizeSearchText(rawQuery)
+
+	type scoredRoute struct {
+		route MCPToolRoute
+		score int
+		index int
+	}
+	matches := make([]scoredRoute, 0)
+	for idx, name := range b.deferrableOrder {
+		r, ok := b.routes[name]
+		if !ok {
+			continue
+		}
+		score := scoreDeferredTool(r, rawQuery, tokens)
+		if score > 0 {
+			matches = append(matches, scoredRoute{route: r, score: score, index: idx})
+		}
+	}
+
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].route.ExposedName < matches[j].route.ExposedName
+	})
+
+	total := len(matches)
+	n := limit
+	if n > total {
+		n = total
+	}
+	out := make([]MCPToolRoute, 0, n)
+	for _, m := range matches[:n] {
+		out = append(out, m.route)
+	}
+	return out, total
+}
+
+func tokenizeSearchText(s string) []string {
+	parts := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(parts) <= 1 {
+		return parts
+	}
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func tokenSet(s string) map[string]bool {
+	parts := tokenizeSearchText(s)
+	set := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		set[p] = true
+	}
+	return set
+}
+
+func scoreDeferredTool(r MCPToolRoute, rawQuery string, tokens []string) int {
+	exposedLower := strings.ToLower(r.ExposedName)
+	rawLower := strings.ToLower(r.RawToolName)
+	serverLower := strings.ToLower(r.ServerName)
+	descLower := strings.ToLower(r.Def.Function.Description)
+	prefixLower := strings.ToLower(deferredToolGroup(r))
+
+	score := 0
+	if exposedLower == rawQuery {
+		score += 200
+	} else if prefixLower == rawQuery {
+		score += 150
+	} else if strings.HasPrefix(exposedLower, rawQuery) {
+		score += 100
+	} else if strings.Contains(exposedLower, rawQuery) {
+		score += 60
+	}
+
+	if rawLower == rawQuery {
+		score += 180
+	} else if strings.HasPrefix(rawLower, rawQuery) {
+		score += 90
+	} else if strings.Contains(rawLower, rawQuery) {
+		score += 45
+	}
+
+	if serverLower == rawQuery {
+		score += 120
+	} else if strings.HasPrefix(serverLower, rawQuery) {
+		score += 70
+	} else if strings.Contains(serverLower, rawQuery) {
+		score += 40
+	}
+
+	if len(tokens) == 0 {
+		if strings.Contains(descLower, rawQuery) {
+			score += 10
+		}
+		return score
+	}
+
+	exposedTokens := tokenSet(exposedLower)
+	rawTokens := tokenSet(rawLower)
+	serverTokens := tokenSet(serverLower)
+	descTokens := tokenSet(descLower)
+
+	matchedTokens := 0
+	for _, tok := range tokens {
+		tokScore := 0
+		switch {
+		case exposedTokens[tok]:
+			tokScore += 40
+		case strings.Contains(exposedLower, tok):
+			tokScore += 25
+		}
+		switch {
+		case rawTokens[tok]:
+			tokScore += 30
+		case strings.Contains(rawLower, tok):
+			tokScore += 15
+		}
+		switch {
+		case serverTokens[tok]:
+			tokScore += 35
+		case strings.Contains(serverLower, tok):
+			tokScore += 15
+		}
+		switch {
+		case descTokens[tok]:
+			tokScore += 12
+		case strings.Contains(descLower, tok):
+			tokScore += 6
+		}
+		if tokScore > 0 {
+			matchedTokens++
+			score += tokScore
+		}
+	}
+
+	if len(tokens) > 1 && matchedTokens == len(tokens) {
+		score += 50
+	}
+	return score
 }
 
 // Lookup finds the MCPToolRoute for an exposed OpenAI tool name.

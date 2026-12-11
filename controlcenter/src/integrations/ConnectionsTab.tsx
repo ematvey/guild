@@ -75,7 +75,7 @@ export function parseRolesInput(raw: string): string[] {
 function audienceLabel(mode: AudienceMode): string {
   if (mode === "org") return "Everyone in org";
   if (mode === "admins") return "Admins only";
-  return "Keycloak roles";
+  return "Identity provider roles";
 }
 
 function SharedConnectionCard({
@@ -265,7 +265,7 @@ function SharedConnectionCard({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="org">Everyone in org</SelectItem>
-                  <SelectItem value="roles">Keycloak roles</SelectItem>
+                  <SelectItem value="roles">Identity provider roles</SelectItem>
                   <SelectItem value="admins">Admins only</SelectItem>
                 </SelectContent>
               </Select>
@@ -290,12 +290,12 @@ function SharedConnectionCard({
           {audienceMode === "roles" && (
             <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span>Default Keycloak role:</span>
-                <CopyableCode value={defRole} label="default Keycloak role" />
+                <span>Default identity provider role:</span>
+                <CopyableCode value={defRole} label="default identity provider role" />
               </div>
               <Field
                 label="Role override (optional)"
-                hint="Comma-separated Keycloak roles. Leave empty to use the default role above."
+                hint="Comma-separated identity provider roles. Leave empty to use the default role above."
               >
                 <Input
                   value={rolesText}
@@ -474,7 +474,7 @@ function AddSharedConnectionForm({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="org">Everyone in org</SelectItem>
-              <SelectItem value="roles">Keycloak roles</SelectItem>
+              <SelectItem value="roles">Identity provider roles</SelectItem>
               <SelectItem value="admins">Admins only</SelectItem>
             </SelectContent>
           </Select>
@@ -495,12 +495,12 @@ function AddSharedConnectionForm({
       {audienceMode === "roles" && (
         <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Default Keycloak role:</span>
-            <CopyableCode value={defRole} label="default Keycloak role" />
+            <span>Default identity provider role:</span>
+            <CopyableCode value={defRole} label="default identity provider role" />
           </div>
           <Field
             label="Role override (optional)"
-            hint="Comma-separated Keycloak roles. Leave empty to use the default role above."
+            hint="Comma-separated identity provider roles. Leave empty to use the default role above."
           >
             <Input
               value={rolesText}
@@ -768,8 +768,8 @@ export function ConnectionsTab({
               Shared connections (priority order — highest wins)
             </h2>
             <p className="text-xs text-muted-foreground">
-              Org-managed credentials gated by Keycloak roles. When a member qualifies for multiple shared tiers, the
-              highest-ranked connection is tried first.
+              Org-managed credentials gated by identity provider roles. When a member qualifies for multiple shared
+              tiers, the highest-ranked connection is tried first.
             </p>
           </div>
           {!addingShared && (
@@ -963,7 +963,7 @@ export function ConnectionsTab({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="org">Everyone in org</SelectItem>
-                    <SelectItem value="roles">Keycloak roles</SelectItem>
+                    <SelectItem value="roles">Identity provider roles</SelectItem>
                     <SelectItem value="admins">Admins only</SelectItem>
                   </SelectContent>
                 </Select>
@@ -973,12 +973,12 @@ export function ConnectionsTab({
             {maAudienceMode === "roles" && (
               <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span>Default Keycloak role:</span>
+                  <span>Default identity provider role:</span>
                   <CopyableCode value={memberDefRole} label="default Member Auth role" />
                 </div>
                 <Field
                   label="Role override (optional)"
-                  hint="Comma-separated Keycloak roles. Leave empty to use the default role above."
+                  hint="Comma-separated identity provider roles. Leave empty to use the default role above."
                 >
                   <Input
                     value={maRolesText}
@@ -1000,7 +1000,7 @@ export function ConnectionsTab({
               </div>
               {teams.length === 0 ? (
                 <p className="rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-                  No Keycloak teams synced yet.
+                  No identity provider teams synced yet.
                 </p>
               ) : (
                 <ul className="grid gap-1.5 rounded-md border border-border bg-background/60 p-3 sm:grid-cols-2">

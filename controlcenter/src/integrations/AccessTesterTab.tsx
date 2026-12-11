@@ -162,7 +162,8 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           <div>
             <h2 className="text-sm font-semibold text-foreground">Interactive Access Tester</h2>
             <p className="text-xs text-muted-foreground">
-              Simulate exactly which connection wins and which tools are allowed for any member or Keycloak team.
+              Simulate exactly which connection wins and which tools are allowed for any member or identity provider
+              team.
             </p>
           </div>
           <Button
@@ -259,7 +260,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           hint={
             mode === "user"
               ? "Users appear here once members sign in to this organization."
-              : "Teams appear here once Keycloak groups are synchronized."
+              : "Teams appear here once identity provider groups are synchronized."
           }
         />
       ) : (
@@ -290,7 +291,9 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
               <div className="space-y-1">
                 <div className="text-[11px] text-muted-foreground">
-                  {result.subject_type === "team" ? "Synced Keycloak roles across members" : "Synced Keycloak roles"}
+                  {result.subject_type === "team"
+                    ? "Synced identity provider roles across members"
+                    : "Synced identity provider roles"}
                 </div>
                 {(result.roles ?? []).length === 0 ? (
                   <span className="text-muted-foreground">None</span>

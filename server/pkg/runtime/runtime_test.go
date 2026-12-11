@@ -1709,3 +1709,254 @@ func TestApprovalJudgeAndTitleHelpers(t *testing.T) {
 		t.Fatalf("unexpected CleanGeneratedTitle: %q", got)
 	}
 }
+
+func TestProvisionActorRollbackRevokesBindingAndClearsChatActor(t *testing.T) {
+	t.Run("ThreadActor_EgressPolicyFailure", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+
+		f.mockSub.FailNextEgressPolicy = errors.New("injected egress policy failure")
+
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Hello before egress failure",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "failed")
+
+		var totalRows, revokedRows int
+		if err := f.pool.QueryRow(ctx, `
+			SELECT COUNT(*), COUNT(revoked_at)
+			FROM actor_bindings
+			WHERE chat_id = $1::uuid
+		`, chat.ID).Scan(&totalRows, &revokedRows); err != nil {
+			t.Fatalf("query actor_bindings: %v", err)
+		}
+		if totalRows != 1 || revokedRows != 1 {
+			t.Fatalf("expected 1 actor_binding row immediately revoked after ProvisionActor rollback, got total=%d revoked=%d", totalRows, revokedRows)
+		}
+
+		activeBinding, err := f.store.GetActiveByChat(ctx, chat.ID)
+		if err != nil {
+			t.Fatalf("GetActiveByChat: %v", err)
+		}
+		if activeBinding != nil {
+			t.Fatalf("expected no active actor_binding for chat, got %+v", activeBinding)
+		}
+
+		chatBinding, err := f.store.GetChatBinding(ctx, chat.ID)
+		if err != nil {
+			t.Fatalf("GetChatBinding: %v", err)
+		}
+		if chatBinding.ActiveActorUID != nil || chatBinding.ActiveActorName != nil {
+			t.Fatalf("expected chats.active_actor_uid and active_actor_name to be cleared, got uid=%v name=%v", chatBinding.ActiveActorUID, chatBinding.ActiveActorName)
+		}
+
+		// Subsequent turn should cleanly provision a fresh Actor without hitting stale state.
+		cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Retry after egress failure",
+		})
+		if err != nil {
+			t.Fatalf("Submit retry: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+		chatBinding2, err := f.store.GetChatBinding(ctx, chat.ID)
+		if err != nil {
+			t.Fatalf("GetChatBinding after retry: %v", err)
+		}
+		if chatBinding2.ActiveActorUID == nil || *chatBinding2.ActiveActorUID == "" {
+			t.Fatalf("expected fresh active_actor_uid after retry, got %+v", chatBinding2)
+		}
+	})
+
+	t.Run("ThreadActor_ResumeFailure", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+
+		f.mockSub.FailNextResume = errors.New("injected resume failure")
+
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Hello before resume failure",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "failed")
+
+		var totalRows, revokedRows int
+		if err := f.pool.QueryRow(ctx, `
+			SELECT COUNT(*), COUNT(revoked_at)
+			FROM actor_bindings
+			WHERE chat_id = $1::uuid
+		`, chat.ID).Scan(&totalRows, &revokedRows); err != nil {
+			t.Fatalf("query actor_bindings: %v", err)
+		}
+		if totalRows != 1 || revokedRows != 1 {
+			t.Fatalf("expected 1 revoked actor_binding row, got total=%d revoked=%d", totalRows, revokedRows)
+		}
+
+		chatBinding, err := f.store.GetChatBinding(ctx, chat.ID)
+		if err != nil {
+			t.Fatalf("GetChatBinding: %v", err)
+		}
+		if chatBinding.ActiveActorUID != nil || chatBinding.ActiveActorName != nil {
+			t.Fatalf("expected chats.active_actor_uid and active_actor_name to be cleared, got uid=%v name=%v", chatBinding.ActiveActorUID, chatBinding.ActiveActorName)
+		}
+	})
+
+	t.Run("EphemeralActor_ResumeFailure", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		routineProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+			OrgID:           f.orgID,
+			Slug:            "routine-worker",
+			Label:           "Routine Worker",
+			HarnessID:       f.harness.ID,
+			ModelRoute:      "claude-sonnet-4",
+			SystemPrompt:    "Run routine.",
+			AvailableInWork: true,
+		})
+		if err != nil {
+			t.Fatalf("UpsertProfile: %v", err)
+		}
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		if err := f.store.SetChatProfile(ctx, chat.ID, f.profile.ID); err != nil {
+			t.Fatalf("SetChatProfile: %v", err)
+		}
+
+		f.mockSub.FailNextResume = errors.New("injected ephemeral resume failure")
+
+		cmd, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, chat.ID, routineProf.Slug, "Run ephemeral routine", nil, true, nil, nil)
+		if err != nil {
+			t.Fatalf("SubmitHeadlessRun: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "failed")
+
+		var totalRows, revokedRows int
+		if err := f.pool.QueryRow(ctx, `
+			SELECT COUNT(*), COUNT(revoked_at)
+			FROM actor_bindings
+			WHERE chat_id = $1::uuid
+		`, chat.ID).Scan(&totalRows, &revokedRows); err != nil {
+			t.Fatalf("query actor_bindings: %v", err)
+		}
+		if totalRows != 1 || revokedRows != 1 {
+			t.Fatalf("expected 1 revoked ephemeral actor_binding row, got total=%d revoked=%d", totalRows, revokedRows)
+		}
+
+		chatBinding, err := f.store.GetChatBinding(ctx, chat.ID)
+		if err != nil {
+			t.Fatalf("GetChatBinding: %v", err)
+		}
+		if chatBinding.ProfileID == nil || *chatBinding.ProfileID != f.profile.ID {
+			t.Fatalf("expected chat profile_id %q untouched, got %v", f.profile.ID, chatBinding.ProfileID)
+		}
+		if chatBinding.ActiveActorUID != nil {
+			t.Fatalf("expected chats.active_actor_uid nil, got %v", chatBinding.ActiveActorUID)
+		}
+	})
+
+	t.Run("SubagentActor_EgressPolicyFailure", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+
+		var spawnResp atomic.Value
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+			st := first.GetStartTurn()
+			// Parent actor is already running; inject egress policy failure for the child subagent ProvisionActor.
+			f.mockSub.FailNextEgressPolicy = errors.New("injected subagent egress policy failure")
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-sub-rollback",
+						Role:      "Researcher",
+						Prompt:    "Fail during provisioning",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			spawnResp.Store(cf.GetSubagentSpawned())
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "handled rejection"}},
+			})
+		}
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   "Spawn subagent that fails provisioning",
+		})
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+		sp, _ := spawnResp.Load().(*harnesspb.SubagentSpawned)
+		if sp == nil || sp.GetAccepted() {
+			t.Fatalf("expected rejected SubagentSpawned, got %+v", sp)
+		}
+
+		subs, err := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+		if err != nil || len(subs) != 1 {
+			t.Fatalf("expected 1 subagent_run, got %d err=%v", len(subs), err)
+		}
+		sub := subs[0]
+		if sub.Status != "failed" {
+			t.Fatalf("expected subagent status failed, got %q", sub.Status)
+		}
+
+		var totalRows, revokedRows int
+		if err := f.pool.QueryRow(ctx, `
+			SELECT COUNT(*), COUNT(revoked_at)
+			FROM actor_bindings
+			WHERE subagent_run_id = $1::uuid
+		`, sub.ID).Scan(&totalRows, &revokedRows); err != nil {
+			t.Fatalf("query subagent actor_bindings: %v", err)
+		}
+		if totalRows != 1 || revokedRows != 1 {
+			t.Fatalf("expected 1 revoked subagent actor_binding row, got total=%d revoked=%d", totalRows, revokedRows)
+		}
+
+		if sub.ChildChatID != nil && *sub.ChildChatID != "" {
+			childBinding, err := f.store.GetChatBinding(ctx, *sub.ChildChatID)
+			if err != nil {
+				t.Fatalf("GetChatBinding(child): %v", err)
+			}
+			if childBinding.ActiveActorUID != nil || childBinding.ActiveActorName != nil {
+				t.Fatalf("expected child chat active_actor_uid/name cleared, got uid=%v name=%v", childBinding.ActiveActorUID, childBinding.ActiveActorName)
+			}
+		}
+	})
+}

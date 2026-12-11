@@ -1,4 +1,4 @@
-//! TeamsSection — Keycloak-owned organization groups (read-only directory)
+//! TeamsSection — Identity-provider-owned organization groups (read-only directory)
 //! plus per-team required personal integrations for Member onboarding.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -102,12 +102,12 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Teams" description="Groups synchronized from Keycloak for shared access." />
+      <PageHeader title="Teams" description="Groups synchronized from your identity provider for shared access." />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          Keycloak groups own teams and team membership. Create, rename, or delete groups and manage members in
-          Keycloak.
+          Identity provider groups own teams and team membership. Create, rename, or delete groups and manage members in
+          your identity provider.
         </span>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
@@ -121,7 +121,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={UsersRound}
             title="No teams yet"
-            hint="Teams appear here automatically when members sign in with Keycloak group claims."
+            hint="Teams appear here automatically when members sign in with identity provider group claims."
           />
         }
       />
@@ -256,7 +256,8 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          Membership for this team is owned by Keycloak. Add or remove members in the matching Keycloak group.
+          Membership for this team is owned by your identity provider. Add or remove members in the matching identity
+          provider group.
         </span>
       </div>
 

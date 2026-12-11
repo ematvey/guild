@@ -110,25 +110,25 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/api-keys", h.RequireAdmin(http.HandlerFunc(h.handleCreateOrgAPIKey)))
 	mux.Handle("DELETE /api/v1/admin/api-keys/{id}", h.RequireAdmin(http.HandlerFunc(h.handleDeleteOrgAPIKey)))
 
-	// Read-only Admin Users & Teams (Keycloak owns membership)
+	// Read-only Admin Users & Teams (identity provider owns membership)
 	mux.Handle("GET /api/v1/admin/users", h.RequireAdmin(http.HandlerFunc(h.handleListUsers)))
 	mux.Handle("GET /api/v1/admin/teams", h.RequireAdmin(http.HandlerFunc(h.handleListTeams)))
 	mux.Handle("GET /api/v1/admin/teams/{id}/members", h.RequireAdmin(http.HandlerFunc(h.handleListTeamMembers)))
 
-	keycloakOwnsUsers := h.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, errMethodNotAllowed("Keycloak owns user accounts and admin roles; manage users in Keycloak"))
+	idpOwnsUsers := h.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, errMethodNotAllowed("identity provider owns user accounts and admin roles; manage users in your identity provider"))
 	}))
-	keycloakOwnsTeams := h.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, errMethodNotAllowed("Keycloak groups own teams and team membership; manage groups in Keycloak"))
+	idpOwnsTeams := h.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, errMethodNotAllowed("identity provider groups own teams and team membership; manage groups in your identity provider"))
 	}))
-	mux.Handle("POST /api/v1/admin/users", keycloakOwnsUsers)
-	mux.Handle("PUT /api/v1/admin/users/{id}", keycloakOwnsUsers)
-	mux.Handle("DELETE /api/v1/admin/users/{id}", keycloakOwnsUsers)
-	mux.Handle("POST /api/v1/admin/teams", keycloakOwnsTeams)
-	mux.Handle("PUT /api/v1/admin/teams/{id}", keycloakOwnsTeams)
-	mux.Handle("DELETE /api/v1/admin/teams/{id}", keycloakOwnsTeams)
-	mux.Handle("POST /api/v1/admin/teams/{id}/members", keycloakOwnsTeams)
-	mux.Handle("DELETE /api/v1/admin/teams/{id}/members/{userId}", keycloakOwnsTeams)
+	mux.Handle("POST /api/v1/admin/users", idpOwnsUsers)
+	mux.Handle("PUT /api/v1/admin/users/{id}", idpOwnsUsers)
+	mux.Handle("DELETE /api/v1/admin/users/{id}", idpOwnsUsers)
+	mux.Handle("POST /api/v1/admin/teams", idpOwnsTeams)
+	mux.Handle("PUT /api/v1/admin/teams/{id}", idpOwnsTeams)
+	mux.Handle("DELETE /api/v1/admin/teams/{id}", idpOwnsTeams)
+	mux.Handle("POST /api/v1/admin/teams/{id}/members", idpOwnsTeams)
+	mux.Handle("DELETE /api/v1/admin/teams/{id}/members/{userId}", idpOwnsTeams)
 }
 
 // AuthenticateRequest validates the Authorization: Bearer <token> header and returns the user.
@@ -354,7 +354,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// Strict IdP credential check: require both refresh_token and usable id_token before
 	// persisting identity or issuing a Guild session.
 	if tokenBody.RefreshToken == "" {
-		writeError(w, errUnauthorized("identity provider did not issue a refresh token; ensure offline_access scope and refresh tokens are enabled in Keycloak"))
+		writeError(w, errUnauthorized("identity provider did not issue a refresh token; ensure offline_access scope and refresh tokens are enabled in your identity provider"))
 		return
 	}
 	idClaims, err := ParseAndValidateIDToken(oidcCfg, tokenBody.IDToken, time.Now())

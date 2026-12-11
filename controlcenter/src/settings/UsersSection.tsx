@@ -1,5 +1,5 @@
-//! UsersSection — Keycloak-owned organization members (read-only directory).
-//! User accounts, credentials, and administrator roles are managed in Keycloak.
+//! UsersSection — Identity-provider-owned organization members (read-only directory).
+//! User accounts, credentials, and administrator roles are managed in your identity provider.
 
 import { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
@@ -161,8 +161,8 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
         <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>
-            User accounts, credentials, and admin roles are owned by Keycloak. Update this member&apos;s role or access
-            in Keycloak; changes apply on their next sign-in or token refresh.
+            User accounts, credentials, and admin roles are owned by your identity provider. Update this member&apos;s
+            role or access in your identity provider; changes apply on their next sign-in or token refresh.
           </span>
         </div>
         <section className="console-panel max-w-2xl">
@@ -195,12 +195,12 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Users" description="Organization members synchronized from Keycloak SSO." />
+      <PageHeader title="Users" description="Organization members synchronized from your identity provider." />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          Keycloak owns user accounts, passwords, and administrator roles. Add or remove members and adjust roles in
-          Keycloak.
+          Your identity provider owns user accounts, passwords, and administrator roles. Add or remove members and
+          adjust roles in your identity provider.
         </span>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
@@ -215,7 +215,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={Users}
             title="No users yet"
-            hint="Members appear here after signing in with Keycloak SSO."
+            hint="Members appear here after signing in with your identity provider."
           />
         }
       />
