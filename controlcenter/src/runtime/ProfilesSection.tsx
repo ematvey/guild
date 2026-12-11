@@ -74,6 +74,7 @@ interface ProfileDraft {
   subagents_max_depth: string;
   subagents_max_concurrent: string;
   subagents_timeout_seconds: string;
+  inherit_org_hooks: boolean;
   hooks: HookDraft[];
   allowed_roles_csv: string;
   egress_name: string;
@@ -92,7 +93,7 @@ function makeHookKey(): string {
   return `hook-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function emptyDraft(defaultHarnessId: string, defaultModelRoute: string): ProfileDraft {
+export function emptyDraft(defaultHarnessId: string, defaultModelRoute: string): ProfileDraft {
   return {
     label: "",
     slug: "",
@@ -107,6 +108,7 @@ function emptyDraft(defaultHarnessId: string, defaultModelRoute: string): Profil
     subagents_max_depth: "2",
     subagents_max_concurrent: "4",
     subagents_timeout_seconds: "300",
+    inherit_org_hooks: true,
     hooks: [],
     allowed_roles_csv: "",
     egress_name: "",
@@ -115,6 +117,7 @@ function emptyDraft(defaultHarnessId: string, defaultModelRoute: string): Profil
 }
 
 export function draftFromProfile(profile: ProfileRow): ProfileDraft {
+  const inheritOrgHooks = profile.hooks_config == null;
   const hooks = normalizeLifecycleHooks(profile.hooks_config).map((h) => ({
     key: makeHookKey(),
     original: h,
@@ -138,6 +141,7 @@ export function draftFromProfile(profile: ProfileRow): ProfileDraft {
     subagents_max_depth: String(profile.subagent_policy?.max_depth ?? 2),
     subagents_max_concurrent: String(profile.subagent_policy?.max_concurrent ?? 4),
     subagents_timeout_seconds: String(profile.subagent_policy?.default_timeout_seconds ?? 300),
+    inherit_org_hooks: inheritOrgHooks,
     hooks,
     allowed_roles_csv: (profile.allowed_roles ?? []).join(", "),
     egress_name: profile.egress_profile?.name ?? "",
@@ -484,22 +488,26 @@ export function buildProfileUpsertPayload(
     return { error: "Select a container Harness for this profile." };
   }
 
-  const hooks: LifecycleHook[] = [];
-  for (const h of draft.hooks) {
-    const mcpUrl = h.mcp_url.trim();
-    const toolName = h.tool_name.trim();
-    if (!mcpUrl && !toolName) continue;
-    if (!mcpUrl || !toolName) {
-      return { error: "Every lifecycle hook requires both an MCP URL and a tool name." };
+  let hooksConfig: { hooks: LifecycleHook[] } | null = null;
+  if (!draft.inherit_org_hooks) {
+    const hooks: LifecycleHook[] = [];
+    for (const h of draft.hooks) {
+      const mcpUrl = h.mcp_url.trim();
+      const toolName = h.tool_name.trim();
+      if (!mcpUrl && !toolName) continue;
+      if (!mcpUrl || !toolName) {
+        return { error: "Every lifecycle hook requires both an MCP URL and a tool name." };
+      }
+      hooks.push({
+        ...(h.original ?? {}),
+        event: h.event,
+        mcp_url: mcpUrl,
+        tool_name: toolName,
+        timeout_ms: clampInt(h.timeout_ms, 4000, 100, 30_000),
+        fail_open: h.fail_open,
+      });
     }
-    hooks.push({
-      ...(h.original ?? {}),
-      event: h.event,
-      mcp_url: mcpUrl,
-      tool_name: toolName,
-      timeout_ms: clampInt(h.timeout_ms, 4000, 100, 30_000),
-      fail_open: h.fail_open,
-    });
+    hooksConfig = { hooks };
   }
 
   const httpsAllowlist = parseList(draft.https_allowlist_text);
@@ -517,7 +525,7 @@ export function buildProfileUpsertPayload(
         ...(draft.egress_name.trim() ? { name: draft.egress_name.trim() } : { name: undefined }),
         https_allowlist: httpsAllowlist.length > 0 ? httpsAllowlist : undefined,
       },
-      hooks_config: { hooks },
+      hooks_config: hooksConfig,
       subagent_policy: {
         ...(existing?.subagent_policy ?? {}),
         enabled: draft.subagents_enabled,
@@ -572,6 +580,7 @@ function ProfileEditor({
   const addHook = () => {
     setDraft((prev) => ({
       ...prev,
+      inherit_org_hooks: false,
       hooks: [
         ...prev.hooks,
         {
@@ -882,14 +891,33 @@ function ProfileEditor({
                 automatically.
               </p>
             </div>
-            <Button type="button" variant="outline" size="sm" disabled={saving} onClick={addHook}>
-              <Plus className="size-3.5" /> Add hook
-            </Button>
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">Inherit organization defaults</span>
+                <SwitchControl
+                  checked={draft.inherit_org_hooks}
+                  disabled={saving}
+                  label="Inherit organization default lifecycle hooks"
+                  onChange={(v) => update("inherit_org_hooks", v)}
+                />
+              </div>
+              {!draft.inherit_org_hooks && (
+                <Button type="button" variant="outline" size="sm" disabled={saving} onClick={addHook}>
+                  <Plus className="size-3.5" /> Add hook
+                </Button>
+              )}
+            </div>
           </div>
           <fieldset disabled={saving} className="space-y-3 p-4 sm:p-5">
-            {draft.hooks.length === 0 ? (
+            {draft.inherit_org_hooks ? (
               <p className="rounded-md border border-dashed border-border px-4 py-5 text-center text-xs text-muted-foreground">
-                No lifecycle hooks configured. Add a hook to connect any memory, audit, or context MCP server.
+                Inheriting organization default lifecycle hooks. Turn off inheritance to override with profile-specific
+                hooks or disable hooks for this profile.
+              </p>
+            ) : draft.hooks.length === 0 ? (
+              <p className="rounded-md border border-dashed border-border px-4 py-5 text-center text-xs text-muted-foreground">
+                Overriding organization defaults with no hooks — lifecycle hooks are disabled for this profile. Add a
+                hook to connect a memory, audit, or context MCP server.
               </p>
             ) : (
               draft.hooks.map((hook, idx) => (

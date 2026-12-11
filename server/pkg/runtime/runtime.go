@@ -53,6 +53,7 @@ const (
 // RuntimeConfig configures Direct-Substrate execution, gateway/control endpoints, and retry bounds.
 type RuntimeConfig struct {
 	Atespace                   string
+	DefaultModelRoute          string // fallback org/deployment model route when profile.ModelRoute is blank
 	GatewayBaseURL             string // e.g. "http://guild-gateway.guild.svc/v1"
 	GatewayMCPURL              string // e.g. "http://guild-gateway.guild.svc/mcp"
 	GatewayHost                string // derived from GatewayBaseURL if empty
@@ -1449,7 +1450,10 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 
 	// Re-apply idempotent session configuration before manual compaction so a
 	// resumed or restarted harness has its model route and persisted session loaded.
-	cfgReq := r.buildConfigureSessionRequest(ctx, orgID, chatID, actorUID, profile, harness, 0)
+	cfgReq, err := r.buildConfigureSessionRequest(ctx, orgID, chatID, actorUID, profile, harness, 0)
+	if err != nil {
+		return nil, fmt.Errorf("configure harness session for compaction: %w", err)
+	}
 	if _, err := client.ConfigureSession(dialCtx, cfgReq); err != nil {
 		return nil, fmt.Errorf("configure harness session for compaction: %w", err)
 	}
@@ -1964,7 +1968,14 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 	dialCtx = r.withTraceMetadata(dialCtx, cmd.ID)
 
-	cfgReq := r.buildConfigureSessionRequest(turnCtx, cmd.OrgID, cmd.ChatID, actorUID, profile, harness, 0)
+	cfgReq, err := r.buildConfigureSessionRequest(turnCtx, cmd.OrgID, cmd.ChatID, actorUID, profile, harness, 0)
+	if err != nil {
+		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
+			Status: "failed", RunStatus: "failed", Failed: true,
+			ErrorMessage: fmt.Sprintf("configure session: %v", err),
+		}, usageAccumulator{})
+		return
+	}
 	cfgResp, err := client.ConfigureSession(dialCtx, cfgReq)
 	if err != nil {
 		r.settleTurn(r.ctx, cmd, profile, actorUID, turnNum, turnOutcome{
@@ -3229,17 +3240,42 @@ func (r *Runtime) provisionEphemeralActor(
 	return handle.UID, handle.Name, nil
 }
 
+func (r *Runtime) resolveEffectiveModelRoute(ctx context.Context, orgID string, profile *ProfileRow) (string, error) {
+	if profile != nil {
+		if mr := strings.TrimSpace(profile.ModelRoute); mr != "" {
+			return mr, nil
+		}
+	}
+	if mr := strings.TrimSpace(r.cfg.DefaultModelRoute); mr != "" {
+		return mr, nil
+	}
+	if r.store != nil {
+		if mr, err := r.store.ResolveOrgDefaultModelRoute(ctx, orgID); err == nil && strings.TrimSpace(mr) != "" {
+			return strings.TrimSpace(mr), nil
+		}
+	}
+	slug := ""
+	if profile != nil {
+		slug = profile.Slug
+	}
+	return "", fmt.Errorf("no model route configured for profile %q or organization; configure an enabled model route in Control Center or set model_route on the profile", slug)
+}
+
 func (r *Runtime) buildConfigureSessionRequest(
 	ctx context.Context,
 	orgID, threadID, sessionID string,
 	profile *ProfileRow,
 	harness *HarnessRow,
 	currentDepth int,
-) *harnesspb.ConfigureSessionRequest {
+) (*harnesspb.ConfigureSessionRequest, error) {
+	effectiveModelRoute, err := r.resolveEffectiveModelRoute(ctx, orgID, profile)
+	if err != nil {
+		return nil, err
+	}
 	protocol := harnesspb.ModelProtocol_MODEL_PROTOCOL_OPENAI_CHAT
 	maxCtx := harness.Capabilities.ContextWindowTokens
-	if r.modelLookup != nil && profile.ModelRoute != "" {
-		if info, err := r.modelLookup(ctx, orgID, profile.ModelRoute); err == nil && info != nil {
+	if r.modelLookup != nil && effectiveModelRoute != "" {
+		if info, err := r.modelLookup(ctx, orgID, effectiveModelRoute); err == nil && info != nil {
 			if info.Protocol != harnesspb.ModelProtocol_MODEL_PROTOCOL_UNSPECIFIED {
 				protocol = info.Protocol
 			}
@@ -3332,7 +3368,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 		OrgId:              orgID,
 		ProfileSlug:        profile.Slug,
 		BaseSystemPrompt:   basePrompt,
-		ModelRoute:         profile.ModelRoute,
+		ModelRoute:         effectiveModelRoute,
 		GatewayBaseUrl:     r.cfg.GatewayBaseURL,
 		ModelProtocol:      protocol,
 		MaxContextTokens:   maxCtx,
@@ -3345,7 +3381,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			MaxConcurrent:   int32(subPol.MaxConcurrent),
 			AllowedProfiles: append([]string(nil), subPol.AllowedProfiles...),
 		},
-	}
+	}, nil
 }
 
 // ============================================================================

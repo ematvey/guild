@@ -360,8 +360,31 @@ func (r *Runtime) persistRunningSubagentCommand(
 	if err != nil {
 		return err
 	}
+	var projectIDPtr, machineIDPtr, machineLabelPtr *string
+	if childCmd.MachineBinding != nil {
+		if pid := strings.TrimSpace(childCmd.MachineBinding.ProjectID); pid != "" {
+			projectIDPtr = &pid
+		}
+		if mid := strings.TrimSpace(childCmd.MachineBinding.MachineID); mid != "" {
+			machineIDPtr = &mid
+		}
+	}
+	if childCmd.ProjectContext != nil {
+		if projectIDPtr == nil && strings.TrimSpace(childCmd.ProjectContext.ID) != "" {
+			pid := strings.TrimSpace(childCmd.ProjectContext.ID)
+			projectIDPtr = &pid
+		}
+		if childCmd.ProjectContext.Machine != nil && strings.TrimSpace(*childCmd.ProjectContext.Machine) != "" {
+			lbl := strings.TrimSpace(*childCmd.ProjectContext.Machine)
+			machineLabelPtr = &lbl
+		}
+	}
 	payloadBytes, err := json.Marshal(runtimeTurnPayload{
 		UserMessage:    childCmd.MemberText,
+		ProjectID:      projectIDPtr,
+		MachineID:      machineIDPtr,
+		MachineLabel:   machineLabelPtr,
+		MachineBinding: childCmd.MachineBinding,
 		Unattended:     childCmd.Unattended,
 		PrincipalKind:  principal.PrincipalKind,
 		PrincipalRole:  principal.Role,
@@ -561,7 +584,13 @@ func (r *Runtime) runSubagentExecution(
 	if len(toolDenylist) > 0 {
 		childProfileCopy.MCPPolicy.ToolDenylist = append([]string(nil), toolDenylist...)
 	}
-	cfgReq := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
+	cfgReq, err := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
+	if err != nil {
+		finishChildCommand("failed")
+		cleanupActor()
+		r.finalizeSubagent(parentTurn, subRun, childCmd, childChatID, profile, harness, handle, "failed", "", fmt.Sprintf("configure subagent session: %v", err), nil, usageAccumulator{})
+		return
+	}
 	if _, err := client.ConfigureSession(dialCtx, cfgReq); err != nil {
 		finishChildCommand("failed")
 		cleanupActor()

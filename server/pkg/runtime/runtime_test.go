@@ -7980,3 +7980,239 @@ func TestSubagentRunsProjectedIntoActivityLedger(t *testing.T) {
 		t.Fatalf("expected failed child conversation runs=1 failed=1, got runs=%d failed=%d", failConv.Runs, failConv.FailedRuns)
 	}
 }
+
+func TestBlankProfileModelRouteResolvesOrgDefaultRoute(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Clear model_route on the default profile so there is no profile-level route.
+	prof := *f.profile
+	prof.ModelRoute = ""
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(blank model_route): %v", err)
+	}
+
+	// 1. With no profile route, no RuntimeConfig.DefaultModelRoute, and no enabled org model_routes:
+	// the turn must fail with an actionable error instead of sending "" to the harness.
+	chatFail, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(fail): %v", err)
+	}
+	cmdFail, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatFail.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn without any route",
+	})
+	if err != nil {
+		t.Fatalf("Submit(fail): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmdFail.ID, chatFail.ID, "failed")
+	f.harnessSrv.mu.Lock()
+	cfgCountAfterFail := len(f.harnessSrv.configs)
+	f.harnessSrv.mu.Unlock()
+	if cfgCountAfterFail != 0 {
+		t.Fatalf("expected ConfigureSession NOT to be called with blank model_route, got %d calls", cfgCountAfterFail)
+	}
+
+	// 2. Seed an enabled Gateway model_route for the org -> blank profile.ModelRoute resolves to it!
+	gwStore := gateway.NewStore(f.pool, make([]byte, 32))
+	if _, err := gwStore.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:              f.orgID,
+		Model:              "org-default-model",
+		Provider:           "openai",
+		Enabled:            true,
+		PricePerMTokInUSD:  1.0,
+		PricePerMTokOutUSD: 2.0,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute: %v", err)
+	}
+
+	chatOK, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(ok): %v", err)
+	}
+	cmdOK, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatOK.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn with org default route",
+	})
+	if err != nil {
+		t.Fatalf("Submit(ok): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmdOK.ID, chatOK.ID, "completed")
+	f.harnessSrv.mu.Lock()
+	var gotRoutes []string
+	for _, cfgReq := range f.harnessSrv.configs {
+		gotRoutes = append(gotRoutes, cfgReq.GetModelRoute())
+	}
+	f.harnessSrv.mu.Unlock()
+	if len(gotRoutes) != 1 || gotRoutes[0] != "org-default-model" {
+		t.Fatalf("expected ConfigureSession to receive resolved org default route %q, got %v", "org-default-model", gotRoutes)
+	}
+}
+
+type staticSubagentMachineResolver struct {
+	actor *machines.ActorIdentity
+}
+
+func (r staticSubagentMachineResolver) ResolveActor(_ context.Context, _, _ string) (*machines.ActorIdentity, error) {
+	return r.actor, nil
+}
+
+func TestSubagentPersistsInheritedMachineBindingForProjectResolution(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	prof := *f.profile
+	prof.SubagentPolicy = runtime.SubagentPolicy{
+		Enabled:         true,
+		MaxDepth:        2,
+		MaxConcurrent:   4,
+		MaxTotalPerTurn: 4,
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	machineID := "machine-subagent-test"
+	projectID := crypto.UUIDv7()
+	folder := "/home/user/workspace/subagent-proj"
+	if _, err := f.pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2::uuid, $3::uuid, 'DEV-BOX')`,
+		machineID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1::uuid, $2::uuid, $3::uuid, 'subagent-proj', $4, $5)`,
+		projectID, f.orgID, f.alice.ID, folder, machineID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, &projectID)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	childReady := make(chan string, 1)
+	releaseChild := make(chan struct{})
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		meta := st.GetMetadata()
+		if meta["subagent_role"] == "coder" {
+			childReady <- meta["subagent_run_id"]
+			<-releaseChild
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq: 1,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "child read project",
+					},
+				},
+			})
+			return nil
+		}
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq: 1,
+			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+					RequestId: "req-coder-proj",
+					Role:      "coder",
+					Prompt:    "inspect project files",
+					Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+				},
+			},
+		})
+		for {
+			fIn, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if u := fIn.GetSubagentUpdate(); u != nil && u.GetTerminal() {
+				break
+			}
+		}
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq: 2,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "parent done",
+				},
+			},
+		})
+		return nil
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "delegate to coder",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	var subRunID string
+	select {
+	case subRunID = <-childReady:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for child subagent to start")
+	}
+
+	// Inspect the running child turn_commands row and verify machine_binding was persisted.
+	var childChatID string
+	var childActorName string
+	var rawBinding []byte
+	if err := f.pool.QueryRow(ctx, `
+		SELECT tc.chat_id::text, ab.actor_name, tc.payload->'machine_binding'
+		FROM turn_commands tc
+		JOIN actor_bindings ab ON ab.subagent_run_id = tc.subagent_run_id AND ab.revoked_at IS NULL
+		WHERE tc.subagent_run_id = $1::uuid AND tc.status = 'running'
+		LIMIT 1
+	`, subRunID).Scan(&childChatID, &childActorName, &rawBinding); err != nil {
+		close(releaseChild)
+		t.Fatalf("query running child turn_command machine_binding: %v", err)
+	}
+	var mb threads.MachineBinding
+	if err := json.Unmarshal(rawBinding, &mb); err != nil {
+		close(releaseChild)
+		t.Fatalf("unmarshal child machine_binding (%s): %v", string(rawBinding), err)
+	}
+	if mb.ProjectID != projectID || mb.MachineID != machineID || mb.FolderPath != folder {
+		close(releaseChild)
+		t.Fatalf("unexpected child machine_binding: got %+v want project=%s machine=%s folder=%s", mb, projectID, machineID, folder)
+	}
+
+	// Call real machines.MCPHandler as the running child actor: project resolution must succeed
+	// (dispatching toward the paired machine and returning offline-machine error, NOT "No active paired-Machine Project").
+	mcpHandler := machines.NewMCPHandler(machines.MCPConfig{
+		Pool:       f.pool,
+		Dispatcher: machines.NewDispatcher(nil, 5*time.Second),
+		Resolver: staticSubagentMachineResolver{actor: &machines.ActorIdentity{
+			AgentNamespace: "guild",
+			AgentName:      childActorName,
+			SessionID:      childChatID,
+		}},
+	})
+	mux := http.NewServeMux()
+	mcpHandler.RegisterRoutes(mux)
+	rpcBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_read","arguments":{"path":"README.md"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/machine-tools", strings.NewReader(rpcBody))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	close(releaseChild)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("machine-tools HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	bodyStr := rec.Body.String()
+	if strings.Contains(bodyStr, "No active paired-Machine Project") {
+		t.Fatalf("child subagent failed to resolve inherited paired-Machine Project: %s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, "offline") {
+		t.Fatalf("expected resolved project to proceed to machine dispatch (offline in test), got: %s", bodyStr)
+	}
+
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+}

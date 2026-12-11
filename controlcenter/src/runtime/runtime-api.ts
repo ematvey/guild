@@ -106,7 +106,7 @@ export interface UpsertProfileInput {
   system_prompt: string;
   mcp_policy?: MCPPolicy;
   egress_profile?: EgressProfileConfig;
-  hooks_config?: HooksConfig;
+  hooks_config?: HooksConfig | null;
   subagent_policy: SubagentPolicy;
   allowed_roles: string[];
   available_in_work: boolean;

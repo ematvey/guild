@@ -587,6 +587,7 @@ func NewApp(
 
 	rtCfg := runtime.RuntimeConfig{
 		Atespace:                cfg.Substrate.Atespace,
+		DefaultModelRoute:       strings.TrimSpace(cfg.Substrate.DefaultModelRoute),
 		GatewayBaseURL:          gwBaseURL,
 		GatewayMCPURL:           gwMCPURL,
 		GatewayHost:             gwHost,

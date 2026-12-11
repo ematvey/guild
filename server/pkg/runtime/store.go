@@ -787,6 +787,41 @@ func (s *Store) EnsureDefaultProfile(ctx context.Context, orgID string, def Prof
 	return s.UpsertProfile(ctx, def)
 }
 
+// ResolveOrgDefaultModelRoute resolves the fallback model route for orgID when a Profile
+// leaves model_route blank ("leave blank for org default"). It checks:
+//  1. A non-empty model_route on the org's default thread Profile (if set),
+//  2. The first enabled Gateway route in model_routes ordered by model ASC.
+func (s *Store) ResolveOrgDefaultModelRoute(ctx context.Context, orgID string) (string, error) {
+	if s == nil || s.pool == nil || !crypto.IsUUID(orgID) {
+		return "", nil
+	}
+	var route string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(model_route, '')
+		FROM profiles
+		WHERE org_id = $1::uuid AND is_default_thread = true AND btrim(COALESCE(model_route, '')) <> ''
+		ORDER BY created_at ASC
+		LIMIT 1
+	`, orgID).Scan(&route)
+	if err == nil && strings.TrimSpace(route) != "" {
+		return strings.TrimSpace(route), nil
+	}
+	err = s.pool.QueryRow(ctx, `
+		SELECT model
+		FROM model_routes
+		WHERE org_id = $1::uuid AND enabled = true AND btrim(model) <> ''
+		ORDER BY model ASC
+		LIMIT 1
+	`, orgID).Scan(&route)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(route), nil
+}
+
 // ============================================================================
 // 3. Actor Bindings CRUD
 // ============================================================================
