@@ -1142,7 +1142,7 @@ export function ConnectionsPage() {
           items: filtered.filter((c) => isPersonalCapable(c) && c.required),
         },
         {
-          label: "Personal integrations",
+          label: "Optional personal integrations",
           items: filtered.filter((c) => isPersonalCapable(c) && !c.required),
         },
         {

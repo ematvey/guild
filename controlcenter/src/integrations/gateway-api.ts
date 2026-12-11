@@ -99,6 +99,8 @@ export interface MemberAuthConfig {
   allowed_roles: string[];
   effective_roles: string[];
   oauth_config: OAuthClientConfig;
+  token_header?: string;
+  token_prefix?: string;
   required_teams: string[];
   secret_keys: string[];
 }
@@ -111,6 +113,8 @@ export interface MemberAuthInput {
   audience_mode: AudienceMode;
   allowed_roles: string[];
   oauth_config?: OAuthClientConfig;
+  token_header?: string;
+  token_prefix?: string;
   required_teams: string[];
   secrets?: Record<string, string>;
 }

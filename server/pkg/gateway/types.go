@@ -96,6 +96,8 @@ type MemberAuthConfig struct {
 	AllowedRoles   []string          `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
 	EffectiveRoles []string          `json:"effective_roles"` // computed: AllowedRoles or default mcp:<slug>:personal
 	OAuthConfig    OAuthClientConfig `json:"oauth_config"`
+	TokenHeader    string            `json:"token_header,omitempty"` // custom HTTP header for personal_token (default "Authorization")
+	TokenPrefix    *string           `json:"token_prefix,omitempty"` // custom value prefix for personal_token (default "Bearer " for Authorization, "" for custom header)
 	RequiredTeams  []string          `json:"required_teams"`
 	SecretKeys     []string          `json:"secret_keys"` // names only (e.g. "oauth_client_secret"), never values
 }

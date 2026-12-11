@@ -647,6 +647,8 @@ export function ConnectionsTab({
   const [maRolesText, setMaRolesText] = useState((ma?.allowed_roles ?? []).join(", "));
   const [maRequiredTeams, setMaRequiredTeams] = useState<string[]>(ma?.required_teams ?? []);
   const [maUrlOverride, setMaUrlOverride] = useState(ma?.url_override ?? "");
+  const [maTokenHeader, setMaTokenHeader] = useState(ma?.token_header ?? "");
+  const [maTokenPrefix, setMaTokenPrefix] = useState(ma?.token_prefix ?? "");
   const [oauthClientId, setOauthClientId] = useState(ma?.oauth_config?.client_id ?? "");
   const [oauthClientSecret, setOauthClientSecret] = useState("");
   const [oauthScopes, setOauthScopes] = useState((ma?.oauth_config?.scopes ?? []).join(" "));
@@ -673,6 +675,8 @@ export function ConnectionsTab({
     setMaRolesText((nextMa?.allowed_roles ?? []).join(", "));
     setMaRequiredTeams(nextMa?.required_teams ?? []);
     setMaUrlOverride(nextMa?.url_override ?? "");
+    setMaTokenHeader(nextMa?.token_header ?? "");
+    setMaTokenPrefix(nextMa?.token_prefix ?? "");
     setOauthClientId(nextMa?.oauth_config?.client_id ?? "");
     setOauthScopes((nextMa?.oauth_config?.scopes ?? []).join(" "));
     setOauthAuthUrl(nextMa?.oauth_config?.authorization_url ?? "");
@@ -762,6 +766,11 @@ export function ConnectionsTab({
           audience_mode: maAudienceMode,
           allowed_roles: maAudienceMode === "roles" ? parseRolesInput(maRolesText) : [],
           required_teams: maRequiredTeams,
+          token_header: maMethod === "personal_token" ? maTokenHeader.trim() || undefined : undefined,
+          token_prefix:
+            maMethod === "personal_token" && (maTokenHeader.trim() !== "" || maTokenPrefix !== "")
+              ? maTokenPrefix
+              : undefined,
           oauth_config:
             maMethod === "personal_token"
               ? {}
@@ -1044,9 +1053,35 @@ export function ConnectionsTab({
               )}
 
               {maMethod === "personal_token" && (
-                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
-                  <Info className="mt-0.5 size-3.5 shrink-0" />
-                  <span>{MEMBER_AUTH_GUIDANCE.personal_token}</span>
+                <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3.5">
+                  <div className="flex items-start gap-2 text-xs text-muted-foreground">
+                    <Info className="mt-0.5 size-3.5 shrink-0" />
+                    <span>{MEMBER_AUTH_GUIDANCE.personal_token}</span>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field
+                      label="Token header name (optional)"
+                      hint="Defaults to Authorization. Use e.g. x-posthog-upstream-token for custom gateways."
+                    >
+                      <Input
+                        value={maTokenHeader}
+                        onChange={(e) => setMaTokenHeader(e.target.value)}
+                        placeholder="Authorization"
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                    <Field
+                      label="Token value prefix (optional)"
+                      hint="Defaults to 'Bearer ' for Authorization, or empty for custom headers."
+                    >
+                      <Input
+                        value={maTokenPrefix}
+                        onChange={(e) => setMaTokenPrefix(e.target.value)}
+                        placeholder={maTokenHeader.trim() ? "(none)" : "Bearer "}
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                  </div>
                 </div>
               )}
 

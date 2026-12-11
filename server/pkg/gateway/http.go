@@ -630,29 +630,48 @@ func (s *Server) handleSaveMemberToken(w http.ResponseWriter, r *http.Request, c
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
 	}
-	headers := body.Headers
-	if headers == nil {
-		headers = map[string]string{}
-	}
-	if body.Token != "" && headers["Authorization"] == "" {
-		headers["Authorization"] = "Bearer " + strings.TrimSpace(body.Token)
-	}
-	if len(headers) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "bad_request", "token or headers required")
-		return
-	}
 	slug := r.PathValue("slug")
-	if it, ierr := s.store.CachedIntegration(r.Context(), c.OrgID, slug); ierr == nil && it != nil {
+	var it *IntegrationRow
+	if loaded, ierr := s.store.CachedIntegration(r.Context(), c.OrgID, slug); ierr == nil && loaded != nil {
+		it = loaded
 		if !integrationAllowsMemberAuth(it) {
 			writeJSONError(w, http.StatusBadRequest, "bad_request", "This integration only supports shared organization connections")
 			return
 		}
 	}
+	headers := body.Headers
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	if tok := strings.TrimSpace(body.Token); tok != "" {
+		hdrName := "Authorization"
+		hdrPrefix := "Bearer "
+		if it != nil {
+			if customHdr := strings.TrimSpace(it.MemberAuth.TokenHeader); customHdr != "" {
+				hdrName = customHdr
+				if strings.EqualFold(hdrName, "Authorization") {
+					hdrPrefix = "Bearer "
+				} else {
+					hdrPrefix = ""
+				}
+			}
+			if it.MemberAuth.TokenPrefix != nil {
+				hdrPrefix = *it.MemberAuth.TokenPrefix
+			}
+		}
+		if headers[hdrName] == "" {
+			headers[hdrName] = hdrPrefix + tok
+		}
+	}
+	if len(headers) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "token or headers required")
+		return
+	}
 	if err := s.store.UpsertMemberConnection(r.Context(), c.OrgID, c.UserID, slug, "connected", body.AccountLabel, "", nil, headers); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if it, ierr := s.store.CachedIntegration(r.Context(), c.OrgID, slug); ierr == nil && it != nil && it.MemberAuth.Enabled {
+	if it != nil && it.MemberAuth.Enabled {
 		probeCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		_, _ = s.mcp.ProbeMemberConnection(probeCtx, it, c)
 		cancel()

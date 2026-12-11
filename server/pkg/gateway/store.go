@@ -380,6 +380,13 @@ func scanIntegration(sc scanner) (*IntegrationRow, error) {
 	if len(cfgRaw) > 0 {
 		_ = json.Unmarshal(cfgRaw, &r.Config)
 	}
+	if hdr, ok := r.Config["member_token_header"].(string); ok && strings.TrimSpace(hdr) != "" {
+		r.MemberAuth.TokenHeader = strings.TrimSpace(hdr)
+	}
+	if pfx, ok := r.Config["member_token_prefix"].(string); ok {
+		p := pfx
+		r.MemberAuth.TokenPrefix = &p
+	}
 	if len(oauthRaw) > 0 {
 		_ = json.Unmarshal(oauthRaw, &r.OAuthConfig)
 	}
@@ -500,6 +507,8 @@ type MemberAuthInput struct {
 	AudienceMode  string             `json:"audience_mode"`  // "org" | "roles" | "admins"
 	AllowedRoles  []string           `json:"allowed_roles"`
 	OAuthConfig   *OAuthClientConfig `json:"oauth_config,omitempty"`
+	TokenHeader   string             `json:"token_header,omitempty"`
+	TokenPrefix   *string            `json:"token_prefix,omitempty"`
 	RequiredTeams []string           `json:"required_teams"`
 	Secrets       map[string]string  `json:"secrets"` // write-only (e.g. "oauth_client_secret"); "__delete__" deletes
 }
@@ -746,6 +755,16 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 		}
 		if maMethod == "oauth_static" {
 			in.OAuthConfig.StaticOAuthRequired = true
+		}
+		if hdr := strings.TrimSpace(in.MemberAuth.TokenHeader); hdr != "" {
+			in.Config["member_token_header"] = hdr
+		} else {
+			delete(in.Config, "member_token_header")
+		}
+		if in.MemberAuth.TokenPrefix != nil {
+			in.Config["member_token_prefix"] = *in.MemberAuth.TokenPrefix
+		} else {
+			delete(in.Config, "member_token_prefix")
 		}
 		memberSecrets = in.MemberAuth.Secrets
 	} else if dbMode == "per_user_oauth" {

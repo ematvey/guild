@@ -2282,4 +2282,53 @@ func TestIntegrationCapabilityMatrixAndEnforcement(t *testing.T) {
 			}
 		}
 	}
+
+	// Custom personal_token header mapping (e.g. self-hosted PostHog via OpenAPI gateway using x-posthog-upstream-token).
+	var gotHeader string
+	customHdrMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("x-posthog-upstream-token")
+		if gotHeader != "phx_alice_secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "ph", "version": "1.0"}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": []map[string]any{{"name": "list_insights", "description": "List insights", "inputSchema": map[string]any{"type": "object"}}}},
+			})
+		}
+	}))
+	defer customHdrMCP.Close()
+
+	st, body = doJSON(http.MethodPut, "/api/v1/gateway/integrations/posthog", adminJWT, map[string]any{
+		"kind": "posthog-self-hosted", "label": "PostHog", "url": customHdrMCP.URL, "enabled": true,
+		"member_auth": map[string]any{
+			"enabled": true, "method": "personal_token", "ceiling": "read", "audience_mode": "org",
+			"token_header": "x-posthog-upstream-token", "token_prefix": "",
+		},
+	})
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 for posthog-self-hosted custom header, got %d (%v)", st, body)
+	}
+	st, body = doJSON(http.MethodPost, "/api/v1/gateway/connections/posthog/token", aliceJWT, map[string]any{
+		"token": "phx_alice_secret", "account_label": "Alice PostHog",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 saving personal token with custom header, got %d (%v)", st, body)
+	}
+	if gotHeader != "phx_alice_secret" {
+		t.Fatalf("expected upstream x-posthog-upstream-token='phx_alice_secret' (no Bearer prefix), got %q", gotHeader)
+	}
 }
