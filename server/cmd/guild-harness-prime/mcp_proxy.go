@@ -138,6 +138,9 @@ func (p *mcpHeaderProxy) dispatch(w http.ResponseWriter, r *http.Request) {
 				if th.Tracestate != "" {
 					pr.Out.Header.Set("tracestate", th.Tracestate)
 				}
+				if th.RunID != "" {
+					pr.Out.Header.Set("X-Guild-Run-Id", th.RunID)
+				}
 			}
 		},
 	}

@@ -46,6 +46,7 @@ type modelUsage struct {
 type traceHeaders struct {
 	Traceparent string
 	Tracestate  string
+	RunID       string
 }
 
 // modelTurn scopes dynamic per-turn instructions, W3C trace headers, and usage
@@ -233,6 +234,9 @@ func (p *modelContextProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				if turn.trace.Tracestate != "" {
 					pr.Out.Header.Set("tracestate", turn.trace.Tracestate)
+				}
+				if turn.trace.RunID != "" {
+					pr.Out.Header.Set("X-Guild-Run-Id", turn.trace.RunID)
 				}
 			}
 		},

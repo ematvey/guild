@@ -10595,3 +10595,207 @@ func TestRecoveryReplaysConsumedApprovalDecisionToHarness(t *testing.T) {
 		t.Fatal("expected recovery to replay ApprovalDecision even though dispatch_approvals.consumed_at was already set")
 	}
 }
+
+func TestDelayedGatewayUsageBindsToIssuingRunWhenNextTurnRunning(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	seenRunIDHeaders := make(map[string]string)
+	turn2Running := make(chan struct{})
+	releaseTurn2 := make(chan struct{})
+	var turn2Once sync.Once
+	var turnCount atomic.Int32
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		n := turnCount.Add(1)
+		if md, ok := metadata.FromIncomingContext(stream.Context()); ok {
+			if vals := md.Get("x-guild-run-id"); len(vals) > 0 {
+				mu.Lock()
+				seenRunIDHeaders[st.GetTurnId()] = vals[0]
+				mu.Unlock()
+			}
+		}
+		if n == 1 {
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{InputTokens: 120, OutputTokens: 30, Model: "gpt-5"},
+				},
+			})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "turn 1 reply"},
+				},
+			})
+		}
+		if n == 2 {
+			turn2Once.Do(func() { close(turn2Running) })
+			<-releaseTurn2
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_UsageReport{
+					UsageReport: &harnesspb.UsageReport{InputTokens: 200, OutputTokens: 50, Model: "gpt-5"},
+				},
+			})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "turn 2 reply"},
+				},
+			})
+		}
+		// Turn on otherChat for spoofed run-id check.
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_UsageReport{
+				UsageReport: &harnesspb.UsageReport{InputTokens: 77, OutputTokens: 11, Model: "gpt-5"},
+			},
+		})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "other chat reply"},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	// Turn 1 settles first (writing substrate:<cmd1.ID> fallback row).
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 1",
+	})
+	if err != nil {
+		t.Fatalf("Submit(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	// Turn 2 is already running on the SAME chat before Turn 1's delayed gateway usage commits!
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn 2",
+	})
+	if err != nil {
+		t.Fatalf("Submit(2): %v", err)
+	}
+	select {
+	case <-turn2Running:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn 2 to enter running state")
+	}
+
+	// Verify Runtime propagated x-guild-run-id on gRPC metadata for both turns.
+	mu.Lock()
+	gotRun1, gotRun2 := seenRunIDHeaders[cmd1.ID], seenRunIDHeaders[cmd2.ID]
+	mu.Unlock()
+	if gotRun1 != cmd1.ID || gotRun2 != cmd2.ID {
+		t.Fatalf("expected x-guild-run-id metadata %s/%s, got %q/%q", cmd1.ID, cmd2.ID, gotRun1, gotRun2)
+	}
+
+	// Also seed a separate chat's run to verify cross-thread spoofed X-Guild-Run-Id is rejected.
+	otherChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(other): %v", err)
+	}
+	otherCmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, otherChat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "other chat turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit(other): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, otherCmd.ID, otherChat.ID, "completed")
+
+	// Now Turn 1's delayed gateway usage commits with X-Guild-Run-Id == cmd1.ID while Turn 2 is running.
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
+	gwStore := gateway.NewStore(f.pool, masterKey)
+	in1, out1 := int64(120), int64(30)
+	cost1 := 0.0025
+	if err := gwStore.RecordLLMUsageForChatRun(ctx, f.orgID, f.alice.ID, chat.ID, cmd1.ID, "openai", "gpt-5", &in1, &out1, nil, nil, &cost1); err != nil {
+		t.Fatalf("RecordLLMUsageForChatRun(turn1): %v", err)
+	}
+
+	// Verify Turn 1's substrate fallback row was replaced by ONE gateway row bound strictly to cmd1.ID,
+	// and Turn 2 has 0 usage rows attached.
+	var turn1SubCount, turn1GwCount, turn2GwCount int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT
+		  COUNT(*) FILTER (WHERE execution_key = $3),
+		  COUNT(*) FILTER (WHERE source = 'gateway' AND run_id = $4::uuid),
+		  COUNT(*) FILTER (WHERE source = 'gateway' AND run_id = $5::uuid)
+		FROM usage_events
+		WHERE org_id = $1::uuid AND chat_id = $2::uuid
+	`, f.orgID, chat.ID, "substrate:"+cmd1.ID, cmd1.ID, cmd2.ID).Scan(&turn1SubCount, &turn1GwCount, &turn2GwCount); err != nil {
+		t.Fatalf("query turn1/turn2 usage: %v", err)
+	}
+	if turn1SubCount != 0 || turn1GwCount != 1 || turn2GwCount != 0 {
+		t.Fatalf("expected turn1 fallback=0 gateway=1 and turn2 gateway=0, got %d/%d/%d", turn1SubCount, turn1GwCount, turn2GwCount)
+	}
+
+	// Release Turn 2 -> Turn 2 settles with its own substrate fallback row (NOT suppressed by Turn 1's late gateway row!),
+	// then Turn 2's gateway commit replaces substrate:<cmd2.ID>.
+	close(releaseTurn2)
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chat.ID, "completed")
+
+	var turn2SubBefore int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM usage_events WHERE org_id = $1::uuid AND execution_key = $2`,
+		f.orgID, "substrate:"+cmd2.ID,
+	).Scan(&turn2SubBefore); err != nil {
+		t.Fatalf("query turn2 fallback before gw: %v", err)
+	}
+	if turn2SubBefore != 1 {
+		t.Fatalf("expected Turn 2 to write its own fallback row despite Turn 1's late gateway row, got %d", turn2SubBefore)
+	}
+
+	in2, out2 := int64(200), int64(50)
+	cost2 := 0.004
+	if err := gwStore.RecordLLMUsageForChatRun(ctx, f.orgID, f.alice.ID, chat.ID, cmd2.ID, "openai", "gpt-5", &in2, &out2, nil, nil, &cost2); err != nil {
+		t.Fatalf("RecordLLMUsageForChatRun(turn2): %v", err)
+	}
+
+	var turn2SubAfter, turn2GwAfter int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT
+		  COUNT(*) FILTER (WHERE execution_key = $3),
+		  COUNT(*) FILTER (WHERE source = 'gateway' AND run_id = $4::uuid AND input_tokens = 200 AND output_tokens = 50)
+		FROM usage_events
+		WHERE org_id = $1::uuid AND chat_id = $2::uuid
+	`, f.orgID, chat.ID, "substrate:"+cmd2.ID, cmd2.ID).Scan(&turn2SubAfter, &turn2GwAfter); err != nil {
+		t.Fatalf("query turn2 after gw: %v", err)
+	}
+	if turn2SubAfter != 0 || turn2GwAfter != 1 {
+		t.Fatalf("expected Turn 2 fallback=0 and gateway=1 (200/50), got %d/%d", turn2SubAfter, turn2GwAfter)
+	}
+
+	// Spoofed X-Guild-Run-Id pointing to otherChat's run must NOT bind to otherCmd or delete otherChat's fallback row.
+	if err := gwStore.RecordLLMUsageForChatRun(ctx, f.orgID, f.alice.ID, chat.ID, otherCmd.ID, "openai", "gpt-5", &in1, &out1, nil, nil, &cost1); err != nil {
+		t.Fatalf("RecordLLMUsageForChatRun(spoofed): %v", err)
+	}
+	var otherSubCount, otherGwCount int
+	if err := f.pool.QueryRow(ctx, `
+		SELECT
+		  COUNT(*) FILTER (WHERE execution_key = $2),
+		  COUNT(*) FILTER (WHERE source = 'gateway' AND run_id = $3::uuid)
+		FROM usage_events
+		WHERE org_id = $1::uuid
+	`, f.orgID, "substrate:"+otherCmd.ID, otherCmd.ID).Scan(&otherSubCount, &otherGwCount); err != nil {
+		t.Fatalf("query spoofed check: %v", err)
+	}
+	if otherSubCount != 1 || otherGwCount != 0 {
+		t.Fatalf("spoofed X-Guild-Run-Id must not touch otherChat run: fallback=%d gw=%d", otherSubCount, otherGwCount)
+	}
+}

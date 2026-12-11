@@ -342,8 +342,7 @@ func (s *Store) EnsureWorkloadUser(ctx context.Context, orgID, issuer, subject, 
 		}
 	}
 	id := crypto.UUIDv7()
-	hash := crypto.SHA256HexString(issuer + "\x00" + subject)
-	email := fmt.Sprintf("workload-%s@workload.invalid", hash[:16])
+	email := fmt.Sprintf("workload-%s@workload.invalid", id)
 	label := strings.TrimSpace(displayName)
 	if label == "" {
 		label = "Workload"

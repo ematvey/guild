@@ -2890,7 +2890,21 @@ func (s *Store) RecordLLMUsageForChat(
 	inTok, outTok, reasoningTok, cachedTok *int64,
 	costUSD *float64,
 ) error {
+	return s.RecordLLMUsageForChatRun(ctx, orgID, userID, chatID, "", provider, model, inTok, outTok, reasoningTok, cachedTok, costUSD)
+}
+
+// RecordLLMUsageForChatRun records one authoritative LLM request usage and cost row in PostgreSQL.
+// When requestedRunID is provided (via X-Guild-Run-Id), it validates that the run belongs to the
+// authenticated caller's (org_id, chat_id) and binds usage + `substrate:<runID>` deduplication
+// strictly to that issuing run rather than whatever later turn may already be running on the chat.
+func (s *Store) RecordLLMUsageForChatRun(
+	ctx context.Context,
+	orgID, userID, chatID, requestedRunID, provider, model string,
+	inTok, outTok, reasoningTok, cachedTok *int64,
+	costUSD *float64,
+) error {
 	tokenKnown := inTok != nil || outTok != nil
+	requestedRunID = strings.TrimSpace(requestedRunID)
 	var teamID *string
 	if crypto.IsUUID(userID) && crypto.IsUUID(orgID) {
 		var resolvedTeamID string
@@ -2923,49 +2937,68 @@ func (s *Store) RecordLLMUsageForChat(
 				return err
 			}
 			if crypto.IsUUID(orgID) {
-				var activeRunID string
-				if err := tx.QueryRow(ctx, `
-					SELECT id::text
-					FROM agent_runs
-					WHERE org_id = $1::uuid
-					  AND chat_id = $2::uuid
-					  AND status IN ('running', 'queued')
-					ORDER BY created_at DESC, id DESC
-					LIMIT 1
-				`, orgID, *chatPtr).Scan(&activeRunID); err == nil && activeRunID != "" {
-					runPtr = &activeRunID
-				}
-				// If turn settlement already completed ahead of this gateway commit,
-				// locate the recently-settled run carrying a substrate fallback row (or most recent run).
-				if runPtr == nil {
-					var settledFallbackRunID string
-					if err := tx.QueryRow(ctx, `
-						SELECT ar.id::text
-						FROM agent_runs ar
-						JOIN usage_events ue
-						  ON ue.org_id = ar.org_id
-						 AND ue.execution_key = 'substrate:' || ar.id::text
-						WHERE ar.org_id = $1::uuid
-						  AND ar.chat_id = $2::uuid
-						  AND ue.created_at >= now() - interval '60 seconds'
-						ORDER BY ue.created_at DESC, ar.created_at DESC
-						LIMIT 1
-					`, orgID, *chatPtr).Scan(&settledFallbackRunID); err == nil && settledFallbackRunID != "" {
-						runPtr = &settledFallbackRunID
+				if requestedRunID != "" {
+					// Validate caller-supplied X-Guild-Run-Id against this exact (org_id, chat_id)
+					// so a caller cannot spoof another org/thread's run and late commits for turn N
+					// never misattribute to turn N+1.
+					if crypto.IsUUID(requestedRunID) {
+						var validatedRunID string
+						if err := tx.QueryRow(ctx, `
+							SELECT id::text FROM agent_runs
+							WHERE id = $1::uuid AND org_id = $2::uuid AND chat_id = $3::uuid
+							UNION ALL
+							SELECT id::text FROM turn_commands
+							WHERE id = $1::uuid AND org_id = $2::uuid AND chat_id = $3::uuid
+							LIMIT 1
+						`, requestedRunID, orgID, *chatPtr).Scan(&validatedRunID); err == nil && validatedRunID != "" {
+							runPtr = &validatedRunID
+						}
 					}
-				}
-				if runPtr == nil {
-					var recentRunID string
+				} else {
+					var activeRunID string
 					if err := tx.QueryRow(ctx, `
 						SELECT id::text
 						FROM agent_runs
 						WHERE org_id = $1::uuid
 						  AND chat_id = $2::uuid
-						  AND created_at >= now() - interval '60 seconds'
+						  AND status IN ('running', 'queued')
 						ORDER BY created_at DESC, id DESC
 						LIMIT 1
-					`, orgID, *chatPtr).Scan(&recentRunID); err == nil && recentRunID != "" {
-						runPtr = &recentRunID
+					`, orgID, *chatPtr).Scan(&activeRunID); err == nil && activeRunID != "" {
+						runPtr = &activeRunID
+					}
+					// If turn settlement already completed ahead of this gateway commit,
+					// locate the recently-settled run carrying a substrate fallback row (or most recent run).
+					if runPtr == nil {
+						var settledFallbackRunID string
+						if err := tx.QueryRow(ctx, `
+							SELECT ar.id::text
+							FROM agent_runs ar
+							JOIN usage_events ue
+							  ON ue.org_id = ar.org_id
+							 AND ue.execution_key = 'substrate:' || ar.id::text
+							WHERE ar.org_id = $1::uuid
+							  AND ar.chat_id = $2::uuid
+							  AND ue.created_at >= now() - interval '60 seconds'
+							ORDER BY ue.created_at DESC, ar.created_at DESC
+							LIMIT 1
+						`, orgID, *chatPtr).Scan(&settledFallbackRunID); err == nil && settledFallbackRunID != "" {
+							runPtr = &settledFallbackRunID
+						}
+					}
+					if runPtr == nil {
+						var recentRunID string
+						if err := tx.QueryRow(ctx, `
+							SELECT id::text
+							FROM agent_runs
+							WHERE org_id = $1::uuid
+							  AND chat_id = $2::uuid
+							  AND created_at >= now() - interval '60 seconds'
+							ORDER BY created_at DESC, id DESC
+							LIMIT 1
+						`, orgID, *chatPtr).Scan(&recentRunID); err == nil && recentRunID != "" {
+							runPtr = &recentRunID
+						}
 					}
 				}
 				if runPtr != nil && *runPtr != "" {

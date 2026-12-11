@@ -35,6 +35,7 @@ import (
 type capturedLLMReq struct {
 	Auth        string
 	Traceparent string
+	RunID       string
 	Model       string
 	Stream      bool
 	Messages    []map[string]any
@@ -71,6 +72,7 @@ func newMockLLMServer(t *testing.T, handlers ...mockLLMHandler) *mockLLMServer {
 		capReq := capturedLLMReq{
 			Auth:        r.Header.Get("Authorization"),
 			Traceparent: r.Header.Get("traceparent"),
+			RunID:       r.Header.Get("X-Guild-Run-Id"),
 			Model:       body.Model,
 			Stream:      body.Stream,
 			Messages:    body.Messages,
@@ -738,8 +740,8 @@ func TestMultiTurnStreamingMCPAndInstructions(t *testing.T) {
 	if len(llmCalls) != 3 {
 		t.Fatalf("expected 3 LLM calls, got %d", len(llmCalls))
 	}
-	if llmCalls[0].Auth != "placeholder" || llmCalls[0].Traceparent == "" {
-		t.Fatalf("expected auth & traceparent on LLM call: %+v", llmCalls[0])
+	if llmCalls[0].Auth != "placeholder" || llmCalls[0].Traceparent == "" || llmCalls[0].RunID != "turn-1" {
+		t.Fatalf("expected auth, traceparent & X-Guild-Run-Id=turn-1 on LLM call: %+v", llmCalls[0])
 	}
 	// Check turn 1 system prompt has instructions and user msg has both attachments.
 	sys1, _ := llmCalls[0].Messages[0]["content"].(string)

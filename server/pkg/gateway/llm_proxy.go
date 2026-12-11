@@ -83,6 +83,7 @@ func (p *LLMProxy) HandleModels(w http.ResponseWriter, r *http.Request, caller *
 // HandleProxy routes OpenAI/Anthropic model inference requests through the configured provider,
 // translating OpenAI Chat Completions <-> Anthropic Messages when caller and provider protocols differ.
 func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *CallerIdentity, endpointPath string) {
+	requestedRunID := strings.TrimSpace(r.Header.Get("X-Guild-Run-Id"))
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
@@ -263,7 +264,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 			_, _ = w.Write(respBytes)
 			usage = extractUsageFromJSON(respBytes)
 		}
-		p.recordUsage(r.Context(), caller, route, usage)
+		p.recordUsage(r.Context(), caller, route, requestedRunID, usage)
 		return
 	}
 
@@ -314,7 +315,7 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 			}
 		}
 	}
-	p.recordUsage(r.Context(), caller, route, usage)
+	p.recordUsage(r.Context(), caller, route, requestedRunID, usage)
 }
 
 func isUsageOnlyOpenAIChunk(raw []byte) bool {
@@ -336,7 +337,7 @@ func isUsageOnlyOpenAIChunk(raw []byte) bool {
 	return true
 }
 
-func (p *LLMProxy) recordUsage(ctx context.Context, caller *CallerIdentity, route *LLMModelRouteRow, usage llmUsageCounts) {
+func (p *LLMProxy) recordUsage(ctx context.Context, caller *CallerIdentity, route *LLMModelRouteRow, requestedRunID string, usage llmUsageCounts) {
 	var cost *float64
 	if usage.InputTokens != nil || usage.OutputTokens != nil {
 		var inVal, outVal float64
@@ -349,9 +350,9 @@ func (p *LLMProxy) recordUsage(ctx context.Context, caller *CallerIdentity, rout
 		c := (inVal/1_000_000.0)*route.PricePerMTokInUSD + (outVal/1_000_000.0)*route.PricePerMTokOutUSD
 		cost = &c
 	}
-	_ = p.store.RecordLLMUsageForChat(
+	_ = p.store.RecordLLMUsageForChatRun(
 		context.WithoutCancel(ctx),
-		caller.OrgID, caller.UserID, caller.ChatID, route.Provider, route.Model,
+		caller.OrgID, caller.UserID, caller.ChatID, requestedRunID, route.Provider, route.Model,
 		usage.InputTokens, usage.OutputTokens, usage.ReasoningTokens, usage.CachedTokens,
 		cost,
 	)

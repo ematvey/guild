@@ -3993,7 +3993,7 @@ func (r *Runtime) settleTurnWithStart(
 					  AND source = 'gateway'
 					  AND (
 					    run_id = $2::uuid
-					    OR (chat_id = $3::uuid AND created_at >= $4)
+					    OR (run_id IS NULL AND chat_id = $3::uuid AND created_at >= $4)
 					  )
 				`, cmd.OrgID, *runIDPtr, cmd.ChatID, turnStartedAt).Scan(&gatewayUsageCount)
 			} else {
@@ -4407,11 +4407,17 @@ func (r *Runtime) traceparentFor(runID string) string {
 }
 
 func (r *Runtime) withTraceMetadata(ctx context.Context, runID string) context.Context {
-	tp := r.traceparentFor(runID)
-	if tp == "" {
+	var pairs []string
+	if tp := r.traceparentFor(runID); tp != "" {
+		pairs = append(pairs, "traceparent", tp)
+	}
+	if trimmed := strings.TrimSpace(runID); trimmed != "" {
+		pairs = append(pairs, "x-guild-run-id", trimmed)
+	}
+	if len(pairs) == 0 {
 		return ctx
 	}
-	return metadata.AppendToOutgoingContext(ctx, "traceparent", tp)
+	return metadata.AppendToOutgoingContext(ctx, pairs...)
 }
 
 func (r *Runtime) maybeNameThread(cmd *AdmittedTurn) {

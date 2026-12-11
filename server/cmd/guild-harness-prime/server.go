@@ -742,6 +742,9 @@ func extractTraceHeaders(ctx context.Context) traceHeaders {
 	if vals := md.Get("tracestate"); len(vals) > 0 {
 		out.Tracestate = strings.TrimSpace(vals[0])
 	}
+	if vals := md.Get("x-guild-run-id"); len(vals) > 0 {
+		out.RunID = strings.TrimSpace(vals[0])
+	}
 	return out
 }
 

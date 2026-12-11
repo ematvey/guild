@@ -297,6 +297,12 @@ func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.Client
 			turnID = "turn-" + uuid.NewString()
 		}
 		resumeAfterSeq = st.GetResumeAfterSeq()
+		if traceHeaders["X-Guild-Run-Id"] == "" && turnID != "" {
+			if traceHeaders == nil {
+				traceHeaders = make(map[string]string, 1)
+			}
+			traceHeaders["X-Guild-Run-Id"] = turnID
+		}
 		turn, replayedDisk = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
 			s.executeTurn(t, st, traceHeaders)
 		})
@@ -308,6 +314,12 @@ func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.Client
 			turnID = "compact-" + uuid.NewString()
 		}
 		resumeAfterSeq = cs.GetResumeAfterSeq()
+		if traceHeaders["X-Guild-Run-Id"] == "" && turnID != "" {
+			if traceHeaders == nil {
+				traceHeaders = make(map[string]string, 1)
+			}
+			traceHeaders["X-Guild-Run-Id"] = turnID
+		}
 		turn, replayedDisk = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
 			s.executeCompaction(t, cs, traceHeaders)
 		})
@@ -2509,12 +2521,15 @@ func extractTraceHeaders(ctx context.Context) map[string]string {
 	if !ok {
 		return nil
 	}
-	out := make(map[string]string, 2)
+	out := make(map[string]string, 3)
 	if vals := md.Get("traceparent"); len(vals) > 0 && vals[0] != "" {
 		out["traceparent"] = vals[0]
 	}
 	if vals := md.Get("tracestate"); len(vals) > 0 && vals[0] != "" {
 		out["tracestate"] = vals[0]
+	}
+	if vals := md.Get("x-guild-run-id"); len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+		out["X-Guild-Run-Id"] = strings.TrimSpace(vals[0])
 	}
 	if len(out) == 0 {
 		return nil
