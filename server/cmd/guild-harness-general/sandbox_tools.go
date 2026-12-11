@@ -296,7 +296,7 @@ func (s *HarnessServer) handleBashTool(ctx context.Context, turn *turnExecution,
 	}
 
 	shellPath, err := exec.LookPath("bash")
-	shellArgs := []string{"-lc", parsed.Command}
+	shellArgs := []string{"-c", parsed.Command}
 	if err != nil {
 		shellPath = "/bin/sh"
 		shellArgs = []string{"-c", parsed.Command}

@@ -62,7 +62,8 @@ RUN python3 -m venv /opt/sandbox-venv \
        lxml \
        pillow \
        pypdf \
-       tabulate
+       tabulate \
+    && printf 'export PATH="/opt/sandbox-venv/bin:$PATH"\n' > /etc/profile.d/sandbox-venv.sh
 
 COPY --from=gobuild /out/guild-harness-general /app/guild-harness-general
 
