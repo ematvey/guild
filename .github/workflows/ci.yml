@@ -103,6 +103,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Linux desktop & Windows cross-check dependencies
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft*.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \

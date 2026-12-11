@@ -4388,3 +4388,168 @@ func TestMCPToolOutputBoundedInHistory(t *testing.T) {
 		t.Fatalf("expected truncation notice in bounded tool output, got tail: %q", secondCallToolText[max(0, len(secondCallToolText)-120):])
 	}
 }
+
+func TestMCPBridgeRetriesFailedServerDiscovery(t *testing.T) {
+	var alphaListCalls, betaListCalls atomic.Int32
+	var alphaToolCalls, betaToolCalls atomic.Int32
+
+	makeServer := func(toolName, resultText string, listCounter, callCounter *atomic.Int32, failFirstList bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				JSONRPC string         `json:"jsonrpc"`
+				ID      any            `json:"id"`
+				Method  string         `json:"method"`
+				Params  map[string]any `json:"params"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				if failFirstList && listCounter.Load() == 0 {
+					listCounter.Add(1)
+					http.Error(w, "server temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"protocolVersion": "2025-03-26",
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]any{"name": toolName + "-srv", "version": "1.0"},
+					},
+				})
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/list":
+				attempt := listCounter.Add(1)
+				if failFirstList && attempt == 1 {
+					http.Error(w, "temporary tools/list outage", http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{{
+							"name":        toolName,
+							"description": "Tool from " + toolName,
+							"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+						}},
+					},
+				})
+			case "tools/call":
+				callCounter.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": resultText}},
+					},
+				})
+			default:
+				http.Error(w, "unknown method: "+req.Method, http.StatusNotFound)
+			}
+		}))
+	}
+
+	alphaSrv := makeServer("alpha_tool", "alpha-ok", &alphaListCalls, &alphaToolCalls, false)
+	defer alphaSrv.Close()
+	betaSrv := makeServer("beta_tool", "beta-ok", &betaListCalls, &betaToolCalls, true)
+	defer betaSrv.Close()
+
+	var seenTools map[string]bool
+	llm := newMockLLMServer(t,
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			seenTools = make(map[string]bool, len(req.Tools))
+			for _, td := range req.Tools {
+				if fn, ok := td["function"].(map[string]any); ok {
+					if name, ok := fn["name"].(string); ok {
+						seenTools[name] = true
+					}
+				}
+			}
+			sseToolCallResponse("test-model", "", "", []LLMToolCall{
+				{ID: "call-a", Type: "function", Function: LLMFunctionCall{Name: "alpha_tool", Arguments: `{}`}},
+				{ID: "call-b", Type: "function", Function: LLMFunctionCall{Name: "beta_tool", Arguments: `{}`}},
+			}, 40, 15)(w, r, req)
+		},
+		sseTextResponse("test-model", "", "both alpha and beta succeeded", 50, 10, 0),
+		sseTextResponse("test-model", "", "second turn cached", 30, 5, 0),
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+	ctx := context.Background()
+
+	// ConfigureSession: alpha succeeds (1 tools/list), beta fails on initial discovery.
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-retry-mcp",
+		BaseSystemPrompt: "System",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{
+			{Name: "alpha", Url: alphaSrv.URL},
+			{Name: "beta", Url: betaSrv.URL},
+		},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+	if alphaListCalls.Load() != 1 {
+		t.Fatalf("expected alpha listed once during ConfigureSession, got %d", alphaListCalls.Load())
+	}
+	if betaListCalls.Load() != 1 {
+		t.Fatalf("expected beta failed once during ConfigureSession, got %d", betaListCalls.Load())
+	}
+
+	// Turn 1: EnsureDiscovered retries ONLY beta (which now recovers!) without re-querying alpha.
+	s1, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(1): %v", err)
+	}
+	_ = s1.Send(&harnesspb.ClientFrame{Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: &harnesspb.StartTurn{
+		TurnId:    "turn-retry-1",
+		MessageId: "turn-retry-1",
+		UserText:  "call alpha and beta",
+	}}})
+	for {
+		if _, err := s1.Recv(); err == io.EOF {
+			break
+		}
+	}
+
+	if !seenTools["alpha_tool"] || !seenTools["beta_tool"] {
+		t.Fatalf("expected BOTH alpha_tool and beta_tool to be exposed after beta recovery, got %+v", seenTools)
+	}
+	if alphaToolCalls.Load() != 1 || betaToolCalls.Load() != 1 {
+		t.Fatalf("expected both alpha_tool and beta_tool called once, got alpha=%d beta=%d", alphaToolCalls.Load(), betaToolCalls.Load())
+	}
+	if alphaListCalls.Load() != 1 {
+		t.Fatalf("expected already-discovered alpha NOT re-queried on EnsureDiscovered, got %d", alphaListCalls.Load())
+	}
+	if betaListCalls.Load() != 2 {
+		t.Fatalf("expected beta retried once and discovered on EnsureDiscovered (total 2), got %d", betaListCalls.Load())
+	}
+
+	// Turn 2: both servers are now discovered -> neither server is re-queried!
+	s2, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(2): %v", err)
+	}
+	_ = s2.Send(&harnesspb.ClientFrame{Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: &harnesspb.StartTurn{
+		TurnId:    "turn-retry-2",
+		MessageId: "turn-retry-2",
+		UserText:  "follow up",
+	}}})
+	for {
+		if _, err := s2.Recv(); err == io.EOF {
+			break
+		}
+	}
+	if alphaListCalls.Load() != 1 || betaListCalls.Load() != 2 {
+		t.Fatalf("expected zero extra tools/list calls once all servers discovered, got alpha=%d beta=%d", alphaListCalls.Load(), betaListCalls.Load())
+	}
+}

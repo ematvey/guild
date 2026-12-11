@@ -1495,7 +1495,7 @@ func (s *HarnessServer) executeToolCall(
 ) (result string, cancelled bool) {
 	switch tc.Function.Name {
 	case "search_tools":
-		return s.handleSearchToolsTool(turn, tc), false
+		return s.handleSearchToolsTool(ctx, turn, tc, traceHeaders), false
 	case "bash":
 		if s.disableSandboxTools {
 			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
@@ -1568,7 +1568,7 @@ func emitSimpleToolError(turn *turnExecution, tc LLMToolCall, serverName, msg st
 	return string(payload)
 }
 
-func (s *HarnessServer) handleSearchToolsTool(turn *turnExecution, tc LLMToolCall) string {
+func (s *HarnessServer) handleSearchToolsTool(ctx context.Context, turn *turnExecution, tc LLMToolCall, traceHeaders map[string]string) string {
 	argsJSON := canonicalizeJSON(tc.Function.Arguments)
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
 		ToolCallStarted: &harnesspb.ToolCallStarted{
@@ -1579,6 +1579,7 @@ func (s *HarnessServer) handleSearchToolsTool(turn *turnExecution, tc LLMToolCal
 		},
 	}})
 	startTime := time.Now()
+	s.mcp.EnsureDiscovered(ctx, traceHeaders)
 
 	var parsed struct {
 		Query string `json:"query"`

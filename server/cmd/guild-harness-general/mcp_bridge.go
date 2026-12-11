@@ -68,13 +68,15 @@ type MCPBridge struct {
 	deferThreshold int
 	logger         *slog.Logger
 
-	mu              sync.RWMutex
-	configs         []*harnesspb.McpServerConfig
-	routes          map[string]MCPToolRoute
-	order           []string
-	eagerOrder      []string
-	deferrableOrder []string
-	discovered      bool
+	mu                sync.RWMutex
+	configVersion     uint64
+	configs           []*harnesspb.McpServerConfig
+	routes            map[string]MCPToolRoute
+	order             []string
+	eagerOrder        []string
+	deferrableOrder   []string
+	discoveredServers map[string]bool
+	serverTools       map[string][]mcp.Tool
 }
 
 // NewMCPBridge constructs an MCPBridge backed by guild's reusable server/pkg/mcp.Client.
@@ -90,12 +92,22 @@ func NewMCPBridge(authHeader string, deferThreshold int, logger *slog.Logger) *M
 	client := mcp.NewClient(policy)
 	client.HTTPClient = mcp.SafeHTTPClient(policy, 120*time.Second)
 	return &MCPBridge{
-		client:         client,
-		authHeader:     authHeader,
-		deferThreshold: deferThreshold,
-		logger:         logger,
-		routes:         make(map[string]MCPToolRoute),
+		client:            client,
+		authHeader:        authHeader,
+		deferThreshold:    deferThreshold,
+		logger:            logger,
+		routes:            make(map[string]MCPToolRoute),
+		discoveredServers: make(map[string]bool),
+		serverTools:       make(map[string][]mcp.Tool),
 	}
+}
+
+func mcpServerNameAndKey(idx int, cfg *harnesspb.McpServerConfig) (name, key string) {
+	name = strings.TrimSpace(cfg.GetName())
+	if name == "" {
+		name = fmt.Sprintf("mcp_%d", idx+1)
+	}
+	return name, fmt.Sprintf("%d:%s", idx, name)
 }
 
 // Configure updates the list of MCP servers and performs best-effort initial discovery.
@@ -108,12 +120,14 @@ func (b *MCPBridge) Configure(ctx context.Context, servers []*harnesspb.McpServe
 		cloned = append(cloned, s)
 	}
 	b.mu.Lock()
+	b.configVersion++
 	b.configs = cloned
 	b.routes = make(map[string]MCPToolRoute)
 	b.order = nil
 	b.eagerOrder = nil
 	b.deferrableOrder = nil
-	b.discovered = false
+	b.discoveredServers = make(map[string]bool, len(cloned))
+	b.serverTools = make(map[string][]mcp.Tool, len(cloned))
 	b.mu.Unlock()
 
 	if len(cloned) > 0 {
@@ -121,35 +135,45 @@ func (b *MCPBridge) Configure(ctx context.Context, servers []*harnesspb.McpServe
 	}
 }
 
-// EnsureDiscovered discovers tools if they have not yet been discovered for the active config.
+// EnsureDiscovered retries discovery for any configured MCP servers that have not yet succeeded.
 func (b *MCPBridge) EnsureDiscovered(ctx context.Context, traceHeaders map[string]string) {
 	b.mu.RLock()
-	need := len(b.configs) > 0 && !b.discovered
+	need := false
+	for idx, cfg := range b.configs {
+		_, key := mcpServerNameAndKey(idx, cfg)
+		if !b.discoveredServers[key] {
+			need = true
+			break
+		}
+	}
 	b.mu.RUnlock()
 	if need {
-		_ = b.Refresh(ctx, traceHeaders)
+		_ = b.refreshServers(ctx, traceHeaders, true)
 	}
 }
 
 // Refresh queries tools/list on every configured MCP server and rebuilds the routing table.
 func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string) error {
+	return b.refreshServers(ctx, traceHeaders, false)
+}
+
+func (b *MCPBridge) refreshServers(ctx context.Context, traceHeaders map[string]string, onlyUndiscovered bool) error {
 	b.mu.RLock()
+	cfgVer := b.configVersion
 	configs := append([]*harnesspb.McpServerConfig(nil), b.configs...)
+	prevDiscovered := make(map[string]bool, len(b.discoveredServers))
+	for k, v := range b.discoveredServers {
+		prevDiscovered[k] = v
+	}
 	b.mu.RUnlock()
 
-	type discoveredTool struct {
-		cfg  *harnesspb.McpServerConfig
-		name string
-		tool mcp.Tool
-	}
-	var collected []discoveredTool
-	rawCounts := make(map[string]int)
-	anySucceeded := len(configs) == 0
+	newlyDiscovered := make(map[string]bool)
+	newlyListed := make(map[string][]mcp.Tool)
 
 	for idx, cfg := range configs {
-		serverName := strings.TrimSpace(cfg.GetName())
-		if serverName == "" {
-			serverName = fmt.Sprintf("mcp_%d", idx+1)
+		serverName, key := mcpServerNameAndKey(idx, cfg)
+		if onlyUndiscovered && prevDiscovered[key] {
+			continue
 		}
 		headers := b.buildHeaders(cfg.GetHeaders(), traceHeaders)
 		_, tools, err := b.client.ListTools(ctx, cfg.GetUrl(), headers)
@@ -157,8 +181,8 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 			b.logger.Warn("failed to list tools from MCP server", "server", serverName, "url", cfg.GetUrl(), "err", err)
 			continue
 		}
-		anySucceeded = true
 		allowList, denyList := splitToolPolicyPatterns(cfg.GetAllowedTools())
+		filtered := make([]mcp.Tool, 0, len(tools))
 		for _, t := range tools {
 			rawName := strings.TrimSpace(t.Name)
 			if rawName == "" {
@@ -170,12 +194,45 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 			if !isToolAllowed(allowList, serverName, rawName) {
 				continue
 			}
+			t.Name = rawName
+			filtered = append(filtered, t)
+		}
+		newlyDiscovered[key] = true
+		newlyListed[key] = filtered
+	}
+
+	b.mu.Lock()
+	if b.configVersion != cfgVer {
+		b.mu.Unlock()
+		return nil
+	}
+	if b.discoveredServers == nil {
+		b.discoveredServers = make(map[string]bool, len(b.configs))
+	}
+	if b.serverTools == nil {
+		b.serverTools = make(map[string][]mcp.Tool, len(b.configs))
+	}
+	for k := range newlyDiscovered {
+		b.discoveredServers[k] = true
+		b.serverTools[k] = newlyListed[k]
+	}
+
+	type discoveredTool struct {
+		cfg  *harnesspb.McpServerConfig
+		name string
+		tool mcp.Tool
+	}
+	var collected []discoveredTool
+	rawCounts := make(map[string]int)
+	for idx, cfg := range b.configs {
+		serverName, key := mcpServerNameAndKey(idx, cfg)
+		for _, t := range b.serverTools[key] {
 			collected = append(collected, discoveredTool{
 				cfg:  cfg,
 				name: serverName,
 				tool: t,
 			})
-			rawCounts[rawName]++
+			rawCounts[t.Name]++
 		}
 	}
 
@@ -234,14 +291,10 @@ func (b *MCPBridge) Refresh(ctx context.Context, traceHeaders map[string]string)
 		}
 	}
 
-	b.mu.Lock()
 	b.routes = routes
 	b.order = order
 	b.eagerOrder = eagerOrder
 	b.deferrableOrder = deferrableOrder
-	if anySucceeded {
-		b.discovered = true
-	}
 	deferActive := b.deferralActiveLocked()
 	b.mu.Unlock()
 
