@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go server, gateway, harness & integration tests
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: guild
+          POSTGRES_PASSWORD: guild
+          POSTGRES_DB: guild
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U guild -d guild"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: |
+            server/go.sum
+            tests/go.sum
+      - name: Vet Go modules
+        run: |
+          (cd server && go vet ./...)
+          (cd tests && go vet ./...)
+      - name: Test server, gateway & harness (with -race)
+        env:
+          GUILD_TEST_PG_URL: postgres://guild:guild@localhost:5432/guild
+        run: (cd server && go test -race -count=1 ./...)
+      - name: Test Go integration suite (with -race)
+        env:
+          GUILD_TEST_PG_URL: postgres://guild:guild@localhost:5432/guild
+        run: (cd tests && go test -race -count=1 ./integration/...)
+      - name: Build production Go binaries
+        run: |
+          cd server
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-server ./cmd/guild-server
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-gateway ./cmd/guild-gateway
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-harness-general ./cmd/guild-harness-general
+
+  web:
+    name: Web UI, wire protocol, coherence & lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Biome lint & format check
+        run: ./node_modules/.bin/biome ci . --colors=off
+      - name: TypeScript typecheck
+        run: |
+          for project in client controlcenter packages/wire packages/ui; do
+            echo "== tsc $project"
+            npx tsc -p "$project/tsconfig.json" --noEmit
+          done
+      - name: Protocol schema & fixture parity
+        run: node protocol/check.mjs
+      - name: Architectural coherence & identifier hygiene
+        run: |
+          npm run coherence
+          python3 scripts/check-identifiers.py
+          node --test scripts/release.test.mjs
+      - name: Vitest unit & component suite
+        run: npm test --workspace client
+      - name: Production Vite builds (Work + Control Center)
+        env:
+          OPENUI_TELEMETRY_DISABLED: "1"
+        run: |
+          npm run build --workspace client
+          npm run build:control
+
+  rust:
+    name: Rust desktop, CLI, clippy & Windows cross-check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop & Windows cross-check dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            libxdo-dev \
+            librsvg2-dev \
+            patchelf \
+            libasound2-dev \
+            lld \
+            gcc-mingw-w64-x86-64
+      - name: Add Windows GNU target
+        run: rustup target add x86_64-pc-windows-gnu
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            client/target
+          key: ci-rust-${{ runner.os }}-${{ hashFiles('client/Cargo.lock') }}
+          restore-keys: ci-rust-${{ runner.os }}-
+      - name: Rust format check
+        run: (cd client && cargo fmt --all -- --check)
+      - name: Rust clippy (-D warnings)
+        run: (cd client && cargo clippy --workspace --all-targets -- -D warnings)
+      - name: Rust workspace tests
+        run: (cd client && cargo test --workspace)
+      - name: Windows engine cross-compile check
+        run: ./scripts/check-windows.sh
+
+  containers:
+    name: Container build (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: server
+            dockerfile: Dockerfile.server
+          - name: gateway
+            dockerfile: Dockerfile.gateway
+          - name: harness-general
+            dockerfile: harnesses/general/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
