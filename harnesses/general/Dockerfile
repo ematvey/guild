@@ -2,7 +2,7 @@
 # implementing guild.harness.v1.HarnessService natively with zero kagent
 # dependencies. Build context is the repository root.
 
-FROM golang:1.24-alpine AS gobuild
+FROM golang:1.27-alpine AS gobuild
 WORKDIR /src/server
 
 COPY server/go.mod server/go.sum ./

@@ -26,7 +26,7 @@ COPY controlcenter/src ./controlcenter/src
 RUN npm run build --workspace client && npm run build:control
 
 # Stage 2: compile static Go guild-server binary with embedded SQL migrations.
-FROM golang:1.24-alpine AS gobuild
+FROM golang:1.27-alpine AS gobuild
 WORKDIR /src/server
 
 COPY server/go.mod server/go.sum ./

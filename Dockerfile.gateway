@@ -1,7 +1,7 @@
 # Multi-stage build for guild-gateway: semi-independent Go pod set owning
 # Integrations, per-user OAuth 2.1, Tool Gateway MCP listeners, and Hosted LLM Gateway.
 
-FROM golang:1.24-alpine AS gobuild
+FROM golang:1.27-alpine AS gobuild
 WORKDIR /src/server
 
 COPY server/go.mod server/go.sum ./
