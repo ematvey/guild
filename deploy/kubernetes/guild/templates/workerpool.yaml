@@ -17,9 +17,12 @@ metadata:
     guild.dev/worker-pool-name: {{ $poolName | quote }}
     guild.dev/worker-pool-namespace: {{ $poolNS | quote }}
 spec:
-  serviceAccountName: {{ $poolName | quote }}
+  replicas: {{ .Values.substrate.workerPool.replicas | default 1 }}
+  workerImage: {{ .Values.substrate.workerPool.image | default "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0" | quote }}
   sandboxClasses:
     - name: gvisor
       configRef:
-        name: gvisor-default
+        name: {{ .Values.substrate.workerPool.sandboxConfigRef | default "gvisor-default" | quote }}
+  template:
+    serviceAccountName: {{ $poolName | quote }}
 {{- end }}
