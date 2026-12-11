@@ -3004,3 +3004,132 @@ func TestMCPBridgeDisambiguatesLong64CharToolNamesWithoutLoop(t *testing.T) {
 		seen[name] = true
 	}
 }
+
+func TestCompactEmptySummaryFailsAndPreservesHistory(t *testing.T) {
+	writeText := func(w http.ResponseWriter, text string) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		writeSSEEvent(w, map[string]any{
+			"model": "test-model",
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{"content": text},
+				"finish_reason": "stop",
+			}},
+		})
+		writeSSEDone(w)
+	}
+	var turn2Msgs []map[string]any
+	llm := newMockLLMServer(t,
+		// 1. Turn 1 establishes real session context.
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			writeText(w, "Noted! Your secret code is ZEBRA-42.")
+		},
+		// 2. Compaction returns whitespace-only summary -> MUST fail without wiping history.
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			writeText(w, "   \n\t  ")
+		},
+		// 3. Turn 2 verifies original history was preserved verbatim!
+		func(w http.ResponseWriter, _ *http.Request, req capturedLLMReq) {
+			turn2Msgs = req.Messages
+			writeText(w, "The secret code is still ZEBRA-42.")
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-compact-empty",
+		BaseSystemPrompt: "Be helpful.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	runSimple := func(frame *harnesspb.ClientFrame) ([]*harnesspb.ServerFrame, *harnesspb.TurnCompleted) {
+		t.Helper()
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if err := stream.Send(frame); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		_ = stream.CloseSend()
+		var frames []*harnesspb.ServerFrame
+		var tc *harnesspb.TurnCompleted
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv: %v", err)
+			}
+			frames = append(frames, f)
+			if c := f.GetTurnCompleted(); c != nil {
+				tc = c
+			}
+		}
+		return frames, tc
+	}
+
+	// Turn 1
+	_, tc1 := runSimple(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   "turn-c1",
+				UserText: "Remember my secret code: ZEBRA-42.",
+			},
+		},
+	})
+	if tc1 == nil || tc1.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected Turn 1 completed, got %+v", tc1)
+	}
+
+	// Compaction turn producing empty/whitespace summary
+	compactFrames, tcCompact := runSimple(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_CompactSession{
+			CompactSession: &harnesspb.CompactSession{
+				TurnId:       "turn-compact-empty",
+				Instructions: "Summarize",
+			},
+		},
+	})
+	if tcCompact == nil || tcCompact.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED {
+		t.Fatalf("expected empty-summary compaction to fail with TURN_STATUS_FAILED, got %+v", tcCompact)
+	}
+	if tcCompact.GetErrorCode() != "compaction_empty_summary" {
+		t.Fatalf("expected error_code=compaction_empty_summary, got %+v", tcCompact)
+	}
+	sawCompactionFailed := false
+	for _, f := range compactFrames {
+		if cc := f.GetCompactionCompleted(); cc != nil && !cc.GetCompacted() {
+			sawCompactionFailed = true
+		}
+	}
+	if !sawCompactionFailed {
+		t.Fatalf("expected CompactionCompleted{Compacted: false} frame, got %+v", compactFrames)
+	}
+
+	// Turn 2 must still receive Turn 1's preserved conversation history!
+	_, tc2 := runSimple(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   "turn-c2",
+				UserText: "What was my secret code?",
+			},
+		},
+	})
+	if tc2 == nil || tc2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected Turn 2 completed, got %+v", tc2)
+	}
+	serialized, _ := json.Marshal(turn2Msgs)
+	msgStr := string(serialized)
+	if !strings.Contains(msgStr, "Remember my secret code: ZEBRA-42.") || !strings.Contains(msgStr, "Noted! Your secret code is ZEBRA-42.") {
+		t.Fatalf("expected original history preserved on Turn 2 after failed compaction, got: %s", msgStr)
+	}
+	if strings.Contains(msgStr, "Conversation history compacted.") {
+		t.Fatalf("history must NOT contain placeholder compaction summary, got: %s", msgStr)
+	}
+}

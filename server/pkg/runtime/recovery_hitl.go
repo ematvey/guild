@@ -374,4 +374,63 @@ func (r *Runtime) restorePendingHITL(turn *activeTurn) {
 			}
 		}()
 	}
+
+	// Deliver any terminal subagent updates (e.g., orphaned children marked failed
+	// during restart recovery) so a surviving parent harness blocked in sync
+	// spawn_subagent unblocks and settles cleanly.
+	if crypto.IsUUID(runID) {
+		if subs, err := r.store.ListUndeliveredTerminalSubagentsByParentTurn(ctx, runID); err == nil {
+			for i := range subs {
+				r.sendRecoveredSubagentUpdateToTurn(ctx, turn, &subs[i])
+			}
+		}
+	}
+}
+
+func (r *Runtime) sendRecoveredSubagentUpdateToTurn(ctx context.Context, parentTurn *activeTurn, sr *SubagentRunRow) {
+	if parentTurn == nil || sr == nil {
+		return
+	}
+	var finalOutput, errText string
+	if sr.ResultText != nil {
+		finalOutput = *sr.ResultText
+	}
+	if sr.ErrorText != nil {
+		errText = *sr.ErrorText
+	}
+	summary := truncateRunes(strings.TrimSpace(finalOutput), 300)
+	if summary == "" && errText != "" {
+		summary = truncateRunes(errText, 300)
+	}
+	update := &harnesspb.SubagentUpdate{
+		SubagentRunId: sr.ID,
+		Role:          sr.Role,
+		Status:        subagentStatusToProto(sr.Status),
+		Terminal:      true,
+		Summary:       summary,
+		FinalOutput:   finalOutput,
+		ErrorMessage:  errText,
+	}
+	if err := parentTurn.sendFrame(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_SubagentUpdate{
+			SubagentUpdate: update,
+		},
+	}); err == nil {
+		_, _ = r.store.MarkSubagentDelivered(ctx, sr.ID)
+	}
+}
+
+// deliverRecoveredSubagentUpdate delivers a terminal SubagentUpdate immediately if
+// the originating parent turn is already attached to its harness stream.
+func (r *Runtime) deliverRecoveredSubagentUpdate(ctx context.Context, sr *SubagentRunRow) {
+	if sr == nil || sr.ParentTurnID == nil || *sr.ParentTurnID == "" || sr.DeliveredAt != nil {
+		return
+	}
+	r.activeMu.RLock()
+	parentTurn := r.activeByRunID[*sr.ParentTurnID]
+	r.activeMu.RUnlock()
+	if parentTurn == nil {
+		return
+	}
+	r.sendRecoveredSubagentUpdateToTurn(ctx, parentTurn, sr)
 }

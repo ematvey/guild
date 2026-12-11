@@ -292,10 +292,11 @@ type ActorBindingRow struct {
 	OIDCRoles     []string   `json:"oidc_roles"`
 	ChatID        *string    `json:"chat_id,omitempty"`
 	SubagentRunID *string    `json:"subagent_run_id,omitempty"`
-	ProfileID     *string    `json:"profile_id,omitempty"`
-	ToolAllowlist []string   `json:"tool_allowlist,omitempty"`
-	ToolDenylist  []string   `json:"tool_denylist,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ProfileID        *string    `json:"profile_id,omitempty"`
+	ToolAllowlist    []string   `json:"tool_allowlist,omitempty"`
+	ToolDenylist     []string   `json:"tool_denylist,omitempty"`
+	EgressPolicyHash string     `json:"egress_policy_hash,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
 	LastSeenAt    time.Time  `json:"last_seen_at"`
 	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
 }

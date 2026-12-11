@@ -241,6 +241,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		reject(fmt.Sprintf("build subagent egress policy: %v", err))
 		return
 	}
+	subEgressHash := egressPolicyHash(egressPolicy)
 
 	var userPtr *string
 	if crypto.IsUUID(parentTurn.principal.UserID) {
@@ -260,20 +261,21 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		EgressPolicy: egressPolicy,
 		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
 			if _, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
-				ActorUID:      h.UID,
-				Atespace:      h.Atespace,
-				ActorName:     h.Name,
-				OrgID:         parentTurn.cmd.OrgID,
-				UserID:        userPtr,
-				PrincipalKind: parentTurn.principal.PrincipalKind,
-				Email:         parentTurn.principal.Email,
-				Role:          parentTurn.principal.Role,
-				OIDCRoles:     parentTurn.principal.OIDCRoles,
-				ChatID:        &childChatCopy,
-				SubagentRunID: &subIDCopy,
-				ProfileID:     &profIDCopy,
-				ToolAllowlist: effectiveAllowlist,
-				ToolDenylist:  effectiveDenylist,
+				ActorUID:         h.UID,
+				Atespace:         h.Atespace,
+				ActorName:        h.Name,
+				OrgID:            parentTurn.cmd.OrgID,
+				UserID:           userPtr,
+				PrincipalKind:    parentTurn.principal.PrincipalKind,
+				Email:            parentTurn.principal.Email,
+				Role:             parentTurn.principal.Role,
+				OIDCRoles:        parentTurn.principal.OIDCRoles,
+				ChatID:           &childChatCopy,
+				SubagentRunID:    &subIDCopy,
+				ProfileID:        &profIDCopy,
+				ToolAllowlist:    effectiveAllowlist,
+				ToolDenylist:     effectiveDenylist,
+				EgressPolicyHash: subEgressHash,
 			}); cerr != nil {
 				return cerr
 			}

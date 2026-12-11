@@ -608,6 +608,10 @@ func (t *turnExecution) handleClientFrame(frame *harnesspb.ClientFrame) {
 		runID := upd.GetSubagentRunId()
 		t.ctrlMu.Lock()
 		if upd.GetTerminal() {
+			if _, alreadyTerminal := t.terminalUpdates[runID]; alreadyTerminal {
+				t.ctrlMu.Unlock()
+				return
+			}
 			delete(t.activeSubagents, runID)
 			t.terminalUpdates[runID] = upd
 			if ch, ok := t.syncSubagents[runID]; ok {
@@ -1225,7 +1229,20 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 
 	summary := strings.TrimSpace(resp.Text)
 	if summary == "" {
-		summary = "Conversation history compacted."
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
+			CompactionCompleted: &harnesspb.CompactionCompleted{
+				Compacted: false,
+				Reason:    "compaction model returned empty summary",
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+				ErrorCode:    "compaction_empty_summary",
+				ErrorMessage: "compaction model returned empty summary",
+			},
+		}})
+		return
 	}
 
 	compactedHistory := []ChatMessage{

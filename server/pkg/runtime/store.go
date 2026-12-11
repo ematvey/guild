@@ -757,7 +757,8 @@ const actorBindingSelectCols = `
 	actor_uid, atespace, actor_name, org_id::text, user_id::text,
 	principal_kind, email, role, COALESCE(oidc_roles, '{}'),
 	chat_id::text, subagent_run_id::text, profile_id::text,
-	tool_allowlist, COALESCE(tool_denylist, '{}'), created_at, last_seen_at, revoked_at`
+	tool_allowlist, COALESCE(tool_denylist, '{}'), COALESCE(egress_policy_hash, ''),
+	created_at, last_seen_at, revoked_at`
 
 func scanActorBindingRow(row pgx.Row) (*ActorBindingRow, error) {
 	var b ActorBindingRow
@@ -765,7 +766,8 @@ func scanActorBindingRow(row pgx.Row) (*ActorBindingRow, error) {
 		&b.ActorUID, &b.Atespace, &b.ActorName, &b.OrgID, &b.UserID,
 		&b.PrincipalKind, &b.Email, &b.Role, &b.OIDCRoles,
 		&b.ChatID, &b.SubagentRunID, &b.ProfileID,
-		&b.ToolAllowlist, &b.ToolDenylist, &b.CreatedAt, &b.LastSeenAt, &b.RevokedAt,
+		&b.ToolAllowlist, &b.ToolDenylist, &b.EgressPolicyHash,
+		&b.CreatedAt, &b.LastSeenAt, &b.RevokedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -800,14 +802,14 @@ func (s *Store) CreateActorBinding(ctx context.Context, in ActorBindingRow) (*Ac
 		INSERT INTO actor_bindings (
 			actor_uid, atespace, actor_name, org_id, user_id,
 			principal_kind, email, role, oidc_roles,
-			chat_id, subagent_run_id, profile_id, tool_allowlist, tool_denylist
+			chat_id, subagent_run_id, profile_id, tool_allowlist, tool_denylist, egress_policy_hash
 		)
-		VALUES ($1, $2, $3, $4::uuid, $5::uuid, $6, $7, $8, $9, $10::uuid, $11::uuid, $12::uuid, $13, $14)
+		VALUES ($1, $2, $3, $4::uuid, $5::uuid, $6, $7, $8, $9, $10::uuid, $11::uuid, $12::uuid, $13, $14, $15)
 		RETURNING %s
 	`, actorBindingSelectCols),
 		in.ActorUID, in.Atespace, in.ActorName, in.OrgID, in.UserID,
 		in.PrincipalKind, in.Email, in.Role, in.OIDCRoles,
-		in.ChatID, in.SubagentRunID, in.ProfileID, in.ToolAllowlist, in.ToolDenylist,
+		in.ChatID, in.SubagentRunID, in.ProfileID, in.ToolAllowlist, in.ToolDenylist, in.EgressPolicyHash,
 	))
 }
 
@@ -1170,6 +1172,131 @@ func (s *Store) MarkSubagentDelivered(ctx context.Context, id string) (bool, err
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// ListUndeliveredTerminalSubagentsByParentTurn returns terminal subagent runs for parentTurnID
+// whose terminal SubagentUpdate has not yet been delivered to the parent stream.
+func (s *Store) ListUndeliveredTerminalSubagentsByParentTurn(ctx context.Context, parentTurnID string) ([]SubagentRunRow, error) {
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		SELECT %s FROM subagent_runs
+		WHERE parent_turn_id = $1::uuid
+		  AND status IN ('completed', 'failed', 'cancelled', 'timed_out')
+		  AND delivered_at IS NULL
+		ORDER BY created_at ASC
+	`, subagentRunSelectCols), parentTurnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SubagentRunRow, 0)
+	for rows.Next() {
+		r, err := scanSubagentRunRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// FailOrphanedActiveSubagentRuns marks any active subagent_runs left behind by a server restart
+// as failed and returns the rows that transitioned.
+func (s *Store) FailOrphanedActiveSubagentRuns(ctx context.Context, reason string) ([]SubagentRunRow, error) {
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
+		UPDATE subagent_runs
+		SET status = 'failed',
+		    error_text = CASE WHEN COALESCE(error_text, '') = '' THEN $1 ELSE error_text END,
+		    completed_at = COALESCE(completed_at, now()),
+		    updated_at = now()
+		WHERE status IN ('spawning', 'running', 'waiting_approval')
+		RETURNING %s
+	`, subagentRunSelectCols), reason)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SubagentRunRow, 0)
+	for rows.Next() {
+		r, err := scanSubagentRunRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *r)
+	}
+	return out, rows.Err()
+}
+
+// CancelOrRequestStopRun atomically cancels a specific queued turn_commands row,
+// marks a specific running turn_commands row stop_requested=true, or returns
+// "already_terminal" without affecting any other turn on chatID.
+func (s *Store) CancelOrRequestStopRun(ctx context.Context, orgID, chatID, runID string) (string, error) {
+	var outcome string
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1::uuid FOR UPDATE`, chatID); err != nil {
+			return err
+		}
+		var status string
+		err := tx.QueryRow(ctx, `
+			SELECT status FROM turn_commands
+			WHERE id = $1::uuid AND chat_id = $2::uuid AND org_id = $3::uuid
+			FOR UPDATE
+		`, runID, chatID, orgID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound("no such run")
+		}
+		if err != nil {
+			return err
+		}
+		switch status {
+		case "pending":
+			if _, err := tx.Exec(ctx, `
+				UPDATE turn_commands
+				SET status = 'cancelled',
+				    stop_requested = true,
+				    finished_at = COALESCE(finished_at, now())
+				WHERE id = $1::uuid AND status = 'pending'
+			`, runID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE chats
+				SET state_seq = GREATEST(
+				      state_seq,
+				      COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+				    ) + 1
+				WHERE id = $1::uuid
+			`, chatID); err != nil {
+				return err
+			}
+			if err := db.Notify(ctx, tx, "guild_turn_queue", chatID); err != nil {
+				return err
+			}
+			outcome = "cancelled_queued"
+		case "running", "submitted":
+			if _, err := tx.Exec(ctx, `
+				UPDATE turn_commands
+				SET stop_requested = true
+				WHERE id = $1::uuid AND status IN ('running', 'submitted')
+			`, runID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE chats
+				SET state_seq = GREATEST(
+				      state_seq,
+				      COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+				    ) + 1
+				WHERE id = $1::uuid
+			`, chatID); err != nil {
+				return err
+			}
+			outcome = "stop_running"
+		default:
+			outcome = "already_terminal"
+		}
+		return nil
+	})
+	return outcome, err
 }
 
 // ============================================================================

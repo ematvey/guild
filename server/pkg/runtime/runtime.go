@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
@@ -836,6 +839,69 @@ func (r *Runtime) Steer(ctx context.Context, chatID, text string) error {
 	})
 }
 
+// SteerRun sends a mid-turn SteerTurn directive strictly to runID if and only if
+// runID is the currently active turn on chatID. Queued or terminal runs return 409 Conflict
+// without steering any other turn on the thread.
+func (r *Runtime) SteerRun(ctx context.Context, orgID, userID, chatID, runID, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ErrBadRequest("steer text is required")
+	}
+	r.activeMu.RLock()
+	turn := r.activeByRunID[runID]
+	r.activeMu.RUnlock()
+	if turn == nil || turn.cmd == nil || turn.cmd.ID != runID || turn.cmd.ChatID != chatID {
+		return ErrConflict("run_not_active", "requested run is not currently active")
+	}
+	if turn.harness != nil && turn.harness.Capabilities.HarnessID != "" && !turn.harness.Capabilities.SupportsSteering {
+		return ErrConflict("steering_unsupported", "active harness does not support mid-turn steering")
+	}
+	return turn.sendFrame(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_SteerTurn{
+			SteerTurn: &harnesspb.SteerTurn{
+				SteerId: crypto.UUIDv7(),
+				Text:    text,
+			},
+		},
+	})
+}
+
+// CancelRun targets cancellation strictly at runID without disturbing unrelated runs on chatID:
+//   - queued ("pending"): cancels only that queued command and closes its stream hub.
+//   - terminal ("completed"/"failed"/"cancelled"): returns harmlessly without touching other runs.
+//   - active ("running"/"submitted"): cancels only if runID is the active turn in activeByRunID.
+func (r *Runtime) CancelRun(ctx context.Context, orgID, userID, chatID, runID string) error {
+	outcome, err := r.store.CancelOrRequestStopRun(ctx, orgID, chatID, runID)
+	if err != nil {
+		return err
+	}
+	switch outcome {
+	case "cancelled_queued":
+		r.publishRunEvent(runID, RunStreamEvent{
+			Event: "run_cancelled",
+			Data: map[string]any{
+				"run_id": runID,
+				"status": "cancelled",
+			},
+		})
+		r.finishRunStream(runID)
+		return nil
+	case "already_terminal":
+		return nil
+	case "stop_running":
+		r.activeMu.RLock()
+		turn := r.activeByRunID[runID]
+		r.activeMu.RUnlock()
+		if turn == nil || turn.cmd == nil || turn.cmd.ID != runID {
+			return nil
+		}
+		r.CancelSubagentsForChat(ctx, chatID, "parent_turn_stopped")
+		return r.cancelActiveTurn(ctx, turn, "user_requested")
+	default:
+		return nil
+	}
+}
+
 // Stop cancels the active Turn on chatID, cascades cancellation to all active child subagents,
 // and awaits cooperative settlement within the grace period.
 // Implements threads.TurnRuntime.
@@ -1188,9 +1254,33 @@ func (r *Runtime) Recover(ctx context.Context) error {
 		return err
 	}
 	recoveringChats := make(map[string]bool, len(running))
+	var subagentTurns, parentTurns []AdmittedTurn
 	for i := range running {
 		cmd := running[i]
 		recoveringChats[cmd.ChatID] = true
+		if cmd.SubagentRunID != nil && *cmd.SubagentRunID != "" && cmd.Kind != "subagent_result" {
+			subagentTurns = append(subagentTurns, cmd)
+		} else {
+			parentTurns = append(parentTurns, cmd)
+		}
+	}
+
+	// 1. Fail orphaned subagent turns & active subagent_runs synchronously FIRST so
+	// surviving parent turns see their terminal failed SubagentUpdate as soon as they reconnect.
+	for i := range subagentTurns {
+		cmd := subagentTurns[i]
+		r.recoverRunningTurn(&cmd)
+	}
+	if orphaned, err := r.store.FailOrphanedActiveSubagentRuns(ctx, "server restarted during subagent execution"); err == nil {
+		for _, sr := range orphaned {
+			_ = r.store.RevokeActorBindingsBySubagent(ctx, sr.ID)
+			r.deliverRecoveredSubagentUpdate(ctx, &sr)
+		}
+	}
+
+	// 2. Reattach surviving parent/regular turns asynchronously.
+	for i := range parentTurns {
+		cmd := parentTurns[i]
 		r.spawn(func() {
 			r.recoverRunningTurn(&cmd)
 		})
@@ -1320,6 +1410,9 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 		_ = r.store.RevokeActorBindingsBySubagent(r.ctx, *cmd.SubagentRunID)
 		if r.threadsStore != nil {
 			_, _ = r.threadsStore.FinishCommand(r.ctx, cmd.ChatID, cmd.OrgID, cmd.UserID, cmd.ID, cmd.InvocationID, "failed")
+		}
+		if sr, err := r.store.GetSubagentRun(r.ctx, *cmd.SubagentRunID); err == nil && sr != nil {
+			r.deliverRecoveredSubagentUpdate(r.ctx, sr)
 		}
 		return
 	}
@@ -2498,10 +2591,10 @@ func (r *Runtime) buildEgressPolicy(profile *ProfileRow) (*ateapipb.EgressPolicy
 	var extra []*ateapipb.EgressRule
 	if profile != nil {
 		if len(profile.EgressProfile.HTTPSAllowlist) > 0 {
-			extra = append(extra, substrate.NewHTTPSRule(profile.EgressProfile.HTTPSAllowlist))
+			extra = append(extra, substrate.NewHTTPSRule(canonicalHostnames(profile.EgressProfile.HTTPSAllowlist)))
 		}
 		if len(profile.EgressProfile.TLSAllowlist) > 0 {
-			extra = append(extra, substrate.NewTLSPassthroughRule(profile.EgressProfile.TLSAllowlist))
+			extra = append(extra, substrate.NewTLSPassthroughRule(canonicalHostnames(profile.EgressProfile.TLSAllowlist)))
 		}
 	}
 	return substrate.BuildDefaultGuildEgressPolicy(
@@ -2510,6 +2603,36 @@ func (r *Runtime) buildEgressPolicy(profile *ProfileRow) (*ateapipb.EgressPolicy
 		r.cfg.ServerHost, r.cfg.ServerPort,
 		extra,
 	)
+}
+
+func canonicalHostnames(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func egressPolicyHash(policy *ateapipb.EgressPolicy) string {
+	if policy == nil {
+		return ""
+	}
+	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(policy)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func (r *Runtime) ensureThreadActor(
@@ -2523,12 +2646,17 @@ func (r *Runtime) ensureThreadActor(
 	replaced := false
 	tmplSpec := r.buildTemplateSpec(harness, profile, false)
 	wantTemplateName := tmplSpec.TemplateName()
+	egressPolicy, err := r.buildEgressPolicy(profile)
+	if err != nil {
+		return "", "", false, fmt.Errorf("build egress policy: %w", err)
+	}
+	wantEgressHash := egressPolicyHash(egressPolicy)
 	allowlist := narrowToolAllowlist(profile.MCPPolicy.ToolAllowlist)
 	denylist := mergeToolDenylist(profile.MCPPolicy.ToolDenylist)
 
 	// 1. Try to reuse active Substrate Actor bound to this Thread, validating that its
-	// immutable provisioning configuration (ActorTemplate, profile binding, allowlist, denylist)
-	// still matches the resolved Harness & Profile.
+	// immutable provisioning configuration (ActorTemplate, profile binding, egress policy,
+	// allowlist, denylist) still matches the resolved Harness & Profile.
 	if binding.ActiveActorUID != nil && *binding.ActiveActorUID != "" &&
 		binding.ActiveActorName != nil && *binding.ActiveActorName != "" {
 		existingUID := *binding.ActiveActorUID
@@ -2540,6 +2668,7 @@ func (r *Runtime) ensureThreadActor(
 			configMatches := activeBinding != nil &&
 				info.TemplateName == wantTemplateName &&
 				activeBinding.ProfileID != nil && *activeBinding.ProfileID == profile.ID &&
+				activeBinding.EgressPolicyHash == wantEgressHash &&
 				slices.Equal(activeBinding.ToolAllowlist, allowlist) &&
 				slices.Equal(activeBinding.ToolDenylist, denylist)
 			if configMatches {
@@ -2585,10 +2714,6 @@ func (r *Runtime) ensureThreadActor(
 	if err != nil {
 		return "", "", false, fmt.Errorf("ensure actor template: %w", err)
 	}
-	egressPolicy, err := r.buildEgressPolicy(profile)
-	if err != nil {
-		return "", "", false, fmt.Errorf("build egress policy: %w", err)
-	}
 
 	// 3. ProvisionActor: persist actor_bindings inside OnCreated BEFORE egress & ResumeActor!
 	var userPtr *string
@@ -2608,19 +2733,20 @@ func (r *Runtime) ensureThreadActor(
 		EgressPolicy: egressPolicy,
 		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
 			if _, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
-				ActorUID:      h.UID,
-				Atespace:      h.Atespace,
-				ActorName:     h.Name,
-				OrgID:         binding.OrgID,
-				UserID:        userPtr,
-				PrincipalKind: principal.PrincipalKind,
-				Email:         principal.Email,
-				Role:          principal.Role,
-				OIDCRoles:     principal.OIDCRoles,
-				ChatID:        &chatIDCopy,
-				ProfileID:     &profIDCopy,
-				ToolAllowlist: allowlist,
-				ToolDenylist:  denylist,
+				ActorUID:         h.UID,
+				Atespace:         h.Atespace,
+				ActorName:        h.Name,
+				OrgID:            binding.OrgID,
+				UserID:           userPtr,
+				PrincipalKind:    principal.PrincipalKind,
+				Email:            principal.Email,
+				Role:             principal.Role,
+				OIDCRoles:        principal.OIDCRoles,
+				ChatID:           &chatIDCopy,
+				ProfileID:        &profIDCopy,
+				ToolAllowlist:    allowlist,
+				ToolDenylist:     denylist,
+				EgressPolicyHash: wantEgressHash,
 			}); cerr != nil {
 				return cerr
 			}
@@ -2676,6 +2802,7 @@ func (r *Runtime) provisionEphemeralActor(
 	if err != nil {
 		return "", "", fmt.Errorf("build egress policy: %w", err)
 	}
+	wantEgressHash := egressPolicyHash(egressPolicy)
 	if strings.TrimSpace(namePrefix) == "" {
 		namePrefix = substrate.DefaultActorNamePrefix
 	}
@@ -2706,9 +2833,10 @@ func (r *Runtime) provisionEphemeralActor(
 				Role:          principal.Role,
 				OIDCRoles:     principal.OIDCRoles,
 				ChatID:        &chatIDCopy,
-				ProfileID:     &profIDCopy,
-				ToolAllowlist: allowlist,
-				ToolDenylist:  denylist,
+				ProfileID:        &profIDCopy,
+				ToolAllowlist:    allowlist,
+				ToolDenylist:     denylist,
+				EgressPolicyHash: wantEgressHash,
 			}); cerr != nil {
 				return cerr
 			}

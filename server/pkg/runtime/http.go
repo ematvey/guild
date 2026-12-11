@@ -720,7 +720,7 @@ func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
-	if err := h.runtime.Steer(r.Context(), view.ThreadID, body.Text); err != nil {
+	if err := h.runtime.SteerRun(r.Context(), user.OrgID, user.ID, view.ThreadID, runID, body.Text); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -747,7 +747,7 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}
-	if err := h.runtime.Stop(r.Context(), user.OrgID, user.ID, view.ThreadID); err != nil {
+	if err := h.runtime.CancelRun(r.Context(), user.OrgID, user.ID, view.ThreadID, runID); err != nil {
 		writeErr(w, err)
 		return
 	}

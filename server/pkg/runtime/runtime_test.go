@@ -5610,3 +5610,457 @@ func TestNestedSubagentSpawnsCountAgainstParentTurnQuota(t *testing.T) {
 		t.Fatalf("expected max_total_per_turn error for Child 2, got %q", msg)
 	}
 }
+
+func TestEnsureThreadActorReplacesActorWhenEgressPolicyChanges(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	prof := *f.profile
+	prof.EgressProfile = runtime.EgressProfileConfig{
+		HTTPSAllowlist: []string{"api.example.com", "stale.example.com"},
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(initial egress): %v", err)
+	}
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "ok:" + st.GetUserText(),
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	runTurn := func(text string) (string, string) {
+		t.Helper()
+		cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+			MessageID: crypto.UUIDv7(),
+			Content:   text,
+		})
+		if err != nil {
+			t.Fatalf("Submit(%s): %v", text, err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+		cb, err := f.store.GetChatBinding(ctx, chat.ID)
+		if err != nil || cb.ActiveActorUID == nil || cb.ActiveActorName == nil {
+			t.Fatalf("GetChatBinding(%s): %+v err=%v", text, cb, err)
+		}
+		return *cb.ActiveActorUID, *cb.ActiveActorName
+	}
+
+	egressHosts := func(actorName string) []string {
+		pol := f.mockSub.EgressPolicy("guild", actorName)
+		if pol == nil {
+			return nil
+		}
+		var out []string
+		for _, r := range pol.GetRules() {
+			if h := r.GetHttps(); h != nil {
+				out = append(out, h.GetHostnames()...)
+			}
+		}
+		return out
+	}
+	hasHost := func(hosts []string, want string) bool {
+		for _, h := range hosts {
+			if h == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Turn 1: actor provisioned with both api.example.com and stale.example.com.
+	uid1, name1 := runTurn("turn 1")
+	hosts1 := egressHosts(name1)
+	if !hasHost(hosts1, "api.example.com") || !hasHost(hosts1, "stale.example.com") {
+		t.Fatalf("expected turn 1 actor egress to include api.example.com and stale.example.com, got %v", hosts1)
+	}
+
+	// Admin removes stale.example.com from profile's HTTPS allowlist.
+	prof.EgressProfile.HTTPSAllowlist = []string{"api.example.com"}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile(restricted egress): %v", err)
+	}
+
+	// Turn 2: ensureThreadActor MUST replace the actor with the new restricted egress policy!
+	uid2, name2 := runTurn("turn 2")
+	if uid2 == uid1 || name2 == name1 {
+		t.Fatalf("expected thread actor to be replaced after egress policy change, still got uid=%s name=%s", uid2, name2)
+	}
+	if _, err := f.mockSub.GetActor(ctx, "guild", name1); err == nil {
+		t.Fatalf("expected stale actor %s to be deleted", name1)
+	}
+	hosts2 := egressHosts(name2)
+	if !hasHost(hosts2, "api.example.com") || hasHost(hosts2, "stale.example.com") {
+		t.Fatalf("expected replacement actor egress to contain only api.example.com, got %v", hosts2)
+	}
+
+	// Turn 3: unchanged egress policy MUST reuse actor 2 (no unnecessary churn).
+	uid3, name3 := runTurn("turn 3")
+	if uid3 != uid2 || name3 != name2 {
+		t.Fatalf("expected actor reuse when egress policy is unchanged, got uid=%s/%s name=%s/%s", uid2, uid3, name2, name3)
+	}
+}
+
+func TestRecoverDeliversOrphanedSubagentFailureToWaitingParent(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	prof := *f.profile
+	prof.SubagentPolicy = runtime.SubagentPolicy{
+		Enabled:         true,
+		MaxDepth:        2,
+		MaxConcurrent:   4,
+		MaxTotalPerTurn: 4,
+	}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	childStarted := make(chan struct{})
+	parentSpawnedSubID := make(chan string, 1)
+	var parentStreamCount atomic.Int32
+	var receivedRecoveredUpdate atomic.Bool
+	var receivedUpdateStatus atomic.Int32
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		turnID := st.GetTurnId()
+		if st.GetUserText() == "child-orphan-work" {
+			select {
+			case <-childStarted:
+			default:
+				close(childStarted)
+			}
+			// Simulate child running until rt1 crashes.
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}
+
+		// Parent turn: first connection spawns sync child and waits; on server restart
+		// the surviving harness reconnects with resume_after_seq > 1 and waits for SubagentUpdate!
+		attempt := parentStreamCount.Add(1)
+		if attempt == 1 {
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "spawn-orphan-1",
+						Role:      "Orphan Worker",
+						Prompt:    "child-orphan-work",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				cf, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				if sp := cf.GetSubagentSpawned(); sp != nil && sp.GetAccepted() {
+					select {
+					case parentSpawnedSubID <- sp.GetSubagentRunId():
+					default:
+					}
+					break
+				}
+			}
+			// Wait until rt1 crashes (closing stream context).
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}
+
+		// Attempt 2 (reconnected from rt2.Recover): wait for terminal failed SubagentUpdate!
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if upd := cf.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+				receivedRecoveredUpdate.Store(true)
+				receivedUpdateStatus.Store(int32(upd.GetStatus()))
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: turnID,
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+							FinalText: "recovered after child failure: " + upd.GetErrorMessage(),
+						},
+					},
+				})
+			}
+		}
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "parent waiting on sync child",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	var subID string
+	select {
+	case subID = <-parentSpawnedSubID:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for parent SubagentSpawned")
+	}
+	select {
+	case <-childStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for child subagent to start")
+	}
+
+	// Simulate abrupt server restart (SIGKILL): shut down rt1 and restore parent & child DB rows
+	// to their pre-crash 'running' state with delivered_at = NULL.
+	_ = f.rt.Close()
+	if _, err := f.pool.Exec(ctx, `
+		UPDATE turn_commands SET status = 'running', finished_at = NULL
+		WHERE id = $1::uuid OR subagent_run_id = $2::uuid
+	`, cmd.ID, subID); err != nil {
+		t.Fatalf("restore running turn_commands: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `
+		UPDATE subagent_runs
+		SET status = 'running', completed_at = NULL, delivered_at = NULL, error_text = NULL
+		WHERE id = $1::uuid
+	`, subID); err != nil {
+		t.Fatalf("restore running subagent_run: %v", err)
+	}
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{
+			Atespace:       "guild",
+			GatewayBaseURL: "http://guild-gateway.guild.svc/v1",
+			GatewayMCPURL:  "http://guild-gateway.guild.svc/mcp",
+			SelfBaseURL:    "http://guild-server.guild.svc:8080",
+		},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("rt2.Recover: %v", err)
+	}
+
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+	if !receivedRecoveredUpdate.Load() {
+		t.Fatal("expected reconnected parent harness to receive terminal SubagentUpdate for orphaned child")
+	}
+	if harnesspb.SubagentStatus(receivedUpdateStatus.Load()) != harnesspb.SubagentStatus_SUBAGENT_STATUS_FAILED {
+		t.Fatalf("expected SUBAGENT_STATUS_FAILED, got %v", harnesspb.SubagentStatus(receivedUpdateStatus.Load()))
+	}
+	subRow, err := f.store.GetSubagentRun(ctx, subID)
+	if err != nil || subRow.Status != "failed" || subRow.DeliveredAt == nil {
+		t.Fatalf("expected subagent_run failed & delivered_at set, got %+v err=%v", subRow, err)
+	}
+}
+
+func TestRunControlsTargetRequestedCommandNotThread(t *testing.T) {
+	f := setupRuntimeTest(t)
+
+	mux := http.NewServeMux()
+	h := runtime.NewHandler(f.rt, f.store, f.threadsStore)
+	authMW := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	h.RegisterRoutes(mux, authMW, authMW)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	doJSON := func(method, path string, body any) *http.Response {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, srv.URL+path, rdr)
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	runAStarted := make(chan struct{})
+	runASteerCh := make(chan string, 4)
+	var runACancelled atomic.Bool
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		turnID := st.GetTurnId()
+		if st.GetUserText() == "run-c-fast" {
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: turnID,
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "run C done",
+					},
+				},
+			})
+		}
+		if st.GetUserText() == "run-a-active" {
+			close(runAStarted)
+			for {
+				cf, err := stream.Recv()
+				if err != nil {
+					return err
+				}
+				if steer := cf.GetSteerTurn(); steer != nil {
+					runASteerCh <- steer.GetText()
+				}
+				if cf.GetCancelTurn() != nil {
+					runACancelled.Store(true)
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    1,
+						TurnId: turnID,
+						Event: &harnesspb.ServerFrame_TurnCompleted{
+							TurnCompleted: &harnesspb.TurnCompleted{
+								Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED,
+							},
+						},
+					})
+				}
+			}
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: turnID,
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "unexpected run executed",
+				},
+			},
+		})
+	}
+
+	createRun := func(threadID, text string) (string, string) {
+		t.Helper()
+		payload := map[string]any{
+			"profile": f.profile.Slug,
+			"input":   map[string]any{"text": text},
+			"stream":  false,
+		}
+		if threadID != "" {
+			payload["thread_id"] = threadID
+		}
+		resp := doJSON(http.MethodPost, "/api/v1/runs", payload)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("POST /api/v1/runs(%s): status=%d body=%s", text, resp.StatusCode, string(b))
+		}
+		var out struct {
+			RunID    string `json:"run_id"`
+			ThreadID string `json:"thread_id"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out.RunID, out.ThreadID
+	}
+
+	// 1. Run C completes first on threadID.
+	runC, threadID := createRun("", "run-c-fast")
+	waitForTurnStatus(t, f.threadsStore, runC, threadID, "completed")
+
+	// 2. Run A starts and blocks active on threadID.
+	runA, _ := createRun(threadID, "run-a-active")
+	select {
+	case <-runAStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Run A to start")
+	}
+
+	// 3. Run B is queued behind Run A on the same threadID.
+	runB, _ := createRun(threadID, "run-b-queued")
+
+	// 4. Steering queued Run B or completed Run C MUST return 409 Conflict without steering Run A.
+	for _, nonActive := range []string{runB, runC} {
+		resp := doJSON(http.MethodPost, "/api/v1/runs/"+nonActive+"/steer", map[string]any{"text": "wrong steer"})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("expected 409 steering non-active run %s, got %d", nonActive, resp.StatusCode)
+		}
+	}
+
+	// 5. Cancelling queued Run B withdraws ONLY Run B — Run A remains running!
+	resp := doJSON(http.MethodPost, "/api/v1/runs/"+runB+"/cancel", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 cancelling queued Run B, got %d", resp.StatusCode)
+	}
+	waitForTurnStatus(t, f.threadsStore, runB, threadID, "cancelled")
+	if runACancelled.Load() {
+		t.Fatal("cancelling queued Run B must NOT cancel active Run A")
+	}
+
+	// 6. Cancelling already-completed Run C is a no-op and does NOT stop Run A!
+	resp = doJSON(http.MethodPost, "/api/v1/runs/"+runC+"/cancel", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 cancelling completed Run C, got %d", resp.StatusCode)
+	}
+	if runACancelled.Load() {
+		t.Fatal("cancelling completed Run C must NOT cancel active Run A")
+	}
+
+	// 7. Steering active Run A succeeds and delivers exact steer text to Run A!
+	resp = doJSON(http.MethodPost, "/api/v1/runs/"+runA+"/steer", map[string]any{"text": "focus on run A"})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 steering active Run A, got %d", resp.StatusCode)
+	}
+	select {
+	case got := <-runASteerCh:
+		if got != "focus on run A" {
+			t.Fatalf("unexpected steer text delivered to Run A: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Run A to receive steer")
+	}
+
+	// 8. Cancelling active Run A cancels Run A cleanly!
+	resp = doJSON(http.MethodPost, "/api/v1/runs/"+runA+"/cancel", nil)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 cancelling active Run A, got %d", resp.StatusCode)
+	}
+	waitForTurnStatus(t, f.threadsStore, runA, threadID, "cancelled")
+	if !runACancelled.Load() {
+		t.Fatal("expected active Run A harness to receive CancelTurn")
+	}
+}
