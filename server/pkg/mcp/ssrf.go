@@ -129,6 +129,37 @@ func ValidateURL(ctx context.Context, raw string, policy URLPolicy) (*url.URL, e
 	return u, nil
 }
 
+// cleanValidatedURL constructs a normalized copy of an already SSRF-validated URL
+// with an explicit http/https scheme allowlist and no embedded userinfo or fragment.
+func cleanValidatedURL(u *url.URL) (*url.URL, error) {
+	if u == nil {
+		return nil, errBadRequest("url is required")
+	}
+	var scheme string
+	switch u.Scheme {
+	case "http":
+		scheme = "http"
+	case "https":
+		scheme = "https"
+	default:
+		return nil, errBadRequest("url must be http(s)")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil, errBadRequest("url must carry a host")
+	}
+	if port := u.Port(); port != "" {
+		host = net.JoinHostPort(host, port)
+	}
+	return &url.URL{
+		Scheme:   scheme,
+		Host:     host,
+		Path:     u.Path,
+		RawPath:  u.RawPath,
+		RawQuery: u.RawQuery,
+	}, nil
+}
+
 // ValidateOAuthURL validates an OAuth discovery/authorization/token endpoint URL.
 // OAuth endpoints must use HTTPS (unless policy.AllowPrivate is enabled) and carry no
 // embedded userinfo or URL fragments.

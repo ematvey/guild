@@ -192,10 +192,16 @@ func fetchOAuthMetadata(ctx context.Context, rawURL string, httpClient *http.Cli
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	safeURL, err := cleanValidatedURL(u)
 	if err != nil {
 		return nil, err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.URL = safeURL
+	req.Host = safeURL.Host
 	req.Header.Set("Accept", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {

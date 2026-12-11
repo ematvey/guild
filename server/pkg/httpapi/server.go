@@ -54,6 +54,7 @@ type appOptions struct {
 	notifyHub            *db.NotifyHub
 	substrateManager     substrate.Manager
 	actorJWTVerifier     *substrate.ActorJWTVerifier
+	oidcVerifier         *gateway.JWKSVerifier
 	actorAuth            threads.ActorAuthenticator
 	modelRouteLookup     runtime.ModelRouteLookup
 	appInvoker           apps.ToolInvoker
@@ -81,6 +82,11 @@ func WithSubstrateManager(m substrate.Manager) AppOption {
 // WithActorJWTVerifier injects a Substrate ES256 ActorJWT verifier (e.g. subtest.FakeIDP.NewVerifier).
 func WithActorJWTVerifier(v *substrate.ActorJWTVerifier) AppOption {
 	return func(o *appOptions) { o.actorJWTVerifier = v }
+}
+
+// WithOIDCJWKSVerifier overrides the OIDC JWKS verifier used for direct OIDC/workload JWTs on headless routes.
+func WithOIDCJWKSVerifier(v *gateway.JWKSVerifier) AppOption {
+	return func(o *appOptions) { o.oidcVerifier = v }
 }
 
 // WithModelRouteLookup overrides the model_routes lookup used to resolve protocol/context limits.
@@ -827,9 +833,15 @@ func NewApp(
 		})
 	})
 
+	oidcVerifier := opt.oidcVerifier
+	if oidcVerifier == nil && cfg.OIDC != nil && strings.TrimSpace(cfg.OIDC.Issuer) != "" {
+		oidcVerifier = gateway.NewJWKSVerifier(cfg.OIDC.Issuer, "")
+	}
+	requireAutomationOrUser := buildHeadlessAuthMiddleware(authStore, authHandler, oidcVerifier, cfg)
+
 	authHandler.RegisterRoutes(apiMux)
 	orgHandler.RegisterRoutes(apiMux)
-	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin)
+	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin, requireAutomationOrUser)
 	accessHandler.RegisterRoutes(apiMux)
 	projectsHandler.RegisterRoutes(apiMux)
 	machinesHandler.RegisterRoutes(apiMux)
@@ -844,7 +856,7 @@ func NewApp(
 	analyticsHandler.RegisterRoutes(apiMux)
 	// Unified GET /api/v1/runs/{id}: routes Control Center Activity queries to analytics.Handler
 	// and Headless Run queries (turn_commands.kind = 'headless_run') to runtime.Handler.
-	apiMux.Handle("GET /api/v1/runs/{id}", authHandler.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	apiMux.Handle("GET /api/v1/runs/{id}", requireAutomationOrUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if SurfaceFromContext(r.Context()) == SurfaceControl {
 			analyticsHandler.ServeGetRun(w, r)
 			return
@@ -1222,6 +1234,127 @@ func clampPortInt32(port int, fallback int32) int32 {
 		return fallback
 	}
 	return int32(port)
+}
+
+// buildHeadlessAuthMiddleware authenticates headless /api/v1/runs* callers using:
+//  1. Guild personal or org API keys (`gk_...` / `guild_...`),
+//  2. Direct OIDC / Keycloak human or client_credentials workload JWTs, or
+//  3. Standard Guild browser session tokens/cookies.
+func buildHeadlessAuthMiddleware(
+	authStore *auth.Store,
+	authHandler *auth.Handler,
+	oidcVerifier *gateway.JWKSVerifier,
+	cfg *config.Config,
+) func(http.Handler) http.Handler {
+	rolesClaim := config.DefaultOIDCRolesClaim
+	adminRole := config.DefaultOIDCAdminRole
+	if cfg != nil && cfg.OIDC != nil {
+		if strings.TrimSpace(cfg.OIDC.RolesClaim) != "" {
+			rolesClaim = cfg.OIDC.RolesClaim
+		}
+		if strings.TrimSpace(cfg.OIDC.AdminRole) != "" {
+			adminRole = cfg.OIDC.AdminRole
+		}
+	}
+
+	return func(next http.Handler) http.Handler {
+		sessionWrapped := authHandler.RequireUser(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+			var bearer string
+			if len(authHdr) > 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+				bearer = strings.TrimSpace(authHdr[7:])
+			}
+
+			// 1. Guild API key (`gk_...` or `guild_...`): fail closed on invalid/revoked key.
+			if strings.HasPrefix(bearer, "gk_") || strings.HasPrefix(bearer, "guild_") {
+				keyID, err := authStore.ValidateAPIKey(r.Context(), bearer)
+				if err != nil || keyID == nil {
+					WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid or revoked api key")
+					return
+				}
+				var u *auth.User
+				if keyID.UserID != "" {
+					liveUser, gerr := authStore.GetUser(r.Context(), keyID.UserID)
+					if gerr != nil || liveUser == nil || liveUser.OrgID != keyID.OrgID {
+						WriteError(w, http.StatusUnauthorized, "unauthorized", "api key user is unavailable")
+						return
+					}
+					u = liveUser
+				} else {
+					u = &auth.User{
+						ID:           keyID.CreatedBy,
+						OrgID:        keyID.OrgID,
+						Email:        keyID.Email,
+						Role:         "bot",
+						IdentityType: "workload",
+						OIDCRoles:    append([]string(nil), keyID.Roles...),
+					}
+				}
+				next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+				return
+			}
+
+			// 2. Direct OIDC / Keycloak human or workload JWT (3 dot-separated segments).
+			if bearer != "" && strings.Count(bearer, ".") == 2 && oidcVerifier != nil {
+				claims, err := oidcVerifier.Verify(r.Context(), bearer)
+				if err != nil {
+					WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid oidc bearer token")
+					return
+				}
+				iss, _ := claims["iss"].(string)
+				iss = strings.TrimSpace(iss)
+				sub, _ := claims["sub"].(string)
+				sub = strings.TrimSpace(sub)
+				if iss == "" || sub == "" {
+					WriteError(w, http.StatusUnauthorized, "unauthorized", "oidc token missing issuer or subject")
+					return
+				}
+				email, _ := claims["email"].(string)
+				email = strings.TrimSpace(email)
+				clientID, _ := claims["client_id"].(string)
+				if clientID == "" {
+					clientID, _ = claims["clientId"].(string)
+				}
+				preferredUsername, _ := claims["preferred_username"].(string)
+				roles, hasRoles := auth.ExtractAllRolesWithPresence(rolesClaim, claims)
+
+				if email == "" && (clientID != "" || strings.HasPrefix(preferredUsername, "service-account-")) {
+					label := strings.TrimSpace(preferredUsername)
+					if label == "" {
+						label = strings.TrimSpace(clientID)
+					}
+					u, werr := authStore.EnsureWorkloadUser(r.Context(), "", iss, sub, label)
+					if werr != nil || u == nil {
+						WriteError(w, http.StatusUnauthorized, "unauthorized", "workload identity could not be resolved")
+						return
+					}
+					copyUser := *u
+					copyUser.Role = "bot"
+					copyUser.IdentityType = "workload"
+					copyUser.OIDCRoles = roles
+					next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &copyUser)))
+					return
+				}
+
+				u, uerr := authStore.FindByOIDCSubjectGlobal(r.Context(), iss, sub)
+				if uerr != nil || u == nil {
+					WriteError(w, http.StatusUnauthorized, "unauthorized", "oidc identity is not bound to a guild user")
+					return
+				}
+				copyUser := *u
+				if hasRoles {
+					copyUser.OIDCRoles = roles
+					copyUser.Role = auth.ExtractRole(rolesClaim, adminRole, claims)
+				}
+				next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &copyUser)))
+				return
+			}
+
+			// 3. Browser session cookie or session bearer token.
+			sessionWrapped.ServeHTTP(w, r)
+		})
+	}
 }
 
 func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {

@@ -3511,3 +3511,145 @@ func TestEvictCompletedTurnsFromMemoryAndReplayFromDisk(t *testing.T) {
 		t.Fatalf("expected 0 extra LLM calls on evicted turn replay, got %d", llmCalls.Load()-callsBeforeReplay)
 	}
 }
+
+func TestUnattendedToolApprovalDelegatesToRuntime(t *testing.T) {
+	var mcpExecCount atomic.Int32
+	mcpSrv := newMockMCPServer(t, []mcp.Tool{
+		{Name: "deploy_release", Description: "Deploy a release"},
+	}, func(name string, _ map[string]any) (string, bool) {
+		mcpExecCount.Add(1)
+		return `{"deployed":true}`, false
+	})
+
+	var step atomic.Int32
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		if n%2 == 1 {
+			chunk := map[string]any{
+				"id":    fmt.Sprintf("chatcmpl-%d", n),
+				"model": "test-model",
+				"choices": []map[string]any{{
+					"index": 0,
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0,
+							"id":    fmt.Sprintf("call-%d", n),
+							"type":  "function",
+							"function": map[string]any{
+								"name":      "deploy_release",
+								"arguments": `{"env":"staging"}`,
+							},
+						}},
+					},
+					"finish_reason": "tool_calls",
+				}},
+			}
+			b, _ := json.Marshal(chunk)
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
+		} else {
+			chunk := map[string]any{
+				"id":    fmt.Sprintf("chatcmpl-%d", n),
+				"model": "test-model",
+				"choices": []map[string]any{{
+					"index":         0,
+					"delta":         map[string]any{"content": fmt.Sprintf("done-%d", n)},
+					"finish_reason": "stop",
+				}},
+			}
+			b, _ := json.Marshal(chunk)
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", b)
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer llmSrv.Close()
+
+	env := startTestHarness(t, t.TempDir(), 128000)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "unattended-approval-sess",
+		ModelRoute:     "test-model",
+		ModelProtocol:  harnesspb.ModelProtocol_MODEL_PROTOCOL_OPENAI_CHAT,
+		GatewayBaseUrl: llmSrv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{{
+			Name:                  "guild-gateway",
+			Url:                   mcpSrv.srv.URL,
+			ApprovalRequiredTools: []string{"deploy_release"},
+		}},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	runUnattended := func(turnID string, approve bool) (sawApprovalReq bool, completed *harnesspb.TurnCompleted) {
+		t.Helper()
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn(%s): %v", turnID, err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:     turnID,
+					UserText:   "deploy staging",
+					Unattended: true,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn(%s): %v", turnID, err)
+		}
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv(%s): %v", turnID, err)
+			}
+			if ar := f.GetApprovalRequest(); ar != nil {
+				sawApprovalReq = true
+				reason := "unattended_execution_requires_human_approval"
+				if approve {
+					reason = "auto-approved by full_access or judge"
+				}
+				if err := stream.Send(&harnesspb.ClientFrame{
+					Frame: &harnesspb.ClientFrame_ApprovalDecision{
+						ApprovalDecision: &harnesspb.ApprovalDecision{
+							ApprovalId: ar.GetApprovalId(),
+							Approved:   approve,
+							Reason:     reason,
+						},
+					},
+				}); err != nil {
+					t.Fatalf("Send ApprovalDecision(%s): %v", turnID, err)
+				}
+			}
+			if tc := f.GetTurnCompleted(); tc != nil {
+				completed = tc
+			}
+		}
+		return sawApprovalReq, completed
+	}
+
+	// 1. Unattended turn MUST emit ApprovalRequest to Runtime; when Runtime approves (full_access/judge), MCP executes!
+	saw1, tc1 := runUnattended("unatt-approve", true)
+	if !saw1 || tc1 == nil || tc1.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected unattended ApprovalRequest + completion, got saw=%v tc=%+v", saw1, tc1)
+	}
+	if mcpExecCount.Load() != 1 {
+		t.Fatalf("expected MCP tool to execute once after Runtime approval, got %d", mcpExecCount.Load())
+	}
+
+	// 2. When Runtime auto-denies (human confirmation required), MCP tool MUST NOT execute.
+	saw2, tc2 := runUnattended("unatt-deny", false)
+	if !saw2 || tc2 == nil || tc2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+		t.Fatalf("expected unattended ApprovalRequest + denied completion, got saw=%v tc=%+v", saw2, tc2)
+	}
+	if mcpExecCount.Load() != 1 {
+		t.Fatalf("expected MCP tool NOT to execute on Runtime denial, got %d", mcpExecCount.Load())
+	}
+}

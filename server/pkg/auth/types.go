@@ -86,14 +86,15 @@ type APIKeyRow struct {
 
 // APIKeyIdentity describes the verified caller resolved from a Guild API key.
 type APIKeyIdentity struct {
-	KeyID  string
-	OrgID  string
-	UserID string
-	Email  string
-	Role   string
-	Roles  []string
-	Teams  []string
-	IsBot  bool
+	KeyID     string
+	OrgID     string
+	CreatedBy string
+	UserID    string
+	Email     string
+	Role      string
+	Roles     []string
+	Teams     []string
+	IsBot     bool
 }
 
 // PairingTokenRow represents one row from pairing_tokens.

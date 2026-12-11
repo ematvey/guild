@@ -860,6 +860,13 @@ func TestMidTurnSteerAndCancel(t *testing.T) {
 		t.Fatalf("Submit: %v", err)
 	}
 	<-turnStarted
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.rt.LiveBuffers(chat.ID).Phase == "working" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	if err := f.rt.Steer(ctx, chat.ID, "Focus on pkg/runtime only"); err != nil {
 		t.Fatalf("Steer: %v", err)
@@ -7487,4 +7494,276 @@ func TestDeliverAsyncSubagentWakeupAtomicRollback(t *testing.T) {
 	if err != nil || deliveredAgain {
 		t.Fatalf("expected duplicate delivery to return delivered=false err=nil, got delivered=%v err=%v", deliveredAgain, err)
 	}
+}
+
+func TestTerminalCursorAdvancedAtomicallyOnSettlementAndRecoveryReplaysTerminal(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Seed a thread with an active persistent actor by running turn 0 first.
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	seedCmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "seed actor",
+	})
+	if err != nil {
+		t.Fatalf("Submit seed: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, seedCmd.ID, chat.ID, "completed")
+
+	// Verify seedCmd's last_harness_seq was advanced to TurnCompleted's seq (2) atomically at settlement.
+	var seedSeq int64
+	if err := f.pool.QueryRow(ctx, `SELECT last_harness_seq FROM turn_commands WHERE id = $1::uuid`, seedCmd.ID).Scan(&seedSeq); err != nil {
+		t.Fatalf("query seed last_harness_seq: %v", err)
+	}
+	if seedSeq != 2 {
+		t.Fatalf("expected settled seed turn last_harness_seq=2, got %d", seedSeq)
+	}
+
+	// Now simulate a crash right after receiving TurnCompleted (seq=3) and BEFORE settleTurnWithStart committed:
+	// turn_commands is still 'running' with last_harness_seq = 2 (the pre-terminal cursor, NOT 3!).
+	crashTurnID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, kind, profile_id, last_harness_seq)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{"content":"crash before settle"}'::jsonb, '{"user_message":"crash before settle"}'::jsonb, 'running', $5, $1, 'user_message', $6::uuid, 2)
+	`, crashTurnID, f.orgID, f.alice.ID, chat.ID, crypto.UUIDv7(), f.profile.ID); err != nil {
+		t.Fatalf("insert running turn_command: %v", err)
+	}
+
+	// Harness replays only frames with seq > ResumeAfterSeq (so seq=3 TurnCompleted IS replayed because cursor stayed at 2!).
+	var seenResumeAfter atomic.Uint64
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		seenResumeAfter.Store(st.GetResumeAfterSeq())
+		journal := []*harnesspb.ServerFrame{
+			{Seq: 1, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_PhaseChanged{PhaseChanged: &harnesspb.PhaseChanged{Phase: harnesspb.TurnPhase_TURN_PHASE_WORKING}}},
+			{Seq: 2, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "Final answer"}}},
+			{Seq: 3, TurnId: st.GetTurnId(), Event: &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "Final answer"}}},
+		}
+		for _, fr := range journal {
+			if fr.GetSeq() > st.GetResumeAfterSeq() {
+				if err := stream.Send(fr); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+	)
+	defer rt2.Close()
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("rt2.Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, crashTurnID, chat.ID, "completed")
+
+	if got := seenResumeAfter.Load(); got != 2 {
+		t.Fatalf("expected recovery to resume from pre-terminal cursor 2, got %d", got)
+	}
+	var finalSeq int64
+	if err := f.pool.QueryRow(ctx, `SELECT last_harness_seq FROM turn_commands WHERE id = $1::uuid`, crashTurnID).Scan(&finalSeq); err != nil {
+		t.Fatalf("query recovered last_harness_seq: %v", err)
+	}
+	if finalSeq != 3 {
+		t.Fatalf("expected recovered turn last_harness_seq=3 after durable settlement, got %d", finalSeq)
+	}
+	var finalPayload []byte
+	if err := f.pool.QueryRow(ctx, `
+		SELECT payload FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message' ORDER BY seq DESC LIMIT 1
+	`, chat.ID).Scan(&finalPayload); err != nil {
+		t.Fatalf("query recovered assistant_message: %v", err)
+	}
+	if !strings.Contains(string(finalPayload), "Final answer") {
+		t.Fatalf("expected recovered assistant_message to contain 'Final answer', got %s", string(finalPayload))
+	}
+}
+
+func TestRunTotalTokensDoesNotDoubleCountReasoningTokens(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		_ = stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_UsageReport{
+				UsageReport: &harnesspb.UsageReport{
+					InputTokens:     2100,
+					OutputTokens:    400, // already includes 80 reasoning tokens
+					ReasoningTokens: 80,
+					Model:           "o3-mini",
+				},
+			},
+		})
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "reasoned reply",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "think hard",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	var runTokens int64
+	if err := f.pool.QueryRow(ctx, `SELECT tokens FROM agent_runs WHERE id = $1::uuid`, cmd.ID).Scan(&runTokens); err != nil {
+		t.Fatalf("query agent_runs.tokens: %v", err)
+	}
+	if runTokens != 2500 {
+		t.Fatalf("expected agent_runs.tokens = 2500 (2100 in + 400 out, without double-counting 80 reasoning), got %d", runTokens)
+	}
+	var reasoningBreakdown int64
+	if err := f.pool.QueryRow(ctx, `SELECT reasoning_tokens FROM usage_events WHERE execution_key = $1`, "substrate:"+cmd.ID).Scan(&reasoningBreakdown); err != nil {
+		t.Fatalf("query usage_events.reasoning_tokens: %v", err)
+	}
+	if reasoningBreakdown != 80 {
+		t.Fatalf("expected usage_events.reasoning_tokens breakdown = 80, got %d", reasoningBreakdown)
+	}
+}
+
+func TestSessionEndHooksDispatchedOnArchiveDeleteAndActorRetirement(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Add an on_session_end hook onto the fixture profile.
+	prof := *f.profile
+	hooks := *prof.HooksConfig
+	hooks.Hooks = append(append([]runtime.LifecycleHook(nil), hooks.Hooks...), runtime.LifecycleHook{
+		ID:       "flush-session",
+		Event:    runtime.HookEventSessionEnd,
+		MCPURL:   f.hookSrv.srv.URL,
+		ToolName: "flush_session_end",
+	})
+	prof.HooksConfig = &hooks
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile with on_session_end: %v", err)
+	}
+
+	waitForSessionEndCalls := func(want int) []hookCallRecord {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			var matched []hookCallRecord
+			for _, c := range f.hookSrv.Calls() {
+				if c.Tool == "flush_session_end" {
+					matched = append(matched, c)
+				}
+			}
+			if len(matched) >= want {
+				return matched
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %d flush_session_end hook call(s)", want)
+		return nil
+	}
+
+	// 1. Archive fires on_session_end ONCE (and duplicate EndSession on same actor does not double-fire).
+	chatArchive, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat archive: %v", err)
+	}
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatArchive.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn before archive",
+	})
+	if err != nil {
+		t.Fatalf("Submit 1: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chatArchive.ID, "completed")
+
+	f.rt.EndSession(ctx, f.orgID, f.alice.ID, chatArchive.ID, "thread_archived")
+	f.rt.EndSession(ctx, f.orgID, f.alice.ID, chatArchive.ID, "thread_deleted") // duplicate for same actor must be guarded
+	calls := waitForSessionEndCalls(1)
+	time.Sleep(50 * time.Millisecond)
+	var afterDup int
+	for _, c := range f.hookSrv.Calls() {
+		if c.Tool == "flush_session_end" {
+			afterDup++
+		}
+	}
+	if afterDup != 1 {
+		t.Fatalf("expected exactly 1 flush_session_end call for archive+delete on same actor, got %d (%+v)", afterDup, calls)
+	}
+
+	// 2. Thread delete fires on_session_end and deletes the persistent actor.
+	chatDel, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat delete: %v", err)
+	}
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatDel.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn before delete",
+	})
+	if err != nil {
+		t.Fatalf("Submit 2: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, chatDel.ID, "completed")
+	delBinding, _ := f.store.GetChatBinding(ctx, chatDel.ID)
+	delActorName := ""
+	if delBinding != nil && delBinding.ActiveActorName != nil {
+		delActorName = *delBinding.ActiveActorName
+	}
+
+	f.rt.EndSession(ctx, f.orgID, f.alice.ID, chatDel.ID, "thread_deleted")
+	waitForSessionEndCalls(2)
+	if delActorName != "" {
+		if _, gerr := f.mockSub.GetActor(ctx, "guild", delActorName); gerr == nil {
+			t.Fatalf("expected actor %q to be deleted on thread_deleted EndSession", delActorName)
+		}
+	}
+
+	// 3. Permanent actor retirement (harness image_ref change) fires on_session_end before replacing actor.
+	chatRetire, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat retire: %v", err)
+	}
+	cmd3, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatRetire.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn before image bump",
+	})
+	if err != nil {
+		t.Fatalf("Submit 3: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd3.ID, chatRetire.ID, "completed")
+
+	h := *f.harness
+	h.ImageRef = "registry.example.com/guild/harness-general@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	if _, err := f.store.UpsertHarness(ctx, h); err != nil {
+		t.Fatalf("UpsertHarness new image: %v", err)
+	}
+	cmd4, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chatRetire.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "turn triggering actor retirement",
+	})
+	if err != nil {
+		t.Fatalf("Submit 4: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd4.ID, chatRetire.ID, "completed")
+	waitForSessionEndCalls(3)
 }

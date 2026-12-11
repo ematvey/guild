@@ -1675,20 +1675,10 @@ func (s *HarnessServer) handleMCPTool(
 	effectiveArgs := argsJSON
 
 	if route.RequiresApproval {
-		if unattended {
-			msg := "tool requires approval and cannot run in unattended mode"
-			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
-				ToolCallCompleted: &harnesspb.ToolCallCompleted{
-					CallId:        tc.ID,
-					IsError:       true,
-					ResultSummary: msg,
-					DurationMs:    time.Since(startTime).Milliseconds(),
-				},
-			}})
-			payload, _ := json.Marshal(map[string]any{"error": "approval_denied", "reason": msg})
-			return string(payload), false
-		}
-
+		// Always delegate approval evaluation to Runtime so unattended runs
+		// (routines, async subagents, headless runs) honor full_access and
+		// approve_for_me judge policies before Runtime auto-denies calls that
+		// genuinely require human confirmation.
 		approvalID := "apr-" + uuid.NewString()
 		waitCh := turn.registerApprovalWaiter(approvalID)
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{

@@ -34,6 +34,7 @@ RUN apt-get update \
        git \
        jq \
        less \
+       libcap2-bin \
        nodejs \
        patch \
        procps \
@@ -49,6 +50,7 @@ RUN apt-get update \
     && mkdir -p /app /data/workspace
 
 RUN python3 -m venv /opt/sandbox-venv \
+    && /opt/sandbox-venv/bin/pip install --no-cache-dir --upgrade pip setuptools \
     && /opt/sandbox-venv/bin/pip install --no-cache-dir \
        requests \
        httpx \
@@ -59,6 +61,7 @@ RUN python3 -m venv /opt/sandbox-venv \
        matplotlib \
        openpyxl \
        beautifulsoup4 \
+       soupsieve \
        lxml \
        pillow \
        pypdf \
@@ -67,12 +70,18 @@ RUN python3 -m venv /opt/sandbox-venv \
 
 COPY --from=gobuild /out/guild-harness-general /app/guild-harness-general
 
+RUN groupadd -g 10001 -r guild \
+    && useradd -u 10001 -g guild -m -s /bin/bash guild \
+    && setcap cap_net_bind_service=+ep /app/guild-harness-general \
+    && chown -R 10001:10001 /data /app
+
 ENV PATH="/opt/sandbox-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     GUILD_HARNESS_GRPC_ADDR=:80 \
     GUILD_HARNESS_HEALTH_ADDR=:8081 \
     GUILD_HARNESS_DATA_DIR=/data \
     GUILD_HARNESS_WORKSPACE_DIR=/data/workspace
 
+USER 10001:10001
 WORKDIR /data/workspace
 EXPOSE 80 8081
 

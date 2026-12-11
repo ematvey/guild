@@ -314,6 +314,58 @@ func (s *Store) FindByOIDCSubject(ctx context.Context, orgID, issuer, subject st
 	return u, err
 }
 
+// FindByOIDCSubjectGlobal fetches a user strictly by bound (issuer, subject) across orgs, or nil if absent.
+func (s *Store) FindByOIDCSubjectGlobal(ctx context.Context, issuer, subject string) (*User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx,
+		`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
+		        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
+		 FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2 LIMIT 1`,
+		issuer, subject,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return u, err
+}
+
+// EnsureWorkloadUser resolves or idempotently provisions a bound workload user row
+// for a verified OIDC client_credentials token (issuer, subject) inside orgID.
+func (s *Store) EnsureWorkloadUser(ctx context.Context, orgID, issuer, subject, displayName string) (*User, error) {
+	if existing, err := s.FindByOIDCSubjectGlobal(ctx, issuer, subject); err != nil {
+		return nil, err
+	} else if existing != nil {
+		return existing, nil
+	}
+	if !crypto.IsUUID(orgID) {
+		if err := s.pool.QueryRow(ctx, `SELECT id::text FROM orgs ORDER BY created_at ASC LIMIT 1`).Scan(&orgID); err != nil {
+			return nil, fmt.Errorf("resolve default org for workload: %w", err)
+		}
+	}
+	id := crypto.UUIDv7()
+	hash := crypto.SHA256HexString(issuer + "\x00" + subject)
+	email := fmt.Sprintf("workload-%s@workload.invalid", hash[:16])
+	label := strings.TrimSpace(displayName)
+	if label == "" {
+		label = "Workload"
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, oidc_issuer, oidc_subject, oidc_roles)
+		VALUES ($1::uuid, $2::uuid, $3, '', 'member', 'oidc', $4, $5, $6, '{}')
+		ON CONFLICT DO NOTHING
+	`, id, orgID, email, label, issuer, subject)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.FindByOIDCSubjectGlobal(ctx, issuer, subject)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, errUnauthorized("failed to resolve workload identity")
+	}
+	return u, nil
+}
+
 // ValidateSession validates a bearer token by sha256 hash, revocation, expiration,
 // and matching auth_generation. Slides the TTL forward when more than 24h has elapsed.
 func (s *Store) ValidateSession(ctx context.Context, token string) (*User, error) {
@@ -747,6 +799,7 @@ func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdent
 	err := s.pool.QueryRow(ctx, `
 		SELECT k.id::text,
 		       k.org_id::text,
+		       k.created_by::text,
 		       k.user_id::text,
 		       COALESCE(u.role, 'bot'),
 		       COALESCE(u.email, ''),
@@ -758,7 +811,7 @@ func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdent
 		  AND k.revoked_at IS NULL
 		  AND k.auth_generation = creator.auth_generation
 		LIMIT 1
-	`, hash).Scan(&id.KeyID, &id.OrgID, &userID, &id.Role, &id.Email, &id.Roles)
+	`, hash).Scan(&id.KeyID, &id.OrgID, &id.CreatedBy, &userID, &id.Role, &id.Email, &id.Roles)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errUnauthorized("invalid or revoked api key")
 	}

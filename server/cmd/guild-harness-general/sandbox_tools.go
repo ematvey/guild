@@ -192,6 +192,34 @@ func (s *HarnessServer) resolveSandboxPath(rawPath string) string {
 	return filepath.Clean(filepath.Join(s.workspaceDir, trimmed))
 }
 
+func writeSandboxFile(fullPath string, data []byte, perm os.FileMode, appendMode bool) error {
+	dir := filepath.Dir(fullPath)
+	base := filepath.Base(fullPath)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return fmt.Errorf("invalid target filename %q", fullPath)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	flags := os.O_CREATE | os.O_WRONLY
+	if appendMode {
+		flags |= os.O_APPEND
+	} else {
+		flags |= os.O_TRUNC
+	}
+	f, err := root.OpenFile(base, flags, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func emitSandboxToolError(turn *turnExecution, tc LLMToolCall, startTime time.Time, msg string, extra map[string]any) string {
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
 		ToolCallCompleted: &harnesspb.ToolCallCompleted{
@@ -539,22 +567,8 @@ func (s *HarnessServer) handleWriteFileTool(turn *turnExecution, tc LLMToolCall)
 	}
 
 	data := []byte(parsed.Content)
-	if parsed.Append {
-		f, err := os.OpenFile(fullPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("open %q for append: %v", fullPath, err), nil)
-		}
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("append %q: %v", fullPath, err), nil)
-		}
-		if err := f.Close(); err != nil {
-			return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("close %q: %v", fullPath, err), nil)
-		}
-	} else {
-		if err := os.WriteFile(fullPath, data, 0o644); err != nil {
-			return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("write %q: %v", fullPath, err), nil)
-		}
+	if err := writeSandboxFile(fullPath, data, 0o644, parsed.Append); err != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("write %q: %v", fullPath, err), nil)
 	}
 
 	payload, _ := json.Marshal(map[string]any{
@@ -642,7 +656,7 @@ func (s *HarnessServer) handleEditFileTool(turn *turnExecution, tc LLMToolCall) 
 	if perm == 0 {
 		perm = 0o644
 	}
-	if err := os.WriteFile(fullPath, []byte(updated), perm); err != nil {
+	if err := writeSandboxFile(fullPath, []byte(updated), perm, false); err != nil {
 		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("write %q: %v", fullPath, err), nil)
 	}
 

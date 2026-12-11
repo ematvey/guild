@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 FROM debian:bookworm-slim
 ARG TARGETARCH
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git python3 python3-venv bash \
+    && apt-get install -y --no-install-recommends ca-certificates curl git libcap2-bin python3 python3-venv bash \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     version=0.10.7; \
@@ -45,12 +45,17 @@ RUN python3 -m venv /opt/prime-kernel \
        pandas numpy scipy beautifulsoup4 lxml pillow
 COPY --from=shim /out/guild-harness-prime /usr/local/bin/guild-harness-prime
 COPY --chmod=0755 harnesses/prime-v2/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN groupadd -g 10001 -r guild \
+    && useradd -u 10001 -g guild -m -s /bin/bash guild \
+    && setcap cap_net_bind_service=+ep /usr/local/bin/guild-harness-prime \
+    && chown -R 10001:10001 /data
 ENV PI_PACKAGE_DIR=/usr/local/share/prime-agent \
     PRIME_AGENT_KERNEL_PYTHON=/opt/prime-kernel/bin/python \
     RLM_GLOBAL_HARNESS_STATE_DIR=/dev/null \
     RLM_MAX_DEPTH=0 \
     GUILD_HARNESS_GRPC_ADDR=:80 \
     GUILD_HARNESS_HEALTH_ADDR=:8081
+USER 10001:10001
 WORKDIR /data
 EXPOSE 80 8081
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

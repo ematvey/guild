@@ -246,14 +246,24 @@ func (c *Client) postRPC(
 	if expectReply {
 		payload.ID = c.nextID.Add(1)
 	}
+	validatedURL, err := ValidateURL(ctx, endpointURL, c.Policy)
+	if err != nil {
+		return nil, "", err
+	}
+	safeURL, err := cleanValidatedURL(validatedURL)
+	if err != nil {
+		return nil, "", err
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, "", err
 	}
+	req.URL = safeURL
+	req.Host = safeURL.Host
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	if sessionID != "" {

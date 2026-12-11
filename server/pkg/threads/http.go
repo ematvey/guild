@@ -474,8 +474,22 @@ func (h *Handler) setArchived(w http.ResponseWriter, r *http.Request, archived b
 			_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, chatID)
 		}
 		_ = h.store.CancelAllPending(r.Context(), chatID)
+		notifySessionEnd(r.Context(), h.runtime, user.OrgID, user.ID, chatID, "thread_archived")
 	}
 	writeJSON(w, http.StatusOK, row)
+}
+
+type sessionEndNotifier interface {
+	EndSession(ctx context.Context, orgID, userID, chatID, reason string)
+}
+
+func notifySessionEnd(ctx context.Context, rt TurnRuntime, orgID, userID, chatID, reason string) {
+	if rt == nil {
+		return
+	}
+	if n, ok := rt.(sessionEndNotifier); ok {
+		n.EndSession(ctx, orgID, userID, chatID, reason)
+	}
 }
 
 func (h *Handler) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
@@ -496,8 +510,10 @@ func (h *Handler) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.runtime != nil {
 		_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, chatID)
+		notifySessionEnd(r.Context(), h.runtime, user.OrgID, user.ID, chatID, "thread_deleted")
 		for _, childChatID := range descendants {
 			_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, childChatID)
+			notifySessionEnd(r.Context(), h.runtime, user.OrgID, user.ID, childChatID, "thread_deleted")
 		}
 	}
 	writeJSON(w, http.StatusOK, row)

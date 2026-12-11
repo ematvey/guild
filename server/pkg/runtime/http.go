@@ -46,10 +46,13 @@ func NewHandler(rt *Runtime, store *Store, threadsStore *threads.Store) *Handler
 
 // RegisterRoutes mounts Admin Control Center, Member Profile, Thread Subagent/Steer,
 // and Headless Run API routes onto mux using the provided auth middleware wrappers.
+// An optional 4th argument requireAutomation overrides auth for headless /api/v1/runs*
+// routes so Guild API keys and direct OIDC/workload JWTs are accepted alongside sessions.
 func (h *Handler) RegisterRoutes(
 	mux *http.ServeMux,
 	requireUser func(http.Handler) http.Handler,
 	requireAdmin func(http.Handler) http.Handler,
+	requireAutomation ...func(http.Handler) http.Handler,
 ) {
 	wrapUser := func(fn http.HandlerFunc) http.Handler {
 		if requireUser == nil {
@@ -62,6 +65,16 @@ func (h *Handler) RegisterRoutes(
 			return fn
 		}
 		return requireAdmin(fn)
+	}
+	autoMW := requireUser
+	if len(requireAutomation) > 0 && requireAutomation[0] != nil {
+		autoMW = requireAutomation[0]
+	}
+	wrapAutomation := func(fn http.HandlerFunc) http.Handler {
+		if autoMW == nil {
+			return fn
+		}
+		return autoMW(fn)
 	}
 
 	// Admin Control Center: Harnesses CRUD
@@ -87,14 +100,14 @@ func (h *Handler) RegisterRoutes(
 	mux.Handle("POST /api/v1/subagents/{id}/steer", wrapUser(h.handleSteerSubagent))
 	mux.Handle("POST /api/v1/subagents/{id}/cancel", wrapUser(h.handleCancelSubagent))
 
-	// Headless Run API (human OIDC JWT, Guild API key, or Keycloak client_credentials workload JWT)
-	mux.Handle("POST /api/v1/runs", wrapUser(h.handleCreateRun))
+	// Headless Run API (human OIDC JWT, Guild API key, browser session, or Keycloak client_credentials workload JWT)
+	mux.Handle("POST /api/v1/runs", wrapAutomation(h.handleCreateRun))
 	if !h.skipGetRun {
-		mux.Handle("GET /api/v1/runs/{id}", wrapUser(h.handleGetRun))
+		mux.Handle("GET /api/v1/runs/{id}", wrapAutomation(h.handleGetRun))
 	}
-	mux.Handle("GET /api/v1/runs/{id}/events", wrapUser(h.handleStreamRunEvents))
-	mux.Handle("POST /api/v1/runs/{id}/steer", wrapUser(h.handleSteerRun))
-	mux.Handle("POST /api/v1/runs/{id}/cancel", wrapUser(h.handleCancelRun))
+	mux.Handle("GET /api/v1/runs/{id}/events", wrapAutomation(h.handleStreamRunEvents))
+	mux.Handle("POST /api/v1/runs/{id}/steer", wrapAutomation(h.handleSteerRun))
+	mux.Handle("POST /api/v1/runs/{id}/cancel", wrapAutomation(h.handleCancelRun))
 }
 
 // ============================================================================

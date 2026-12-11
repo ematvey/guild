@@ -201,6 +201,9 @@ type Runtime struct {
 	idleMu     sync.Mutex
 	idleTimers map[string]*time.Timer
 
+	endedSessionsMu sync.Mutex
+	endedSessions   map[string]struct{}
+
 	atespaceEnsured atomic.Bool
 }
 
@@ -283,6 +286,7 @@ func NewRuntime(
 		runStreams:        make(map[string]*runStreamHub),
 		idleUnit:          time.Second,
 		idleTimers:        make(map[string]*time.Timer),
+		endedSessions:     make(map[string]struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -298,6 +302,87 @@ func NewRuntime(
 		r.hookRunner = NewHookRunner(nil, r.logger)
 	}
 	return r
+}
+
+// EndSession flushes configured on_session_end lifecycle hooks when a thread is
+// archived or deleted, guarding against double-dispatch for the same session/actor,
+// and tears down the persistent Substrate Actor when the thread is deleted.
+func (r *Runtime) EndSession(ctx context.Context, orgID, userID, chatID, reason string) {
+	if r == nil || r.store == nil || !crypto.IsUUID(chatID) {
+		return
+	}
+	r.cancelIdleTimer(chatID)
+
+	binding, err := r.store.GetChatBinding(ctx, chatID)
+	if err != nil || binding == nil {
+		return
+	}
+	if orgID != "" && binding.OrgID != orgID {
+		return
+	}
+	actorUID := ""
+	if binding.ActiveActorUID != nil {
+		actorUID = strings.TrimSpace(*binding.ActiveActorUID)
+	}
+	actorName := ""
+	if binding.ActiveActorName != nil {
+		actorName = strings.TrimSpace(*binding.ActiveActorName)
+	}
+	profile, _ := r.resolveProfileForChat(ctx, binding)
+	effectiveUserID := userID
+	if effectiveUserID == "" {
+		effectiveUserID = binding.UserID
+	}
+	principal := r.resolvePrincipalForSubmit(ctx, binding.OrgID, effectiveUserID)
+	r.dispatchSessionEnd(ctx, binding, profile, principal, actorUID, reason)
+
+	if reason == "thread_deleted" && actorName != "" {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if actorUID != "" {
+			_ = r.store.RevokeActorBinding(bgCtx, actorUID)
+		}
+		if r.subMgr != nil {
+			_ = r.subMgr.DeleteActor(bgCtx, r.cfg.Atespace, actorName)
+		}
+		_ = r.store.ClearChatActor(bgCtx, chatID)
+	}
+}
+
+func (r *Runtime) dispatchSessionEnd(
+	ctx context.Context,
+	binding *ChatBinding,
+	profile *ProfileRow,
+	principal PrincipalInfo,
+	actorUID string,
+	reason string,
+) {
+	if r == nil || r.hookRunner == nil || binding == nil || profile == nil || profile.HooksConfig == nil {
+		return
+	}
+	if len(profile.HooksConfig.HooksForEvent(HookEventSessionEnd)) == 0 {
+		return
+	}
+	sessionKey := binding.ChatID + ":" + strings.TrimSpace(actorUID)
+	r.endedSessionsMu.Lock()
+	if _, already := r.endedSessions[sessionKey]; already {
+		r.endedSessionsMu.Unlock()
+		return
+	}
+	r.endedSessions[sessionKey] = struct{}{}
+	r.endedSessionsMu.Unlock()
+
+	r.hookRunner.RunRetainHooks(ctx, profile.HooksConfig, HookEventSessionEnd, HookInput{
+		OrgID:       binding.OrgID,
+		ThreadID:    binding.ChatID,
+		ProfileSlug: profile.Slug,
+		Principal:   principal,
+		Status:      reason,
+		Metadata: map[string]string{
+			"reason":    reason,
+			"actor_uid": actorUID,
+		},
+	})
 }
 
 // Store returns the runtime Store.
@@ -1713,7 +1798,9 @@ func (u *usageAccumulator) add(rep *harnesspb.UsageReport) {
 }
 
 func (u usageAccumulator) totalTokens() int64 {
-	return u.InputTokens + u.OutputTokens + u.ReasoningTokens
+	// Provider OutputTokens already includes reasoning tokens; keep ReasoningTokens
+	// as a breakdown without adding it twice to total run tokens.
+	return u.InputTokens + u.OutputTokens
 }
 
 func (u usageAccumulator) toProto() *harnesspb.UsageReport {
@@ -1740,6 +1827,7 @@ type turnOutcome struct {
 	ErrorMessage string
 	Failed       bool
 	Interrupted  bool
+	TerminalSeq  uint64
 }
 
 func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
@@ -2021,6 +2109,7 @@ func (r *Runtime) runTurnStream(
 		toolNames       = make(map[string]string)
 		toolSteps       = make(map[string]int)
 		completed       *harnesspb.TurnCompleted
+		terminalSeq     uint64
 		streamErr       error
 	)
 	finalStep := func() int {
@@ -2046,12 +2135,15 @@ func (r *Runtime) runTurnStream(
 			UploadUrl:        startReq.GetUploadUrl(),
 			Metadata:         startReq.GetMetadata(),
 		}
+		// Bind stream BEFORE sending StartTurn so concurrent Steer/Cancel calls
+		// arriving as soon as the harness starts processing never observe a nil stream.
+		turn.setStream(stream)
 		if err := stream.Send(&harnesspb.ClientFrame{
 			Frame: &harnesspb.ClientFrame_StartTurn{StartTurn: reqCopy},
 		}); err != nil {
+			turn.setStream(nil)
 			return nil, err
 		}
-		turn.setStream(stream)
 		return stream, nil
 	}
 
@@ -2306,7 +2398,10 @@ func (r *Runtime) runTurnStream(
 			}
 
 		case *harnesspb.ServerFrame_TurnCompleted:
-			r.recordSeq(turn.ctx, turn.cmd.ID, seq)
+			// Defer advancing last_harness_seq past the terminal frame until
+			// settleTurnWithStart commits durably so a restart right before
+			// settlement replays TurnCompleted cleanly instead of hitting EOF.
+			terminalSeq = seq
 			completed = ev.TurnCompleted
 		}
 
@@ -2349,6 +2444,7 @@ func (r *Runtime) runTurnStream(
 		FinalStep:    finalStep(),
 		ErrorCode:    completed.GetErrorCode(),
 		ErrorMessage: completed.GetErrorMessage(),
+		TerminalSeq:  terminalSeq,
 	}
 	switch completed.GetStatus() {
 	case harnesspb.TurnStatus_TURN_STATUS_CANCELLED:
@@ -2968,13 +3064,16 @@ func (r *Runtime) ensureThreadActor(
 					"chat_id", binding.ChatID, "actor", existingName,
 					"existing_template", info.TemplateName, "want_template", wantTemplateName)
 			}
-			// Actor could not recover or provisioning config drifted: tear down and replace cleanly.
+			// Actor could not recover or provisioning config drifted: flush on_session_end
+			// before tearing down and replacing the persistent Actor cleanly.
+			r.dispatchSessionEnd(ctx, binding, profile, principal, existingUID, "actor_retired")
 			_ = r.store.RevokeActorBinding(ctx, existingUID)
 			_ = r.subMgr.DeleteActor(ctx, atespace, existingName)
 			_ = r.store.ClearChatActor(ctx, binding.ChatID)
 			replaced = true
 		} else {
-			// Actor missing upstream: revoke stale binding and provision fresh Actor.
+			// Actor missing upstream: flush on_session_end, revoke stale binding, and provision fresh Actor.
+			r.dispatchSessionEnd(ctx, binding, profile, principal, existingUID, "actor_retired")
 			_ = r.store.RevokeActorBinding(ctx, existingUID)
 			_ = r.store.ClearChatActor(ctx, binding.ChatID)
 			replaced = true
@@ -3573,6 +3672,17 @@ func (r *Runtime) settleTurnWithStart(
 
 		if err := r.projectAgentRunTx(ctx, tx, cmd, profileID, actorUID, cmd.SubagentRunID, &outcome, usage.totalTokens()); err != nil {
 			return err
+		}
+		// Advance last_harness_seq to the terminal frame atomically inside the
+		// settlement transaction so crash recovery before settlement always replays it.
+		if outcome.TerminalSeq > 0 && crypto.IsUUID(cmd.ID) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE turn_commands
+				SET last_harness_seq = GREATEST(last_harness_seq, $2)
+				WHERE id = $1::uuid
+			`, cmd.ID, int64(outcome.TerminalSeq)); err != nil {
+				return err
+			}
 		}
 		// Skip inserting a duplicate turn-level usage_events row when Guild Gateway
 		// already recorded authoritative per-request usage for this turn.
