@@ -798,6 +798,7 @@ func NewApp(
 		gwClient,
 	)
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
+	rt.SetThreadStateNotifier(feed.PushThreadState)
 	hubOpts := []hub.HandlerOption{
 		hub.WithMachineRegistry(&hubMachineRegistryAdapter{store: machinesStore, liveHub: liveHub}),
 		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore, recheck: recheck}),

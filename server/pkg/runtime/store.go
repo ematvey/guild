@@ -1722,7 +1722,57 @@ type runtimeTurnPayload struct {
 
 // AcceptRuntimeTurnCommand durably inserts a pending Turn command into turn_commands with v0.9 columns.
 // Handles deduplication by command ID and by (chat_id, subagent_run_id) for kind='subagent_result'.
+// AcceptRuntimeTurnCommand durably inserts a v0.9 turn_commands row (for user_message,
+// headless_run, or subagent_result), advancing chats.state_seq and emitting PG NOTIFY.
 func (s *Store) AcceptRuntimeTurnCommand(ctx context.Context, in RuntimeTurnInput) (*threads.TurnCommand, error) {
+	var out *threads.TurnCommand
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		out, err = acceptRuntimeTurnCommandTx(ctx, tx, in)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeliverAsyncSubagentWakeup atomically marks subagent_runs.delivered_at AND admits
+// the parent thread's subagent_result wakeup command inside a single PostgreSQL
+// transaction so a crash or admission failure (e.g., archived/deleted thread)
+// rolls back delivered_at instead of silently dropping the async subagent result.
+// Returns (cmd, delivered, err).
+func (s *Store) DeliverAsyncSubagentWakeup(ctx context.Context, subagentRunID string, in RuntimeTurnInput) (*threads.TurnCommand, bool, error) {
+	var out *threads.TurnCommand
+	var delivered bool
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE subagent_runs
+			SET delivered_at = now(), updated_at = now()
+			WHERE id = $1::uuid AND delivered_at IS NULL
+		`, subagentRunID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			delivered = false
+			return nil
+		}
+		cmd, err := acceptRuntimeTurnCommandTx(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		out = cmd
+		delivered = true
+		return nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return out, delivered, nil
+}
+
+func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnInput) (*threads.TurnCommand, error) {
 	if in.CommandID == "" {
 		in.CommandID = crypto.UUIDv7()
 	}
@@ -1739,129 +1789,123 @@ func (s *Store) AcceptRuntimeTurnCommand(ctx context.Context, in RuntimeTurnInpu
 	}
 
 	var out threads.TurnCommand
-	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var projID, machineID, machineLabel *string
-		var archivedAt *time.Time
-		err := tx.QueryRow(ctx, `
-			SELECT project_id::text, machine_id, machine_label, archived_at
-			FROM chats WHERE id = $1::uuid AND org_id = $2::uuid AND deleted_at IS NULL FOR UPDATE
-		`, in.ChatID, in.OrgID).Scan(&projID, &machineID, &machineLabel, &archivedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound("no such thread")
-		}
-		if err != nil {
-			return err
-		}
-		if archivedAt != nil {
-			return ErrConflict("chat_archived", "thread is archived — unarchive it to send")
-		}
+	var projID, machineID, machineLabel *string
+	var archivedAt *time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT project_id::text, machine_id, machine_label, archived_at
+		FROM chats WHERE id = $1::uuid AND org_id = $2::uuid AND deleted_at IS NULL FOR UPDATE
+	`, in.ChatID, in.OrgID).Scan(&projID, &machineID, &machineLabel, &archivedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound("no such thread")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if archivedAt != nil {
+		return nil, ErrConflict("chat_archived", "thread is archived — unarchive it to send")
+	}
 
-		// Deduplicate subagent wakeup commands by (chat_id, subagent_run_id).
-		if kind == "subagent_result" && in.SubagentRunID != nil && *in.SubagentRunID != "" {
-			qerr := tx.QueryRow(ctx, `
-				SELECT id::text, org_id::text, user_id::text, chat_id::text, position,
-				       request, payload, status, invocation_id, stop_and_send, created_at, finished_at
-				FROM turn_commands
-				WHERE chat_id = $1::uuid AND subagent_run_id = $2::uuid AND kind = 'subagent_result'
-				LIMIT 1
-			`, in.ChatID, *in.SubagentRunID).Scan(
-				&out.ID, &out.OrgID, &out.UserID, &out.ChatID, &out.Position,
-				&out.Request, &out.Payload, &out.Status, &out.InvocationID,
-				&out.StopAndSend, &out.CreatedAt, &out.FinishedAt,
-			)
-			if qerr == nil {
-				return nil
-			}
-			if !errors.Is(qerr, pgx.ErrNoRows) {
-				return qerr
-			}
-		}
-
-		p := runtimeTurnPayload{
-			UserMessage:    in.UserText,
-			AttachmentIDs:  in.AttachmentIDs,
-			ProjectID:      in.ProjectID,
-			Unattended:     in.Unattended,
-			SendMode:       in.SendMode,
-			Metadata:       in.Metadata,
-			PrincipalKind:  in.PrincipalKind,
-			PrincipalRole:  in.PrincipalRole,
-			PrincipalEmail: in.PrincipalEmail,
-			OIDCRoles:      in.OIDCRoles,
-		}
-		if p.ProjectID == nil {
-			p.ProjectID = projID
-			p.MachineID = machineID
-			p.MachineLabel = machineLabel
-		}
-		if in.StopAndSend {
-			p.SendMode = "stop_and_send"
-		} else if p.SendMode == "" {
-			p.SendMode = "queue"
-		}
-		payloadBytes, err := json.Marshal(p)
-		if err != nil {
-			return fmt.Errorf("marshal turn payload: %w", err)
-		}
-
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO turn_commands (
-				id, org_id, user_id, chat_id, request, payload, stop_and_send,
-				kind, profile_id, subagent_run_id
-			)
-			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::jsonb, $6::jsonb, $7, $8, $9::uuid, $10::uuid)
-			ON CONFLICT (id) DO NOTHING
-		`, in.CommandID, in.OrgID, in.UserID, in.ChatID, string(reqBytes), string(payloadBytes),
-			in.StopAndSend, kind, in.ProfileID, in.SubagentRunID)
-		if err != nil {
-			return err
-		}
-
-		if err := tx.QueryRow(ctx, `
+	// Deduplicate subagent wakeup commands by (chat_id, subagent_run_id).
+	if kind == "subagent_result" && in.SubagentRunID != nil && *in.SubagentRunID != "" {
+		qerr := tx.QueryRow(ctx, `
 			SELECT id::text, org_id::text, user_id::text, chat_id::text, position,
 			       request, payload, status, invocation_id, stop_and_send, created_at, finished_at
-			FROM turn_commands WHERE id = $1::uuid
-		`, in.CommandID).Scan(
+			FROM turn_commands
+			WHERE chat_id = $1::uuid AND subagent_run_id = $2::uuid AND kind = 'subagent_result'
+			LIMIT 1
+		`, in.ChatID, *in.SubagentRunID).Scan(
 			&out.ID, &out.OrgID, &out.UserID, &out.ChatID, &out.Position,
 			&out.Request, &out.Payload, &out.Status, &out.InvocationID,
 			&out.StopAndSend, &out.CreatedAt, &out.FinishedAt,
-		); err != nil {
-			return err
+		)
+		if qerr == nil {
+			return &out, nil
 		}
+		if !errors.Is(qerr, pgx.ErrNoRows) {
+			return nil, qerr
+		}
+	}
 
-		if out.OrgID != in.OrgID || out.UserID != in.UserID || out.ChatID != in.ChatID {
-			return ErrConflict("command_id_conflict", "message ID was already used for a different command")
-		}
+	p := runtimeTurnPayload{
+		UserMessage:    in.UserText,
+		AttachmentIDs:  in.AttachmentIDs,
+		ProjectID:      in.ProjectID,
+		Unattended:     in.Unattended,
+		SendMode:       in.SendMode,
+		Metadata:       in.Metadata,
+		PrincipalKind:  in.PrincipalKind,
+		PrincipalRole:  in.PrincipalRole,
+		PrincipalEmail: in.PrincipalEmail,
+		OIDCRoles:      in.OIDCRoles,
+	}
+	if p.ProjectID == nil {
+		p.ProjectID = projID
+		p.MachineID = machineID
+		p.MachineLabel = machineLabel
+	}
+	if in.StopAndSend {
+		p.SendMode = "stop_and_send"
+	} else if p.SendMode == "" {
+		p.SendMode = "queue"
+	}
+	payloadBytes, err := json.Marshal(p)
+	if err != nil {
+		return nil, fmt.Errorf("marshal turn payload: %w", err)
+	}
 
-		if in.StopAndSend && out.Status == "pending" {
-			if _, err := tx.Exec(ctx, `
-				UPDATE turn_commands
-				SET stop_requested = true
-				WHERE chat_id = $1::uuid AND status = 'running' AND finished_at IS NULL
-			`, in.ChatID); err != nil {
-				return err
-			}
-		}
-
-		if tag.RowsAffected() == 1 || out.Status == "pending" {
-			if _, err := tx.Exec(ctx, `
-				UPDATE chats
-				SET state_seq = GREATEST(
-					state_seq,
-					COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
-				) + 1
-				WHERE id = $1::uuid
-			`, in.ChatID); err != nil {
-				return err
-			}
-			if err := db.Notify(ctx, tx, "guild_turn_queue", in.ChatID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO turn_commands (
+			id, org_id, user_id, chat_id, request, payload, stop_and_send,
+			kind, profile_id, subagent_run_id
+		)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::jsonb, $6::jsonb, $7, $8, $9::uuid, $10::uuid)
+		ON CONFLICT (id) DO NOTHING
+	`, in.CommandID, in.OrgID, in.UserID, in.ChatID, string(reqBytes), string(payloadBytes),
+		in.StopAndSend, kind, in.ProfileID, in.SubagentRunID)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := tx.QueryRow(ctx, `
+		SELECT id::text, org_id::text, user_id::text, chat_id::text, position,
+		       request, payload, status, invocation_id, stop_and_send, created_at, finished_at
+		FROM turn_commands WHERE id = $1::uuid
+	`, in.CommandID).Scan(
+		&out.ID, &out.OrgID, &out.UserID, &out.ChatID, &out.Position,
+		&out.Request, &out.Payload, &out.Status, &out.InvocationID,
+		&out.StopAndSend, &out.CreatedAt, &out.FinishedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	if out.OrgID != in.OrgID || out.UserID != in.UserID || out.ChatID != in.ChatID {
+		return nil, ErrConflict("command_id_conflict", "message ID was already used for a different command")
+	}
+
+	if in.StopAndSend && out.Status == "pending" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE turn_commands
+			SET stop_requested = true
+			WHERE chat_id = $1::uuid AND status = 'running' AND finished_at IS NULL
+		`, in.ChatID); err != nil {
+			return nil, err
+		}
+	}
+
+	if tag.RowsAffected() == 1 || out.Status == "pending" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE chats
+			SET state_seq = GREATEST(
+				state_seq,
+				COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = chats.id), 0)
+			) + 1
+			WHERE id = $1::uuid
+		`, in.ChatID); err != nil {
+			return nil, err
+		}
+		if err := db.Notify(ctx, tx, "guild_turn_queue", in.ChatID); err != nil {
+			return nil, err
+		}
 	}
 	return &out, nil
 }

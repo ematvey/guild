@@ -7307,3 +7307,184 @@ func TestIdleSuspensionForPersistentThreadActorsAndRecovery(t *testing.T) {
 		t.Fatalf("expected Recover to suspend elapsed idle actor %q", actorName)
 	}
 }
+
+func TestCompactionPublishesStateAndRejectsConcurrentCompaction(t *testing.T) {
+	var stateMu sync.Mutex
+	var stateTransitions []bool
+	var rtRef atomic.Pointer[runtime.Runtime]
+
+	f := setupRuntimeTest(t, runtime.WithThreadStateNotifier(func(_ context.Context, chatID string) {
+		if rt := rtRef.Load(); rt != nil {
+			stateMu.Lock()
+			stateTransitions = append(stateTransitions, rt.IsCompacting(chatID))
+			stateMu.Unlock()
+		}
+	}))
+	rtRef.Store(f.rt)
+	ctx := context.Background()
+
+	compactStarted := make(chan struct{})
+	releaseCompact := make(chan struct{})
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		if cs := first.GetCompactSession(); cs != nil {
+			close(compactStarted)
+			<-releaseCompact
+			_ = stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_CompactionCompleted{
+					CompactionCompleted: &harnesspb.CompactionCompleted{
+						Compacted:    true,
+						Summary:      "Compacted cleanly",
+						TokensBefore: 9000,
+						TokensAfter:  900,
+					},
+				},
+			})
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: cs.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "Compacted cleanly",
+					},
+				},
+			})
+		}
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "seeded",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "seed actor",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	resCh := make(chan *threads.CompactionResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, cerr := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID)
+		resCh <- res
+		errCh <- cerr
+	}()
+
+	<-compactStarted
+
+	// While compaction is running: IsCompacting must be true, and concurrent Compact must fail with conflict.
+	if !f.rt.IsCompacting(chat.ID) {
+		t.Fatalf("expected IsCompacting(%s) == true while compaction is active", chat.ID)
+	}
+	if _, dupErr := f.rt.Compact(ctx, f.orgID, f.alice.ID, chat.ID); dupErr == nil || !strings.Contains(dupErr.Error(), "already in progress") {
+		t.Fatalf("expected compaction_in_progress conflict on concurrent Compact, got %v", dupErr)
+	}
+
+	close(releaseCompact)
+	res := <-resCh
+	if cerr := <-errCh; cerr != nil {
+		t.Fatalf("Compact failed: %v", cerr)
+	}
+	if res == nil || !res.Compacted {
+		t.Fatalf("expected Compacted=true, got %+v", res)
+	}
+	if f.rt.IsCompacting(chat.ID) {
+		t.Fatalf("expected IsCompacting(%s) == false after compaction completes", chat.ID)
+	}
+
+	stateMu.Lock()
+	transitions := append([]bool(nil), stateTransitions...)
+	stateMu.Unlock()
+	if len(transitions) < 2 || !transitions[0] || transitions[len(transitions)-1] {
+		t.Fatalf("expected thread-state notifications [true, false], got %v", transitions)
+	}
+}
+
+func TestDeliverAsyncSubagentWakeupAtomicRollback(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	subRun, inserted, err := f.store.CreateSubagentRun(ctx, runtime.SubagentRunRow{
+		OrgID:        f.orgID,
+		ParentChatID: chat.ID,
+		Role:         "Analyst",
+		Prompt:       "analyze",
+		Mode:         "async",
+		Depth:        1,
+		Status:       "completed",
+	})
+	if err != nil || !inserted {
+		t.Fatalf("CreateSubagentRun: %v inserted=%v", err, inserted)
+	}
+
+	// Archive the parent chat so wakeup admission fails with chat_archived.
+	if _, err := f.pool.Exec(ctx, `UPDATE chats SET archived_at = now() WHERE id = $1::uuid`, chat.ID); err != nil {
+		t.Fatalf("archive chat: %v", err)
+	}
+
+	subID := subRun.ID
+	wakeupInput := runtime.RuntimeTurnInput{
+		CommandID:     runtime.RuntimeEventID("subagent-wakeup:" + subRun.ID),
+		OrgID:         f.orgID,
+		UserID:        f.alice.ID,
+		ChatID:        chat.ID,
+		Kind:          "subagent_result",
+		SubagentRunID: &subID,
+		UserText:      "Async subagent completed",
+	}
+
+	// 1. Admission error MUST roll back delivered_at so the wakeup is never silently lost.
+	_, delivered, err := f.store.DeliverAsyncSubagentWakeup(ctx, subRun.ID, wakeupInput)
+	if err == nil || delivered {
+		t.Fatalf("expected archived chat admission error with delivered=false, got delivered=%v err=%v", delivered, err)
+	}
+	reloaded, err := f.store.GetSubagentRun(ctx, subRun.ID)
+	if err != nil {
+		t.Fatalf("GetSubagentRun: %v", err)
+	}
+	if reloaded.DeliveredAt != nil {
+		t.Fatalf("expected delivered_at to remain NULL after rolled-back admission, got %v", *reloaded.DeliveredAt)
+	}
+
+	// 2. Once parent chat is unarchived, retry commits BOTH delivered_at AND the wakeup turn_command atomically.
+	if _, err := f.pool.Exec(ctx, `UPDATE chats SET archived_at = NULL WHERE id = $1::uuid`, chat.ID); err != nil {
+		t.Fatalf("unarchive chat: %v", err)
+	}
+	cmd, delivered, err := f.store.DeliverAsyncSubagentWakeup(ctx, subRun.ID, wakeupInput)
+	if err != nil || !delivered || cmd == nil {
+		t.Fatalf("expected atomic wakeup delivery to succeed, got cmd=%+v delivered=%v err=%v", cmd, delivered, err)
+	}
+	reloaded, err = f.store.GetSubagentRun(ctx, subRun.ID)
+	if err != nil {
+		t.Fatalf("GetSubagentRun after delivery: %v", err)
+	}
+	if reloaded.DeliveredAt == nil {
+		t.Fatalf("expected delivered_at to be populated after atomic wakeup commit")
+	}
+
+	// 3. Duplicate delivery attempt is idempotently ignored.
+	_, deliveredAgain, err := f.store.DeliverAsyncSubagentWakeup(ctx, subRun.ID, wakeupInput)
+	if err != nil || deliveredAgain {
+		t.Fatalf("expected duplicate delivery to return delivered=false err=nil, got delivered=%v err=%v", deliveredAgain, err)
+	}
+}

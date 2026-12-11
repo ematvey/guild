@@ -1222,3 +1222,129 @@ func TestStreamDisconnectDoesNotCancelAndResumeStreamReplays(t *testing.T) {
 		t.Fatalf("expected exactly 1 backend execution for idempotent turn_id, got %d", backendCalls.Load())
 	}
 }
+
+func TestPrimeTruncatedWorkingStreamRequiresTerminalState(t *testing.T) {
+	var getTaskState atomic.Value
+	getTaskState.Store("TASK_STATE_WORKING")
+	var getTaskCalls atomic.Int32
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/agent-card.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"prime-agent"}`))
+			return
+		}
+		var rpcReq struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpcReq)
+		if rpcReq.Method == "GetTask" {
+			getTaskCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"id":        "prime-trunc-1",
+					"contextId": "sess-trunc",
+					"status": map[string]any{
+						"state": getTaskState.Load().(string),
+					},
+				},
+			})
+			return
+		}
+
+		// SendStreamingMessage: emit WORKING + partial artifact text, then EOF cleanly with NO terminal status frame.
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		writeA2ASSE(w, flusher, rpcReq.ID, map[string]any{
+			"task": map[string]any{
+				"id":        "prime-trunc-1",
+				"contextId": "sess-trunc",
+				"status":    map[string]any{"state": "TASK_STATE_SUBMITTED"},
+			},
+		})
+		writeA2ASSE(w, flusher, rpcReq.ID, map[string]any{
+			"statusUpdate": map[string]any{
+				"taskId":    "prime-trunc-1",
+				"contextId": "sess-trunc",
+				"status":    map[string]any{"state": "TASK_STATE_WORKING"},
+			},
+		})
+		writeA2ASSE(w, flusher, rpcReq.ID, map[string]any{
+			"artifactUpdate": map[string]any{
+				"taskId":    "prime-trunc-1",
+				"contextId": "sess-trunc",
+				"append":    true,
+				"artifact": map[string]any{
+					"artifactId": "art-trunc",
+					"parts":      []map[string]any{{"text": "partial answer"}},
+				},
+			},
+		})
+	}))
+	defer backend.Close()
+
+	env := startTestHarness(t, backend.URL, "tok")
+	if _, err := env.client.ConfigureSession(t.Context(), &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-trunc",
+		ModelRoute:     "gpt-5-fixture",
+		GatewayBaseUrl: "http://guild-gateway.example.test/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	runOne := func(turnID string) *harnesspb.TurnCompleted {
+		t.Helper()
+		stream, err := env.client.RunTurn(t.Context())
+		if err != nil {
+			t.Fatalf("RunTurn(%s): %v", turnID, err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:   turnID,
+					UserText: "do work",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send(%s): %v", turnID, err)
+		}
+		var completed *harnesspb.TurnCompleted
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv(%s): %v", turnID, err)
+			}
+			if tc := f.GetTurnCompleted(); tc != nil {
+				completed = tc
+			}
+		}
+		return completed
+	}
+
+	// 1. Stream ends after TASK_STATE_WORKING and GetTask also reports WORKING -> MUST fail closed!
+	tc1 := runOne("turn-trunc-fail")
+	if tc1 == nil || tc1.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED || tc1.GetErrorCode() != "stream_closed_before_completion" {
+		t.Fatalf("expected TURN_STATUS_FAILED (stream_closed_before_completion) when stream ends non-terminal, got %+v", tc1)
+	}
+	if getTaskCalls.Load() != 1 {
+		t.Fatalf("expected 1 GetTask reconciliation call, got %d", getTaskCalls.Load())
+	}
+
+	// 2. Stream ends after TASK_STATE_WORKING, but GetTask confirms TASK_STATE_COMPLETED -> succeeds!
+	getTaskState.Store("TASK_STATE_COMPLETED")
+	tc2 := runOne("turn-trunc-reconciled")
+	if tc2 == nil || tc2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || tc2.GetFinalText() != "partial answer" {
+		t.Fatalf("expected TURN_STATUS_COMPLETED when GetTask confirms terminal completion, got %+v", tc2)
+	}
+	if getTaskCalls.Load() != 2 {
+		t.Fatalf("expected 2 GetTask reconciliation calls, got %d", getTaskCalls.Load())
+	}
+}

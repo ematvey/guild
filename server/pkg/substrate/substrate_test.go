@@ -276,9 +276,9 @@ func TestDynamicMTLSReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCredentialLoader: %v", err)
 	}
-	clientTLSCfg, err := substrate.NewMTLSConfig("api.ate-system.svc", caLoader, credLoader)
+	dialTLS, err := substrate.NewDynamicDialTLSContext("api.ate-system.svc", caLoader, credLoader)
 	if err != nil {
-		t.Fatalf("NewMTLSConfig: %v", err)
+		t.Fatalf("NewDynamicDialTLSContext: %v", err)
 	}
 
 	clientCAPool := x509.NewCertPool()
@@ -329,7 +329,7 @@ func TestDynamicMTLSReload(t *testing.T) {
 	}()
 
 	dialOnce := func() error {
-		conn, err := tls.Dial("tcp", ln.Addr().String(), clientTLSCfg)
+		conn, err := dialTLS(context.Background(), "tcp", ln.Addr().String())
 		if err != nil {
 			return err
 		}

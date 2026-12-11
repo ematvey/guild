@@ -1,13 +1,17 @@
 package substrate
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/credentials"
 )
 
 // CredentialLoader dynamically loads a Kubernetes podCertificate projected
@@ -176,9 +180,8 @@ func (l *CABundleLoader) Pool() (*x509.CertPool, error) {
 	return l.pool, nil
 }
 
-// NewMTLSConfig builds a TLS 1.3 client tls.Config with dynamic SPIFFE client
-// certificate reloading and dynamic ClusterTrustBundle CA verification on every
-// handshake.
+// NewMTLSConfig builds a verified TLS 1.3 client tls.Config using the latest
+// ClusterTrustBundle CA pool and dynamic SPIFFE client certificate reloading.
 func NewMTLSConfig(serverName string, caLoader *CABundleLoader, credLoader *CredentialLoader) (*tls.Config, error) {
 	if serverName == "" {
 		return nil, errors.New("serverName is required")
@@ -186,7 +189,7 @@ func NewMTLSConfig(serverName string, caLoader *CABundleLoader, credLoader *Cred
 	if caLoader == nil {
 		return nil, errors.New("caLoader is required")
 	}
-	initialPool, err := caLoader.Pool()
+	pool, err := caLoader.Pool()
 	if err != nil {
 		return nil, err
 	}
@@ -199,14 +202,7 @@ func NewMTLSConfig(serverName string, caLoader *CABundleLoader, credLoader *Cred
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		ServerName: serverName,
-		RootCAs:    initialPool,
-		// Dynamic RootCAs verification: bypass static RootCAs check and perform
-		// full x509 chain + ServerName verification against the freshly loaded
-		// ClusterTrustBundle on every handshake.
-		InsecureSkipVerify: true,
-		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			return verifyPeerChain(rawCerts, serverName, caLoader)
-		},
+		RootCAs:    pool,
 	}
 	if credLoader != nil {
 		cfg.GetClientCertificate = credLoader.GetClientCertificate
@@ -214,40 +210,88 @@ func NewMTLSConfig(serverName string, caLoader *CABundleLoader, credLoader *Cred
 	return cfg, nil
 }
 
-// NewServerCATLSConfig builds a TLS 1.3 client tls.Config without a client SVID
+// NewServerCATLSConfig builds a verified TLS 1.3 client tls.Config without a client SVID
 // (e.g., for guild-gateway fetching JWKS from https://idp.ate-system.svc).
 func NewServerCATLSConfig(serverName string, caLoader *CABundleLoader) (*tls.Config, error) {
 	return NewMTLSConfig(serverName, caLoader, nil)
 }
 
-func verifyPeerChain(rawCerts [][]byte, serverName string, caLoader *CABundleLoader) error {
-	if len(rawCerts) == 0 {
-		return errors.New("server presented no TLS certificates")
+// NewDynamicDialTLSContext returns an http.Transport.DialTLSContext function that
+// refreshes the ClusterTrustBundle CA pool and SPIFFE client certificate on every
+// new TLS handshake while using standard Go x509 certificate verification.
+func NewDynamicDialTLSContext(serverName string, caLoader *CABundleLoader, credLoader *CredentialLoader) (func(ctx context.Context, network, addr string) (net.Conn, error), error) {
+	if _, err := NewMTLSConfig(serverName, caLoader, credLoader); err != nil {
+		return nil, err
 	}
-	certs := make([]*x509.Certificate, len(rawCerts))
-	for i, raw := range rawCerts {
-		c, err := x509.ParseCertificate(raw)
+	baseDialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		cfg, err := NewMTLSConfig(serverName, caLoader, credLoader)
 		if err != nil {
-			return fmt.Errorf("parse server certificate[%d]: %w", i, err)
+			return nil, err
 		}
-		certs[i] = c
+		d := &tls.Dialer{
+			NetDialer: baseDialer,
+			Config:    cfg,
+		}
+		return d.DialContext(ctx, network, addr)
+	}, nil
+}
+
+// NewDynamicMTLSCredentials returns gRPC TransportCredentials that refresh the
+// ClusterTrustBundle CA pool on every new handshake while using standard Go TLS
+// certificate verification.
+func NewDynamicMTLSCredentials(serverName string, caLoader *CABundleLoader, credLoader *CredentialLoader) (credentials.TransportCredentials, error) {
+	if _, err := NewMTLSConfig(serverName, caLoader, credLoader); err != nil {
+		return nil, err
 	}
-	pool, err := caLoader.Pool()
+	return &dynamicMTLSCreds{
+		serverName: serverName,
+		caLoader:   caLoader,
+		credLoader: credLoader,
+	}, nil
+}
+
+type dynamicMTLSCreds struct {
+	serverName string
+	caLoader   *CABundleLoader
+	credLoader *CredentialLoader
+}
+
+func (c *dynamicMTLSCreds) ClientHandshake(ctx context.Context, authority string, rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	cfg, err := NewMTLSConfig(c.serverName, c.caLoader, c.credLoader)
 	if err != nil {
-		return fmt.Errorf("load CA bundle: %w", err)
+		return nil, nil, err
 	}
-	intermediates := x509.NewCertPool()
-	for _, c := range certs[1:] {
-		intermediates.AddCert(c)
+	cfg.NextProtos = []string{"h2"}
+	return credentials.NewTLS(cfg).ClientHandshake(ctx, authority, rawConn)
+}
+
+func (c *dynamicMTLSCreds) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	return nil, nil, errors.New("dynamicMTLSCreds is client-only")
+}
+
+func (c *dynamicMTLSCreds) Info() credentials.ProtocolInfo {
+	return credentials.ProtocolInfo{
+		SecurityProtocol: "tls",
+		SecurityVersion:  "1.3",
+		ServerName:       c.serverName,
 	}
-	opts := x509.VerifyOptions{
-		DNSName:       serverName,
-		Intermediates: intermediates,
-		Roots:         pool,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+}
+
+func (c *dynamicMTLSCreds) Clone() credentials.TransportCredentials {
+	return &dynamicMTLSCreds{
+		serverName: c.serverName,
+		caLoader:   c.caLoader,
+		credLoader: c.credLoader,
 	}
-	if _, err := certs[0].Verify(opts); err != nil {
-		return fmt.Errorf("verify server certificate for %q: %w", serverName, err)
+}
+
+func (c *dynamicMTLSCreds) OverrideServerName(name string) error {
+	if name != "" {
+		c.serverName = name
 	}
 	return nil
 }

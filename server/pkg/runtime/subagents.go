@@ -991,29 +991,31 @@ func (r *Runtime) finalizeSubagent(
 	}
 
 	// If ASYNC child finished after the parent Turn already settled (idle parent Thread),
-	// enqueue an exactly-once wakeup TurnCommand (guarded by delivered_at IS NULL + partial unique index).
+	// enqueue an exactly-once wakeup TurnCommand atomically with marking delivered_at in
+	// a single transaction so a crash or admission error never strands delivered_at.
 	if !deliveredLive && subRun.Mode == "async" && finalStatus != "cancelled" {
-		claimed, err := r.store.MarkSubagentDelivered(ctx, subRun.ID)
-		if err == nil && claimed {
-			wakeupText := formatSubagentWakeupMessage(subRun.Role, subRun.ID, finalStatus, finalOutput, errText)
-			subIDCopy := subRun.ID
-			_, _ = r.store.AcceptRuntimeTurnCommand(ctx, RuntimeTurnInput{
-				CommandID:     RuntimeEventID("subagent-wakeup:" + subRun.ID),
-				OrgID:         subRun.OrgID,
-				UserID:        parentTurn.cmd.UserID,
-				ChatID:        subRun.ParentChatID,
-				Kind:          "subagent_result",
-				ProfileID:     parentTurn.cmd.ProfileID,
-				SubagentRunID: &subIDCopy,
-				UserText:      wakeupText,
-				Unattended:    parentTurn.cmd.Unattended,
-				Request: map[string]any{
-					"kind":            "subagent_result",
-					"subagent_run_id": subRun.ID,
-					"role":            subRun.Role,
-					"status":          finalStatus,
-				},
-			})
+		wakeupText := formatSubagentWakeupMessage(subRun.Role, subRun.ID, finalStatus, finalOutput, errText)
+		subIDCopy := subRun.ID
+		_, delivered, err := r.store.DeliverAsyncSubagentWakeup(ctx, subRun.ID, RuntimeTurnInput{
+			CommandID:     RuntimeEventID("subagent-wakeup:" + subRun.ID),
+			OrgID:         subRun.OrgID,
+			UserID:        parentTurn.cmd.UserID,
+			ChatID:        subRun.ParentChatID,
+			Kind:          "subagent_result",
+			ProfileID:     parentTurn.cmd.ProfileID,
+			SubagentRunID: &subIDCopy,
+			UserText:      wakeupText,
+			Unattended:    parentTurn.cmd.Unattended,
+			Request: map[string]any{
+				"kind":            "subagent_result",
+				"subagent_run_id": subRun.ID,
+				"role":            subRun.Role,
+				"status":          finalStatus,
+			},
+		})
+		if err != nil {
+			r.logger.Warn("atomic async subagent wakeup delivery failed", "subagent_run_id", subRun.ID, "parent_chat_id", subRun.ParentChatID, "err", err)
+		} else if delivered {
 			r.drainAsync(subRun.ParentChatID)
 		}
 	}

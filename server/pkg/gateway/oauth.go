@@ -327,7 +327,7 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 		return "", "", "", "", errors.New("invalid or expired OAuth state")
 	}
 	returnTo = st.ReturnTo
-	if returnTo == "" || !strings.HasPrefix(returnTo, "/") || strings.HasPrefix(returnTo, "//") {
+	if returnTo == "" || !strings.HasPrefix(returnTo, "/") || (len(returnTo) > 1 && (returnTo[1] == '/' || returnTo[1] == '\\')) {
 		returnTo = "/connections"
 	}
 	browserNonce = strings.TrimSpace(browserNonce)

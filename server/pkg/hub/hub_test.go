@@ -2366,3 +2366,65 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 		t.Fatalf("expected harnesses frame on HandleReconnect, got %v", got)
 	}
 }
+
+func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+	store := threads.NewStore(pool, nil)
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1::uuid, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1::uuid, $2::uuid, 'alice@example.com', '', 'Alice', 'member')`, aliceID, orgID); err != nil {
+		t.Fatalf("insert alice: %v", err)
+	}
+	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	var compacting atomic.Bool
+	compacting.Store(true)
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, store, nil, hub.SnapshotProviders{
+		CompactionOpen: func(context.Context, string) bool { return true },
+		Compacting:     func(cid string) bool { return cid == chat.ID && compacting.Load() },
+	}, nil)
+
+	user := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{ConnID: "conn-c1", OrgID: orgID, UserID: aliceID, Sink: sink}
+	member.SetUser(user)
+	liveHub.RegisterMember(member)
+	defer liveHub.UnregisterMember(aliceID, "conn-c1")
+
+	extractCompacting := func() []bool {
+		items, _, _, _, _, _ := sink.Drain()
+		var out []bool
+		for _, it := range items {
+			if it.Frame.Type == "thread_state" {
+				out = append(out, it.Frame.Compacting != nil && *it.Frame.Compacting)
+			}
+		}
+		return out
+	}
+
+	// 1. SyncMember while compaction is active MUST report compacting=true.
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{ChatID: chat.ID}); err != nil {
+		t.Fatalf("SyncMember: %v", err)
+	}
+	if vals := extractCompacting(); len(vals) != 1 || !vals[0] {
+		t.Fatalf("expected SyncMember thread_state compacting=true, got %v", vals)
+	}
+
+	// 2. When compaction finishes, PushThreadState broadcasts compacting=false to viewers.
+	compacting.Store(false)
+	feed.PushThreadState(ctx, chat.ID)
+	if vals := extractCompacting(); len(vals) != 1 || vals[0] {
+		t.Fatalf("expected PushThreadState thread_state compacting=false, got %v", vals)
+	}
+}

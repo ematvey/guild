@@ -48,6 +48,7 @@ type SnapshotProviders struct {
 	ActivityRun          func(ctx context.Context, user *auth.User, runID string) (run json.RawMessage, steps json.RawMessage, counts json.RawMessage, chatID string, found bool, err error)
 	LiveBuffers          func(chatID string) threads.LiveBuffers
 	CompactionOpen       func(ctx context.Context, chatID string) bool
+	Compacting           func(chatID string) bool
 	ServerVersion        string
 }
 
@@ -197,6 +198,9 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 		}
 		member.Sink.SendSync(ServerFrame{Type: "error", Message: msg})
 		return err
+	}
+	if f.providers.Compacting != nil && f.providers.Compacting(req.ChatID) {
+		capture.Compacting = true
 	}
 
 	if f.providers.SubagentTree != nil && sinkAllows(member.Sink, "subagent_tree") {
@@ -866,6 +870,9 @@ func (f *FeedForwarder) PushThreadState(ctx context.Context, chatID string) {
 	if err != nil {
 		return
 	}
+	if f.providers.Compacting != nil && f.providers.Compacting(chatID) {
+		capture.Compacting = true
+	}
 	f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
 }
 
@@ -896,6 +903,9 @@ func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string
 		}
 		compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
 		if capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail); err == nil {
+			if f.providers.Compacting != nil && f.providers.Compacting(chatID) {
+				capture.Compacting = true
+			}
 			f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
 		}
 	}
@@ -1336,6 +1346,9 @@ func (f *FeedForwarder) handleReconnect() {
 			if err != nil {
 				m.Sink.SetView("")
 				continue
+			}
+			if f.providers.Compacting != nil && f.providers.Compacting(cid) {
+				capture.Compacting = true
 			}
 			if sinkAllows(m.Sink, "thread_state") {
 				m.Sink.Send(ThreadStateFrame(capture))

@@ -2229,6 +2229,12 @@ func buildSnapshotProviders(
 			}
 			return rt.CompactionAvailable(ctx, chatID)
 		},
+		Compacting: func(chatID string) bool {
+			if rt == nil {
+				return false
+			}
+			return rt.IsCompacting(chatID)
+		},
 		ServerVersion: build.Version,
 	}
 }

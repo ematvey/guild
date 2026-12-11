@@ -398,8 +398,10 @@ func (s *HarnessServer) executeTurn(
 		finalText.Reset()
 	}
 
+	var primeTaskID string
 	streamErr := client.SendStreamingMessage(turnCtx, sessionID, start.GetMessageId(), prompt, func(ev primeA2AEvent) error {
 		if ev.TaskID != "" {
+			primeTaskID = ev.TaskID
 			rec.setPrimeTaskID(ev.TaskID)
 		}
 		if ev.State != "" {
@@ -485,6 +487,27 @@ func (s *HarnessServer) executeTurn(
 	// UsageReport and ContextOccupancy before emitting TurnCompleted.
 	mTurn.waitInFlight()
 
+	// If the SSE stream closed cleanly before observing a terminal A2A state
+	// (e.g. truncated after TASK_STATE_SUBMITTED or TASK_STATE_WORKING), query
+	// GetTask once to reconcile the true backend state and fail closed if still non-terminal.
+	if streamErr == nil && !rec.isCancelRequested() && !isTerminalA2AState(lastState) && primeTaskID != "" {
+		if taskEv, gerr := client.GetTask(turnCtx, primeTaskID); gerr == nil && taskEv != nil {
+			if taskEv.State != "" {
+				lastState = taskEv.State
+			}
+			if taskEv.StatusDetail != "" && lastErrorMsg == "" {
+				lastErrorMsg = taskEv.StatusDetail
+			}
+			if finalText.Len() == 0 {
+				for _, part := range taskEv.Parts {
+					if part.Kind == "text" && part.Text != "" {
+						finalText.WriteString(part.Text)
+					}
+				}
+			}
+		}
+	}
+
 	switch {
 	case rec.isCancelRequested() || lastState == "TASK_STATE_CANCELED":
 		rec.emit(&harnesspb.ServerFrame{
@@ -517,12 +540,23 @@ func (s *HarnessServer) executeTurn(
 				},
 			},
 		})
-	default:
+	case lastState == "TASK_STATE_COMPLETED":
 		rec.emit(&harnesspb.ServerFrame{
 			Event: &harnesspb.ServerFrame_TurnCompleted{
 				TurnCompleted: &harnesspb.TurnCompleted{
 					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
 					FinalText: finalText.String(),
+				},
+			},
+		})
+	default:
+		rec.emit(&harnesspb.ServerFrame{
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+					FinalText:    finalText.String(),
+					ErrorCode:    "stream_closed_before_completion",
+					ErrorMessage: fmt.Sprintf("prime-agent stream ended before reaching a terminal state (last state: %q)", lastState),
 				},
 			},
 		})

@@ -188,8 +188,11 @@ type Runtime struct {
 	recordedApprovalsMu sync.Mutex
 	recordedApprovals   map[string]recordedApprovalDecision // key: chatID + ":" + callID
 
-	compactMu       sync.RWMutex
-	compactionCache map[string]*threads.CompactionResult
+	compactMu        sync.RWMutex
+	compactingByChat map[string]bool
+	compactionCache  map[string]*threads.CompactionResult
+	onThreadStateMu  sync.RWMutex
+	onThreadState    func(ctx context.Context, chatID string)
 
 	runStreamsMu sync.Mutex
 	runStreams   map[string]*runStreamHub
@@ -243,6 +246,11 @@ func WithIdleTimeoutUnit(d time.Duration) RuntimeOption {
 		}
 	}
 }
+func WithThreadStateNotifier(fn func(ctx context.Context, chatID string)) RuntimeOption {
+	return func(r *Runtime) {
+		r.onThreadState = fn
+	}
+}
 
 // NewRuntime creates a Direct-Substrate Guild v0.9 TurnRuntime.
 func NewRuntime(
@@ -270,6 +278,7 @@ func NewRuntime(
 		activeByRunID:     make(map[string]*activeTurn),
 		activeSubagents:   make(map[string]*activeTurn),
 		recordedApprovals: make(map[string]recordedApprovalDecision),
+		compactingByChat:  make(map[string]bool),
 		compactionCache:   make(map[string]*threads.CompactionResult),
 		runStreams:        make(map[string]*runStreamHub),
 		idleUnit:          time.Second,
@@ -293,6 +302,31 @@ func NewRuntime(
 
 // Store returns the runtime Store.
 func (r *Runtime) Store() *Store { return r.store }
+
+// SetThreadStateNotifier registers a callback invoked when in-memory thread
+// state (such as active manual compaction) transitions so connected clients
+// receive an immediate thread_state update.
+func (r *Runtime) SetThreadStateNotifier(fn func(ctx context.Context, chatID string)) {
+	r.onThreadStateMu.Lock()
+	r.onThreadState = fn
+	r.onThreadStateMu.Unlock()
+}
+
+func (r *Runtime) notifyThreadState(ctx context.Context, chatID string) {
+	r.onThreadStateMu.RLock()
+	fn := r.onThreadState
+	r.onThreadStateMu.RUnlock()
+	if fn != nil && chatID != "" {
+		fn(ctx, chatID)
+	}
+}
+
+// IsCompacting reports whether manual session compaction is currently running for chatID.
+func (r *Runtime) IsCompacting(chatID string) bool {
+	r.compactMu.RLock()
+	defer r.compactMu.RUnlock()
+	return r.compactingByChat[chatID]
+}
 
 // Close cancels background goroutines, stops idle timers, and waits for active turns and async retain hooks to settle.
 func (r *Runtime) Close() error {
@@ -1278,6 +1312,22 @@ func (r *Runtime) Compact(ctx context.Context, orgID, userID, chatID string) (*t
 			Reason:    "no active session to compact",
 		}, nil
 	}
+
+	r.compactMu.Lock()
+	if r.compactingByChat[chatID] {
+		r.compactMu.Unlock()
+		return nil, ErrConflict("compaction_in_progress", "compaction is already in progress for this thread")
+	}
+	r.compactingByChat[chatID] = true
+	r.compactMu.Unlock()
+	r.notifyThreadState(context.WithoutCancel(ctx), chatID)
+	defer func() {
+		r.compactMu.Lock()
+		delete(r.compactingByChat, chatID)
+		r.compactMu.Unlock()
+		r.clearLiveBuffers(chatID)
+		r.notifyThreadState(context.Background(), chatID)
+	}()
 
 	atespace := r.cfg.Atespace
 	actorName := strings.TrimSpace(*binding.ActiveActorName)

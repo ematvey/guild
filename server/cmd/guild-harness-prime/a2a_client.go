@@ -210,6 +210,73 @@ func (c *primeA2AClient) SendStreamingMessage(
 	return flush()
 }
 
+// GetTask fetches the current A2A task status for primeTaskID to reconcile
+// streams that closed cleanly before emitting a terminal status frame.
+func (c *primeA2AClient) GetTask(ctx context.Context, primeTaskID string) (*primeA2AEvent, error) {
+	if primeTaskID == "" {
+		return nil, errors.New("primeTaskID is required")
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	payload := jsonRPCRequest{
+		JSONRPC: "2.0",
+		ID:      c.reqSeq.Add(1),
+		Method:  "GetTask",
+		Params: map[string]any{
+			"id": primeTaskID,
+		},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("prime-agent GetTask: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("prime-agent GetTask HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var rpcResp jsonRPCResponse
+	if err := json.Unmarshal(raw, &rpcResp); err != nil {
+		return nil, fmt.Errorf("decode prime-agent GetTask response: %w", err)
+	}
+	if rpcResp.Error != nil {
+		return nil, fmt.Errorf("prime-agent GetTask RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	}
+	if len(rpcResp.Result) == 0 {
+		return nil, errors.New("prime-agent GetTask returned empty result")
+	}
+	ev, ok, err := decodePrimeA2AResult(rpcResp.Result)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		ev, ok, err = decodeA2ATask(rpcResp.Result)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errors.New("prime-agent GetTask returned unrecognized payload")
+		}
+	}
+	return &ev, nil
+}
+
 // CancelTask sends an A2A CancelTask JSON-RPC request for primeTaskID.
 func (c *primeA2AClient) CancelTask(ctx context.Context, primeTaskID string) error {
 	if primeTaskID == "" {

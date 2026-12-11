@@ -26,6 +26,10 @@ spec:
         app: guild-gateway
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       {{- with .Values.hostAliases }}
       hostAliases:
         {{- toYaml . | nindent 8 }}
@@ -34,6 +38,12 @@ spec:
         - name: guild-gateway
           image: {{ required "Set gateway.image when gateway.enabled is true" .Values.gateway.image | quote }}
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
           envFrom:
             - secretRef:
                 name: {{ .Values.gateway.secretName | default "guild-gateway" | quote }}

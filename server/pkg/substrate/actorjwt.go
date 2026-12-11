@@ -97,11 +97,11 @@ func NewActorJWTVerifier(cfg ActorJWTVerifierConfig) (*ActorJWTVerifier, error) 
 			if err != nil {
 				return nil, fmt.Errorf("load JWKS CA bundle: %w", err)
 			}
-			tlsCfg, err := NewServerCATLSConfig(parsedURL.Hostname(), caLoader)
+			dialTLS, err := NewDynamicDialTLSContext(parsedURL.Hostname(), caLoader, nil)
 			if err != nil {
 				return nil, fmt.Errorf("configure JWKS TLS: %w", err)
 			}
-			transport.TLSClientConfig = tlsCfg
+			transport.DialTLSContext = dialTLS
 		}
 		httpClient = &http.Client{
 			Timeout:   10 * time.Second,

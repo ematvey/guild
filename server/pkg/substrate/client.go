@@ -10,7 +10,6 @@ import (
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
@@ -122,11 +121,11 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		if cfg.Insecure {
 			apiOpts = append(apiOpts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		} else {
-			tlsCfg, err := NewMTLSConfig(cfg.APIServerName, caLoader, credLoader)
+			creds, err := NewDynamicMTLSCredentials(cfg.APIServerName, caLoader, credLoader)
 			if err != nil {
 				return nil, fmt.Errorf("init ate-api-server mTLS: %w", err)
 			}
-			apiOpts = append(apiOpts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+			apiOpts = append(apiOpts, grpc.WithTransportCredentials(creds))
 		}
 		apiOpts = append(apiOpts,
 			grpc.WithDefaultServiceConfig(roundRobinServiceConfig),
@@ -149,14 +148,14 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		if cfg.Insecure {
 			routerOpts = append(routerOpts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		} else {
-			tlsCfg, err := NewMTLSConfig(cfg.RouterServerName, caLoader, credLoader)
+			creds, err := NewDynamicMTLSCredentials(cfg.RouterServerName, caLoader, credLoader)
 			if err != nil {
 				if c.ownsAPIConn {
 					_ = c.apiConn.Close()
 				}
 				return nil, fmt.Errorf("init atenet-router mTLS: %w", err)
 			}
-			routerOpts = append(routerOpts, grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+			routerOpts = append(routerOpts, grpc.WithTransportCredentials(creds))
 		}
 		routerOpts = append(routerOpts, grpc.WithKeepaliveParams(ka))
 		routerOpts = append(routerOpts, cfg.RouterDialOptions...)
