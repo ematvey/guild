@@ -4,6 +4,7 @@
 //! (?period=&group=&metric=), so back/forward, reloads and deep links
 //! restore the exact view.
 
+import { UserIdentity } from "@guild/ui/components/avatar";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { useMemo } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
@@ -37,6 +38,12 @@ interface SeriesRow {
   tokens_out: number;
   cost_usd: number;
   requests: number;
+}
+
+interface DirectoryUser {
+  email: string;
+  display_name?: string | null;
+  avatar_url?: string | null;
 }
 
 const card = "console-panel p-4 sm:p-5";
@@ -79,6 +86,14 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
   const seriesRes = useCachedGet<{ rows: SeriesRow[] }>(
     usageSeriesPath("none", period === "24h" ? "hour" : "day", from, to),
   );
+  const usersRes = useCachedGet<{ users: DirectoryUser[] }>(group === "user" ? SETTINGS_PATHS.users : null);
+  const usersByEmail = useMemo(() => {
+    const map = new Map<string, DirectoryUser>();
+    for (const u of usersRes.data?.users ?? []) {
+      map.set(u.email.toLowerCase(), u);
+    }
+    return map;
+  }, [usersRes.data]);
   const rows = breakdownRes.data?.rows ?? null;
   const error = summaryRes.error ?? breakdownRes.error ?? seriesRes.error;
 
@@ -131,12 +146,15 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
         : b.cost_usd - a.cost_usd || b.requests - a.requests,
     )
     .slice(0, 8)
-    .map((r) => ({
-      group: r.group === "none" && group === "team" ? "no team" : r.group,
-      cost: r.cost_usd,
-      tokens: tokensOf(r),
-      requests: r.requests,
-    }));
+    .map((r) => {
+      const matchedUser = group === "user" ? usersByEmail.get(r.group.toLowerCase()) : undefined;
+      return {
+        group: r.group === "none" && group === "team" ? "no team" : matchedUser?.display_name?.trim() || r.group,
+        cost: r.cost_usd,
+        tokens: tokensOf(r),
+        requests: r.requests,
+      };
+    });
   const barsByRequests =
     barRows.some((r) => r.requests > 0) && barRows.every((r) => (metric === "tokens" ? r.tokens === 0 : r.cost === 0));
   const barDataKey = barsByRequests ? "requests" : metric;
@@ -293,18 +311,34 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
-                  <tr key={r.group} className="border-t border-border/60">
-                    {/* emails/team names read as text; model ids stay mono */}
-                    <td className={`max-w-48 truncate px-4 py-2 text-xs ${group === "model" ? "font-mono" : ""}`}>
-                      {r.group === "none" && group === "team" ? "no team" : r.group}
-                    </td>
-                    <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_in)}</td>
-                    <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_out)}</td>
-                    <td className="py-2 pr-3 tabular-nums">{compact(r.requests)}</td>
-                    <td className="py-2 pr-4 text-right tabular-nums">{money(r.cost_usd)}</td>
-                  </tr>
-                ))}
+                {rows.map((r) => {
+                  const matchedUser = group === "user" ? usersByEmail.get(r.group.toLowerCase()) : undefined;
+                  const showUserIdentity =
+                    group === "user" && Boolean(r.group) && r.group !== "none" && r.group !== "unknown";
+                  return (
+                    <tr key={r.group} className="border-t border-border/60">
+                      {/* emails/team names read as text; model ids stay mono */}
+                      <td className={`max-w-64 truncate px-4 py-2 text-xs ${group === "model" ? "font-mono" : ""}`}>
+                        {showUserIdentity ? (
+                          <UserIdentity
+                            name={matchedUser?.display_name}
+                            email={r.group}
+                            avatarUrl={matchedUser?.avatar_url}
+                            size="xs"
+                          />
+                        ) : r.group === "none" && group === "team" ? (
+                          "no team"
+                        ) : (
+                          r.group
+                        )}
+                      </td>
+                      <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_in)}</td>
+                      <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_out)}</td>
+                      <td className="py-2 pr-3 tabular-nums">{compact(r.requests)}</td>
+                      <td className="py-2 pr-4 text-right tabular-nums">{money(r.cost_usd)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

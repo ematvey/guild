@@ -1606,7 +1606,7 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 	}
 
 	uRows, err := s.pool.Query(ctx, `
-		SELECT id::text, email, COALESCE(display_name, ''), role, COALESCE(oidc_roles, '{}')
+		SELECT id::text, email, COALESCE(display_name, ''), COALESCE(avatar_url, ''), role, COALESCE(oidc_roles, '{}')
 		FROM users
 		WHERE org_id = $1::uuid
 		ORDER BY email ASC
@@ -1617,13 +1617,13 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 	defer uRows.Close()
 
 	type memberInfo struct {
-		id, email, displayName, role string
-		oidcRoles                    []string
+		id, email, displayName, avatarURL, role string
+		oidcRoles                               []string
 	}
 	var members []memberInfo
 	for uRows.Next() {
 		var m memberInfo
-		if err := uRows.Scan(&m.id, &m.email, &m.displayName, &m.role, &m.oidcRoles); err != nil {
+		if err := uRows.Scan(&m.id, &m.email, &m.displayName, &m.avatarURL, &m.role, &m.oidcRoles); err != nil {
 			return nil, err
 		}
 		if m.oidcRoles == nil {
@@ -1704,6 +1704,7 @@ func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]Access
 			UserID:          m.id,
 			Email:           m.email,
 			DisplayName:     m.displayName,
+			AvatarURL:       m.avatarURL,
 			Role:            m.role,
 			Teams:           teams,
 			OIDCRoles:       m.oidcRoles,
@@ -2115,7 +2116,7 @@ func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requi
 // ListAccessTestDirectory returns available Org users (with teams and oidc_roles) and Keycloak teams.
 func (s *Store) ListAccessTestDirectory(ctx context.Context, orgID, slug string) (*AccessTestDirectoryResponse, error) {
 	uRows, err := s.pool.Query(ctx, `
-		SELECT id::text, email, COALESCE(display_name, ''), role, COALESCE(oidc_roles, '{}')
+		SELECT id::text, email, COALESCE(display_name, ''), COALESCE(avatar_url, ''), role, COALESCE(oidc_roles, '{}')
 		FROM users
 		WHERE org_id = $1::uuid
 		ORDER BY email ASC
@@ -2128,7 +2129,7 @@ func (s *Store) ListAccessTestDirectory(ctx context.Context, orgID, slug string)
 	users := []AccessTestUser{}
 	for uRows.Next() {
 		var u AccessTestUser
-		if err := uRows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.OIDCRoles); err != nil {
+		if err := uRows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.AvatarURL, &u.Role, &u.OIDCRoles); err != nil {
 			return nil, err
 		}
 		if u.OIDCRoles == nil {
@@ -2209,10 +2210,10 @@ func (s *Store) EvaluateAccessTestUser(ctx context.Context, orgID, slug, userID 
 
 	var u AccessTestUser
 	err = s.pool.QueryRow(ctx, `
-		SELECT id::text, email, COALESCE(display_name, ''), role, COALESCE(oidc_roles, '{}')
+		SELECT id::text, email, COALESCE(display_name, ''), COALESCE(avatar_url, ''), role, COALESCE(oidc_roles, '{}')
 		FROM users
 		WHERE org_id = $1::uuid AND id = $2::uuid
-	`, orgID, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.OIDCRoles)
+	`, orgID, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.AvatarURL, &u.Role, &u.OIDCRoles)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("user %q not found", userID)
 	}

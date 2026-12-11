@@ -1144,6 +1144,8 @@ function ThreadView(props: ThreadProps) {
               <SettingsPage
                 section={settingsSection}
                 email={email}
+                displayName={displayName}
+                avatarUrl={avatarUrl}
                 role={role}
                 detail={route.settingsDetail}
                 onDetailChange={(settingsDetail) => pushRoute({ settingsDetail })}

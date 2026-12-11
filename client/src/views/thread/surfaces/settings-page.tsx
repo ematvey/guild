@@ -3,6 +3,8 @@ import { SettingsSectionPane } from "../../settings/settings-sections";
 export function SettingsPage(props: {
   section: string;
   email: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
   role: string;
   onSetupDevice?: () => void;
   detail?: string | null;
@@ -16,6 +18,8 @@ export function SettingsPage(props: {
       <SettingsSectionPane
         sectionId={props.section}
         email={props.email}
+        displayName={props.displayName}
+        avatarUrl={props.avatarUrl}
         role={props.role}
         onSetupDevice={props.onSetupDevice}
         detail={props.detail}

@@ -50,11 +50,17 @@ func (u *User) Info() UserInfo {
 
 // UserListRow is returned by GET /api/v1/admin/users and GET /api/v1/admin/teams/{id}/members.
 type UserListRow struct {
-	ID           string `json:"id"`
-	Email        string `json:"email"`
-	Role         string `json:"role"`
-	IdentityType string `json:"identity_type"`
-	CreatedAt    string `json:"created_at"`
+	ID                    string   `json:"id"`
+	Email                 string   `json:"email"`
+	DisplayName           *string  `json:"display_name,omitempty"`
+	AvatarURL             *string  `json:"avatar_url,omitempty"`
+	Role                  string   `json:"role"`
+	IdentityType          string   `json:"identity_type"`
+	Teams                 []string `json:"teams"`
+	OIDCRoles             []string `json:"oidc_roles"`
+	ConnectedIntegrations int      `json:"connected_integrations"`
+	LastActiveAt          *string  `json:"last_active_at,omitempty"`
+	CreatedAt             string   `json:"created_at"`
 }
 
 // TeamRow is returned by GET /api/v1/admin/teams.

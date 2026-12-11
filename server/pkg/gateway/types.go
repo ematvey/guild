@@ -181,6 +181,7 @@ type AccessMatrixEntry struct {
 	UserID          string           `json:"user_id"`
 	Email           string           `json:"email"`
 	DisplayName     string           `json:"display_name,omitempty"`
+	AvatarURL       string           `json:"avatar_url,omitempty"`
 	Role            string           `json:"role"`
 	Teams           []string         `json:"teams"`
 	OIDCRoles       []string         `json:"oidc_roles"`
@@ -193,6 +194,7 @@ type AccessTestUser struct {
 	ID          string   `json:"id"`
 	Email       string   `json:"email"`
 	DisplayName string   `json:"display_name,omitempty"`
+	AvatarURL   string   `json:"avatar_url,omitempty"`
 	Role        string   `json:"role"`
 	Teams       []string `json:"teams"`
 	OIDCRoles   []string `json:"oidc_roles"`

@@ -1928,9 +1928,42 @@ func TestPersonalConnectionDistinctToolsAndSchemas(t *testing.T) {
 	}
 
 	// 5. Verify Access Tester and CheckAppTool match strict single-winning-connection isolation 100%.
+	if _, err := pool.Exec(ctx, `UPDATE users SET avatar_url = 'https://cdn.example.com/alice.png' WHERE id = $1`, org.aliceID); err != nil {
+		t.Fatalf("set alice avatar_url: %v", err)
+	}
+	dir, err := store.ListAccessTestDirectory(ctx, org.orgID, "billing")
+	if err != nil {
+		t.Fatalf("ListAccessTestDirectory: %v", err)
+	}
+	var sawAliceDirAvatar bool
+	for _, du := range dir.Users {
+		if du.ID == org.aliceID && du.AvatarURL == "https://cdn.example.com/alice.png" {
+			sawAliceDirAvatar = true
+		}
+	}
+	if !sawAliceDirAvatar {
+		t.Fatalf("expected alice avatar_url in ListAccessTestDirectory, got %+v", dir.Users)
+	}
+	matrix, err := store.ComputeAccessMatrix(ctx, org.orgID)
+	if err != nil {
+		t.Fatalf("ComputeAccessMatrix: %v", err)
+	}
+	var sawAliceMatrixAvatar bool
+	for _, me := range matrix {
+		if me.UserID == org.aliceID && me.AvatarURL == "https://cdn.example.com/alice.png" {
+			sawAliceMatrixAvatar = true
+		}
+	}
+	if !sawAliceMatrixAvatar {
+		t.Fatalf("expected alice avatar_url in ComputeAccessMatrix, got %+v", matrix)
+	}
+
 	aliceEval, err := store.EvaluateAccessTestUser(ctx, org.orgID, "billing", org.aliceID)
 	if err != nil {
 		t.Fatalf("EvaluateAccessTestUser(alice): %v", err)
+	}
+	if aliceEval.User == nil || aliceEval.User.AvatarURL != "https://cdn.example.com/alice.png" {
+		t.Fatalf("expected alice avatar_url in EvaluateAccessTestUser, got %+v", aliceEval.User)
 	}
 	if len(aliceEval.Tools) != 2 {
 		t.Fatalf("expected alice Access Tester to list ONLY 2 personal tools, got %+v", aliceEval.Tools)

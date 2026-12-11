@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Info, Plug, UsersRound } from "lucide-react";
 import { toast } from "sonner";
+import { UserIdentity } from "@guild/ui/components/avatar";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { DataTable } from "@guild/ui/components/data-table";
@@ -33,6 +34,7 @@ interface UserRow {
   email: string;
   role: string;
   display_name?: string | null;
+  avatar_url?: string | null;
 }
 
 function authMethodBadge(method: MemberAuthMethod): string {
@@ -279,12 +281,13 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
           <ul className="divide-y divide-border">
             {members.map((member) => (
               <li key={member.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{member.email}</p>
-                  {member.display_name && (
-                    <p className="truncate text-xs text-muted-foreground">{member.display_name}</p>
-                  )}
-                </div>
+                <UserIdentity
+                  name={member.display_name}
+                  email={member.email}
+                  avatarUrl={member.avatar_url}
+                  size="sm"
+                  className="min-w-0 flex-1"
+                />
                 <Badge
                   variant="outline"
                   className={

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Search } from "lucide-react";
+import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import {
@@ -152,14 +153,22 @@ export function ActivityPage({
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{row.title || "Untitled thread"}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {[
-                          row.owner.display_name || row.owner.email,
-                          row.agent?.name,
-                          row.internal ? "Background" : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
+                      <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <Avatar
+                          src={row.owner.avatar_url}
+                          name={row.owner.display_name}
+                          email={row.owner.email}
+                          className="size-5 text-[9px]"
+                        />
+                        <span className="truncate">
+                          {[
+                            row.owner.display_name || row.owner.email,
+                            row.agent?.name,
+                            row.internal ? "Background" : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
                       </span>
                     </span>
                     <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">
@@ -329,9 +338,17 @@ export function ConversationPage({
         <div className="min-w-0">
           <h1 className="truncate text-base font-medium">{row?.title || "Conversation"}</h1>
           {row && (
-            <p className="text-xs text-muted-foreground">
-              {[row.owner.display_name || row.owner.email, row.agent?.name].filter(Boolean).join(" · ")}
-            </p>
+            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <Avatar
+                src={row.owner.avatar_url}
+                name={row.owner.display_name}
+                email={row.owner.email}
+                className="size-5 text-[9px]"
+              />
+              <span className="truncate">
+                {[row.owner.display_name || row.owner.email, row.agent?.name].filter(Boolean).join(" · ")}
+              </span>
+            </div>
           )}
         </div>
         {!!detail?.related_threads?.length && (

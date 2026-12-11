@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { Globe, Loader2, Trash2, User, Users } from "lucide-react";
+import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import {
@@ -21,7 +22,14 @@ const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app" };
 function Icon({ entry }: { entry: AccessEntry }) {
   if (entry.subject_kind === "org") return <Globe className="size-4 text-muted-foreground" />;
   if (entry.subject_kind === "team") return <Users className="size-4 text-muted-foreground" />;
-  return <User className="size-4 text-muted-foreground" />;
+  return (
+    <Avatar
+      src={entry.subject_avatar_url}
+      name={entry.subject_label}
+      email={entry.subject_email}
+      className="size-6 text-[10px]"
+    />
+  );
 }
 
 /** One row of the list: who, at which level, and the way out. */
@@ -36,10 +44,23 @@ function EntryRow({
   onLevel: (level: AccessLevel) => void;
   onRemove: () => void;
 }) {
+  const emailSubtitle =
+    entry.subject_kind === "user" &&
+    entry.subject_email &&
+    entry.subject_email.trim() !== "" &&
+    entry.subject_email.trim().toLowerCase() !== entry.subject_label.trim().toLowerCase()
+      ? entry.subject_email.trim()
+      : null;
+
   return (
     <li className="flex items-center gap-2.5 rounded-md border border-border px-3 py-2.5">
       <Icon entry={entry} />
-      <span className="min-w-0 flex-1 truncate text-sm">{entry.subject_label}</span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-medium leading-tight">{entry.subject_label}</div>
+        {emailSubtitle !== null && (
+          <div className="mt-0.5 truncate text-xs leading-tight text-muted-foreground">{emailSubtitle}</div>
+        )}
+      </div>
       {entry.subject_kind === "org" ? (
         <span className="text-xs text-muted-foreground">can read</span>
       ) : (
@@ -154,6 +175,8 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
         subject_kind: "user",
         subject_id: person.id,
         subject_label: person.label,
+        subject_email: person.email ?? null,
+        subject_avatar_url: person.avatar_url ?? null,
         level: "read",
       },
     ]);
@@ -224,7 +247,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
                   <User /> Add a person
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+              <DropdownMenuContent align="start" className="max-h-72 max-w-80 overflow-y-auto">
                 {peopleChoices.map((person) => (
                   <DropdownMenuItem
                     key={person.id}
@@ -233,7 +256,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
                       addPerson(person.id);
                     }}
                   >
-                    {person.label}
+                    <UserIdentity name={person.label} email={person.email} avatarUrl={person.avatar_url} size="xs" />
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>

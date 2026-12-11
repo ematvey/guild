@@ -39,9 +39,9 @@ func TestUsageAggregatesUnknownTokensAndScoping(t *testing.T) {
 		t.Fatalf("insert org: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
-		 ($1, $3, 'alice@example.com', '', 'member'),
-		 ($2, $3, 'bob@example.com', '', 'admin')`,
+		`INSERT INTO users (id, org_id, email, password_hash, role, avatar_url) VALUES
+		 ($1, $3, 'alice@example.com', '', 'member', 'https://cdn.example.com/alice.png'),
+		 ($2, $3, 'bob@example.com', '', 'admin', NULL)`,
 		aliceID, bobID, orgID,
 	); err != nil {
 		t.Fatalf("insert users: %v", err)
@@ -302,9 +302,9 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 		t.Fatalf("insert org: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES
-		 ($1, $3, 'alice@example.com', '', 'member'),
-		 ($2, $3, 'bob@example.com', '', 'admin')`,
+		`INSERT INTO users (id, org_id, email, password_hash, role, avatar_url) VALUES
+		 ($1, $3, 'alice@example.com', '', 'member', 'https://cdn.example.com/alice.png'),
+		 ($2, $3, 'bob@example.com', '', 'admin', NULL)`,
 		aliceID, bobID, orgID,
 	); err != nil {
 		t.Fatalf("insert users: %v", err)
@@ -419,6 +419,9 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 	if conv.InputTokens != 800 || conv.OutputTokens != 400 || conv.Runs != 1 || conv.Messages != 2 {
 		t.Fatalf("unexpected PG conversation totals: %+v", conv)
 	}
+	if conv.Owner.AvatarURL == nil || *conv.Owner.AvatarURL != "https://cdn.example.com/alice.png" {
+		t.Fatalf("expected conversation owner avatar_url, got %+v", conv.Owner)
+	}
 
 	// 2. Conversation detail returns events + normalized event type + metadata.
 	rec = doReq(alice, http.MethodGet, "/api/v1/activity/conversations/"+chatID)
@@ -429,6 +432,9 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
 	if detail.Conversation.Runs != 1 || detail.Conversation.Messages != 2 || len(detail.Events) != 2 || len(detail.Items) != 2 {
 		t.Fatalf("unexpected detail: %+v", detail)
+	}
+	if detail.Conversation.Owner.AvatarURL == nil || *detail.Conversation.Owner.AvatarURL != "https://cdn.example.com/alice.png" {
+		t.Fatalf("expected detail owner avatar_url, got %+v", detail.Conversation.Owner)
 	}
 
 	// 3. Runs history API returns run + thread linkage.

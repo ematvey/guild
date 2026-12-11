@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Bot, CheckCircle2, RefreshCw, Search, Shield, User, Users, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { UserIdentity } from "@guild/ui/components/avatar";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -91,6 +92,11 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
     if (selectedUserId && filteredUsers.some((u) => u.id === selectedUserId)) return selectedUserId;
     return filteredUsers[0]?.id ?? "";
   }, [filteredUsers, selectedUserId]);
+
+  const activeUser = useMemo(
+    () => filteredUsers.find((u) => u.id === activeUserId) ?? null,
+    [filteredUsers, activeUserId],
+  );
 
   const activeTeamName = useMemo(() => {
     if (selectedTeam && filteredTeams.some((t) => t.name === selectedTeam)) return selectedTeam;
@@ -222,13 +228,23 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           {mode === "user" ? (
             <div className="min-w-[220px] flex-1 sm:max-w-sm">
               <Select value={activeUserId} onValueChange={setSelectedUserId} disabled={filteredUsers.length === 0}>
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder={filteredUsers.length === 0 ? "No matching users" : "Select a user"} />
+                <SelectTrigger className="h-8 text-xs [&>span]:flex [&>span]:min-w-0 [&>span]:items-center">
+                  <SelectValue placeholder={filteredUsers.length === 0 ? "No matching users" : "Select a user"}>
+                    {activeUser && (
+                      <UserIdentity
+                        name={activeUser.display_name}
+                        email={activeUser.email}
+                        avatarUrl={activeUser.avatar_url}
+                        size="xs"
+                        inline
+                      />
+                    )}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {filteredUsers.map((u) => (
                     <SelectItem key={u.id} value={u.id}>
-                      {u.display_name ? `${u.display_name} (${u.email})` : u.email}
+                      <UserIdentity name={u.display_name} email={u.email} avatarUrl={u.avatar_url} size="xs" inline />
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -272,11 +288,13 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 {result.subject_type === "user" ? "Member identity & roles" : "Team roles"}
               </div>
               {result.subject_type === "user" && result.user && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-foreground">
-                    {result.user.display_name || result.user.email}
-                  </span>
-                  <span className="text-muted-foreground">{result.user.email}</span>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <UserIdentity
+                    name={result.user.display_name}
+                    email={result.user.email}
+                    avatarUrl={result.user.avatar_url}
+                    size="md"
+                  />
                   <Badge variant={result.user.role === "admin" ? "default" : "outline"}>{result.user.role}</Badge>
                 </div>
               )}

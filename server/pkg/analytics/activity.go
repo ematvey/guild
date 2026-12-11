@@ -17,6 +17,7 @@ type ConversationOwner struct {
 	ID          string  `json:"id"`
 	Email       string  `json:"email"`
 	DisplayName *string `json:"display_name"`
+	AvatarURL   *string `json:"avatar_url,omitempty"`
 }
 
 // ConversationAgent is the optional Agent summary attached to an Activity conversation.
@@ -153,7 +154,7 @@ type ConversationDetail struct {
 
 const conversationSelectExpr = `
 	SELECT c.id::text, c.title, c.internal, c.created_at,
-	       c.user_id::text, u.email, u.display_name,
+	       c.user_id::text, u.email, u.display_name, u.avatar_url,
 	       c.archived_at IS NOT NULL AS archived, c.deleted_at IS NOT NULL AS deleted,
 	       xt.id::text AS thread_id, xt.type AS thread_type,
 	       xt.parent_thread_id::text, pt.chat_id::text AS parent_chat_id, pt.title AS parent_title,
@@ -183,7 +184,7 @@ func scanConversationRow(row pgx.Row) (*ActivityConversationRow, error) {
 	var agentID, agentName *string
 	err := row.Scan(
 		&c.ID, &c.Title, &c.Internal, &createdAt,
-		&c.Owner.ID, &c.Owner.Email, &c.Owner.DisplayName,
+		&c.Owner.ID, &c.Owner.Email, &c.Owner.DisplayName, &c.Owner.AvatarURL,
 		&c.Archived, &c.Deleted,
 		&threadID, &threadType,
 		&parentThreadID, &parentChatID, &parentTitle,

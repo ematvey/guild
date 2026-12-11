@@ -1002,7 +1002,8 @@
       "properties": {
         "id": {"$ref": "#/$defs/Uuid"},
         "email": {"type": "string"},
-        "display_name": {"type": ["string", "null"]}
+        "display_name": {"type": ["string", "null"]},
+        "avatar_url": {"type": ["string", "null"]}
       }
     },
     "ConversationAgent": {
@@ -1314,6 +1315,8 @@
         "subject_kind": { "type": "string", "enum": ["org", "team", "user"] },
         "subject_id": { "type": ["string", "null"], "format": "uuid" },
         "subject_label": { "type": "string" },
+        "subject_email": { "type": ["string", "null"] },
+        "subject_avatar_url": { "type": ["string", "null"] },
         "level": { "type": "string", "enum": ["read", "edit"] }
       }
     },
@@ -1335,6 +1338,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "label": { "type": "string" },
+        "email": { "type": "string" },
         "avatar_url": { "type": ["string", "null"] }
       }
     },

@@ -167,6 +167,7 @@ export interface AccessMatrixEntry {
   user_id: string;
   email: string;
   display_name?: string;
+  avatar_url?: string;
   role: string;
   teams: string[];
   oidc_roles?: string[];
@@ -178,6 +179,7 @@ export interface AccessTestUser {
   id: string;
   email: string;
   display_name?: string;
+  avatar_url?: string;
   role: string;
   teams: string[];
   oidc_roles: string[];

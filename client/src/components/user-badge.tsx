@@ -17,7 +17,7 @@ export function UserBadge({
   avatarUrl?: string | null;
   children?: React.ReactNode;
 }) {
-  const name = displayName ?? email;
+  const name = displayName?.trim() || email;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -27,7 +27,7 @@ export function UserBadge({
           aria-label={name}
           className="max-w-full justify-start gap-2 px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground data-[state=open]:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <Avatar src={avatarUrl} className="size-6 shrink-0" />
+          <Avatar src={avatarUrl} name={displayName} email={email} className="size-6 shrink-0 text-[10px]" />
           <span className="flex min-w-0 text-left">
             <FadeTitle text={name} />
           </span>

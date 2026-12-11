@@ -22,6 +22,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
+import { UserIdentity } from "@guild/ui/components/avatar";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -1553,9 +1554,8 @@ function AccessMatrixView() {
           {filtered.map((m) => (
             <li key={m.user_id} className="space-y-2 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-foreground">{m.display_name || m.email}</span>
-                  <span className="text-xs text-muted-foreground">{m.email}</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <UserIdentity name={m.display_name} email={m.email} avatarUrl={m.avatar_url} size="sm" />
                   <Badge variant={m.role === "admin" ? "default" : "outline"}>{m.role}</Badge>
                   {m.teams.map((t) => (
                     <Badge key={t} variant="secondary">

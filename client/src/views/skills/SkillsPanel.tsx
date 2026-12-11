@@ -31,6 +31,7 @@ import { PageHeader } from "../../components/page-header";
 export interface SkillRow {
   slug: string;
   description: string;
+  ownerKind: "user" | "team" | null;
   ownerLabel: string;
   /** The owner user's optional avatar URL. */
   ownerAvatar: string | null;
@@ -62,6 +63,7 @@ export function skillRow(item: SkillItem, install: SkillInstall | null | undefin
   return {
     slug: item.slug,
     description: item.description,
+    ownerKind: item.owner?.kind ?? null,
     ownerLabel: item.owner?.label ?? "",
     ownerAvatar: item.owner?.avatar_url ?? null,
     meta,
@@ -446,7 +448,11 @@ export function SkillsPanel({
                         <div className="flex shrink-0 items-center gap-3 text-sm text-muted-foreground">
                           {row.ownerLabel !== "" && (
                             <span className="flex min-w-0 items-center gap-1.5">
-                              <Avatar src={row.ownerAvatar} className="size-5 border border-border" />
+                              <Avatar
+                                src={row.ownerAvatar}
+                                name={row.ownerKind === "user" ? row.ownerLabel : undefined}
+                                className="size-5 text-[9px]"
+                              />
                               <span className="hidden max-w-32 truncate md:inline">{row.ownerLabel}</span>
                             </span>
                           )}

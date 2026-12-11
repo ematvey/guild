@@ -1,4 +1,6 @@
+import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
+import { useMemberProfile } from "../../lib/profile-store";
 import { useTheme, useWorkAppearance, workFonts, workPalettes, type Theme } from "../../theme";
 import { PageHeader } from "../../components/page-header";
 import { MachineSection } from "./sections/MachineSection";
@@ -10,6 +12,8 @@ import McpSection from "./sections/McpSection";
 export function SettingsSectionPane({
   sectionId,
   email,
+  displayName,
+  avatarUrl,
   role,
   onSetupDevice,
   detail,
@@ -17,13 +21,15 @@ export function SettingsSectionPane({
 }: {
   sectionId: string;
   email: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
   role: string;
   onSetupDevice?: () => void;
   detail?: string | null;
   onDetailChange?: (detail: string | null) => void;
 }) {
   const content = {
-    account: <AccountSection email={email} role={role} />,
+    account: <AccountSection email={email} displayName={displayName} avatarUrl={avatarUrl} role={role} />,
     appearance: <AppearanceSection />,
     notifications: <NotificationsSection />,
     mcp: onDetailChange ? <McpSection detail={detail} onDetailChange={onDetailChange} /> : null,
@@ -36,10 +42,25 @@ export function SettingsSectionPane({
   );
 }
 
-function AccountSection({ email, role }: { email: string; role: string }) {
+function AccountSection({
+  email,
+  displayName,
+  avatarUrl,
+  role,
+}: {
+  email: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  role: string;
+}) {
+  const profile = useMemberProfile();
+  const resolvedName = displayName !== undefined ? displayName : (profile?.display_name ?? null);
+  const resolvedAvatar = avatarUrl !== undefined ? avatarUrl : (profile?.avatar_url ?? null);
+
   return (
     <div className="space-y-5">
       <PageHeader inlineActions title="Account" description="Your sign-in and role in this workspace." />
+      <UserIdentity name={resolvedName} email={email} avatarUrl={resolvedAvatar} size="lg" />
       <dl className="divide-y divide-border border-y border-border">
         <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
           <dt className="text-muted-foreground">Email</dt>

@@ -40,10 +40,12 @@ const (
 
 // Entry is one access grant as serialized on the wire.
 type Entry struct {
-	SubjectKind  SubjectKind `json:"subject_kind"`
-	SubjectID    *string     `json:"subject_id"`
-	SubjectLabel string      `json:"subject_label"`
-	Level        Level       `json:"level"`
+	SubjectKind      SubjectKind `json:"subject_kind"`
+	SubjectID        *string     `json:"subject_id"`
+	SubjectLabel     string      `json:"subject_label"`
+	SubjectEmail     *string     `json:"subject_email,omitempty"`
+	SubjectAvatarURL *string     `json:"subject_avatar_url,omitempty"`
+	Level            Level       `json:"level"`
 }
 
 // Input is one access grant submitted in PUT /api/v1/access/{kind}/{id}.
@@ -57,6 +59,7 @@ type Input struct {
 type Person struct {
 	ID        string  `json:"id"`
 	Label     string  `json:"label"`
+	Email     string  `json:"email,omitempty"`
 	AvatarURL *string `json:"avatar_url"`
 }
 
@@ -233,6 +236,8 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 	rows, err := s.pool.Query(ctx,
 		fmt.Sprintf(`SELECT g.user_id::text, g.team_id::text, g.level,
 		                    COALESCE(NULLIF(u.display_name, ''), u.email) AS user_label,
+		                    u.email AS user_email,
+		                    u.avatar_url AS user_avatar_url,
 		                    t.name AS team_label
 		             FROM %s g
 		             LEFT JOIN users u ON u.id = g.user_id
@@ -248,9 +253,9 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 	defer rows.Close()
 
 	for rows.Next() {
-		var userID, teamID, userLabel, teamLabel *string
+		var userID, teamID, userLabel, userEmail, userAvatarURL, teamLabel *string
 		var lv string
-		if err := rows.Scan(&userID, &teamID, &lv, &userLabel, &teamLabel); err != nil {
+		if err := rows.Scan(&userID, &teamID, &lv, &userLabel, &userEmail, &userAvatarURL, &teamLabel); err != nil {
 			return nil, err
 		}
 		if teamID != nil {
@@ -270,10 +275,12 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 				label = *userLabel
 			}
 			out = append(out, Entry{
-				SubjectKind:  SubjectUser,
-				SubjectID:    userID,
-				SubjectLabel: label,
-				Level:        Level(lv),
+				SubjectKind:      SubjectUser,
+				SubjectID:        userID,
+				SubjectLabel:     label,
+				SubjectEmail:     userEmail,
+				SubjectAvatarURL: userAvatarURL,
+				Level:            Level(lv),
 			})
 		}
 	}
@@ -375,7 +382,7 @@ func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID str
 // People lists all members of orgID for the sharing picker.
 func (s *Store) People(ctx context.Context, orgID string) ([]Person, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, COALESCE(NULLIF(display_name, ''), email) AS label, avatar_url
+		`SELECT id::text, COALESCE(NULLIF(display_name, ''), email) AS label, email, avatar_url
 		 FROM users WHERE org_id = $1 ORDER BY label`,
 		orgID,
 	)
@@ -386,7 +393,7 @@ func (s *Store) People(ctx context.Context, orgID string) ([]Person, error) {
 	out := make([]Person, 0)
 	for rows.Next() {
 		var p Person
-		if err := rows.Scan(&p.ID, &p.Label, &p.AvatarURL); err != nil {
+		if err := rows.Scan(&p.ID, &p.Label, &p.Email, &p.AvatarURL); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

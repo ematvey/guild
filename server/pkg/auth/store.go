@@ -737,25 +737,26 @@ func (s *Store) RevokeUserAPIKey(ctx context.Context, userID, id string) error {
 // ListUsers returns the read-only org member directory.
 func (s *Store) ListUsers(ctx context.Context, orgID string) ([]UserListRow, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, email, role, identity_type, created_at
-		 FROM users WHERE org_id = $1 ORDER BY created_at`,
+		`SELECT u.id::text, u.email, u.display_name, u.avatar_url, u.role, u.identity_type,
+		        COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = u.id), '{}') AS teams,
+		        COALESCE(u.oidc_roles, '{}') AS oidc_roles,
+		        COALESCE((SELECT COUNT(*)::int FROM member_integration_connections mic WHERE mic.org_id = u.org_id AND mic.user_id = u.id AND mic.status = 'connected'), 0) AS connected_integrations,
+		        GREATEST(
+		          (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id),
+		          (SELECT MAX(ar.created_at) FROM agent_runs ar WHERE ar.user_id = u.id),
+		          u.onboarded_at
+		        ) AS last_active_at,
+		        u.created_at
+		 FROM users u
+		 WHERE u.org_id = $1
+		 ORDER BY u.created_at`,
 		orgID,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]UserListRow, 0)
-	for rows.Next() {
-		var r UserListRow
-		var createdAt time.Time
-		if err := rows.Scan(&r.ID, &r.Email, &r.Role, &r.IdentityType, &createdAt); err != nil {
-			return nil, err
-		}
-		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanUserListRows(rows)
 }
 
 // ListTeams returns the read-only list of Keycloak-synced teams in the org.
@@ -797,7 +798,16 @@ func (s *Store) ListTeamMembers(ctx context.Context, orgID, teamID string) ([]Us
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT u.id::text, u.email, u.role, u.identity_type, u.created_at
+		`SELECT u.id::text, u.email, u.display_name, u.avatar_url, u.role, u.identity_type,
+		        COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = u.id), '{}') AS teams,
+		        COALESCE(u.oidc_roles, '{}') AS oidc_roles,
+		        COALESCE((SELECT COUNT(*)::int FROM member_integration_connections mic WHERE mic.org_id = u.org_id AND mic.user_id = u.id AND mic.status = 'connected'), 0) AS connected_integrations,
+		        GREATEST(
+		          (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id),
+		          (SELECT MAX(ar.created_at) FROM agent_runs ar WHERE ar.user_id = u.id),
+		          u.onboarded_at
+		        ) AS last_active_at,
+		        u.created_at
 		 FROM team_members m
 		 JOIN users u ON u.id = m.user_id
 		 WHERE m.team_id = $1
@@ -808,12 +818,30 @@ func (s *Store) ListTeamMembers(ctx context.Context, orgID, teamID string) ([]Us
 		return nil, err
 	}
 	defer rows.Close()
+	return scanUserListRows(rows)
+}
+
+func scanUserListRows(rows pgx.Rows) ([]UserListRow, error) {
 	out := make([]UserListRow, 0)
 	for rows.Next() {
 		var r UserListRow
+		var lastActiveAt *time.Time
 		var createdAt time.Time
-		if err := rows.Scan(&r.ID, &r.Email, &r.Role, &r.IdentityType, &createdAt); err != nil {
+		if err := rows.Scan(
+			&r.ID, &r.Email, &r.DisplayName, &r.AvatarURL, &r.Role, &r.IdentityType,
+			&r.Teams, &r.OIDCRoles, &r.ConnectedIntegrations, &lastActiveAt, &createdAt,
+		); err != nil {
 			return nil, err
+		}
+		if r.Teams == nil {
+			r.Teams = []string{}
+		}
+		if r.OIDCRoles == nil {
+			r.OIDCRoles = []string{}
+		}
+		if lastActiveAt != nil {
+			s := lastActiveAt.UTC().Format(time.RFC3339Nano)
+			r.LastActiveAt = &s
 		}
 		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 		out = append(out, r)

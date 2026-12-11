@@ -230,6 +230,7 @@ export interface ConversationOwner {
   id: string;
   email: string;
   display_name: string | null;
+  avatar_url?: string | null;
 }
 
 export interface ConversationAgent {
@@ -507,6 +508,8 @@ export interface AccessEntry {
   subject_kind: AccessSubjectKind;
   subject_id: string | null;
   subject_label: string;
+  subject_email?: string | null;
+  subject_avatar_url?: string | null;
   level: AccessLevel;
 }
 
@@ -520,6 +523,7 @@ export interface AccessList {
 export interface AccessPerson {
   id: string;
   label: string;
+  email?: string;
   avatar_url: string | null;
 }
 
