@@ -140,7 +140,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     await waitFor(() => expect(screen.queryByText("my-linear")).toBeNull());
   });
 
-  it("supports adding a custom integration with Bearer token and with Automatic OAuth", async () => {
+  it("auto-detects OAuth and falls back to token input on 401 when adding a custom integration", async () => {
     const createdBearer = {
       id: "00000000-0000-4000-8000-000000000902",
       name: "personal-mcp",
@@ -169,6 +169,16 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
       if (url === "/api/v1/mcp/servers" && (!init?.method || init.method === "GET")) {
         return Response.json({ servers: [] });
       }
+      if (url === "/api/v1/mcp/oauth/start" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.url === "https://oauth.example.com/mcp") {
+          return Response.json({ authorizationUrl: "https://auth.example.com/authorize?state=abc" });
+        }
+        return Response.json({ authorizationUrl: null });
+      }
+      if (url === "/api/v1/mcp/probe" && init?.method === "POST") {
+        return Response.json({ ok: false, error: "HTTP 401 Unauthorized" });
+      }
       if (url === "/api/v1/mcp/servers" && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
         expect(body).toEqual({
@@ -180,9 +190,6 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
           server: createdBearer,
           probe: { ok: true, name: "personal-mcp", tools: [{ name: "ping", call_name: "ping", description: "" }] },
         });
-      }
-      if (url === "/api/v1/mcp/oauth/start" && init?.method === "POST") {
-        return Response.json({ authorizationUrl: "https://auth.example.com/authorize?state=abc" });
       }
       if (url === "/api/v1/mcp/oauth/complete" && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
@@ -198,20 +205,21 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     render(<ConnectionsPage />);
     await screen.findByText("Custom integrations");
 
-    // 1. Add Bearer token integration
+    // 1. Auto-detect 401 -> reveals token input automatically without making user choose auth mode upfront
     fireEvent.click(screen.getAllByRole("button", { name: /Add custom integration/i })[0]!);
-    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: "personal-mcp" } });
     fireEvent.change(screen.getByLabelText(/Server URL/i), { target: { value: "https://mcp.example.com/mcp" } });
-    fireEvent.click(screen.getByRole("radio", { name: /Bearer token/i }));
-    fireEvent.change(screen.getByLabelText(/Bearer token/i), { target: { value: "secret-token-123" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText(/requires credentials/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/API key or token/i), { target: { value: "secret-token-123" } });
+    fireEvent.change(screen.getByLabelText(/^Name/i), { target: { value: "personal-mcp" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     expect(await screen.findByText("personal-mcp")).toBeTruthy();
     expect(screen.getByText(/1 tool/)).toBeTruthy();
 
-    // 2. Add Automatic OAuth integration
+    // 2. Auto-detect OAuth in 1 click from URL alone
     fireEvent.click(screen.getAllByRole("button", { name: /Add custom integration/i })[0]!);
-    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: "oauth-mcp" } });
     fireEvent.change(screen.getByLabelText(/Server URL/i), { target: { value: "https://oauth.example.com/mcp" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 

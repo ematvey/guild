@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
-  CheckCircle2,
   ExternalLink,
   KeyRound,
   Loader2,
@@ -61,8 +60,6 @@ type MemberConnectionWithPolicy = MemberConnection & { allow_member_auth?: boole
 
 const SERVER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-type CustomAuthMode = "oauth" | "bearer" | "headers" | "none";
-
 interface HeaderDraft {
   key: string;
   value: string;
@@ -108,27 +105,19 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
-function buildHeadersMap(
-  mode: CustomAuthMode,
-  bearerToken: string,
-  headerRows: HeaderDraft[],
-): Record<string, string> | undefined {
-  if (mode === "bearer") {
-    const token = bearerToken.trim();
-    if (!token) return undefined;
-    return { Authorization: token.toLowerCase().startsWith("bearer ") ? token : `Bearer ${token}` };
-  }
-  if (mode === "headers") {
-    const out: Record<string, string> = {};
-    for (const row of headerRows) {
-      const k = row.key.trim();
-      if (k !== "" && row.value !== "") {
-        out[k] = row.value;
-      }
+function buildManualHeaders(bearerToken: string, headerRows: HeaderDraft[]): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const row of headerRows) {
+    const k = row.key.trim();
+    if (k !== "" && row.value !== "") {
+      out[k] = row.value;
     }
-    return Object.keys(out).length > 0 ? out : undefined;
   }
-  return undefined;
+  const token = bearerToken.trim();
+  if (token && !Object.keys(out).some((k) => k.toLowerCase() === "authorization")) {
+    out.Authorization = token.toLowerCase().startsWith("bearer ") ? token : `Bearer ${token}`;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function IntegrationIcon({ conn }: { conn: MemberConnection }) {
@@ -542,13 +531,6 @@ function CustomIntegrationRow({
   );
 }
 
-const AUTH_OPTIONS: ReadonlyArray<{ value: CustomAuthMode; label: string; hint: string }> = [
-  { value: "oauth", label: "Automatic OAuth", hint: "Sign in with the provider if supported" },
-  { value: "bearer", label: "Bearer token", hint: "Personal access token or API key" },
-  { value: "headers", label: "Custom headers", hint: "Encrypted key/value HTTP headers" },
-  { value: "none", label: "No auth", hint: "Public endpoint with no credentials" },
-];
-
 function AddCustomIntegrationDialog({
   open,
   onOpenChange,
@@ -558,14 +540,14 @@ function AddCustomIntegrationDialog({
   onOpenChange: (open: boolean) => void;
   onCreated: (server: PersonalMcpServer, probe?: PersonalMcpProbeResult) => void;
 }) {
-  const [name, setName] = useState("");
   const [url, setUrl] = useState("");
-  const [authMode, setAuthMode] = useState<CustomAuthMode>("oauth");
+  const [manual, setManual] = useState(false);
+  const [authPromptNote, setAuthPromptNote] = useState<string | null>(null);
+  const [name, setName] = useState("");
   const [bearerToken, setBearerToken] = useState("");
+  const [showHeaders, setShowHeaders] = useState(false);
   const [headerRows, setHeaderRows] = useState<HeaderDraft[]>([{ key: "", value: "" }]);
   const [busy, setBusy] = useState(false);
-  const [probing, setProbing] = useState(false);
-  const [draftProbe, setDraftProbe] = useState<PersonalMcpProbeResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Step 2: OAuth one-time code completion when provider advertises OAuth
@@ -573,14 +555,14 @@ function AddCustomIntegrationDialog({
   const [completionCode, setCompletionCode] = useState("");
 
   const reset = () => {
-    setName("");
     setUrl("");
-    setAuthMode("oauth");
+    setManual(false);
+    setAuthPromptNote(null);
+    setName("");
     setBearerToken("");
+    setShowHeaders(false);
     setHeaderRows([{ key: "", value: "" }]);
     setBusy(false);
-    setProbing(false);
-    setDraftProbe(null);
     setFormError(null);
     setAuthorizationUrl(null);
     setCompletionCode("");
@@ -589,61 +571,6 @@ function AddCustomIntegrationDialog({
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) reset();
     onOpenChange(nextOpen);
-  };
-
-  const validateInputs = (): {
-    normalizedUrl: string;
-    trimmedName?: string;
-    headers?: Record<string, string>;
-  } | null => {
-    const nameErr = validateServerName(name);
-    if (nameErr) {
-      setFormError(nameErr);
-      return null;
-    }
-    const normalizedUrl = normalizeHttpUrl(url);
-    if (!normalizedUrl) {
-      setFormError("Enter a valid https:// or http:// server URL.");
-      return null;
-    }
-    if (authMode === "bearer" && !bearerToken.trim()) {
-      setFormError("Enter a bearer token.");
-      return null;
-    }
-    if (authMode === "headers") {
-      const headers = buildHeadersMap("headers", "", headerRows);
-      if (!headers) {
-        setFormError("Add at least one header name and value.");
-        return null;
-      }
-      setFormError(null);
-      return { normalizedUrl, trimmedName: name.trim() || undefined, headers };
-    }
-    setFormError(null);
-    return {
-      normalizedUrl,
-      trimmedName: name.trim() || undefined,
-      headers: buildHeadersMap(authMode, bearerToken, headerRows),
-    };
-  };
-
-  const handleTestDraft = async () => {
-    const validated = validateInputs();
-    if (!validated) return;
-    setProbing(true);
-    setDraftProbe(null);
-    try {
-      const res = await probePersonalMcpDraft({
-        name: validated.trimmedName,
-        url: validated.normalizedUrl,
-        headers: validated.headers,
-      });
-      setDraftProbe(res);
-    } catch (e) {
-      setDraftProbe({ ok: false, error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setProbing(false);
-    }
   };
 
   const handleSubmit = async () => {
@@ -669,26 +596,54 @@ function AddCustomIntegrationDialog({
       return;
     }
 
-    const validated = validateInputs();
-    if (!validated) return;
+    const normalizedUrl = normalizeHttpUrl(url);
+    if (!normalizedUrl) {
+      setFormError("Enter a valid https:// or http:// URL.");
+      return;
+    }
+    const nameErr = manual ? validateServerName(name) : null;
+    if (nameErr) {
+      setFormError(nameErr);
+      return;
+    }
+
     setBusy(true);
+    setFormError(null);
     try {
-      if (authMode === "oauth") {
-        const oauthStart = await startPersonalMcpOAuth({
-          name: validated.trimmedName,
-          url: validated.normalizedUrl,
-        });
-        if (oauthStart.authorizationUrl !== null) {
-          setAuthorizationUrl(oauthStart.authorizationUrl);
-          openExternal(oauthStart.authorizationUrl, { link: true });
+      if (!manual) {
+        const parsed = new URL(normalizedUrl);
+        if (parsed.protocol === "https:") {
+          const oauthStart = await startPersonalMcpOAuth({ url: normalizedUrl });
+          if (oauthStart.authorizationUrl !== null) {
+            setAuthorizationUrl(oauthStart.authorizationUrl);
+            openExternal(oauthStart.authorizationUrl, { link: true });
+            return;
+          }
+        }
+        // Not an OAuth server: probe anonymously first so 401/403 reveals credential inputs automatically.
+        const probe = await probePersonalMcpDraft({ url: normalizedUrl });
+        if (!probe.ok) {
+          if (looksLikeAuthError(probe.error)) {
+            setManual(true);
+            setAuthPromptNote("This server requires credentials. Paste an API key or bearer token below to connect.");
+            return;
+          }
+          setFormError(probe.error || "Could not reach that server.");
           return;
         }
+        const { server, probe: savedProbe } = await createPersonalMcpServer({ url: normalizedUrl });
+        toast.success(`Added ${server.name}`);
+        reset();
+        onOpenChange(false);
+        onCreated(server, savedProbe ?? probe);
+        return;
       }
 
+      const headers = buildManualHeaders(bearerToken, showHeaders ? headerRows : []);
       const { server, probe } = await createPersonalMcpServer({
-        name: validated.trimmedName,
-        url: validated.normalizedUrl,
-        headers: validated.headers,
+        name: name.trim() || undefined,
+        url: normalizedUrl,
+        headers,
       });
       toast.success(`Added ${server.name}`);
       reset();
@@ -705,35 +660,19 @@ function AddCustomIntegrationDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-lg flex-col overflow-hidden">
+      <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-md flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>{authorizing ? "Finish signing in" : "Add custom integration"}</DialogTitle>
           <DialogDescription>
             {authorizing
               ? "Complete sign-in in your browser, then paste the one-time code shown on the page."
-              : "Connect a personal MCP server by URL. Its tools will be available in your chats."}
+              : "Paste a server URL and we'll detect how to sign in automatically."}
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-1 pr-1">
           {!authorizing ? (
             <>
-              <div className="space-y-1.5">
-                <label htmlFor="custom-mcp-name" className="text-xs font-medium text-foreground">
-                  Name <span className="font-normal text-muted-foreground">(optional)</span>
-                </label>
-                <Input
-                  id="custom-mcp-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="my-linear"
-                  autoComplete="off"
-                />
-                <p className="text-xs text-muted-foreground">
-                  Lowercase letters, numbers, hyphens, or underscores. Leave blank to detect automatically.
-                </p>
-              </div>
-
               <div className="space-y-1.5">
                 <label htmlFor="custom-mcp-url" className="text-xs font-medium text-foreground">
                   Server URL
@@ -744,141 +683,118 @@ function AddCustomIntegrationDialog({
                   value={url}
                   onChange={(e) => {
                     setUrl(e.target.value);
-                    setDraftProbe(null);
+                    setFormError(null);
                   }}
                   placeholder="https://mcp.example.com/mcp"
                   autoComplete="off"
                 />
               </div>
 
-              <fieldset className="space-y-2">
-                <legend className="text-xs font-medium text-foreground">Authentication</legend>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {AUTH_OPTIONS.map((opt) => {
-                    const selected = authMode === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          setAuthMode(opt.value);
-                          setFormError(null);
-                          setDraftProbe(null);
-                        }}
-                        className={`rounded-lg border px-3 py-2 text-left transition-colors ${
-                          selected
-                            ? "border-primary bg-primary/5 text-foreground"
-                            : "border-border bg-card text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-                        }`}
-                      >
-                        <div className="text-xs font-medium text-foreground">{opt.label}</div>
-                        <div className="mt-0.5 text-2xs text-muted-foreground">{opt.hint}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </fieldset>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={manual}
+                  onChange={(e) => {
+                    setManual(e.target.checked);
+                    if (!e.target.checked) setAuthPromptNote(null);
+                    setFormError(null);
+                  }}
+                />
+                Configure connection manually
+              </label>
 
-              {authMode === "bearer" && (
-                <div className="space-y-1.5">
-                  <label htmlFor="custom-mcp-bearer" className="text-xs font-medium text-foreground">
-                    Bearer token
-                  </label>
-                  <Input
-                    id="custom-mcp-bearer"
-                    type="password"
-                    value={bearerToken}
-                    onChange={(e) => {
-                      setBearerToken(e.target.value);
-                      setDraftProbe(null);
-                    }}
-                    placeholder="Paste your access token or API key"
-                    autoComplete="off"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Sent as an Authorization header and encrypted at rest.
-                  </p>
-                </div>
-              )}
+              {manual && (
+                <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+                  {authPromptNote && (
+                    <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+                      {authPromptNote}
+                    </p>
+                  )}
 
-              {authMode === "headers" && (
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-foreground">Custom headers</div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="custom-mcp-bearer" className="text-xs font-medium text-foreground">
+                      API key or token <span className="font-normal text-muted-foreground">(optional)</span>
+                    </label>
+                    <Input
+                      id="custom-mcp-bearer"
+                      type="password"
+                      value={bearerToken}
+                      onChange={(e) => setBearerToken(e.target.value)}
+                      placeholder="Paste access token or API key"
+                      autoComplete="off"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="custom-mcp-name" className="text-xs font-medium text-foreground">
+                      Name <span className="font-normal text-muted-foreground">(optional)</span>
+                    </label>
+                    <Input
+                      id="custom-mcp-name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Auto-detected from server"
+                      autoComplete="off"
+                    />
+                  </div>
+
                   <div className="space-y-2">
-                    {headerRows.map((row, idx) => (
-                      <div key={idx} className="flex items-center gap-2">
-                        <Input
-                          className="w-40"
-                          aria-label={`Header name ${idx + 1}`}
-                          placeholder="Header name"
-                          value={row.key}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setHeaderRows((prev) => prev.map((r, j) => (j === idx ? { ...r, key: val } : r)));
-                            setDraftProbe(null);
-                          }}
-                        />
-                        <Input
-                          className="flex-1"
-                          type="password"
-                          aria-label={`Header value ${idx + 1}`}
-                          placeholder="Header value"
-                          value={row.value}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setHeaderRows((prev) => prev.map((r, j) => (j === idx ? { ...r, value: val } : r)));
-                            setDraftProbe(null);
-                          }}
-                        />
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                      onClick={() => setShowHeaders((v) => !v)}
+                    >
+                      {showHeaders ? "Hide custom headers" : "+ Add custom headers"}
+                    </button>
+                    {showHeaders && (
+                      <div className="space-y-2">
+                        {headerRows.map((row, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <Input
+                              className="w-36"
+                              aria-label={`Header name ${idx + 1}`}
+                              placeholder="Header name"
+                              value={row.key}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setHeaderRows((prev) => prev.map((r, j) => (j === idx ? { ...r, key: val } : r)));
+                              }}
+                            />
+                            <Input
+                              className="flex-1"
+                              type="password"
+                              aria-label={`Header value ${idx + 1}`}
+                              placeholder="Header value"
+                              value={row.value}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setHeaderRows((prev) => prev.map((r, j) => (j === idx ? { ...r, value: val } : r)));
+                              }}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Remove header ${idx + 1}`}
+                              className="size-8 shrink-0 text-muted-foreground"
+                              disabled={headerRows.length === 1}
+                              onClick={() => setHeaderRows((prev) => prev.filter((_, j) => j !== idx))}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
+                          </div>
+                        ))}
                         <Button
                           type="button"
-                          variant="ghost"
-                          size="icon"
-                          aria-label={`Remove header ${idx + 1}`}
-                          className="size-8 shrink-0 text-muted-foreground"
-                          disabled={headerRows.length === 1}
-                          onClick={() => setHeaderRows((prev) => prev.filter((_, j) => j !== idx))}
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setHeaderRows((prev) => [...prev, { key: "", value: "" }])}
                         >
-                          <Trash2 className="size-3.5" />
+                          <Plus className="size-3.5" /> Add header
                         </Button>
                       </div>
-                    ))}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setHeaderRows((prev) => [...prev, { key: "", value: "" }])}
-                    >
-                      <Plus className="size-3.5" /> Add header
-                    </Button>
+                    )}
                   </div>
-                  <p className="text-xs text-muted-foreground">Header values are encrypted at rest and write-only.</p>
-                </div>
-              )}
-
-              {draftProbe && (
-                <div
-                  role={draftProbe.ok ? "status" : "alert"}
-                  className={`flex items-start gap-2 rounded-md border px-3 py-2 text-xs ${
-                    draftProbe.ok
-                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
-                      : "border-destructive/35 bg-destructive/10 text-destructive"
-                  }`}
-                >
-                  {draftProbe.ok ? (
-                    <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
-                  ) : (
-                    <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {draftProbe.ok
-                      ? `Connection succeeded · ${draftProbe.tools?.length ?? 0} ${
-                          (draftProbe.tools?.length ?? 0) === 1 ? "tool" : "tools"
-                        } found`
-                      : draftProbe.error || "Connection test failed"}
-                  </span>
                 </div>
               )}
             </>
@@ -940,23 +856,12 @@ function AddCustomIntegrationDialog({
             </>
           ) : (
             <>
-              {authMode !== "oauth" && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy || probing || !url.trim()}
-                  onClick={() => void handleTestDraft()}
-                >
-                  {probing && <Loader2 className="size-3.5 animate-spin" />}
-                  Test connection
-                </Button>
-              )}
               <Button type="button" variant="ghost" disabled={busy} onClick={() => handleClose(false)}>
                 Cancel
               </Button>
               <Button type="button" disabled={busy || !url.trim()} onClick={() => void handleSubmit()}>
                 {busy && <Loader2 className="size-3.5 animate-spin" />}
-                {authMode === "oauth" ? "Connect" : "Add integration"}
+                Connect
               </Button>
             </>
           )}
