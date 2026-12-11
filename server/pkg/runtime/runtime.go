@@ -3539,10 +3539,11 @@ func (r *Runtime) buildConfigureSessionRequest(
 	serverAllowed := append([]string(nil), effectiveAllowed...)
 	serverAllowed = append(serverAllowed, denyHints...)
 
-	approvalRequired := mergeUniqueStrings(profile.MCPPolicy.ApprovalRequiredTools)
+	profileApprovalRequired := mergeUniqueStrings(profile.MCPPolicy.ApprovalRequiredTools)
+	gatewayApprovalRequired := append([]string(nil), profileApprovalRequired...)
 	if r.store != nil {
 		if alwaysAskTools, err := r.store.ListAlwaysAskIntegrationTools(ctx, orgID); err == nil && len(alwaysAskTools) > 0 {
-			approvalRequired = mergeUniqueStrings(approvalRequired, alwaysAskTools)
+			gatewayApprovalRequired = mergeUniqueStrings(gatewayApprovalRequired, alwaysAskTools)
 		}
 	}
 
@@ -3551,7 +3552,7 @@ func (r *Runtime) buildConfigureSessionRequest(
 			Name:                  "guild-gateway",
 			Url:                   r.cfg.GatewayMCPURL,
 			Headers:               map[string]string{"Authorization": "actor"},
-			ApprovalRequiredTools: approvalRequired,
+			ApprovalRequiredTools: gatewayApprovalRequired,
 			AllowedTools:          append([]string(nil), serverAllowed...),
 		},
 	}
@@ -3559,35 +3560,39 @@ func (r *Runtime) buildConfigureSessionRequest(
 	includeApps := profile.MCPPolicy.IncludeAppTools == nil || *profile.MCPPolicy.IncludeAppTools
 	if (includeHistory || includeApps) && r.cfg.GuildToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:         "guild-tools",
-			Url:          buildGuildToolsMCPURL(r.cfg.GuildToolsMCPURL, includeHistory, includeApps),
-			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), serverAllowed...),
+			Name:                  "guild-tools",
+			Url:                   buildGuildToolsMCPURL(r.cfg.GuildToolsMCPURL, includeHistory, includeApps),
+			Headers:               map[string]string{"Authorization": "actor"},
+			ApprovalRequiredTools: append([]string(nil), profileApprovalRequired...),
+			AllowedTools:          append([]string(nil), serverAllowed...),
 		})
 	}
 	includeMachine := profile.MCPPolicy.IncludeMachineTools == nil || *profile.MCPPolicy.IncludeMachineTools
 	if includeMachine && r.cfg.MachineToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:         "guild-machine",
-			Url:          r.cfg.MachineToolsMCPURL,
-			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), serverAllowed...),
+			Name:                  "guild-machine",
+			Url:                   r.cfg.MachineToolsMCPURL,
+			Headers:               map[string]string{"Authorization": "actor"},
+			ApprovalRequiredTools: append([]string(nil), profileApprovalRequired...),
+			AllowedTools:          append([]string(nil), serverAllowed...),
 		})
 	}
 	if includeMachine && r.cfg.MachineWriteToolsMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:         "guild-machine-write",
-			Url:          r.cfg.MachineWriteToolsMCPURL,
-			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), serverAllowed...),
+			Name:                  "guild-machine-write",
+			Url:                   r.cfg.MachineWriteToolsMCPURL,
+			Headers:               map[string]string{"Authorization": "actor"},
+			ApprovalRequiredTools: append([]string(nil), profileApprovalRequired...),
+			AllowedTools:          append([]string(nil), serverAllowed...),
 		})
 	}
 	if r.cfg.PersonalMCPURL != "" {
 		mcpServers = append(mcpServers, &harnesspb.McpServerConfig{
-			Name:         "guild-personal",
-			Url:          r.cfg.PersonalMCPURL,
-			Headers:      map[string]string{"Authorization": "actor"},
-			AllowedTools: append([]string(nil), serverAllowed...),
+			Name:                  "guild-personal",
+			Url:                   r.cfg.PersonalMCPURL,
+			Headers:               map[string]string{"Authorization": "actor"},
+			ApprovalRequiredTools: append([]string(nil), profileApprovalRequired...),
+			AllowedTools:          append([]string(nil), serverAllowed...),
 		})
 	}
 

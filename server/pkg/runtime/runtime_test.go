@@ -11005,3 +11005,80 @@ func TestUnattendedRoutineSubmitEnforcesProfileAllowedRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalRequiredToolsPropagatedToAllMCPServers(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	rt := runtime.NewRuntime(
+		runtime.RuntimeConfig{
+			Atespace:                "guild",
+			GatewayBaseURL:          "http://guild-gateway.guild.svc/v1",
+			GatewayMCPURL:           "http://guild-gateway.guild.svc/mcp",
+			SelfBaseURL:             "http://guild-server.guild.svc:8080",
+			GuildToolsMCPURL:        "http://guild.internal/api/v1/internal/guild-tools",
+			MachineToolsMCPURL:      "http://guild.internal/api/v1/internal/machine-tools",
+			MachineWriteToolsMCPURL: "http://guild.internal/api/v1/internal/machine-tools-write",
+			PersonalMCPURL:          "http://guild.internal/api/v1/internal/personal-mcp",
+		},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt.Close() })
+
+	prof := *f.profile
+	prof.MCPPolicy.ApprovalRequiredTools = []string{"thread_search", "project_read"}
+	if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "verify approval_required_tools across all MCP servers",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	f.harnessSrv.mu.Lock()
+	var lastCfg *harnesspb.ConfigureSessionRequest
+	if len(f.harnessSrv.configs) > 0 {
+		lastCfg = f.harnessSrv.configs[len(f.harnessSrv.configs)-1]
+	}
+	f.harnessSrv.mu.Unlock()
+	if lastCfg == nil {
+		t.Fatal("expected ConfigureSessionRequest")
+	}
+
+	wantServers := map[string]bool{
+		"guild-gateway":       false,
+		"guild-tools":         false,
+		"guild-machine":       false,
+		"guild-machine-write": false,
+		"guild-personal":      false,
+	}
+	for _, srv := range lastCfg.GetMcpServers() {
+		if _, tracked := wantServers[srv.GetName()]; !tracked {
+			continue
+		}
+		wantServers[srv.GetName()] = true
+		got := srv.GetApprovalRequiredTools()
+		if len(got) != 2 || got[0] != "thread_search" || got[1] != "project_read" {
+			t.Fatalf("MCP server %q ApprovalRequiredTools = %v, want [thread_search project_read]", srv.GetName(), got)
+		}
+	}
+	for name, seen := range wantServers {
+		if !seen {
+			t.Fatalf("expected MCP server %q in ConfigureSessionRequest", name)
+		}
+	}
+}

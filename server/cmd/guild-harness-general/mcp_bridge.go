@@ -597,8 +597,7 @@ func isApprovalRequired(cfg *harnesspb.McpServerConfig, serverName, rawName, exp
 		if p == "" {
 			continue
 		}
-		if p == "*" || p == rawName || p == exposedName ||
-			p == serverName+"."+rawName || p == serverName+"/"+rawName || p == serverName+"__"+rawName {
+		if p == exposedName || matchesToolPattern(p, serverName, rawName) {
 			return true
 		}
 	}
