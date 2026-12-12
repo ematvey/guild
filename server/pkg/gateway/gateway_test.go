@@ -4737,3 +4737,40 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 		t.Fatalf("expected 0 upstream tools/call invocations on conn_b, got %d", connBToolCalls.Load())
 	}
 }
+
+func TestIntegrationConnectionRoleAuthorizationIsCaseSensitive(t *testing.T) {
+	it := &gateway.IntegrationRow{
+		Name:    "finance",
+		Label:   "Finance",
+		Enabled: true,
+		SharedConnections: []gateway.SharedConnectionRow{{
+			Name:         "default",
+			Label:        "Finance Readers",
+			Priority:     100,
+			Enabled:      true,
+			Ceiling:      "read",
+			AudienceMode: "roles",
+			AllowedRoles: []string{"Finance-Reader"},
+		}},
+	}
+
+	wrongCaseCaller := &gateway.CallerIdentity{
+		UserID: "u-1",
+		Role:   "member",
+		Roles:  []string{"finance-reader"},
+	}
+	winWrong := gateway.SelectWinningConnection(it, wrongCaseCaller, nil, "mcp:")
+	if winWrong.HasWinner {
+		t.Fatalf("expected lowercase role 'finance-reader' to be DENIED for 'Finance-Reader' connection, got winner=%+v", winWrong)
+	}
+
+	exactCaseCaller := &gateway.CallerIdentity{
+		UserID: "u-2",
+		Role:   "member",
+		Roles:  []string{"Finance-Reader"},
+	}
+	winExact := gateway.SelectWinningConnection(it, exactCaseCaller, nil, "mcp:")
+	if !winExact.HasWinner || winExact.SharedConn == nil || winExact.SharedConn.Name != "default" {
+		t.Fatalf("expected exact-case role 'Finance-Reader' to be ALLOWED, got %+v", winExact)
+	}
+}

@@ -489,8 +489,7 @@ func (s *HarnessServer) compactHistory(
 				},
 			}})
 		}
-		finishReason := strings.ToLower(strings.TrimSpace(resp.FinishReason))
-		if finishReason == "length" || finishReason == "max_tokens" {
+		if isTruncatedFinishReason(resp.FinishReason) {
 			return nil, errTruncatedCompactionSummary
 		}
 		partSummary := strings.TrimSpace(resp.Text)
@@ -531,6 +530,15 @@ var (
 	errEmptyCompactionSummary     = errors.New("compaction model returned empty summary")
 	errTruncatedCompactionSummary = errors.New("compaction model truncated summary at output token limit")
 )
+
+func isTruncatedFinishReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "length", "max_tokens":
+		return true
+	default:
+		return false
+	}
+}
 
 func (s *HarnessServer) runInTurnCompaction(
 	ctx context.Context,

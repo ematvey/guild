@@ -1278,6 +1278,25 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			}})
 		}
 
+		if isTruncatedFinishReason(resp.FinishReason) {
+			if resp.Text != "" {
+				history = append(history, ChatMessage{
+					Role: "assistant",
+					Text: resp.Text,
+				})
+			}
+			_ = s.commitHistory(history, lastOccupied, false)
+			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+					FinalText:    resp.Text,
+					ErrorCode:    "output_truncated",
+					ErrorMessage: "model response reached maximum output token limit (truncated)",
+				},
+			}})
+			return
+		}
+
 		history = append(history, ChatMessage{
 			Role:      "assistant",
 			Text:      resp.Text,

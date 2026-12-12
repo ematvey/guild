@@ -5318,3 +5318,90 @@ func TestCompactionRejectsTruncatedSummaryAndPreservesHistory(t *testing.T) {
 		t.Fatalf("truncated summary must NOT have replaced session history:\n%s", string(rawSession))
 	}
 }
+
+func TestTurnOutputTruncatedFinishReasonFailsInsteadOfCompleting(t *testing.T) {
+	llm := newMockLLMServer(t, func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		writeSSEEvent(w, map[string]any{
+			"model": "test-model",
+			"choices": []map[string]any{{
+				"index": 0,
+				"delta": map[string]any{"content": `{"partial":`},
+			}},
+		})
+		writeSSEEvent(w, map[string]any{
+			"model": "test-model",
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{},
+				"finish_reason": "length",
+			}},
+		})
+		writeSSEEvent(w, map[string]any{
+			"model":   "test-model",
+			"choices": []map[string]any{},
+			"usage": map[string]any{
+				"prompt_tokens":     25,
+				"completion_tokens": 4096,
+				"total_tokens":      4121,
+			},
+		})
+		writeSSEDone(w)
+	})
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-turn-trunc-1",
+		ThreadId:       "thread-turn-trunc-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-trunc-1",
+				MessageId: "turn-trunc-1",
+				UserText:  "output huge json",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+
+	var doneEv *harnesspb.TurnCompleted
+	for {
+		f, rerr := stream.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv: %v", rerr)
+		}
+		if d := f.GetTurnCompleted(); d != nil {
+			doneEv = d
+		}
+	}
+
+	if doneEv == nil {
+		t.Fatal("expected TurnCompleted frame")
+	}
+	if doneEv.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED || doneEv.GetErrorCode() != "output_truncated" {
+		t.Fatalf("expected TurnCompleted(FAILED, output_truncated), got status=%v code=%q msg=%q",
+			doneEv.GetStatus(), doneEv.GetErrorCode(), doneEv.GetErrorMessage())
+	}
+	if doneEv.GetFinalText() != `{"partial":` {
+		t.Fatalf("expected partial FinalText to be preserved, got %q", doneEv.GetFinalText())
+	}
+}

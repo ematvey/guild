@@ -195,13 +195,15 @@ func hasAnyRole(callerRoles []string, required []string) (bool, string) {
 	}
 	have := make(map[string]struct{}, len(callerRoles))
 	for _, r := range callerRoles {
-		if clean := strings.ToLower(strings.TrimSpace(r)); clean != "" {
+		if clean := strings.TrimSpace(r); clean != "" {
 			have[clean] = struct{}{}
 		}
 	}
 	for _, req := range required {
-		if _, ok := have[strings.ToLower(strings.TrimSpace(req))]; ok {
-			return true, req
+		if clean := strings.TrimSpace(req); clean != "" {
+			if _, ok := have[clean]; ok {
+				return true, req
+			}
 		}
 	}
 	return false, ""
