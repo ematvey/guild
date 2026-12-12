@@ -4553,3 +4553,182 @@ func TestMCPBridgeRetriesFailedServerDiscovery(t *testing.T) {
 		t.Fatalf("expected zero extra tools/list calls once all servers discovered, got alpha=%d beta=%d", alphaListCalls.Load(), betaListCalls.Load())
 	}
 }
+
+func TestUploadFileSandboxToolUsesStartTurnUploadUrlAndRejectsTraversal(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		uploadCalls    int
+		gotMethod      string
+		gotAuth        string
+		gotContentType string
+		gotQueryFile   string
+		gotQueryMime   string
+		gotBytes       []byte
+	)
+	uploadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		uploadCalls++
+		gotMethod = r.Method
+		gotAuth = r.Header.Get("Authorization")
+		gotContentType = r.Header.Get("Content-Type")
+		gotQueryFile = r.URL.Query().Get("filename")
+		gotQueryMime = r.URL.Query().Get("content_type")
+		gotBytes = append([]byte(nil), body...)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":           "att-uploaded-1",
+			"filename":     r.URL.Query().Get("filename"),
+			"content_type": r.URL.Query().Get("content_type"),
+			"size_bytes":   len(body),
+			"download_url": "https://guild.example.com/api/v1/internal/hosted-files/att-uploaded-1",
+		})
+	}))
+	t.Cleanup(uploadSrv.Close)
+
+	var sawUploadToolDef atomic.Bool
+	var traversalResult string
+	var uploadResult string
+	llm := newMockLLMServer(t,
+		// Step 1: check upload_file is advertised, write a report in workspace, and try a traversal upload too.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			for _, td := range req.Tools {
+				if fn, _ := td["function"].(map[string]any); fn != nil {
+					if name, _ := fn["name"].(string); name == "upload_file" {
+						sawUploadToolDef.Store(true)
+					}
+				}
+			}
+			sseToolCallResponse("test-model", "", "", []LLMToolCall{
+				{
+					ID:   "call-write-1",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "write_file",
+						Arguments: `{"path":"reports/summary.csv","content":"metric,value\narr,42\n"}`,
+					},
+				},
+			}, 20, 10)(w, r, req)
+		},
+		// Step 2: upload valid workspace file AND attempt path traversal outside workspace.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			sseToolCallResponse("test-model", "", "", []LLMToolCall{
+				{
+					ID:   "call-upload-ok",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "upload_file",
+						Arguments: `{"path":"reports/summary.csv"}`,
+					},
+				},
+				{
+					ID:   "call-upload-escape",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "upload_file",
+						Arguments: `{"path":"../outside-secret.txt"}`,
+					},
+				},
+			}, 30, 12)(w, r, req)
+		},
+		// Step 3: capture tool results sent back to model and finish cleanly.
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			for _, m := range req.Messages {
+				if role, _ := m["role"].(string); role == "tool" {
+					tcID, _ := m["tool_call_id"].(string)
+					content, _ := m["content"].(string)
+					if tcID == "call-upload-ok" {
+						uploadResult = content
+					}
+					if tcID == "call-upload-escape" {
+						traversalResult = content
+					}
+				}
+			}
+			sseTextResponse("test-model", "", "Report uploaded.", 40, 15, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+	// Create a secret file outside workspaceDir to verify traversal is rejected.
+	outsidePath := filepath.Join(filepath.Dir(env.srv.workspaceDir), "outside-secret.txt")
+	if err := os.WriteFile(outsidePath, []byte("TOP-SECRET"), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-upload-1",
+		ThreadId:       "thread-upload-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-upload-1",
+				MessageId: "turn-upload-1",
+				UserText:  "generate and attach CSV report",
+				UploadUrl: uploadSrv.URL + "/api/v1/internal/hosted-files/turn-upload-1",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+
+	var emittedArtifact *harnesspb.ArtifactRef
+	for {
+		f, rerr := stream.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv: %v", rerr)
+		}
+		if ae := f.GetArtifactEmitted(); ae != nil {
+			emittedArtifact = ae.GetArtifact()
+		}
+	}
+
+	if !sawUploadToolDef.Load() {
+		t.Fatal("expected upload_file tool to be advertised when StartTurn.UploadUrl is set")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if uploadCalls != 1 {
+		t.Fatalf("expected exactly 1 HTTP upload call (traversal must be rejected locally), got %d", uploadCalls)
+	}
+	if gotMethod != http.MethodPost || gotContentType != "application/octet-stream" {
+		t.Fatalf("unexpected upload HTTP contract: method=%q content-type=%q", gotMethod, gotContentType)
+	}
+	if gotAuth != env.srv.authHeader {
+		t.Fatalf("expected Authorization header %q, got %q", env.srv.authHeader, gotAuth)
+	}
+	if gotQueryFile != "summary.csv" || !strings.HasPrefix(gotQueryMime, "text/csv") {
+		t.Fatalf("unexpected upload query params: filename=%q content_type=%q", gotQueryFile, gotQueryMime)
+	}
+	if string(gotBytes) != "metric,value\narr,42\n" {
+		t.Fatalf("unexpected uploaded bytes: %q", string(gotBytes))
+	}
+	if emittedArtifact == nil || emittedArtifact.GetAttachmentId() != "att-uploaded-1" || emittedArtifact.GetFilename() != "summary.csv" {
+		t.Fatalf("expected ArtifactEmitted frame with att-uploaded-1 / summary.csv, got %+v", emittedArtifact)
+	}
+	if !strings.Contains(uploadResult, `"uploaded":true`) {
+		t.Fatalf("expected upload_file success payload, got %s", uploadResult)
+	}
+	if !strings.Contains(traversalResult, "must be inside workspace") {
+		t.Fatalf("expected traversal rejection error, got %s", traversalResult)
+	}
+}

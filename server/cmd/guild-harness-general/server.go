@@ -520,7 +520,8 @@ func (s *HarnessServer) getOrStartTurn(turnID string, resumeAfterSeq uint64, run
 // ============================================================================
 
 type turnExecution struct {
-	turnID string
+	turnID    string
+	uploadURL string
 
 	mu          sync.Mutex
 	frames      []*harnesspb.ServerFrame
@@ -1047,8 +1048,10 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 	}
 
 	s.mcp.EnsureDiscovered(turnCtx, traceHeaders)
+	turn.uploadURL = strings.TrimSpace(start.GetUploadUrl())
+	uploadEnabled := turn.uploadURL != ""
 	systemPrompt := renderSystemPrompt(sess.BaseSystemPrompt, start.GetTurnInstructions())
-	if hint := s.sandboxPromptHint(); hint != "" {
+	if hint := s.sandboxPromptHint(uploadEnabled); hint != "" {
 		systemPrompt = appendSystemPromptSection(systemPrompt, hint)
 	}
 	if catalog := s.mcp.DeferredCatalogPrompt(); catalog != "" {
@@ -1140,7 +1143,7 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 
 		partID := fmt.Sprintf("step-%d", step+1)
 		var streamedText, streamedThinking bool
-		tools := s.buildToolDefs(subagentsEnabled)
+		tools := s.buildToolDefs(subagentsEnabled, uploadEnabled)
 
 		var resp *LLMResponse
 		var err error
@@ -1456,13 +1459,16 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 // Tool Execution (Built-in Control Tools + MCP Tools)
 // ============================================================================
 
-func (s *HarnessServer) buildToolDefs(subagentsEnabled bool) []OpenAIToolDef {
+func (s *HarnessServer) buildToolDefs(subagentsEnabled, uploadEnabled bool) []OpenAIToolDef {
 	activated := s.snapshotActivatedTools()
 	mcpDefs := s.mcp.ActiveToolDefs(activated)
 	deferralActive := s.mcp.DeferralActive()
 	extra := 1
 	if !s.disableSandboxTools {
 		extra += 6
+		if uploadEnabled {
+			extra++
+		}
 	}
 	if subagentsEnabled {
 		extra += 3
@@ -1474,6 +1480,9 @@ func (s *HarnessServer) buildToolDefs(subagentsEnabled bool) []OpenAIToolDef {
 	defs = append(defs, mcpDefs...)
 	if !s.disableSandboxTools {
 		defs = append(defs, sandboxToolDefs()...)
+		if uploadEnabled {
+			defs = append(defs, uploadFileToolDef())
+		}
 	}
 	if deferralActive {
 		defs = append(defs, searchToolsToolDef())
@@ -1526,6 +1535,11 @@ func (s *HarnessServer) executeToolCall(
 			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
 		}
 		return s.handleSearchFilesTool(ctx, turn, tc)
+	case "upload_file":
+		if s.disableSandboxTools {
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+		}
+		return s.handleUploadFileTool(ctx, turn, tc, traceHeaders), false
 	case "ask_user":
 		return s.handleAskUserTool(ctx, turn, unattended, tc)
 	case "spawn_subagent":

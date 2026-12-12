@@ -980,3 +980,108 @@ func TestOAuthRefreshReusesAdvisoryLockConnectionOnSingleConnPool(t *testing.T) 
 		t.Fatalf("expected status='expired' after failing refresh on 1-conn pool, got conn=%+v err=%v", conn, err)
 	}
 }
+
+func TestOAuthRefreshKeepsConnectionRetryableOnTransientErrors(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var (
+		statusCode atomic.Int32
+		oauthErr   atomic.Value
+	)
+	statusCode.Store(http.StatusServiceUnavailable)
+	oauthErr.Store("")
+
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		code := int(statusCode.Load())
+		if code != http.StatusOK {
+			w.WriteHeader(code)
+			if e, _ := oauthErr.Load().(string); e != "" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": e})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "temporarily_unavailable"})
+			}
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "recovered-fresh-access",
+			"refresh_token": "recovered-fresh-rt",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	t.Cleanup(tokenSrv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "calendar",
+		Kind:    "custom",
+		Label:   "Calendar",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed calendar integration: %v", err)
+	}
+	expiredBundle := MemberOAuthBundle{
+		ClientID:     "client-1",
+		ClientSecret: "secret-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		AccessToken:  "old-access",
+		RefreshToken: "valid-rt",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() - 120,
+	}
+	rawBundle, _ := json.Marshal(expiredBundle)
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "calendar", "connected", "alice@example.com", "", rawBundle, nil); err != nil {
+		t.Fatalf("seed calendar connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	// 1. Transient HTTP 503 MUST leave status='connected' (retryable).
+	statusCode.Store(http.StatusServiceUnavailable)
+	if _, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "calendar", false); err == nil {
+		t.Fatal("expected error on HTTP 503")
+	}
+	conn, err := store.GetMemberConnection(ctx, orgID, userID, "calendar")
+	if err != nil || conn == nil || conn.Status != "connected" {
+		t.Fatalf("HTTP 503 must keep status='connected', got conn=%+v err=%v", conn, err)
+	}
+
+	// 2. Transient HTTP 429 MUST also leave status='connected' (retryable).
+	statusCode.Store(http.StatusTooManyRequests)
+	if _, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "calendar", false); err == nil {
+		t.Fatal("expected error on HTTP 429")
+	}
+	conn, err = store.GetMemberConnection(ctx, orgID, userID, "calendar")
+	if err != nil || conn == nil || conn.Status != "connected" {
+		t.Fatalf("HTTP 429 must keep status='connected', got conn=%+v err=%v", conn, err)
+	}
+
+	// 3. Once the OAuth provider recovers (200 OK), the next request automatically succeeds!
+	statusCode.Store(http.StatusOK)
+	hdrs, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "calendar", false)
+	if err != nil || hdrs["Authorization"] != "Bearer recovered-fresh-access" {
+		t.Fatalf("expected automatic recovery after transient 503/429, got hdrs=%+v err=%v", hdrs, err)
+	}
+
+	// 4. Terminal invalid_grant (HTTP 400) MUST transition status='expired'.
+	statusCode.Store(http.StatusBadRequest)
+	oauthErr.Store("invalid_grant")
+	if _, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "calendar", true); err == nil {
+		t.Fatal("expected error on invalid_grant")
+	}
+	conn, err = store.GetMemberConnection(ctx, orgID, userID, "calendar")
+	if err != nil || conn == nil || conn.Status != "expired" {
+		t.Fatalf("invalid_grant must transition status='expired', got conn=%+v err=%v", conn, err)
+	}
+}

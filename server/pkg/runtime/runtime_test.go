@@ -13860,3 +13860,138 @@ func TestSubagentProfileOverrideCannotWidenThreadConcurrencyOrDepthCeiling(t *te
 		t.Fatalf("expected nested spawn to be rejected by inherited max_concurrent=1 ceiling, got %q", rej)
 	}
 }
+
+func TestDurablePendingMemoryPreservedOnMCPToolIsError(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var (
+		returnIsError atomic.Bool
+		retainCalls   atomic.Int32
+	)
+	returnIsError.Store(true)
+
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpcReq struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name string `json:"name"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpcReq)
+		if rpcReq.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if rpcReq.Method == "tools/call" && rpcReq.Params.Name == "retain_turn" {
+			retainCalls.Add(1)
+			if returnIsError.Load() {
+				// JSON-RPC 200 OK with application-level isError: true!
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rpcReq.ID,
+					"result": map[string]any{
+						"isError": true,
+						"content": []map[string]any{{"type": "text", "text": "memory store quota temporarily exceeded"}},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"isError": false,
+					"content": []map[string]any{{"type": "text", "text": "retained ok"}},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"result": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"serverInfo":      map[string]any{"name": "memory-iserror", "version": "1.0"},
+			},
+		})
+	}))
+	t.Cleanup(hookSrv.Close)
+
+	prof, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "retain-iserror-profile",
+		Label:      "Retain IsError",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		HooksConfig: &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{{
+				ID:        "retain-iserror",
+				Event:     runtime.HookEventAfterTurn,
+				MCPURL:    hookSrv.URL,
+				ToolName:  "retain_turn",
+				TimeoutMs: 2000,
+			}},
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, prof.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "save this preference",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Wait for the initial retain call to observe isError=true and record attempts>=1
+	// WITHOUT clearing pending_memory.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var hasPending bool
+		var attempts int
+		var lastErr string
+		_ = f.pool.QueryRow(ctx, `
+			SELECT payload ? 'pending_memory',
+			       COALESCE((payload->'pending_memory'->>'attempts')::int, 0),
+			       COALESCE(payload->'pending_memory'->>'last_error', '')
+			FROM turn_commands WHERE id = $1::uuid
+		`, cmd.ID).Scan(&hasPending, &attempts, &lastErr)
+		if hasPending && attempts >= 1 && strings.Contains(lastErr, "quota temporarily exceeded") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected pending_memory preserved after MCP isError=true (hasPending=%v attempts=%d lastErr=%q)", hasPending, attempts, lastErr)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Once tool starts returning isError: false, FlushPendingMemory delivers and clears it.
+	returnIsError.Store(false)
+	if err := f.rt.FlushPendingMemory(ctx); err != nil {
+		t.Fatalf("FlushPendingMemory: %v", err)
+	}
+	var hasPending bool
+	if err := f.pool.QueryRow(ctx, `SELECT payload ? 'pending_memory' FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&hasPending); err != nil {
+		t.Fatalf("check pending_memory cleared: %v", err)
+	}
+	if hasPending {
+		t.Fatal("expected pending_memory to be cleared after successful retain retry")
+	}
+	if retainCalls.Load() < 2 {
+		t.Fatalf("expected at least 2 retain tool calls, got %d", retainCalls.Load())
+	}
+}

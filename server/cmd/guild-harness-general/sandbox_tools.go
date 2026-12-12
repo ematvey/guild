@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,9 +175,34 @@ func searchFilesToolDef() OpenAIToolDef {
 	}
 }
 
-func (s *HarnessServer) sandboxPromptHint() string {
+func uploadFileToolDef() OpenAIToolDef {
+	return OpenAIToolDef{
+		Type: "function",
+		Function: OpenAIFunctionDef{
+			Name:        "upload_file",
+			Description: "Upload a file from the local sandbox workspace to Guild so it is attached to the reply as a downloadable file for the user.",
+			Parameters: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"path": {"type": "string", "description": "Path to the file inside the workspace directory to upload."},
+					"filename": {"type": "string", "description": "Optional download filename presented to the user (defaults to the file's basename)."},
+					"content_type": {"type": "string", "description": "Optional MIME content type (inferred automatically from extension/bytes when omitted)."}
+				},
+				"required": ["path"]
+			}`),
+		},
+	}
+}
+
+func (s *HarnessServer) sandboxPromptHint(uploadEnabled bool) string {
 	if s.disableSandboxTools {
 		return ""
+	}
+	if uploadEnabled {
+		return fmt.Sprintf(
+			"Local sandbox workspace: %s — you have persistent local tools (`bash`, Python 3, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `upload_file`) for running commands, scripts, managing files, and delivering generated files back to the user with `upload_file`.",
+			s.workspaceDir,
+		)
 	}
 	return fmt.Sprintf(
 		"Local sandbox workspace: %s — you have persistent local tools (`bash`, Python 3, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`) for running commands, scripts, and managing files.",
@@ -1191,4 +1219,186 @@ func truncateRunes(s string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return string(runes[:maxRunes-3]) + "..."
+}
+
+const maxUploadFileBytes = 64 << 20
+
+func (s *HarnessServer) handleUploadFileTool(
+	ctx context.Context,
+	turn *turnExecution,
+	tc LLMToolCall,
+	traceHeaders map[string]string,
+) string {
+	startTime := time.Now()
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallStarted{
+		ToolCallStarted: &harnesspb.ToolCallStarted{
+			CallId:        tc.ID,
+			ToolName:      "upload_file",
+			ServerName:    "sandbox",
+			ArgumentsJson: canonicalizeJSON(tc.Function.Arguments),
+		},
+	}})
+
+	if turn == nil || strings.TrimSpace(turn.uploadURL) == "" {
+		return emitSandboxToolError(turn, tc, startTime, "file upload is not configured for this turn", nil)
+	}
+
+	var args struct {
+		Path        string `json:"path"`
+		Filename    string `json:"filename"`
+		ContentType string `json:"content_type"`
+	}
+	if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("invalid arguments: %v", err), nil)
+	}
+	rawPath := strings.TrimSpace(args.Path)
+	if rawPath == "" {
+		return emitSandboxToolError(turn, tc, startTime, "path is required", nil)
+	}
+
+	// Confine uploads strictly to s.workspaceDir via os.OpenRoot so path traversal
+	// and symlinks escaping the workspace are rejected by the kernel.
+	fullPath := s.resolveSandboxPath(rawPath)
+	relPath, err := filepath.Rel(s.workspaceDir, fullPath)
+	if err != nil || relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("path %q must be inside workspace %s", rawPath, s.workspaceDir), nil)
+	}
+	root, err := os.OpenRoot(s.workspaceDir)
+	if err != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("open workspace root: %v", err), nil)
+	}
+	defer root.Close()
+
+	f, err := root.Open(relPath)
+	if err != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("open file: %v", err), nil)
+	}
+	info, statErr := f.Stat()
+	if statErr != nil {
+		_ = f.Close()
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("stat file: %v", statErr), nil)
+	}
+	if info.IsDir() {
+		_ = f.Close()
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("path %q is a directory, not a file", rawPath), nil)
+	}
+	if info.Size() > maxUploadFileBytes {
+		_ = f.Close()
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("file exceeds maximum upload size (%d bytes)", maxUploadFileBytes), nil)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, maxUploadFileBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("read file: %v", readErr), nil)
+	}
+	if len(data) > maxUploadFileBytes {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("file exceeds maximum upload size (%d bytes)", maxUploadFileBytes), nil)
+	}
+
+	filename := strings.TrimSpace(args.Filename)
+	if filename == "" {
+		filename = filepath.Base(relPath)
+	}
+	filename = filepath.Base(filename)
+	if filename == "" || filename == "." || filename == ".." {
+		filename = "output"
+	}
+
+	contentType := strings.TrimSpace(args.ContentType)
+	if contentType == "" {
+		if ext := filepath.Ext(filename); ext != "" {
+			contentType = mime.TypeByExtension(ext)
+		}
+		if contentType == "" {
+			if len(data) > 0 {
+				contentType = http.DetectContentType(data)
+			} else {
+				contentType = "application/octet-stream"
+			}
+		}
+	}
+
+	parsedURL, err := url.Parse(strings.TrimSpace(turn.uploadURL))
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+		return emitSandboxToolError(turn, tc, startTime, "invalid turn upload_url", nil)
+	}
+	q := parsedURL.Query()
+	q.Set("filename", filename)
+	q.Set("content_type", contentType)
+	parsedURL.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parsedURL.String(), bytes.NewReader(data))
+	if err != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("build upload request: %v", err), nil)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	if s.authHeader != "" {
+		req.Header.Set("Authorization", s.authHeader)
+	}
+	for k, v := range traceHeaders {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("upload file: %v", err), nil)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return emitSandboxToolError(turn, tc, startTime, fmt.Sprintf("upload endpoint returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody))), nil)
+	}
+
+	var uploaded struct {
+		ID          string `json:"id"`
+		Filename    string `json:"filename"`
+		ContentType string `json:"content_type"`
+		SizeBytes   int64  `json:"size_bytes"`
+		DownloadURL string `json:"download_url"`
+	}
+	_ = json.Unmarshal(respBody, &uploaded)
+	if uploaded.Filename == "" {
+		uploaded.Filename = filename
+	}
+	if uploaded.ContentType == "" {
+		uploaded.ContentType = contentType
+	}
+	if uploaded.SizeBytes == 0 {
+		uploaded.SizeBytes = int64(len(data))
+	}
+
+	artifactRef := &harnesspb.ArtifactRef{
+		ArtifactId:   uploaded.ID,
+		Filename:     uploaded.Filename,
+		ContentType:  uploaded.ContentType,
+		SizeBytes:    uploaded.SizeBytes,
+		AttachmentId: uploaded.ID,
+		DownloadUrl:  uploaded.DownloadURL,
+	}
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ArtifactEmitted{
+		ArtifactEmitted: &harnesspb.ArtifactEmitted{
+			Artifact: artifactRef,
+		},
+	}})
+	summary := fmt.Sprintf("Uploaded %s (%d bytes)", uploaded.Filename, uploaded.SizeBytes)
+	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
+		ToolCallCompleted: &harnesspb.ToolCallCompleted{
+			CallId:        tc.ID,
+			IsError:       false,
+			ResultSummary: summary,
+			Artifacts:     []*harnesspb.ArtifactRef{artifactRef},
+			DurationMs:    time.Since(startTime).Milliseconds(),
+		},
+	}})
+
+	out, _ := json.Marshal(map[string]any{
+		"uploaded":     true,
+		"id":           uploaded.ID,
+		"filename":     uploaded.Filename,
+		"content_type": uploaded.ContentType,
+		"size_bytes":   uploaded.SizeBytes,
+		"download_url": uploaded.DownloadURL,
+	})
+	return string(out)
 }

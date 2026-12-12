@@ -259,7 +259,15 @@ func (r *HookRunner) RunRetainHooksSync(
 	}
 	var errs []error
 	for _, hook := range hooks {
-		if _, err := r.invokeHook(ctx, hook, event, input); err != nil {
+		res, err := r.invokeHook(ctx, hook, event, input)
+		if err == nil && res != nil && res.IsError {
+			msg := strings.TrimSpace(res.Content)
+			if msg == "" {
+				msg = "tool returned isError=true"
+			}
+			err = fmt.Errorf("tool returned error: %s", msg)
+		}
+		if err != nil {
 			r.logger.Warn("lifecycle retain hook failed",
 				"event", event,
 				"hook_id", hook.ID,

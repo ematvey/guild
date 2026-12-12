@@ -669,11 +669,16 @@ func (m *OAuthManager) refreshMemberBundle(
 	}
 	tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
 	if rerr != nil {
-		_, _ = m.store.UpdateMemberConnectionIfUnchangedOnConn(
-			ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
-			"expired", conn.AccountLabel, rerr.Error(), nil, nil,
-		)
-		return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
+		if isTerminalOAuthRefreshError(rerr) {
+			_, _ = m.store.UpdateMemberConnectionIfUnchangedOnConn(
+				ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+				"expired", conn.AccountLabel, rerr.Error(), nil, nil,
+			)
+			return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
+		}
+		// Keep status='connected' on transient provider/network errors (429, 5xx, timeouts)
+		// so subsequent tool calls retry token refresh automatically once the provider recovers.
+		return nil, nil, fmt.Errorf("OAuth token refresh temporarily failed for %q: %w", integrationName, rerr)
 	}
 	if newAT, _ := tokResp["access_token"].(string); newAT != "" {
 		bundle.AccessToken = newAT
@@ -725,4 +730,34 @@ func (m *OAuthManager) lockFor(key string) *sync.Mutex {
 		m.inFlight[key] = &sync.Mutex{}
 	}
 	return m.inFlight[key]
+}
+
+// isTerminalOAuthRefreshError returns true ONLY when the OAuth token endpoint
+// explicitly rejected the stored credentials (e.g. HTTP 400/401/403 with
+// invalid_grant / invalid_client / unauthorized_client / invalid_token).
+// Transient network errors, timeouts, HTTP 408/429/5xx, and RFC 6749 transient
+// error codes (temporarily_unavailable, server_error, slow_down) return false so
+// the connection remains status='connected' and retries automatically.
+func isTerminalOAuthRefreshError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *mcp.OAuthHTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	if httpErr.StatusCode == http.StatusRequestTimeout ||
+		httpErr.StatusCode == http.StatusTooManyRequests ||
+		httpErr.StatusCode >= 500 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(httpErr.OAuthError)) {
+	case "temporarily_unavailable", "server_error", "slow_down":
+		return false
+	case "invalid_grant", "invalid_client", "unauthorized_client", "invalid_token", "access_denied", "revoked":
+		return true
+	}
+	return httpErr.StatusCode == http.StatusBadRequest ||
+		httpErr.StatusCode == http.StatusUnauthorized ||
+		httpErr.StatusCode == http.StatusForbidden
 }

@@ -250,6 +250,20 @@ func OAuthPostForm(ctx context.Context, rawURL string, form url.Values, httpClie
 	return oauthPostRaw(ctx, targetURL, "application/x-www-form-urlencoded", []byte(form.Encode()), httpClient)
 }
 
+// OAuthHTTPError reports a non-2xx HTTP response from an OAuth token/registration endpoint,
+// preserving HTTP status and any RFC 6749 "error" code without embedding secret values.
+type OAuthHTTPError struct {
+	StatusCode int
+	OAuthError string
+}
+
+func (e *OAuthHTTPError) Error() string {
+	if e.OAuthError != "" {
+		return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d (%s)", e.StatusCode, e.OAuthError)
+	}
+	return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d", e.StatusCode)
+}
+
 func oauthPostRaw(ctx context.Context, targetURL, contentType string, body []byte, httpClient *http.Client) (map[string]any, error) {
 	if !safeHTTPURLPattern.MatchString(targetURL) {
 		return nil, errBadRequest("invalid MCP endpoint URL")
@@ -266,8 +280,19 @@ func oauthPostRaw(ctx context.Context, targetURL, contentType string, body []byt
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("MCP OAuth endpoint returned HTTP %d", resp.StatusCode)
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		var errDoc struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(rawErr, &errDoc)
+		oauthCode := strings.TrimSpace(errDoc.Error)
+		if len(oauthCode) > 64 {
+			oauthCode = oauthCode[:64]
+		}
+		return nil, &OAuthHTTPError{
+			StatusCode: resp.StatusCode,
+			OAuthError: oauthCode,
+		}
 	}
 	var out map[string]any
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
