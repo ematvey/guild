@@ -827,6 +827,24 @@ func (r *MCPRouter) callToolForCaller(
 		return nil, -32602, resolution.Reason
 	}
 
+	// Enforce App safety invariants against the final dispatch resolution so a curation
+	// or winning-connection change between CheckAppTool and callToolForCaller can never
+	// execute a non-read or always_ask tool on behalf of an App.
+	if via == "app" && (resolution.ToolClass != "read" || resolution.AlwaysAsk) {
+		var uidPtr *string
+		if caller.UserID != "" {
+			uid := caller.UserID
+			uidPtr = &uid
+		}
+		r.store.RecordAudit(ctx, AuditEventRow{
+			OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name,
+			ConnectionName: resolution.ConnectionLabel, ToolName: rawTool,
+			Via: via, Outcome: "denied", LatencyMs: int(time.Since(start).Milliseconds()),
+			ErrorText: "app_tool_unsafe",
+		})
+		return nil, -32602, "apps may only use safe read-only tools without confirmations"
+	}
+
 	// Enforce admin-curated always_ask server-side for hosted Substrate Actor calls:
 	// require an unused, exact-argument approved dispatch_approvals receipt.
 	if resolution.AlwaysAsk && (caller.ActorUID != "" || via == "actor_mcp") {

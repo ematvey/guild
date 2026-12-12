@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -2403,6 +2404,215 @@ func TestRunNowDetachedFromRequestContextAndDrainedOnShutdown(t *testing.T) {
 		occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
 		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "failed" {
 			t.Fatalf("expected failed occurrence after Close, got err=%v occs=%+v", err, occs)
+		}
+	})
+}
+
+type watchingTestRunner struct {
+	runCalls   atomic.Int32
+	watchCalls atomic.Int32
+	watchFn    func(ctx context.Context, req routines.TaskRequest, commandID string) (routines.TaskResult, error)
+}
+
+func (w *watchingTestRunner) RunRoutineTask(_ context.Context, _ routines.TaskRequest) (routines.TaskResult, error) {
+	w.runCalls.Add(1)
+	return routines.TaskResult{}, errors.New("RunRoutineTask must not be called for already-dispatched recovered occurrence")
+}
+
+func (w *watchingTestRunner) WatchRoutineTask(ctx context.Context, req routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+	w.watchCalls.Add(1)
+	return w.watchFn(ctx, req, commandID)
+}
+
+func TestRoutineSchedulerRestoresExecutionDeadlinesOnRecovery(t *testing.T) {
+	seedDispatched := func(t *testing.T, deadlineOffset time.Duration) (
+		*pgxpool.Pool, *routines.Store, string, string, string, string,
+	) {
+		t.Helper()
+		pool, _, orgID, userID := setupRoutineEnv(t)
+		ctx := context.Background()
+
+		store := routines.NewStore(pool)
+		created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+			Name:     "Recovered Deadline Routine",
+			Schedule: "0 * * * *",
+			Timezone: "UTC",
+			Prompt:   "Check status",
+		})
+		if err != nil {
+			t.Fatalf("create routine: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET next_run_at = now() + interval '2 hours' WHERE id = $1::uuid`,
+			created.ID,
+		); err != nil {
+			t.Fatalf("advance next_run_at: %v", err)
+		}
+
+		chatID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title) VALUES ($1::uuid, $2::uuid, $3::uuid, 'Routine Delivery')`,
+			chatID, orgID, userID,
+		); err != nil {
+			t.Fatalf("insert chat: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`UPDATE agent_routines SET delivery_chat_id = $2::uuid WHERE id = $1::uuid`,
+			created.ID, chatID,
+		); err != nil {
+			t.Fatalf("bind delivery chat: %v", err)
+		}
+
+		occID := crypto.UUIDv7()
+		now := time.Now().UTC()
+		deadline := now.Add(deadlineOffset)
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO routine_occurrences
+			   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until, execution_deadline_at)
+			 VALUES ($1::uuid, $2::uuid, $3, $4, 'running', 'dead-worker', $5, $6)`,
+			occID, created.ID, "sched:recovered-"+occID, now.Add(-1*time.Minute), now.Add(-30*time.Second), deadline,
+		); err != nil {
+			t.Fatalf("insert occurrence: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kind)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{"content":"Check status"}'::jsonb, '{}'::jsonb, 'running', $5, 'user_message')`,
+			occID, orgID, userID, chatID, crypto.UUIDv7(),
+		); err != nil {
+			t.Fatalf("insert running turn_command: %v", err)
+		}
+		return pool, store, orgID, userID, created.ID, occID
+	}
+
+	t.Run("remaining_deadline_elapses_cancels_without_resubmit_and_deduplicates", func(t *testing.T) {
+		pool, store, _, _, routineID, occID := seedDispatched(t, 150*time.Millisecond)
+		ctx := context.Background()
+
+		watchStarted := make(chan struct{})
+		var startOnce sync.Once
+		runner := &watchingTestRunner{
+			watchFn: func(wCtx context.Context, _ routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+				startOnce.Do(func() { close(watchStarted) })
+				<-wCtx.Done()
+				return routines.TaskResult{RunID: commandID}, fmt.Errorf("routine turn cancelled after %w", wCtx.Err())
+			},
+		}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:          pool,
+			Store:         store,
+			Runner:        runner,
+			WorkerID:      "worker-recover-remaining",
+			LeaseDuration: 2 * time.Minute,
+			RunTimeout:    15 * time.Minute,
+		})
+		t.Cleanup(sc.Close)
+
+		if _, err := sc.Tick(ctx, time.Now().UTC()); err != nil {
+			t.Fatalf("Tick(1): %v", err)
+		}
+		select {
+		case <-watchStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for recovered deadline watcher to start")
+		}
+
+		// Force lease_until back into the past and Tick again -> deduplication MUST prevent a 2nd watcher!
+		_, _ = pool.Exec(ctx, `UPDATE routine_occurrences SET lease_until = now() - interval '1 minute' WHERE id = $1::uuid`, occID)
+		if _, err := sc.Tick(ctx, time.Now().UTC()); err != nil {
+			t.Fatalf("Tick(2): %v", err)
+		}
+		sc.Wait()
+
+		if runner.runCalls.Load() != 0 {
+			t.Fatalf("expected 0 RunRoutineTask re-submissions, got %d", runner.runCalls.Load())
+		}
+		if runner.watchCalls.Load() != 1 {
+			t.Fatalf("expected exactly 1 deduplicated WatchRoutineTask call, got %d", runner.watchCalls.Load())
+		}
+		occs, err := store.ListOccurrences(ctx, routineID, 5, nil)
+		if err != nil || len(occs) != 1 || occs[0].Status != "failed" {
+			t.Fatalf("expected occurrence settled as failed after deadline elapsed, got err=%v occs=%+v", err, occs)
+		}
+	})
+
+	t.Run("already_past_deadline_cancels_immediately", func(t *testing.T) {
+		pool, store, _, _, routineID, _ := seedDispatched(t, -2*time.Minute)
+		ctx := context.Background()
+
+		var sawImmediateExpired atomic.Bool
+		runner := &watchingTestRunner{
+			watchFn: func(wCtx context.Context, _ routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+				if errors.Is(wCtx.Err(), context.DeadlineExceeded) {
+					sawImmediateExpired.Store(true)
+				}
+				<-wCtx.Done()
+				return routines.TaskResult{RunID: commandID}, fmt.Errorf("routine turn cancelled after %w", wCtx.Err())
+			},
+		}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:          pool,
+			Store:         store,
+			Runner:        runner,
+			WorkerID:      "worker-recover-past",
+			LeaseDuration: 2 * time.Minute,
+			RunTimeout:    15 * time.Minute,
+		})
+		t.Cleanup(sc.Close)
+
+		start := time.Now()
+		if _, err := sc.Tick(ctx, time.Now().UTC()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		sc.Wait()
+
+		if time.Since(start) > 2*time.Second {
+			t.Fatalf("expected past-deadline occurrence to cancel immediately, took %v", time.Since(start))
+		}
+		if !sawImmediateExpired.Load() {
+			t.Fatal("expected watchCtx to be immediately DeadlineExceeded for past-deadline occurrence")
+		}
+		if runner.runCalls.Load() != 0 || runner.watchCalls.Load() != 1 {
+			t.Fatalf("expected runCalls=0 watchCalls=1, got %d / %d", runner.runCalls.Load(), runner.watchCalls.Load())
+		}
+		occs, err := store.ListOccurrences(ctx, routineID, 5, nil)
+		if err != nil || len(occs) != 1 || occs[0].Status != "failed" {
+			t.Fatalf("expected failed occurrence for past-deadline run, got err=%v occs=%+v", err, occs)
+		}
+	})
+
+	t.Run("finishes_before_deadline_settles_succeeded_and_cleans_up", func(t *testing.T) {
+		pool, store, _, _, routineID, _ := seedDispatched(t, 5*time.Second)
+		ctx := context.Background()
+
+		runner := &watchingTestRunner{
+			watchFn: func(wCtx context.Context, _ routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+				if wCtx.Err() != nil {
+					return routines.TaskResult{RunID: commandID}, wCtx.Err()
+				}
+				return routines.TaskResult{RunID: commandID, TaskID: "task-ok"}, nil
+			},
+		}
+		sc := routines.NewScheduler(routines.SchedulerConfig{
+			Pool:          pool,
+			Store:         store,
+			Runner:        runner,
+			WorkerID:      "worker-recover-ok",
+			LeaseDuration: 2 * time.Minute,
+			RunTimeout:    15 * time.Minute,
+		})
+		t.Cleanup(sc.Close)
+
+		if _, err := sc.Tick(ctx, time.Now().UTC()); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+		sc.Wait()
+
+		if runner.runCalls.Load() != 0 || runner.watchCalls.Load() != 1 {
+			t.Fatalf("expected runCalls=0 watchCalls=1, got %d / %d", runner.runCalls.Load(), runner.watchCalls.Load())
+		}
+		occs, err := store.ListOccurrences(ctx, routineID, 5, nil)
+		if err != nil || len(occs) != 1 || occs[0].Status != "succeeded" {
+			t.Fatalf("expected succeeded occurrence when recovered run completes before deadline, got err=%v occs=%+v", err, occs)
 		}
 	})
 }

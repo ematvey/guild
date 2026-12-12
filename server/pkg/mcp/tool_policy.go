@@ -24,10 +24,12 @@ func ToolMatchesPattern(entry, serverSlug, rawTool string) bool {
 		e == serverSlug+"__"+rawTool ||
 		e == serverSlug+"."+rawTool ||
 		e == serverSlug+":"+rawTool ||
+		e == serverSlug+"/"+rawTool ||
 		e == serverSlug+":*" ||
 		e == serverSlug+"_*" ||
 		e == serverSlug+"__*" ||
-		e == serverSlug+".*"
+		e == serverSlug+".*" ||
+		e == serverSlug+"/*"
 }
 
 // ToolPermitted enforces an Actor's tool_allowlist and tool_denylist for an

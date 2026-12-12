@@ -85,9 +85,10 @@ type Occurrence struct {
 	KagentTaskID   *string `json:"kagent_task_id"`
 	RunID          *string `json:"run_id"`
 	DeliveryChatID *string `json:"delivery_chat_id,omitempty"`
-	ClaimedBy      *string `json:"claimed_by,omitempty"`
-	LeaseUntil     *string `json:"lease_until,omitempty"`
-	ErrorText      *string `json:"error_text"`
+	ClaimedBy           *string `json:"claimed_by,omitempty"`
+	LeaseUntil          *string `json:"lease_until,omitempty"`
+	ExecutionDeadlineAt *string `json:"execution_deadline_at,omitempty"`
+	ErrorText           *string `json:"error_text"`
 	CreatedAt      string  `json:"created_at"`
 	SettledAt      *string `json:"settled_at"`
 }
@@ -227,23 +228,23 @@ func scanRoutine(row pgx.Row) (*Routine, error) {
 
 const occurrenceSelectColumns = `
 	id::text, routine_id::text, occurrence_key, scheduled_for, status,
-	kagent_task_id, run_id::text, claimed_by, lease_until, error_text,
+	kagent_task_id, run_id::text, claimed_by, lease_until, execution_deadline_at, error_text,
 	created_at, settled_at
 `
 
 const occurrenceSelectColumnsPrefixed = `
 	ro.id::text, ro.routine_id::text, ro.occurrence_key, ro.scheduled_for, ro.status,
-	ro.kagent_task_id, ro.run_id::text, ro.claimed_by, ro.lease_until, ro.error_text,
+	ro.kagent_task_id, ro.run_id::text, ro.claimed_by, ro.lease_until, ro.execution_deadline_at, ro.error_text,
 	ro.created_at, ro.settled_at
 `
 
 func scanOccurrence(row pgx.Row) (*Occurrence, error) {
 	var o Occurrence
 	var schedFor, createdAt time.Time
-	var leaseUntil, settledAt *time.Time
+	var leaseUntil, execDeadline, settledAt *time.Time
 	err := row.Scan(
 		&o.ID, &o.RoutineID, &o.OccurrenceKey, &schedFor, &o.Status,
-		&o.KagentTaskID, &o.RunID, &o.ClaimedBy, &leaseUntil, &o.ErrorText,
+		&o.KagentTaskID, &o.RunID, &o.ClaimedBy, &leaseUntil, &execDeadline, &o.ErrorText,
 		&createdAt, &settledAt,
 	)
 	if err != nil {
@@ -254,6 +255,10 @@ func scanOccurrence(row pgx.Row) (*Occurrence, error) {
 	if leaseUntil != nil {
 		s := leaseUntil.UTC().Format(time.RFC3339Nano)
 		o.LeaseUntil = &s
+	}
+	if execDeadline != nil {
+		s := execDeadline.UTC().Format(time.RFC3339Nano)
+		o.ExecutionDeadlineAt = &s
 	}
 	if settledAt != nil {
 		s := settledAt.UTC().Format(time.RFC3339Nano)

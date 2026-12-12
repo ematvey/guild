@@ -541,3 +541,55 @@ func TestAppApprovalReceiptBoundToActiveTask(t *testing.T) {
 		t.Fatalf("expected literal prefix match to accept exact wildcard-containing task ID, got err=%v", err)
 	}
 }
+
+func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *testing.T) {
+	t.Parallel()
+
+	var submitCalls atomic.Int32
+	var stopCalls atomic.Int32
+	var stopped atomic.Bool
+
+	cmdID := crypto.UUIDv7()
+	runner := &routineTaskRunner{
+		pollInterval:    5 * time.Millisecond,
+		maxErrorBackoff: 20 * time.Millisecond,
+		stopGrace:       500 * time.Millisecond,
+		submitFn: func(_ context.Context, _, _, _ string, _ threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+			submitCalls.Add(1)
+			return nil, errors.New("submit must never be called during WatchRoutineTask")
+		},
+		getCommandFn: func(_ context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+			st := "running"
+			if stopped.Load() {
+				st = "cancelled"
+			}
+			return &threads.TurnCommand{ID: commandID, ChatID: chatID, Status: st}, nil
+		},
+		withdrawFn: func(_ context.Context, _, _ string) error { return nil },
+		stopFn: func(_ context.Context, _, _, _ string) error {
+			stopCalls.Add(1)
+			stopped.Store(true)
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	res, err := runner.WatchRoutineTask(ctx, routines.TaskRequest{
+		OrgID:          "org-1",
+		UserID:         "user-1",
+		RoutineID:      "routine-1",
+		OccurrenceID:   cmdID,
+		DeliveryChatID: "chat-1",
+	}, cmdID)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded error, got err=%v res=%+v", err, res)
+	}
+	if submitCalls.Load() != 0 {
+		t.Fatalf("expected 0 submit calls during WatchRoutineTask, got %d", submitCalls.Load())
+	}
+	if stopCalls.Load() == 0 {
+		t.Fatal("expected stopFn to be called when recovered WatchRoutineTask deadline expired")
+	}
+}

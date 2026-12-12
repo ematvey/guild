@@ -46,9 +46,16 @@ type TaskResult struct {
 	Summary string
 }
 
-// TaskRunner drives a single unattended Routine execution against kagent.
+// TaskRunner drives a single unattended Routine execution against Runtime.
 type TaskRunner interface {
 	RunRoutineTask(ctx context.Context, req TaskRequest) (TaskResult, error)
+}
+
+// TaskWatcher is an optional interface implemented by TaskRunners that can
+// reattach execution-deadline supervision to an already-dispatched Turn command
+// after a server restart without submitting a duplicate Turn.
+type TaskWatcher interface {
+	WatchRoutineTask(ctx context.Context, req TaskRequest, commandID string) (TaskResult, error)
 }
 
 // SchedulerConfig configures the durable Guild Routine scheduler.
@@ -83,6 +90,9 @@ type Scheduler struct {
 
 	sem chan struct{}
 	wg  sync.WaitGroup
+
+	watchMu  sync.Mutex
+	watching map[string]struct{}
 
 	lifeMu     sync.Mutex
 	lifeCtx    context.Context
@@ -138,6 +148,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		logger:             logger,
 		now:                nowFn,
 		sem:                make(chan struct{}, maxConc),
+		watching:           make(map[string]struct{}),
 		lifeCtx:            lifeCtx,
 		lifeCancel:         lifeCancel,
 	}
@@ -404,7 +415,8 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			case "failed", "cancelled", "removed":
 				sc.settleFailure(ctx, *r, occ, chatID, scheduled, res, "routine turn ended with status "+tc.status)
 			default:
-				// Turn is still pending/submitted/running in kagent.Runtime: refresh lease and metadata without re-dispatching.
+				// Turn is still pending/submitted/running in Runtime: refresh lease, ensure
+				// persisted execution_deadline_at, and restore deadline supervision without re-submitting.
 				var taskID *string
 				if tc.kagentTaskID != "" {
 					taskID = &tc.kagentTaskID
@@ -413,18 +425,21 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 				if crypto.IsUUID(tc.id) {
 					runID = &tc.id
 				}
+				deadline := sc.effectiveExecutionDeadline(occ, now)
 				if _, err := sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET runtime_run_id = COALESCE($2, runtime_run_id),
 					     kagent_task_id = COALESCE($2, kagent_task_id),
 					     run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
-					     lease_until = $4
+					     lease_until = $4,
+					     execution_deadline_at = COALESCE(execution_deadline_at, $6)
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $5`,
-					occ.ID, taskID, runID, newLease, sc.workerID,
+					occ.ID, taskID, runID, newLease, sc.workerID, deadline,
 				); err != nil {
 					sc.logger.Warn("failed to refresh active running occurrence lease",
 						"occurrence_id", occ.ID, "err", err)
 				}
+				sc.superviseRecoveredOccurrence(*r, occ, chatID, tc.id, scheduled, deadline)
 			}
 			continue
 		}
@@ -472,13 +487,16 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 					occ.ID, runID, sc.workerID,
 				)
 			default:
+				deadline := sc.effectiveExecutionDeadline(occ, now)
 				_, _ = sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $2::uuid), run_id),
-					     lease_until = $3
+					     lease_until = $3,
+					     execution_deadline_at = COALESCE(execution_deadline_at, $5)
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $4`,
-					occ.ID, runID, newLease, sc.workerID,
+					occ.ID, runID, newLease, sc.workerID, deadline,
 				)
+				sc.superviseRecoveredOccurrence(*r, occ, chatID, runID, scheduled, deadline)
 			}
 			continue
 		}
@@ -755,13 +773,14 @@ func (sc *Scheduler) RunNow(ctx context.Context, orgID, userID, routineID string
 	occID := crypto.UUIDv7()
 	occKey := ManualOccurrenceKey(occID)
 	leaseUntil := now.Add(sc.leaseDuration)
+	execDeadline := now.Add(sc.runTimeout)
 
 	occ, err := scanOccurrence(sc.pool.QueryRow(ctx,
 		fmt.Sprintf(`INSERT INTO routine_occurrences
-		   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until)
-		 VALUES ($1, $2, $3, $4, 'running', $5, $6)
+		   (id, routine_id, occurrence_key, scheduled_for, status, claimed_by, lease_until, execution_deadline_at)
+		 VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)
 		 RETURNING %s`, occurrenceSelectColumns),
-		occID, r.ID, occKey, now, sc.workerID, leaseUntil,
+		occID, r.ID, occKey, now, sc.workerID, leaseUntil, execDeadline,
 	))
 	if err != nil {
 		return nil, err
@@ -914,11 +933,15 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	if job.alreadyRunning {
 		expectedStatus = "running"
 	}
+	now := sc.now()
+	execDeadline := now.Add(sc.runTimeout)
 	tag, err := sc.pool.Exec(ctx,
 		`UPDATE routine_occurrences
-		 SET status = 'running', lease_until = $3
+		 SET status = 'running',
+		     lease_until = $3,
+		     execution_deadline_at = COALESCE(execution_deadline_at, $5)
 		 WHERE id = $1::uuid AND status = $4 AND claimed_by = $2`,
-		occ.ID, sc.workerID, sc.now().Add(sc.leaseDuration), expectedStatus,
+		occ.ID, sc.workerID, now.Add(sc.leaseDuration), expectedStatus, execDeadline,
 	)
 	if err != nil {
 		sc.logger.Warn("failed to mark routine occurrence running", "occurrence_id", occ.ID, "err", err)
@@ -1021,6 +1044,131 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, res, runErr.Error())
 	}
 	return sc.settleSuccess(sCtx, r, occ, deliveryChatID, job.scheduled, res)
+}
+
+func (sc *Scheduler) effectiveExecutionDeadline(occ Occurrence, now time.Time) time.Time {
+	if occ.ExecutionDeadlineAt != nil && strings.TrimSpace(*occ.ExecutionDeadlineAt) != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(*occ.ExecutionDeadlineAt)); err == nil {
+			return parsed.UTC()
+		}
+	}
+	if strings.TrimSpace(occ.CreatedAt) != "" {
+		if created, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(occ.CreatedAt)); err == nil {
+			return created.UTC().Add(sc.runTimeout)
+		}
+	}
+	return now.UTC().Add(sc.runTimeout)
+}
+
+// superviseRecoveredOccurrence attaches a deduplicated timeout/cancellation watcher to an
+// already-dispatched Turn command after crash recovery without submitting a duplicate Turn.
+func (sc *Scheduler) superviseRecoveredOccurrence(
+	r Routine,
+	occ Occurrence,
+	deliveryChatID string,
+	commandID string,
+	scheduled bool,
+	deadline time.Time,
+) {
+	watcher, ok := sc.runner.(TaskWatcher)
+	if !ok || watcher == nil || strings.TrimSpace(commandID) == "" || strings.TrimSpace(deliveryChatID) == "" {
+		return
+	}
+
+	sc.lifeMu.Lock()
+	if sc.closed {
+		sc.lifeMu.Unlock()
+		return
+	}
+	sc.watchMu.Lock()
+	if _, active := sc.watching[occ.ID]; active {
+		sc.watchMu.Unlock()
+		sc.lifeMu.Unlock()
+		return
+	}
+	sc.watching[occ.ID] = struct{}{}
+	sc.watchMu.Unlock()
+	sc.wg.Add(1)
+	lifeCtx := sc.lifeCtx
+	sc.lifeMu.Unlock()
+
+	go func() {
+		defer sc.wg.Done()
+		defer func() {
+			sc.watchMu.Lock()
+			delete(sc.watching, occ.ID)
+			sc.watchMu.Unlock()
+		}()
+
+		hbCtx, hbCancel := context.WithCancel(context.WithoutCancel(lifeCtx))
+		hbDone := make(chan struct{})
+		hbInterval := sc.leaseDuration / 3
+		if hbInterval < 25*time.Millisecond {
+			hbInterval = 25 * time.Millisecond
+		}
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(hbInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-ticker.C:
+					extCtx, extCancel := context.WithTimeout(hbCtx, 5*time.Second)
+					_, _ = sc.pool.Exec(extCtx,
+						`UPDATE routine_occurrences
+						 SET lease_until = $3
+						 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $2`,
+						occ.ID, sc.workerID, sc.now().Add(sc.leaseDuration),
+					)
+					extCancel()
+				}
+			}
+		}()
+		var stopHBOnce sync.Once
+		stopHeartbeat := func() {
+			stopHBOnce.Do(func() {
+				hbCancel()
+				<-hbDone
+			})
+		}
+		defer stopHeartbeat()
+
+		remaining := deadline.Sub(sc.now())
+		if remaining < 0 {
+			remaining = 0
+		}
+		watchCtx, cancel := context.WithTimeout(lifeCtx, remaining)
+		defer cancel()
+
+		res, err := watcher.WatchRoutineTask(watchCtx, TaskRequest{
+			OrgID:          r.OrgID,
+			UserID:         r.OwnerUserID,
+			RoutineID:      r.ID,
+			RoutineName:    r.Name,
+			OccurrenceID:   occ.ID,
+			OccurrenceKey:  occ.OccurrenceKey,
+			DeliveryChatID: deliveryChatID,
+			Prompt:         r.Prompt,
+			Unattended:     true,
+			Scheduled:      scheduled,
+		}, commandID)
+
+		stopHeartbeat()
+		if lifeCtx.Err() != nil {
+			// Scheduler is shutting down; leave the running occurrence and its persisted
+			// execution_deadline_at intact for the next worker to recover.
+			return
+		}
+		settleCtx, settleCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer settleCancel()
+		if err != nil {
+			sc.settleFailure(settleCtx, r, occ, deliveryChatID, scheduled, res, err.Error())
+			return
+		}
+		sc.settleSuccess(settleCtx, r, occ, deliveryChatID, scheduled, res)
+	}()
 }
 
 func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, res TaskResult) *Occurrence {

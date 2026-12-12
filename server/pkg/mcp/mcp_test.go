@@ -907,3 +907,44 @@ func TestCallToolPreservesEmbeddedResourcesAndUnknownBlockFields(t *testing.T) {
 		}
 	}
 }
+
+func TestToolPolicyHonorsSlashQualifiedPatterns(t *testing.T) {
+	// 1. Slash-qualified allowlist permits matching internal tool and rejects others.
+	allowExact := []string{"guild-tools/thread_history"}
+	if !mcp.ToolPermitted(allowExact, nil, "guild-tools", "thread_history") {
+		t.Fatal("expected guild-tools/thread_history allowlist to permit (guild-tools, thread_history)")
+	}
+	if mcp.ToolPermitted(allowExact, nil, "guild-tools", "thread_search") {
+		t.Fatal("guild-tools/thread_history allowlist must NOT permit (guild-tools, thread_search)")
+	}
+	if mcp.ToolPermitted(allowExact, nil, "guild-machine", "thread_history") {
+		t.Fatal("guild-tools/thread_history allowlist must NOT cross-match guild-machine")
+	}
+
+	// 2. Slash wildcard allowlist permits all tools on that server only.
+	allowWild := []string{"guild-tools/*"}
+	if !mcp.ToolPermitted(allowWild, nil, "guild-tools", "thread_history") ||
+		!mcp.ToolPermitted(allowWild, nil, "guild-tools", "app_call_function") {
+		t.Fatal("expected guild-tools/* allowlist to permit guild-tools tools")
+	}
+	if mcp.ToolPermitted(allowWild, nil, "guild-machine", "exec_command") {
+		t.Fatal("guild-tools/* allowlist must NOT permit guild-machine tools")
+	}
+
+	// 3. Slash-qualified and slash-wildcard denylist block matching tools even with wildcard allowlist.
+	if mcp.ToolPermitted([]string{"*"}, []string{"guild-tools/thread_history"}, "guild-tools", "thread_history") {
+		t.Fatal("expected guild-tools/thread_history denylist to block (guild-tools, thread_history)")
+	}
+	if !mcp.ToolPermitted([]string{"*"}, []string{"guild-tools/thread_history"}, "guild-tools", "thread_search") {
+		t.Fatal("guild-tools/thread_history denylist must NOT block (guild-tools, thread_search)")
+	}
+	if !mcp.ToolPermitted([]string{"*"}, []string{"guild-tools/thread_history"}, "guild-machine", "thread_history") {
+		t.Fatal("guild-tools/thread_history denylist must NOT cross-match guild-machine")
+	}
+	if mcp.ToolPermitted([]string{"*"}, []string{"guild-machine/*"}, "guild-machine", "exec_command") {
+		t.Fatal("expected guild-machine/* denylist to block guild-machine tools")
+	}
+	if !mcp.ToolPermitted([]string{"*"}, []string{"guild-machine/*"}, "guild-tools", "thread_history") {
+		t.Fatal("guild-machine/* denylist must NOT block guild-tools")
+	}
+}

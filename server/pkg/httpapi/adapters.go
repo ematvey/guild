@@ -650,6 +650,27 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 	if cmd.KagentTaskID != nil && *cmd.KagentTaskID != "" {
 		lastTaskID = *cmd.KagentTaskID
 	}
+	return r.watchSubmittedTurn(ctx, req, cmd.ID, lastTaskID)
+}
+
+// WatchRoutineTask reattaches execution-deadline supervision to an already-submitted
+// Turn command after crash recovery without submitting a duplicate Turn.
+func (r *routineTaskRunner) WatchRoutineTask(ctx context.Context, req routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+	if (r.runtime == nil && r.stopFn == nil) ||
+		(r.threads == nil && (r.getCommandFn == nil || r.withdrawFn == nil)) {
+		return routines.TaskResult{}, errors.New("turn runtime is not configured")
+	}
+	if req.DeliveryChatID == "" {
+		return routines.TaskResult{}, errors.New("routine delivery thread is missing")
+	}
+	if strings.TrimSpace(commandID) == "" {
+		return routines.TaskResult{}, errors.New("routine command id is missing")
+	}
+	return r.watchSubmittedTurn(ctx, req, commandID, "")
+}
+
+func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines.TaskRequest, commandID, lastTaskID string) (routines.TaskResult, error) {
+	cmd := &threads.TurnCommand{ID: commandID}
 
 	resultFor := func(qCtx context.Context, cur *threads.TurnCommand) routines.TaskResult {
 		taskID := lastTaskID
