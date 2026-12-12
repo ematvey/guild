@@ -301,7 +301,7 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	if err != nil && it.MemberAuth.Method != "personal_token" {
 		var statusErr *mcp.HTTPStatusError
 		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
-			if refreshed, rerr := r.oauth.ResolveMemberHeaders(probeCtx, it.OrgID, caller.UserID, it.Name, true); rerr == nil {
+			if refreshed, rerr := r.oauth.ResolveMemberHeadersIfStale(probeCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"]); rerr == nil {
 				_, tools, err = r.mcpClient.ListTools(probeCtx, targetURL, refreshed)
 			}
 		}
@@ -427,6 +427,7 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 
 	prefix := r.store.RolePrefix()
 	out := []mcp.Tool{}
+	var candidates []listedToolCandidate
 	for _, it := range integrations {
 		if !it.Enabled {
 			continue
@@ -472,10 +473,6 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 			if len(schema) == 0 {
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
 			}
-			toolName := dt.Name
-			if onlySlug == "" {
-				toolName = it.Name + "_" + dt.Name
-			}
 			annotations := map[string]any{
 				"guildClass":      res.ToolClass,
 				"guildConnection": res.ConnectionLabel,
@@ -485,18 +482,99 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 				annotations["requireApproval"] = true
 				annotations["readOnlyHint"] = false
 			}
+			candidates = append(candidates, listedToolCandidate{
+				integration: it,
+				tool:        dt,
+				schema:      schema,
+				annotations: annotations,
+			})
+		}
+	}
+
+	if onlySlug == "" {
+		// Count default "<slug>_<tool>" names across enabled integrations so colliding
+		// pairs (e.g. docs/list_items vs docs_list/items) are disambiguated with "__".
+		singleNameCount := make(map[string]int, len(candidates))
+		for _, c := range candidates {
+			singleNameCount[c.integration.Name+"_"+c.tool.Name]++
+		}
+		for _, c := range candidates {
+			singleName := c.integration.Name + "_" + c.tool.Name
+			toolName := singleName
+			if singleNameCount[singleName] > 1 {
+				toolName = c.integration.Name + "__" + c.tool.Name
+			}
 			out = append(out, mcp.Tool{
 				Name:        toolName,
-				Description: fmt.Sprintf("[%s] %s", it.Label, dt.Description),
-				InputSchema: schema,
-				Annotations: annotations,
+				Description: fmt.Sprintf("[%s] %s", c.integration.Label, c.tool.Description),
+				InputSchema: c.schema,
+				Annotations: c.annotations,
+			})
+		}
+	} else {
+		for _, c := range candidates {
+			out = append(out, mcp.Tool{
+				Name:        c.tool.Name,
+				Description: fmt.Sprintf("[%s] %s", c.integration.Label, c.tool.Description),
+				InputSchema: c.schema,
+				Annotations: c.annotations,
 			})
 		}
 	}
 	return out, nil
 }
 
-func (r *MCPRouter) resolveIntegrationTool(ctx context.Context, orgID, onlySlug, toolName string) (*IntegrationRow, string, error) {
+type listedToolCandidate struct {
+	integration *IntegrationRow
+	tool        DiscoveredTool
+	schema      json.RawMessage
+	annotations map[string]any
+}
+
+func (r *MCPRouter) connToolsForCaller(
+	ctx context.Context,
+	it *IntegrationRow,
+	caller *CallerIdentity,
+	prefix string,
+) (WinningConnection, []DiscoveredTool, *MemberConnectionRow) {
+	var mc *MemberConnectionRow
+	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
+		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
+	}
+	win := SelectWinningConnection(it, caller, mc, prefix)
+	if !win.HasWinner {
+		return win, nil, mc
+	}
+	var connTools []DiscoveredTool
+	if win.UsePersonal {
+		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+		if mc != nil {
+			connTools = mc.DiscoveredTools
+		}
+	} else if win.SharedConn != nil {
+		connTools = win.SharedConn.DiscoveredTools
+		if len(connTools) == 0 {
+			connTools = it.DiscoveredTools
+		}
+	}
+	return win, connTools, mc
+}
+
+func hasDiscoveredTool(tools []DiscoveredTool, rawTool string) bool {
+	for i := range tools {
+		if tools[i].Name == rawTool {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *MCPRouter) resolveIntegrationTool(
+	ctx context.Context,
+	caller *CallerIdentity,
+	onlySlug, toolName string,
+) (*IntegrationRow, string, error) {
+	orgID := caller.OrgID
 	if onlySlug != "" {
 		it, err := r.store.CachedIntegration(ctx, orgID, onlySlug)
 		return it, toolName, err
@@ -505,21 +583,70 @@ func (r *MCPRouter) resolveIntegrationTool(ctx context.Context, orgID, onlySlug,
 	if err != nil {
 		return nil, "", err
 	}
-	// Match longest "<slug>_" or "<slug>__" prefix first.
-	var best *IntegrationRow
-	var rawTool string
+
+	type candidateMatch struct {
+		it          *IntegrationRow
+		rawTool     string
+		doubleSep   bool
+		hasConnTool bool
+		emptyTools  bool
+	}
+	prefix := r.store.RolePrefix()
+	var matches []candidateMatch
 	for _, it := range integrations {
+		// Disabled integrations must never shadow enabled ones during tool resolution.
+		if it == nil || !it.Enabled {
+			continue
+		}
 		for _, sep := range []string{"__", "_"} {
-			prefix := it.Name + sep
-			if strings.HasPrefix(toolName, prefix) && len(toolName) > len(prefix) {
-				if best == nil || len(it.Name) > len(best.Name) {
-					best = it
-					rawTool = toolName[len(prefix):]
-				}
+			pfx := it.Name + sep
+			if strings.HasPrefix(toolName, pfx) && len(toolName) > len(pfx) {
+				raw := toolName[len(pfx):]
+				_, connTools, _ := r.connToolsForCaller(ctx, it, caller, prefix)
+				matches = append(matches, candidateMatch{
+					it:          it,
+					rawTool:     raw,
+					doubleSep:   sep == "__",
+					hasConnTool: hasDiscoveredTool(connTools, raw),
+					emptyTools:  len(connTools) == 0,
+				})
+				break
 			}
 		}
 	}
-	return best, rawTool, nil
+	if len(matches) == 0 {
+		return nil, "", nil
+	}
+
+	// Choose the best match using the same qualification semantics as discovery:
+	//   1. Prefer candidates whose active connection actually exposes rawTool.
+	//   2. Prefer explicit "__" disambiguation over single "_".
+	//   3. Break ties deterministically by longest integration slug.
+	best := matches[0]
+	for _, m := range matches[1:] {
+		if m.hasConnTool != best.hasConnTool {
+			if m.hasConnTool {
+				best = m
+			}
+			continue
+		}
+		if !m.hasConnTool && m.emptyTools != best.emptyTools {
+			if m.emptyTools {
+				best = m
+			}
+			continue
+		}
+		if m.doubleSep != best.doubleSep {
+			if m.doubleSep {
+				best = m
+			}
+			continue
+		}
+		if len(m.it.Name) > len(best.it.Name) {
+			best = m
+		}
+	}
+	return best.it, best.rawTool, nil
 }
 
 func (r *MCPRouter) callToolForCaller(
@@ -530,7 +657,7 @@ func (r *MCPRouter) callToolForCaller(
 	via string,
 ) (map[string]any, int, string) {
 	start := time.Now()
-	it, rawTool, err := r.resolveIntegrationTool(ctx, caller.OrgID, onlySlug, namespacedName)
+	it, rawTool, err := r.resolveIntegrationTool(ctx, caller, onlySlug, namespacedName)
 	if err != nil {
 		return nil, -32603, "failed to resolve integration"
 	}
@@ -668,7 +795,7 @@ func (r *MCPRouter) callToolForCaller(
 	if err != nil && resolution.UsePersonal {
 		var statusErr *mcp.HTTPStatusError
 		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
-			if refreshed, rerr := r.oauth.ResolveMemberHeaders(callCtx, it.OrgID, caller.UserID, it.Name, true); rerr == nil {
+			if refreshed, rerr := r.oauth.ResolveMemberHeadersIfStale(callCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"]); rerr == nil {
 				res, err = r.mcpClient.CallTool(callCtx, targetURL, refreshed, rawTool, args)
 			}
 		}

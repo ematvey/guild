@@ -4144,3 +4144,229 @@ func TestRecordLLMUsageForChatRunConsistentLockOrderNoDeadlock(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPToolDiscoveryAndDispatchConsistentQualificationAcrossPrefixCollisions(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Start two distinct upstream MCP servers:
+	// - docsSrv exposes "list_items"
+	// - docsListSrv exposes "items"
+	var docsCalls, docsListCalls atomic.Int32
+	startToolSrv := func(toolName, reply string, counter *atomic.Int32) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"protocolVersion": "2025-03-26",
+						"serverInfo":      map[string]any{"name": toolName, "version": "1.0"},
+					},
+				})
+			case "tools/list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{{
+							"name":        toolName,
+							"description": "tool " + toolName,
+							"inputSchema": map[string]any{"type": "object"},
+						}},
+					},
+				})
+			case "tools/call":
+				counter.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": reply + ":" + req.Params.Name}},
+					},
+				})
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	docsSrv := startToolSrv("list_items", "from-docs", &docsCalls)
+	docsListSrv := startToolSrv("items", "from-docs-list", &docsListCalls)
+
+	// 1. Seed "docs" (enabled, tool "list_items") and "docs_list" (DISABLED, tool "items").
+	enabledTrue := true
+	prio10 := 10
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs",
+		Kind:    "custom",
+		Label:   "Docs",
+		Mode:    "shared",
+		URL:     docsSrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Docs Default",
+			Enabled:      &enabledTrue,
+			Priority:     &prio10,
+			Ceiling:      "read",
+			AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed docs: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "docs", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_items", Description: "List docs items", Class: "read"},
+	}); err != nil {
+		t.Fatalf("probe docs: %v", err)
+	}
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs_list",
+		Kind:    "custom",
+		Label:   "Docs List",
+		Mode:    "shared",
+		URL:     docsListSrv.URL,
+		Enabled: false,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Docs List Default",
+			Enabled:      &enabledTrue,
+			Priority:     &prio10,
+			Ceiling:      "read",
+			AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed disabled docs_list: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "docs_list", "ok", "", []gateway.DiscoveredTool{
+		{Name: "items", Description: "List items", Class: "read"},
+	}); err != nil {
+		t.Fatalf("probe docs_list: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE id = $2::uuid`, iss, org.aliceID); err != nil {
+		t.Fatalf("bind alice issuer: %v", err)
+	}
+	gwHandler := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-prefix-collision-test-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+
+	aliceJWT := signToken(map[string]any{"sub": "sub-alice", "email": "alice@example.com"})
+	callMCP := func(method string, params any) (int, []byte) {
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gwHandler.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	// Subcase A: disabled docs_list MUST NOT shadow docs's list_items.
+	code, raw := callMCP("tools/list", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("tools/list (disabled docs_list): status=%d body=%s", code, string(raw))
+	}
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &listResp)
+	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "docs_list_items" {
+		t.Fatalf("expected single advertised tool [docs_list_items], got %+v", listResp.Result.Tools)
+	}
+	code, raw = callMCP("tools/call", map[string]any{"name": "docs_list_items", "arguments": map[string]any{}})
+	if code != http.StatusOK || !strings.Contains(string(raw), "from-docs:list_items") {
+		t.Fatalf("expected docs_list_items to invoke docs/list_items without disabled docs_list shadowing, got status=%d body=%s", code, string(raw))
+	}
+	if docsCalls.Load() != 1 || docsListCalls.Load() != 0 {
+		t.Fatalf("expected docs=1 docs_list=0, got docs=%d docs_list=%d", docsCalls.Load(), docsListCalls.Load())
+	}
+
+	// Subcase B: enable docs_list (tool "items") -> BOTH colliding tools are unambiguously
+	// advertised with "__" and routed strictly to their owning integration!
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs_list",
+		Kind:    "custom",
+		Label:   "Docs List",
+		Mode:    "shared",
+		URL:     docsListSrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Docs List Default",
+			Enabled:      &enabledTrue,
+			Priority:     &prio10,
+			Ceiling:      "read",
+			AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("enable docs_list: %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "docs_list", "ok", "", []gateway.DiscoveredTool{
+		{Name: "items", Description: "List items", Class: "read"},
+	}); err != nil {
+		t.Fatalf("re-probe docs_list: %v", err)
+	}
+
+	code, raw = callMCP("tools/list", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("tools/list (both enabled): status=%d body=%s", code, string(raw))
+	}
+	listResp.Result.Tools = nil
+	_ = json.Unmarshal(raw, &listResp)
+	gotNames := map[string]bool{}
+	for _, tool := range listResp.Result.Tools {
+		gotNames[tool.Name] = true
+	}
+	if len(gotNames) != 2 || !gotNames["docs__list_items"] || !gotNames["docs_list__items"] {
+		t.Fatalf("expected disambiguated tools {docs__list_items, docs_list__items}, got %+v", listResp.Result.Tools)
+	}
+
+	code, raw = callMCP("tools/call", map[string]any{"name": "docs__list_items", "arguments": map[string]any{}})
+	if code != http.StatusOK || !strings.Contains(string(raw), "from-docs:list_items") {
+		t.Fatalf("expected docs__list_items to invoke docs/list_items, got status=%d body=%s", code, string(raw))
+	}
+	code, raw = callMCP("tools/call", map[string]any{"name": "docs_list__items", "arguments": map[string]any{}})
+	if code != http.StatusOK || !strings.Contains(string(raw), "from-docs-list:items") {
+		t.Fatalf("expected docs_list__items to invoke docs_list/items, got status=%d body=%s", code, string(raw))
+	}
+	if docsCalls.Load() != 2 || docsListCalls.Load() != 1 {
+		t.Fatalf("expected docs=2 docs_list=1, got docs=%d docs_list=%d", docsCalls.Load(), docsListCalls.Load())
+	}
+}

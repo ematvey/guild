@@ -12941,3 +12941,188 @@ func TestEnsureBuiltinHarnessesReconcilesUpgradedImageRef(t *testing.T) {
 		t.Fatalf("expected GetHarnessByID to return upgraded image %q, got harness=%+v err=%v", newImage, reloadedHarness, err)
 	}
 }
+
+func TestRecoveryCancelsSurvivingHarnessBeforeSettlingStop(t *testing.T) {
+	t.Run("cooperatively cancels surviving harness before settling", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+		_ = f.rt.Close()
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		tmplName, err := f.mockSub.EnsureActorTemplate(ctx, substrate.TemplateSpec{
+			Atespace:      "guild",
+			HarnessName:   "general",
+			Image:         testHarnessImage,
+			CPUMillicores: substrate.DefaultCPUMillicores,
+			MemoryBytes:   substrate.DefaultMemoryBytes,
+		})
+		if err != nil {
+			t.Fatalf("EnsureActorTemplate: %v", err)
+		}
+		handle, err := f.mockSub.ProvisionActor(ctx, substrate.ActorSpec{
+			Atespace:     "guild",
+			NamePrefix:   "thr",
+			TemplateName: tmplName,
+			EgressPolicy: &ateapipb.EgressPolicy{},
+		})
+		if err != nil {
+			t.Fatalf("ProvisionActor: %v", err)
+		}
+		if _, err := f.store.CreateActorBinding(ctx, runtime.ActorBindingRow{
+			ActorUID:  handle.UID,
+			Atespace:  handle.Atespace,
+			ActorName: handle.Name,
+			OrgID:     f.orgID,
+			UserID:    &f.alice.ID,
+			Email:     f.alice.Email,
+			Role:      f.alice.Role,
+			ChatID:    &chat.ID,
+			ProfileID: &f.profile.ID,
+		}); err != nil {
+			t.Fatalf("CreateActorBinding: %v", err)
+		}
+		if err := f.store.BindChatActor(ctx, chat.ID, f.profile.ID, handle.UID, handle.Name); err != nil {
+			t.Fatalf("BindChatActor: %v", err)
+		}
+
+		// Seed a running command with stop_requested = true (simulating crash before CancelTurn reached Actor).
+		cmdID := crypto.UUIDv7()
+		if _, err := f.pool.Exec(ctx, `
+			INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_requested, stop_and_send, kind, profile_id)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, '{"user_message":"long work"}'::jsonb, 'running', $5, $6, true, false, 'user_message', $7::uuid)
+		`, cmdID, f.orgID, f.alice.ID, chat.ID, "runtime:"+cmdID, cmdID, f.profile.ID); err != nil {
+			t.Fatalf("insert stop_requested running turn: %v", err)
+		}
+
+		var cancelSeen atomic.Bool
+		f.harnessSrv.mu.Lock()
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+			st := first.GetStartTurn()
+			in, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if in.GetCancelTurn() != nil {
+				cancelSeen.Store(true)
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED},
+					},
+				})
+			}
+			return nil
+		}
+		f.harnessSrv.mu.Unlock()
+
+		rt2 := runtime.NewRuntime(
+			runtime.RuntimeConfig{Atespace: "guild", CancelGracePeriod: 2 * time.Second},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			f.mockSub,
+			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		t.Cleanup(func() { _ = rt2.Close() })
+		if err := rt2.Recover(ctx); err != nil {
+			t.Fatalf("Recover: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmdID, chat.ID, "cancelled")
+
+		if !cancelSeen.Load() {
+			t.Fatal("expected Recover to send CancelTurn to surviving harness before settling stop_requested turn")
+		}
+		// Because harness confirmed CancelTurn cleanly, persistent Actor remains alive.
+		if _, gerr := f.mockSub.GetActor(ctx, "guild", handle.Name); gerr != nil {
+			t.Fatalf("expected cooperatively cancelled persistent actor to remain alive, got %v", gerr)
+		}
+	})
+
+	t.Run("destroys unresponsive surviving actor when cancel times out", func(t *testing.T) {
+		f := setupRuntimeTest(t)
+		ctx := context.Background()
+		_ = f.rt.Close()
+
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+		if err != nil {
+			t.Fatalf("CreateChat: %v", err)
+		}
+		tmplName, err := f.mockSub.EnsureActorTemplate(ctx, substrate.TemplateSpec{
+			Atespace:      "guild",
+			HarnessName:   "general",
+			Image:         testHarnessImage,
+			CPUMillicores: substrate.DefaultCPUMillicores,
+			MemoryBytes:   substrate.DefaultMemoryBytes,
+		})
+		if err != nil {
+			t.Fatalf("EnsureActorTemplate: %v", err)
+		}
+		handle, err := f.mockSub.ProvisionActor(ctx, substrate.ActorSpec{
+			Atespace:     "guild",
+			NamePrefix:   "thr",
+			TemplateName: tmplName,
+			EgressPolicy: &ateapipb.EgressPolicy{},
+		})
+		if err != nil {
+			t.Fatalf("ProvisionActor: %v", err)
+		}
+		if _, err := f.store.CreateActorBinding(ctx, runtime.ActorBindingRow{
+			ActorUID:  handle.UID,
+			Atespace:  handle.Atespace,
+			ActorName: handle.Name,
+			OrgID:     f.orgID,
+			UserID:    &f.alice.ID,
+			Email:     f.alice.Email,
+			Role:      f.alice.Role,
+			ChatID:    &chat.ID,
+			ProfileID: &f.profile.ID,
+		}); err != nil {
+			t.Fatalf("CreateActorBinding: %v", err)
+		}
+		if err := f.store.BindChatActor(ctx, chat.ID, f.profile.ID, handle.UID, handle.Name); err != nil {
+			t.Fatalf("BindChatActor: %v", err)
+		}
+
+		cmdID := crypto.UUIDv7()
+		if _, err := f.pool.Exec(ctx, `
+			INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, stop_requested, stop_and_send, kind, profile_id)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{}'::jsonb, '{"user_message":"hung work"}'::jsonb, 'running', $5, $6, true, false, 'user_message', $7::uuid)
+		`, cmdID, f.orgID, f.alice.ID, chat.ID, "runtime:"+cmdID, cmdID, f.profile.ID); err != nil {
+			t.Fatalf("insert hung stop_requested running turn: %v", err)
+		}
+
+		// Simulate a hung harness that never confirms CancelTurn within CancelGracePeriod.
+		f.harnessSrv.mu.Lock()
+		f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, _ *harnesspb.ClientFrame) error {
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}
+		f.harnessSrv.mu.Unlock()
+
+		rt2 := runtime.NewRuntime(
+			runtime.RuntimeConfig{Atespace: "guild", CancelGracePeriod: 200 * time.Millisecond},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			f.mockSub,
+			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+		t.Cleanup(func() { _ = rt2.Close() })
+		if err := rt2.Recover(ctx); err != nil {
+			t.Fatalf("Recover: %v", err)
+		}
+		waitForTurnStatus(t, f.threadsStore, cmdID, chat.ID, "cancelled")
+
+		// Unresponsive zombie actor MUST have its binding revoked and Substrate Actor deleted.
+		if active, err := f.store.GetActiveByUID(ctx, handle.UID); err == nil && active != nil {
+			t.Fatalf("expected unresponsive actor binding %s to be revoked", handle.UID)
+		}
+		if _, gerr := f.mockSub.GetActor(ctx, "guild", handle.Name); gerr == nil {
+			t.Fatalf("expected unresponsive surviving actor %q to be deleted via DeleteActor", handle.Name)
+		}
+	})
+}

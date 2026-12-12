@@ -429,6 +429,39 @@ func (m *OAuthManager) ResolveMemberHeaders(
 	orgID, userID, integrationName string,
 	forceRefresh bool,
 ) (map[string]string, error) {
+	return m.resolveMemberHeaders(ctx, orgID, userID, integrationName, forceRefresh, "")
+}
+
+// ResolveMemberHeadersIfStale refreshes a Member's OAuth token after an upstream 401 ONLY if
+// the persisted access token still matches failedAuthHeader. When another concurrent caller or
+// replica has already rotated the token before this caller acquires the lock (or even before it
+// reads PostgreSQL), it returns the newly persisted credentials without re-sending a single-use
+// refresh token.
+func (m *OAuthManager) ResolveMemberHeadersIfStale(
+	ctx context.Context,
+	orgID, userID, integrationName, failedAuthHeader string,
+) (map[string]string, error) {
+	failedToken := extractAuthHeaderToken(failedAuthHeader)
+	return m.resolveMemberHeaders(ctx, orgID, userID, integrationName, true, failedToken)
+}
+
+func extractAuthHeaderToken(authHeader string) string {
+	authHeader = strings.TrimSpace(authHeader)
+	if authHeader == "" {
+		return ""
+	}
+	if _, token, ok := strings.Cut(authHeader, " "); ok {
+		return strings.TrimSpace(token)
+	}
+	return authHeader
+}
+
+func (m *OAuthManager) resolveMemberHeaders(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	forceRefresh bool,
+	failedAccessToken string,
+) (map[string]string, error) {
 	var (
 		conn *MemberConnectionRow
 		err  error
@@ -465,6 +498,18 @@ func (m *OAuthManager) ResolveMemberHeaders(
 	if err != nil {
 		return nil, err
 	}
+	origAccessToken := bundle.AccessToken
+	origRefreshToken := bundle.RefreshToken
+	if failedAccessToken != "" {
+		// If a concurrent caller already rotated the token before our initial read,
+		// reuse the fresh persisted token immediately without acquiring a refresh lock.
+		if conn.Status == "connected" && bundle.AccessToken != "" && bundle.AccessToken != failedAccessToken && !m.bundleExpiring(bundle) {
+			origAccessToken = failedAccessToken
+			forceRefresh = false
+		} else {
+			origAccessToken = failedAccessToken
+		}
+	}
 	needsRefresh := forceRefresh || m.bundleExpiring(bundle)
 	if needsRefresh && bundle.RefreshToken != "" && bundle.TokenURL != "" {
 		refreshedHeaders, refreshedBundle, err := m.refreshMemberBundle(
@@ -473,8 +518,8 @@ func (m *OAuthManager) ResolveMemberHeaders(
 			userID,
 			integrationName,
 			forceRefresh,
-			bundle.AccessToken,
-			bundle.RefreshToken,
+			origAccessToken,
+			origRefreshToken,
 		)
 		if err != nil {
 			return nil, err

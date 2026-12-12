@@ -647,7 +647,7 @@ func TestConcurrentForceRefreshReloadsCredentialsSingleUseRefreshToken(t *testin
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			hdrs, herr := mgr.ResolveMemberHeaders(ctx, orgID, userID, "tracker", true)
+			hdrs, herr := mgr.ResolveMemberHeadersIfStale(ctx, orgID, userID, "tracker", "Bearer revoked-access-token-1")
 			errs[idx] = herr
 			if hdrs != nil {
 				authHeaders[idx] = hdrs["Authorization"]
@@ -656,6 +656,13 @@ func TestConcurrentForceRefreshReloadsCredentialsSingleUseRefreshToken(t *testin
 	}
 	close(start)
 	wg.Wait()
+
+	// Even a late-arriving caller that saw 401 with the old token AFTER the refresh already
+	// committed to PostgreSQL must reuse the freshly rotated token without hitting /token again.
+	lateHdrs, err := mgr.ResolveMemberHeadersIfStale(ctx, orgID, userID, "tracker", "Bearer revoked-access-token-1")
+	if err != nil || lateHdrs["Authorization"] != "Bearer "+freshAccess {
+		t.Fatalf("late 401 caller failed to reuse rotated token: hdrs=%+v err=%v", lateHdrs, err)
+	}
 
 	for i := 0; i < workers; i++ {
 		if errs[i] != nil {

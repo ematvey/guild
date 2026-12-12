@@ -2071,7 +2071,9 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 		return
 	}
 	if cmd.StopRequested {
-		r.settleTurn(r.ctx, cmd, nil, "", 0, turnOutcome{
+		r.CancelSubagentsForChat(r.ctx, cmd.ChatID, "recovered_stop_requested")
+		r.cancelSurvivingActorForRecoveredStop(r.ctx, cmd)
+		r.settleTurn(r.ctx, cmd, nil, "", cmd.TurnNum, turnOutcome{
 			Status:      "cancelled",
 			RunStatus:   "cancelled",
 			Interrupted: true,
@@ -2079,6 +2081,144 @@ func (r *Runtime) recoverRunningTurn(cmd *AdmittedTurn) {
 		return
 	}
 	r.executeTurn(cmd, true)
+}
+
+// cancelSurvivingActorForRecoveredStop ensures any turn still executing on a surviving
+// Substrate Actor is cooperatively cancelled before Guild settles cmd as cancelled and
+// drains replacement turns. If cancellation cannot be confirmed (unreachable Actor or
+// timeout), it fails closed by revoking the Actor's JWT binding, clearing the chat's
+// actor binding, and deleting the Substrate Actor so no zombie execution can continue.
+func (r *Runtime) cancelSurvivingActorForRecoveredStop(ctx context.Context, cmd *AdmittedTurn) {
+	if cmd == nil || cmd.ChatID == "" || r.store == nil || r.subMgr == nil {
+		return
+	}
+	binding, err := r.store.GetChatBinding(ctx, cmd.ChatID)
+	if err != nil || binding == nil || binding.ActiveActorName == nil || strings.TrimSpace(*binding.ActiveActorName) == "" {
+		return
+	}
+	actorName := strings.TrimSpace(*binding.ActiveActorName)
+	actorUID := ""
+	if binding.ActiveActorUID != nil {
+		actorUID = strings.TrimSpace(*binding.ActiveActorUID)
+	}
+
+	destroyZombieActor := func(reason string) {
+		r.logger.Warn("destroying unconfirmed surviving actor during recovered stop",
+			"chat_id", cmd.ChatID, "turn_id", cmd.ID, "actor_name", actorName, "reason", reason)
+		if actorUID != "" {
+			_ = r.store.RevokeActorBinding(ctx, actorUID)
+		}
+		_ = r.store.ClearChatActor(ctx, cmd.ChatID)
+		delCtx, delCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer delCancel()
+		_ = r.subMgr.DeleteActor(delCtx, r.cfg.Atespace, actorName)
+	}
+
+	// 1. Check whether the Actor still exists.
+	getCtx, getCancel := context.WithTimeout(ctx, 5*time.Second)
+	_, gerr := r.subMgr.GetActor(getCtx, r.cfg.Atespace, actorName)
+	getCancel()
+	if gerr != nil {
+		if isSubstrateNotFound(gerr) {
+			if actorUID != "" {
+				_ = r.store.RevokeActorBinding(ctx, actorUID)
+			}
+			_ = r.store.ClearChatActor(ctx, cmd.ChatID)
+			return
+		}
+		destroyZombieActor(fmt.Sprintf("get actor failed: %v", gerr))
+		return
+	}
+
+	// 2. Dial the surviving harness and probe whether cmd.ID is actively running.
+	grace := r.cfg.CancelGracePeriod
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	dialTimeout := grace + 5*time.Second
+	opCtx, opCancel := context.WithTimeout(ctx, dialTimeout)
+	defer opCancel()
+
+	client, dialCtx, err := r.subMgr.DialHarness(opCtx, r.cfg.Atespace, actorName)
+	if err != nil {
+		destroyZombieActor(fmt.Sprintf("dial harness failed: %v", err))
+		return
+	}
+	dialCtx = r.withTraceMetadata(dialCtx, cmd.ID)
+
+	// Probe ResumeStream first so we NEVER accidentally start a cancelled turn that never
+	// reached the harness before crash.
+	probeCtx, probeCancel := context.WithTimeout(dialCtx, 250*time.Millisecond)
+	probeStream, perr := client.ResumeStream(probeCtx, &harnesspb.ResumeStreamRequest{
+		TurnId:   cmd.ID,
+		AfterSeq: ^uint64(0),
+	})
+	if perr == nil {
+		_, rerr := probeStream.Recv()
+		probeCancel()
+		if rerr == io.EOF || status.Code(rerr) == codes.NotFound {
+			// Turn either already terminated cleanly or never started on this Actor.
+			return
+		}
+		// DeadlineExceeded (still running) or Unimplemented: proceed to reattach + CancelTurn.
+	} else {
+		probeCancel()
+		if status.Code(perr) == codes.NotFound {
+			return
+		}
+	}
+
+	// 3. Turn is active (or harness does not support ResumeStream): reattach RunTurn and send CancelTurn.
+	cancelStreamCtx, cancelStreamCancel := context.WithTimeout(dialCtx, grace)
+	defer cancelStreamCancel()
+	stream, err := client.RunTurn(cancelStreamCtx)
+	if err != nil {
+		destroyZombieActor(fmt.Sprintf("open RunTurn for cancel failed: %v", err))
+		return
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:         cmd.ID,
+				MessageId:      cmd.ID,
+				ResumeAfterSeq: cmd.LastHarnessSeq,
+			},
+		},
+	}); err != nil {
+		destroyZombieActor(fmt.Sprintf("send StartTurn reattach for cancel failed: %v", err))
+		return
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_CancelTurn{
+			CancelTurn: &harnesspb.CancelTurn{
+				Reason:        "recovered_stop_requested",
+				GracePeriodMs: int32(grace.Milliseconds()),
+			},
+		},
+	}); err != nil {
+		destroyZombieActor(fmt.Sprintf("send CancelTurn failed: %v", err))
+		return
+	}
+
+	// Wait until the surviving harness confirms terminal completion or closes cleanly.
+	confirmed := false
+	for {
+		frame, rerr := stream.Recv()
+		if rerr == io.EOF {
+			confirmed = true
+			break
+		}
+		if rerr != nil {
+			break
+		}
+		if frame.GetTurnCompleted() != nil {
+			confirmed = true
+			break
+		}
+	}
+	if !confirmed {
+		destroyZombieActor("harness did not confirm recovered CancelTurn within grace period")
+	}
 }
 
 type usageAccumulator struct {
