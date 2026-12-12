@@ -188,8 +188,7 @@ describe("AgentRoutinesPage (member-owned)", () => {
       <AgentRoutinesPage agentId="personal" memberOwned canManage onNavigate={vi.fn()} onOpenChat={onOpenChat} />,
     );
 
-    const listTrigger = await screen.findByRole("combobox", { name: "Task profile" });
-    expect(listTrigger.textContent).toContain("Nightly Runner");
+    expect(screen.queryByRole("combobox", { name: "Task profile" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "New scheduled task" }));
     await waitFor(() => expect(onOpenChat).toHaveBeenCalledWith("chat-routine-2"));
@@ -208,13 +207,7 @@ describe("AgentRoutinesPage (member-owned)", () => {
       />,
     );
 
-    const detailTrigger = await screen.findByRole("combobox", { name: "Task profile" });
-    expect(detailTrigger.textContent).toContain("Nightly Runner");
-
-    fireEvent.click(detailTrigger);
-    fireEvent.click(await screen.findByRole("option", { name: "Guild Assistant" }));
-    await waitFor(() =>
-      expect(agentsApi.updateMemberRoutine).toHaveBeenCalledWith("rt-1", { profile_id: "prof-thread" }),
-    );
+    await screen.findByText("Morning digest");
+    expect(screen.queryByRole("combobox", { name: "Task profile" })).toBeNull();
   });
 });

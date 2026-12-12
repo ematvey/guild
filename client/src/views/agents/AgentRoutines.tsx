@@ -26,7 +26,6 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { nextRunLabel } from "../../lib/relative-time";
 import { createChat, sendChatNoStream } from "../../lib/api/chats";
-import type { WorkProfileRow } from "../../lib/api/runtime";
 import { useWorkProfiles } from "../thread/work-profiles-store";
 import {
   createAgentThread,
@@ -210,18 +209,9 @@ export function AgentRoutinesPage({
 }) {
   const { profiles: pushedWorkProfiles } = useWorkProfiles();
   const workProfiles = memberOwned ? pushedWorkProfiles : [];
-  const [createProfileId, setCreateProfileId] = useState<string>("");
   const defaultRoutineProfileId =
     (workProfiles.find((p) => p.is_default_routine) ?? workProfiles.find((p) => p.is_default_thread) ?? workProfiles[0])
       ?.id ?? "";
-
-  useEffect(() => {
-    if (!memberOwned) {
-      setCreateProfileId("");
-      return;
-    }
-    setCreateProfileId((cur) => (cur && workProfiles.some((p) => p.id === cur) ? cur : defaultRoutineProfileId));
-  }, [memberOwned, workProfiles, defaultRoutineProfileId]);
 
   /** Routines are written in chat: open a fresh thread and hand the agent the
    *  intent, so the schedule, prompt and later changes all live in the
@@ -239,15 +229,13 @@ export function AgentRoutinesPage({
     onOpenChat(row.chat_id);
   };
 
-  const selectedCreateProfileId = workProfiles.length > 0 ? createProfileId || defaultRoutineProfileId : "";
-
   const newRoutine = () =>
     startRoutineThread(
       "New scheduled task",
       "I want to create a scheduled task. Ask me what it should do, how often it should run " +
         "(for example weekdays at 09:00), and the timezone. Once I answer, create it with " +
         "create_routine and show me the human-readable schedule.",
-      selectedCreateProfileId || undefined,
+      defaultRoutineProfileId || undefined,
     );
 
   const editRoutine = (routine: AgentRoutine) => {
@@ -260,7 +248,7 @@ export function AgentRoutinesPage({
       `I want to change the scheduled task "${routine.name}" (${routine.id}). Its current schedule is ` +
         `${current}. Ask me what to change, then update it with update_routine. If I ask to remove ` +
         "it, use delete_routine. Describe schedule changes in plain language, not cron.",
-      routine.profile_id || selectedCreateProfileId || undefined,
+      routine.profile_id || defaultRoutineProfileId || undefined,
     );
   };
 
@@ -270,9 +258,6 @@ export function AgentRoutinesPage({
     routineRunId,
     memberOwned,
     canManage,
-    profiles: workProfiles,
-    selectedProfileId: selectedCreateProfileId,
-    onSelectProfileId: setCreateProfileId,
     onNavigate,
     onNewRoutine: newRoutine,
     onEditRoutine: editRoutine,
@@ -288,9 +273,6 @@ interface RoutinesViewProps {
   routineRunId?: string;
   memberOwned: boolean;
   canManage: boolean;
-  profiles: WorkProfileRow[];
-  selectedProfileId: string;
-  onSelectProfileId: (profileId: string) => void;
   onNavigate: (route: AgentsRoute) => void;
   onNewRoutine: () => Promise<void>;
   onEditRoutine: (routine: AgentRoutine) => Promise<void>;
@@ -314,9 +296,6 @@ function AgentRoutines({
   memberOwned,
   source,
   canManage,
-  profiles,
-  selectedProfileId,
-  onSelectProfileId,
   onNavigate,
   onNewRoutine,
   onEditRoutine,
@@ -331,7 +310,6 @@ function AgentRoutines({
         memberOwned={memberOwned}
         source={source}
         canManage={canManage}
-        profiles={profiles}
         onNavigate={onNavigate}
         onEditRoutine={onEditRoutine}
         onOpenChat={onOpenChat}
@@ -341,12 +319,8 @@ function AgentRoutines({
   return (
     <RoutineList
       agentId={agentId}
-      memberOwned={memberOwned}
       source={source}
       canManage={canManage}
-      profiles={profiles}
-      selectedProfileId={selectedProfileId}
-      onSelectProfileId={onSelectProfileId}
       onNavigate={onNavigate}
       onNewRoutine={onNewRoutine}
     />
@@ -355,22 +329,14 @@ function AgentRoutines({
 
 function RoutineList({
   agentId,
-  memberOwned,
   source,
   canManage,
-  profiles,
-  selectedProfileId,
-  onSelectProfileId,
   onNavigate,
   onNewRoutine,
 }: {
   agentId: string;
-  memberOwned: boolean;
   source: RoutinesSource;
   canManage: boolean;
-  profiles: WorkProfileRow[];
-  selectedProfileId: string;
-  onSelectProfileId: (profileId: string) => void;
   onNavigate: (route: AgentsRoute) => void;
   onNewRoutine: () => Promise<void>;
 }) {
@@ -411,32 +377,7 @@ function RoutineList({
       <div className={work ? "work-page-content space-y-4 pb-8" : "space-y-4"}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">Create or change scheduled tasks in chat.</p>
-          <div className="flex flex-wrap items-center gap-2">
-            {memberOwned && canManage && profiles.length > 0 && (
-              <div className="flex items-center gap-2">
-                <label htmlFor="routine-create-profile" className="text-xs text-muted-foreground">
-                  Profile
-                </label>
-                <Select value={selectedProfileId} onValueChange={onSelectProfileId} disabled={starting}>
-                  <SelectTrigger
-                    id="routine-create-profile"
-                    aria-label="Task profile"
-                    className="h-8 w-fit max-w-48 text-xs"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {profiles.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.label || p.slug}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-            {!work && create}
-          </div>
+          {!work && create}
         </div>
         {error !== null && <ErrorState title="Could not open a chat for this scheduled task" message={error} />}
         {loadError !== null && (
@@ -522,7 +463,6 @@ function RoutineDetail({
   memberOwned,
   source,
   canManage,
-  profiles,
   onNavigate,
   onEditRoutine,
   onOpenChat,
@@ -533,7 +473,6 @@ function RoutineDetail({
   memberOwned: boolean;
   source: RoutinesSource;
   canManage: boolean;
-  profiles: WorkProfileRow[];
   onNavigate: (routes: AgentsRoute) => void;
   onEditRoutine: (routine: AgentRoutine) => Promise<void>;
   onOpenChat: (chatId: string) => void;
@@ -546,7 +485,6 @@ function RoutineDetail({
   const [running, setRunning] = useState(false);
   const [editing, setEditing] = useState(false);
   const [changingSchedule, setChangingSchedule] = useState(false);
-  const [changingProfile, setChangingProfile] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [openingDelivery, setOpeningDelivery] = useState(false);
@@ -597,21 +535,6 @@ function RoutineDetail({
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not change where the task sends messages.");
-    }
-  };
-
-  const changeProfile = async (profileId: string) => {
-    if (!memberOwned) return;
-    setChangingProfile(true);
-    setActionError(null);
-    try {
-      const updated = await updateMemberRoutine(routineId, { profile_id: profileId });
-      upsertFallback(updated);
-      toast.success("Routine profile updated");
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not change the task profile.");
-    } finally {
-      setChangingProfile(false);
     }
   };
 
@@ -744,9 +667,6 @@ function RoutineDetail({
   }
 
   const autoPaused = isAutoPaused(routine);
-  const defaultRoutineProfile =
-    profiles.find((p) => p.is_default_routine) ?? profiles.find((p) => p.is_default_thread) ?? profiles[0];
-  const effectiveProfileId = routine.profile_id || defaultRoutineProfile?.id || "";
 
   return (
     <>
@@ -868,33 +788,6 @@ function RoutineDetail({
             </p>
           )}
         </div>
-
-        {memberOwned && profiles.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label htmlFor="routine-profile" className="text-muted-foreground">
-              Profile
-            </label>
-            <Select
-              value={effectiveProfileId}
-              disabled={!canManage || changingProfile}
-              onValueChange={(value) => void changeProfile(value)}
-            >
-              <SelectTrigger id="routine-profile" aria-label="Task profile" className="w-fit max-w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {routine.profile_id && !profiles.some((p) => p.id === routine.profile_id) && (
-                  <SelectItem value={routine.profile_id}>Assigned profile</SelectItem>
-                )}
-                {profiles.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.label || p.slug}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
 
         <div className="space-y-2">
           <h2 className="text-muted-foreground">Prompt</h2>
