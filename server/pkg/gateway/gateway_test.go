@@ -4774,3 +4774,135 @@ func TestIntegrationConnectionRoleAuthorizationIsCaseSensitive(t *testing.T) {
 		t.Fatalf("expected exact-case role 'Finance-Reader' to be ALLOWED, got %+v", winExact)
 	}
 }
+
+func TestGatewayProxiesEmbeddedMCPResourceBlocksLosslessly(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": []map[string]any{{
+					"name":        "read_resource",
+					"description": "Read embedded resource",
+					"inputSchema": map[string]any{"type": "object"},
+					"annotations": map[string]any{"readOnlyHint": true},
+				}}},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{
+							"type": "resource",
+							"resource": map[string]any{
+								"uri":      "memo://notes/42",
+								"mimeType": "text/markdown",
+								"text":     "# Quarterly Summary\nAll metrics green.",
+							},
+							"annotations": map[string]any{"audience": []string{"assistant"}},
+						},
+						{
+							"type": "resource",
+							"resource": map[string]any{
+								"uri":      "memo://blobs/99",
+								"mimeType": "application/pdf",
+								"blob":     "JVBERi0xLjQ=",
+							},
+						},
+					},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	t.Cleanup(upstreamSrv.Close)
+
+	enabledTrue := true
+	prio := 10
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "memo",
+		Kind:    "custom",
+		Label:   "Memo",
+		Mode:    "shared",
+		URL:     upstreamSrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Default",
+			Enabled:      &enabledTrue,
+			Priority:     &prio,
+			Ceiling:      "read",
+			AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed memo: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE id = $2::uuid`, iss, org.aliceID); err != nil {
+		t.Fatalf("bind alice issuer: %v", err)
+	}
+	gwHandler := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-resource-proxy-test-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+	aliceJWT := signToken(map[string]any{"sub": "sub-alice", "email": "alice@example.com"})
+
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "memo_read_resource", "arguments": map[string]any{}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	gwHandler.ServeHTTP(rec, req)
+
+	respBody := rec.Body.String()
+	for _, want := range []string{
+		`"uri":"memo://notes/42"`,
+		`# Quarterly Summary`,
+		`"audience":["assistant"]`,
+		`"uri":"memo://blobs/99"`,
+		`"blob":"JVBERi0xLjQ="`,
+	} {
+		if !strings.Contains(respBody, want) {
+			t.Fatalf("expected proxied Gateway MCP response to preserve %s, got %s", want, respBody)
+		}
+	}
+}

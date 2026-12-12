@@ -807,3 +807,103 @@ func TestPersonalMCPDoubleUnderscoreSlugsAndCollisions(t *testing.T) {
 		t.Fatalf("case 3 expected disabled %q to fail closed", teamGithubAdvName)
 	}
 }
+
+func TestCallToolPreservesEmbeddedResourcesAndUnknownBlockFields(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{
+							"type": "resource",
+							"resource": map[string]any{
+								"uri":      "file:///reports/q4.txt",
+								"mimeType": "text/plain",
+								"text":     "Revenue grew 42%",
+							},
+							"annotations": map[string]any{"priority": 0.9},
+						},
+						{
+							"type": "resource",
+							"resource": map[string]any{
+								"uri":      "file:///reports/chart.bin",
+								"mimeType": "application/octet-stream",
+								"blob":     "AQIDBA==",
+							},
+						},
+						{
+							"type":     "resource_link",
+							"uri":      "https://docs.example.com/spec",
+							"name":     "Spec Doc",
+							"mimeType": "text/markdown",
+						},
+					},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	res, err := client.CallTool(ctx, srv.URL, nil, "fetch_report", map[string]any{})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if len(res.Blocks) != 3 {
+		t.Fatalf("expected 3 content blocks, got %d", len(res.Blocks))
+	}
+	if res.Blocks[0].Resource == nil || res.Blocks[0].Resource.URI != "file:///reports/q4.txt" || res.Blocks[0].Resource.Text != "Revenue grew 42%" {
+		t.Fatalf("expected text embedded resource preserved, got %+v", res.Blocks[0])
+	}
+	if res.Blocks[1].Resource == nil || res.Blocks[1].Resource.Blob != "AQIDBA==" {
+		t.Fatalf("expected blob embedded resource preserved, got %+v", res.Blocks[1])
+	}
+	// Verify lossless re-marshaling preserves resource + annotations + resource_link verbatim.
+	reencoded, err := json.Marshal(res.Blocks)
+	if err != nil {
+		t.Fatalf("marshal blocks: %v", err)
+	}
+	for _, want := range []string{
+		`"uri":"file:///reports/q4.txt"`,
+		`"text":"Revenue grew 42%"`,
+		`"priority":0.9`,
+		`"blob":"AQIDBA=="`,
+		`"type":"resource_link"`,
+		`"name":"Spec Doc"`,
+	} {
+		if !strings.Contains(string(reencoded), want) {
+			t.Fatalf("expected marshaled blocks to preserve %s, got %s", want, string(reencoded))
+		}
+	}
+	// Verify flattened text Content is non-empty and informative for all block types.
+	for _, want := range []string{
+		"file:///reports/q4.txt",
+		"Revenue grew 42%",
+		"file:///reports/chart.bin",
+		"binary payload",
+		"Spec Doc",
+	} {
+		if !strings.Contains(res.Content, want) {
+			t.Fatalf("expected flattened res.Content to contain %q, got %q", want, res.Content)
+		}
+	}
+}

@@ -35,12 +35,88 @@ type Tool struct {
 	Annotations map[string]any  `json:"annotations,omitempty"`
 }
 
+// EmbeddedResource represents an MCP embedded resource payload inside a "resource" content block.
+type EmbeddedResource struct {
+	URI      string `json:"uri,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
+}
+
 // ContentBlock is one item in an MCP tools/call response content array.
+// Raw retains the original upstream JSON object so all MCP 2025-03-26+ fields
+// (resource, resource_link, annotations, audio, future extensions) proxy losslessly.
 type ContentBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-	Data string `json:"data,omitempty"`
-	Mime string `json:"mimeType,omitempty"`
+	Type     string            `json:"type"`
+	Text     string            `json:"text,omitempty"`
+	Data     string            `json:"data,omitempty"`
+	Mime     string            `json:"mimeType,omitempty"`
+	URI      string            `json:"uri,omitempty"`
+	Name     string            `json:"name,omitempty"`
+	Resource *EmbeddedResource `json:"resource,omitempty"`
+	Raw      json.RawMessage   `json:"-"`
+}
+
+// UnmarshalJSON decodes known fields while preserving the exact upstream JSON payload in Raw.
+func (b *ContentBlock) UnmarshalJSON(data []byte) error {
+	type alias ContentBlock
+	var dec alias
+	if err := json.Unmarshal(data, &dec); err != nil {
+		return err
+	}
+	*b = ContentBlock(dec)
+	b.Raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// MarshalJSON re-emits Raw verbatim when present so upstream MCP fields are never stripped.
+func (b ContentBlock) MarshalJSON() ([]byte, error) {
+	if len(b.Raw) > 0 && json.Valid(b.Raw) {
+		return b.Raw, nil
+	}
+	type alias ContentBlock
+	return json.Marshal(alias(b))
+}
+
+func formatEmbeddedResourceText(r *EmbeddedResource) string {
+	if r == nil {
+		return ""
+	}
+	header := "[resource]"
+	switch {
+	case r.URI != "" && r.MimeType != "":
+		header = fmt.Sprintf("[resource: %s (%s)]", r.URI, r.MimeType)
+	case r.URI != "":
+		header = fmt.Sprintf("[resource: %s]", r.URI)
+	case r.MimeType != "":
+		header = fmt.Sprintf("[resource (%s)]", r.MimeType)
+	}
+	if r.Text != "" {
+		return header + "\n" + r.Text
+	}
+	if r.Blob != "" {
+		return fmt.Sprintf("%s [binary payload: %d base64 chars]", header, len(r.Blob))
+	}
+	return header
+}
+
+func formatResourceLinkText(blk ContentBlock) string {
+	label := blk.Name
+	if label == "" {
+		label = blk.URI
+	}
+	switch {
+	case label != "" && blk.URI != "" && label != blk.URI && blk.Mime != "":
+		return fmt.Sprintf("[resource_link: %s (%s, %s)]", label, blk.URI, blk.Mime)
+	case label != "" && blk.URI != "" && label != blk.URI:
+		return fmt.Sprintf("[resource_link: %s (%s)]", label, blk.URI)
+	case label != "" && blk.Mime != "":
+		return fmt.Sprintf("[resource_link: %s (%s)]", label, blk.Mime)
+	case label != "":
+		return fmt.Sprintf("[resource_link: %s]", label)
+	default:
+		return "[resource_link]"
+	}
 }
 
 // ToolCallResult is the normalized result of an MCP tools/call invocation.
@@ -211,10 +287,19 @@ func (c *Client) CallTool(
 	}
 	var parts []string
 	for _, blk := range callRes.Content {
-		if blk.Type == "text" || blk.Text != "" {
+		switch {
+		case blk.Type == "text" || (blk.Type == "" && blk.Text != ""):
 			parts = append(parts, blk.Text)
-		} else if blk.Data != "" {
+		case blk.Type == "resource" && blk.Resource != nil:
+			parts = append(parts, formatEmbeddedResourceText(blk.Resource))
+		case blk.Type == "resource_link":
+			parts = append(parts, formatResourceLinkText(blk))
+		case blk.Text != "":
+			parts = append(parts, blk.Text)
+		case blk.Data != "":
 			parts = append(parts, fmt.Sprintf("[%s:%s]", blk.Type, blk.Mime))
+		case len(blk.Raw) > 0:
+			parts = append(parts, string(blk.Raw))
 		}
 	}
 	content := strings.Join(parts, "\n")
