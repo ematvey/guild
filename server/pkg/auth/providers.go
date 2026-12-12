@@ -72,13 +72,14 @@ func (p *AuthProvider) DecryptSecret(masterKey []byte) (string, error) {
 
 // PublicAuthProvider is the unauthenticated login-page projection of an enabled provider.
 type PublicAuthProvider struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	Name        string `json:"name"`
-	Protocol    string `json:"protocol"`
-	IsDefault   bool   `json:"is_default"`
-	LoginURL    string `json:"login_url"`
-	MetadataURL string `json:"metadata_url,omitempty"`
+	ID           string `json:"id"`
+	Slug         string `json:"slug"`
+	Name         string `json:"name"`
+	Protocol     string `json:"protocol"`
+	IsDefault    bool   `json:"is_default"`
+	AutoRedirect bool   `json:"auto_redirect"`
+	LoginURL     string `json:"login_url"`
+	MetadataURL  string `json:"metadata_url,omitempty"`
 }
 
 // OIDCProviderConfig holds protocol-specific configuration for an OIDC 1.0 provider.
@@ -795,12 +796,13 @@ func (h *Handler) effectiveAuthProviders(ctx context.Context, orgID string) ([]A
 		HasSecret: h.cfg.OIDC.ClientSecret != "",
 		Config: AuthProviderConfig{
 			OIDC: &OIDCProviderConfig{
-				Issuer:      envIssuer,
-				ClientID:    h.cfg.OIDC.ClientID,
-				Scopes:      DefaultOIDCScopes,
-				GroupsClaim: h.cfg.OIDC.GroupsClaim,
-				RolesClaim:  h.cfg.OIDC.RolesClaim,
-				AdminRole:   h.cfg.OIDC.AdminRole,
+				Issuer:       envIssuer,
+				ClientID:     h.cfg.OIDC.ClientID,
+				Scopes:       DefaultOIDCScopes,
+				GroupsClaim:  h.cfg.OIDC.GroupsClaim,
+				RolesClaim:   h.cfg.OIDC.RolesClaim,
+				AdminRole:    h.cfg.OIDC.AdminRole,
+				AutoRedirect: true,
 			},
 		},
 	}
@@ -826,12 +828,18 @@ func (h *Handler) publicAuthProviders(ctx context.Context, orgID string) ([]Publ
 		}
 		switch p.Protocol {
 		case ProtocolOIDC:
+			if p.Config.OIDC != nil {
+				pub.AutoRedirect = p.Config.OIDC.AutoRedirect
+			}
 			pub.LoginURL = "/api/v1/auth/oidc/login?provider=" + url.QueryEscape(p.Slug)
 		case ProtocolSAML:
 			pub.LoginURL = "/api/v1/auth/saml/login?provider=" + url.QueryEscape(p.Slug)
 			pub.MetadataURL = "/api/v1/auth/saml/metadata?provider=" + url.QueryEscape(p.Slug)
 		}
 		out = append(out, pub)
+	}
+	if len(out) == 1 {
+		out[0].AutoRedirect = true
 	}
 	return out, nil
 }

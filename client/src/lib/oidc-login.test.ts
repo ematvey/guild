@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { beginOidcLogin, beginProviderLogin, consumeOidcLogin } from "./oidc-login";
+import {
+  beginOidcLogin,
+  beginProviderLogin,
+  clearSignedOut,
+  consumeOidcLogin,
+  consumeSignedOut,
+  markSignedOut,
+} from "./oidc-login";
 
 const storage = () => {
   const values = new Map<string, string>();
@@ -65,5 +72,26 @@ describe("beginProviderLogin", () => {
     expect(url.pathname).toBe("/api/v1/auth/saml/login");
     expect(url.searchParams.get("org_id")).toBeNull();
     expect(url.searchParams.get("provider")).toBe("google-saml");
+  });
+});
+
+describe("signed-out marker", () => {
+  it("tracks explicit sign-out and clears when sign-in begins", () => {
+    const s = storage();
+    expect(consumeSignedOut(s)).toBe(false);
+
+    markSignedOut(s);
+    expect(consumeSignedOut(s)).toBe(true);
+
+    clearSignedOut(s);
+    expect(consumeSignedOut(s)).toBe(false);
+
+    markSignedOut(s);
+    beginOidcLogin("org-1", s);
+    expect(consumeSignedOut(s)).toBe(false);
+
+    markSignedOut(s);
+    beginProviderLogin({ slug: "keycloak", protocol: "oidc" }, "org-1", s);
+    expect(consumeSignedOut(s)).toBe(false);
   });
 });

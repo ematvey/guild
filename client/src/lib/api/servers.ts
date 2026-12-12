@@ -2,6 +2,7 @@
 // single-server), plus the account-level reads the shell needs.
 
 import { HAS_ENGINE, clearToken, getToken } from "../session";
+import { markSignedOut } from "../oidc-login";
 import { rpcCall } from "../machine-rpc";
 import { ApiError, request, requestResponse } from "./request";
 
@@ -46,6 +47,7 @@ export async function serverSignOut(baseUrl?: string): Promise<void> {
 }
 
 export async function apiLogout(): Promise<void> {
+  markSignedOut();
   try {
     await requestResponse("POST", "/api/v1/auth/logout", { signal: AbortSignal.timeout(3000) });
   } catch {

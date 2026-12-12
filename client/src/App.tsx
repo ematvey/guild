@@ -10,6 +10,7 @@ import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
 import { Input } from "@guild/ui/components/input";
 import { HAS_ENGINE, HAS_SHELL, SERVER_URL_KEY, clearToken, setToken } from "./lib/session";
+import { markSignedOut } from "./lib/oidc-login";
 import { apiLogout, apiMe } from "./lib/api/servers";
 import { timeoutAfter } from "./lib/timeout";
 import { machineId, rpcCall } from "./lib/machine-rpc";
@@ -331,6 +332,7 @@ function AppInner() {
 
   if (!HAS_ENGINE) {
     const signOut = async () => {
+      markSignedOut();
       await apiLogout();
       clearToken();
       resetSessionState();

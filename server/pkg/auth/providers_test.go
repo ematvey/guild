@@ -236,7 +236,7 @@ func TestEnvOIDCFallbackAndPublicDiscovery(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &pubResp); err != nil {
 		t.Fatalf("decode /providers: %v", err)
 	}
-	if len(pubResp.Providers) != 1 || pubResp.Providers[0].Slug != "default" || pubResp.Providers[0].LoginURL != "/api/v1/auth/oidc/login?provider=default" {
+	if len(pubResp.Providers) != 1 || pubResp.Providers[0].Slug != "default" || pubResp.Providers[0].LoginURL != "/api/v1/auth/oidc/login?provider=default" || !pubResp.Providers[0].AutoRedirect {
 		t.Fatalf("unexpected public providers: %+v", pubResp.Providers)
 	}
 
@@ -278,6 +278,47 @@ func TestEnvOIDCFallbackAndPublicDiscovery(t *testing.T) {
 	_ = json.Unmarshal(listRec.Body.Bytes(), &adminList)
 	if len(adminList.Providers) != 1 || adminList.Providers[0].Slug != "kc-db" || adminList.Providers[0].Source != auth.ProviderSourceDB {
 		t.Fatalf("expected env provider to be shadowed by same-issuer DB provider, got %+v", adminList.Providers)
+	}
+
+	// 5. Single DB provider exposes auto_redirect=true on public discovery even when unset in config.
+	singleRec := httptest.NewRecorder()
+	mux.ServeHTTP(singleRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	var singlePub struct {
+		Providers []auth.PublicAuthProvider `json:"providers"`
+	}
+	_ = json.Unmarshal(singleRec.Body.Bytes(), &singlePub)
+	if len(singlePub.Providers) != 1 || !singlePub.Providers[0].AutoRedirect {
+		t.Fatalf("expected single DB provider to expose auto_redirect=true, got %+v", singlePub.Providers)
+	}
+
+	// 6. With multiple enabled providers, auto_redirect reflects each provider's explicit config.
+	createSecond := `{"slug":"okta-db","name":"Okta","protocol":"oidc","config":{"issuer":"https://okta.example.com","client_id":"okta-web","auto_redirect":true}}`
+	c2Req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/providers", bytes.NewBufferString(createSecond))
+	c2Req.Header.Set("Authorization", "Bearer "+adminTok)
+	c2Rec := httptest.NewRecorder()
+	mux.ServeHTTP(c2Rec, c2Req)
+	if c2Rec.Code != http.StatusCreated {
+		t.Fatalf("POST second provider: %d %s", c2Rec.Code, c2Rec.Body.String())
+	}
+
+	multiRec := httptest.NewRecorder()
+	mux.ServeHTTP(multiRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	var multiPub struct {
+		Providers []auth.PublicAuthProvider `json:"providers"`
+	}
+	_ = json.Unmarshal(multiRec.Body.Bytes(), &multiPub)
+	if len(multiPub.Providers) != 2 {
+		t.Fatalf("expected 2 public providers, got %+v", multiPub.Providers)
+	}
+	bySlug := map[string]auth.PublicAuthProvider{}
+	for _, p := range multiPub.Providers {
+		bySlug[p.Slug] = p
+	}
+	if bySlug["kc-db"].AutoRedirect {
+		t.Fatalf("expected kc-db auto_redirect=false in multi-provider config, got %+v", bySlug["kc-db"])
+	}
+	if !bySlug["okta-db"].AutoRedirect {
+		t.Fatalf("expected okta-db auto_redirect=true in multi-provider config, got %+v", bySlug["okta-db"])
 	}
 }
 
