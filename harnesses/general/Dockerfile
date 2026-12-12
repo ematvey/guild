@@ -47,7 +47,7 @@ RUN apt-get update \
        zip \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
-    && mkdir -p /app /data/workspace
+    && mkdir -p /app /data
 
 RUN python3 -m venv /opt/sandbox-venv \
     && /opt/sandbox-venv/bin/pip install --no-cache-dir --upgrade pip setuptools \
@@ -82,7 +82,7 @@ ENV PATH="/opt/sandbox-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
     GUILD_HARNESS_WORKSPACE_DIR=/data/workspace
 
 USER 10001:10001
-WORKDIR /data/workspace
+WORKDIR /data
 EXPOSE 80 8081
 
 ENTRYPOINT ["/app/guild-harness-general"]

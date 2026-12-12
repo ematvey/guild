@@ -35,7 +35,7 @@ RUN set -eu; \
     esac; \
     curl -fLSs "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v$version/prime-agent-$version-linux-$arch.tar.gz" -o /tmp/prime-agent.tar.gz; \
     echo "$digest  /tmp/prime-agent.tar.gz" | sha256sum -c; \
-    mkdir -p /usr/local/share/prime-agent /data/workspace /data/turns; \
+    mkdir -p /usr/local/share/prime-agent /data; \
     tar -xzf /tmp/prime-agent.tar.gz -C /usr/local/share/prime-agent; \
     mv /usr/local/share/prime-agent/prime-agent /usr/local/bin/prime-agent; \
     rm /tmp/prime-agent.tar.gz

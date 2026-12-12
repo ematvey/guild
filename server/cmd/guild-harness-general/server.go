@@ -122,8 +122,8 @@ func NewHarnessServer(cfg ServerConfig) *HarnessServer {
 		workspaceDir = abs
 	}
 	if !cfg.DisableSandboxTools {
-		if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
-			cfg.Logger.Warn("failed to create workspace directory", "dir", workspaceDir, "err", err)
+		if err := ensureWritableWorkspaceDir(workspaceDir); err != nil {
+			cfg.Logger.Warn("failed to initialize writable workspace directory", "dir", workspaceDir, "err", err)
 		}
 	}
 	return &HarnessServer{
@@ -144,6 +144,39 @@ func NewHarnessServer(cfg ServerConfig) *HarnessServer {
 		activatedTools: make(map[string]bool),
 		turns:          make(map[string]*turnExecution),
 	}
+}
+
+func ensureWritableWorkspaceDir(workspaceDir string) error {
+	if err := os.MkdirAll(workspaceDir, 0o750); err != nil {
+		return err
+	}
+	if isDirWritable(workspaceDir) {
+		return nil
+	}
+	// Self-heal an empty non-writable directory (e.g. a root-owned 0755 /data/workspace
+	// pre-created by an older container WORKDIR inside a 0777 DurableDir /data mount).
+	// os.Remove only removes empty directories, so existing user files are never deleted.
+	if err := os.Remove(workspaceDir); err != nil {
+		return fmt.Errorf("workspace dir %q is not writable and could not be recreated: %w", workspaceDir, err)
+	}
+	if err := os.MkdirAll(workspaceDir, 0o750); err != nil {
+		return fmt.Errorf("recreate workspace dir %q: %w", workspaceDir, err)
+	}
+	if !isDirWritable(workspaceDir) {
+		return fmt.Errorf("workspace dir %q is still not writable after recreation", workspaceDir)
+	}
+	return nil
+}
+
+func isDirWritable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".guild-write-check-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
 }
 
 // HarnessID returns the stable harness identifier advertised in /readyz and GetCapabilities.

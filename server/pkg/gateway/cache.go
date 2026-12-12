@@ -508,13 +508,26 @@ func (s *Store) GetCachedMemberConnections(ctx context.Context, orgID, userID st
 	if err != nil {
 		return nil, err
 	}
+	s.storeMemberConnectionsCache(orgID, userID, conns)
+	return conns, nil
+}
+
+// storeMemberConnectionsCache updates this replica's short-TTL member connection cache
+// entry from a committed database read.
+func (s *Store) storeMemberConnectionsCache(orgID, userID string, conns map[string]MemberConnectionRow) {
+	if orgID == "" || userID == "" {
+		return
+	}
+	if conns == nil {
+		conns = map[string]MemberConnectionRow{}
+	}
+	key := memberCacheKey(orgID, userID)
 	s.cache.memberMu.Lock()
 	s.cache.memberConns[key] = memberConnCacheEntry{
 		conns:     conns,
 		expiresAt: time.Now().Add(s.cache.memberTTL),
 	}
 	s.cache.memberMu.Unlock()
-	return conns, nil
 }
 
 // GetCachedMemberConnection returns a single personal connection row from the 30s member cache.

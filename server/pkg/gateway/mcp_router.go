@@ -463,6 +463,37 @@ func (r *MCPRouter) ServeMCP(w http.ResponseWriter, req *http.Request, caller *C
 }
 
 func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdentity, onlySlug string) ([]mcp.Tool, error) {
+	entries, err := r.advertisedToolsForCaller(ctx, caller, onlySlug)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]mcp.Tool, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, mcp.Tool{
+			Name:        e.advertisedName,
+			Description: fmt.Sprintf("[%s] %s", e.integration.Label, e.tool.Description),
+			InputSchema: e.schema,
+			Annotations: e.annotations,
+		})
+	}
+	return out, nil
+}
+
+type advertisedToolEntry struct {
+	advertisedName string
+	integration    *IntegrationRow
+	tool           DiscoveredTool
+	schema         json.RawMessage
+	annotations    map[string]any
+}
+
+// advertisedToolsForCaller builds the policy-filtered, collision-disambiguated name-to-tool
+// mapping shared by both tools/list discovery and tools/call dispatch.
+func (r *MCPRouter) advertisedToolsForCaller(
+	ctx context.Context,
+	caller *CallerIdentity,
+	onlySlug string,
+) ([]advertisedToolEntry, error) {
 	integrations, err := r.store.CachedIntegrations(ctx, caller.OrgID)
 	if err != nil {
 		return nil, err
@@ -473,7 +504,6 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 	}
 
 	prefix := r.store.RolePrefix()
-	out := []mcp.Tool{}
 	var candidates []listedToolCandidate
 	for _, it := range integrations {
 		if !it.Enabled {
@@ -535,9 +565,10 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 		}
 	}
 
+	entries := make([]advertisedToolEntry, 0, len(candidates))
 	if onlySlug == "" {
-		// Count default "<slug>_<tool>" names across enabled integrations so colliding
-		// pairs (e.g. docs/list_items vs docs_list/items) are disambiguated with "__".
+		// Count default "<slug>_<tool>" names ONLY across policy-permitted candidates so
+		// disabled or unauthorized tools never shadow or force disambiguation of active ones.
 		singleNameCount := make(map[string]int, len(candidates))
 		for _, c := range candidates {
 			singleNameCount[c.integration.Name+"_"+c.tool.Name]++
@@ -548,24 +579,26 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 			if singleNameCount[singleName] > 1 {
 				toolName = c.integration.Name + "__" + c.tool.Name
 			}
-			out = append(out, mcp.Tool{
-				Name:        toolName,
-				Description: fmt.Sprintf("[%s] %s", c.integration.Label, c.tool.Description),
-				InputSchema: c.schema,
-				Annotations: c.annotations,
+			entries = append(entries, advertisedToolEntry{
+				advertisedName: toolName,
+				integration:    c.integration,
+				tool:           c.tool,
+				schema:         c.schema,
+				annotations:    c.annotations,
 			})
 		}
 	} else {
 		for _, c := range candidates {
-			out = append(out, mcp.Tool{
-				Name:        c.tool.Name,
-				Description: fmt.Sprintf("[%s] %s", c.integration.Label, c.tool.Description),
-				InputSchema: c.schema,
-				Annotations: c.annotations,
+			entries = append(entries, advertisedToolEntry{
+				advertisedName: c.tool.Name,
+				integration:    c.integration,
+				tool:           c.tool,
+				schema:         c.schema,
+				annotations:    c.annotations,
 			})
 		}
 	}
-	return out, nil
+	return entries, nil
 }
 
 type listedToolCandidate struct {
@@ -620,6 +653,28 @@ func (r *MCPRouter) resolveIntegrationTool(
 		it, err := r.store.CachedIntegration(ctx, orgID, onlySlug)
 		return it, toolName, err
 	}
+
+	// 1. Primary resolution: match directly against the exact policy-filtered,
+	// collision-disambiguated name mapping produced for tools/list discovery so
+	// disabled or unauthorized tools on another integration never shadow an advertised tool.
+	entries, err := r.advertisedToolsForCaller(ctx, caller, "")
+	if err != nil {
+		return nil, "", err
+	}
+	for _, e := range entries {
+		if e.advertisedName == toolName {
+			return e.integration, e.tool.Name, nil
+		}
+	}
+	// Also accept explicit "<slug>__<tool>" targeting a permitted tool even when no collision exists.
+	for _, e := range entries {
+		if e.integration.Name+"__"+e.tool.Name == toolName {
+			return e.integration, e.tool.Name, nil
+		}
+	}
+
+	// 2. Fallback resolution for direct calls to disabled, denied, unconnected, or unprobed tools
+	// so callToolForCaller returns the specific authorization / reconnect / disabled reason.
 	integrations, err := r.store.CachedIntegrations(ctx, orgID)
 	if err != nil {
 		return nil, "", err

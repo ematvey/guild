@@ -5889,3 +5889,56 @@ func TestCumulativeHistoryImagesBoundedUnderGatewayLimit(t *testing.T) {
 		t.Fatalf("expected 2 earlier images replaced with omission placeholders, got %d", finalOmittedCt)
 	}
 }
+
+func TestEnsureWritableWorkspaceDirSelfHealsEmptyReadOnlyDir(t *testing.T) {
+	// 1. Fresh creation inside an existing parent directory succeeds and is writable.
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "workspace")
+	if err := ensureWritableWorkspaceDir(ws); err != nil {
+		t.Fatalf("ensureWritableWorkspaceDir(new): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "ok.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatalf("write into created workspace: %v", err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses 0555 directory permissions")
+	}
+
+	// 2. Empty read-only directory inside a writable parent (simulating root:root 0755
+	// /data/workspace inside 0777 /data) is self-healed by remove + recreate.
+	roParent := t.TempDir()
+	roEmpty := filepath.Join(roParent, "workspace")
+	if err := os.Mkdir(roEmpty, 0o555); err != nil {
+		t.Fatalf("mkdir 0555: %v", err)
+	}
+	if err := ensureWritableWorkspaceDir(roEmpty); err != nil {
+		t.Fatalf("expected empty read-only workspace to self-heal, got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(roEmpty, "healed.txt"), []byte("healed"), 0o600); err != nil {
+		t.Fatalf("expected self-healed workspace to be writable: %v", err)
+	}
+
+	// 3. Non-empty read-only directory MUST return an error and NEVER delete existing files.
+	roNonEmptyParent := t.TempDir()
+	roNonEmpty := filepath.Join(roNonEmptyParent, "workspace")
+	if err := os.Mkdir(roNonEmpty, 0o755); err != nil {
+		t.Fatalf("mkdir non-empty: %v", err)
+	}
+	keepFile := filepath.Join(roNonEmpty, "keep.txt")
+	if err := os.WriteFile(keepFile, []byte("precious"), 0o600); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+	if err := os.Chmod(roNonEmpty, 0o555); err != nil {
+		t.Fatalf("chmod 0555: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roNonEmpty, 0o755) })
+
+	if err := ensureWritableWorkspaceDir(roNonEmpty); err == nil {
+		t.Fatal("expected non-empty read-only workspace to return error rather than deleting files")
+	}
+	data, err := os.ReadFile(keepFile)
+	if err != nil || string(data) != "precious" {
+		t.Fatalf("expected existing file preserved, got %q err=%v", string(data), err)
+	}
+}

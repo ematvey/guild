@@ -1569,20 +1569,30 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 		IsBot:  caller.IsBot,
 	}
 
-	integrations, err := s.CachedIntegrations(ctx, caller.OrgID)
+	// Read committed integration & member connection state directly from Postgres
+	// so multi-replica live WebSocket snapshots (triggered by guild_member_connections
+	// NOTIFY) and member UI reads never push stale replica-local cache entries.
+	integrationRows, err := s.ListIntegrations(ctx, caller.OrgID)
 	if err != nil {
 		return nil, err
 	}
-	conns, err := s.GetCachedMemberConnections(ctx, caller.OrgID, caller.UserID)
-	if err != nil {
-		return nil, err
+	var conns map[string]MemberConnectionRow
+	if caller.UserID != "" {
+		conns, err = s.ListMemberConnections(ctx, caller.OrgID, caller.UserID)
+		if err != nil {
+			return nil, err
+		}
+		s.storeMemberConnectionsCache(caller.OrgID, caller.UserID, conns)
+	} else {
+		conns = map[string]MemberConnectionRow{}
 	}
 
 	prefix := s.RolePrefix()
 	summary := &MemberConnectionsSummary{
-		Connections: make([]MemberConnectionView, 0, len(integrations)),
+		Connections: make([]MemberConnectionView, 0, len(integrationRows)),
 	}
-	for _, it := range integrations {
+	for idx := range integrationRows {
+		it := &integrationRows[idx]
 		if !it.Enabled {
 			continue
 		}
@@ -1720,9 +1730,13 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 
 // ComputeAccessMatrix returns the full Member -> Tools visibility matrix for Control Center.
 func (s *Store) ComputeAccessMatrix(ctx context.Context, orgID string) ([]AccessMatrixEntry, error) {
-	integrations, err := s.CachedIntegrations(ctx, orgID)
+	integrationRows, err := s.ListIntegrations(ctx, orgID)
 	if err != nil {
 		return nil, err
+	}
+	integrations := make([]*IntegrationRow, len(integrationRows))
+	for i := range integrationRows {
+		integrations[i] = &integrationRows[i]
 	}
 
 	uRows, err := s.pool.Query(ctx, `

@@ -4906,3 +4906,300 @@ func TestGatewayProxiesEmbeddedMCPResourceBlocksLosslessly(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCallResolutionUsesPolicyFilteredDiscoveryMapping(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var docsCalls, docsListCalls atomic.Int32
+	startToolSrv := func(toolName, tag string, counter *atomic.Int32) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params map[string]any  `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Method == "notifications/initialized" {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+				})
+			case "tools/list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"tools": []map[string]any{{
+						"name":        toolName,
+						"description": tag,
+						"inputSchema": map[string]any{"type": "object"},
+						"annotations": map[string]any{"readOnlyHint": true},
+					}}},
+				})
+			case "tools/call":
+				counter.Add(1)
+				name, _ := req.Params["name"].(string)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": tag + ":" + name}},
+						"isError": false,
+					},
+				})
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	docsSrv := startToolSrv("list_items", "from-docs", &docsCalls)
+	docsListSrv := startToolSrv("items", "from-docs-list", &docsListCalls)
+
+	enabledTrue := true
+	disabledFalse := false
+	prio := 10
+	// Seed BOTH integrations as enabled, but disable docs_list/items via tool curation!
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs",
+		Kind:    "custom",
+		Label:   "Docs",
+		Mode:    "shared",
+		URL:     docsSrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name: "default", Label: "Docs Default", Enabled: &enabledTrue, Priority: &prio,
+			Ceiling: "read", AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed docs: %v", err)
+	}
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs_list",
+		Kind:    "custom",
+		Label:   "Docs List",
+		Mode:    "shared",
+		URL:     docsListSrv.URL,
+		Enabled: true,
+		ToolCuration: map[string]gateway.ToolCuration{
+			"items": {Enabled: &disabledFalse, Class: "read"},
+		},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name: "default", Label: "Docs List Default", Enabled: &enabledTrue, Priority: &prio,
+			Ceiling: "read", AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed docs_list: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE id = $2::uuid`, iss, org.aliceID); err != nil {
+		t.Fatalf("bind alice issuer: %v", err)
+	}
+	gwHandler := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-curation-collision-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+	aliceJWT := signToken(map[string]any{"sub": "sub-alice", "email": "alice@example.com"})
+
+	callMCP := func(method string, params map[string]any) (int, []byte) {
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gwHandler.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	// Case 1: docs/list_items enabled, docs_list/items disabled by curation ->
+	// tools/list advertises "docs_list_items", and calling "docs_list_items" MUST route to docs/list_items!
+	_, raw := callMCP("tools/list", map[string]any{})
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &listResp)
+	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "docs_list_items" {
+		t.Fatalf("case 1: expected single advertised tool [docs_list_items], got %+v", listResp.Result.Tools)
+	}
+	_, raw = callMCP("tools/call", map[string]any{"name": "docs_list_items", "arguments": map[string]any{}})
+	if !strings.Contains(string(raw), "from-docs:list_items") {
+		t.Fatalf("case 1: expected docs_list_items to invoke docs/list_items, got %s", string(raw))
+	}
+	if docsCalls.Load() != 1 || docsListCalls.Load() != 0 {
+		t.Fatalf("case 1: expected docs=1 docs_list=0, got docs=%d docs_list=%d", docsCalls.Load(), docsListCalls.Load())
+	}
+
+	// Explicitly calling disabled docs_list__items MUST fail with a disabled error.
+	_, raw = callMCP("tools/call", map[string]any{"name": "docs_list__items", "arguments": map[string]any{}})
+	if !strings.Contains(string(raw), `"error"`) || docsListCalls.Load() != 0 {
+		t.Fatalf("case 1b: expected explicit disabled docs_list__items to fail without upstream call, got %s", string(raw))
+	}
+
+	// Case 2: Disable docs/list_items too -> calling docs_list_items returns a clean disabled error.
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs",
+		Kind:    "custom",
+		Label:   "Docs",
+		Mode:    "shared",
+		URL:     docsSrv.URL,
+		Enabled: true,
+		ToolCuration: map[string]gateway.ToolCuration{
+			"list_items": {Enabled: &disabledFalse, Class: "read"},
+		},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name: "default", Label: "Docs Default", Enabled: &enabledTrue, Priority: &prio,
+			Ceiling: "read", AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("disable docs/list_items: %v", err)
+	}
+	_, raw = callMCP("tools/call", map[string]any{"name": "docs_list_items", "arguments": map[string]any{}})
+	if !strings.Contains(string(raw), `"error"`) || docsCalls.Load() != 1 || docsListCalls.Load() != 0 {
+		t.Fatalf("case 2: expected disabled docs_list_items to fail cleanly, got %s", string(raw))
+	}
+
+	// Case 3: Re-enable BOTH -> both disambiguated with "__" and route strictly to their owners.
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID: org.orgID, Name: "docs", Kind: "custom", Label: "Docs", Mode: "shared", URL: docsSrv.URL, Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name: "default", Label: "Docs Default", Enabled: &enabledTrue, Priority: &prio, Ceiling: "read", AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("re-enable docs: %v", err)
+	}
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID: org.orgID, Name: "docs_list", Kind: "custom", Label: "Docs List", Mode: "shared", URL: docsListSrv.URL, Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name: "default", Label: "Docs List Default", Enabled: &enabledTrue, Priority: &prio, Ceiling: "read", AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("re-enable docs_list: %v", err)
+	}
+	_, raw = callMCP("tools/list", map[string]any{})
+	listResp.Result.Tools = nil
+	_ = json.Unmarshal(raw, &listResp)
+	names := map[string]bool{}
+	for _, tl := range listResp.Result.Tools {
+		names[tl.Name] = true
+	}
+	if len(names) != 2 || !names["docs__list_items"] || !names["docs_list__items"] {
+		t.Fatalf("case 3: expected {docs__list_items, docs_list__items}, got %+v", listResp.Result.Tools)
+	}
+	_, raw = callMCP("tools/call", map[string]any{"name": "docs__list_items", "arguments": map[string]any{}})
+	if !strings.Contains(string(raw), "from-docs:list_items") {
+		t.Fatalf("case 3a: expected docs__list_items -> docs, got %s", string(raw))
+	}
+	_, raw = callMCP("tools/call", map[string]any{"name": "docs_list__items", "arguments": map[string]any{}})
+	if !strings.Contains(string(raw), "from-docs-list:items") {
+		t.Fatalf("case 3b: expected docs_list__items -> docs_list, got %s", string(raw))
+	}
+}
+
+func TestMultiReplicaLiveMemberConnectionsSnapshotReadsCommittedState(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+
+	// Simulate two separate Gateway replicas with independent in-RAM caches sharing one Postgres DB.
+	replicaA := gateway.NewStore(pool, masterKey)
+	replicaB := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, replicaA)
+
+	if _, err := replicaA.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "tracker",
+		Kind:    "custom",
+		Label:   "Tracker",
+		Mode:    "per_user_oauth",
+		URL:     "http://127.0.0.1:9999/mcp",
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:       true,
+			Method:        "personal_token",
+			AudienceMode:  "org",
+			Ceiling:       "write",
+			RequiredTeams: []string{"engineering"},
+		},
+	}); err != nil {
+		t.Fatalf("upsert tracker on replica A: %v", err)
+	}
+
+	// 1. Connect Alice on replica A.
+	if err := replicaA.UpsertMemberConnection(ctx, org.orgID, org.aliceID, "tracker", "connected", "alice@tracker", "", nil, map[string]string{
+		"Authorization": "Bearer alice-tok",
+	}); err != nil {
+		t.Fatalf("connect alice on replica A: %v", err)
+	}
+
+	// 2. Prime replica B's 30s RAM caches (both member cache and integration cache).
+	if _, err := replicaB.GetCachedMemberConnections(ctx, org.orgID, org.aliceID); err != nil {
+		t.Fatalf("prime replica B member cache: %v", err)
+	}
+	sumConnected, err := replicaB.BuildMemberConnectionsSummary(ctx, org.orgID, org.aliceID, "member", []string{"engineering"})
+	if err != nil {
+		t.Fatalf("replica B summary (connected): %v", err)
+	}
+	if sumConnected.RequiredMissingCount != 0 || len(sumConnected.Connections) != 1 || sumConnected.Connections[0].Status != "connected" {
+		t.Fatalf("expected replica B connected summary, got %+v", sumConnected)
+	}
+
+	// 3. Disconnect Alice on replica A (invalidates ONLY replica A's local cache).
+	if err := replicaA.DeleteMemberConnection(ctx, org.orgID, org.aliceID, "tracker"); err != nil {
+		t.Fatalf("disconnect alice on replica A: %v", err)
+	}
+
+	// 4. Live snapshot built on replica B MUST immediately observe committed "disconnected" state!
+	sumDisconnected, err := replicaB.BuildMemberConnectionsSummary(ctx, org.orgID, org.aliceID, "member", []string{"engineering"})
+	if err != nil {
+		t.Fatalf("replica B summary (disconnected): %v", err)
+	}
+	if sumDisconnected.RequiredMissingCount != 1 || len(sumDisconnected.Connections) != 1 || sumDisconnected.Connections[0].Status == "connected" {
+		t.Fatalf("expected replica B live snapshot to immediately reflect disconnect (missing=1, not connected), got %+v", sumDisconnected)
+	}
+
+	// 5. Reconnect Alice on replica A -> replica B live snapshot MUST immediately reflect "connected"!
+	if err := replicaA.UpsertMemberConnection(ctx, org.orgID, org.aliceID, "tracker", "connected", "alice-v2@tracker", "", nil, map[string]string{
+		"Authorization": "Bearer alice-tok-2",
+	}); err != nil {
+		t.Fatalf("reconnect alice on replica A: %v", err)
+	}
+	sumReconnected, err := replicaB.BuildMemberConnectionsSummary(ctx, org.orgID, org.aliceID, "member", []string{"engineering"})
+	if err != nil {
+		t.Fatalf("replica B summary (reconnected): %v", err)
+	}
+	if sumReconnected.RequiredMissingCount != 0 || len(sumReconnected.Connections) != 1 || sumReconnected.Connections[0].Status != "connected" {
+		t.Fatalf("expected replica B live snapshot to immediately reflect reconnect (missing=0, connected), got %+v", sumReconnected)
+	}
+}
