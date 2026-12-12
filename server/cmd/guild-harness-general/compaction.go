@@ -567,7 +567,10 @@ func (s *HarnessServer) runInTurnCompaction(
 		return history, tokensBefore, false
 	}
 
-	s.commitHistory(res.CompactedHistory, res.TokensAfter, true)
+	if err := s.commitHistory(res.CompactedHistory, res.TokensAfter, true); err != nil {
+		s.logger.Warn("in-turn auto-compaction session persist failed", "aggressive", aggressive, "err", err)
+		return history, tokensBefore, false
+	}
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ContextOccupancy{
 		ContextOccupancy: &harnesspb.ContextOccupancy{
 			SessionId:      sess.SessionID,

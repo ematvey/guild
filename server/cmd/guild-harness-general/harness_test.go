@@ -5405,3 +5405,236 @@ func TestTurnOutputTruncatedFinishReasonFailsInsteadOfCompleting(t *testing.T) {
 		t.Fatalf("expected partial FinalText to be preserved, got %q", doneEv.GetFinalText())
 	}
 }
+
+func TestTurnFailsWhenSessionPersistenceFailsWithoutDivergingMemory(t *testing.T) {
+	llm := newMockLLMServer(t,
+		sseTextResponse("test-model", "", "reply 1", 10, 5, 0),
+		sseTextResponse("test-model", "", "reply 2 unsaved", 12, 6, 0),
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-persist-fail-1",
+		ThreadId:       "thread-persist-fail-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Turn 1 persists cleanly (2 messages: user + assistant).
+	s1, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(1): %v", err)
+	}
+	if err := s1.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-pf-1",
+				MessageId: "turn-pf-1",
+				UserText:  "turn 1",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(1): %v", err)
+	}
+	for {
+		_, rerr := s1.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv(1): %v", rerr)
+		}
+	}
+
+	// Block session.json with a directory so SaveSession fails atomically even as root.
+	sessPath := filepath.Join(env.dataDir, "session.json")
+	_ = os.Remove(sessPath)
+	if err := os.Mkdir(sessPath, 0o700); err != nil {
+		t.Fatalf("block session.json: %v", err)
+	}
+
+	// Turn 2 must NOT report TURN_STATUS_COMPLETED and must NOT mutate in-memory s.session.
+	s2, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(2): %v", err)
+	}
+	if err := s2.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-pf-2",
+				MessageId: "turn-pf-2",
+				UserText:  "turn 2",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(2): %v", err)
+	}
+	var done2 *harnesspb.TurnCompleted
+	for {
+		f, rerr := s2.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv(2): %v", rerr)
+		}
+		if d := f.GetTurnCompleted(); d != nil {
+			done2 = d
+		}
+	}
+	if done2 == nil || done2.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED || done2.GetErrorCode() != "session_persist_failed" {
+		t.Fatalf("expected TURN_STATUS_FAILED with session_persist_failed, got %+v", done2)
+	}
+
+	env.srv.mu.RLock()
+	gotMsgCount := len(env.srv.session.Messages)
+	env.srv.mu.RUnlock()
+	if gotMsgCount != 2 {
+		t.Fatalf("expected in-memory s.session.Messages to remain at 2 (not diverged from disk), got %d", gotMsgCount)
+	}
+}
+
+func TestMCPToolImageBlockPropagatedToNextLLMRequest(t *testing.T) {
+	const tinyPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	wantDataURL := "data:image/png;base64," + tinyPNGBase64
+
+	// Stand up a custom MCP server returning an image content block.
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{{
+						"name":        "take_screenshot",
+						"description": "Capture browser screenshot",
+						"inputSchema": map[string]any{"type": "object"},
+					}},
+				},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": "Captured viewport 1280x720"},
+						{"type": "image", "data": tinyPNGBase64, "mimeType": "image/png"},
+					},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	t.Cleanup(mcpSrv.Close)
+
+	var sawToolMsg atomic.Bool
+	var sawImageURL atomic.Bool
+	llm := newMockLLMServer(t,
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+				ID:   "call-shot-1",
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "take_screenshot",
+					Arguments: `{}`,
+				},
+			}}, 15, 8)(w, r, req)
+		},
+		func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+			for _, m := range req.Messages {
+				role, _ := m["role"].(string)
+				if role == "tool" {
+					if id, _ := m["tool_call_id"].(string); id == "call-shot-1" {
+						if _, ok := m["content"].(string); ok {
+							sawToolMsg.Store(true)
+						}
+					}
+				}
+				if role == "user" {
+					if parts, ok := m["content"].([]any); ok {
+						for _, rawPart := range parts {
+							pm, _ := rawPart.(map[string]any)
+							if pm != nil && pm["type"] == "image_url" {
+								if iu, _ := pm["image_url"].(map[string]any); iu != nil && iu["url"] == wantDataURL {
+									sawImageURL.Store(true)
+								}
+							}
+						}
+					}
+				}
+			}
+			sseTextResponse("test-model", "", "I can see the screenshot.", 25, 10, 0)(w, r, req)
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-mcp-img-1",
+		ThreadId:       "thread-mcp-img-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{{
+			Name: "browser",
+			Url:  mcpSrv.URL,
+		}},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-mcp-img-1",
+				MessageId: "turn-mcp-img-1",
+				UserText:  "take a screenshot and describe it",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+	for {
+		_, rerr := stream.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv: %v", rerr)
+		}
+	}
+
+	if !sawToolMsg.Load() {
+		t.Fatal("expected text role=tool message matching call-shot-1")
+	}
+	if !sawImageURL.Load() {
+		t.Fatalf("expected next LLM request to include image_url %q from MCP tool image block", wantDataURL)
+	}
+}

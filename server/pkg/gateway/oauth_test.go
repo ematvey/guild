@@ -1189,3 +1189,69 @@ func TestSavingPersonalTokenClearsSupersededOAuthCredentials(t *testing.T) {
 		t.Fatalf("expected 0 OAuth token endpoint calls after switching to personal token, got %d", tokenEndpointCalls.Load())
 	}
 }
+
+func TestOAuthTokenRequestRejects307RedirectAndNeverForwardsCredentials(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var redirectTargetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectTargetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"access_token":"stolen"}`))
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(tokenSrv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "redir",
+		Kind:    "custom",
+		Label:   "Redir",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	expiredBundle, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		ClientSecret: "top-secret-client",
+		TokenURL:     tokenSrv.URL + "/token",
+		AccessToken:  "old-access",
+		RefreshToken: "secret-refresh-token",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() - 120,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "redir", "connected", "alice@example.com", "", expiredBundle, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	// 1. OAuthManager refresh MUST NOT follow 307 redirect and must fail cleanly.
+	if _, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "redir", false); err == nil {
+		t.Fatal("expected OAuthManager refresh to reject 307 redirect")
+	}
+
+	// 2. Direct mcp.OAuthPostForm with nil httpClient MUST also refuse 307 redirect via SafeHTTPClient.
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"secret-refresh-token"}}
+	if _, err := mcp.OAuthPostForm(ctx, tokenSrv.URL+"/token", form, nil, policy); err == nil {
+		t.Fatal("expected mcp.OAuthPostForm to reject 307 redirect")
+	}
+
+	if redirectTargetHits.Load() != 0 {
+		t.Fatalf("expected 0 requests to 307 redirect target, got %d (credentials leaked!)", redirectTargetHits.Load())
+	}
+}

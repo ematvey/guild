@@ -83,7 +83,7 @@ func NewOAuthManager(store *Store, mcpClient *mcp.Client, policy mcp.URLPolicy, 
 	return &OAuthManager{
 		store:       store,
 		mcpClient:   mcpClient,
-		httpClient:  &http.Client{Timeout: 20 * time.Second},
+		httpClient:  mcp.SafeHTTPClient(policy, 20*time.Second),
 		policy:      policy,
 		stateSecret: stateSecret,
 		publicBase:  strings.TrimRight(publicBase, "/"),

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // OAuthMetadata holds discovered RFC 9728 / RFC 8414 OAuth endpoints for a personal MCP server.
@@ -188,6 +189,9 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 }
 
 func fetchOAuthMetadata(ctx context.Context, rawURL string, httpClient *http.Client, policy URLPolicy) (map[string]any, error) {
+	if httpClient == nil {
+		httpClient = SafeHTTPClient(policy, 20*time.Second)
+	}
 	u, err := ValidateOAuthURL(ctx, rawURL, policy)
 	if err != nil {
 		return nil, err
@@ -222,6 +226,9 @@ func fetchOAuthMetadata(ctx context.Context, rawURL string, httpClient *http.Cli
 
 // OAuthPostJSON sends an SSRF-validated JSON POST request to an OAuth registration endpoint.
 func OAuthPostJSON(ctx context.Context, rawURL string, payload any, httpClient *http.Client, policy URLPolicy) (map[string]any, error) {
+	if httpClient == nil {
+		httpClient = SafeHTTPClient(policy, 20*time.Second)
+	}
 	u, err := ValidateOAuthURL(ctx, rawURL, policy)
 	if err != nil {
 		return nil, err
@@ -239,6 +246,9 @@ func OAuthPostJSON(ctx context.Context, rawURL string, payload any, httpClient *
 
 // OAuthPostForm sends an SSRF-validated form-encoded POST request to an OAuth token endpoint.
 func OAuthPostForm(ctx context.Context, rawURL string, form url.Values, httpClient *http.Client, policy URLPolicy) (map[string]any, error) {
+	if httpClient == nil {
+		httpClient = SafeHTTPClient(policy, 20*time.Second)
+	}
 	u, err := ValidateOAuthURL(ctx, rawURL, policy)
 	if err != nil {
 		return nil, err

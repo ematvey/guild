@@ -597,12 +597,85 @@ func (b *MCPBridge) Lookup(exposedName string) (MCPToolRoute, bool) {
 	return r, ok
 }
 
-// CallTool executes an MCP tool via tools/call with JSON arguments and returns (content, isError, err).
-func (b *MCPBridge) CallTool(ctx context.Context, route MCPToolRoute, argsJSON string, traceHeaders map[string]string) (string, bool, error) {
+const (
+	maxMCPToolImages       = 4
+	maxMCPImageBase64Bytes = 7 * 1024 * 1024 // ~5 MiB decoded image payload
+)
+
+// MCPToolImage carries a bounded base64-encoded image returned by an MCP tool block.
+type MCPToolImage struct {
+	ToolName string
+	MimeType string
+	Data     string
+}
+
+func extractMCPToolImages(toolName string, blocks []mcp.ContentBlock) []MCPToolImage {
+	if len(blocks) == 0 {
+		return nil
+	}
+	var out []MCPToolImage
+	for _, blk := range blocks {
+		if len(out) >= maxMCPToolImages {
+			break
+		}
+		if !strings.EqualFold(strings.TrimSpace(blk.Type), "image") {
+			continue
+		}
+		data := strings.Join(strings.Fields(blk.Data), "")
+		if len(data) == 0 || len(data) > maxMCPImageBase64Bytes {
+			continue
+		}
+		mime := strings.ToLower(strings.TrimSpace(blk.Mime))
+		if mime == "" {
+			mime = "image/png"
+		}
+		if !strings.HasPrefix(mime, "image/") {
+			continue
+		}
+		out = append(out, MCPToolImage{
+			ToolName: toolName,
+			MimeType: mime,
+			Data:     data,
+		})
+	}
+	return out
+}
+
+func buildMCPToolImagesMessage(images []MCPToolImage) ChatMessage {
+	seenNames := make(map[string]struct{}, len(images))
+	var toolNames []string
+	for _, img := range images {
+		if img.ToolName != "" {
+			if _, ok := seenNames[img.ToolName]; !ok {
+				seenNames[img.ToolName] = struct{}{}
+				toolNames = append(toolNames, img.ToolName)
+			}
+		}
+	}
+	label := "Image(s) returned by MCP tool:"
+	if len(toolNames) > 0 {
+		label = fmt.Sprintf("Image(s) returned by MCP tool %s:", strings.Join(toolNames, ", "))
+	}
+	parts := make([]ContentPart, 0, 1+len(images))
+	parts = append(parts, ContentPart{Type: "text", Text: label})
+	for _, img := range images {
+		parts = append(parts, ContentPart{
+			Type:     "image_url",
+			ImageURL: &ImageURLPart{URL: fmt.Sprintf("data:%s;base64,%s", img.MimeType, img.Data)},
+		})
+	}
+	return ChatMessage{
+		Role:  "user",
+		Parts: parts,
+	}
+}
+
+// CallTool executes an MCP tool via tools/call with JSON arguments and returns (content, images, isError, err).
+func (b *MCPBridge) CallTool(ctx context.Context, route MCPToolRoute, argsJSON string, traceHeaders map[string]string) (string, []MCPToolImage, bool, error) {
 	args := map[string]any{}
 	if trimmed := strings.TrimSpace(argsJSON); trimmed != "" {
 		if err := json.Unmarshal([]byte(trimmed), &args); err != nil {
-			return fmt.Sprintf("invalid JSON arguments for tool %s: %v", route.RawToolName, err), true, nil
+			return fmt.Sprintf("invalid JSON arguments for tool %s: %v", route.RawToolName, err), nil, true, nil
 		}
 	}
 	headers := make(map[string]string, len(route.Headers)+len(traceHeaders))
@@ -616,13 +689,14 @@ func (b *MCPBridge) CallTool(ctx context.Context, route MCPToolRoute, argsJSON s
 	}
 	res, err := b.client.CallTool(ctx, route.ServerURL, headers, route.RawToolName, args)
 	if err != nil {
-		return fmt.Sprintf("MCP tool %s failed: %v", route.RawToolName, err), true, err
+		return fmt.Sprintf("MCP tool %s failed: %v", route.RawToolName, err), nil, true, err
 	}
 	content := res.Content
 	if content == "" && len(res.StructuredContent) > 0 && string(res.StructuredContent) != "null" {
 		content = string(res.StructuredContent)
 	}
-	return content, res.IsError, nil
+	images := extractMCPToolImages(route.ExposedName, res.Blocks)
+	return content, images, res.IsError, nil
 }
 
 func (b *MCPBridge) buildHeaders(configured map[string]string, traceHeaders map[string]string) map[string]string {

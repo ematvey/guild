@@ -968,20 +968,22 @@ func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32
 	}
 	cp := make([]ChatMessage, len(messages))
 	copy(cp, messages)
-	s.session.Messages = cp
-	s.session.ActivatedTools = sortedMapKeys(s.activatedTools)
+	candidate := *s.session
+	candidate.Messages = cp
+	candidate.ActivatedTools = sortedMapKeys(s.activatedTools)
 	if lastOccupied >= 0 {
-		s.session.LastOccupiedTokens = lastOccupied
+		candidate.LastOccupiedTokens = lastOccupied
 	}
 	if incCompaction {
-		s.session.CompactionCount++
+		candidate.CompactionCount++
 	}
 	if s.store != nil {
-		if err := s.store.SaveSession(s.session); err != nil {
+		if err := s.store.SaveSession(&candidate); err != nil {
 			s.logger.Warn("failed to persist session.json", "err", err)
 			return err
 		}
 	}
+	*s.session = candidate
 	return nil
 }
 
@@ -1317,7 +1319,17 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 				}
 				continue
 			}
-			s.commitHistory(history, lastOccupied, false)
+			if err := s.commitHistory(history, lastOccupied, false); err != nil {
+				turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+						FinalText:    resp.Text,
+						ErrorCode:    "session_persist_failed",
+						ErrorMessage: fmt.Sprintf("persist session history: %v", err),
+					},
+				}})
+				return
+			}
 			turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
 				TurnCompleted: &harnesspb.TurnCompleted{
 					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
@@ -1335,13 +1347,14 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			},
 		}})
 
+		var stepImages []MCPToolImage
 		for i, tc := range resp.ToolCalls {
 			if turn.cancelled.Load() || turnCtx.Err() != nil {
 				history = appendCancelledToolResults(history, resp.ToolCalls[i:])
 				emitCancel()
 				return
 			}
-			toolContent, cancelled := s.executeToolCall(turnCtx, turn, start.GetUnattended(), subagentsEnabled, tc, traceHeaders)
+			toolContent, toolImages, cancelled := s.executeToolCallWithImages(turnCtx, turn, start.GetUnattended(), subagentsEnabled, tc, traceHeaders)
 			if cancelled {
 				history = appendCancelledToolResults(history, resp.ToolCalls[i:])
 				emitCancel()
@@ -1353,9 +1366,18 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 				Name:       tc.Function.Name,
 				Text:       boundToolResultForHistory(toolContent),
 			})
+			for _, img := range toolImages {
+				if len(stepImages) >= maxMCPToolImages {
+					break
+				}
+				stepImages = append(stepImages, img)
+			}
+		}
+		if len(stepImages) > 0 {
+			history = append(history, buildMCPToolImagesMessage(stepImages))
 		}
 
-		s.commitHistory(history, lastOccupied, false)
+		_ = s.commitHistory(history, lastOccupied, false)
 	}
 
 	s.commitHistory(history, lastOccupied, false)
@@ -1480,7 +1502,22 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 		return
 	}
 
-	s.commitHistory(res.CompactedHistory, res.TokensAfter, true)
+	if err := s.commitHistory(res.CompactedHistory, res.TokensAfter, true); err != nil {
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
+			CompactionCompleted: &harnesspb.CompactionCompleted{
+				Compacted: false,
+				Reason:    fmt.Sprintf("persist compacted session: %v", err),
+			},
+		}})
+		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
+			TurnCompleted: &harnesspb.TurnCompleted{
+				Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
+				ErrorCode:    "session_persist_failed",
+				ErrorMessage: fmt.Sprintf("persist compacted session: %v", err),
+			},
+		}})
+		return
+	}
 
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ContextOccupancy{
 		ContextOccupancy: &harnesspb.ContextOccupancy{
@@ -1553,61 +1590,77 @@ func (s *HarnessServer) executeToolCall(
 	tc LLMToolCall,
 	traceHeaders map[string]string,
 ) (result string, cancelled bool) {
+	result, _, cancelled = s.executeToolCallWithImages(ctx, turn, unattended, subagentsEnabled, tc, traceHeaders)
+	return result, cancelled
+}
+
+func (s *HarnessServer) executeToolCallWithImages(
+	ctx context.Context,
+	turn *turnExecution,
+	unattended bool,
+	subagentsEnabled bool,
+	tc LLMToolCall,
+	traceHeaders map[string]string,
+) (result string, images []MCPToolImage, cancelled bool) {
 	switch tc.Function.Name {
 	case "search_tools":
-		return s.handleSearchToolsTool(ctx, turn, tc, traceHeaders), false
+		return s.handleSearchToolsTool(ctx, turn, tc, traceHeaders), nil, false
 	case "bash":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleBashTool(ctx, turn, tc)
+		res, c := s.handleBashTool(ctx, turn, tc)
+		return res, nil, c
 	case "read_file":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleReadFileTool(turn, tc), false
+		return s.handleReadFileTool(turn, tc), nil, false
 	case "write_file":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleWriteFileTool(turn, tc), false
+		return s.handleWriteFileTool(turn, tc), nil, false
 	case "edit_file":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleEditFileTool(turn, tc), false
+		return s.handleEditFileTool(turn, tc), nil, false
 	case "list_files":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleListFilesTool(turn, tc), false
+		return s.handleListFilesTool(turn, tc), nil, false
 	case "search_files":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleSearchFilesTool(ctx, turn, tc)
+		res, c := s.handleSearchFilesTool(ctx, turn, tc)
+		return res, nil, c
 	case "upload_file":
 		if s.disableSandboxTools {
-			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), false
+			return emitSimpleToolError(turn, tc, "harness", "sandbox tools are disabled for this harness"), nil, false
 		}
-		return s.handleUploadFileTool(ctx, turn, tc, traceHeaders), false
+		return s.handleUploadFileTool(ctx, turn, tc, traceHeaders), nil, false
 	case "ask_user":
-		return s.handleAskUserTool(ctx, turn, unattended, tc)
+		res, c := s.handleAskUserTool(ctx, turn, unattended, tc)
+		return res, nil, c
 	case "spawn_subagent":
 		if !subagentsEnabled {
-			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), false
+			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), nil, false
 		}
-		return s.handleSpawnSubagentTool(ctx, turn, tc)
+		res, c := s.handleSpawnSubagentTool(ctx, turn, tc)
+		return res, nil, c
 	case "steer_subagent":
 		if !subagentsEnabled {
-			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), false
+			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), nil, false
 		}
-		return s.handleSteerSubagentTool(turn, tc), false
+		return s.handleSteerSubagentTool(turn, tc), nil, false
 	case "cancel_subagent":
 		if !subagentsEnabled {
-			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), false
+			return emitSimpleToolError(turn, tc, "harness", "subagents are not enabled for this session"), nil, false
 		}
-		return s.handleCancelSubagentTool(turn, tc), false
+		return s.handleCancelSubagentTool(turn, tc), nil, false
 	default:
 		return s.handleMCPTool(ctx, turn, unattended, tc, traceHeaders)
 	}
@@ -1719,10 +1772,10 @@ func (s *HarnessServer) handleMCPTool(
 	unattended bool,
 	tc LLMToolCall,
 	traceHeaders map[string]string,
-) (string, bool) {
+) (string, []MCPToolImage, bool) {
 	route, ok := s.mcp.Lookup(tc.Function.Name)
 	if !ok {
-		return emitSimpleToolError(turn, tc, "mcp", fmt.Sprintf("unknown tool %q", tc.Function.Name)), false
+		return emitSimpleToolError(turn, tc, "mcp", fmt.Sprintf("unknown tool %q", tc.Function.Name)), nil, false
 	}
 	if !route.Eager && s.mcp.DeferralActive() {
 		s.activateTools(route.ExposedName)
@@ -1770,7 +1823,7 @@ func (s *HarnessServer) handleMCPTool(
 		case dec := <-waitCh:
 			decision = dec
 		case <-ctx.Done():
-			return "", true
+			return "", nil, true
 		}
 
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
@@ -1795,7 +1848,7 @@ func (s *HarnessServer) handleMCPTool(
 				},
 			}})
 			payload, _ := json.Marshal(map[string]any{"error": "approval_denied", "reason": reason})
-			return string(payload), false
+			return string(payload), nil, false
 		}
 
 		if mod := strings.TrimSpace(decision.GetModifiedArgsJson()); mod != "" {
@@ -1803,9 +1856,9 @@ func (s *HarnessServer) handleMCPTool(
 		}
 	}
 
-	content, isErr, callErr := s.mcp.CallTool(ctx, route, effectiveArgs, traceHeaders)
+	content, images, isErr, callErr := s.mcp.CallTool(ctx, route, effectiveArgs, traceHeaders)
 	if callErr != nil && (turn.cancelled.Load() || errors.Is(ctx.Err(), context.Canceled)) {
-		return "", true
+		return "", nil, true
 	}
 
 	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_ToolCallCompleted{
@@ -1816,7 +1869,7 @@ func (s *HarnessServer) handleMCPTool(
 			DurationMs:    time.Since(startTime).Milliseconds(),
 		},
 	}})
-	return content, false
+	return content, images, false
 }
 
 func (s *HarnessServer) handleAskUserTool(
