@@ -5638,3 +5638,58 @@ func TestMCPToolImageBlockPropagatedToNextLLMRequest(t *testing.T) {
 		t.Fatalf("expected next LLM request to include image_url %q from MCP tool image block", wantDataURL)
 	}
 }
+
+func TestDisambiguatedGatewayToolNamesMatchApprovalAllowlistAndDenylistWithoutCrossMatch(t *testing.T) {
+	// 1. Approval matching for disambiguated colliding integrations:
+	// "docs" + "list_items" -> "docs__list_items"
+	// "docs_list" + "items" -> "docs_list__items"
+	cfgDocs := &harnesspb.McpServerConfig{
+		Name:                  "guild-gateway",
+		ApprovalRequiredTools: []string{"docs:list_items"},
+	}
+	if !isApprovalRequired(cfgDocs, "guild-gateway", "docs__list_items", "docs__list_items", nil) {
+		t.Fatal("expected docs:list_items to require approval for disambiguated docs__list_items")
+	}
+	if !isApprovalRequired(cfgDocs, "guild-gateway", "docs_list_items", "docs_list_items", nil) {
+		t.Fatal("expected docs:list_items to require approval for non-colliding docs_list_items")
+	}
+	if isApprovalRequired(cfgDocs, "guild-gateway", "docs_list__items", "docs_list__items", nil) {
+		t.Fatal("docs:list_items must NOT cross-match disambiguated docs_list__items")
+	}
+
+	cfgDocsList := &harnesspb.McpServerConfig{
+		Name:                  "guild-gateway",
+		ApprovalRequiredTools: []string{"docs_list:items"},
+	}
+	if !isApprovalRequired(cfgDocsList, "guild-gateway", "docs_list__items", "docs_list__items", nil) {
+		t.Fatal("expected docs_list:items to require approval for disambiguated docs_list__items")
+	}
+	if isApprovalRequired(cfgDocsList, "guild-gateway", "docs__list_items", "docs__list_items", nil) {
+		t.Fatal("docs_list:items must NOT cross-match disambiguated docs__list_items")
+	}
+
+	// 2. Wildcard, allowlist, and denylist matching across disambiguated names.
+	allowDocs := []string{"docs:*"}
+	if !isToolAllowed(allowDocs, "guild-gateway", "docs__list_items") {
+		t.Fatal("expected docs:* allowlist to allow docs__list_items")
+	}
+	if isToolAllowed(allowDocs, "guild-gateway", "docs_list__items") {
+		t.Fatal("docs:* allowlist must NOT cross-match docs_list__items")
+	}
+
+	denyDocsList := []string{"docs_list.items"}
+	if !isToolDenied(denyDocsList, "guild-gateway", "docs_list__items") {
+		t.Fatal("expected docs_list.items denylist to deny docs_list__items")
+	}
+	if isToolDenied(denyDocsList, "guild-gateway", "docs__list_items") {
+		t.Fatal("docs_list.items denylist must NOT cross-match docs__list_items")
+	}
+
+	// 3. Bare raw tool name matches only its true disambiguated tool.
+	if !isToolAllowed([]string{"list_items"}, "guild-gateway", "docs__list_items") {
+		t.Fatal("expected bare list_items to match docs__list_items")
+	}
+	if isToolAllowed([]string{"list_items"}, "guild-gateway", "docs_list__items") {
+		t.Fatal("bare list_items must NOT match docs_list__items")
+	}
+}

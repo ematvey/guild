@@ -781,29 +781,45 @@ func matchesToolPattern(pat, serverName, rawName string) bool {
 		pat == serverName+"/*" {
 		return true
 	}
-	// Match "<slug>__<tool>" / "<slug>.<tool>" / "<slug>:<tool>" / "<slug>/<tool>"
-	// against "<slug>_<tool>" namespaced gateway tool names.
-	for _, sep := range []string{"__", ".", ":", "/"} {
-		if strings.Contains(pat, sep) {
-			if strings.Replace(pat, sep, "_", 1) == rawName {
-				return true
-			}
-		}
+
+	rawSlug, rawTool, isDisambiguated := strings.Cut(rawName, "__")
+	if isDisambiguated && (rawSlug == "" || rawTool == "") {
+		isDisambiguated = false
 	}
+
 	// Match wildcard "<slug>:*" / "<slug>__*" / "<slug>.*" / "<slug>_*" / "<slug>/*"
-	// against "<slug>_<tool>" namespaced gateway tool names.
+	// against both "<slug>_<tool>" and disambiguated "<slug>__<tool>" gateway names.
 	for _, suffix := range []string{":*", "__*", ".*", "_*", "/*"} {
 		if strings.HasSuffix(pat, suffix) {
 			slug := strings.TrimSuffix(pat, suffix)
-			if slug != "" && strings.HasPrefix(rawName, slug+"_") {
-				return true
+			if slug == "" {
+				continue
 			}
+			if isDisambiguated {
+				return slug == rawSlug
+			}
+			return strings.HasPrefix(rawName, slug+"_")
 		}
 	}
-	// Match raw un-namespaced tool name (e.g. "list_items") against gateway-namespaced
-	// "<slug>_<raw_tool>" (e.g. "docs_list_items").
+
+	// Match explicitly qualified "<slug>__<tool>" / "<slug>.<tool>" / "<slug>:<tool>" / "<slug>/<tool>"
+	// against both "<slug>_<tool>" and disambiguated "<slug>__<tool>" gateway names without
+	// cross-matching colliding integrations (e.g. docs:list_items vs docs_list__items).
+	for _, sep := range []string{"__", ".", ":", "/"} {
+		if patSlug, patTool, ok := strings.Cut(pat, sep); ok && patSlug != "" && patTool != "" {
+			if isDisambiguated {
+				return patSlug == rawSlug && patTool == rawTool
+			}
+			return patSlug+"_"+patTool == rawName
+		}
+	}
+
+	// Match un-namespaced or single-underscore pattern (e.g. "list_items" or "docs_list_items").
+	if isDisambiguated {
+		return pat == rawTool || pat == rawSlug+"_"+rawTool
+	}
 	if !strings.ContainsAny(pat, ".:/*") {
-		if idx := strings.IndexByte(rawName, '_'); idx > 0 && rawName[idx+1:] == pat {
+		if strings.HasSuffix(rawName, "_"+pat) && len(rawName) > len(pat)+1 {
 			return true
 		}
 	}

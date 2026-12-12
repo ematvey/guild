@@ -1053,9 +1053,12 @@ func ToolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
 	qualifiedDoubleUnderscore := slug + "__" + rawTool
 	qualifiedDot := slug + "." + rawTool
 	qualifiedColon := slug + ":" + rawTool
+	qualifiedSlash := slug + "/" + rawTool
 	wildcardColon := slug + ":*"
 	wildcardUnderscore := slug + "_*"
+	wildcardDoubleUnderscore := slug + "__*"
 	wildcardDot := slug + ".*"
+	wildcardSlash := slug + "/*"
 
 	for _, rawEntry := range allowlist {
 		entry := strings.TrimSpace(rawEntry)
@@ -1067,10 +1070,13 @@ func ToolAllowedByAllowlist(allowlist []string, slug, rawTool string) bool {
 			entry == qualifiedDoubleUnderscore ||
 			entry == qualifiedDot ||
 			entry == qualifiedColon ||
+			entry == qualifiedSlash ||
 			entry == rawTool ||
 			entry == wildcardColon ||
 			entry == wildcardUnderscore ||
-			entry == wildcardDot {
+			entry == wildcardDoubleUnderscore ||
+			entry == wildcardDot ||
+			entry == wildcardSlash {
 			return true
 		}
 	}
@@ -1088,12 +1094,16 @@ func ToolDeniedByDenylist(denylist []string, slug, rawTool string) bool {
 	qualifiedDoubleUnderscore := slug + "__" + rawTool
 	qualifiedDot := slug + "." + rawTool
 	qualifiedColon := slug + ":" + rawTool
+	qualifiedSlash := slug + "/" + rawTool
 	gatewayDoubleUnderscore := "guild-gateway__" + qualifiedUnderscore
+	gatewayDisambiguatedDoubleUnderscore := "guild-gateway__" + qualifiedDoubleUnderscore
 	gatewayDot := "guild-gateway." + qualifiedUnderscore
+	gatewayDisambiguatedDot := "guild-gateway." + qualifiedDoubleUnderscore
 	wildcardColon := slug + ":*"
 	wildcardUnderscore := slug + "_*"
 	wildcardDoubleUnderscore := slug + "__*"
 	wildcardDot := slug + ".*"
+	wildcardSlash := slug + "/*"
 
 	for _, rawEntry := range denylist {
 		entry := strings.TrimSpace(rawEntry)
@@ -1105,13 +1115,17 @@ func ToolDeniedByDenylist(denylist []string, slug, rawTool string) bool {
 			entry == qualifiedDoubleUnderscore ||
 			entry == qualifiedDot ||
 			entry == qualifiedColon ||
+			entry == qualifiedSlash ||
 			entry == gatewayDoubleUnderscore ||
+			entry == gatewayDisambiguatedDoubleUnderscore ||
 			entry == gatewayDot ||
+			entry == gatewayDisambiguatedDot ||
 			entry == rawTool ||
 			entry == wildcardColon ||
 			entry == wildcardUnderscore ||
 			entry == wildcardDoubleUnderscore ||
-			entry == wildcardDot {
+			entry == wildcardDot ||
+			entry == wildcardSlash {
 			return true
 		}
 	}
