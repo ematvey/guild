@@ -5189,3 +5189,132 @@ func TestMCPToolNamedUploadFileIsNamespacedAndDoesNotCollideWithNativeTool(t *te
 		}
 	})
 }
+
+func TestCompactionRejectsTruncatedSummaryAndPreservesHistory(t *testing.T) {
+	llm := newMockLLMServer(t,
+		// Turn 1: normal reply to populate conversation history.
+		sseTextResponse("test-model", "", "confirmed alpha requirement", 20, 10, 0),
+		// CompactSession: model returns a non-empty summary BUT stops due to finish_reason="length".
+		func(w http.ResponseWriter, _ *http.Request, _ capturedLLMReq) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			writeSSEEvent(w, map[string]any{
+				"model": "test-model",
+				"choices": []map[string]any{{
+					"index": 0,
+					"delta": map[string]any{"content": "Partial summary cut off mid-senten"},
+				}},
+			})
+			writeSSEEvent(w, map[string]any{
+				"model": "test-model",
+				"choices": []map[string]any{{
+					"index":         0,
+					"delta":         map[string]any{},
+					"finish_reason": "length",
+				}},
+			})
+			writeSSEEvent(w, map[string]any{
+				"model":   "test-model",
+				"choices": []map[string]any{},
+				"usage": map[string]any{
+					"prompt_tokens":     30,
+					"completion_tokens": 20,
+					"total_tokens":      50,
+				},
+			})
+			writeSSEDone(w)
+		},
+	)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-compact-trunc-1",
+		ThreadId:       "thread-compact-trunc-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// 1. Run a normal turn to seed conversation history.
+	stream1, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(1): %v", err)
+	}
+	if err := stream1.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-seed-trunc-1",
+				MessageId: "turn-seed-trunc-1",
+				UserText:  "important requirement alpha",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+	for {
+		_, rerr := stream1.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv(1): %v", rerr)
+		}
+	}
+
+	// 2. Invoke manual CompactSession -> must fail with compaction_summary_truncated
+	// and preserve the original history intact!
+	stream2, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn(compact): %v", err)
+	}
+	if err := stream2.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_CompactSession{
+			CompactSession: &harnesspb.CompactSession{
+				TurnId: "compact-trunc-1",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send CompactSession: %v", err)
+	}
+
+	var compEv *harnesspb.CompactionCompleted
+	var doneEv *harnesspb.TurnCompleted
+	for {
+		f, rerr := stream2.Recv()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("Recv(compact): %v", rerr)
+		}
+		if c := f.GetCompactionCompleted(); c != nil {
+			compEv = c
+		}
+		if d := f.GetTurnCompleted(); d != nil {
+			doneEv = d
+		}
+	}
+
+	if compEv == nil || compEv.GetCompacted() {
+		t.Fatalf("expected CompactionCompleted(Compacted=false) on finish_reason=length, got %+v", compEv)
+	}
+	if doneEv == nil || doneEv.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_FAILED || doneEv.GetErrorCode() != "compaction_summary_truncated" {
+		t.Fatalf("expected TurnCompleted(FAILED, compaction_summary_truncated), got %+v", doneEv)
+	}
+
+	rawSession, err := os.ReadFile(filepath.Join(env.dataDir, "session.json"))
+	if err != nil {
+		t.Fatalf("read session.json: %v", err)
+	}
+	if !strings.Contains(string(rawSession), "important requirement alpha") || !strings.Contains(string(rawSession), "confirmed alpha requirement") {
+		t.Fatalf("expected original conversation history to remain intact after truncated summary, got:\n%s", string(rawSession))
+	}
+	if strings.Contains(string(rawSession), "Partial summary cut off mid-senten") {
+		t.Fatalf("truncated summary must NOT have replaced session history:\n%s", string(rawSession))
+	}
+}

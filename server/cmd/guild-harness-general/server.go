@@ -1442,6 +1442,8 @@ func (s *HarnessServer) executeCompaction(turn *turnExecution, req *harnesspb.Co
 		errCode := "compaction_error"
 		if errors.Is(err, errEmptyCompactionSummary) {
 			errCode = "compaction_empty_summary"
+		} else if errors.Is(err, errTruncatedCompactionSummary) {
+			errCode = "compaction_summary_truncated"
 		}
 		turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_CompactionCompleted{
 			CompactionCompleted: &harnesspb.CompactionCompleted{

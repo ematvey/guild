@@ -491,6 +491,8 @@ export function toMemberAuthInput(ma?: MemberAuthConfig): MemberAuthInput {
     audience_mode: ma?.audience_mode ?? "org",
     allowed_roles: ma?.allowed_roles ?? [],
     oauth_config: ma?.oauth_config ?? {},
+    ...(ma?.token_header !== undefined ? { token_header: ma.token_header } : {}),
+    ...(ma?.token_prefix !== undefined ? { token_prefix: ma.token_prefix } : {}),
     required_teams: ma?.required_teams ?? [],
   };
 }

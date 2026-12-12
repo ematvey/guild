@@ -3840,6 +3840,24 @@ func canonicalHostnames(in []string) []string {
 	return out
 }
 
+func canonicalRoles(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			continue
+		}
+		if _, dup := seen[r]; dup {
+			continue
+		}
+		seen[r] = struct{}{}
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func egressPolicyHash(policy *ateapipb.EgressPolicy) string {
 	if policy == nil {
 		return ""
@@ -3881,12 +3899,19 @@ func (r *Runtime) ensureThreadActor(
 		info, gerr := r.subMgr.GetActor(ctx, atespace, existingName)
 		if gerr == nil && info != nil {
 			activeBinding, _ := r.store.GetActiveByUID(ctx, existingUID)
+			rolesMatch := true
+			if activeBinding != nil && (activeBinding.PrincipalKind != "human" || principal.PrincipalKind != "human") {
+				rolesMatch = activeBinding.PrincipalKind == principal.PrincipalKind &&
+					activeBinding.Role == principal.Role &&
+					slices.Equal(canonicalRoles(activeBinding.OIDCRoles), canonicalRoles(principal.OIDCRoles))
+			}
 			configMatches := activeBinding != nil &&
 				info.TemplateName == wantTemplateName &&
 				activeBinding.ProfileID != nil && *activeBinding.ProfileID == profile.ID &&
 				activeBinding.EgressPolicyHash == wantEgressHash &&
 				slices.Equal(activeBinding.ToolAllowlist, allowlist) &&
-				slices.Equal(activeBinding.ToolDenylist, denylist)
+				slices.Equal(activeBinding.ToolDenylist, denylist) &&
+				rolesMatch
 			if configMatches {
 				switch info.State {
 				case ateapipb.ActorState_ACTOR_STATE_RUNNING:
@@ -4931,8 +4956,10 @@ func (r *Runtime) resolvePrincipalForTurn(ctx context.Context, cmd *AdmittedTurn
 	if cmd.PrincipalEmail != "" {
 		p.Email = cmd.PrincipalEmail
 	}
-	if len(cmd.OIDCRoles) > 0 {
-		p.OIDCRoles = cmd.OIDCRoles
+	if cmd.PrincipalKind != "" && cmd.PrincipalKind != "human" {
+		p.OIDCRoles = append([]string(nil), cmd.OIDCRoles...)
+	} else if len(cmd.OIDCRoles) > 0 {
+		p.OIDCRoles = append([]string(nil), cmd.OIDCRoles...)
 	}
 	if p.CanonicalID == "" {
 		p.CanonicalID = fmt.Sprintf("%s|%s|%s", p.PrincipalKind, p.OrgID, p.UserID)

@@ -14453,3 +14453,114 @@ func TestHeadlessRunSSEResyncsStaleGenerationCursor(t *testing.T) {
 		t.Fatalf("expected completed event for same-generation cursor %q, got:\n%s", firstGenID, sameGenBody)
 	}
 }
+
+func TestWorkloadRoleChangeReplacesThreadActorAndEnforcesImmediatelyInGateway(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	gwStore := gateway.NewStore(f.pool, masterKey)
+
+	workloadUserID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, display_name, role, identity_type, oidc_roles)
+		VALUES ($1::uuid, $2::uuid, 'workload-role-drift@example.com', '', 'CI Bot', 'member', 'oidc', ARRAY['mcp:alpha'])
+	`, workloadUserID, f.orgID); err != nil {
+		t.Fatalf("insert workload user: %v", err)
+	}
+
+	// Run 1: workload has role ["mcp:alpha"].
+	cmd1, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, workloadUserID, "", f.profile.Slug, "run 1", nil, true, nil, &runtime.PrincipalInfo{
+		OrgID:         f.orgID,
+		UserID:        workloadUserID,
+		PrincipalKind: "workload",
+		Email:         "workload-role-drift@example.com",
+		Role:          "bot",
+		OIDCRoles:     []string{"mcp:alpha"},
+	})
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun(1): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, cmd1.ChatID, "completed")
+
+	cb1, err := f.store.GetChatBinding(ctx, cmd1.ChatID)
+	if err != nil || cb1.ActiveActorUID == nil || *cb1.ActiveActorUID == "" {
+		t.Fatalf("GetChatBinding(1): %+v err=%v", cb1, err)
+	}
+	uid1 := *cb1.ActiveActorUID
+	caller1, err := gwStore.ResolveActorBinding(ctx, uid1)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding(uid1): %v", err)
+	}
+	if !slices.Equal(caller1.Roles, []string{"mcp:alpha"}) {
+		t.Fatalf("expected run 1 gateway roles [mcp:alpha], got %v", caller1.Roles)
+	}
+
+	// Run 2: SAME thread, workload roles changed to ["mcp:beta"] (removed mcp:alpha, added mcp:beta).
+	cmd2, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, workloadUserID, cmd1.ChatID, f.profile.Slug, "run 2", nil, true, nil, &runtime.PrincipalInfo{
+		OrgID:         f.orgID,
+		UserID:        workloadUserID,
+		PrincipalKind: "workload",
+		Email:         "workload-role-drift@example.com",
+		Role:          "bot",
+		OIDCRoles:     []string{"mcp:beta"},
+	})
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun(2): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd2.ID, cmd2.ChatID, "completed")
+
+	cb2, err := f.store.GetChatBinding(ctx, cmd1.ChatID)
+	if err != nil || cb2.ActiveActorUID == nil || *cb2.ActiveActorUID == "" {
+		t.Fatalf("GetChatBinding(2): %+v err=%v", cb2, err)
+	}
+	uid2 := *cb2.ActiveActorUID
+	if uid2 == uid1 {
+		t.Fatalf("expected Thread Actor to be replaced when workload roles changed, still %s", uid1)
+	}
+	if oldBinding, _ := f.store.GetActiveByUID(ctx, uid1); oldBinding != nil {
+		t.Fatalf("expected previous Actor binding %s to be revoked, still active", uid1)
+	}
+	// Gateway immediately resolves new ActorUID with the updated roles (zero cache lag).
+	caller2, err := gwStore.ResolveActorBinding(ctx, uid2)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding(uid2): %v", err)
+	}
+	if !slices.Equal(caller2.Roles, []string{"mcp:beta"}) {
+		t.Fatalf("expected run 2 gateway roles [mcp:beta], got %v", caller2.Roles)
+	}
+
+	// Run 3: SAME thread, ALL workload roles revoked ([]). Must replace Actor again and grant 0 roles!
+	cmd3, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, workloadUserID, cmd1.ChatID, f.profile.Slug, "run 3", nil, true, nil, &runtime.PrincipalInfo{
+		OrgID:         f.orgID,
+		UserID:        workloadUserID,
+		PrincipalKind: "workload",
+		Email:         "workload-role-drift@example.com",
+		Role:          "bot",
+		OIDCRoles:     []string{},
+	})
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun(3): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd3.ID, cmd3.ChatID, "completed")
+
+	cb3, err := f.store.GetChatBinding(ctx, cmd1.ChatID)
+	if err != nil || cb3.ActiveActorUID == nil || *cb3.ActiveActorUID == "" {
+		t.Fatalf("GetChatBinding(3): %+v err=%v", cb3, err)
+	}
+	uid3 := *cb3.ActiveActorUID
+	if uid3 == uid2 {
+		t.Fatalf("expected Thread Actor to be replaced when workload roles were cleared, still %s", uid2)
+	}
+	caller3, err := gwStore.ResolveActorBinding(ctx, uid3)
+	if err != nil {
+		t.Fatalf("ResolveActorBinding(uid3): %v", err)
+	}
+	if len(caller3.Roles) != 0 {
+		t.Fatalf("expected run 3 gateway roles to be empty after revocation, got %v", caller3.Roles)
+	}
+}
