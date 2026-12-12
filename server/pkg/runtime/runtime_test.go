@@ -12601,3 +12601,174 @@ func TestToolEventPersistFailureFreezesReplayCursorUntilRecovered(t *testing.T) 
 		t.Fatalf("expected exactly 1 tool_call and 1 tool_result after recovery, got tool_call=%d tool_result=%d", toolCallCount, toolResultCount)
 	}
 }
+
+func TestRecoveryPreservesOriginalTurnNumber(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var attempt atomic.Int32
+	step1Committed := make(chan struct{})
+	var step1Once sync.Once
+	holdAttempt1 := make(chan struct{})
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		n := attempt.Add(1)
+		if n == 1 {
+			for _, frame := range []*harnesspb.ServerFrame{
+				{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TextDelta{
+						TextDelta: &harnesspb.TextDelta{Delta: "Pre-restart step commentary."},
+					},
+				},
+				{
+					Seq:    2,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_StepCommit{
+						StepCommit: &harnesspb.StepCommit{StepId: "step-1"},
+					},
+				},
+			} {
+				if err := stream.Send(frame); err != nil {
+					return err
+				}
+			}
+			step1Once.Do(func() { close(step1Committed) })
+			<-holdAttempt1
+			return status.Error(codes.Unavailable, "simulated server crash after step-1 commit")
+		}
+
+		// Recovery attempt resumes after seq=2 and emits post-restart tool + completion.
+		for _, frame := range []*harnesspb.ServerFrame{
+			{
+				Seq:    3,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ToolCallStarted{
+					ToolCallStarted: &harnesspb.ToolCallStarted{
+						CallId:        "call_post_restart",
+						ToolName:      "shell",
+						ArgumentsJson: `{"cmd":"pwd"}`,
+					},
+				},
+			},
+			{
+				Seq:    4,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_ToolCallCompleted{
+					ToolCallCompleted: &harnesspb.ToolCallCompleted{
+						CallId:        "call_post_restart",
+						ResultSummary: "/workspace",
+					},
+				},
+			},
+			{
+				Seq:    5,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{
+						Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+						FinalText: "Post-restart final answer.",
+					},
+				},
+			},
+		} {
+			if frame.GetSeq() <= st.GetResumeAfterSeq() {
+				continue
+			}
+			if err := stream.Send(frame); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "check workspace",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	select {
+	case <-step1Committed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for step-1 frames")
+	}
+
+	// Wait until step-1 commentary is durably committed and last_harness_seq == 2.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var lastSeq int64
+		var turnNum int
+		_ = f.pool.QueryRow(ctx, `
+			SELECT last_harness_seq, COALESCE((payload->>'turn_num')::int, 0)
+			FROM turn_commands WHERE id = $1::uuid
+		`, cmd.ID).Scan(&lastSeq, &turnNum)
+		if lastSeq == 2 && turnNum == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for last_harness_seq=2 and turn_num=1 (got lastSeq=%d turnNum=%d)", lastSeq, turnNum)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Simulate abrupt Guild Server restart after step-1 commentary was persisted.
+	close(holdAttempt1)
+	_ = f.rt.Close()
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Assert EVERY assistant_message and tool_result event from this turn shares turn == 1.
+	rows, err := f.pool.Query(ctx, `
+		SELECT type, payload::text FROM thread_events
+		WHERE chat_id = $1::uuid AND type IN ('assistant_message', 'tool_result')
+		ORDER BY seq ASC
+	`, chat.ID)
+	if err != nil {
+		t.Fatalf("query thread_events: %v", err)
+	}
+	defer rows.Close()
+
+	var count int
+	for rows.Next() {
+		var evType, raw string
+		if err := rows.Scan(&evType, &raw); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		var doc struct {
+			Turn int `json:"turn"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		if doc.Turn != 1 {
+			t.Fatalf("expected recovered %s event to preserve turn=1, got turn=%d payload=%s", evType, doc.Turn, raw)
+		}
+		count++
+	}
+	if count < 4 {
+		t.Fatalf("expected at least 4 events (step-1 commentary, tool_call, tool_result, final reply), got %d", count)
+	}
+}

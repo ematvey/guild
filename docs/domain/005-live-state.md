@@ -60,7 +60,7 @@ Two streams reach a shown Thread:
 
 - `thread_events` carries durable PostgreSQL rows past the client's sequence number (including session restoration notices and confirmed compaction events).
 - `live_frame` carries a running Turn's streaming `StreamEvent` deltas (`delta`, `thinking_delta`, `phase`, `idle`, `done`, `error`, `tool_call_delta`, `tool_call_done`, `tool_started`, `tool_completed`, `approval_requested`, `approval_resolved`). It is never stored and is stamped with the current sequence number.
-- Hosted kagent tool calls and results are durable Thread events reconciled against the Task snapshot.
+- Hosted tool calls and results are durable Thread events persisted from the `HarnessService.RunTurn` stream and replayed across reconnects and server restarts.
 
 Both go through the Thread's ordered chain so a durable row never overtakes its own live frames. A client drops any `thread_state` older than the one it holds.
 
@@ -106,7 +106,7 @@ All navigation state is URL state. The route model (`client/src/views/thread/rou
 
 The client keeps server state in stores written only by frames. HTTP seeds fill a store only before a frame arrives; frames always win over seeds. Sign-out resets every store immediately.
 
-The only client-owned state is a pending send and composer drafts. `busy` is derived from `generating` and pending sends. While a Turn is running and no trailing work block owns the indicator, the client renders the server-reported runtime phase: `starting` remains silent for the first 5 seconds and shows `"Waiting for the agent to start"` thereafter; `recalling_memory` shows `"Recalling memory"`; `working` shows `"Agent is working"` with an elapsed timer. The Work composer submits directly to the Thread's configured kagent Agent without any model picker, displays queued inputs with **Remove** and **Stop and send** actions, enables the compact control strictly from `thread_state.compaction_available`, and displays the context meter strictly when `context_usage` carries valid active-Session occupancy (`tokens >= 0` and `context_limit > 0`).
+The only client-owned state is a pending send and composer drafts. `busy` is derived from `generating` and pending sends. While a Turn is running and no trailing work block owns the indicator, the client renders the server-reported runtime phase: `starting` remains silent for the first 5 seconds and shows `"Waiting for the agent to start"` thereafter; `recalling_memory` shows `"Recalling memory"`; `working` shows `"Agent is working"` with an elapsed timer; `compacting` indicates active compaction. The Work composer submits directly to the Thread's configured Profile (with optional Profile selection when multiple Profiles are available in Work), supports mid-turn **Steer**, displays queued inputs with **Remove** and **Stop and send** actions, enables the compact control strictly from `thread_state.compaction_available`, and displays the context meter strictly when `context_usage` carries valid active-Session occupancy (`tokens >= 0` and `context_limit > 0`).
 
 Guild names an untitled Member Thread from its first nonblank message using `GUILD_TITLE_MODEL_URL` / `GUILD_TITLE_MODEL` when configured (or derives a short label from the first message otherwise) and pushes the title over the member WebSocket. Manually renamed Threads keep their title.
 

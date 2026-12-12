@@ -7,7 +7,7 @@ Capabilities cover hosted model routing, paired-Machine Project tools, Guild Act
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
 | Provider and Guild Gateway route | An upstream model service and routing policy | Owned and configured by Guild Gateway (`cmd/guild-gateway`, separate pod set), including encrypted provider credentials, Org model aliases, spend tracking, quota enforcement, and an immutable in-RAM `atomic.Pointer` runtime config snapshot for zero-DB `/v1/*` routing | Centralized model governance isolated from Guild Server |
-| ModelConfig | A kagent model resource | Links an `AgentTemplate` to Guild Gateway's LLM endpoint | Selects the model for hosted Turns and Routines |
+| Model route | An Org model alias in Guild Gateway | Referenced by a Profile (`model_route`, or inherited from the Org default route) | Selects the model for hosted Turns, Subagents, and Routines |
 | Usage event | Token counts and spend attributed to work | Recorded authoritatively in PostgreSQL by Guild Gateway per Org, Member, Team, and model and projected for Guild Usage & Activity reporting | Spend enforcement, usage, and Activity reporting |
 | Tool | One capability an Agent can call | Built-in runtime tools, paired-Machine Project tools, Guild Actor tools, Shared Connection MCP tools, or Member personal MCP tools | Everything an Agent does outside the model |
 | Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, tool ceilings (`read`/`write`/`admin`), optional per-tool overrides, Keycloak role auth, an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus optional role gate; per-group onboarding prompts drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
@@ -19,11 +19,9 @@ Capabilities cover hosted model routing, paired-Machine Project tools, Guild Act
 
 ## Models and Guild Gateway
 
-Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and separate pod set within the Guild deployment. It owns the **Hosted LLM Gateway** (OpenAI-compatible `/v1/models`, `/v1/chat/completions`, `/v1/responses` and Anthropic-compatible `/v1/messages`), upstream provider API keys, Org model aliases, streaming, spend limits, and authoritative PostgreSQL usage and cost accounting. kagent Agents (via `ModelConfig`), Guild title/judge helpers, and external OIDC/API-key clients route model traffic through Guild Gateway. Guild's Usage UI reads those PostgreSQL aggregates, keeping unknown token counts distinct from zero.
+Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and separate pod set within the Guild deployment. It owns the **Hosted LLM Gateway** (OpenAI-compatible `/v1/models`, `/v1/chat/completions`, `/v1/responses` and Anthropic-compatible `/v1/messages`), upstream provider API keys, Org model aliases, streaming, spend limits, and authoritative PostgreSQL usage and cost accounting. Hosted Substrate Actors (via their Profile's model route), Guild title/judge helpers, and external OIDC/API-key clients route model traffic through Guild Gateway. Guild's Usage UI reads those PostgreSQL aggregates, keeping unknown token counts distinct from zero.
 
 **In-RAM Runtime Config Cache:** `guild-gateway` caches all Integrations, priority-ordered Shared Connections (with decrypted secrets), and LLM providers/routes in an immutable `atomic.Pointer` RAM snapshot with periodic background refresh plus immediate write-through invalidation on admin mutations, so `/mcp` and `/v1/*` hot paths do not query PostgreSQL for configuration.
-
-Agent Gateway stays slim for kagent A2A/gRPC admission and Hindsight MCP lifecycle gating; Guild Gateway owns model routing, spend accounting, and Integration tool provisioning.
 
 ## Paired-Machine Project Tools
 
@@ -47,7 +45,7 @@ Hosted Agents call Guild-owned capabilities through `/api/v1/internal/guild-tool
 
 ## Integrations and Tool Gateway (`cmd/guild-gateway`)
 
-Guild Gateway (`cmd/guild-gateway`) is the single Tool Gateway and Integrations runtime for both hosted kagent Agents (via its Substrate Actor MCP listener, verifying `ActorJWT` directly via kagent `ResolveAgentIdentity` + `kagent_identity.session_owner`) and external MCP clients such as IDEs and CLIs (via its direct OIDC MCP listener, authenticated against the Org's Keycloak OIDC realm). Guild Gateway uses its own encryption key (`GATEWAY_MASTER_KEY_HEX`) and database role so Guild Server never holds connector secrets, provider API keys, or Member credentials.
+Guild Gateway (`cmd/guild-gateway`) is the single Tool Gateway and Integrations runtime for both hosted Substrate Actors (via its Substrate Actor MCP listener, verifying ES256 `ActorJWT` directly against `actor_bindings` and live `users` roles) and external MCP clients such as IDEs and CLIs (via its direct OIDC MCP listener, authenticated strictly by `(oidc_issuer, oidc_subject)` against the Org's Keycloak OIDC realm). Guild Gateway uses its own encryption key (`GATEWAY_MASTER_KEY_HEX`) and database role so Guild Server never holds connector secrets, provider API keys, or Member credentials.
 
 An Integration uses a built-in manifest, an imported MCP catalog definition (including vendor remote and self-hosted containerized entries from `obot-platform/mcp-catalog`, explicitly excluding third-party vendor-hosted cloud proxies), or an approved registry bundle naming an MCP server. Guild Gateway discovers its Tools live, enforces SSRF validation on upstream URLs, and tracks each Tool's class (`read`, `write`, or `admin`).
 
@@ -149,7 +147,7 @@ An App is an HTML bundle with declared live data functions published by an Agent
 
 | Rejected | Reason |
 | --- | --- |
-| A Member model picker per Thread | The model belongs to the Agent's `ModelConfig` routed through Guild Gateway |
+| A Member model picker per Thread | The model route belongs to the Profile (or Org default route) configured in Guild Gateway |
 | Generated UI executing tools directly from a block | Tool calls must pass through Turn execution, Approvals, and exec policy |
 | Apps calling `write`, `admin`, or confirmation-gated Tools | Apps must not rely on tool confirmation dialogs; restricting Apps strictly to safe read-only tools keeps App execution predictable and non-destructive |
 | An App calling arbitrary tools or acting as its author | Data functions fix the tool and argument template and always run under the viewer's own reach |

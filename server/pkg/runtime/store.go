@@ -1845,6 +1845,7 @@ type runtimeTurnPayload struct {
 	OIDCRoles      []string                `json:"oidc_roles,omitempty"`
 	HooksAdmitted  bool                    `json:"hooks_admitted,omitempty"`
 	MemoryContext  string                  `json:"memory_context,omitempty"`
+	TurnNum        int                     `json:"turn_num,omitempty"`
 	Usage          *UsageCheckpoint        `json:"usage,omitempty"`
 }
 
@@ -2158,6 +2159,7 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 		cmd.OIDCRoles = p.OIDCRoles
 		cmd.HooksAdmitted = p.HooksAdmitted
 		cmd.MemoryContext = p.MemoryContext
+		cmd.TurnNum = p.TurnNum
 		cmd.Usage = p.Usage
 
 		if len(projectCtxBytes) > 0 {
@@ -2267,6 +2269,20 @@ func (s *Store) MarkTurnHooksAdmitted(ctx context.Context, commandID, memoryCont
 	return err
 }
 
+// SetTurnNumber durably records the allocated turn number on turn_commands.payload so
+// restart recovery reuses the original turn number for post-restart step, tool, and final events.
+func (s *Store) SetTurnNumber(ctx context.Context, commandID string, turnNum int) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) || turnNum <= 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('turn_num', $2::int)
+		WHERE id = $1::uuid
+	`, commandID, turnNum)
+	return err
+}
+
 // IsTurnStopRequested reports whether commandID has stop_requested = true in PostgreSQL.
 func (s *Store) IsTurnStopRequested(ctx context.Context, commandID string) (bool, error) {
 	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
@@ -2319,6 +2335,7 @@ func (s *Store) RequestStopTurn(ctx context.Context, chatID string) (*AdmittedTu
 			cmd.Unattended = p.Unattended
 			cmd.HooksAdmitted = p.HooksAdmitted
 			cmd.MemoryContext = p.MemoryContext
+			cmd.TurnNum = p.TurnNum
 			cmd.Usage = p.Usage
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -2390,6 +2407,7 @@ func (s *Store) MarkStopAndSendTurn(ctx context.Context, chatID, messageID strin
 			cmd.Unattended = p.Unattended
 			cmd.HooksAdmitted = p.HooksAdmitted
 			cmd.MemoryContext = p.MemoryContext
+			cmd.TurnNum = p.TurnNum
 			cmd.Usage = p.Usage
 			running = &cmd
 		} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -2460,6 +2478,7 @@ func (s *Store) ActiveRunningTurns(ctx context.Context, chatID string) ([]Admitt
 		cmd.OIDCRoles = p.OIDCRoles
 		cmd.HooksAdmitted = p.HooksAdmitted
 		cmd.MemoryContext = p.MemoryContext
+		cmd.TurnNum = p.TurnNum
 		cmd.Usage = p.Usage
 		out = append(out, cmd)
 	}

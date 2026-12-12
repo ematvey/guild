@@ -2218,9 +2218,17 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	if cmd.Kind == "user_message" || cmd.Kind == "headless_run" {
 		r.persistUserMessage(turnCtx, cmd, attachments)
 	}
-	// Allocate turnNum ONCE per turn so intermediate step/tool events and final settled
-	// assistant_message share the exact same turn number.
-	turnNum := r.nextTurnNumber(turnCtx, cmd.ChatID)
+	// Allocate turnNum ONCE per turn and persist it on turn_commands.payload before
+	// emitting any step/tool event so recovery after a restart reuses the original
+	// turn number instead of splitting one turn into two in Work UI.
+	turnNum := cmd.TurnNum
+	if turnNum <= 0 {
+		turnNum = r.nextTurnNumber(turnCtx, cmd.ChatID)
+		cmd.TurnNum = turnNum
+		if r.store != nil {
+			_ = r.store.SetTurnNumber(turnCtx, cmd.ID, turnNum)
+		}
+	}
 
 	preStreamCancelled := func() bool {
 		return turn.cancelRequested.Load() || turnCtx.Err() != nil
@@ -4178,7 +4186,11 @@ func (r *Runtime) settleTurnWithStart(
 ) bool {
 	resultEventID := RuntimeEventID("result:" + cmd.ID)
 	if turnNum <= 0 {
-		turnNum = r.nextTurnNumber(ctx, cmd.ChatID)
+		if cmd.TurnNum > 0 {
+			turnNum = cmd.TurnNum
+		} else {
+			turnNum = r.nextTurnNumber(ctx, cmd.ChatID)
+		}
 	}
 	profileID := ""
 	if profile != nil {

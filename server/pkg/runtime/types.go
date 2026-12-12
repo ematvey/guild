@@ -503,6 +503,7 @@ type AdmittedTurn struct {
 	OIDCRoles      []string
 	HooksAdmitted  bool
 	MemoryContext  string
+	TurnNum        int
 	Usage          *UsageCheckpoint
 }
 

@@ -1,85 +1,90 @@
 # 003 Execution
 
-Guild admits Member requests and Routine occurrences, manages durable queues and schedules in PostgreSQL, and projects execution results into Threads (`chats`), Runs (`agent_runs` keyed by `org_id`, `chat_id`, and `kagent_agent`), Activity, and Routine history. kagent executes hosted Turns and owns their runtime Sessions.
+Guild admits Member requests, headless API runs, and Routine occurrences, manages durable queues and schedules in PostgreSQL, provisions and reconciles isolated **Substrate Actor** sandboxes directly through `pkg/substrate`, and streams hosted Turns over the `HarnessService` gRPC contract (`RunTurn`, `ConfigureSession`, `CompactSession`, `GetCapabilities`, `ResumeStream`). Execution outcomes project into Threads (`chats`), Runs (`agent_runs` keyed by `org_id`, `chat_id`, `profile_id`, and `actor_uid`), Activity, subagent trees, and Routine history.
 
-## Target Agents and Managed Provisioning
+## Harnesses and Execution Profiles
 
-Control Center configures two separate kagent Agent targets for the organization:
+Control Center manages two decoupled runtime registries stored in PostgreSQL and pushed live over the Control Center WebSocket:
 
-- **Thread target Agent:** the default kagent Agent used for new Member Threads (falling back to `GUILD_KAGENT_PERSONAL_AGENT` when unset). In default mode, Members start Threads directly without an Agent picker.
-- **Routine target Agent:** the kagent Agent used to execute scheduled and manual Routine occurrences, configured independently from the Thread target Agent.
+- **Harnesses (`harnesses`):** Immutable runtime container definitions (built-in `guild-general` and `prime-v2`, plus org-scoped custom harnesses) specifying the container image, default CPU/memory sizing, idle-suspension timeout, enabled flag, and discovered `HarnessService` capabilities (`supports_thinking`, `supports_compaction`, `supports_steering`, `supports_approvals`, `supports_ask_user`, `supports_subagents`, `context_window_tokens`). Org-scoped updates cannot mutate global built-in or other organizations' Harnesses.
+- **Profiles (`profiles`):** Org-scoped agent configurations binding a Harness, model route (or blank to inherit the org's default Guild Gateway model route), base system prompt, MCP tool policy (`mode`, `integrations`, `tool_allowlist`, `tool_denylist`, `approval_required_tools`, `include_history_tools`, `include_app_tools`), egress profile, lifecycle hooks (inheriting org defaults when `hooks_config` is `null`), subagent policy (`max_depth`, `max_concurrent`, `max_total_per_turn`, approval routing), `allowed_roles`, and `available_in_work`.
+- **Organization defaults:** Control Center designates separate default Thread (`is_default_thread`) and default Routine (`is_default_routine`) Profiles. Guild enforces the resolved Profile's `allowed_roles` on thread creation, interactive Turn submission, headless run submission, and unattended Routine execution against the caller's or owner's current live roles.
 
-The managed hosted Assistant uses a Guild-owned kagent `AgentTemplate` and `Agent`. The installation supplies an existing `Harness` and `ModelConfig` as provisioning defaults. When `managedAgent.gateway` is configured, Guild attaches its managed MCP servers (`machine-tools`, `machine-tools-write`, `guild-tools`, `personal-mcp`), its `hosted-files` `EgressPolicy`, and any configured organization MCP endpoint. kagent owns compilation and Session revision pinning. Guild provisions the primary managed Assistant if absent and applies Control Center edits only to Guild-provisioned resources (names matching `<release>-managed` or `<release>-managed-*` with a matching `guild.dev/managed-agent` annotation), enforced by a Kubernetes `ValidatingAdmissionPolicy`. External kagent Agents appear read-only in Control Center. See [Harness authoring](../harnesses.md) for image builds and runtime extension contracts.
+## Admitting a Turn, Queue Control, Steering, and Headless Runs
 
-## Admitting a Turn and Queue Control
-
-A Member submits a message to a Thread via `POST /api/v1/threads/:id/turns`. Guild validates ownership and persists a durable `TurnCommand` in PostgreSQL under an idempotent message ID. Submitting the same ID and request material returns the existing admission; reusing the ID with different material fails. Only one hosted Turn runs at a time per Thread.
+A Member submits a message to a Thread via `POST /api/v1/threads/:id/turns`. Guild validates ownership and Profile authorization and persists a durable `TurnCommand` in PostgreSQL (`turn_commands`) under an idempotent message ID. Submitting the same ID and request material returns the existing admission; reusing the ID with different material fails. Only one hosted Turn runs at a time per Thread.
 
 When a Thread is busy:
 
-- **Queue (`send_mode: "queue"`):** Accepted messages stay visible in FIFO arrival order in `thread_state.queue` across admission. As each active Task settles, Guild admits the next queued command automatically. Server startup restores pending queues from PostgreSQL.
+- **Queue (`send_mode: "queue"`):** Accepted messages stay visible in FIFO arrival order in `thread_state.queue`. As each active Turn settles, Guild admits the next queued command automatically. Server startup restores pending queues from PostgreSQL.
 - **Remove (`DELETE /api/v1/threads/:id/pending/:messageId`):** Withdraws a waiting queued input before placement.
-- **Stop and send (`send_mode: "stop_and_send"` or `POST /api/v1/threads/:id/pending/:messageId/stop-and-send`):** Cancels the active kagent Task, awaits terminal settlement, and submits the selected input once in the same kagent Session.
+- **Stop and send (`send_mode: "stop_and_send"` or `POST /api/v1/threads/:id/pending/:messageId/stop-and-send`):** Marks the running command for cancellation, cancels only that targeted active Turn and its active subagents, awaits terminal settlement, and dispatches the replacement input once. Deduplicated retries never cancel the replacement Turn.
+- **Mid-turn steering (`POST /api/v1/threads/:id/steer`, `POST /api/v1/runs/:id/steer`, `POST /api/v1/subagents/:id/steer`):** Sends a `SteerTurn` frame on the active `RunTurn` stream, journals the steering guidance as a durable `user_message` event in `thread_events`, and broadcasts `guild_thread_committed` to all connected clients.
+- **Headless Runs (`POST /api/v1/runs`, `GET /api/v1/runs/:id`, `GET /api/v1/runs/:id/events`, `POST /api/v1/runs/:id/{cancel,steer}`):** Accepts browser sessions, personal API keys, org API keys (mapped to an isolated workload user identity), and Keycloak human/workload JWTs. Live SSE streams support `Last-Event-ID` replay, evict lagging subscribers on overflow so clients reconnect and replay, and emit explicit `resync` + reconstructed terminal events when in-memory replay is unavailable.
 
-## Per-Turn Dynamic System Instructions (`{{GUILD_INSTRUCTIONS}}`)
+## Substrate Actor Provisioning, Identity, and Sandbox Isolation
 
-On each Turn admission, Guild dynamically assembles per-Turn system instructions without mutating shared `AgentTemplate` state:
+Each hosted Thread or subagent runs inside an isolated **Substrate Actor** sandbox provisioned directly by Guild Runtime via Substrate's gRPC API and dialed over `atenet-router`:
 
-- **Generated UI guidance:** When Generated UI is enabled, Guild injects OpenUI fence grammar and component guidance automatically.
-- **Automatic Skills discovery and injection:** Guild includes relevant Skills guidance and the Member's installed/available Skill catalog context.
-- **Project `AGENTS.md`:** When the Thread is bound to a paired-Machine Project, Guild reads and attaches the Project's `AGENTS.md` instructions alongside the captured Project and Machine binding.
+- **Durable Actor binding (`actor_bindings`):** Inside the provisioning callback—before egress activation or Actor resume—Guild persists the Actor's `actor_uid` mapped to `(org_id, user_id, chat_id, profile_id, subagent_run_id, tool_allowlist, tool_denylist)`. Both Guild Gateway and Guild Server verify Substrate ES256 Actor JWTs directly against `actor_bindings` and live `users` roles; user OIDC tokens, LLM provider keys, org connector secrets, and personal credentials never enter the sandbox.
+- **Persistent vs. ephemeral Actors:** Ordinary Threads reuse their persistent Substrate Actor across Turns, suspending automatically after the Harness's configured idle timeout. Unattended Routine Turns targeting a different Profile than the delivery Thread's bound Profile and all child subagents run in ephemeral command-scoped Actors whose bindings are revoked and Actors deleted upon settlement.
+- **Configuration reconciliation:** Before reusing a Thread's persistent Actor, Runtime compares the template spec, Profile binding, MCP allowlist/denylist, and canonical egress policy hash; any drift tears down and reprovisions the Actor (flushing `on_session_end` hooks first). Transient `GetActor` lookup errors fail the Turn cleanly without revoking or detaching a healthy Actor binding.
+- **Pre-stream cancellation:** While a Turn is in pre-stream setup (Actor provisioning, `ConfigureSession`, or recall hooks), `Stop`/`CancelRun` cancels the Turn context immediately without waiting for `CancelGracePeriod` and settles the Turn as `cancelled` without sending `StartTurn`.
 
-Guild passes these instructions in A2A `Message.Metadata` under `https://guild.dev/extensions/turn-instructions/v1`. Compatible Harnesses substitute `{{GUILD_INSTRUCTIONS}}` in the `AgentTemplate` system prompt strictly within that Turn's invocation context (and strip the placeholder when empty so the literal token never reaches the model). Dynamic instructions are never injected as user messages.
+## Per-Turn Dynamic Instructions (`{{GUILD_INSTRUCTIONS}}`) and Lifecycle Hooks
 
-## Observing a Task, Session Restoration, and Thread History Tools
+Before opening a Turn's `RunTurn` stream, Guild runs configured or inherited org-level MCP lifecycle hooks (`on_session_start` on first turn or restored session, `before_turn` on subsequent turns) and dynamically assembles per-Turn instructions without mutating shared Profile state:
 
-Guild sends each admitted message once through the shared Agent Gateway using the Member's fresh signed OIDC ID token (`Authorization: Bearer`). When a cached ID token is missing or nearing expiry, Guild refreshes it via Keycloak under a single-flight lock and requires reauthentication if refused. The Gateway verifies the ID token, strips it before forwarding so admission credentials never enter the sandbox or MCP traffic, and binds the kagent Session to the canonical issuer-qualified principal (`human|<issuer>|<sub>`). Guild synchronizes generated and manually edited Thread titles to the linked kagent Session.
+- **Lifecycle hooks:** Recall hooks execute in order with bounded per-hook timeouts and a 32 KiB combined recall text budget; exhausting the recall text budget stops appending text while still executing remaining configured hooks so fail-closed (`fail_open: false`) admission gates are never bypassed. Once recall hooks succeed, Guild atomically persists `hooks_admitted: true` and `memory_context` on `turn_commands.payload` before sending `StartTurn`.
+- **Dynamic instruction assembly:** Guild combines Generated UI (`openui`) guidance (when enabled), Skill catalog discovery, paired-Machine Project `AGENTS.md` instructions, and recalled memory context, passing them in `StartTurn.turn_instructions`. Compatible Harnesses substitute `{{GUILD_INSTRUCTIONS}}` strictly within that Turn's context and strip the placeholder when empty.
+- **Retain hooks:** After successful settlement (`after_turn`) or Actor replacement (`on_session_end`), Guild asynchronously invokes configured retain hooks.
 
-Guild observes the Task stream over A2A SSE and reconciles against the kagent Task snapshot on reconnects and server restarts:
+## Streaming, Checkpointing, Usage Attribution, and Crash Recovery
 
-- Live runtime phase transitions (`starting`, `recalling_memory`, `working`) stream from Task admission and A2A `TaskStatusUpdateEvent` metadata (`guild.dev/phase`) into `live_frame` and `thread_state`.
-- Live text artifacts are assembled by artifact ID; pre-tool commentary and thinking persist as separate durable step `assistant_message` events ordered before each tool round so only the post-tool answer becomes the final visible reply.
-- Harnesses labeled `guild.dev/thinking: "true"` and implementing `https://guild.dev/extensions/thinking/v1` emit streaming thinking parts that project separately through live `thinking_delta` frames and durable `reasoning` blocks; Harnesses without that label suppress thinking projection.
-- Context occupancy metadata (`https://guild.dev/extensions/context-occupancy/v1`) reports the active Session's last-request `occupied_tokens` and `context_limit`, driving the Thread context meter and clearing on compaction or Session replacement.
-- Reported Task token usage (`https://kagent.dev/extensions/usage/v1`) persists directly in PostgreSQL for Usage and Activity reporting.
-- If Guild loses an admission response, startup recovery searches kagent Task history for the exact Member message ID under the same principal and reattaches rather than resending the model request.
+Guild configures each Actor via idempotent `ConfigureSession` (passing the resolved model route, MCP server entries with propagated `approval_required_tools`, allowlists/denylists, and trace metadata including `x-guild-run-id`) and streams execution over bidirectional `HarnessService.RunTurn`:
 
-**Session restoration and history access:** When a Thread's linked kagent Session is missing or replaced, Guild opens a fresh kagent Session and records one durable `"Session was restored from transcript"` event in `thread_events`. Agents access complete durable Thread history across Session boundaries using the `thread_history` and `thread_search` tools served on `/api/v1/internal/guild-tools`.
+- **Live projection & step durability:** Runtime projects `PhaseChanged` (`starting`, `recalling_memory`, `working`, `compacting`), `TextDelta`, and `ThinkingDelta` (gated by Harness `supports_thinking`) into `live_frame` and SSE streams. Pre-tool commentary/thinking (`StepCommit`), `ToolCallStarted`, and `ToolCallCompleted` persist as durable `thread_events` sharing the Turn's durably persisted `turn_num`.
+- **Replay cursor safety:** Durable transcript events (`StepCommit`, `ToolCallStarted`, `ToolCallCompleted`, `CompactionCompleted`) and control frames (`ApprovalRequest`, `AskUserRequest`, `SpawnSubagentRequest`) advance `turn_commands.last_harness_seq` only after durable PostgreSQL persistence succeeds (freezing the replay cursor if persistence fails). `UsageReport` persists accumulated usage into `turn_commands.payload.usage` with a separate `usage_seq` deduplication watermark without advancing `last_harness_seq` past uncommitted text or thinking deltas. `TurnCompleted` advances `last_harness_seq` atomically inside the settlement transaction (`thread_events`, `agent_runs`, `usage_events`, and `FinishCommand`), retrying transient database conflicts and leaving the command recoverable if settlement fails.
+- **Usage attribution:** `x-guild-run-id` propagates from Runtime through the Harness to Guild Gateway so delayed gateway usage writes bind strictly to the issuing `agent_runs` row and deduplicate against Runtime's fallback accounting without double-counting.
+- **Harness & server crash recovery:** Harnesses write a durable in-progress turn checkpoint before invoking models or tools so a harness pod crash mid-turn fails closed (`turn_interrupted_by_restart`) instead of replaying side-effecting tool calls. On Guild Server restart, `Recover` fails orphaned child subagents (destroying their Substrate Actors and delivering failures to recovering parents or enqueueing durable async wakeups for settled parents), reattaches running Turns with `resume_after_seq`, reconciles missed `user_message` events, restores `turn_num` and `memory_context`, replays pending or resolved HITL approvals/questions, resumes queued Threads, and restores idle-suspension timers.
+- **Session restoration and history access:** When a Thread's persistent Actor is missing or replaced and history already exists, Guild records one durable `"Session was restored from transcript"` event in `thread_events`. Agents read complete durable history across Actor boundaries via `thread_history` and `thread_search` on `/api/v1/internal/guild-tools`.
 
-## Verified Manual Compaction
+## Auto-Compaction and Verified Manual Compaction
 
-Manual compaction (`POST /api/v1/threads/:id/compact`) is available (`compaction_available: true` in `thread_state`) only when the active Session's kagent `Harness` carries a recognized `guild.dev/compaction-command` annotation (for example, `"/compact"`).
+- **Proactive auto-compaction & overflow recovery:** `guild-harness-general` monitors context occupancy before each model step, automatically compacting conversation history when occupancy reaches the model's reserve threshold and retrying once after aggressive compaction on provider context-overflow errors. Compaction preserves recent turns verbatim (`keepRecentTokens`), splits strictly at safe user/tool-pair boundaries without orphaned tool results, and persists a durable `compaction` event on `CompactionCompleted`.
+- **Manual compaction (`POST /api/v1/threads/:id/compact`):** Available (`compaction_available: true`) when the active Harness declares `supports_compaction`. Runtime tracks active compaction per Thread, rejects concurrent compaction attempts with `409 Conflict`, broadcasts live `compacting: true/false` state to connected clients, invokes `HarnessService.CompactSession`, propagates failed or truncated outcomes as errors, persists a durable `compaction` event only when confirmed (`compacted: true`), and updates context occupancy.
 
-On request, Guild revalidates the Harness annotation on the server, sends the literal configured command unchanged in the same kagent Session with `https://guild.dev/extensions/manual-compaction/v1` metadata (skipping normal prompt enrichment), and awaits the terminal Task outcome. Guild persists a durable Thread compaction event and resets context occupancy only when the runtime confirms `compacted: true`.
+## Native Subagents
+
+Profiles may enable native subagent delegation (`SpawnSubagentRequest`) in `sync` or `async` mode:
+
+- **Atomic quota reservation:** Guild reserves `subagent_runs` under a root-chat PostgreSQL advisory lock (`max_depth`, `max_concurrent`, `max_total_per_turn` counted recursively across nested spawns).
+- **Inherited isolation & narrowed policy:** Child subagents run in ephemeral Substrate Actors with inherited Machine bindings, pattern-aware narrowed tool allowlists (preserving explicitly qualified `slug:tool` patterns), unioned tool denylists, and `on_session_start` recall hooks.
+- **Ledger & delivery:** Child executions project into `agent_runs` and live `subagent_tree` WebSocket frames. Sync children bubble interactive approvals to the parent Thread (when configured) and return terminal `SubagentUpdate` frames to the waiting parent; async children deliver live updates only when acknowledged as consumed by the parent Harness and otherwise commit `delivered_at` and a parent `subagent_result` wakeup Turn atomically via `DeliverAsyncSubagentWakeup`.
 
 ## Tools, Paired-Machine Projects, and Approvals
 
-Hosted Actors reach Guild extensions through Agent Gateway internal routes, each authenticated with dedicated Substrate Actor JWT audiences verified via kagent's `AgentIdentityService`:
+Hosted Actors reach Guild extensions through Guild Gateway and Guild Server internal routes authenticated with dedicated Substrate Actor JWT audiences:
 
-- **Paired-Machine Project tools (`/api/v1/internal/machine-tools`):** Exposes `project_status`, `project_read`, `project_write`, `project_edit`, and `project_exec` scoped strictly to the bound Project root on the Thread owner's paired Machine:
-  - `project_read` supports paged text reads and exact-byte/binary reads (`fs.read_raw_v1`), rejecting symlinks that escape the Project root.
-  - `project_write` supports UTF-8 and binary transfer (staging binary payloads as Thread tool artifacts fetched by the Machine via `fs.fetch_v1`) and requires an exact-call approval claim.
-  - `project_edit` applies targeted edits inside the Project root and requires an exact-call approval claim.
-  - `project_exec` executes commands in the Project working directory when `GUILD_ALLOW_SHELL_TOOLS=1`, passing the static policy in `server/assets/exec_policy_base.rules` and claiming an exact-call approval before dispatch.
-- **Guild Actor tools (`/api/v1/internal/guild-tools`):** Exposes `thread_history`, `thread_search`, App tools (`list_apps`, `read_app`, `publish_app`, `set_app_access`, `call_app`), and Skill tools (`read_skill`, search, install, `push_skill`).
-- **Member-filtered personal MCP (`/api/v1/internal/personal-mcp`):** Aggregates only the active Thread owner's enabled personal MCP connections.
-- **Hosted Thread files (`/api/v1/internal/hosted-files`):** Lists current and earlier Thread files, streams original attachment bytes, and accepts Agent output uploads even on file-less turns.
+- **Guild Gateway MCP (`/mcp/*`):** Serves curated org Shared Connections and per-user OAuth/personal connections under the Actor's Keycloak role reach, Profile allowlist/denylist, and server-side `always_ask` enforcement.
+- **Paired-Machine Project tools (`/api/v1/internal/machine-tools`):** Exposes `project_status`, `project_read`, `project_write`, `project_edit`, and `project_exec` scoped strictly to the bound Project root on the Thread owner's paired Machine, enforcing `server/assets/exec_policy_base.rules` and exact-call approval claims.
+- **Guild Actor tools (`/api/v1/internal/guild-tools`):** Exposes `thread_history`/`thread_search` (gated by `include_history_tools`), App tools (gated by `include_app_tools`), and Skill tools under the Member's live role.
+- **Member-filtered personal MCP (`/api/v1/internal/personal-mcp`) & Hosted Thread files (`/api/v1/internal/hosted-files`):** Serves the Member's custom personal MCP servers and Thread attachment listing, streaming, and output uploads.
 
-Interactive approvals and `ask_user` questions pause the active kagent Task through kagent's HITL extension (`https://kagent.dev/extensions/hitl/v1`). Guild journals the Member's approval decision or question answers in the Thread and resumes the same Task.
+Interactive `ApprovalRequest` and `AskUserRequest` frames flow directly over `HarnessService.RunTurn`. Approval IDs are namespaced by originating Turn (`runtime:<turnID>:<approvalID>`), evaluated against static exec rules, Thread approval mode (`ask`, `approve_for_me`, `full_access`), and exact-call `dispatch_approvals` receipts derived strictly from authoritative settled PostgreSQL decisions. Unattended runs evaluate `full_access` and `approve_for_me` judge policies and auto-deny calls that still require human confirmation.
 
 ## Routines
 
-Routines are Member-owned recurring cron schedules managed through `/api/v1/routines` (`create`, `view`, `edit`, `pause`, `resume`, `run now`, `delete`). Each Routine stores its owner, prompt, cron expression, timezone, paused state, consecutive failure count, and linked delivery Thread in PostgreSQL.
+Routines are Member-owned recurring cron schedules managed through `/api/v1/routines` (`create`, `view`, `edit`, `pause`, `resume`, `run now`, `delete`). Each Routine stores its owner, prompt, optional Profile override, cron expression, timezone, paused state, consecutive failure count, and linked delivery Thread in PostgreSQL.
 
-Guild's durable Routine scheduler claims due occurrences in PostgreSQL using `FOR UPDATE SKIP LOCKED` and dispatches each occurrence once under a stable occurrence ID to the Control Center's configured Routine kagent Agent, acting for the Routine's owner:
+Guild's durable Routine scheduler claims due occurrences in PostgreSQL using `FOR UPDATE SKIP LOCKED`, verifies the Routine owner's current live roles against the resolved Routine Profile's `allowed_roles`, and dispatches each occurrence once under a stable occurrence ID through Guild Runtime:
 
-- **Delivery:** Successful output delivers directly to the Routine's linked Guild Thread (or a new Thread when configured) and records a Run and Occurrence in PostgreSQL.
-- **Unattended approval handling:** Any approval-required tool call during a Routine run is automatically denied and the denial is returned to the runtime.
+- **Delivery:** Output delivers directly into the Routine's linked Guild Thread (or a new Thread when configured) and records a Run and Occurrence in PostgreSQL.
 - **Failure notice and auto-pause:** A terminal failure records the failed Run and posts one failure notice in the delivery Thread. Three consecutive failed scheduled runs automatically pause the Routine until the Member resumes it.
 - **Manual execution:** `POST /api/v1/routines/:id/run` creates an immediate occurrence using the same execution and delivery pipeline.
 
 ## Memory and Files
 
-A hosted Agent can opt into lifecycle hooks through a compatible Harness declaring `lifecycle.agent.dev/hooks: v1` and `KAGENT_LIFECYCLE_MCP`. The first-prompt hook recalls relevant memory through Hindsight on Agent Gateway, and the successful-turn hook runs after kagent commits the completed Task to retain bounded excerpts under the canonical principal bank.
+Memory recall and retention run through Profile-configured or org-inherited MCP lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_session_end`), backed by Hindsight or any compatible MCP memory endpoint scoped to the Org, Profile, and Member principal.
 
 A paired Project's working files stay on its Machine. Thread attachments (documents, images, and audio MIME types up to 64 MiB) live in S3-compatible object storage under Thread authorization. Hosted Threads supply current-turn attachments automatically, keep earlier Thread files accessible via `/api/v1/internal/hosted-files`, and provide an upload URL so Agents can deliver output files on any turn, including turns with no input files.
