@@ -363,6 +363,12 @@ pub enum WsServerMsg {
         role_prefix: String,
         integrations: Vec<serde_json::Value>,
     },
+    /// Sanitized Hosted LLM Gateway providers and model routes pushed to Control
+    /// Center admins. Daemons tag-peek and ignore it.
+    AdminLlmConfig {
+        providers: Vec<serde_json::Value>,
+        routes: Vec<serde_json::Value>,
+    },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.
     /// Daemons tag-peek and ignore it.

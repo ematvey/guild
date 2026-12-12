@@ -27,6 +27,10 @@ var reIntegrationSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // org-level integration configuration, shared connections, priorities, or probe results change.
 const NotifyChannelAdminIntegrations = "guild_admin_integrations"
 
+// NotifyChannelAdminLLMConfig is the PostgreSQL NOTIFY channel emitted whenever
+// org-level Hosted LLM Gateway providers or model routes change.
+const NotifyChannelAdminLLMConfig = "guild_admin_llm_config"
+
 func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, action string) error {
 	if exec == nil || strings.TrimSpace(orgID) == "" {
 		return nil
@@ -40,6 +44,21 @@ func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, 
 		return err
 	}
 	return db.Notify(ctx, exec, NotifyChannelAdminIntegrations, string(payload))
+}
+
+func notifyAdminLLMConfig(ctx context.Context, exec db.Querier, orgID, target, action string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"org_id": orgID,
+		"target": target,
+		"action": action,
+	})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, NotifyChannelAdminLLMConfig, string(payload))
 }
 
 // Store persists Guild Gateway integrations, isolated secrets, per-user OAuth connections,
@@ -2295,6 +2314,9 @@ func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requi
 		}
 	}
 
+	if err := notifyAdminIntegrations(ctx, tx, orgID, "", "set_team_onboarding"); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -2748,7 +2770,12 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 		}
 	}
 	id := uuid.NewString()
-	_, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
 		INSERT INTO provider_keys (id, org_id, name, provider, protocol, base_url, encrypted_key, updated_at)
 		VALUES ($1::uuid, $2::uuid, $3, $3, $4, $5, $6, now())
 		ON CONFLICT (org_id, provider) DO UPDATE SET
@@ -2757,8 +2784,13 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 			base_url = EXCLUDED.base_url,
 			encrypted_key = CASE WHEN EXCLUDED.encrypted_key <> '' THEN EXCLUDED.encrypted_key ELSE provider_keys.encrypted_key END,
 			updated_at = now()
-	`, id, orgID, provider, protocol, baseURL, encKey)
-	if err != nil {
+	`, id, orgID, provider, protocol, baseURL, encKey); err != nil {
+		return nil, err
+	}
+	if err := notifyAdminLLMConfig(ctx, tx, orgID, provider, "upsert_provider"); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -2776,11 +2808,22 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 
 // DeleteProvider removes an LLM provider.
 func (s *Store) DeleteProvider(ctx context.Context, orgID, provider string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM provider_keys WHERE org_id = $1::uuid AND provider = $2`, orgID, provider)
-	if err == nil {
-		_ = s.RefreshCache(ctx)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM provider_keys WHERE org_id = $1::uuid AND provider = $2`, orgID, provider); err != nil {
+		return err
+	}
+	if err := notifyAdminLLMConfig(ctx, tx, orgID, provider, "delete_provider"); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	_ = s.RefreshCache(ctx)
+	return nil
 }
 
 // ResolveProvider fetches a provider's protocol, baseURL, and decrypted API key inside guild-gateway.
@@ -2942,11 +2985,19 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 		if tag.RowsAffected() == 0 {
 			return nil, fmt.Errorf("original model route %q not found", origModel)
 		}
+		if err := notifyAdminLLMConfig(ctx, tx, r.OrgID, r.Model, "upsert_route"); err != nil {
+			return nil, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
 	} else {
-		_, err := s.pool.Exec(ctx, `
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO model_routes (
 				org_id, model, alias, upstream_model, provider, enabled,
 				context_window, price_per_mtok_in_usd, price_per_mtok_out_usd, monthly_spend_limit_usd,
@@ -2968,8 +3019,13 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 				temperature = EXCLUDED.temperature
 		`, r.OrgID, r.Model, r.Alias, r.UpstreamModel, r.Provider, r.Enabled,
 			r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
-			r.Reasoning, r.Modalities, maxOutParam, tempParam)
-		if err != nil {
+			r.Reasoning, r.Modalities, maxOutParam, tempParam); err != nil {
+			return nil, err
+		}
+		if err := notifyAdminLLMConfig(ctx, tx, r.OrgID, r.Model, "upsert_route"); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -2979,11 +3035,22 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 
 // DeleteModelRoute removes a model route.
 func (s *Store) DeleteModelRoute(ctx context.Context, orgID, model string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM model_routes WHERE org_id = $1::uuid AND model = $2`, orgID, model)
-	if err == nil {
-		_ = s.RefreshCache(ctx)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM model_routes WHERE org_id = $1::uuid AND model = $2`, orgID, model); err != nil {
+		return err
+	}
+	if err := notifyAdminLLMConfig(ctx, tx, orgID, model, "delete_route"); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	_ = s.RefreshCache(ctx)
+	return nil
 }
 
 // FindModelRoute matches a requested model by model name or alias.

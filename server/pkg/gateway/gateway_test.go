@@ -5307,3 +5307,121 @@ func TestAdminIntegrationsNotifyEmittedOnSharedConnectionAndProbeMutations(t *te
 	}
 	expectNotify("docs", "delete_integration")
 }
+
+func TestAdminLLMConfigNotifyAndCommittedMultiReplicaRead(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKey := []byte("0123456789abcdef0123456789abcdef")
+	replicaA := gateway.NewStore(pool, masterKey)
+	replicaB := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, replicaA)
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire listen conn: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "LISTEN "+gateway.NotifyChannelAdminLLMConfig); err != nil {
+		t.Fatalf("LISTEN: %v", err)
+	}
+
+	expectNotify := func(wantTarget, wantAction string) {
+		t.Helper()
+		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		n, err := conn.Conn().WaitForNotification(waitCtx)
+		if err != nil {
+			t.Fatalf("WaitForNotification(%s/%s): %v", wantTarget, wantAction, err)
+		}
+		if n.Channel != gateway.NotifyChannelAdminLLMConfig {
+			t.Fatalf("unexpected channel %q", n.Channel)
+		}
+		var payload struct {
+			OrgID  string `json:"org_id"`
+			Target string `json:"target"`
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal([]byte(n.Payload), &payload); err != nil {
+			t.Fatalf("unmarshal payload %q: %v", n.Payload, err)
+		}
+		if payload.OrgID != org.orgID || payload.Target != wantTarget || payload.Action != wantAction {
+			t.Fatalf("unexpected notify payload %+v (want org=%s target=%s action=%s)", payload, org.orgID, wantTarget, wantAction)
+		}
+	}
+
+	// 1. UpsertProvider emits NOTIFY and replicaB immediately reads committed sanitized row (no secret).
+	if _, err := replicaA.UpsertProvider(ctx, org.orgID, "openai", "openai", "https://api.example.com/v1", "sk-test-secret-123"); err != nil {
+		t.Fatalf("UpsertProvider: %v", err)
+	}
+	expectNotify("openai", "upsert_provider")
+
+	provs, err := replicaB.ListProviders(ctx, org.orgID)
+	if err != nil {
+		t.Fatalf("replicaB ListProviders: %v", err)
+	}
+	if len(provs) != 1 || provs[0].Provider != "openai" || !provs[0].HasKey {
+		t.Fatalf("expected committed provider on replicaB, got %+v", provs)
+	}
+	rawProvs, _ := json.Marshal(provs)
+	if strings.Contains(string(rawProvs), "sk-test-secret-123") {
+		t.Fatalf("provider payload leaked secret: %s", string(rawProvs))
+	}
+
+	// 2. UpsertModelRoute (insert + rename) emits NOTIFY and replicaB reads committed route immediately.
+	cap1 := 250.0
+	maxOut1 := 8192
+	if _, err := replicaA.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:                org.orgID,
+		Model:                "gpt-5",
+		Alias:                "GPT-5",
+		UpstreamModel:        "gpt-5-2026",
+		Provider:             "openai",
+		Enabled:              true,
+		ContextWindow:        128000,
+		MonthlySpendLimitUSD: &cap1,
+		MaxOutputTokens:      &maxOut1,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute(insert): %v", err)
+	}
+	expectNotify("gpt-5", "upsert_route")
+
+	cap2 := 750.0
+	maxOut2 := 16384
+	if _, err := replicaA.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:                org.orgID,
+		Model:                "gpt-5-pro",
+		OriginalModel:        "gpt-5",
+		Alias:                "GPT-5 Pro",
+		UpstreamModel:        "gpt-5-pro-2026",
+		Provider:             "openai",
+		Enabled:              true,
+		ContextWindow:        200000,
+		MonthlySpendLimitUSD: &cap2,
+		MaxOutputTokens:      &maxOut2,
+	}); err != nil {
+		t.Fatalf("UpsertModelRoute(rename): %v", err)
+	}
+	expectNotify("gpt-5-pro", "upsert_route")
+
+	routes, err := replicaB.ListModelRoutes(ctx, org.orgID, false)
+	if err != nil {
+		t.Fatalf("replicaB ListModelRoutes: %v", err)
+	}
+	if len(routes) != 1 || routes[0].Model != "gpt-5-pro" || routes[0].MonthlySpendLimitUSD == nil || *routes[0].MonthlySpendLimitUSD != 750.0 {
+		t.Fatalf("expected committed renamed route on replicaB, got %+v", routes)
+	}
+
+	// 3. DeleteModelRoute and DeleteProvider emit NOTIFY.
+	if err := replicaA.DeleteModelRoute(ctx, org.orgID, "gpt-5-pro"); err != nil {
+		t.Fatalf("DeleteModelRoute: %v", err)
+	}
+	expectNotify("gpt-5-pro", "delete_route")
+
+	if err := replicaA.DeleteProvider(ctx, org.orgID, "openai"); err != nil {
+		t.Fatalf("DeleteProvider: %v", err)
+	}
+	expectNotify("openai", "delete_provider")
+}

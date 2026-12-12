@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -24,7 +24,7 @@ import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
-import { listLLMRoutes, type LLMModelRouteRow } from "../integrations/gateway-api";
+import { useAdminLLMConfig } from "../integrations/llm-config-store";
 import { useHarnesses } from "./harnesses-store";
 import { useAdminProfiles } from "./profiles-store";
 import {
@@ -517,20 +517,8 @@ function ProfileEditor({
   onSaved: () => Promise<void>;
   onDelete?: () => void;
 }) {
-  const [routes, setRoutes] = useState<LLMModelRouteRow[]>([]);
-  useEffect(() => {
-    let active = true;
-    listLLMRoutes()
-      .then((res) => {
-        if (active) setRoutes((res.routes ?? []).filter((r) => r.enabled));
-      })
-      .catch(() => {
-        if (active) setRoutes([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const { routes: allRoutes } = useAdminLLMConfig();
+  const routes = useMemo(() => allRoutes.filter((r) => r.enabled), [allRoutes]);
 
   const selectableHarnesses = useMemo(
     () => harnesses.filter((h) => h.enabled || (existing !== null && h.id === existing.harness_id)),

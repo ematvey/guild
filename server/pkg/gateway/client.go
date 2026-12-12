@@ -267,3 +267,45 @@ func (c *Client) AdminIntegrations(ctx context.Context, caller CallerIdentity) (
 	}
 	return out.RolePrefix, raw, nil
 }
+
+// AdminLLMConfig fetches the authoritative committed list of org LLM providers
+// (never returning API key material) and model routes for an admin caller from guild-gateway.
+func (c *Client) AdminLLMConfig(ctx context.Context, caller CallerIdentity) (providers json.RawMessage, routes json.RawMessage, err error) {
+	fetchRaw := func(path, field string) (json.RawMessage, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		StampCallerHeaders(req.Header, c.internalKey, caller)
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("guild-gateway %s returned HTTP %d", path, resp.StatusCode)
+		}
+		var env map[string]json.RawMessage
+		if err := json.Unmarshal(body, &env); err != nil {
+			return nil, err
+		}
+		raw := env[field]
+		if len(raw) == 0 || string(raw) == "null" {
+			raw = json.RawMessage("[]")
+		}
+		return raw, nil
+	}
+	providers, err = fetchRaw("/api/v1/gateway/llm/providers", "providers")
+	if err != nil {
+		return nil, nil, err
+	}
+	routes, err = fetchRaw("/api/v1/gateway/llm/routes", "routes")
+	if err != nil {
+		return nil, nil, err
+	}
+	return providers, routes, nil
+}

@@ -56,6 +56,7 @@
     "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
     "Harnesses": { "$ref": "#/$defs/Harnesses" },
     "AdminIntegrations": { "$ref": "#/$defs/AdminIntegrations" },
+    "AdminLLMConfig": { "$ref": "#/$defs/AdminLLMConfig" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
@@ -92,7 +93,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -149,6 +150,7 @@
         { "$ref": "#/$defs/AdminProfiles" },
         { "$ref": "#/$defs/Harnesses" },
         { "$ref": "#/$defs/AdminIntegrations" },
+        { "$ref": "#/$defs/AdminLLMConfig" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
         { "$ref": "#/$defs/ContextUsage" }
@@ -731,6 +733,23 @@
         "integrations": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminIntegrationRow" }
+        }
+      }
+    },
+    "AdminLLMConfig": {
+      "description": "Sanitized Hosted LLM Gateway upstream providers and model routes visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever providers or model routes change.",
+      "type": "object",
+      "required": ["type", "providers", "routes"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_llm_config" },
+        "providers": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminLLMProviderRow" }
+        },
+        "routes": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminLLMModelRouteRow" }
         }
       }
     },

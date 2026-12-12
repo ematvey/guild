@@ -805,5 +805,38 @@
         "updated_at": "2026-01-01T00:00:00Z"
       }
     ]
+  },
+  {
+    "type": "admin_llm_config",
+    "providers": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000095",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "provider": "openai",
+        "protocol": "openai",
+        "base_url": "https://api.example.com/v1",
+        "has_key": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "routes": [
+      {
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "model": "gpt-5",
+        "alias": "GPT-5",
+        "upstream_model": "gpt-5-2026",
+        "provider": "openai",
+        "enabled": true,
+        "context_window": 128000,
+        "price_per_mtok_in_usd": 2.5,
+        "price_per_mtok_out_usd": 10.0,
+        "monthly_spend_limit_usd": 500.0,
+        "reasoning": true,
+        "modalities": ["image"],
+        "max_output_tokens": 16384,
+        "temperature": 0.2
+      }
+    ]
   }
 ]

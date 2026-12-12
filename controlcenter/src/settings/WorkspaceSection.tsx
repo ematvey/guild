@@ -23,7 +23,8 @@ import {
   type OrgSettings,
 } from "../../../client/src/lib/api/settings";
 import { apiUrl } from "../../../client/src/lib/session";
-import { listProfiles, type ProfileRow } from "../runtime/runtime-api";
+import { useAdminProfiles } from "../runtime/profiles-store";
+import type { ProfileRow } from "../runtime/runtime-api";
 
 const LOGO_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
@@ -71,7 +72,7 @@ function DefaultProfileRow({
 
 export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: (profileId?: string | null) => void }) {
   const [settings, setSettings] = useState<OrgSettings | null>(null);
-  const [profiles, setProfiles] = useState<ProfileRow[]>([]);
+  const { profiles } = useAdminProfiles();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -98,16 +99,14 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
     setLoadError(null);
     Promise.all([
       getOrgSettings(),
-      listProfiles().catch(() => ({ profiles: [] as ProfileRow[] })),
       request<{ prompt: string }>("GET", "/api/v1/admin/approval-policy-prompt").catch(() => ({ prompt: "" })),
     ])
-      .then(([org, profs, approvalRes]) => {
+      .then(([org, approvalRes]) => {
         if (!live) return;
         setSettings(org);
         setWorkspaceName(org.workspace_name ?? "");
         setLogoUrl(org.logo_url ?? null);
         setRemoteImages(org.remote_images ?? "auto");
-        setProfiles(profs.profiles ?? []);
         const prompt = approvalRes.prompt ?? "";
         setApprovalPrompt(prompt);
         setSavedApprovalPrompt(prompt);

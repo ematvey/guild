@@ -2670,3 +2670,132 @@ func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndRec
 		t.Fatalf("expected admin_integrations frame on HandleReconnect, got %+v", got)
 	}
 }
+
+func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	type llmSnap struct {
+		providers json.RawMessage
+		routes    json.RawMessage
+	}
+	var current atomic.Value
+	current.Store(llmSnap{
+		providers: json.RawMessage(`[{"id":"p1","provider":"openai","protocol":"openai","base_url":"https://api.example.com/v1","has_key":true}]`),
+		routes:    json.RawMessage(`[{"model":"gpt-5","provider":"openai","enabled":true,"monthly_spend_limit_usd":100}]`),
+	})
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
+		AdminLLMConfig: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			s := current.Load().(llmSnap)
+			return s.providers, s.routes, nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID: "conn-control-llm-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   controlSink,
+	}
+	controlMember.SetUser(adminUser)
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(adminID, "conn-control-llm-1")
+
+	workSink := hub.NewSocketSink("work", nil)
+	workMember := &hub.LiveMember{
+		ConnID: "conn-work-llm-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   workSink,
+	}
+	workMember.SetUser(adminUser)
+	liveHub.RegisterMember(workMember)
+	defer liveHub.UnregisterMember(adminID, "conn-work-llm-1")
+
+	drainAdminLLMConfig := func(s *hub.SocketSink) []hub.ServerFrame {
+		var out []hub.ServerFrame
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "admin_llm_config" {
+				out = append(out, it.Frame)
+			}
+		}
+		return out
+	}
+
+	// 1. SyncMember pushes admin_llm_config strictly to Control socket, never Work socket.
+	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work): %v", err)
+	}
+	got := drainAdminLLMConfig(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Providers), `"openai"`) || !strings.Contains(string(got[0].Routes), `"monthly_spend_limit_usd":100`) {
+		t.Fatalf("expected initial admin_llm_config frame on Control socket, got %+v", got)
+	}
+	if gotWork := drainAdminLLMConfig(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_llm_config, got %+v", gotWork)
+	}
+
+	// 2. Real PostgreSQL NOTIFY guild_admin_llm_config pushes updated config to Control socket only.
+	current.Store(llmSnap{
+		providers: json.RawMessage(`[{"id":"p1","provider":"anthropic","protocol":"anthropic","base_url":"https://anthropic.example.com/v1","has_key":true}]`),
+		routes:    json.RawMessage(`[{"model":"gpt-5","provider":"anthropic","enabled":true,"monthly_spend_limit_usd":500,"max_output_tokens":16384}]`),
+	})
+	if err := db.Notify(ctx, pool, "guild_admin_llm_config", `{"org_id":"`+orgID+`","target":"gpt-5","action":"upsert_route"}`); err != nil {
+		t.Fatalf("db.Notify: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var notified []hub.ServerFrame
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminLLMConfig(controlSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Routes), `"monthly_spend_limit_usd":500`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Routes), `"monthly_spend_limit_usd":500`) {
+		t.Fatalf("expected updated admin_llm_config frame on guild_admin_llm_config NOTIFY, got %+v", notified)
+	}
+	if gotWork := drainAdminLLMConfig(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_llm_config NOTIFY, got %+v", gotWork)
+	}
+
+	// 3. HandleRoleChange demotion clears admin_llm_config; promotion restores it.
+	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
+	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
+	got = drainAdminLLMConfig(controlSink)
+	if len(got) != 1 || string(got[0].Providers) != "[]" || string(got[0].Routes) != "[]" {
+		t.Fatalf("expected empty admin_llm_config frame on demotion, got %+v", got)
+	}
+	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
+	got = drainAdminLLMConfig(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Routes), `"max_output_tokens":16384`) {
+		t.Fatalf("expected restored admin_llm_config frame on promotion, got %+v", got)
+	}
+
+	// 4. HandleReconnect republishes admin_llm_config snapshot.
+	feed.HandleReconnect()
+	got = drainAdminLLMConfig(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Routes), `"max_output_tokens":16384`) {
+		t.Fatalf("expected admin_llm_config frame on HandleReconnect, got %+v", got)
+	}
+}

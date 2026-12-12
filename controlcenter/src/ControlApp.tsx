@@ -71,6 +71,7 @@ import { ControlSettings } from "./ControlSettings";
 import { applyHarnesses } from "./runtime/harnesses-store";
 import { applyAdminProfiles } from "./runtime/profiles-store";
 import { applyAdminIntegrations } from "./integrations/integrations-store";
+import { applyAdminLLMConfig } from "./integrations/llm-config-store";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
@@ -135,6 +136,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       onHarnesses: applyHarnesses,
       onAdminProfiles: applyAdminProfiles,
       onAdminIntegrations: applyAdminIntegrations,
+      onAdminLLMConfig: applyAdminLLMConfig,
       onThreadList: () => {},
       onChatStatus: () => {},
       onFrame: () => {},

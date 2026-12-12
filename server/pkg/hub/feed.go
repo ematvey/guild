@@ -37,6 +37,7 @@ type SnapshotProviders struct {
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminIntegrations    func(ctx context.Context, orgID, userID string) (rolePrefix string, integrations json.RawMessage, err error)
+	AdminLLMConfig       func(ctx context.Context, orgID, userID string) (providers json.RawMessage, routes json.RawMessage, err error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
 	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -281,6 +282,22 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			}
 		} else {
 			member.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: "", Integrations: json.RawMessage("[]")})
+		}
+	}
+	// Refresh Control Center admin LLM Gateway configuration on admin promotion or demotion.
+	if f.providers.AdminLLMConfig != nil && sinkAllows(member.Sink, "admin_llm_config") {
+		if newUser.Role == "admin" {
+			if providers, routes, err := f.providers.AdminLLMConfig(ctx, member.OrgID, member.UserID); err == nil {
+				if len(providers) == 0 {
+					providers = json.RawMessage("[]")
+				}
+				if len(routes) == 0 {
+					routes = json.RawMessage("[]")
+				}
+				member.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
+			}
+		} else {
+			member.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: json.RawMessage("[]"), Routes: json.RawMessage("[]")})
 		}
 	}
 	wasAdmin := prevUser != nil && prevUser.Role == "admin"
@@ -634,6 +651,24 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						raw = json.RawMessage("[]")
 					}
 					m.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
+				}
+			}
+		}
+	case "guild_admin_llm_config":
+		orgID := parseOrgNotifyPayload(payload)
+		if orgID != "" && f.providers.AdminLLMConfig != nil {
+			for _, m := range f.hub.MembersOfOrg(orgID) {
+				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_llm_config") {
+					continue
+				}
+				if providers, routes, err := f.providers.AdminLLMConfig(ctx, m.OrgID, m.UserID); err == nil {
+					if len(providers) == 0 {
+						providers = json.RawMessage("[]")
+					}
+					if len(routes) == 0 {
+						routes = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
 				}
 			}
 		}
@@ -1182,6 +1217,17 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
+		}
+	}
+	if f.providers.AdminLLMConfig != nil && sinkAllows(sink, "admin_llm_config") {
+		if providers, routes, err := f.providers.AdminLLMConfig(ctx, member.OrgID, member.UserID); err == nil {
+			if len(providers) == 0 {
+				providers = json.RawMessage("[]")
+			}
+			if len(routes) == 0 {
+				routes = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
 		}
 	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {

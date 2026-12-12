@@ -1460,6 +1460,27 @@ func buildSnapshotProviders(
 			}
 			return rolePrefix, raw, nil
 		},
+		AdminLLMConfig: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
+			if gwClient == nil || authStore == nil {
+				return json.RawMessage("[]"), json.RawMessage("[]"), nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil || u.Role != "admin" {
+				return json.RawMessage("[]"), json.RawMessage("[]"), nil
+			}
+			providers, routes, err := gwClient.AdminLLMConfig(ctx, gateway.CallerIdentity{
+				OrgID:  orgID,
+				UserID: userID,
+				Email:  u.Email,
+				Role:   u.Role,
+				Teams:  memberTeamsFromDB(ctx, pool, orgID, userID),
+				Roles:  u.OIDCRoles,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			return providers, routes, nil
+		},
 		Projects: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if projectsStore == nil {
 				return json.RawMessage("[]"), json.RawMessage("[]"), nil

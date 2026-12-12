@@ -84,6 +84,8 @@
     "HarnessCapabilities": { "$ref": "#/$defs/HarnessCapabilities" },
     "HarnessRow": { "$ref": "#/$defs/HarnessRow" },
     "AdminIntegrationRow": { "$ref": "#/$defs/AdminIntegrationRow" },
+    "AdminLLMProviderRow": { "$ref": "#/$defs/AdminLLMProviderRow" },
+    "AdminLLMModelRouteRow": { "$ref": "#/$defs/AdminLLMModelRouteRow" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
@@ -1547,6 +1549,60 @@
         "last_probe_error": { "type": "string" },
         "last_probed_at": { "type": ["string", "null"], "format": "date-time" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminLLMProviderRow": {
+      "description": "Sanitized Hosted LLM Gateway upstream provider metadata pushed to Control Center admins (never includes API keys).",
+      "type": "object",
+      "required": ["id", "org_id", "provider", "protocol", "base_url", "has_key", "created_at", "updated_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "provider": { "type": "string" },
+        "protocol": { "type": "string" },
+        "base_url": { "type": "string" },
+        "has_key": { "type": "boolean" },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminLLMModelRouteRow": {
+      "description": "Hosted LLM Gateway model route configuration pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "org_id",
+        "model",
+        "alias",
+        "upstream_model",
+        "provider",
+        "enabled",
+        "context_window",
+        "price_per_mtok_in_usd",
+        "price_per_mtok_out_usd",
+        "reasoning",
+        "modalities"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "model": { "type": "string" },
+        "original_model": { "type": "string" },
+        "alias": { "type": "string" },
+        "upstream_model": { "type": "string" },
+        "provider": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "context_window": { "type": "integer" },
+        "price_per_mtok_in_usd": { "type": "number" },
+        "price_per_mtok_out_usd": { "type": "number" },
+        "monthly_spend_limit_usd": { "type": ["number", "null"] },
+        "reasoning": { "type": "boolean" },
+        "modalities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "max_output_tokens": { "type": ["integer", "null"] },
+        "temperature": { "type": ["number", "null"] }
       }
     },
     "HarnessCapabilities": {

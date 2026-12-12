@@ -1,7 +1,7 @@
 //! TeamsSection — Identity-provider-owned organization groups (read-only directory)
 //! plus per-team required personal integrations for Member onboarding.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Info, Plug, UsersRound } from "lucide-react";
 import { toast } from "sonner";
@@ -17,14 +17,12 @@ import type { SectionDetailProps } from "../../../client/src/views/settings/sect
 import { rowDetailCodec } from "../../../client/src/views/settings/section-nav";
 import { useCachedGet } from "../../../client/src/views/settings/use-cached-api";
 import {
-  getTeamOnboarding,
   isMemberAuthAllowed,
-  listIntegrations,
   memberAuthMethodSummary,
   setTeamOnboarding,
-  type IntegrationRow,
   type TeamOnboardingOption,
 } from "../integrations/gateway-api";
+import { useAdminIntegrations } from "../integrations/integrations-store";
 
 interface TeamRow {
   id: string;
@@ -38,21 +36,6 @@ interface UserRow {
   role: string;
   display_name?: string | null;
   avatar_url?: string | null;
-}
-
-function filterMemberAuthOptions(
-  raw: TeamOnboardingOption[],
-  byName: Map<string, IntegrationRow>,
-): TeamOnboardingOption[] {
-  return raw.filter((opt) => {
-    if (opt.allow_member_auth === false) return false;
-    const row = byName.get(opt.name);
-    if (row) {
-      if (!isMemberAuthAllowed(row)) return false;
-      if (!row.member_auth?.enabled) return false;
-    }
-    return true;
-  });
 }
 
 export default function TeamsSection({ detail = null, onDetailChange }: SectionDetailProps) {
@@ -144,43 +127,47 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
 }
 
 function TeamOnboardingCard({ teamName }: { teamName: string }) {
-  const [options, setOptions] = useState<TeamOnboardingOption[] | null>(null);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [savedSelected, setSavedSelected] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { integrations: liveIntegrations, loaded } = useAdminIntegrations();
+  const teamLow = teamName.trim().toLowerCase();
+
+  const { options, savedSelected } = useMemo(() => {
+    const avail: TeamOnboardingOption[] = [];
+    const req: string[] = [];
+    for (const row of liveIntegrations) {
+      if (!row.enabled || !isMemberAuthAllowed(row) || !row.member_auth?.enabled) continue;
+      const isRequired = (row.member_auth.required_teams ?? []).some((t) => t.trim().toLowerCase() === teamLow);
+      avail.push({
+        name: row.name,
+        label: row.label || row.name,
+        kind: row.kind,
+        method: row.member_auth.method,
+        allow_member_auth: row.allow_member_auth,
+        required: isRequired,
+      });
+      if (isRequired) req.push(row.name);
+    }
+    req.sort();
+    return { options: avail, savedSelected: req };
+  }, [liveIntegrations, teamLow]);
+
+  const [selected, setSelected] = useState<string[]>(savedSelected);
+  const [userEdited, setUserEdited] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const integrationsByNameRef = useRef<Map<string, IntegrationRow>>(new Map());
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    setSelected(savedSelected);
+    setUserEdited(false);
     setError(null);
-    try {
-      const [res, intRes] = await Promise.all([
-        getTeamOnboarding(teamName),
-        listIntegrations().catch(() => ({ integrations: [] as IntegrationRow[] })),
-      ]);
-      const byName = new Map<string, IntegrationRow>();
-      for (const it of intRes.integrations ?? []) {
-        byName.set(it.name, it);
-      }
-      integrationsByNameRef.current = byName;
-      const avail = filterMemberAuthOptions(res.available_integrations ?? [], byName);
-      const allowedNames = new Set(avail.map((o) => o.name));
-      const req = [...(res.integrations ?? [])].filter((slug) => allowedNames.has(slug)).sort();
-      setOptions(avail);
-      setSelected(req);
-      setSavedSelected(req);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
   }, [teamName]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!userEdited) {
+      setSelected(savedSelected);
+    }
+  }, [savedSelected, userEdited]);
+
+  const loading = !loaded;
 
   const dirty = useMemo(() => {
     if (selected.length !== savedSelected.length) return true;
@@ -188,6 +175,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
   }, [selected, savedSelected]);
 
   const toggle = (slug: string, checked: boolean) => {
+    setUserEdited(true);
     setSelected((prev) => {
       if (checked) return prev.includes(slug) ? prev : [...prev, slug].sort();
       return prev.filter((s) => s !== slug);
@@ -196,18 +184,13 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
 
   const save = async () => {
     setSaving(true);
+    setError(null);
     try {
-      const allowedNames = new Set((options ?? []).map((o) => o.name));
+      const allowedNames = new Set(options.map((o) => o.name));
       const filteredSelected = selected.filter((slug) => allowedNames.has(slug));
-      const res = await setTeamOnboarding(teamName, filteredSelected);
-      const nextAvail = res.available_integrations
-        ? filterMemberAuthOptions(res.available_integrations, integrationsByNameRef.current)
-        : options;
-      const nextAllowed = new Set((nextAvail ?? []).map((o) => o.name));
-      const next = [...(res.integrations ?? [])].filter((slug) => nextAllowed.has(slug)).sort();
-      setOptions(nextAvail);
-      setSelected(next);
-      setSavedSelected(next);
+      await setTeamOnboarding(teamName, filteredSelected);
+      setSelected(filteredSelected);
+      setUserEdited(false);
       toast.success(`Saved onboarding requirements for ${teamName}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -238,11 +221,11 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
         <p role="alert" className="p-4 text-sm text-destructive">
           {error}
         </p>
-      ) : loading && options === null ? (
+      ) : loading ? (
         <div className="p-4">
           <SkeletonRows rows={3} />
         </div>
-      ) : !options || options.length === 0 ? (
+      ) : options.length === 0 ? (
         <p className="p-5 text-sm text-muted-foreground">
           No integrations with Member Auth enabled yet. Enable Member Auth on an integration in Integrations →
           Connections to require it for team onboarding.

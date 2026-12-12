@@ -32,8 +32,6 @@ import {
   deleteLLMProvider,
   deleteLLMRoute,
   deleteOrgAPIKey,
-  listLLMProviders,
-  listLLMRoutes,
   listOrgAPIKeys,
   upsertLLMProvider,
   upsertLLMRoute,
@@ -42,6 +40,7 @@ import {
   type OrgAPIKeyRow,
   type UpsertLLMModelRouteBody,
 } from "./gateway-api";
+import { getAdminLLMConfig, useAdminLLMConfig } from "./llm-config-store";
 
 const KNOWN_MODALITIES = ["image", "audio", "video"] as const;
 
@@ -112,11 +111,11 @@ async function copyText(text: string, label = "Copied to clipboard") {
 }
 
 export function LLMGatewaySection() {
-  const [providers, setProviders] = useState<LLMProviderRow[] | null>(null);
-  const [routes, setRoutes] = useState<LLMModelRouteRow[] | null>(null);
+  const { providers: liveProviders, routes: liveRoutes, loaded: llmConfigLoaded } = useAdminLLMConfig();
+  const providers: LLMProviderRow[] | null = llmConfigLoaded ? liveProviders : null;
+  const routes: LLMModelRouteRow[] | null = llmConfigLoaded ? liveRoutes : null;
   const [orgKeys, setOrgKeys] = useState<OrgAPIKeyRow[] | null>(null);
   const [keysError, setKeysError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
 
   const [editingProvider, setEditingProvider] = useState<string | null>(null);
   const [pSlug, setPSlug] = useState("");
@@ -149,31 +148,20 @@ export function LLMGatewaySection() {
   const [revokeTarget, setRevokeTarget] = useState<OrgAPIKeyRow | null>(null);
   const [revokingKey, setRevokingKey] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadOrgKeys = useCallback(async () => {
     try {
-      const [pRes, rRes, kRes] = await Promise.allSettled([listLLMProviders(), listLLMRoutes(), listOrgAPIKeys()]);
-      if (pRes.status === "fulfilled") setProviders(pRes.value.providers ?? []);
-      else toast.error(pRes.reason instanceof Error ? pRes.reason.message : String(pRes.reason));
-
-      if (rRes.status === "fulfilled") setRoutes(rRes.value.routes ?? []);
-      else toast.error(rRes.reason instanceof Error ? rRes.reason.message : String(rRes.reason));
-
-      if (kRes.status === "fulfilled") {
-        setOrgKeys(kRes.value.keys ?? []);
-        setKeysError(null);
-      } else {
-        setOrgKeys([]);
-        setKeysError(kRes.reason instanceof Error ? kRes.reason.message : String(kRes.reason));
-      }
-    } finally {
-      setLoading(false);
+      const kRes = await listOrgAPIKeys();
+      setOrgKeys(kRes.keys ?? []);
+      setKeysError(null);
+    } catch (e) {
+      setOrgKeys([]);
+      setKeysError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadOrgKeys();
+  }, [loadOrgKeys]);
 
   const resetProviderForm = () => {
     setEditingProvider(null);
@@ -240,7 +228,6 @@ export function LLMGatewaySection() {
       });
       toast.success(editingProvider ? "Provider updated" : "Provider saved");
       resetProviderForm();
-      await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -310,7 +297,6 @@ export function LLMGatewaySection() {
       await upsertLLMRoute(model, body);
       toast.success(editingRouteModel ? "Model route updated" : "Model route saved");
       resetRouteForm();
-      await load();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -319,14 +305,14 @@ export function LLMGatewaySection() {
   };
 
   const toggleRouteEnabled = async (route: LLMModelRouteRow) => {
-    setTogglingRoute(route.model);
+    const latest = getAdminLLMConfig().routes.find((r) => r.model === route.model) ?? route;
+    setTogglingRoute(latest.model);
     try {
-      await upsertLLMRoute(route.model, routeToUpsertBody(route, { enabled: !route.enabled }));
-      if (editingRouteModel === route.model) {
-        setREnabled(!route.enabled);
+      await upsertLLMRoute(latest.model, routeToUpsertBody(latest, { enabled: !latest.enabled }));
+      if (editingRouteModel === latest.model) {
+        setREnabled(!latest.enabled);
       }
-      toast.success(`${route.model} ${route.enabled ? "disabled" : "enabled"}`);
-      await load();
+      toast.success(`${latest.model} ${latest.enabled ? "disabled" : "enabled"}`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -343,7 +329,7 @@ export function LLMGatewaySection() {
       setCreatingKey(false);
       setKeyName("");
       toast.success("Organization API key minted");
-      await load();
+      await loadOrgKeys();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -358,7 +344,7 @@ export function LLMGatewaySection() {
       await deleteOrgAPIKey(revokeTarget.id);
       setRevokeTarget(null);
       toast.success("API key revoked");
-      await load();
+      await loadOrgKeys();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
@@ -366,7 +352,7 @@ export function LLMGatewaySection() {
     }
   };
 
-  if (loading && providers === null) return <SkeletonRows rows={5} />;
+  if (!llmConfigLoaded) return <SkeletonRows rows={5} />;
 
   const editingProviderRow = editingProvider ? (providers ?? []).find((p) => p.provider === editingProvider) : null;
 
@@ -428,7 +414,6 @@ export function LLMGatewaySection() {
                       if (!window.confirm(`Delete provider "${p.provider}"?`)) return;
                       await deleteLLMProvider(p.provider);
                       if (editingProvider === p.provider) resetProviderForm();
-                      await load();
                     }}
                   >
                     <Trash2 className="size-3.5" />
@@ -574,7 +559,6 @@ export function LLMGatewaySection() {
                       if (!window.confirm(`Delete model route "${r.model}"?`)) return;
                       await deleteLLMRoute(r.model);
                       if (editingRouteModel === r.model) resetRouteForm();
-                      await load();
                     }}
                   >
                     <Trash2 className="size-3.5" />

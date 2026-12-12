@@ -660,6 +660,37 @@ export interface AdminIntegrationRow {
   updated_at: string;
 }
 
+/** Sanitized Hosted LLM Gateway upstream provider pushed to Control Center admins. */
+export interface AdminLLMProviderRow {
+  id: string;
+  org_id: string;
+  provider: string;
+  protocol: string;
+  base_url: string;
+  has_key: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Hosted LLM Gateway model route pushed to Control Center admins. */
+export interface AdminLLMModelRouteRow {
+  org_id: string;
+  model: string;
+  original_model?: string;
+  alias: string;
+  upstream_model: string;
+  provider: string;
+  enabled: boolean;
+  context_window: number;
+  price_per_mtok_in_usd: number;
+  price_per_mtok_out_usd: number;
+  monthly_spend_limit_usd?: number | null;
+  reasoning: boolean;
+  modalities: string[];
+  max_output_tokens?: number | null;
+  temperature?: number | null;
+}
+
 /** Discovered runtime capabilities cached for a Substrate Harness. */
 export interface HarnessCapabilities {
   harness_id?: string;
