@@ -220,8 +220,8 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     await screen.findByText("Custom integrations");
 
     // 1. Auto-detect 401 -> reveals token input automatically without making user choose auth mode upfront
-    fireEvent.click(screen.getAllByRole("button", { name: /Add custom integration/i })[0]!);
-    fireEvent.change(screen.getByLabelText(/Server URL/i), { target: { value: "https://mcp.example.com/mcp" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add custom integration" }));
+    fireEvent.change(screen.getByLabelText(/Integration URL/i), { target: { value: "https://mcp.example.com/mcp" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     expect(await screen.findByText(/requires credentials/i)).toBeTruthy();
@@ -233,8 +233,8 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect(screen.getByText(/1 tool/)).toBeTruthy();
 
     // 2. Auto-detect OAuth in 1 click from URL alone
-    fireEvent.click(screen.getAllByRole("button", { name: /Add custom integration/i })[0]!);
-    fireEvent.change(screen.getByLabelText(/Server URL/i), { target: { value: "https://oauth.example.com/mcp" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add custom integration" }));
+    fireEvent.change(screen.getByLabelText(/Integration URL/i), { target: { value: "https://oauth.example.com/mcp" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     expect(await screen.findByText("Finish signing in")).toBeTruthy();
@@ -297,10 +297,13 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
 
     const { container } = render(<ConnectionsPage />);
     expect(await screen.findByText("Google Workspace")).toBeTruthy();
-    expect(screen.getByText("Waiting for admin OAuth setup")).toBeTruthy();
+    expect(screen.getByText("Waiting for admin setup")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add token" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Token" })).toBeNull();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByText(/Connect your accounts so assistants/i)).toBeNull();
+    expect(screen.queryByText(/MCP/i)).toBeNull();
     expect(container.querySelector("[data-scrollable]")).toBeTruthy();
   });
 

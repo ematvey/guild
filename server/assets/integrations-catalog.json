@@ -42,7 +42,7 @@
     {
       "key": "adobe-experience-manager",
       "name": "Adobe Experience Manager",
-      "short_description": "Manage Adobe Experience Manager content and assets from MCP clients",
+      "short_description": "Manage Adobe Experience Manager content and assets",
       "category": "Content Management",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -234,7 +234,7 @@
     {
       "key": "asana",
       "name": "Asana",
-      "short_description": "Manage Asana tasks, projects, and portfolios through Asana's official MCP server",
+      "short_description": "Manage Asana tasks, projects, and portfolios",
       "category": "Business",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -767,7 +767,7 @@
     {
       "key": "bigquery-toolbox",
       "name": "BigQuery Toolbox",
-      "short_description": "Explore BigQuery data and run SQL through Google's managed MCP server",
+      "short_description": "Explore BigQuery datasets and run SQL queries",
       "category": "Databases",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -925,7 +925,7 @@
     {
       "key": "circle",
       "name": "Circle",
-      "short_description": "Manage and analyze your Circle community through its official MCP server",
+      "short_description": "Manage and analyze your Circle community",
       "category": "Business",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -963,7 +963,7 @@
     {
       "key": "clickhouse",
       "name": "ClickHouse",
-      "short_description": "Query analytical ClickHouse clusters via self-hosted read-only MCP",
+      "short_description": "Query analytical ClickHouse clusters",
       "category": "Databases",
       "runtime": "containerized",
       "default_mode": "shared",
@@ -997,7 +997,7 @@
     {
       "key": "cloudflare",
       "name": "Cloudflare",
-      "short_description": "Search and manage the full Cloudflare API through Cloudflare's Code Mode MCP server",
+      "short_description": "Search and manage Cloudflare resources and settings",
       "category": "Cloud & Infrastructure",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1029,7 +1029,7 @@
     {
       "key": "composio",
       "name": "Composio Connect",
-      "short_description": "Connect your assistant to more than 1,000 apps through one MCP server",
+      "short_description": "Connect to more than 1,000 apps from one integration",
       "category": "SaaS & API Integrations",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1156,7 +1156,7 @@
     {
       "key": "custom-mcp",
       "name": "Custom MCP Server",
-      "short_description": "Connect any internal or external Streamable HTTP MCP server with shared credentials or OAuth 2.1",
+      "short_description": "Connect any custom tool integration by URL",
       "category": "Custom",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1251,7 +1251,7 @@
     {
       "key": "datadog",
       "name": "Datadog",
-      "short_description": "Query Datadog observability data and manage platform features with Datadog's official MCP server",
+      "short_description": "Query Datadog metrics, logs, and observability data",
       "category": "Monitoring & Observability",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1389,7 +1389,7 @@
     {
       "key": "digitalocean",
       "name": "DigitalOcean",
-      "short_description": "Manage an official DigitalOcean service with a personal access token",
+      "short_description": "Manage DigitalOcean resources and services",
       "category": "Cloud & Infrastructure",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1493,7 +1493,7 @@
     {
       "key": "dynatrace",
       "name": "Dynatrace",
-      "short_description": "Access Dynatrace observability data and intelligence through the official hosted MCP server",
+      "short_description": "Access Dynatrace observability data and insights",
       "category": "Monitoring",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1686,7 +1686,7 @@
     {
       "key": "exa-search",
       "name": "Exa Search",
-      "short_description": "Exa web search, advanced retrieval, and API-key research",
+      "short_description": "Search the web and retrieve structured research results",
       "category": "Retrieval & Search",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1798,7 +1798,7 @@
     {
       "key": "files-dot-com",
       "name": "Files.com",
-      "short_description": "Manage files, users, groups, permissions, and secure file sharing through Files.com's hosted MCP server",
+      "short_description": "Manage files, users, groups, permissions, and secure file sharing in Files.com",
       "category": "Cloud & Infrastructure",
       "runtime": "remote",
       "default_mode": "shared",
@@ -1868,7 +1868,7 @@
     {
       "key": "firecrawl",
       "name": "Firecrawl",
-      "short_description": "Search, scrape, crawl, interact with, and monitor the web using Firecrawl's official hosted MCP",
+      "short_description": "Search, scrape, crawl, interact with, and monitor the web",
       "category": "Retrieval & Search",
       "runtime": "remote",
       "default_mode": "shared",
@@ -2045,7 +2045,7 @@
     {
       "key": "github-enterprise",
       "name": "GitHub Enterprise",
-      "short_description": "Connect AI tools to GitHub Enterprise Server",
+      "short_description": "Access repositories, issues, and pull requests in GitHub Enterprise",
       "category": "Developer Tools",
       "runtime": "containerized",
       "default_mode": "shared",
@@ -2114,7 +2114,7 @@
     {
       "key": "github-enterprise-cloud",
       "name": "GitHub Enterprise Cloud",
-      "short_description": "Connect to a GitHub Enterprise Cloud data-residency tenant with GitHub-hosted MCP and OAuth",
+      "short_description": "Access repositories, issues, and pull requests in GitHub Enterprise Cloud",
       "category": "Developer Tools",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -2327,7 +2327,7 @@
     {
       "key": "google",
       "name": "Google",
-      "short_description": "Connect Gmail, Google Drive, Calendar, and Docs via Google OAuth",
+      "short_description": "Access Gmail, Google Drive, Calendar, and Docs",
       "category": "Productivity",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -2345,7 +2345,7 @@
     {
       "key": "google-cloud-run",
       "name": "Google Cloud Run",
-      "short_description": "Inspect and deploy Cloud Run services through Google's managed MCP server",
+      "short_description": "Inspect and deploy Google Cloud Run services",
       "category": "Cloud Infrastructure",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -2404,7 +2404,7 @@
     {
       "key": "google-maps-grounding-lite",
       "name": "Google Maps Grounding Lite",
-      "short_description": "The server provides tools for developers to build LLM applications on top of Google Maps Platform.",
+      "short_description": "Search places, routes, and location data on Google Maps",
       "category": "Maps",
       "runtime": "remote",
       "default_mode": "shared",
@@ -2436,7 +2436,7 @@
     {
       "key": "google-workspace",
       "name": "Google Workspace",
-      "short_description": "Search Gmail, Drive, Calendar, and Directory via self-hosted Google OAuth or internal workspace MCP",
+      "short_description": "Search Gmail, Drive, Calendar, and Directory",
       "category": "Productivity",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -2519,7 +2519,7 @@
     {
       "key": "grafana-cloud",
       "name": "Grafana Cloud",
-      "short_description": "Query Grafana Cloud metrics, logs, dashboards, alerts, incidents, and on-call schedules with OAuth",
+      "short_description": "Query Grafana Cloud metrics, logs, dashboards, alerts, incidents, and on-call schedules",
       "category": "Observability",
       "runtime": "remote",
       "default_mode": "shared",
@@ -2663,7 +2663,7 @@
     {
       "key": "hubspot",
       "name": "HubSpot",
-      "short_description": "Connect to HubSpot CRM data with secure, per-user OAuth access",
+      "short_description": "Access and manage HubSpot CRM contacts, deals, and companies",
       "category": "Business",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -4020,7 +4020,7 @@
     {
       "key": "postgres",
       "name": "PostgreSQL",
-      "short_description": "Query and inspect PostgreSQL databases via shared read-only or managed MCP",
+      "short_description": "Query and inspect PostgreSQL databases",
       "category": "Databases",
       "runtime": "containerized",
       "default_mode": "shared",
@@ -4036,7 +4036,7 @@
     {
       "key": "postgres-analytics",
       "name": "PostgreSQL Analytics",
-      "short_description": "Query read-only PostgreSQL databases via self-hosted DBHub MCP",
+      "short_description": "Query analytical PostgreSQL databases",
       "category": "Databases",
       "runtime": "containerized",
       "default_mode": "shared",
@@ -4124,7 +4124,7 @@
     {
       "key": "posthog-self-hosted",
       "name": "PostHog (Self-Hosted)",
-      "short_description": "Query product analytics, insights, and feature flags on a self-hosted PostHog instance",
+      "short_description": "Query product analytics, insights, and feature flags in PostHog",
       "category": "Analytics",
       "runtime": "remote",
       "default_mode": "shared",
@@ -4342,7 +4342,7 @@
     {
       "key": "ref",
       "name": "Ref",
-      "short_description": "Token-efficient search over documentation to prevent AI hallucinations",
+      "short_description": "Search technical documentation accurately",
       "category": "Retrieval & Search",
       "runtime": "remote",
       "default_mode": "shared",
@@ -4480,7 +4480,7 @@
     {
       "key": "salesforce",
       "name": "Salesforce",
-      "short_description": "Access Salesforce records through Salesforce's hosted MCP servers",
+      "short_description": "Access and manage Salesforce records and accounts",
       "category": "CRM",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -4702,7 +4702,7 @@
     {
       "key": "snowflake",
       "name": "Snowflake",
-      "short_description": "Connect to a Snowflake-managed MCP server with OAuth and native RBAC",
+      "short_description": "Query and explore Snowflake data warehouses",
       "category": "Data Warehouse",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -4857,7 +4857,7 @@
     {
       "key": "supabase",
       "name": "Supabase",
-      "short_description": "Connect to Supabase with selectable read-only access and OAuth or a personal access token",
+      "short_description": "Query and manage Supabase databases and projects",
       "category": "Databases",
       "runtime": "remote",
       "default_mode": "shared",
@@ -5107,7 +5107,7 @@
     {
       "key": "tableau-cloud",
       "name": "Tableau Cloud",
-      "short_description": "Query Tableau Cloud data, explore content, and manage Pulse metrics with OAuth",
+      "short_description": "Query Tableau Cloud data, explore content, and track Pulse metrics",
       "category": "Data Analytics",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
@@ -5584,7 +5584,7 @@
     {
       "key": "wordpress",
       "name": "WordPress",
-      "short_description": "Manage WordPress posts, categories, tags, and media on self-hosted sites",
+      "short_description": "Manage WordPress posts, categories, tags, and media",
       "category": "Blogging",
       "runtime": "containerized",
       "default_mode": "shared",

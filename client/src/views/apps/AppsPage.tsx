@@ -306,30 +306,34 @@ function AppHeader({
         />
       )}
       {error !== null && (
-        <p role="alert" className={`mt-2 text-xs text-destructive ${work ? "work-page-content" : ""}`}>
-          {error}
-        </p>
+        <div className={work ? "work-page-content" : undefined}>
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            {error}
+          </p>
+        </div>
       )}
       {missingConnections.length > 0 && (
-        <div
-          className={`mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 ${work ? "work-page-content mb-2" : ""}`}
-        >
-          <span>
-            Connect your personal account for <strong>{missingConnections.join(", ")}</strong> to load live data in this
-            app.
-          </span>
-          {onOpenConnections && (
-            <Button size="sm" variant="outline" onClick={onOpenConnections}>
-              <Plug className="size-3.5" /> Open Connections
-            </Button>
-          )}
+        <div className={work ? "work-page-content mb-2" : undefined}>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <span>
+              Connect your personal account for <strong>{missingConnections.join(", ")}</strong> to load live data in
+              this app.
+            </span>
+            {onOpenConnections && (
+              <Button size="sm" variant="outline" onClick={onOpenConnections}>
+                <Plug className="size-3.5" /> Open Connections
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {unavailable.length > 0 && (
-        <p className={`mt-2 text-xs text-muted-foreground ${work ? "work-page-content pb-2" : ""}`}>
-          Some data is not available to you:{" "}
-          {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
-        </p>
+        <div className={work ? "work-page-content pb-2" : undefined}>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Some data is not available to you:{" "}
+            {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
+          </p>
+        </div>
       )}
     </div>
   );

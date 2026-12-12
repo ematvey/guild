@@ -159,8 +159,16 @@ html:hover .work-sidebar-scroll,
   background: var(--work-scroll-thumb);
 }
 
+:root {
+  /* Single shared reading/content column width for chats and every Work page
+     when the viewport is wider than the column. */
+  --work-column-width: 56rem;
+}
+
 @utility work-page-content {
   width: 100%;
+  max-width: var(--work-column-width, 56rem);
+  margin-inline: auto;
   padding-inline: 1rem;
 }
 

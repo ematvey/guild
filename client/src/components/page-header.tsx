@@ -42,17 +42,8 @@ export function PageHeader({
       {back.label}
     </button>
   );
-  return (
-    <header
-      {...titleBarDragDeep}
-      className={
-        work
-          ? `work-page-content shrink-0 bg-background ${CAPTION_BUTTONS_INSET}`
-          : bar
-            ? `shrink-0 border-b border-border bg-background px-4 pt-3 sm:px-6 ${CAPTION_BUTTONS_INSET}`
-            : `sticky top-0 z-10 ${inlineActions ? "mb-3" : "mb-6"} flex min-h-11 flex-col justify-center border-b border-border bg-[var(--page-section-background,var(--background))] py-1.5 ${CAPTION_BUTTONS_INSET}`
-      }
-    >
+  const body = (
+    <>
       {!work && backLink}
       {bar ? (
         <div className={work ? `flex items-center gap-1.5 ${TOP_ROW}` : "flex flex-wrap items-center gap-3 pb-3"}>
@@ -104,6 +95,21 @@ export function PageHeader({
         </>
       )}
       {tabs !== undefined && <div className="flex flex-wrap items-center gap-3">{tabs}</div>}
+    </>
+  );
+
+  return (
+    <header
+      {...titleBarDragDeep}
+      className={
+        work
+          ? `shrink-0 bg-background ${CAPTION_BUTTONS_INSET}`
+          : bar
+            ? `shrink-0 border-b border-border bg-background px-4 pt-3 sm:px-6 ${CAPTION_BUTTONS_INSET}`
+            : `sticky top-0 z-10 ${inlineActions ? "mb-3" : "mb-6"} flex min-h-11 flex-col justify-center border-b border-border bg-[var(--page-section-background,var(--background))] py-1.5 ${CAPTION_BUTTONS_INSET}`
+      }
+    >
+      {work ? <div className="work-page-content">{body}</div> : body}
     </header>
   );
 }

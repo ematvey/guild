@@ -105,7 +105,7 @@ function normalizeHttpUrl(raw: string): string | null {
   }
 }
 
-function buildManualHeaders(bearerToken: string, headerRows: HeaderDraft[]): Record<string, string> | undefined {
+function buildManualHeaders(accessToken: string, headerRows: HeaderDraft[]): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   for (const row of headerRows) {
     const k = row.key.trim();
@@ -113,7 +113,7 @@ function buildManualHeaders(bearerToken: string, headerRows: HeaderDraft[]): Rec
       out[k] = row.value;
     }
   }
-  const token = bearerToken.trim();
+  const token = accessToken.trim();
   if (token && !Object.keys(out).some((k) => k.toLowerCase() === "authorization")) {
     out.Authorization = token.toLowerCase().startsWith("bearer ") ? token : `Bearer ${token}`;
   }
@@ -168,7 +168,7 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   const [token, setToken] = useState("");
   const [accountLabel, setAccountLabel] = useState("");
 
-  const startOAuth = async () => {
+  const startSignIn = async () => {
     setBusy(true);
     try {
       const { authorize_url } = await startConnectionOAuth(conn.integration, "/connections");
@@ -223,13 +223,13 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   ].filter(Boolean);
 
   return (
-    <li className="py-3">
+    <li className="py-3.5">
       <div className="flex items-start gap-3">
         <IntegrationIcon conn={conn} />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate text-sm font-medium text-foreground">{conn.label}</span>
+              <span className="truncate font-medium text-foreground">{conn.label}</span>
               <StatusIndicator conn={conn} />
             </div>
             {personalCapable && (
@@ -251,13 +251,13 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
                     variant={conn.status === "connected" ? "outline" : "default"}
                     className="h-7 px-2.5 text-xs"
                     disabled={busy}
-                    onClick={() => void startOAuth()}
+                    onClick={() => void startSignIn()}
                   >
                     <ExternalLink className="size-3" />
                     {conn.status === "connected" ? "Reconnect" : "Connect"}
                   </Button>
                 ) : (
-                  <span className="text-xs text-muted-foreground">Waiting for admin OAuth setup</span>
+                  <span className="text-xs text-muted-foreground">Waiting for admin setup</span>
                 )}
                 {conn.status === "connected" && (
                   <Button
@@ -273,7 +273,7 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
               </div>
             )}
           </div>
-          {conn.description && <p className="text-xs text-muted-foreground">{conn.description}</p>}
+          {conn.description && <p className="text-sm text-muted-foreground">{conn.description}</p>}
           <p className="text-xs text-muted-foreground/80">{metaParts.join(" · ")}</p>
           {conn.last_error && (
             <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
@@ -312,11 +312,9 @@ function CustomServerStatus({ server, probe }: { server: PersonalMcpServer; prob
       ? looksLikeAuthError(probe.error)
         ? { dot: "bg-amber-500", text: "Sign-in required", tone: "text-amber-700 dark:text-amber-400" }
         : { dot: "bg-destructive", text: "Error", tone: "text-destructive" }
-      : probe?.ok
+      : probe?.ok || server.oauth
         ? { dot: "bg-emerald-500", text: "Connected", tone: "text-emerald-700 dark:text-emerald-400" }
-        : server.oauth
-          ? { dot: "bg-emerald-500", text: "OAuth connected", tone: "text-emerald-700 dark:text-emerald-400" }
-          : { dot: "bg-emerald-500/75", text: "Enabled", tone: "text-muted-foreground" };
+        : { dot: "bg-emerald-500/75", text: "Enabled", tone: "text-muted-foreground" };
 
   return (
     <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${cfg.tone}`}>
@@ -327,32 +325,32 @@ function CustomServerStatus({ server, probe }: { server: PersonalMcpServer; prob
 }
 
 function customAuthSummary(server: PersonalMcpServer): string {
-  if (server.oauth) return "OAuth";
+  if (server.oauth) return "Signed in";
   if (server.headers.length === 0) return "No auth";
   if (server.headers.length === 1 && server.headers[0]?.name.toLowerCase() === "authorization") {
-    return "Bearer token";
+    return "Token";
   }
-  return `${server.headers.length} encrypted ${server.headers.length === 1 ? "header" : "headers"}`;
+  return `${server.headers.length} custom ${server.headers.length === 1 ? "header" : "headers"}`;
 }
 
 function CustomIntegrationRow({
   server,
   probe,
   onProbeResult,
-  onStartOAuth,
+  onStartSignIn,
   onUpdated,
   onDeleted,
 }: {
   server: PersonalMcpServer;
   probe?: PersonalMcpProbeResult;
   onProbeResult: (serverId: string, result: PersonalMcpProbeResult) => void;
-  onStartOAuth: (server: PersonalMcpServer) => Promise<void>;
+  onStartSignIn: (server: PersonalMcpServer) => Promise<void>;
   onUpdated: (server: PersonalMcpServer) => void;
   onDeleted: (serverId: string) => void;
 }) {
   const [toggling, setToggling] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [startingOAuth, setStartingOAuth] = useState(false);
+  const [startingSignIn, setStartingSignIn] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -377,11 +375,11 @@ function CustomIntegrationRow({
       if (res.ok) {
         const count = res.tools?.length ?? 0;
         toast.success(`${server.name} connected`, {
-          description: `${count} ${count === 1 ? "tool" : "tools"} discovered`,
+          description: `${count} ${count === 1 ? "tool" : "tools"} available`,
         });
       } else {
         toast.error(`Connection test failed for ${server.name}`, {
-          description: res.error || "Could not reach server",
+          description: res.error || "Could not reach integration",
         });
       }
     } catch (e) {
@@ -393,12 +391,12 @@ function CustomIntegrationRow({
     }
   };
 
-  const triggerOAuth = async () => {
-    setStartingOAuth(true);
+  const triggerSignIn = async () => {
+    setStartingSignIn(true);
     try {
-      await onStartOAuth(server);
+      await onStartSignIn(server);
     } finally {
-      setStartingOAuth(false);
+      setStartingSignIn(false);
     }
   };
 
@@ -416,8 +414,8 @@ function CustomIntegrationRow({
     }
   };
 
-  const needsOAuth = !server.oauth && (looksLikeAuthError(probe?.error) || server.headers.length === 0);
-  const showOAuthButton = server.oauth || needsOAuth;
+  const needsSignIn = !server.oauth && (looksLikeAuthError(probe?.error) || server.headers.length === 0);
+  const showSignInButton = server.oauth || needsSignIn;
   const toolCount = probe?.ok ? probe.tools?.length : undefined;
 
   const metaParts = [
@@ -426,7 +424,7 @@ function CustomIntegrationRow({
   ].filter(Boolean);
 
   return (
-    <li className="py-3">
+    <li className="py-3.5">
       <div className="flex items-start gap-3">
         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
           <Plug className="size-4" />
@@ -434,7 +432,7 @@ function CustomIntegrationRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate text-sm font-medium text-foreground">{server.name}</span>
+              <span className="truncate font-medium text-foreground">{server.name}</span>
               <CustomServerStatus server={server} probe={probe} />
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -460,16 +458,16 @@ function CustomIntegrationRow({
                 {probing ? <Loader2 className="size-3 animate-spin" /> : <Wrench className="size-3" />}
                 Test
               </Button>
-              {showOAuthButton && (
+              {showSignInButton && (
                 <Button
                   size="sm"
                   variant={looksLikeAuthError(probe?.error) ? "default" : "outline"}
                   className="h-7 px-2.5 text-xs"
-                  disabled={startingOAuth}
-                  onClick={() => void triggerOAuth()}
+                  disabled={startingSignIn}
+                  onClick={() => void triggerSignIn()}
                 >
-                  {startingOAuth ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
-                  {server.oauth ? "Reconnect" : "Connect OAuth"}
+                  {startingSignIn ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
+                  {server.oauth ? "Reconnect" : "Sign in"}
                 </Button>
               )}
               <Button
@@ -501,7 +499,7 @@ function CustomIntegrationRow({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {server.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Its tools will no longer be available in your chats, and its stored credentials will be removed.
+              Its tools will no longer be available in your chats, and its saved credentials will be removed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -533,13 +531,12 @@ function AddCustomIntegrationDialog({
   const [manual, setManual] = useState(false);
   const [authPromptNote, setAuthPromptNote] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [bearerToken, setBearerToken] = useState("");
+  const [accessToken, setAccessToken] = useState("");
   const [showHeaders, setShowHeaders] = useState(false);
   const [headerRows, setHeaderRows] = useState<HeaderDraft[]>([{ key: "", value: "" }]);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Step 2: OAuth one-time code completion when provider advertises OAuth
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
   const [completionCode, setCompletionCode] = useState("");
 
@@ -548,7 +545,7 @@ function AddCustomIntegrationDialog({
     setManual(false);
     setAuthPromptNote(null);
     setName("");
-    setBearerToken("");
+    setAccessToken("");
     setShowHeaders(false);
     setHeaderRows([{ key: "", value: "" }]);
     setBusy(false);
@@ -609,15 +606,14 @@ function AddCustomIntegrationDialog({
             return;
           }
         }
-        // Not an OAuth server: probe anonymously first so 401/403 reveals credential inputs automatically.
         const probe = await probePersonalMcpDraft({ url: normalizedUrl });
         if (!probe.ok) {
           if (looksLikeAuthError(probe.error)) {
             setManual(true);
-            setAuthPromptNote("This server requires credentials. Paste an API key or bearer token below to connect.");
+            setAuthPromptNote("This integration requires credentials. Paste an API key or access token below.");
             return;
           }
-          setFormError(probe.error || "Could not reach that server.");
+          setFormError(probe.error || "Could not reach that URL.");
           return;
         }
         const { server, probe: savedProbe } = await createPersonalMcpServer({ url: normalizedUrl });
@@ -628,7 +624,7 @@ function AddCustomIntegrationDialog({
         return;
       }
 
-      const headers = buildManualHeaders(bearerToken, showHeaders ? headerRows : []);
+      const headers = buildManualHeaders(accessToken, showHeaders ? headerRows : []);
       const { server, probe } = await createPersonalMcpServer({
         name: name.trim() || undefined,
         url: normalizedUrl,
@@ -655,7 +651,7 @@ function AddCustomIntegrationDialog({
           <DialogDescription>
             {authorizing
               ? "Complete sign-in in your browser, then paste the one-time code shown on the page."
-              : "Paste a server URL and we'll detect how to sign in automatically."}
+              : "Paste a URL and Guild will detect how to sign in automatically."}
           </DialogDescription>
         </DialogHeader>
 
@@ -663,18 +659,18 @@ function AddCustomIntegrationDialog({
           {!authorizing ? (
             <>
               <div className="space-y-1.5">
-                <label htmlFor="custom-mcp-url" className="text-xs font-medium text-foreground">
-                  Server URL
+                <label htmlFor="custom-integration-url" className="text-xs font-medium text-foreground">
+                  Integration URL
                 </label>
                 <Input
-                  id="custom-mcp-url"
+                  id="custom-integration-url"
                   type="url"
                   value={url}
                   onChange={(e) => {
                     setUrl(e.target.value);
                     setFormError(null);
                   }}
-                  placeholder="https://mcp.example.com/mcp"
+                  placeholder="https://tools.example.com"
                   autoComplete="off"
                 />
               </div>
@@ -701,28 +697,28 @@ function AddCustomIntegrationDialog({
                   )}
 
                   <div className="space-y-1.5">
-                    <label htmlFor="custom-mcp-bearer" className="text-xs font-medium text-foreground">
+                    <label htmlFor="custom-integration-token" className="text-xs font-medium text-foreground">
                       API key or token <span className="font-normal text-muted-foreground">(optional)</span>
                     </label>
                     <Input
-                      id="custom-mcp-bearer"
+                      id="custom-integration-token"
                       type="password"
-                      value={bearerToken}
-                      onChange={(e) => setBearerToken(e.target.value)}
+                      value={accessToken}
+                      onChange={(e) => setAccessToken(e.target.value)}
                       placeholder="Paste access token or API key"
                       autoComplete="off"
                     />
                   </div>
 
                   <div className="space-y-1.5">
-                    <label htmlFor="custom-mcp-name" className="text-xs font-medium text-foreground">
+                    <label htmlFor="custom-integration-name" className="text-xs font-medium text-foreground">
                       Name <span className="font-normal text-muted-foreground">(optional)</span>
                     </label>
                     <Input
-                      id="custom-mcp-name"
+                      id="custom-integration-name"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Auto-detected from server"
+                      placeholder="Auto-detected"
                       autoComplete="off"
                     />
                   </div>
@@ -802,11 +798,11 @@ function AddCustomIntegrationDialog({
                 <ExternalLink className="size-3.5" /> Open sign-in page
               </Button>
               <div className="space-y-1.5">
-                <label htmlFor="custom-mcp-oauth-code" className="text-xs font-medium text-foreground">
+                <label htmlFor="custom-integration-oauth-code" className="text-xs font-medium text-foreground">
                   One-time code
                 </label>
                 <Input
-                  id="custom-mcp-oauth-code"
+                  id="custom-integration-oauth-code"
                   value={completionCode}
                   onChange={(e) => setCompletionCode(e.target.value)}
                   placeholder="Paste code from browser"
@@ -860,14 +856,14 @@ function AddCustomIntegrationDialog({
   );
 }
 
-function ReconnectOAuthDialog({
+function ReconnectSignInDialog({
   target,
   onClose,
   onCompleted,
 }: {
   target: { authorizationUrl: string; server: PersonalMcpServer } | null;
   onClose: () => void;
-  onCompleted: (server: PersonalMcpServer, probe: PersonalMcpProbeResult) => void;
+  onCompleted: (server: PersonalMcpServer, probe?: PersonalMcpProbeResult) => void;
 }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -895,7 +891,7 @@ function ReconnectOAuthDialog({
           finalServer = renamed.server;
         }
       } catch {
-        // The newly authorized server is already saved; keep it even if cleanup fails.
+        // The newly authorized integration is already saved; keep it even if cleanup fails.
       }
       toast.success(`Connected ${finalServer.name}`);
       onCompleted(finalServer, probe);
@@ -913,7 +909,7 @@ function ReconnectOAuthDialog({
         <DialogHeader>
           <DialogTitle>Connect {target?.server.name}</DialogTitle>
           <DialogDescription>
-            Sign in with the provider in your browser, then paste the one-time code shown on the page.
+            Sign in in your browser, then paste the one-time code shown on the page.
           </DialogDescription>
         </DialogHeader>
         <div data-scrollable className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain py-1 pr-1">
@@ -928,11 +924,11 @@ function ReconnectOAuthDialog({
             </Button>
           )}
           <div className="space-y-1.5">
-            <label htmlFor="reconnect-mcp-oauth-code" className="text-xs font-medium text-foreground">
+            <label htmlFor="reconnect-integration-code" className="text-xs font-medium text-foreground">
               One-time code
             </label>
             <Input
-              id="reconnect-mcp-oauth-code"
+              id="reconnect-integration-code"
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder="Paste code from browser"
@@ -962,13 +958,14 @@ function ReconnectOAuthDialog({
 export function ConnectionsPage() {
   const { requiredMissingCount, connections, loaded } = useMemberConnections();
   const [refreshing, setRefreshing] = useState(false);
-  const [query, setQuery] = useState("");
   const [customServers, setCustomServers] = useState<PersonalMcpServer[]>([]);
   const [customLoaded, setCustomLoaded] = useState(false);
   const [customError, setCustomError] = useState<string | null>(null);
   const [probes, setProbes] = useState<Record<string, PersonalMcpProbeResult>>({});
   const [addOpen, setAddOpen] = useState(false);
-  const [oauthTarget, setOAuthTarget] = useState<{ authorizationUrl: string; server: PersonalMcpServer } | null>(null);
+  const [signInTarget, setSignInTarget] = useState<{ authorizationUrl: string; server: PersonalMcpServer } | null>(
+    null,
+  );
 
   const loadCustomServers = useCallback(async () => {
     try {
@@ -1016,45 +1013,33 @@ export function ConnectionsPage() {
   );
   const effectiveMissingCount = loaded ? personalMissingCount : requiredMissingCount;
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return connections;
-    return connections.filter((c) => `${c.label} ${c.integration} ${c.description ?? ""}`.toLowerCase().includes(q));
-  }, [connections, query]);
-
-  const filteredCustomServers = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return customServers;
-    return customServers.filter((s) => `${s.name} ${s.url}`.toLowerCase().includes(q));
-  }, [customServers, query]);
-
   const groups = useMemo(
     () =>
       [
         {
           label: "Required for your teams",
-          items: filtered.filter((c) => isPersonalCapable(c) && c.required),
+          items: connections.filter((c) => isPersonalCapable(c) && c.required),
         },
         {
-          label: "Optional personal integrations",
-          items: filtered.filter((c) => isPersonalCapable(c) && !c.required),
+          label: "Optional",
+          items: connections.filter((c) => isPersonalCapable(c) && !c.required),
         },
         {
           label: "Shared by your organization",
-          items: filtered.filter((c) => !isPersonalCapable(c)),
+          items: connections.filter((c) => !isPersonalCapable(c)),
         },
       ].filter((g) => g.items.length > 0),
-    [filtered],
+    [connections],
   );
 
-  const handleStartRowOAuth = async (server: PersonalMcpServer) => {
+  const handleStartRowSignIn = async (server: PersonalMcpServer) => {
     try {
       const res = await startPersonalMcpOAuth({ url: server.url });
       if (!res.authorizationUrl) {
-        toast.info(`${server.name} does not advertise automatic OAuth sign-in.`);
+        toast.info(`${server.name} does not support automatic browser sign-in.`);
         return;
       }
-      setOAuthTarget({ authorizationUrl: res.authorizationUrl, server });
+      setSignInTarget({ authorizationUrl: res.authorizationUrl, server });
       openExternal(res.authorizationUrl, { link: true });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -1072,17 +1057,21 @@ export function ConnectionsPage() {
     }
   };
 
-  const totalCount = connections.length + customServers.length;
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         variant="work"
         title="Connections"
         actions={
-          <div className="flex items-center gap-1.5">
-            <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>
-              <Plus className="size-3.5" /> Add custom integration
+          <>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Add custom integration"
+              title="Add custom integration"
+              onClick={() => setAddOpen(true)}
+            >
+              <Plus />
             </Button>
             <Button
               variant="ghost"
@@ -1094,28 +1083,12 @@ export function ConnectionsPage() {
             >
               <RefreshCw className={refreshing ? "animate-spin" : undefined} />
             </Button>
-          </div>
+          </>
         }
       />
 
-      <div className="work-page-content shrink-0 space-y-2 pb-2">
-        <p className="text-sm text-muted-foreground">
-          Connect your accounts so assistants and apps can work with your tools.
-        </p>
-        {totalCount > 3 && (
-          <Input
-            className="w-full sm:w-[280px]"
-            type="search"
-            aria-label="Search connections"
-            placeholder="Search connections"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        )}
-      </div>
-
       <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="work-page-content space-y-6 pb-8 pt-2">
+        <div className="work-page-content space-y-8 pb-10 pt-3">
           {effectiveMissingCount > 0 && (
             <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
               <AlertCircle className="size-4 shrink-0" />
@@ -1131,15 +1104,13 @@ export function ConnectionsPage() {
           ) : connections.length === 0 && customServers.length === 0 && customLoaded ? (
             <EmptyState
               icon={Plug}
-              title="No team connections available yet"
-              hint="Your organization administrator sets up team integrations, or you can add your own custom integration below."
+              title="No connections yet"
+              hint="Integrations configured for your organization appear here, or use + above to add a custom one."
             />
-          ) : groups.length === 0 && filteredCustomServers.length === 0 && query.trim() !== "" ? (
-            <EmptyState icon={Plug} title="No matching connections" />
           ) : (
             groups.map(({ label, items }) => (
               <section key={label} className="space-y-2">
-                <h2 className="text-sm font-semibold text-foreground">{label}</h2>
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</h2>
                 <ul className="divide-y divide-border border-y border-border">
                   {items.map((conn) => (
                     <ConnectionRow key={conn.integration} conn={conn} onChanged={refresh} />
@@ -1150,18 +1121,13 @@ export function ConnectionsPage() {
           )}
 
           <section aria-label="Custom integrations" className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold text-foreground">Custom integrations</h2>
-                <p className="text-xs text-muted-foreground">
-                  Personal MCP servers you connect by URL. Credentials are encrypted and only available to you.
-                </p>
-              </div>
-              {customServers.length > 0 && (
-                <Button size="sm" variant="ghost" className="h-7 px-2.5 text-xs" onClick={() => setAddOpen(true)}>
-                  <Plus className="size-3.5" /> Add
-                </Button>
-              )}
+            <div className="space-y-0.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Custom integrations
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Personal integrations you add by URL, visible only to you.
+              </p>
             </div>
 
             {!customLoaded ? (
@@ -1171,26 +1137,18 @@ export function ConnectionsPage() {
                 <AlertCircle className="size-3.5 shrink-0" /> {customError}
               </p>
             ) : customServers.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed border-border px-4 py-3">
-                <p className="text-xs text-muted-foreground">
-                  No custom integrations added yet. Connect a personal MCP endpoint with OAuth, a bearer token, or
-                  custom headers.
-                </p>
-                <Button size="sm" variant="outline" onClick={() => setAddOpen(true)}>
-                  <Plus className="size-3.5" /> Add custom integration
-                </Button>
-              </div>
-            ) : filteredCustomServers.length === 0 ? (
-              <p className="py-2 text-xs text-muted-foreground">No custom integrations match your search.</p>
+              <p className="rounded-lg border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
+                No custom integrations yet. Use + above to connect one by URL.
+              </p>
             ) : (
               <ul className="divide-y divide-border border-y border-border">
-                {filteredCustomServers.map((server) => (
+                {customServers.map((server) => (
                   <CustomIntegrationRow
                     key={server.id}
                     server={server}
                     probe={probes[server.id]}
                     onProbeResult={(id, res) => setProbes((prev) => ({ ...prev, [id]: res }))}
-                    onStartOAuth={handleStartRowOAuth}
+                    onStartSignIn={handleStartRowSignIn}
                     onUpdated={(updated) =>
                       setCustomServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
                     }
@@ -1211,11 +1169,11 @@ export function ConnectionsPage() {
       </div>
 
       <AddCustomIntegrationDialog open={addOpen} onOpenChange={setAddOpen} onCreated={handleCustomCreated} />
-      <ReconnectOAuthDialog
-        target={oauthTarget}
-        onClose={() => setOAuthTarget(null)}
+      <ReconnectSignInDialog
+        target={signInTarget}
+        onClose={() => setSignInTarget(null)}
         onCompleted={(server, probe) => {
-          setProbes((prev) => ({ ...prev, [server.id]: probe }));
+          if (probe) setProbes((prev) => ({ ...prev, [server.id]: probe }));
           void loadCustomServers();
         }}
       />
