@@ -18,6 +18,14 @@ import (
 const (
 	sessionTTL        = 30 * 24 * time.Hour
 	sessionSlideAfter = 24 * time.Hour
+
+	userSelectCols = `id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
+		onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}'),
+		active, external_id, given_name, family_name, title, department, scim_managed`
+
+	userSelectColsU = `u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
+		u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, COALESCE(u.oidc_roles, '{}'),
+		u.active, u.external_id, u.given_name, u.family_name, u.title, u.department, u.scim_managed`
 )
 
 // Store implements PostgreSQL persistence for identity, sessions, OIDC links,
@@ -77,9 +85,15 @@ type OIDCLoginSyncInput struct {
 	OrgID                 string
 	Issuer                string
 	Subject               string
+	ExternalID            *string
 	Email                 string
+	EmailUnverified       bool
 	DisplayName           *string
 	AvatarURL             *string
+	GivenName             *string
+	FamilyName            *string
+	Title                 *string
+	Department            *string
 	Role                  string
 	OIDCRoles             []string
 	Groups                []string
@@ -91,93 +105,122 @@ type OIDCLoginSyncInput struct {
 	IDTokenExpiresAt      time.Time
 }
 
-// ResolveAndSyncOIDCLogin atomically:
-//  1. Finds the user by (org_id, oidc_issuer, oidc_subject), or binds an existing
-//     unlinked org user with matching verified email (e.g. upgraded 0.7.15 account),
-//     or creates a new OIDC user.
-//  2. Updates role, display_name, avatar_url, and email.
-//  3. Upserts Keycloak groups into teams and reconciles team_members.
-//  4. Persists oidc_identities (encrypted refresh token + ID token + expiry).
-//  5. Issues a new Guild session token stamped with the user's auth_generation.
+// FederatedLoginSyncInput holds validated upstream IdP attributes for an OIDC or SAML login.
+type FederatedLoginSyncInput struct {
+	OrgID                 string
+	IdentityType          string // "oidc" or "saml"
+	Issuer                string
+	Subject               string
+	ExternalID            *string
+	Email                 string
+	EmailUnverified       bool
+	DisplayName           *string
+	AvatarURL             *string
+	GivenName             *string
+	FamilyName            *string
+	Title                 *string
+	Department            *string
+	Role                  string
+	OIDCRoles             []string
+	Groups                []string
+	HasGroups             bool
+	TokenEndpoint         string
+	EncryptedRefreshToken string
+	ProviderKey           string
+	EncryptedIDToken      string
+	IDTokenExpiresAt      time.Time
+}
+
+func (in OIDCLoginSyncInput) toFederated() FederatedLoginSyncInput {
+	return FederatedLoginSyncInput{
+		OrgID:                 in.OrgID,
+		IdentityType:          ProtocolOIDC,
+		Issuer:                in.Issuer,
+		Subject:               in.Subject,
+		ExternalID:            in.ExternalID,
+		Email:                 in.Email,
+		DisplayName:           in.DisplayName,
+		AvatarURL:             in.AvatarURL,
+		GivenName:             in.GivenName,
+		FamilyName:            in.FamilyName,
+		Title:                 in.Title,
+		Department:            in.Department,
+		Role:                  in.Role,
+		OIDCRoles:             in.OIDCRoles,
+		Groups:                in.Groups,
+		HasGroups:             in.HasGroups,
+		TokenEndpoint:         in.TokenEndpoint,
+		EncryptedRefreshToken: in.EncryptedRefreshToken,
+		ProviderKey:           in.ProviderKey,
+		EncryptedIDToken:      in.EncryptedIDToken,
+		IDTokenExpiresAt:      in.IDTokenExpiresAt,
+	}
+}
+
+func trimOptString(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := strings.TrimSpace(*p)
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+// ResolveAndSyncOIDCLogin atomically upserts/links an OIDC user, reconciles groups,
+// persists oidc_identities (when refresh token present), and issues a Guild session.
 func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInput) (*User, string, error) {
+	return s.ResolveAndSyncFederatedLogin(ctx, in.toFederated())
+}
+
+// UpsertOIDCUser atomically upserts or links an OIDC user (including SCIM pre-provisioned linking)
+// and reconciles IdP group memberships without creating a session.
+func (s *Store) UpsertOIDCUser(ctx context.Context, in OIDCLoginSyncInput) (*User, error) {
+	return s.UpsertFederatedUser(ctx, in.toFederated())
+}
+
+// UpsertFederatedUser atomically upserts or links an OIDC or SAML user, respecting SCIM
+// pre-provisioning and activation state, and optionally reconciles IdP group memberships.
+func (s *Store) UpsertFederatedUser(ctx context.Context, in FederatedLoginSyncInput) (*User, error) {
+	var user *User
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		u, err := upsertFederatedUserTx(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		if in.HasGroups {
+			if err := syncUserGroupsTx(ctx, tx, in.OrgID, u.ID, in.Groups); err != nil {
+				return err
+			}
+		}
+		user = u
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+// ResolveAndSyncFederatedLogin atomically:
+//  1. Resolves or links the user by (org_id, oidc_issuer, oidc_subject), then (org_id, external_id),
+//     then lower(email) for pre-provisioned SCIM / unlinked accounts, or creates a new user.
+//  2. Enforces active == true (returning 403 account_deactivated when deactivated).
+//  3. Reconciles IdP groups into non-SCIM-managed teams.
+//  4. Persists oidc_identities for OIDC logins with refresh tokens.
+//  5. Issues a new Guild session token stamped with the user's auth_generation.
+func (s *Store) ResolveAndSyncFederatedLogin(ctx context.Context, in FederatedLoginSyncInput) (*User, string, error) {
 	sessionToken, err := crypto.RandomToken()
 	if err != nil {
 		return nil, "", fmt.Errorf("generate session token: %w", err)
 	}
-	placeholderHash, err := crypto.RandomToken()
-	if err != nil {
-		return nil, "", fmt.Errorf("generate placeholder hash: %w", err)
-	}
 
 	var user *User
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE", in.OrgID); err != nil {
+		u, err := upsertFederatedUserTx(ctx, tx, in)
+		if err != nil {
 			return err
-		}
-
-		oidcRoles := in.OIDCRoles
-		if oidcRoles == nil {
-			oidcRoles = []string{}
-		}
-
-		u, err := scanUser(tx.QueryRow(ctx,
-			`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-			        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
-			 FROM users
-			 WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3
-			 FOR UPDATE`,
-			in.OrgID, in.Issuer, in.Subject,
-		))
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-
-		if u != nil {
-			u, err = scanUser(tx.QueryRow(ctx,
-				`UPDATE users
-				 SET email = $2, role = $3, display_name = $4, avatar_url = $5, oidc_roles = $6
-				 WHERE id = $1
-				 RETURNING id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-				           onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')`,
-				u.ID, in.Email, in.Role, in.DisplayName, in.AvatarURL, oidcRoles,
-			))
-			if err != nil {
-				return mapUniqueEmailError(err)
-			}
-		} else {
-			// Bind an existing unlinked account in the org by verified email (upgrade path).
-			u, err = scanUser(tx.QueryRow(ctx,
-				`UPDATE users
-				 SET identity_type = 'oidc',
-				     oidc_issuer = $3,
-				     oidc_subject = $4,
-				     role = $5,
-				     display_name = COALESCE($6, display_name),
-				     avatar_url = COALESCE($7, avatar_url),
-				     oidc_roles = $8
-				 WHERE org_id = $1 AND LOWER(email) = LOWER($2) AND oidc_subject IS NULL
-				 RETURNING id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-				           onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')`,
-				in.OrgID, in.Email, in.Issuer, in.Subject, in.Role, in.DisplayName, in.AvatarURL, oidcRoles,
-			))
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return mapUniqueEmailError(err)
-			}
-		}
-
-		if u == nil {
-			newID := crypto.UUIDv7()
-			u, err = scanUser(tx.QueryRow(ctx,
-				`INSERT INTO users
-				   (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url, oidc_issuer, oidc_subject, oidc_roles)
-				 VALUES ($1, $2, $3, $4, $5, 'oidc', $6, $7, $8, $9, $10)
-				 RETURNING id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-				           onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')`,
-				newID, in.OrgID, in.Email, "oidc-locked:"+placeholderHash, in.Role, in.DisplayName, in.AvatarURL, in.Issuer, in.Subject, oidcRoles,
-			))
-			if err != nil {
-				return mapUniqueEmailError(err)
-			}
 		}
 
 		if in.HasGroups {
@@ -186,21 +229,27 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 			}
 		}
 
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO oidc_identities (
-			   user_id, token_endpoint, encrypted_refresh_token, provider_key,
-			   encrypted_id_token, id_token_expires_at, checked_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, now())
-			 ON CONFLICT (user_id) DO UPDATE
-			 SET token_endpoint = EXCLUDED.token_endpoint,
-			     encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
-			     provider_key = EXCLUDED.provider_key,
-			     encrypted_id_token = EXCLUDED.encrypted_id_token,
-			     id_token_expires_at = EXCLUDED.id_token_expires_at,
-			     checked_at = now()`,
-			u.ID, in.TokenEndpoint, in.EncryptedRefreshToken, in.ProviderKey, in.EncryptedIDToken, in.IDTokenExpiresAt,
-		); err != nil {
-			return fmt.Errorf("persist oidc_identities: %w", err)
+		idType := strings.TrimSpace(in.IdentityType)
+		if idType == "" {
+			idType = ProtocolOIDC
+		}
+		if idType == ProtocolOIDC && in.EncryptedRefreshToken != "" {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO oidc_identities (
+				   user_id, token_endpoint, encrypted_refresh_token, provider_key,
+				   encrypted_id_token, id_token_expires_at, checked_at
+				 ) VALUES ($1, $2, $3, $4, $5, $6, now())
+				 ON CONFLICT (user_id) DO UPDATE
+				 SET token_endpoint = EXCLUDED.token_endpoint,
+				     encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
+				     provider_key = EXCLUDED.provider_key,
+				     encrypted_id_token = EXCLUDED.encrypted_id_token,
+				     id_token_expires_at = EXCLUDED.id_token_expires_at,
+				     checked_at = now()`,
+				u.ID, in.TokenEndpoint, in.EncryptedRefreshToken, in.ProviderKey, in.EncryptedIDToken, in.IDTokenExpiresAt,
+			); err != nil {
+				return fmt.Errorf("persist oidc_identities: %w", err)
+			}
 		}
 
 		if _, err := tx.Exec(ctx,
@@ -218,6 +267,192 @@ func (s *Store) ResolveAndSyncOIDCLogin(ctx context.Context, in OIDCLoginSyncInp
 		return nil, "", err
 	}
 	return user, sessionToken, nil
+}
+
+func upsertFederatedUserTx(ctx context.Context, tx pgx.Tx, in FederatedLoginSyncInput) (*User, error) {
+	idType := strings.TrimSpace(in.IdentityType)
+	if idType == "" {
+		idType = ProtocolOIDC
+	}
+	if idType != ProtocolOIDC && idType != ProtocolSAML {
+		return nil, errBadRequest("unsupported federated identity type")
+	}
+	if _, err := tx.Exec(ctx, "SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE", in.OrgID); err != nil {
+		return nil, err
+	}
+
+	oidcRoles := in.OIDCRoles
+	if oidcRoles == nil {
+		oidcRoles = []string{}
+	}
+	issuer := normalizeIssuer(in.Issuer)
+	extID := trimOptString(in.ExternalID)
+	displayName := trimOptString(in.DisplayName)
+	var avatarURL *string
+	if in.AvatarURL != nil {
+		if clean := sanitizeAvatarURL(*in.AvatarURL); clean != "" {
+			avatarURL = &clean
+		}
+	}
+	givenName := trimOptString(in.GivenName)
+	familyName := trimOptString(in.FamilyName)
+	title := trimOptString(in.Title)
+	department := trimOptString(in.Department)
+
+	// 1. Lookup by (org_id, oidc_issuer, oidc_subject) using trailing-slash-normalized issuer.
+	u, err := scanUser(tx.QueryRow(ctx,
+		`SELECT `+userSelectCols+`
+		 FROM users
+		 WHERE org_id = $1 AND RTRIM(oidc_issuer, '/') = $2 AND oidc_subject = $3
+		 FOR UPDATE`,
+		in.OrgID, issuer, in.Subject,
+	))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if u != nil {
+		if !u.Active {
+			return nil, errAccountDeactivated()
+		}
+		u, err = scanUser(tx.QueryRow(ctx,
+			`UPDATE users
+			 SET email = $2,
+			     role = $3,
+			     identity_type = $4,
+			     oidc_issuer = $5,
+			     display_name = COALESCE($6, display_name),
+			     avatar_url = COALESCE($7, avatar_url),
+			     oidc_roles = $8,
+			     external_id = COALESCE($9, external_id),
+			     given_name = COALESCE($10, given_name),
+			     family_name = COALESCE($11, family_name),
+			     title = COALESCE($12, title),
+			     department = COALESCE($13, department),
+			     updated_at = now()
+			 WHERE id = $1
+			 RETURNING `+userSelectCols,
+			u.ID, in.Email, in.Role, idType, issuer, displayName, avatarURL, oidcRoles,
+			extID, givenName, familyName, title, department,
+		))
+		if err != nil {
+			return nil, mapUniqueUserError(err)
+		}
+		return u, nil
+	}
+
+	// 2. Lookup by (org_id, external_id) when provided — ONLY link onto an unlinked SCIM account.
+	if extID != nil {
+		u, err = scanUser(tx.QueryRow(ctx,
+			`SELECT `+userSelectCols+`
+			 FROM users
+			 WHERE org_id = $1 AND external_id = $2
+			 FOR UPDATE`,
+			in.OrgID, *extID,
+		))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if u != nil {
+			if u.IdentityType != "scim" || u.OIDCSubject != nil {
+				return nil, errConflict("external_id_taken", "this external_id belongs to a different account")
+			}
+			if !u.Active {
+				return nil, errAccountDeactivated()
+			}
+			u, err = scanUser(tx.QueryRow(ctx,
+				`UPDATE users
+				 SET email = $2,
+				     identity_type = $3,
+				     oidc_issuer = $4,
+				     oidc_subject = $5,
+				     role = $6,
+				     display_name = COALESCE($7, display_name),
+				     avatar_url = COALESCE($8, avatar_url),
+				     oidc_roles = $9,
+				     given_name = COALESCE($10, given_name),
+				     family_name = COALESCE($11, family_name),
+				     title = COALESCE($12, title),
+				     department = COALESCE($13, department),
+				     updated_at = now()
+				 WHERE id = $1
+				 RETURNING `+userSelectCols,
+				u.ID, in.Email, idType, issuer, in.Subject, in.Role,
+				displayName, avatarURL, oidcRoles, givenName, familyName, title, department,
+			))
+			if err != nil {
+				return nil, mapUniqueUserError(err)
+			}
+			return u, nil
+		}
+	}
+
+	// 3. Lookup by lower(email) in org_id — ONLY auto-link onto an unlinked SCIM account with verified email.
+	u, err = scanUser(tx.QueryRow(ctx,
+		`SELECT `+userSelectCols+`
+		 FROM users
+		 WHERE org_id = $1 AND LOWER(email) = LOWER($2)
+		 FOR UPDATE`,
+		in.OrgID, in.Email,
+	))
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if u != nil {
+		if u.IdentityType != "scim" || u.OIDCSubject != nil {
+			return nil, errConflict("email_taken", "this email belongs to a different account")
+		}
+		if in.EmailUnverified {
+			return nil, errUnauthorized("identity provider did not verify the email claim")
+		}
+		if !u.Active {
+			return nil, errAccountDeactivated()
+		}
+		u, err = scanUser(tx.QueryRow(ctx,
+			`UPDATE users
+			 SET identity_type = $2,
+			     oidc_issuer = $3,
+			     oidc_subject = $4,
+			     role = $5,
+			     display_name = COALESCE($6, display_name),
+			     avatar_url = COALESCE($7, avatar_url),
+			     oidc_roles = $8,
+			     external_id = COALESCE($9, external_id),
+			     given_name = COALESCE($10, given_name),
+			     family_name = COALESCE($11, family_name),
+			     title = COALESCE($12, title),
+			     department = COALESCE($13, department),
+			     updated_at = now()
+			 WHERE id = $1
+			 RETURNING `+userSelectCols,
+			u.ID, idType, issuer, in.Subject, in.Role,
+			displayName, avatarURL, oidcRoles, extID, givenName, familyName, title, department,
+		))
+		if err != nil {
+			return nil, mapUniqueUserError(err)
+		}
+		return u, nil
+	}
+
+	// 4. Insert new federated user.
+	placeholderHash, err := crypto.RandomToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate placeholder hash: %w", err)
+	}
+	newID := crypto.UUIDv7()
+	u, err = scanUser(tx.QueryRow(ctx,
+		`INSERT INTO users
+		   (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url,
+		    oidc_issuer, oidc_subject, oidc_roles, external_id, given_name, family_name, title, department)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+		 RETURNING `+userSelectCols,
+		newID, in.OrgID, in.Email, idType+"-locked:"+placeholderHash, in.Role, idType,
+		displayName, avatarURL, issuer, in.Subject, oidcRoles,
+		extID, givenName, familyName, title, department,
+	))
+	if err != nil {
+		return nil, mapUniqueUserError(err)
+	}
+	return u, nil
 }
 
 // SyncRoleAndGroups updates the user's role, persisted OIDC roles, and reconciles team memberships atomically.
@@ -243,8 +478,8 @@ func syncUserGroupsTx(ctx context.Context, tx pgx.Tx, orgID, userID string, grou
 	for _, name := range groups {
 		var teamID string
 		err := tx.QueryRow(ctx,
-			`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, $3)
-			 ON CONFLICT (org_id, name) DO UPDATE SET name = EXCLUDED.name
+			`INSERT INTO teams (id, org_id, name, scim_managed) VALUES ($1, $2, $3, false)
+			 ON CONFLICT (org_id, name) DO UPDATE SET updated_at = teams.updated_at
 			 RETURNING id::text`,
 			crypto.UUIDv7(), orgID, name,
 		).Scan(&teamID)
@@ -258,7 +493,8 @@ func syncUserGroupsTx(ctx context.Context, tx pgx.Tx, orgID, userID string, grou
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM team_members tm
 			 USING teams t
-			 WHERE tm.team_id = t.id AND t.org_id = $1 AND tm.user_id = $2`,
+			 WHERE tm.team_id = t.id AND t.org_id = $1 AND tm.user_id = $2
+			   AND t.scim_managed = false`,
 			orgID, userID,
 		); err != nil {
 			return fmt.Errorf("clear team_members: %w", err)
@@ -270,6 +506,7 @@ func syncUserGroupsTx(ctx context.Context, tx pgx.Tx, orgID, userID string, grou
 		`DELETE FROM team_members tm
 		 USING teams t
 		 WHERE tm.team_id = t.id AND t.org_id = $1 AND tm.user_id = $2
+		   AND t.scim_managed = false
 		   AND NOT (tm.team_id = ANY($3::uuid[]))`,
 		orgID, userID, teamIDs,
 	); err != nil {
@@ -290,9 +527,7 @@ func syncUserGroupsTx(ctx context.Context, tx pgx.Tx, orgID, userID string, grou
 // GetUser fetches a user by ID.
 func (s *Store) GetUser(ctx context.Context, userID string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx,
-		`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-		        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
-		 FROM users WHERE id = $1`, userID,
+		`SELECT `+userSelectCols+` FROM users WHERE id = $1`, userID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("no such user")
@@ -300,13 +535,17 @@ func (s *Store) GetUser(ctx context.Context, userID string) (*User, error) {
 	return u, err
 }
 
+// GetUserByID is an alias for GetUser.
+func (s *Store) GetUserByID(ctx context.Context, userID string) (*User, error) {
+	return s.GetUser(ctx, userID)
+}
+
 // FindByOIDCSubject fetches a user bound to (orgID, issuer, subject), or nil if absent.
 func (s *Store) FindByOIDCSubject(ctx context.Context, orgID, issuer, subject string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx,
-		`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-		        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
-		 FROM users WHERE org_id = $1 AND oidc_issuer = $2 AND oidc_subject = $3`,
-		orgID, issuer, subject,
+		`SELECT `+userSelectCols+`
+		 FROM users WHERE org_id = $1 AND RTRIM(oidc_issuer, '/') = $2 AND oidc_subject = $3`,
+		orgID, normalizeIssuer(issuer), subject,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -317,10 +556,9 @@ func (s *Store) FindByOIDCSubject(ctx context.Context, orgID, issuer, subject st
 // FindByOIDCSubjectGlobal fetches a user strictly by bound (issuer, subject) across orgs, or nil if absent.
 func (s *Store) FindByOIDCSubjectGlobal(ctx context.Context, issuer, subject string) (*User, error) {
 	u, err := scanUser(s.pool.QueryRow(ctx,
-		`SELECT id::text, org_id::text, email, role, identity_type, display_name, avatar_url,
-		        onboarded_at, auth_generation, oidc_issuer, oidc_subject, COALESCE(oidc_roles, '{}')
-		 FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2 LIMIT 1`,
-		issuer, subject,
+		`SELECT `+userSelectCols+`
+		 FROM users WHERE RTRIM(oidc_issuer, '/') = $1 AND oidc_subject = $2 LIMIT 1`,
+		normalizeIssuer(issuer), subject,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -331,9 +569,13 @@ func (s *Store) FindByOIDCSubjectGlobal(ctx context.Context, issuer, subject str
 // EnsureWorkloadUser resolves or idempotently provisions a bound workload user row
 // for a verified OIDC client_credentials token (issuer, subject) inside orgID.
 func (s *Store) EnsureWorkloadUser(ctx context.Context, orgID, issuer, subject, displayName string) (*User, error) {
+	issuer = normalizeIssuer(issuer)
 	if existing, err := s.FindByOIDCSubjectGlobal(ctx, issuer, subject); err != nil {
 		return nil, err
 	} else if existing != nil {
+		if !existing.Active {
+			return nil, errAccountDeactivated()
+		}
 		return existing, nil
 	}
 	if !crypto.IsUUID(orgID) {
@@ -366,16 +608,14 @@ func (s *Store) EnsureWorkloadUser(ctx context.Context, orgID, issuer, subject, 
 }
 
 // ValidateSession validates a bearer token by sha256 hash, revocation, expiration,
-// and matching auth_generation. Slides the TTL forward when more than 24h has elapsed.
+// active account state, and matching auth_generation. Slides the TTL forward when more than 24h has elapsed.
 func (s *Store) ValidateSession(ctx context.Context, token string) (*User, error) {
 	hash := crypto.SHA256HexString(token)
 	var u User
 	var sessGen int64
 	var expiresAt time.Time
 	err := s.pool.QueryRow(ctx,
-		`SELECT u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
-		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, COALESCE(u.oidc_roles, '{}'),
-		        s.auth_generation, s.expires_at
+		`SELECT `+userSelectColsU+`, s.auth_generation, s.expires_at
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
@@ -383,13 +623,21 @@ func (s *Store) ValidateSession(ctx context.Context, token string) (*User, error
 		hash,
 	).Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
-		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &sessGen, &expiresAt,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles,
+		&u.Active, &u.ExternalID, &u.GivenName, &u.FamilyName, &u.Title, &u.Department, &u.SCIMManaged,
+		&sessGen, &expiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errUnauthorized("invalid or expired session")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !u.Active {
+		return nil, errAccountDeactivated()
+	}
+	if u.OIDCRoles == nil {
+		u.OIDCRoles = []string{}
 	}
 	u.SessionGeneration = &sessGen
 
@@ -402,6 +650,11 @@ func (s *Store) ValidateSession(ctx context.Context, token string) (*User, error
 		)
 	}
 	return &u, nil
+}
+
+// LookupSession is an alias for ValidateSession.
+func (s *Store) LookupSession(ctx context.Context, token string) (*User, error) {
+	return s.ValidateSession(ctx, token)
 }
 
 // CreateSessionForCredential mints a new session stamped with a captured auth_generation.
@@ -425,7 +678,7 @@ func (s *Store) RefreshSession(ctx context.Context, token string) error {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE sessions s SET expires_at = now() + interval '30 days'
 		 FROM users u
-		 WHERE s.user_id = u.id AND s.token_hash = $1 AND s.revoked_at IS NULL
+		 WHERE s.user_id = u.id AND u.active = true AND s.token_hash = $1 AND s.revoked_at IS NULL
 		   AND s.expires_at > now() AND s.auth_generation = u.auth_generation`,
 		crypto.SHA256HexString(token),
 	)
@@ -614,7 +867,7 @@ func (s *Store) CreatePairingToken(ctx context.Context, orgID, userID string, tt
 	err = s.pool.QueryRow(ctx,
 		`INSERT INTO pairing_tokens (id, org_id, user_id, secret_hash, expires_at, auth_generation)
 		 SELECT $1, $2, $3, $4, $5, u.auth_generation FROM users u
-		 WHERE u.id = $3 AND u.auth_generation = COALESCE($6, u.auth_generation)
+		 WHERE u.id = $3 AND u.active = true AND u.auth_generation = COALESCE($6, u.auth_generation)
 		 RETURNING id::text, org_id::text, user_id::text, created_at, expires_at`,
 		id, orgID, userID, crypto.SHA256HexString(secret), expiresAt, generation,
 	).Scan(&row.ID, &row.OrgID, &row.UserID, &createdAt, &expAt)
@@ -700,7 +953,7 @@ func (s *Store) CreateAPIKey(ctx context.Context, orgID, createdBy, name string,
 	err = s.pool.QueryRow(ctx,
 		`INSERT INTO api_keys (id, org_id, created_by, name, prefix, key_hash, user_id, auth_generation)
 		 SELECT $1, $2, $3, $4, $5, $6, $7, u.auth_generation FROM users u
-		 WHERE u.id = $3 AND u.auth_generation = COALESCE($8, u.auth_generation)
+		 WHERE u.id = $3 AND u.active = true AND u.auth_generation = COALESCE($8, u.auth_generation)
 		 RETURNING id::text, org_id::text, created_by::text, name, prefix, created_at, revoked_at, user_id::text`,
 		id, orgID, createdBy, name, prefix, crypto.SHA256HexString(plaintext), ownerUserID, generation,
 	).Scan(&row.ID, &row.OrgID, &row.CreatedBy, &row.Name, &row.Prefix, &createdAt, &revokedAt, &row.UserID)
@@ -787,7 +1040,8 @@ func (s *Store) RevokeUserAPIKey(ctx context.Context, userID, id string) error {
 }
 
 // ValidateAPIKey validates a raw Guild API key (`gk_...` or `guild_...`),
-// verifying that the key is unrevoked and matches its creator's current auth_generation.
+// verifying that the key is unrevoked, its owning/creating user is active,
+// and it matches its creator's current auth_generation.
 func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdentity, error) {
 	if !strings.HasPrefix(rawKey, "gk_") && !strings.HasPrefix(rawKey, "guild_") {
 		return nil, errUnauthorized("invalid api key")
@@ -795,6 +1049,8 @@ func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdent
 	hash := crypto.SHA256HexString(rawKey)
 	var id APIKeyIdentity
 	var userID *string
+	var creatorActive bool
+	var ownerActive bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT k.id::text,
 		       k.org_id::text,
@@ -802,7 +1058,9 @@ func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdent
 		       k.user_id::text,
 		       COALESCE(u.role, 'bot'),
 		       COALESCE(u.email, ''),
-		       COALESCE(u.oidc_roles, '{}')
+		       COALESCE(u.oidc_roles, '{}'),
+		       creator.active,
+		       COALESCE(u.active, true)
 		FROM api_keys k
 		JOIN users creator ON creator.id = k.created_by
 		LEFT JOIN users u ON u.id = k.user_id
@@ -810,12 +1068,15 @@ func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdent
 		  AND k.revoked_at IS NULL
 		  AND k.auth_generation = creator.auth_generation
 		LIMIT 1
-	`, hash).Scan(&id.KeyID, &id.OrgID, &id.CreatedBy, &userID, &id.Role, &id.Email, &id.Roles)
+	`, hash).Scan(&id.KeyID, &id.OrgID, &id.CreatedBy, &userID, &id.Role, &id.Email, &id.Roles, &creatorActive, &ownerActive)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errUnauthorized("invalid or revoked api key")
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !creatorActive || !ownerActive {
+		return nil, errAccountDeactivated()
 	}
 	if userID != nil {
 		id.UserID = *userID
@@ -845,10 +1106,16 @@ func (s *Store) ValidateAPIKey(ctx context.Context, rawKey string) (*APIKeyIdent
 	return &id, nil
 }
 
+// LookupAPIKey is an alias for ValidateAPIKey.
+func (s *Store) LookupAPIKey(ctx context.Context, rawKey string) (*APIKeyIdentity, error) {
+	return s.ValidateAPIKey(ctx, rawKey)
+}
+
 // ListUsers returns the read-only org member directory.
 func (s *Store) ListUsers(ctx context.Context, orgID string) ([]UserListRow, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT u.id::text, u.email, u.display_name, u.avatar_url, u.role, u.identity_type,
+		        u.active, u.external_id, u.given_name, u.family_name, u.title, u.department, u.scim_managed,
 		        COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = u.id), '{}') AS teams,
 		        COALESCE(u.oidc_roles, '{}') AS oidc_roles,
 		        COALESCE((SELECT COUNT(*)::int FROM member_integration_connections mic WHERE mic.org_id = u.org_id AND mic.user_id = u.id AND mic.status = 'connected'), 0) AS connected_integrations,
@@ -870,14 +1137,14 @@ func (s *Store) ListUsers(ctx context.Context, orgID string) ([]UserListRow, err
 	return scanUserListRows(rows)
 }
 
-// ListTeams returns the read-only list of Keycloak-synced teams in the org.
+// ListTeams returns the read-only list of IdP/SCIM-synced teams in the org.
 func (s *Store) ListTeams(ctx context.Context, orgID string) ([]TeamRow, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT t.id::text, t.org_id::text, t.name, t.created_at, COUNT(m.user_id)::bigint AS member_count
+		`SELECT t.id::text, t.org_id::text, t.name, t.external_id, t.scim_managed, t.created_at, COUNT(m.user_id)::bigint AS member_count
 		 FROM teams t
 		 LEFT JOIN team_members m ON m.team_id = t.id
 		 WHERE t.org_id = $1
-		 GROUP BY t.id, t.org_id, t.name, t.created_at
+		 GROUP BY t.id, t.org_id, t.name, t.external_id, t.scim_managed, t.created_at
 		 ORDER BY t.name, t.created_at`,
 		orgID,
 	)
@@ -889,7 +1156,7 @@ func (s *Store) ListTeams(ctx context.Context, orgID string) ([]TeamRow, error) 
 	for rows.Next() {
 		var r TeamRow
 		var createdAt time.Time
-		if err := rows.Scan(&r.ID, &r.OrgID, &r.Name, &createdAt, &r.MemberCount); err != nil {
+		if err := rows.Scan(&r.ID, &r.OrgID, &r.Name, &r.ExternalID, &r.SCIMManaged, &createdAt, &r.MemberCount); err != nil {
 			return nil, err
 		}
 		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
@@ -898,7 +1165,7 @@ func (s *Store) ListTeams(ctx context.Context, orgID string) ([]TeamRow, error) 
 	return out, rows.Err()
 }
 
-// ListTeamMembers returns the read-only list of members in a Keycloak-synced team.
+// ListTeamMembers returns the read-only list of members in an IdP/SCIM-synced team.
 func (s *Store) ListTeamMembers(ctx context.Context, orgID, teamID string) ([]UserListRow, error) {
 	var teamOrg string
 	err := s.pool.QueryRow(ctx, "SELECT org_id::text FROM teams WHERE id = $1", teamID).Scan(&teamOrg)
@@ -910,6 +1177,7 @@ func (s *Store) ListTeamMembers(ctx context.Context, orgID, teamID string) ([]Us
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT u.id::text, u.email, u.display_name, u.avatar_url, u.role, u.identity_type,
+		        u.active, u.external_id, u.given_name, u.family_name, u.title, u.department, u.scim_managed,
 		        COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM team_members tm JOIN teams t ON t.id = tm.team_id WHERE tm.user_id = u.id), '{}') AS teams,
 		        COALESCE(u.oidc_roles, '{}') AS oidc_roles,
 		        COALESCE((SELECT COUNT(*)::int FROM member_integration_connections mic WHERE mic.org_id = u.org_id AND mic.user_id = u.id AND mic.status = 'connected'), 0) AS connected_integrations,
@@ -940,6 +1208,7 @@ func scanUserListRows(rows pgx.Rows) ([]UserListRow, error) {
 		var createdAt time.Time
 		if err := rows.Scan(
 			&r.ID, &r.Email, &r.DisplayName, &r.AvatarURL, &r.Role, &r.IdentityType,
+			&r.Active, &r.ExternalID, &r.GivenName, &r.FamilyName, &r.Title, &r.Department, &r.SCIMManaged,
 			&r.Teams, &r.OIDCRoles, &r.ConnectedIntegrations, &lastActiveAt, &createdAt,
 		); err != nil {
 			return nil, err
@@ -965,6 +1234,7 @@ func scanUser(row pgx.Row) (*User, error) {
 	err := row.Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
 		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles,
+		&u.Active, &u.ExternalID, &u.GivenName, &u.FamilyName, &u.Title, &u.Department, &u.SCIMManaged,
 	)
 	if err != nil {
 		return nil, err
@@ -975,9 +1245,12 @@ func scanUser(row pgx.Row) (*User, error) {
 	return &u, nil
 }
 
-func mapUniqueEmailError(err error) error {
+func mapUniqueUserError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if strings.Contains(strings.ToLower(pgErr.ConstraintName), "external_id") {
+			return errConflict("external_id_taken", "this external_id belongs to a different account")
+		}
 		return errConflict("email_taken", "this email belongs to a different account")
 	}
 	return err

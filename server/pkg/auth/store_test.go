@@ -41,11 +41,11 @@ func TestListUsersAndListTeamMembersEnriched(t *testing.T) {
 	tRun := time.Date(2026, 7, 10, 15, 30, 0, 0, time.UTC)
 
 	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Enriched Org')`, orgID)
-	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url, oidc_roles, onboarded_at, created_at)
-		VALUES ($1, $2, 'alice@example.com', 'hash', 'admin', 'oidc', 'Alice Rivera', 'https://cdn.example.com/alice.png', ARRAY['mcp:github', 'guild-admin'], $3, $4)`,
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, avatar_url, oidc_issuer, oidc_subject, oidc_roles, onboarded_at, created_at)
+		VALUES ($1, $2, 'alice@example.com', 'hash', 'admin', 'oidc', 'Alice Rivera', 'https://cdn.example.com/alice.png', 'https://idp.example.com', 'sub-alice', ARRAY['mcp:github', 'guild-admin'], $3, $4)`,
 		aliceID, orgID, tOnboard, time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
-	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, created_at)
-		VALUES ($1, $2, 'bob@example.com', 'hash', 'member', 'oidc', $3)`,
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, oidc_issuer, oidc_subject, created_at)
+		VALUES ($1, $2, 'bob@example.com', 'hash', 'member', 'oidc', 'https://idp.example.com', 'sub-bob', $3)`,
 		bobID, orgID, time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC))
 
 	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $3, 'Platform'), ($2, $3, 'Engineering')`, platTeamID, engTeamID, orgID)
@@ -158,9 +158,9 @@ func TestValidateAPIKeyPersonalOrgRevokedAndGeneration(t *testing.T) {
 	}
 
 	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'API Key Org')`, orgID)
-	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, oidc_roles)
-		VALUES ($1, $3, 'alice@example.com', 'hash', 'member', 'oidc', ARRAY['mcp:github']),
-		       ($2, $3, 'admin@example.com', 'hash', 'admin', 'oidc', ARRAY['guild-admin'])`,
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, oidc_issuer, oidc_subject, oidc_roles)
+		VALUES ($1, $3, 'alice@example.com', 'hash', 'member', 'oidc', 'https://idp.example.com', 'sub-alice', ARRAY['mcp:github']),
+		       ($2, $3, 'admin@example.com', 'hash', 'admin', 'oidc', 'https://idp.example.com', 'sub-admin', ARRAY['guild-admin'])`,
 		aliceID, adminID, orgID)
 	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'engineering')`, teamID, orgID)
 	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, aliceID)

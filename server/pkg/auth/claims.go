@@ -312,6 +312,57 @@ func extractBoolField(claims map[string]any, key string) bool {
 	return b
 }
 
+// ExtractStringClaim resolves a trimmed string claim across ordered claim maps using
+// dot-separated paths (with exact-key fallback for dotted claim names).
+func ExtractStringClaim(claimPath, defaultPath string, sources ...map[string]any) string {
+	val, _ := ExtractStringClaimWithSource(claimPath, defaultPath, sources...)
+	return val
+}
+
+// ExtractStringClaimWithSource resolves a trimmed string claim across ordered claim maps using
+// dot-separated paths (with exact-key fallback for dotted claim names) and returns both the
+// claim value and the source map that supplied it.
+func ExtractStringClaimWithSource(claimPath, defaultPath string, sources ...map[string]any) (string, map[string]any) {
+	path := strings.TrimSpace(claimPath)
+	if path == "" {
+		path = defaultPath
+	}
+	if path == "" {
+		return "", nil
+	}
+	for _, src := range sources {
+		if src == nil {
+			continue
+		}
+		raw := lookupClaimPath(src, path)
+		if s, ok := raw.(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed, src
+			}
+		}
+	}
+	return "", nil
+}
+
+// ExtractBoolClaimWithPresence returns the boolean claim value for key from the first source
+// that defines it (even when false), along with whether the claim key was present.
+func ExtractBoolClaimWithPresence(key string, sources ...map[string]any) (bool, bool) {
+	for _, src := range sources {
+		if src == nil {
+			continue
+		}
+		raw := lookupClaimPath(src, key)
+		if raw == nil {
+			continue
+		}
+		if b, ok := raw.(bool); ok {
+			return b, true
+		}
+		return false, true
+	}
+	return false, false
+}
+
 // SecretFromPairingCode extracts the hex secret from "g1|<server_url>|<hex secret>".
 func SecretFromPairingCode(code string) (string, error) {
 	if !strings.HasPrefix(code, "g1|") {

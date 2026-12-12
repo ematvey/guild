@@ -23,13 +23,59 @@ interface UserRow {
   email: string;
   role: string;
   identity_type: string;
+  active?: boolean;
+  external_id?: string | null;
   display_name?: string | null;
+  given_name?: string | null;
+  family_name?: string | null;
+  title?: string | null;
+  department?: string | null;
   avatar_url?: string | null;
+  scim_managed?: boolean;
   teams?: string[];
   oidc_roles?: string[];
   connected_integrations?: number;
   last_active_at?: string | null;
   created_at?: string;
+}
+
+function formatOrgSubtitle(title?: string | null, department?: string | null): string {
+  return [title, department]
+    .map((value) => (value ?? "").trim())
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function UserStatusBadges({ user }: { user: UserRow }) {
+  const showScim = Boolean(user.scim_managed);
+  const showPending = user.identity_type === "scim";
+  const showDeactivated = user.active === false;
+  if (!showScim && !showPending && !showDeactivated) return null;
+  return (
+    <>
+      {showScim && (
+        <Badge variant="outline" className="text-[11px] font-normal">
+          SCIM
+        </Badge>
+      )}
+      {showPending && (
+        <Badge
+          variant="outline"
+          className="border-amber-500/30 bg-amber-500/10 text-[11px] font-normal text-amber-700 dark:text-amber-300"
+        >
+          Pending sign-in
+        </Badge>
+      )}
+      {showDeactivated && (
+        <Badge
+          variant="outline"
+          className="border-destructive/30 bg-destructive/10 text-[11px] font-normal text-destructive"
+        >
+          Deactivated
+        </Badge>
+      )}
+    </>
+  );
 }
 
 interface SeriesRow {
@@ -130,14 +176,22 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
         id: "member",
         accessorFn: (u) => (u.display_name || u.email).toLowerCase(),
         header: "Member",
-        cell: ({ row }) => (
-          <UserIdentity
-            name={row.original.display_name}
-            email={row.original.email}
-            avatarUrl={row.original.avatar_url}
-            size="md"
-          />
-        ),
+        cell: ({ row }) => {
+          const user = row.original;
+          const subtitle = formatOrgSubtitle(user.title, user.department);
+          const hasBadges = Boolean(user.scim_managed) || user.identity_type === "scim" || user.active === false;
+          return (
+            <div className={user.active === false ? "space-y-1 opacity-70" : "space-y-1"}>
+              <UserIdentity name={user.display_name} email={user.email} avatarUrl={user.avatar_url} size="md" />
+              {subtitle && <p className="truncate pl-10 text-xs text-muted-foreground">{subtitle}</p>}
+              {hasBadges && (
+                <div className="flex flex-wrap items-center gap-1 pl-10">
+                  <UserStatusBadges user={user} />
+                </div>
+              )}
+            </div>
+          );
+        },
       },
       {
         accessorKey: "role",
@@ -261,12 +315,15 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Users" description="Organization members synchronized from your identity provider." />
+      <PageHeader
+        title="Users"
+        description="Organization members synchronized from your identity provider or SCIM directory."
+      />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          Your identity provider owns user accounts, passwords, and administrator roles. Add or remove members and
-          adjust roles in your identity provider.
+          Your identity provider / SCIM directory owns user accounts, passwords, and administrator roles. Add,
+          deactivate, or adjust member roles in your identity provider.
         </span>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
@@ -274,14 +331,16 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
         columns={columns}
         className="console-users-table"
         data={users}
-        search={(u) => `${u.display_name ?? ""} ${u.email} ${u.role} ${(u.teams ?? []).join(" ")}`}
-        searchPlaceholder="Search users by name, email, role, or team…"
+        search={(u) =>
+          `${u.display_name ?? ""} ${u.email} ${u.role} ${u.title ?? ""} ${u.department ?? ""} ${(u.teams ?? []).join(" ")}`
+        }
+        searchPlaceholder="Search users by name, email, role, title, department, or team…"
         onRowClick={(u) => onDetailChange(rowDetailCodec.format(u.id))}
         empty={
           <EmptyState
             icon={Users}
             title="No users yet"
-            hint="Members appear here after signing in with your identity provider."
+            hint="Members appear here after signing in with your identity provider or provisioning via SCIM."
           />
         }
       />
@@ -306,6 +365,7 @@ function UserDetail({
 
   const cleanName = (user.display_name ?? "").trim();
   const hasDistinctName = Boolean(cleanName) && cleanName.toLowerCase() !== user.email.toLowerCase();
+  const subtitle = formatOrgSubtitle(user.title, user.department);
   const joined = formatDate(user.created_at);
   const lastActive = formatRelativeTime(user.last_active_at);
   const connectedCount = user.connected_integrations ?? 0;
@@ -325,10 +385,16 @@ function UserDetail({
               <span className="flex flex-wrap items-center gap-2">
                 <span className="truncate">{cleanName || user.email}</span>
                 <RoleBadge role={user.role} />
+                <UserStatusBadges user={user} />
               </span>
               {hasDistinctName && (
                 <span className="mt-0.5 block truncate text-sm font-normal tracking-normal text-muted-foreground">
                   {user.email}
+                </span>
+              )}
+              {subtitle && (
+                <span className="mt-0.5 block truncate text-xs font-normal tracking-normal text-muted-foreground">
+                  {subtitle}
                 </span>
               )}
             </span>
@@ -338,8 +404,9 @@ function UserDetail({
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          User accounts, credentials, and admin roles are owned by your identity provider. Update this member&apos;s
-          role or access in your identity provider; changes apply on their next sign-in or token refresh.
+          User accounts, credentials, and admin roles are owned by your identity provider / SCIM directory. Update this
+          member&apos;s role or access in your identity provider; changes apply on their next sign-in, token refresh, or
+          SCIM sync.
         </span>
       </div>
 
@@ -355,6 +422,41 @@ function UserDetail({
               <RoleBadge role={user.role} />
             </dd>
           </div>
+          <div>
+            <dt>Status</dt>
+            <dd className="flex flex-wrap items-center gap-1.5">
+              {user.active === false ? (
+                <Badge
+                  variant="outline"
+                  className="border-destructive/30 bg-destructive/10 text-xs font-normal text-destructive"
+                >
+                  Deactivated
+                </Badge>
+              ) : (
+                <span>Active</span>
+              )}
+              {user.identity_type === "scim" && (
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/30 bg-amber-500/10 text-xs font-normal text-amber-700 dark:text-amber-300"
+                >
+                  Pending sign-in
+                </Badge>
+              )}
+            </dd>
+          </div>
+          {user.title && (
+            <div>
+              <dt>Title</dt>
+              <dd>{user.title}</dd>
+            </div>
+          )}
+          {user.department && (
+            <div>
+              <dt>Department</dt>
+              <dd>{user.department}</dd>
+            </div>
+          )}
           <div>
             <dt>Sign-in provider</dt>
             <dd>{user.identity_type || "oidc"}</dd>

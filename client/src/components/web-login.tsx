@@ -1,11 +1,18 @@
-import { useEffect, useState } from "react";
-import { AlertCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, Loader2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
-import { beginOidcLogin } from "../lib/oidc-login";
+import {
+  beginOidcLogin,
+  beginProviderLogin,
+  consumeSignedOut,
+  markSignedOut,
+  readSignedOutParam,
+  type PublicAuthProvider,
+} from "../lib/oidc-login";
 import { request } from "../lib/api/request";
 
-/// Web-mode login (served by the Guild server): OIDC SSO only.
+/// Web-mode login (served by the Guild server): OIDC / SAML SSO only.
 
 export type Profile = {
   email: string;
@@ -14,6 +21,63 @@ export type Profile = {
   avatar_url?: string;
   onboarded?: boolean;
 };
+
+interface ProvidersPayload {
+  providers?: PublicAuthProvider[];
+  org_id?: string;
+  configured?: boolean;
+}
+
+interface LoginDiscovery {
+  providers: PublicAuthProvider[];
+  orgId: string | null;
+  legacyOrgId: string | null;
+}
+
+type AutoRedirectTarget = { kind: "provider"; provider: PublicAuthProvider } | { kind: "legacy"; orgId: string };
+
+const GENERIC_PROVIDER_NAMES = new Set(["", "sso", "oidc sso", "saml sso"]);
+
+function defaultNavigate(url: string) {
+  window.location.replace(url);
+}
+
+function providerButtonLabel(provider: PublicAuthProvider): string {
+  const trimmed = (provider.name ?? "").trim();
+  if (GENERIC_PROVIDER_NAMES.has(trimmed.toLowerCase())) {
+    return "Continue with SSO";
+  }
+  return `Continue with ${trimmed}`;
+}
+
+function protocolTag(protocol: string): string {
+  const lower = protocol.toLowerCase();
+  if (lower === "saml") return "SAML";
+  if (lower === "oidc") return "OIDC";
+  return protocol.toUpperCase();
+}
+
+function orderProviders(providers: PublicAuthProvider[]): PublicAuthProvider[] {
+  const idx = providers.findIndex((p) => p.is_default);
+  if (idx <= 0) return providers;
+  return [providers[idx], ...providers.slice(0, idx), ...providers.slice(idx + 1)];
+}
+
+function pickAutoRedirectTarget(discovery: LoginDiscovery): AutoRedirectTarget | null {
+  if (discovery.providers.length === 1) {
+    return { kind: "provider", provider: discovery.providers[0] };
+  }
+  if (discovery.providers.length > 1) {
+    const chosen =
+      discovery.providers.find((p) => p.auto_redirect === true && p.is_default) ??
+      discovery.providers.find((p) => p.auto_redirect === true);
+    return chosen ? { kind: "provider", provider: chosen } : null;
+  }
+  if (discovery.legacyOrgId !== null) {
+    return { kind: "legacy", orgId: discovery.legacyOrgId };
+  }
+  return null;
+}
 
 /** Reads an SSO error message carried back in query or hash callback parameters. */
 export function readSsoError(search: string, hash: string): string | null {
@@ -38,39 +102,111 @@ function formatSsoErrorCode(code: string): string {
       return "Identity provider did not return a usable ID token. Verify the OIDC client configuration and try signing in again.";
     case "access_denied":
       return "Sign-in was cancelled or denied by the identity provider.";
+    case "account_deactivated":
+      return "Your account has been deactivated by your organization.";
     default:
       return `Sign-in failed (${code}). Try again or contact your workspace administrator.`;
   }
 }
 
+async function discoverLoginProviders(): Promise<LoginDiscovery> {
+  try {
+    const res = await request<ProvidersPayload>("GET", "/api/v1/auth/providers");
+    if (Array.isArray(res?.providers)) {
+      return {
+        providers: orderProviders(res.providers),
+        orgId: res.org_id ?? null,
+        legacyOrgId: null,
+      };
+    }
+    if (typeof res?.configured === "boolean") {
+      return {
+        providers: [],
+        orgId: res.org_id ?? null,
+        legacyOrgId: res.configured && res.org_id ? res.org_id : null,
+      };
+    }
+  } catch {
+    // Fall back to legacy /api/v1/auth/oidc/status endpoint.
+  }
+
+  const status = await request<ProvidersPayload>("GET", "/api/v1/auth/oidc/status");
+  if (Array.isArray(status?.providers) && status.providers.length > 0) {
+    return {
+      providers: orderProviders(status.providers),
+      orgId: status.org_id ?? null,
+      legacyOrgId: null,
+    };
+  }
+  return {
+    providers: [],
+    orgId: status?.org_id ?? null,
+    legacyOrgId: status?.configured && status.org_id ? status.org_id : null,
+  };
+}
+
 export function WebLogin({
   onLoggedIn: _onLoggedIn,
   title = "Guild",
+  navigate = defaultNavigate,
 }: {
   onLoggedIn?: (profile: Profile) => void;
   title?: string;
+  navigate?: (url: string) => void;
 }) {
   const [error, setError] = useState<string | null>(() => readSsoError(window.location.search, window.location.hash));
-  const [sso, setSso] = useState<{ org_id: string } | null>(null);
+  const [signedOut] = useState<boolean>(() => consumeSignedOut() || readSignedOutParam(window.location.search));
+  const [discovery, setDiscovery] = useState<LoginDiscovery | null>(null);
   const [loading, setLoading] = useState(true);
+  const [redirecting, setRedirecting] = useState(false);
+
+  const initialErrorRef = useRef(error !== null);
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const redirectedRef = useRef(false);
 
   useEffect(() => {
-    // Scrub one-shot callback error parameters from the address bar so a reload
-    // starts cleanly.
-    if (readSsoError(window.location.search, window.location.hash) !== null) {
+    // Scrub one-shot callback error or post-logout query parameters from the
+    // address bar so a reload starts cleanly.
+    const hasError = readSsoError(window.location.search, window.location.hash) !== null;
+    const hasSignedOutParam = readSignedOutParam(window.location.search);
+    if (hasSignedOutParam) {
+      markSignedOut();
+    }
+    if (hasError) {
       const cleanPath = window.location.pathname || "/";
       window.history.replaceState(null, "", cleanPath);
+    } else if (hasSignedOutParam) {
+      const params = new URLSearchParams(window.location.search);
+      params.delete("signed_out");
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname || "/"}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState(null, "", nextUrl);
     }
   }, []);
 
   useEffect(() => {
     let live = true;
-    request<{ configured?: boolean; org_id?: string }>("GET", "/api/v1/auth/oidc/status")
-      .then((v) => {
+    discoverLoginProviders()
+      .then((result) => {
         if (!live) return;
-        if (v?.configured && v.org_id) {
-          setSso({ org_id: v.org_id });
+        const hasAny = result.providers.length > 0 || result.legacyOrgId !== null;
+        if (hasAny) {
+          setDiscovery(result);
+          if (!initialErrorRef.current && !signedOut && !redirectedRef.current) {
+            const target = pickAutoRedirectTarget(result);
+            if (target !== null) {
+              redirectedRef.current = true;
+              setRedirecting(true);
+              const loginUrl =
+                target.kind === "provider"
+                  ? beginProviderLogin(target.provider, result.orgId)
+                  : beginOidcLogin(target.orgId);
+              navigateRef.current(loginUrl);
+            }
+          }
         } else {
+          setDiscovery(null);
           setError((prev) => prev ?? "SSO is not configured for this workspace. Contact your workspace administrator.");
         }
       })
@@ -90,7 +226,21 @@ export function WebLogin({
     return () => {
       live = false;
     };
-  }, []);
+  }, [signedOut]);
+
+  if (redirecting || (loading && !signedOut && error === null)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
+        <div role="status" className="flex items-center gap-2.5 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          <span>Redirecting to sign in…</span>
+        </div>
+      </div>
+    );
+  }
+
+  const providers = discovery?.providers ?? [];
+  const multipleProviders = providers.length > 1;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
@@ -104,7 +254,7 @@ export function WebLogin({
           )}
           <CardTitle className="text-xl">{title}</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-3">
+        <CardContent className="flex flex-col gap-2.5">
           {error && (
             <div
               role="alert"
@@ -114,16 +264,68 @@ export function WebLogin({
               <span>{error}</span>
             </div>
           )}
-          <Button
-            disabled={loading || !sso}
-            onClick={() => {
-              if (!sso) return;
-              setError(null);
-              window.location.href = beginOidcLogin(sso.org_id);
-            }}
-          >
-            {loading ? "Checking sign-in…" : "Continue with SSO"}
-          </Button>
+
+          {signedOut && !error && <p className="text-sm text-muted-foreground">You signed out.</p>}
+
+          {loading ? (
+            <Button disabled>Checking sign-in…</Button>
+          ) : providers.length > 0 ? (
+            providers.map((provider, index) => {
+              const isPrimary = index === 0;
+              return (
+                <Button
+                  key={provider.id || provider.slug}
+                  variant={isPrimary ? "default" : "outline"}
+                  className={multipleProviders ? "justify-between" : undefined}
+                  onClick={() => {
+                    setError(null);
+                    setRedirecting(true);
+                    navigateRef.current(
+                      beginProviderLogin(
+                        provider,
+                        discovery?.orgId,
+                        undefined,
+                        signedOut ? { prompt: "select_account" } : undefined,
+                      ),
+                    );
+                  }}
+                >
+                  <span className="truncate">
+                    {signedOut && !multipleProviders ? "Sign in again" : providerButtonLabel(provider)}
+                  </span>
+                  {multipleProviders && (
+                    <span
+                      className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+                        isPrimary
+                          ? "bg-primary-foreground/15 text-primary-foreground"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {protocolTag(provider.protocol)}
+                    </span>
+                  )}
+                </Button>
+              );
+            })
+          ) : (
+            <Button
+              disabled={!discovery?.legacyOrgId}
+              onClick={() => {
+                if (!discovery?.legacyOrgId) return;
+                setError(null);
+                setRedirecting(true);
+                navigateRef.current(
+                  beginOidcLogin(
+                    discovery.legacyOrgId,
+                    undefined,
+                    signedOut ? { prompt: "select_account" } : undefined,
+                  ),
+                );
+              }}
+            >
+              {signedOut ? "Sign in again" : "Continue with SSO"}
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>

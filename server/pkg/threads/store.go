@@ -223,6 +223,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		LEFT JOIN agent_threads at ON at.chat_id = c.id
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
+		  AND c.internal = FALSE
 		  AND %s
 		  AND (at.type IS NULL OR at.type = 'user')
 		  AND c.parent_chat_id IS NULL

@@ -31,8 +31,8 @@ func SurfaceFromContext(ctx context.Context) Surface {
 }
 
 var (
-	reSharedIdentity       = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|ws/ticket)$`)
-	reControlAdminBypass   = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|oidc/(?:status|login|callback))|health|ws|org/logo|orgs/[^/]+/logo|updates/latest\.json|mcp/oauth/callback)$`)
+	reSharedIdentity       = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|providers|oidc/(?:status|login|callback)|saml/(?:metadata|login|acs))|ws/ticket)$`)
+	reControlAdminBypass   = regexp.MustCompile(`^/(?:auth/(?:logout|refresh|me|providers|oidc/(?:status|login|callback)|saml/(?:metadata|login|acs))|health|ws|org/logo|orgs/[^/]+/logo|updates/latest\.json|mcp/oauth/callback)$`)
 	reControlSignedPage    = regexp.MustCompile(`^/apps/[^/]+/page$`)
 	reControlSignedPreview = regexp.MustCompile(`^/(?:attachments|tool_artifacts)/[^/]+$`)
 	reSharedCommon         = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|health$|updates/latest\.json$)`)
