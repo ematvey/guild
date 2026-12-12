@@ -598,9 +598,53 @@ func (b *MCPBridge) Lookup(exposedName string) (MCPToolRoute, bool) {
 }
 
 const (
-	maxMCPToolImages       = 4
-	maxMCPImageBase64Bytes = 7 * 1024 * 1024 // ~5 MiB decoded image payload
+	maxMCPToolImages          = 4
+	maxMCPImageBase64Bytes    = 7 * 1024 * 1024 // ~5 MiB decoded image payload
+	maxTotalHistoryImageBytes = 8 * 1024 * 1024 // cumulative budget well below Gateway's 16 MiB request cap
 )
+
+// pruneHistoryImages bounds cumulative base64/URL image payloads across conversation history
+// by walking newest-to-oldest, retaining the newest image_url parts that fit within maxBytes
+// and replacing older image_url parts with compact text placeholders.
+func pruneHistoryImages(messages []ChatMessage, maxBytes int) []ChatMessage {
+	if len(messages) == 0 || maxBytes <= 0 {
+		out := make([]ChatMessage, len(messages))
+		copy(out, messages)
+		return out
+	}
+	out := make([]ChatMessage, len(messages))
+	copy(out, messages)
+	used := 0
+	for i := len(out) - 1; i >= 0; i-- {
+		if len(out[i].Parts) == 0 {
+			continue
+		}
+		var clonedParts []ContentPart
+		for j := len(out[i].Parts) - 1; j >= 0; j-- {
+			p := out[i].Parts[j]
+			if p.Type != "image_url" || p.ImageURL == nil || p.ImageURL.URL == "" {
+				continue
+			}
+			sz := len(p.ImageURL.URL)
+			if used+sz <= maxBytes {
+				used += sz
+				continue
+			}
+			if clonedParts == nil {
+				clonedParts = make([]ContentPart, len(out[i].Parts))
+				copy(clonedParts, out[i].Parts)
+			}
+			clonedParts[j] = ContentPart{
+				Type: "text",
+				Text: "[earlier image omitted to stay within request size limit]",
+			}
+		}
+		if clonedParts != nil {
+			out[i].Parts = clonedParts
+		}
+	}
+	return out
+}
 
 // MCPToolImage carries a bounded base64-encoded image returned by an MCP tool block.
 type MCPToolImage struct {

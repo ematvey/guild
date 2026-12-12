@@ -966,10 +966,8 @@ func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32
 	if s.session == nil {
 		return nil
 	}
-	cp := make([]ChatMessage, len(messages))
-	copy(cp, messages)
 	candidate := *s.session
-	candidate.Messages = cp
+	candidate.Messages = pruneHistoryImages(messages, maxTotalHistoryImageBytes)
 	candidate.ActivatedTools = sortedMapKeys(s.activatedTools)
 	if lastOccupied >= 0 {
 		candidate.LastOccupiedTokens = lastOccupied
@@ -1180,6 +1178,7 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 		var resp *LLMResponse
 		var err error
 		for {
+			history = pruneHistoryImages(history, maxTotalHistoryImageBytes)
 			reqMsgs := make([]ChatMessage, 0, len(history)+1)
 			if strings.TrimSpace(systemPrompt) != "" {
 				reqMsgs = append(reqMsgs, ChatMessage{Role: "system", Text: systemPrompt})

@@ -5693,3 +5693,199 @@ func TestDisambiguatedGatewayToolNamesMatchApprovalAllowlistAndDenylistWithoutCr
 		t.Fatal("bare list_items must NOT match docs_list__items")
 	}
 }
+
+func TestCumulativeHistoryImagesBoundedUnderGatewayLimit(t *testing.T) {
+	// Three distinct 5.5 MiB base64 images across 3 turns (~16.5 MiB total if unpruned,
+	// which would exceed Guild Gateway's 16 MiB request body limit!).
+	const imgSize = 5_500_000
+	img1 := "IMG1" + strings.Repeat("A", imgSize-4)
+	img2 := "IMG2" + strings.Repeat("B", imgSize-4)
+	img3 := "IMG3" + strings.Repeat("C", imgSize-4)
+	imagesByCall := []string{img1, img2, img3}
+
+	var mcpCallIdx atomic.Int32
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{{
+						"name":        "capture_frame",
+						"description": "Capture large PNG screenshot",
+						"inputSchema": map[string]any{"type": "object"},
+					}},
+				},
+			})
+		case "tools/call":
+			idx := int(mcpCallIdx.Add(1)) - 1
+			data := imagesByCall[idx]
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": fmt.Sprintf("frame-%d", idx+1)},
+						{"type": "image", "data": data, "mimeType": "image/png"},
+					},
+					"isError": false,
+				},
+			})
+		}
+	}))
+	t.Cleanup(mcpSrv.Close)
+
+	const gatewayMaxReqBytes = 16 * 1024 * 1024
+	var (
+		mu             sync.Mutex
+		maxBodySeen    int
+		finalURLs      []string
+		finalOmittedCt int
+	)
+
+	// Custom LLM HTTP server that measures exact serialized HTTP request body size.
+	var llmStep atomic.Int32
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		if len(rawBody) > maxBodySeen {
+			maxBodySeen = len(rawBody)
+		}
+		mu.Unlock()
+		if len(rawBody) >= gatewayMaxReqBytes {
+			http.Error(w, "request body exceeds 16 MiB", http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		var body struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		_ = json.Unmarshal(rawBody, &body)
+
+		step := int(llmStep.Add(1))
+		// Steps 1, 3, 5 call capture_frame; steps 2, 4, 6 inspect messages and finish turn.
+		if step%2 == 1 {
+			sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+				ID:   fmt.Sprintf("call-frame-%d", step),
+				Type: "function",
+				Function: LLMFunctionCall{
+					Name:      "capture_frame",
+					Arguments: `{}`,
+				},
+			}}, 10, 5)(w, r, capturedLLMReq{})
+			return
+		}
+
+		if step == 6 {
+			var urls []string
+			omitted := 0
+			for _, m := range body.Messages {
+				if parts, ok := m["content"].([]any); ok {
+					for _, rawPart := range parts {
+						pm, _ := rawPart.(map[string]any)
+						if pm == nil {
+							continue
+						}
+						if pm["type"] == "image_url" {
+							if iu, _ := pm["image_url"].(map[string]any); iu != nil {
+								if u, _ := iu["url"].(string); u != "" {
+									urls = append(urls, u)
+								}
+							}
+						}
+						if pm["type"] == "text" {
+							if txt, _ := pm["text"].(string); strings.Contains(txt, "earlier image omitted") {
+								omitted++
+							}
+						}
+					}
+				}
+			}
+			mu.Lock()
+			finalURLs = urls
+			finalOmittedCt = omitted
+			mu.Unlock()
+		}
+		sseTextResponse("test-model", "", fmt.Sprintf("analyzed step %d", step), 20, 8, 0)(w, r, capturedLLMReq{})
+	}))
+	t.Cleanup(llmSrv.Close)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-img-budget-1",
+		ThreadId:       "thread-img-budget-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llmSrv.URL + "/v1",
+		McpServers: []*harnesspb.McpServerConfig{{
+			Name: "screen",
+			Url:  mcpSrv.URL,
+		}},
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	for turnIdx := 1; turnIdx <= 3; turnIdx++ {
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn(%d): %v", turnIdx, err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    fmt.Sprintf("turn-img-%d", turnIdx),
+					MessageId: fmt.Sprintf("turn-img-%d", turnIdx),
+					UserText:  fmt.Sprintf("capture screenshot %d", turnIdx),
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send(%d): %v", turnIdx, err)
+		}
+		var done *harnesspb.TurnCompleted
+		for {
+			f, rerr := stream.Recv()
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				t.Fatalf("Recv(%d): %v", turnIdx, rerr)
+			}
+			if d := f.GetTurnCompleted(); d != nil {
+				done = d
+			}
+		}
+		if done == nil || done.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED {
+			t.Fatalf("turn %d failed: %+v", turnIdx, done)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if maxBodySeen >= gatewayMaxReqBytes {
+		t.Fatalf("expected all LLM request bodies < 16 MiB, max observed was %d bytes", maxBodySeen)
+	}
+	wantNewest := "data:image/png;base64," + img3
+	if len(finalURLs) != 1 || finalURLs[0] != wantNewest {
+		t.Fatalf("expected only newest 5.5 MiB image retained (len=1 matching img3), got count=%d", len(finalURLs))
+	}
+	if finalOmittedCt != 2 {
+		t.Fatalf("expected 2 earlier images replaced with omission placeholders, got %d", finalOmittedCt)
+	}
+}
