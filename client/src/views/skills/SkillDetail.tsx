@@ -540,9 +540,15 @@ export function SkillDetail({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />
-      <div className={`min-h-0 flex-1 overflow-y-auto ${management ? "" : "bg-muted/25"}`} data-scrollable>
-        <div className={management ? "console-content" : "work-page-content pt-4 pb-12"}>
+      {management && <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />}
+      <div
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${management ? "" : "bg-muted/25"}`}
+        data-scrollable
+      >
+        {!management && (
+          <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />
+        )}
+        <div className={management ? "console-content" : "work-page-content pt-2 pb-12"}>
           <section
             className={management ? "console-panel p-4 sm:p-5" : "rounded-xl border border-border bg-card p-4 sm:p-6"}
           >

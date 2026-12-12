@@ -337,45 +337,52 @@ export function SkillsPanel({
     </>
   );
 
+  const header = (
+    <PageHeader
+      variant={route.management ? "bar" : "work"}
+      title={route.management ? "Skills" : "Customize"}
+      actions={publishAction}
+      tabs={
+        <>
+          <div role="tablist" aria-label="Skills sections" className="flex gap-0.5">
+            {panelTabs(HAS_ENGINE && !route.management)
+              .filter(([value]) => value !== "activity" || route.management)
+              .map(([value, label]) => [value, !route.management && value === "catalog" ? "Skills" : label] as const)
+              .map(([value, label]) => (
+                <button
+                  key={value}
+                  role="tab"
+                  aria-selected={tab === value}
+                  aria-label={`${label} tab`}
+                  onClick={() => onNavigate({ view: value, slug: null, editor: null })}
+                  className={`-mb-px border-b-2 px-3 pb-2 pt-2 text-sm outline-none transition-colors ${
+                    tab === value
+                      ? "border-primary text-primary"
+                      : "border-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+          </div>
+        </>
+      }
+    />
+  );
+
+  const workToolbar = !route.management && tab === "catalog" && (
+    <div className="work-page-content flex shrink-0 flex-wrap items-center gap-2 pt-2">
+      {searchField}
+      {catalogFilters}
+    </div>
+  );
+
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <PageHeader
-        variant={route.management ? "bar" : "work"}
-        title={route.management ? "Skills" : "Customize"}
-        actions={publishAction}
-        tabs={
-          <>
-            <div role="tablist" aria-label="Skills sections" className="flex gap-0.5">
-              {panelTabs(HAS_ENGINE && !route.management)
-                .filter(([value]) => value !== "activity" || route.management)
-                .map(([value, label]) => [value, !route.management && value === "catalog" ? "Skills" : label] as const)
-                .map(([value, label]) => (
-                  <button
-                    key={value}
-                    role="tab"
-                    aria-selected={tab === value}
-                    aria-label={`${label} tab`}
-                    onClick={() => onNavigate({ view: value, slug: null, editor: null })}
-                    className={`-mb-px border-b-2 px-3 pb-2 pt-2 text-sm outline-none transition-colors ${
-                      tab === value
-                        ? "border-primary text-primary"
-                        : "border-transparent text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-            </div>
-          </>
-        }
-      />
-      {!route.management && tab === "catalog" && (
-        <div className="work-page-content flex shrink-0 flex-wrap items-center gap-2 pt-3">
-          {searchField}
-          {catalogFilters}
-        </div>
-      )}
-      <div className="min-h-0 flex-1 overflow-y-auto" data-scrollable>
+      {route.management && header}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-scrollable>
+        {!route.management && header}
+        {workToolbar}
         <div className={route.management ? "console-content" : "work-page-content pb-8 pt-3"}>
           {import.meta.env.MODE === "control" && tab === "activity" && <ActivityFeed />}
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}

@@ -177,3 +177,10 @@ html[data-work-ui] body,
 html[data-work-ui] body :where(*) {
   font-size: var(--text-base);
 }
+
+/* Non-chat Work page headings sit larger than the base body scale. */
+html[data-work-ui] body .work-page-title,
+.work-page-title {
+  font-size: var(--text-2xl);
+  line-height: var(--text-2xl--line-height);
+}

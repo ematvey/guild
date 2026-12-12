@@ -291,6 +291,7 @@ function AppHeader({
       {work ? (
         <PageHeader
           variant="work"
+          compact
           inlineActions
           title={app.name}
           back={{ label: "Apps", onClick: onBack }}
@@ -489,34 +490,34 @@ export function AppsPage({
     ];
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <PageHeader
-          variant="work"
-          title="Apps"
-          actions={
-            onCreateApp && (
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Create app in chat"
-                title="Create app in chat"
-                onClick={onCreateApp}
-              >
-                <Plus />
-              </Button>
-            )
-          }
-        />
-        <div className="work-page-content pb-2">
-          <Input
-            className="w-full sm:w-[280px]"
-            type="search"
-            aria-label="Search apps"
-            placeholder="Search apps"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </div>
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <PageHeader
+            variant="work"
+            title="Apps"
+            actions={
+              onCreateApp && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Create app in chat"
+                  title="Create app in chat"
+                  onClick={onCreateApp}
+                >
+                  <Plus />
+                </Button>
+              )
+            }
+          />
+          <div className="work-page-content pb-2">
+            <Input
+              className="w-full sm:w-[280px]"
+              type="search"
+              aria-label="Search apps"
+              placeholder="Search apps"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
           <div className="work-page-content space-y-6 pb-8 pt-3">
             {visible === undefined ? (
               <SkeletonRows rows={4} />
