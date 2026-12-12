@@ -14353,3 +14353,103 @@ func TestHeadlessRunReturnsFullUntruncatedFinalText(t *testing.T) {
 		t.Fatalf("expected post-eviction SSE completed event to contain full 2000-char output, got len=%d body=%q", len(evBody), string(evBody))
 	}
 }
+
+func TestHeadlessRunSSEResyncsStaleGenerationCursor(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if err := stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TextDelta{TextDelta: &harnesspb.TextDelta{Delta: "recovered final answer"}},
+		}); err != nil {
+			return err
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    2,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "recovered final answer",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "check stale SSE cursor",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	h := runtime.NewHandler(f.rt, f.store, f.threadsStore)
+	mux := http.NewServeMux()
+	withAlice := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	h.RegisterRoutes(mux, withAlice, withAlice, withAlice)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	fetchSSE := func(lastEventID string) string {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/runs/"+cmd.ID+"/events", nil)
+		if lastEventID != "" {
+			req.Header.Set("Last-Event-ID", lastEventID)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /events (Last-Event-ID=%q): %v", lastEventID, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /events (Last-Event-ID=%q) status=%d body=%s", lastEventID, resp.StatusCode, string(body))
+		}
+		return string(body)
+	}
+
+	// Capture an actual event ID emitted by the current stream generation (<gen>:<seq>).
+	freshBody := fetchSSE("")
+	var firstGenID string
+	for _, line := range strings.Split(freshBody, "\n") {
+		if strings.HasPrefix(line, "id: ") {
+			firstGenID = strings.TrimSpace(strings.TrimPrefix(line, "id: "))
+			break
+		}
+	}
+	if !strings.Contains(firstGenID, ":") {
+		t.Fatalf("expected generation-qualified SSE id (<gen>:<seq>), got %q in:\n%s", firstGenID, freshBody)
+	}
+
+	// 1. Stale cursors from a previous runtime generation MUST trigger resync + replay completed!
+	for _, staleID := range []string{"50", "old-generation-uuid:1", "old-generation-uuid:50", "malformed:cursor"} {
+		body := fetchSSE(staleID)
+		if !strings.Contains(body, "event: resync\n") || !strings.Contains(body, `"reason":"replay_cursor_stale"`) {
+			t.Fatalf("expected resync replay_cursor_stale for Last-Event-ID=%q, got:\n%s", staleID, body)
+		}
+		if !strings.Contains(body, "event: completed\n") || !strings.Contains(body, "recovered final answer") {
+			t.Fatalf("expected replayed completed event for stale Last-Event-ID=%q, got:\n%s", staleID, body)
+		}
+	}
+
+	// 2. Same-generation cursor (<gen>:1) replays remaining events cleanly WITHOUT resync.
+	sameGenBody := fetchSSE(firstGenID)
+	if strings.Contains(sameGenBody, "event: resync\n") {
+		t.Fatalf("did not expect resync for valid same-generation cursor %q, got:\n%s", firstGenID, sameGenBody)
+	}
+	if !strings.Contains(sameGenBody, "event: completed\n") {
+		t.Fatalf("expected completed event for same-generation cursor %q, got:\n%s", firstGenID, sameGenBody)
+	}
+}

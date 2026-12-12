@@ -4789,3 +4789,203 @@ func TestRunTurnFailsClosedWhenRunningCheckpointCannotBePersisted(t *testing.T) 
 		t.Fatalf("expected 0 LLM calls when checkpoint persistence fails, got %d", llmCalls.Load())
 	}
 }
+
+func TestAsyncSubagentResultPersistedBeforeSubagentConsumedAck(t *testing.T) {
+	// Subcase A: session.json MUST already contain the async subagent result at the
+	// exact moment PhaseChanged("subagent_consumed:...") is observed on the stream.
+	t.Run("persisted_before_ack", func(t *testing.T) {
+		firstStepStarted := make(chan struct{})
+		firstStepReleased := make(chan struct{})
+		secondStepBlocked := make(chan struct{})
+		secondStepRelease := make(chan struct{})
+
+		llm := newMockLLMServer(t,
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				close(firstStepStarted)
+				<-firstStepReleased
+				sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+					ID:   "call-step-1",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "list_files",
+						Arguments: `{}`,
+					},
+				}}, 10, 5)(w, r, req)
+			},
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				close(secondStepBlocked)
+				<-secondStepRelease
+				sseTextResponse("test-model", "", "incorporated persisted async result", 20, 10, 0)(w, r, req)
+			},
+		)
+
+		env := startTestHarness(t, "", 128000)
+		defer env.close()
+
+		ctx := context.Background()
+		if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+			SessionId:      "sess-async-persist-1",
+			ThreadId:       "thread-async-persist-1",
+			OrgId:          "org-1",
+			ModelRoute:     "test-model",
+			GatewayBaseUrl: llm.srv.URL + "/v1",
+		}); err != nil {
+			t.Fatalf("ConfigureSession: %v", err)
+		}
+
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    "turn-async-persist-1",
+					MessageId: "turn-async-persist-1",
+					UserText:  "start work",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn: %v", err)
+		}
+
+		<-firstStepStarted
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_SubagentUpdate{
+				SubagentUpdate: &harnesspb.SubagentUpdate{
+					SubagentRunId: "sub-persist-1",
+					Role:          "researcher",
+					Status:        harnesspb.SubagentStatus_SUBAGENT_STATUS_COMPLETED,
+					Terminal:      true,
+					FinalOutput:   "PERSISTED-ASYNC-PAYLOAD-42",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send SubagentUpdate: %v", err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		close(firstStepReleased)
+
+		var sawAck bool
+		var diskContainedAtAck bool
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv: %v", err)
+			}
+			if pc := f.GetPhaseChanged(); pc != nil && pc.GetDetail() == "subagent_consumed:sub-persist-1" {
+				sawAck = true
+				// Step 2's LLM response is still blocked, so session.json on disk MUST
+				// already contain the async payload before step 2 finishes!
+				rawSession, rerr := os.ReadFile(filepath.Join(env.dataDir, "session.json"))
+				if rerr == nil && strings.Contains(string(rawSession), "PERSISTED-ASYNC-PAYLOAD-42") {
+					diskContainedAtAck = true
+				}
+				close(secondStepRelease)
+			}
+		}
+		<-secondStepBlocked
+		if !sawAck {
+			t.Fatal("expected subagent_consumed:sub-persist-1 ack")
+		}
+		if !diskContainedAtAck {
+			t.Fatal("expected session.json on disk to already contain PERSISTED-ASYNC-PAYLOAD-42 at the moment subagent_consumed was emitted")
+		}
+	})
+
+	// Subcase B: when SaveSession fails, subagent_consumed MUST NOT be emitted so Runtime
+	// keeps delivered_at unset and can redeliver after recovery.
+	t.Run("no_ack_when_save_session_fails", func(t *testing.T) {
+		firstStepStarted := make(chan struct{})
+		firstStepReleased := make(chan struct{})
+
+		llm := newMockLLMServer(t,
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				close(firstStepStarted)
+				<-firstStepReleased
+				sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+					ID:   "call-step-fail-1",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "list_files",
+						Arguments: `{}`,
+					},
+				}}, 10, 5)(w, r, req)
+			},
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				sseTextResponse("test-model", "", "finished without ack", 20, 10, 0)(w, r, req)
+			},
+		)
+
+		env := startTestHarness(t, "", 128000)
+		defer env.close()
+
+		ctx := context.Background()
+		if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+			SessionId:      "sess-async-fail-1",
+			ThreadId:       "thread-async-fail-1",
+			OrgId:          "org-1",
+			ModelRoute:     "test-model",
+			GatewayBaseUrl: llm.srv.URL + "/v1",
+		}); err != nil {
+			t.Fatalf("ConfigureSession: %v", err)
+		}
+
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    "turn-async-fail-1",
+					MessageId: "turn-async-fail-1",
+					UserText:  "start work",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn: %v", err)
+		}
+
+		<-firstStepStarted
+		// Replace session.json with a directory so os.Rename in SaveSession fails with EISDIR
+		// deterministically (even when tests run as root).
+		sessPath := filepath.Join(env.dataDir, "session.json")
+		_ = os.Remove(sessPath)
+		if err := os.Mkdir(sessPath, 0o700); err != nil {
+			t.Fatalf("block session.json with dir: %v", err)
+		}
+
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_SubagentUpdate{
+				SubagentUpdate: &harnesspb.SubagentUpdate{
+					SubagentRunId: "sub-fail-2",
+					Role:          "researcher",
+					Status:        harnesspb.SubagentStatus_SUBAGENT_STATUS_COMPLETED,
+					Terminal:      true,
+					FinalOutput:   "UNPERSISTED-PAYLOAD",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send SubagentUpdate: %v", err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		close(firstStepReleased)
+
+		for {
+			f, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Recv: %v", err)
+			}
+			if pc := f.GetPhaseChanged(); pc != nil && strings.Contains(pc.GetDetail(), "subagent_consumed:sub-fail-2") {
+				t.Fatalf("must NOT emit subagent_consumed when SaveSession fails, got %q", pc.GetDetail())
+			}
+		}
+	})
+}

@@ -1085,3 +1085,107 @@ func TestOAuthRefreshKeepsConnectionRetryableOnTransientErrors(t *testing.T) {
 		t.Fatalf("invalid_grant must transition status='expired', got conn=%+v err=%v", conn, err)
 	}
 }
+
+func TestSavingPersonalTokenClearsSupersededOAuthCredentials(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var tokenEndpointCalls atomic.Int32
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tokenEndpointCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "stale-refreshed-oauth-token",
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	}))
+	t.Cleanup(oauthSrv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "crm",
+		Kind:    "custom",
+		Label:   "CRM",
+		Mode:    "per_user_oauth",
+		URL:     "http://127.0.0.1:9999/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+			OAuthConfig: &OAuthClientConfig{
+				AuthorizationURL: oauthSrv.URL + "/authorize",
+				TokenURL:         oauthSrv.URL + "/token",
+				ClientID:         "crm-client",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("upsert crm: %v", err)
+	}
+
+	// 1. Save an initial OAuth credential bundle for Alice.
+	staleBundle, _ := json.Marshal(MemberOAuthBundle{
+		AccessToken:  "stale-oauth-access-token",
+		RefreshToken: "stale-oauth-refresh-token",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Add(1 * time.Hour).Unix(),
+		TokenURL:     oauthSrv.URL + "/token",
+		ClientID:     "crm-client",
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "crm", "connected", "alice@oauth", "", staleBundle, nil); err != nil {
+		t.Fatalf("save initial oauth connection: %v", err)
+	}
+
+	// 2. Switch integration to personal_token and save Alice's new personal token headers.
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "crm",
+		Kind:    "custom",
+		Label:   "CRM",
+		Mode:    "per_user_oauth",
+		URL:     "http://127.0.0.1:9999/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "personal_token",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("switch crm to personal_token: %v", err)
+	}
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "crm", "connected", "alice-pat", "", nil, map[string]string{
+		"Authorization": "Bearer fresh-personal-pat",
+	}); err != nil {
+		t.Fatalf("save personal token: %v", err)
+	}
+
+	// 3. Verify oauth_enc was explicitly cleared to NULL in Postgres.
+	var oauthIsNull bool
+	if err := store.pool.QueryRow(ctx, `
+		SELECT oauth_enc IS NULL
+		FROM member_integration_connections
+		WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = 'crm'
+	`, orgID, userID).Scan(&oauthIsNull); err != nil {
+		t.Fatalf("query oauth_enc IS NULL: %v", err)
+	}
+	if !oauthIsNull {
+		t.Fatal("expected oauth_enc to be cleared (NULL) when saving a personal token")
+	}
+
+	// 4. Verify ResolveMemberHeaders returns ONLY the new personal token and never calls OAuth.
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+	hdrs, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "crm", false)
+	if err != nil {
+		t.Fatalf("ResolveMemberHeaders: %v", err)
+	}
+	if hdrs["Authorization"] != "Bearer fresh-personal-pat" {
+		t.Fatalf("expected Authorization='Bearer fresh-personal-pat', got %q", hdrs["Authorization"])
+	}
+	if tokenEndpointCalls.Load() != 0 {
+		t.Fatalf("expected 0 OAuth token endpoint calls after switching to personal token, got %d", tokenEndpointCalls.Load())
+	}
+}

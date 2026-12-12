@@ -960,11 +960,11 @@ func (s *HarnessServer) snapshotSession() *PersistedSession {
 	return &cp
 }
 
-func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32, incCompaction bool) {
+func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32, incCompaction bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.session == nil {
-		return
+		return nil
 	}
 	cp := make([]ChatMessage, len(messages))
 	copy(cp, messages)
@@ -976,9 +976,13 @@ func (s *HarnessServer) commitHistory(messages []ChatMessage, lastOccupied int32
 	if incCompaction {
 		s.session.CompactionCount++
 	}
-	if err := s.store.SaveSession(s.session); err != nil {
-		s.logger.Warn("failed to persist session.json", "err", err)
+	if s.store != nil {
+		if err := s.store.SaveSession(s.session); err != nil {
+			s.logger.Warn("failed to persist session.json", "err", err)
+			return err
+		}
 	}
+	return nil
 }
 
 func (s *HarnessServer) activateTools(names ...string) {
@@ -1125,7 +1129,12 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 					consumedIDs = append(consumedIDs, id)
 				}
 			}
-			if len(consumedIDs) > 0 {
+			// Persist injected async subagent results to session.json BEFORE acknowledging
+			// consumption so a harness restart cannot lose results after Runtime marks delivered_at.
+			if err := s.commitHistory(history, -1, false); err != nil {
+				s.logger.Warn("skipping subagent_consumed ack because session.json persistence failed",
+					"turn_id", turn.turnID, "err", err)
+			} else if len(consumedIDs) > 0 {
 				turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_PhaseChanged{
 					PhaseChanged: &harnesspb.PhaseChanged{
 						Phase:  harnesspb.TurnPhase_TURN_PHASE_WORKING,

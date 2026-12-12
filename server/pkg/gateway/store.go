@@ -1292,8 +1292,16 @@ func (s *Store) UpsertMemberConnection(
 		ON CONFLICT (org_id, user_id, integration_name) DO UPDATE SET
 			status = EXCLUDED.status,
 			account_label = COALESCE(NULLIF(EXCLUDED.account_label, ''), member_integration_connections.account_label),
-			oauth_enc = COALESCE(EXCLUDED.oauth_enc, member_integration_connections.oauth_enc),
-			headers_enc = COALESCE(EXCLUDED.headers_enc, member_integration_connections.headers_enc),
+			oauth_enc = CASE
+				WHEN EXCLUDED.oauth_enc IS NOT NULL THEN EXCLUDED.oauth_enc
+				WHEN EXCLUDED.headers_enc IS NOT NULL THEN NULL
+				ELSE member_integration_connections.oauth_enc
+			END,
+			headers_enc = CASE
+				WHEN EXCLUDED.headers_enc IS NOT NULL THEN EXCLUDED.headers_enc
+				WHEN EXCLUDED.oauth_enc IS NOT NULL THEN NULL
+				ELSE member_integration_connections.headers_enc
+			END,
 			last_error = EXCLUDED.last_error,
 			connected_at = CASE WHEN EXCLUDED.status = 'connected' THEN now() ELSE member_integration_connections.connected_at END,
 			updated_at = now()

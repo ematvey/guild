@@ -596,7 +596,7 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 
 	wantsSSE := body.Stream || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
 	if wantsSSE {
-		h.serveRunSSE(w, r, cmd.ID, 0, nil)
+		h.serveRunSSE(w, r, cmd.ID, "", 0, false, nil)
 		return
 	}
 
@@ -653,13 +653,37 @@ func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var afterSeq uint64
-	if lastID := strings.TrimSpace(r.Header.Get("Last-Event-ID")); lastID != "" {
-		if n, err := strconv.ParseUint(lastID, 10, 64); err == nil {
-			afterSeq = n
+	cursorGen, afterSeq, invalidCursor := parseRunSSECursor(r.Header.Get("Last-Event-ID"))
+	h.serveRunSSE(w, r, runID, cursorGen, afterSeq, invalidCursor, view)
+}
+
+func parseRunSSECursor(raw string) (gen string, seq uint64, invalid bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", 0, false
+	}
+	if g, seqStr, hasSep := strings.Cut(raw, ":"); hasSep {
+		n, err := strconv.ParseUint(seqStr, 10, 64)
+		if g == "" || err != nil {
+			return "", 0, true
+		}
+		return g, n, false
+	}
+	n, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return "", 0, true
+	}
+	return "", n, false
+}
+
+func hasTerminalRunStreamEvent(events []RunStreamEvent) bool {
+	for _, ev := range events {
+		switch ev.Event {
+		case "completed", "failed", "cancelled", "run_completed", "run_failed", "run_cancelled":
+			return true
 		}
 	}
-	h.serveRunSSE(w, r, runID, afterSeq, view)
+	return false
 }
 
 func normalizeRunStreamStatus(status string) string {
@@ -684,14 +708,22 @@ func isTerminalRunStreamStatus(status string) bool {
 	}
 }
 
-func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID string, afterSeq uint64, summary *HeadlessRunView) {
+func (h *Handler) serveRunSSE(
+	w http.ResponseWriter,
+	r *http.Request,
+	runID string,
+	cursorGen string,
+	afterSeq uint64,
+	invalidCursor bool,
+	summary *HeadlessRunView,
+) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, ErrInternal("streaming unsupported"))
 		return
 	}
 
-	backlog, ch, unsub, closed, found, evicted := h.runtime.subscribeRunEventsWithStatus(runID, afterSeq)
+	backlog, ch, unsub, closed, found, generation, staleCursor, evicted := h.runtime.subscribeRunEventsWithStatus(runID, cursorGen, afterSeq, invalidCursor)
 	defer unsub()
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -700,11 +732,18 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 	w.WriteHeader(http.StatusOK)
 
 	lastSentSeq := afterSeq
+	if staleCursor {
+		lastSentSeq = 0
+	}
 	writeEvent := func(ev RunStreamEvent) {
 		data, _ := json.Marshal(ev.Data)
 		if ev.Seq > 0 {
 			lastSentSeq = ev.Seq
-			_, _ = fmt.Fprintf(w, "id: %d\n", ev.Seq)
+			if generation != "" {
+				_, _ = fmt.Fprintf(w, "id: %s:%d\n", generation, ev.Seq)
+			} else {
+				_, _ = fmt.Fprintf(w, "id: %d\n", ev.Seq)
+			}
 		}
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, string(data))
 		flusher.Flush()
@@ -750,6 +789,26 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 		writeEvent(ev)
 	}
 	if closed || ch == nil {
+		if staleCursor && !hasTerminalRunStreamEvent(backlog) {
+			if summary == nil {
+				if user := auth.UserFromContext(r.Context()); user != nil && h.store != nil {
+					if fetched, _, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID); err == nil {
+						summary = fetched
+					}
+				}
+			}
+			if summary != nil && isTerminalRunStreamStatus(summary.Status) {
+				writeEvent(RunStreamEvent{
+					Event: "completed",
+					Data: map[string]any{
+						"status":        normalizeRunStreamStatus(summary.Status),
+						"final_text":    summary.FinalText,
+						"error_message": summary.ErrorMessage,
+						"reconstructed": true,
+					},
+				})
+			}
+		}
 		return
 	}
 
@@ -760,12 +819,16 @@ func (h *Handler) serveRunSSE(w http.ResponseWriter, r *http.Request, runID stri
 		case ev, open := <-ch:
 			if !open {
 				if evicted() {
+					resyncData := map[string]any{
+						"reason":              "subscriber_lag",
+						"reconnect_after_seq": lastSentSeq,
+					}
+					if generation != "" && lastSentSeq > 0 {
+						resyncData["reconnect_after_id"] = fmt.Sprintf("%s:%d", generation, lastSentSeq)
+					}
 					writeEvent(RunStreamEvent{
 						Event: "resync",
-						Data: map[string]any{
-							"reason":              "subscriber_lag",
-							"reconnect_after_seq": lastSentSeq,
-						},
+						Data:  resyncData,
 					})
 				}
 				return

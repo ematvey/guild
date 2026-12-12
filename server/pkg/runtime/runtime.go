@@ -820,6 +820,7 @@ type runStreamSub struct {
 
 type runStreamHub struct {
 	mu             sync.Mutex
+	generation     string
 	lastSeq        uint64
 	events         []RunStreamEvent
 	droppedCount   uint64
@@ -877,7 +878,10 @@ func (r *Runtime) getOrCreateRunStream(runID string) *runStreamHub {
 	r.pruneCompletedRunStreamsLocked(time.Now())
 	h := r.runStreams[runID]
 	if h == nil {
-		h = &runStreamHub{subs: make(map[*runStreamSub]struct{})}
+		h = &runStreamHub{
+			generation: crypto.UUIDv7(),
+			subs:       make(map[*runStreamSub]struct{}),
+		}
 		r.runStreams[runID] = h
 	}
 	return h
@@ -975,23 +979,41 @@ func (r *Runtime) RunStreamCount() int {
 
 // SubscribeRunEvents subscribes to live Server-Sent Events for runID (used by Headless Run API).
 func (r *Runtime) SubscribeRunEvents(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool) {
-	backlog, ch, unsub, closed, _, _ := r.subscribeRunEventsWithStatus(runID, afterSeq)
+	backlog, ch, unsub, closed, _, _, _, _ := r.subscribeRunEventsWithStatus(runID, "", afterSeq, false)
 	return backlog, ch, unsub, closed
 }
 
-func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool, bool, func() bool) {
+func (r *Runtime) subscribeRunEventsWithStatus(
+	runID string,
+	cursorGen string,
+	afterSeq uint64,
+	invalidCursor bool,
+) ([]RunStreamEvent, <-chan RunStreamEvent, func(), bool, bool, string, bool, func() bool) {
 	r.runStreamsMu.Lock()
 	r.pruneCompletedRunStreamsLocked(time.Now())
 	h := r.runStreams[runID]
 	r.runStreamsMu.Unlock()
 	if h == nil {
-		return nil, nil, func() {}, true, false, func() bool { return false }
+		return nil, nil, func() {}, true, false, "", false, func() bool { return false }
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	staleCursor := invalidCursor ||
+		(cursorGen != "" && cursorGen != h.generation) ||
+		afterSeq > h.lastSeq
+
 	var backlog []RunStreamEvent
-	if h.droppedCount > 0 && afterSeq < h.lastEvictedSeq {
+	if staleCursor {
+		backlog = append(backlog, RunStreamEvent{
+			Event: "resync",
+			Data: map[string]any{
+				"reason": "replay_cursor_stale",
+				"run_id": runID,
+			},
+		})
+		afterSeq = 0
+	} else if h.droppedCount > 0 && afterSeq < h.lastEvictedSeq {
 		var oldestRetainedSeq uint64
 		if len(h.events) > 0 {
 			oldestRetainedSeq = h.events[0].Seq
@@ -1012,7 +1034,7 @@ func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([
 		}
 	}
 	if h.closed {
-		return backlog, nil, func() {}, true, true, func() bool { return false }
+		return backlog, nil, func() {}, true, true, h.generation, staleCursor, func() bool { return false }
 	}
 	sub := &runStreamSub{ch: make(chan RunStreamEvent, 128)}
 	h.subs[sub] = struct{}{}
@@ -1024,7 +1046,7 @@ func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([
 		}
 		h.mu.Unlock()
 	}
-	return backlog, sub.ch, unsub, false, true, sub.evicted.Load
+	return backlog, sub.ch, unsub, false, true, h.generation, staleCursor, sub.evicted.Load
 }
 
 // ============================================================================
