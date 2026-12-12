@@ -83,6 +83,7 @@
     "AdminProfileRow": { "$ref": "#/$defs/AdminProfileRow" },
     "HarnessCapabilities": { "$ref": "#/$defs/HarnessCapabilities" },
     "HarnessRow": { "$ref": "#/$defs/HarnessRow" },
+    "AdminIntegrationRow": { "$ref": "#/$defs/AdminIntegrationRow" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
@@ -1486,6 +1487,65 @@
         "is_default_routine": { "type": "boolean" },
         "revision": { "type": "integer", "minimum": 1 },
         "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminIntegrationRow": {
+      "description": "Organization integration instance (including shared connections, Member Auth policy, tool curation, and probe status) pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "org_id",
+        "name",
+        "kind",
+        "label",
+        "mode",
+        "url",
+        "enabled",
+        "config",
+        "tool_curation",
+        "discovered_tools",
+        "shared_connections",
+        "member_auth",
+        "last_probe_status",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string" },
+        "kind": { "type": "string" },
+        "label": { "type": "string" },
+        "mode": { "type": "string" },
+        "url": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "config": { "type": "object" },
+        "oauth_config": { "type": "object" },
+        "audience_mode": { "type": "string" },
+        "audience_ceiling": { "type": "string" },
+        "team_grants": { "type": "object" },
+        "tool_curation": { "type": "object" },
+        "discovered_tools": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "secret_keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "shared_connections": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "member_auth": { "type": "object" },
+        "allow_member_auth": { "type": "boolean" },
+        "supported_member_auth_modes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "auth_summary": { "type": "string" },
+        "last_probe_status": { "type": "string" },
+        "last_probe_error": { "type": "string" },
+        "last_probed_at": { "type": ["string", "null"], "format": "date-time" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }
     },

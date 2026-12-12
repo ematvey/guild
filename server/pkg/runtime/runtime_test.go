@@ -14698,3 +14698,173 @@ func TestInheritedOrgSessionEndHookRunsOnEndSessionAndRespectsProfileOptOut(t *t
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+func TestAnswerQuestionDeliversAuthoritativePersistedAnswer(t *testing.T) {
+	ctx := context.Background()
+	f := setupRuntimeTest(t)
+
+	gotAnswers := make(chan *harnesspb.AskUserResponse, 4)
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		questions := []struct {
+			seq uint64
+			qID string
+		}{
+			{1, "q-dup"},
+			{2, "q-empty"},
+			{3, "q-race"},
+		}
+		for _, q := range questions {
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    q.seq,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_AskUserRequest{
+					AskUserRequest: &harnesspb.AskUserRequest{
+						QuestionId: q.qID,
+						Questions: []*harnesspb.QuestionItem{
+							{Key: "env", Header: "Target", Prompt: "Which env?", Options: []*harnesspb.QuestionOption{{Label: "staging"}, {Label: "prod"}}},
+						},
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			gotAnswers <- cf.GetAskUserResponse()
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    4,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: "all answered",
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "Ask three questions",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	waitForQuestionEvent := func(qID string) string {
+		t.Helper()
+		reqID := runtime.RuntimeEventID("question:" + cmd.ID + ":" + qID)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			evs, _ := f.threadsStore.ListEvents(ctx, f.orgID, chat.ID)
+			for _, e := range evs {
+				if e.ID == reqID {
+					return reqID
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for question_request %s", qID)
+		return ""
+	}
+
+	// Case 1: Submission 1 already durably committed [["staging"]], then duplicate submission 2
+	// arrives with [["prod"]] and is the first to reach turn.deliverQuestion.
+	// Runtime MUST deliver the authoritative persisted [["staging"]] to the harness.
+	req1 := waitForQuestionEvent("q-dup")
+	ansEvID1 := runtime.RuntimeEventID("question-answer:" + chat.ID + ":" + req1)
+	if _, inserted, err := f.threadsStore.AppendEvent(ctx, chat.ID, ansEvID1, "question_answer", map[string]any{
+		"type":       "question_answer",
+		"request_id": req1,
+		"answers":    [][]string{{"staging"}},
+	}); err != nil || !inserted {
+		t.Fatalf("seed winning question_answer: inserted=%v err=%v", inserted, err)
+	}
+	if err := f.rt.AnswerQuestion(ctx, chat.ID, req1, [][]string{{"prod"}}); err != nil {
+		t.Fatalf("AnswerQuestion(duplicate): %v", err)
+	}
+	select {
+	case resp := <-gotAnswers:
+		vals := resp.GetAnswers()["env"].GetValues()
+		if resp.GetQuestionId() != "q-dup" || len(vals) != 1 || vals[0] != "staging" {
+			t.Fatalf("expected harness to receive authoritative persisted answer [staging], got %+v", resp)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AskUserResponse q-dup")
+	}
+
+	// Case 2: Winning persisted answer is empty [][]string{}, duplicate sends [["late"]].
+	// Runtime MUST deliver empty answer map matching thread_events.
+	req2 := waitForQuestionEvent("q-empty")
+	ansEvID2 := runtime.RuntimeEventID("question-answer:" + chat.ID + ":" + req2)
+	if _, inserted, err := f.threadsStore.AppendEvent(ctx, chat.ID, ansEvID2, "question_answer", map[string]any{
+		"type":       "question_answer",
+		"request_id": req2,
+		"answers":    [][]string{},
+	}); err != nil || !inserted {
+		t.Fatalf("seed empty question_answer: inserted=%v err=%v", inserted, err)
+	}
+	if err := f.rt.AnswerQuestion(ctx, chat.ID, req2, [][]string{{"late"}}); err != nil {
+		t.Fatalf("AnswerQuestion(late duplicate): %v", err)
+	}
+	select {
+	case resp := <-gotAnswers:
+		if resp.GetQuestionId() != "q-empty" || len(resp.GetAnswers()) != 0 {
+			t.Fatalf("expected harness to receive authoritative empty answer map, got %+v", resp)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AskUserResponse q-empty")
+	}
+
+	// Case 3: Concurrent duplicate submissions race on q-race; the harness response MUST match
+	// the exact winning row persisted in thread_events.
+	req3 := waitForQuestionEvent("q-race")
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for _, ans := range [][][]string{{{"alpha"}}, {{"beta"}}, {{"gamma"}}} {
+		ansCopy := ans
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if aerr := f.rt.AnswerQuestion(ctx, chat.ID, req3, ansCopy); aerr != nil {
+				t.Errorf("concurrent AnswerQuestion(%v): %v", ansCopy, aerr)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var resp3 *harnesspb.AskUserResponse
+	select {
+	case resp3 = <-gotAnswers:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for AskUserResponse q-race")
+	}
+
+	ansEvID3 := runtime.RuntimeEventID("question-answer:" + chat.ID + ":" + req3)
+	var rawPayload []byte
+	if err := f.pool.QueryRow(ctx, `SELECT payload FROM thread_events WHERE id = $1::uuid`, ansEvID3).Scan(&rawPayload); err != nil {
+		t.Fatalf("query persisted question_answer: %v", err)
+	}
+	var persisted struct {
+		Answers [][]string `json:"answers"`
+	}
+	if err := json.Unmarshal(rawPayload, &persisted); err != nil {
+		t.Fatalf("unmarshal persisted payload: %v", err)
+	}
+	gotVals := resp3.GetAnswers()["env"].GetValues()
+	if len(persisted.Answers) != 1 || len(persisted.Answers[0]) != 1 || len(gotVals) != 1 || gotVals[0] != persisted.Answers[0][0] {
+		t.Fatalf("harness answer %v diverged from persisted thread_events answer %#v", gotVals, persisted.Answers)
+	}
+
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+}

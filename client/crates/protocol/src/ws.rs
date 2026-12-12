@@ -357,6 +357,12 @@ pub enum WsServerMsg {
     Harnesses {
         harnesses: Vec<serde_json::Value>,
     },
+    /// Organization integrations and shared connections pushed to Control Center
+    /// admins. Daemons tag-peek and ignore it.
+    AdminIntegrations {
+        role_prefix: String,
+        integrations: Vec<serde_json::Value>,
+    },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.
     /// Daemons tag-peek and ignore it.

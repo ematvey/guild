@@ -81,6 +81,8 @@ type ServerFrame struct {
 	Connections          json.RawMessage `json:"connections,omitempty"`
 	Profiles             json.RawMessage `json:"profiles,omitempty"`
 	Harnesses            json.RawMessage `json:"harnesses,omitempty"`
+	Integrations         json.RawMessage `json:"integrations,omitempty"`
+	RolePrefix           string          `json:"role_prefix,omitempty"`
 	Tree                 json.RawMessage `json:"tree,omitempty"`
 	User                 json.RawMessage `json:"user,omitempty"`
 
@@ -113,7 +115,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -197,6 +199,13 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "harnesses":
 		if _, ok := m["harnesses"]; !ok {
 			m["harnesses"] = json.RawMessage("[]")
+		}
+	case "admin_integrations":
+		if _, ok := m["integrations"]; !ok {
+			m["integrations"] = json.RawMessage("[]")
+		}
+		if _, ok := m["role_prefix"]; !ok {
+			m["role_prefix"] = json.RawMessage(`""`)
 		}
 	}
 	if f.hasNullPayload {
@@ -371,6 +380,7 @@ var DeferredUntilSync = map[string]bool{
 	"profiles":                  false,
 	"admin_profiles":            false,
 	"harnesses":                 false,
+	"admin_integrations":        false,
 	"agent_list":                false,
 	"agent_run":                 false,
 	"activity_run":              false,

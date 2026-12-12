@@ -34,6 +34,7 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { AccessTesterTab } from "./AccessTesterTab";
 import { CapabilityBadge, ConnectionsTab, CopyableCode, parseRolesInput } from "./ConnectionsTab";
+import { useAdminIntegrations } from "./integrations-store";
 import {
   defaultMemberRole,
   defaultSharedRole,
@@ -45,10 +46,8 @@ import {
   isMemberAuthAllowed,
   listAudit,
   listCatalog,
-  listIntegrations,
   listOrgTeams,
   MEMBER_AUTH_GUIDANCE,
-  normalizeRolePrefix,
   probeIntegration,
   toMemberAuthInput,
   upsertIntegration,
@@ -242,40 +241,38 @@ export function IntegrationsSection({
   onDetailChange: (detail: string | null) => void;
 }) {
   const isMobile = useIsMobile();
-  const [integrations, setIntegrations] = useState<IntegrationRow[] | null>(null);
-  const [rolePrefix, setRolePrefix] = useState<string>("mcp:");
+  const { integrations: liveIntegrations, rolePrefix, loaded: integrationsLoaded } = useAdminIntegrations();
+  const integrations: IntegrationRow[] | null = integrationsLoaded ? liveIntegrations : null;
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
   const [teams, setTeams] = useState<OrgTeamRow[]>([]);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
 
   const parsed = useMemo(() => parseDetail(detail), [detail]);
   const listMode: "installed" | "catalog" = parsed.kind === "catalog" ? "catalog" : "installed";
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadReferenceData = useCallback(async () => {
     setError(null);
     try {
-      const [intRes, catRes, teamRes] = await Promise.all([
-        listIntegrations(),
+      const [catRes, teamRes] = await Promise.all([
         listCatalog("", ""),
         listOrgTeams().catch(() => ({ teams: [] as OrgTeamRow[] })),
       ]);
-      setIntegrations(intRes.integrations ?? []);
-      setRolePrefix(normalizeRolePrefix(intRes.role_prefix));
       setCatalog(catRes.entries ?? []);
       setTeams(teamRes.teams ?? []);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadReferenceData();
+  }, [loadReferenceData]);
+
+  // Live integration, shared-connection, and probe state is pushed by the server
+  // over the Control WebSocket (`admin_integrations` frame), so mutations do not
+  // need to re-fetch HTTP snapshots.
+  const onLiveStateChanged = useCallback(async () => {}, []);
 
   const catalogByKey = useMemo(() => {
     const m = new Map<string, CatalogEntry>();
@@ -373,7 +370,7 @@ export function IntegrationsSection({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        {loading && integrations === null ? (
+        {!integrationsLoaded && listMode === "installed" ? (
           <div className="px-2 py-2">
             <SkeletonRows rows={5} />
           </div>
@@ -494,7 +491,6 @@ export function IntegrationsSection({
           teams={teams}
           onCancel={() => onDetailChange(seed ? `catalog/${seed.key}` : null)}
           onCreated={async (slug) => {
-            await load();
             onDetailChange(`${slug}/overview`);
           }}
         />
@@ -541,9 +537,8 @@ export function IntegrationsSection({
           iconUrl={catalogEntry?.icon_url}
           teams={teams}
           onTabChange={(nextTab) => onDetailChange(`${selectedInstalled.name}/${nextTab}`)}
-          onChanged={load}
+          onChanged={onLiveStateChanged}
           onDeleted={async () => {
-            await load();
             onDetailChange(null);
           }}
         />
@@ -964,13 +959,22 @@ function ToolsTab({
   probing: boolean;
 }) {
   const [curation, setCuration] = useState<Record<string, ToolCuration>>(row.tool_curation ?? {});
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setCuration(row.tool_curation ?? {});
-  }, [row]);
+    setDirty(false);
+  }, [row.name]);
+
+  useEffect(() => {
+    if (!dirty) {
+      setCuration(row.tool_curation ?? {});
+    }
+  }, [row.tool_curation, dirty]);
 
   const patchTool = (toolName: string, patch: Partial<ToolCuration>) => {
+    setDirty(true);
     setCuration((prev) => ({ ...prev, [toolName]: { ...(prev[toolName] ?? {}), ...patch } }));
   };
 
@@ -987,6 +991,7 @@ function ToolsTab({
         tool_curation: curation,
         member_auth: toMemberAuthInput(row.member_auth),
       });
+      setDirty(false);
       toast.success("Tool curation saved");
       await onChanged();
     } catch (e) {

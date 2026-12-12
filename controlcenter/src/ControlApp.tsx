@@ -70,6 +70,7 @@ import { routePath, useThreadRoute } from "../../client/src/views/thread/hooks/u
 import { ControlSettings } from "./ControlSettings";
 import { applyHarnesses } from "./runtime/harnesses-store";
 import { applyAdminProfiles } from "./runtime/profiles-store";
+import { applyAdminIntegrations } from "./integrations/integrations-store";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
@@ -133,6 +134,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       onAppList: applyAppList,
       onHarnesses: applyHarnesses,
       onAdminProfiles: applyAdminProfiles,
+      onAdminIntegrations: applyAdminIntegrations,
       onThreadList: () => {},
       onChatStatus: () => {},
       onFrame: () => {},

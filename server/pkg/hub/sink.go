@@ -71,7 +71,7 @@ var surfaceFrames = map[string]map[string]bool{
 		"agent_routines": true, "routine_list": true,
 		"activity_run": true, "activity_run_unavailable": true, "activity_conversation": true,
 		"activity_list": true, "activity_list_unavailable": true, "skill_catalog": true,
-		"app_list": true, "harnesses": true, "admin_profiles": true, "org_event": true,
+		"app_list": true, "harnesses": true, "admin_profiles": true, "admin_integrations": true, "org_event": true,
 	},
 }
 

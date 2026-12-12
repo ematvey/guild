@@ -18,6 +18,7 @@ import type {
   UserInfo,
   WorkProfile,
   AdminProfileRow,
+  AdminIntegrationRow,
 } from "@guild/wire/rest";
 import { HOSTED_MODEL_FEATURE, parseServerFrame, serializeClientFrame } from "@guild/wire/parse";
 
@@ -99,6 +100,8 @@ export interface SocketHandlers {
   onAdminProfiles?: (profiles: AdminProfileRow[]) => void;
   /** Registered Substrate Harnesses pushed to Control Center admins. */
   onHarnesses?: (harnesses: HarnessRow[]) => void;
+  /** Organization integrations and shared connections pushed to Control Center admins. */
+  onAdminIntegrations?: (integrations: AdminIntegrationRow[], rolePrefix: string) => void;
   /** One chat's tree facts for its header. */
   onChatTree?: (tree: ChatTree) => void;
   /** The workspace's identity (name, logo, telemetry switch, served web
@@ -247,6 +250,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "harnesses":
       handlers.onHarnesses?.(message.harnesses);
+      return;
+    case "admin_integrations":
+      handlers.onAdminIntegrations?.(message.integrations, message.role_prefix);
       return;
     case "chat_tree":
       handlers.onChatTree?.(message.tree);

@@ -2552,3 +2552,121 @@ func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
 		t.Fatalf("expected PushThreadState thread_state compacting=false, got %v", vals)
 	}
 }
+
+func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
+	ctx := context.Background()
+	pool, connStr := testutil.NewTestDB(t)
+
+	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	var currentAdminIntegrations atomic.Value
+	currentAdminIntegrations.Store(json.RawMessage(`[{"name":"docs","label":"Docs","enabled":true,"shared_connections":[{"name":"primary","priority":200,"enabled":true}],"last_probe_status":"ok"}]`))
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
+		AdminIntegrations: func(_ context.Context, _, _ string) (string, json.RawMessage, error) {
+			return "mcp:", currentAdminIntegrations.Load().(json.RawMessage), nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID: "conn-control-integrations-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   controlSink,
+	}
+	controlMember.SetUser(adminUser)
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(adminID, "conn-control-integrations-1")
+
+	workSink := hub.NewSocketSink("work", nil)
+	workMember := &hub.LiveMember{
+		ConnID: "conn-work-integrations-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   workSink,
+	}
+	workMember.SetUser(adminUser)
+	liveHub.RegisterMember(workMember)
+	defer liveHub.UnregisterMember(adminID, "conn-work-integrations-1")
+
+	drainAdminIntegrations := func(s *hub.SocketSink) []hub.ServerFrame {
+		var out []hub.ServerFrame
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "admin_integrations" {
+				out = append(out, it.Frame)
+			}
+		}
+		return out
+	}
+
+	// 1. SyncMember pushes admin_integrations strictly to Control socket, never Work socket.
+	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work): %v", err)
+	}
+	got := drainAdminIntegrations(controlSink)
+	if len(got) != 1 || got[0].RolePrefix != "mcp:" || !strings.Contains(string(got[0].Integrations), `"priority":200`) {
+		t.Fatalf("expected initial admin_integrations frame on Control socket, got %+v", got)
+	}
+	if gotWork := drainAdminIntegrations(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_integrations, got %+v", gotWork)
+	}
+
+	// 2. Real PostgreSQL NOTIFY guild_admin_integrations pushes updated shared-connection & probe state to Control socket.
+	currentAdminIntegrations.Store(json.RawMessage(`[{"name":"docs","label":"Docs","enabled":true,"shared_connections":[{"name":"secondary","priority":200,"enabled":true},{"name":"primary","priority":100,"enabled":false}],"last_probe_status":"error"}]`))
+	if err := db.Notify(ctx, pool, "guild_admin_integrations", `{"org_id":"`+orgID+`","slug":"docs","action":"reorder_shared_connections"}`); err != nil {
+		t.Fatalf("db.Notify: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var notified []hub.ServerFrame
+	for time.Now().Before(deadline) {
+		notified = append(notified, drainAdminIntegrations(controlSink)...)
+		if len(notified) > 0 && strings.Contains(string(notified[len(notified)-1].Integrations), `"last_probe_status":"error"`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if len(notified) == 0 || !strings.Contains(string(notified[len(notified)-1].Integrations), `"last_probe_status":"error"`) {
+		t.Fatalf("expected updated admin_integrations frame on guild_admin_integrations NOTIFY, got %+v", notified)
+	}
+	if gotWork := drainAdminIntegrations(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_integrations NOTIFY, got %+v", gotWork)
+	}
+
+	// 3. HandleRoleChange demotion clears admin_integrations on Control socket; promotion restores them.
+	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
+	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
+	got = drainAdminIntegrations(controlSink)
+	if len(got) != 1 || string(got[0].Integrations) != "[]" {
+		t.Fatalf("expected empty admin_integrations frame on admin demotion, got %+v", got)
+	}
+	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
+	got = drainAdminIntegrations(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Integrations), `"secondary"`) {
+		t.Fatalf("expected restored admin_integrations frame on admin promotion, got %+v", got)
+	}
+
+	// 4. HandleReconnect republishes admin_integrations snapshot.
+	feed.HandleReconnect()
+	got = drainAdminIntegrations(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Integrations), `"secondary"`) {
+		t.Fatalf("expected admin_integrations frame on HandleReconnect, got %+v", got)
+	}
+}

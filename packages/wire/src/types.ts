@@ -34,6 +34,7 @@ import type {
   UserInfo,
   WorkProfile,
   AdminProfileRow,
+  AdminIntegrationRow,
   HarnessRow,
 } from "./rest.js";
 
@@ -231,6 +232,8 @@ export type ServerFrame =
   | { type: "admin_profiles"; profiles: AdminProfileRow[] }
   /** Registered Substrate Harnesses pushed to Control Center admins. */
   | { type: "harnesses"; harnesses: HarnessRow[] }
+  /** Organization integrations and shared connections pushed to Control Center admins. */
+  | { type: "admin_integrations"; role_prefix: string; integrations: AdminIntegrationRow[] }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */

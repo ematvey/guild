@@ -23,6 +23,25 @@ import (
 
 var reIntegrationSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
+// NotifyChannelAdminIntegrations is the PostgreSQL NOTIFY channel emitted whenever
+// org-level integration configuration, shared connections, priorities, or probe results change.
+const NotifyChannelAdminIntegrations = "guild_admin_integrations"
+
+func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, action string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{
+		"org_id": orgID,
+		"slug":   slug,
+		"action": action,
+	})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, NotifyChannelAdminIntegrations, string(payload))
+}
+
 // Store persists Guild Gateway integrations, isolated secrets, per-user OAuth connections,
 // audit logs, LLM providers/routes, and authoritative usage records in PostgreSQL,
 // backed by an atomic in-RAM RuntimeCache for hot-path reads.
@@ -927,6 +946,9 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 		}
 	}
 
+	if err := notifyAdminIntegrations(ctx, tx, in.OrgID, in.Name, "upsert_integration"); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -960,6 +982,9 @@ func (s *Store) UpsertSharedConnection(
 	}
 
 	if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, orgID, integrationName, in); err != nil {
+		return nil, nil, err
+	}
+	if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "upsert_shared_connection"); err != nil {
 		return nil, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1005,6 +1030,9 @@ func (s *Store) DeleteSharedConnection(ctx context.Context, orgID, integrationNa
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, fmt.Errorf("connection %q not found", connName)
+	}
+	if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "delete_shared_connection"); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
@@ -1074,6 +1102,9 @@ func (s *Store) ReorderSharedConnections(ctx context.Context, orgID, integration
 		}
 	}
 
+	if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "reorder_shared_connections"); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -1091,6 +1122,9 @@ func (s *Store) DeleteIntegration(ctx context.Context, orgID, name string) error
 	_, _ = tx.Exec(ctx, `DELETE FROM integration_secrets WHERE org_id = $1::uuid AND integration = $2`, orgID, name)
 	_, err = tx.Exec(ctx, `DELETE FROM integrations WHERE org_id = $1::uuid AND name = $2`, orgID, name)
 	if err != nil {
+		return err
+	}
+	if err := notifyAdminIntegrations(ctx, tx, orgID, name, "delete_integration"); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1160,6 +1194,7 @@ func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errM
 		WHERE org_id = $1::uuid AND name = $2
 	`, orgID, name, errMsg, status, toolsJSON)
 	if err == nil {
+		_ = notifyAdminIntegrations(ctx, s.pool, orgID, name, "probe_integration")
 		_ = s.RefreshCache(ctx)
 	}
 	return err
@@ -1249,6 +1284,9 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 		return err
 	}
 
+	if err := notifyAdminIntegrations(ctx, tx, orgID, slug, "probe_shared_connection"); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}

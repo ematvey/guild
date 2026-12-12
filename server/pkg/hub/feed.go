@@ -36,6 +36,7 @@ type SnapshotProviders struct {
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	AdminIntegrations    func(ctx context.Context, orgID, userID string) (rolePrefix string, integrations json.RawMessage, err error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
 	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -267,6 +268,19 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			}
 		} else {
 			member.Sink.Send(ServerFrame{Type: "harnesses", Harnesses: json.RawMessage("[]")})
+		}
+	}
+	// Refresh Control Center admin integrations registry on admin promotion or demotion.
+	if f.providers.AdminIntegrations != nil && sinkAllows(member.Sink, "admin_integrations") {
+		if newUser.Role == "admin" {
+			if rolePrefix, raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				member.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
+			}
+		} else {
+			member.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: "", Integrations: json.RawMessage("[]")})
 		}
 	}
 	wasAdmin := prevUser != nil && prevUser.Role == "admin"
@@ -605,6 +619,21 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						raw = json.RawMessage("[]")
 					}
 					m.Sink.Send(ServerFrame{Type: "harnesses", Harnesses: raw})
+				}
+			}
+		}
+	case "guild_admin_integrations":
+		orgID := parseOrgNotifyPayload(payload)
+		if orgID != "" && f.providers.AdminIntegrations != nil {
+			for _, m := range f.hub.MembersOfOrg(orgID) {
+				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_integrations") {
+					continue
+				}
+				if rolePrefix, raw, err := f.providers.AdminIntegrations(ctx, m.OrgID, m.UserID); err == nil {
+					if len(raw) == 0 {
+						raw = json.RawMessage("[]")
+					}
+					m.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
 				}
 			}
 		}
@@ -1145,6 +1174,14 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "harnesses", Harnesses: raw})
+		}
+	}
+	if f.providers.AdminIntegrations != nil && sinkAllows(sink, "admin_integrations") {
+		if rolePrefix, raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
 		}
 	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {

@@ -55,6 +55,7 @@
     "Profiles": { "$ref": "#/$defs/Profiles" },
     "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
     "Harnesses": { "$ref": "#/$defs/Harnesses" },
+    "AdminIntegrations": { "$ref": "#/$defs/AdminIntegrations" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
@@ -91,7 +92,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -147,6 +148,7 @@
         { "$ref": "#/$defs/Profiles" },
         { "$ref": "#/$defs/AdminProfiles" },
         { "$ref": "#/$defs/Harnesses" },
+        { "$ref": "#/$defs/AdminIntegrations" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
         { "$ref": "#/$defs/ContextUsage" }
@@ -715,6 +717,20 @@
         "harnesses": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/HarnessRow" }
+        }
+      }
+    },
+    "AdminIntegrations": {
+      "description": "Organization integrations (including shared connections, priority order, Member Auth config, tool curation, and probe status) visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever integrations or shared connections change.",
+      "type": "object",
+      "required": ["type", "role_prefix", "integrations"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_integrations" },
+        "role_prefix": { "type": "string" },
+        "integrations": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminIntegrationRow" }
         }
       }
     },

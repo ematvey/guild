@@ -751,5 +751,59 @@
         "updated_at": "2026-01-01T00:00:00Z"
       }
     ]
+  },
+  {
+    "type": "admin_integrations",
+    "role_prefix": "mcp:",
+    "integrations": [
+      {
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "name": "docs",
+        "kind": "custom",
+        "label": "Docs MCP",
+        "mode": "shared",
+        "url": "https://mcp.example.com/docs",
+        "enabled": true,
+        "config": {},
+        "tool_curation": {},
+        "discovered_tools": [
+          { "name": "list_items", "description": "List documentation items", "class": "read" }
+        ],
+        "shared_connections": [
+          {
+            "name": "default",
+            "label": "Default",
+            "priority": 100,
+            "enabled": true,
+            "ceiling": "read",
+            "audience_mode": "org",
+            "allowed_roles": [],
+            "effective_roles": [],
+            "allow_autonomous": true,
+            "tool_overrides": {},
+            "config": {},
+            "secret_keys": ["Authorization"],
+            "discovered_tools": [],
+            "last_probe_status": "ok",
+            "updated_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "member_auth": {
+          "enabled": false,
+          "method": "oauth_dcr",
+          "ceiling": "write",
+          "audience_mode": "org",
+          "allowed_roles": [],
+          "effective_roles": [],
+          "oauth_config": {},
+          "required_teams": [],
+          "secret_keys": []
+        },
+        "allow_member_auth": false,
+        "last_probe_status": "ok",
+        "last_probed_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ]
   }
 ]

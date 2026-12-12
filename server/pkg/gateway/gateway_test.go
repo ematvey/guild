@@ -5203,3 +5203,107 @@ func TestMultiReplicaLiveMemberConnectionsSnapshotReadsCommittedState(t *testing
 		t.Fatalf("expected replica B live snapshot to immediately reflect reconnect (missing=0, connected), got %+v", sumReconnected)
 	}
 }
+
+func TestAdminIntegrationsNotifyEmittedOnSharedConnectionAndProbeMutations(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	store := gateway.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
+	org := seedGatewayTestOrg(t, store)
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire listen conn: %v", err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, "LISTEN "+gateway.NotifyChannelAdminIntegrations); err != nil {
+		t.Fatalf("LISTEN: %v", err)
+	}
+
+	expectNotify := func(wantSlug, wantAction string) {
+		t.Helper()
+		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		n, err := conn.Conn().WaitForNotification(waitCtx)
+		if err != nil {
+			t.Fatalf("WaitForNotification(%s/%s): %v", wantSlug, wantAction, err)
+		}
+		if n.Channel != gateway.NotifyChannelAdminIntegrations {
+			t.Fatalf("unexpected channel %q", n.Channel)
+		}
+		var payload struct {
+			OrgID  string `json:"org_id"`
+			Slug   string `json:"slug"`
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal([]byte(n.Payload), &payload); err != nil {
+			t.Fatalf("unmarshal payload %q: %v", n.Payload, err)
+		}
+		if payload.OrgID != org.orgID || payload.Slug != wantSlug || payload.Action != wantAction {
+			t.Fatalf("unexpected notify payload %+v (want org=%s slug=%s action=%s)", payload, org.orgID, wantSlug, wantAction)
+		}
+	}
+
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "docs",
+		Kind:    "custom",
+		Label:   "Docs",
+		Mode:    "shared",
+		URL:     "https://mcp.example.com/docs",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertIntegration: %v", err)
+	}
+	expectNotify("docs", "upsert_integration")
+
+	p200, p100 := 200, 100
+	enTrue, enFalse := true, false
+	if _, _, err := store.UpsertSharedConnection(ctx, org.orgID, "docs", gateway.UpsertSharedConnectionInput{
+		Name:         "primary",
+		Label:        "Primary",
+		Priority:     &p200,
+		Enabled:      &enTrue,
+		Ceiling:      "read",
+		AudienceMode: "org",
+	}); err != nil {
+		t.Fatalf("UpsertSharedConnection(primary): %v", err)
+	}
+	expectNotify("docs", "upsert_shared_connection")
+
+	if _, _, err := store.UpsertSharedConnection(ctx, org.orgID, "docs", gateway.UpsertSharedConnectionInput{
+		Name:         "secondary",
+		Label:        "Secondary",
+		Priority:     &p100,
+		Enabled:      &enFalse,
+		Ceiling:      "write",
+		AudienceMode: "org",
+	}); err != nil {
+		t.Fatalf("UpsertSharedConnection(secondary): %v", err)
+	}
+	expectNotify("docs", "upsert_shared_connection")
+
+	if _, err := store.ReorderSharedConnections(ctx, org.orgID, "docs", []string{"secondary", "primary"}); err != nil {
+		t.Fatalf("ReorderSharedConnections: %v", err)
+	}
+	expectNotify("docs", "reorder_shared_connections")
+
+	if err := store.UpdateSharedConnectionProbeResult(ctx, org.orgID, "docs", "primary", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_items", Description: "List items", Class: "read"},
+	}); err != nil {
+		t.Fatalf("UpdateSharedConnectionProbeResult: %v", err)
+	}
+	expectNotify("docs", "probe_shared_connection")
+
+	if _, err := store.DeleteSharedConnection(ctx, org.orgID, "docs", "secondary"); err != nil {
+		t.Fatalf("DeleteSharedConnection: %v", err)
+	}
+	expectNotify("docs", "delete_shared_connection")
+
+	if err := store.DeleteIntegration(ctx, org.orgID, "docs"); err != nil {
+		t.Fatalf("DeleteIntegration: %v", err)
+	}
+	expectNotify("docs", "delete_integration")
+}

@@ -1568,9 +1568,10 @@ func (r *Runtime) SubmitApprovalDecision(
 // AnswerQuestion persists a question_answer event and delivers AskUserResponse onto the waiting RunTurn stream.
 // Implements threads.TurnRuntime.
 func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, answers [][]string) error {
+	authoritative := answers
 	if r.threadsStore != nil {
 		ansEvID := RuntimeEventID("question-answer:" + chatID + ":" + requestID)
-		_, _, err := r.threadsStore.AppendEvent(ctx, chatID, ansEvID, "question_answer", map[string]any{
+		ev, _, err := r.threadsStore.AppendEvent(ctx, chatID, ansEvID, "question_answer", map[string]any{
 			"type":       "question_answer",
 			"request_id": requestID,
 			"answers":    answers,
@@ -1578,13 +1579,21 @@ func (r *Runtime) AnswerQuestion(ctx context.Context, chatID, requestID string, 
 		if err != nil {
 			return err
 		}
+		if ev != nil && len(ev.Event) > 0 {
+			var persisted struct {
+				Answers [][]string `json:"answers"`
+			}
+			if err := json.Unmarshal(ev.Event, &persisted); err == nil {
+				authoritative = persisted.Answers
+			}
+		}
 	}
 
 	r.activeMu.RLock()
 	turn := r.activeByChat[chatID]
 	r.activeMu.RUnlock()
 	if turn != nil {
-		turn.deliverQuestion(requestID, answers)
+		turn.deliverQuestion(requestID, authoritative)
 	}
 	return nil
 }

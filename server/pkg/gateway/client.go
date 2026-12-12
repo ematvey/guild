@@ -232,3 +232,38 @@ func (c *Client) MemberConnections(ctx context.Context, caller CallerIdentity) (
 	}
 	return &out, nil
 }
+
+// AdminIntegrations fetches the authoritative committed list of org integrations
+// (including shared connections, priorities, and probe status) and role prefix
+// for an admin caller from guild-gateway.
+func (c *Client) AdminIntegrations(ctx context.Context, caller CallerIdentity) (string, json.RawMessage, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/gateway/integrations", nil)
+	if err != nil {
+		return "", nil, err
+	}
+	StampCallerHeaders(req.Header, c.internalKey, caller)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", nil, fmt.Errorf("guild-gateway admin integrations returned HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Integrations json.RawMessage `json:"integrations"`
+		RolePrefix   string          `json:"role_prefix"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", nil, err
+	}
+	raw := out.Integrations
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = json.RawMessage("[]")
+	}
+	return out.RolePrefix, raw, nil
+}

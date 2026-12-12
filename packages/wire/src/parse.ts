@@ -50,6 +50,7 @@ const SERVER_TAG_NAMES = [
   "profiles",
   "admin_profiles",
   "harnesses",
+  "admin_integrations",
   "chat_tree",
   "chat_row",
   "context_usage",

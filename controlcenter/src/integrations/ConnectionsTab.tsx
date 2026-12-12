@@ -158,6 +158,10 @@ function SharedConnectionCard({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    // Only resync local form inputs when the card is collapsed so live WebSocket
+    // pushes from other admins update headers/order/badges without clobbering
+    // unsaved edits inside an expanded shared-connection editor.
+    if (expanded) return;
     setLabel(conn.label);
     setEnabled(conn.enabled);
     setCeiling(conn.ceiling);
@@ -165,7 +169,7 @@ function SharedConnectionCard({
     setRolesText((conn.allowed_roles ?? []).join(", "));
     setAllowAutonomous(conn.allow_autonomous);
     setUrlOverride(conn.url_override ?? "");
-  }, [conn]);
+  }, [conn, expanded]);
 
   const defRole = defaultSharedRole(rolePrefix, slug, conn.name);
 
@@ -614,6 +618,7 @@ export function ConnectionsTab({
   // Base integration settings
   const [label, setLabel] = useState(row.label);
   const [url, setUrl] = useState(row.url);
+  const [baseDirty, setBaseDirty] = useState(false);
   const [savingBase, setSavingBase] = useState(false);
 
   // Shared connections
@@ -654,11 +659,13 @@ export function ConnectionsTab({
   const [oauthScopes, setOauthScopes] = useState((ma?.oauth_config?.scopes ?? []).join(" "));
   const [oauthAuthUrl, setOauthAuthUrl] = useState(ma?.oauth_config?.authorization_url ?? "");
   const [oauthTokenUrl, setOauthTokenUrl] = useState(ma?.oauth_config?.token_url ?? "");
+  const [memberDirty, setMemberDirty] = useState(false);
   const [savingMember, setSavingMember] = useState(false);
 
   useEffect(() => {
     setLabel(row.label);
     setUrl(row.url);
+    setBaseDirty(false);
     const nextMa = row.member_auth;
     const allowed = isMemberAuthAllowed(row);
     const modes = getSupportedMemberAuthModes(row);
@@ -682,7 +689,41 @@ export function ConnectionsTab({
     setOauthAuthUrl(nextMa?.oauth_config?.authorization_url ?? "");
     setOauthTokenUrl(nextMa?.oauth_config?.token_url ?? "");
     setOauthClientSecret("");
-  }, [row]);
+    setMemberDirty(false);
+  }, [row.name]);
+
+  useEffect(() => {
+    if (!baseDirty) {
+      setLabel(row.label);
+      setUrl(row.url);
+    }
+  }, [row.label, row.url, baseDirty]);
+
+  useEffect(() => {
+    if (memberDirty) return;
+    const nextMa = row.member_auth;
+    const allowed = isMemberAuthAllowed(row);
+    const modes = getSupportedMemberAuthModes(row);
+    setMaEnabled(allowed && Boolean(nextMa?.enabled));
+    setMaMethod(
+      nextMa?.enabled && nextMa.method
+        ? nextMa.method
+        : nextMa?.method && modes.includes(nextMa.method)
+          ? nextMa.method
+          : (modes[0] ?? getDefaultMemberAuthMethod(row)),
+    );
+    setMaCeiling(nextMa?.ceiling ?? "write");
+    setMaAudienceMode(nextMa?.audience_mode ?? "org");
+    setMaRolesText((nextMa?.allowed_roles ?? []).join(", "));
+    setMaRequiredTeams(nextMa?.required_teams ?? []);
+    setMaUrlOverride(nextMa?.url_override ?? "");
+    setMaTokenHeader(nextMa?.token_header ?? "");
+    setMaTokenPrefix(nextMa?.token_prefix ?? "");
+    setOauthClientId(nextMa?.oauth_config?.client_id ?? "");
+    setOauthScopes((nextMa?.oauth_config?.scopes ?? []).join(" "));
+    setOauthAuthUrl(nextMa?.oauth_config?.authorization_url ?? "");
+    setOauthTokenUrl(nextMa?.oauth_config?.token_url ?? "");
+  }, [row, memberDirty]);
 
   const sharedConnections = row.shared_connections ?? [];
   const callbackUrl = `${window.location.origin}/oauth/mcp/callback`;
@@ -708,6 +749,7 @@ export function ConnectionsTab({
           ? toMemberAuthInput(row.member_auth)
           : { ...toMemberAuthInput(row.member_auth), enabled: false },
       });
+      setBaseDirty(false);
       toast.success("Integration settings saved");
       await onChanged();
     } catch (e) {
@@ -736,6 +778,7 @@ export function ConnectionsTab({
   };
 
   const toggleRequiredTeam = (teamName: string, checked: boolean) => {
+    setMemberDirty(true);
     setMaRequiredTeams((prev) => {
       if (checked) return prev.includes(teamName) ? prev : [...prev, teamName].sort();
       return prev.filter((t) => t !== teamName);
@@ -785,6 +828,7 @@ export function ConnectionsTab({
         },
       });
       setOauthClientSecret("");
+      setMemberDirty(false);
       toast.success("Member Auth settings saved");
       await onChanged();
     } catch (e) {
@@ -797,25 +841,55 @@ export function ConnectionsTab({
   const oauthFields = (
     <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Client ID">
-        <Input value={oauthClientId} onChange={(e) => setOauthClientId(e.target.value)} />
+        <Input
+          value={oauthClientId}
+          onChange={(e) => {
+            setMemberDirty(true);
+            setOauthClientId(e.target.value);
+          }}
+        />
       </Field>
       <Field label="Client Secret (write-only)">
         <Input
           type="password"
           value={oauthClientSecret}
-          onChange={(e) => setOauthClientSecret(e.target.value)}
+          onChange={(e) => {
+            setMemberDirty(true);
+            setOauthClientSecret(e.target.value);
+          }}
           placeholder={hasStoredClientSecret ? "•••••• (stored)" : ""}
         />
       </Field>
       <Field label="Scopes (space-separated)">
-        <Input value={oauthScopes} onChange={(e) => setOauthScopes(e.target.value)} placeholder="read write" />
+        <Input
+          value={oauthScopes}
+          onChange={(e) => {
+            setMemberDirty(true);
+            setOauthScopes(e.target.value);
+          }}
+          placeholder="read write"
+        />
       </Field>
       <Field label="Authorization URL override">
-        <Input value={oauthAuthUrl} onChange={(e) => setOauthAuthUrl(e.target.value)} placeholder="Optional" />
+        <Input
+          value={oauthAuthUrl}
+          onChange={(e) => {
+            setMemberDirty(true);
+            setOauthAuthUrl(e.target.value);
+          }}
+          placeholder="Optional"
+        />
       </Field>
       <div className="sm:col-span-2">
         <Field label="Token URL override">
-          <Input value={oauthTokenUrl} onChange={(e) => setOauthTokenUrl(e.target.value)} placeholder="Optional" />
+          <Input
+            value={oauthTokenUrl}
+            onChange={(e) => {
+              setMemberDirty(true);
+              setOauthTokenUrl(e.target.value);
+            }}
+            placeholder="Optional"
+          />
         </Field>
       </div>
     </div>
@@ -833,10 +907,23 @@ export function ConnectionsTab({
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Display label">
-            <Input value={label} onChange={(e) => setLabel(e.target.value)} />
+            <Input
+              value={label}
+              onChange={(e) => {
+                setBaseDirty(true);
+                setLabel(e.target.value);
+              }}
+            />
           </Field>
           <Field label="Default upstream MCP URL">
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://mcp.example.com/mcp" />
+            <Input
+              value={url}
+              onChange={(e) => {
+                setBaseDirty(true);
+                setUrl(e.target.value);
+              }}
+              placeholder="https://mcp.example.com/mcp"
+            />
           </Field>
         </div>
         <Button type="button" size="sm" onClick={() => void saveBase()} disabled={savingBase}>
@@ -938,6 +1025,7 @@ export function ConnectionsTab({
               aria-checked={maEnabled}
               aria-label="Enable Member Auth"
               onClick={() => {
+                setMemberDirty(true);
                 setMaEnabled((prev) => {
                   const next = !prev;
                   if (next && supportedModes.length > 0 && !selectableModes.includes(maMethod)) {
@@ -985,7 +1073,10 @@ export function ConnectionsTab({
                         key={opt.id}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => setMaMethod(opt.id)}
+                        onClick={() => {
+                          setMemberDirty(true);
+                          setMaMethod(opt.id);
+                        }}
                         className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
                           active
                             ? "border-foreground bg-accent/60 text-foreground"
@@ -1065,7 +1156,10 @@ export function ConnectionsTab({
                     >
                       <Input
                         value={maTokenHeader}
-                        onChange={(e) => setMaTokenHeader(e.target.value)}
+                        onChange={(e) => {
+                          setMemberDirty(true);
+                          setMaTokenHeader(e.target.value);
+                        }}
                         placeholder="Authorization"
                         className="font-mono text-xs"
                       />
@@ -1076,7 +1170,10 @@ export function ConnectionsTab({
                     >
                       <Input
                         value={maTokenPrefix}
-                        onChange={(e) => setMaTokenPrefix(e.target.value)}
+                        onChange={(e) => {
+                          setMemberDirty(true);
+                          setMaTokenPrefix(e.target.value);
+                        }}
                         placeholder={maTokenHeader.trim() ? "(none)" : "Bearer "}
                         className="font-mono text-xs"
                       />
@@ -1087,7 +1184,13 @@ export function ConnectionsTab({
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Member tool ceiling">
-                  <Select value={maCeiling} onValueChange={(v) => setMaCeiling(v as ToolCeiling)}>
+                  <Select
+                    value={maCeiling}
+                    onValueChange={(v) => {
+                      setMemberDirty(true);
+                      setMaCeiling(v as ToolCeiling);
+                    }}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -1100,7 +1203,13 @@ export function ConnectionsTab({
                 </Field>
 
                 <Field label="Who can connect (IDP role gate)">
-                  <Select value={maAudienceMode} onValueChange={(v) => setMaAudienceMode(v as AudienceMode)}>
+                  <Select
+                    value={maAudienceMode}
+                    onValueChange={(v) => {
+                      setMemberDirty(true);
+                      setMaAudienceMode(v as AudienceMode);
+                    }}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
@@ -1125,7 +1234,10 @@ export function ConnectionsTab({
                   >
                     <Input
                       value={maRolesText}
-                      onChange={(e) => setMaRolesText(e.target.value)}
+                      onChange={(e) => {
+                        setMemberDirty(true);
+                        setMaRolesText(e.target.value);
+                      }}
                       placeholder={memberDefRole}
                       className="font-mono text-xs"
                     />
@@ -1180,7 +1292,10 @@ export function ConnectionsTab({
                   >
                     <Input
                       value={maUrlOverride}
-                      onChange={(e) => setMaUrlOverride(e.target.value)}
+                      onChange={(e) => {
+                        setMemberDirty(true);
+                        setMaUrlOverride(e.target.value);
+                      }}
                       placeholder="https://mcp.example.com/mcp"
                     />
                   </Field>

@@ -632,6 +632,34 @@ export interface AdminProfileRow {
   updated_at: string;
 }
 
+/** Organization integration instance pushed to Control Center admins. */
+export interface AdminIntegrationRow {
+  org_id: string;
+  name: string;
+  kind: string;
+  label: string;
+  mode: string;
+  url: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  oauth_config?: Record<string, unknown>;
+  audience_mode?: string;
+  audience_ceiling?: string;
+  team_grants?: Record<string, unknown>;
+  tool_curation: Record<string, unknown>;
+  discovered_tools: Record<string, unknown>[];
+  secret_keys?: string[];
+  shared_connections: Record<string, unknown>[];
+  member_auth: Record<string, unknown>;
+  allow_member_auth?: boolean;
+  supported_member_auth_modes?: string[];
+  auth_summary?: string;
+  last_probe_status: string;
+  last_probe_error?: string;
+  last_probed_at?: string | null;
+  updated_at: string;
+}
+
 /** Discovered runtime capabilities cached for a Substrate Harness. */
 export interface HarnessCapabilities {
   harness_id?: string;
