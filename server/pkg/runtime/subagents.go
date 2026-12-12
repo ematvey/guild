@@ -58,9 +58,16 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		return true
 	}
 
+	effectiveMaxDepth := policy.MaxDepth
+	if parentTurn.maxDepth > 0 && parentTurn.maxDepth < effectiveMaxDepth {
+		effectiveMaxDepth = parentTurn.maxDepth
+	}
+	if effectiveMaxDepth > HardMaxSubagentDepth {
+		effectiveMaxDepth = HardMaxSubagentDepth
+	}
 	nextDepth := parentTurn.depth + 1
-	if nextDepth > policy.MaxDepth || nextDepth > HardMaxSubagentDepth {
-		reject(fmt.Sprintf("subagent max depth %d exceeded", policy.MaxDepth))
+	if nextDepth > effectiveMaxDepth {
+		reject(fmt.Sprintf("subagent max depth %d exceeded", effectiveMaxDepth))
 		return true
 	}
 
@@ -83,6 +90,11 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 			return true
 		}
 		rootTurnID = resolved
+	}
+
+	effectiveMaxConcurrent := policy.MaxConcurrent
+	if parentTurn.maxConcurrent > 0 && parentTurn.maxConcurrent < effectiveMaxConcurrent {
+		effectiveMaxConcurrent = parentTurn.maxConcurrent
 	}
 
 	effectiveMaxTotal := policy.MaxTotalPerTurn
@@ -121,11 +133,35 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		return true
 	}
 
-	// Strict narrowing of tool_allowlist and union of tool_denylist:
-	// child can never widen parent's privileges or un-deny a parent-denied tool.
+	// Strict narrowing of tool_allowlist, union of tool_denylist, and monotonic intersection
+	// of tool-surface switches: child can never widen parent's privileges, un-deny a tool,
+	// or re-enable a tool surface disabled by an ancestor Profile.
+	targetIncludeHistory := targetProfile.MCPPolicy.IncludeGuildHistoryTools == nil || *targetProfile.MCPPolicy.IncludeGuildHistoryTools
+	targetIncludeMachine := targetProfile.MCPPolicy.IncludeMachineTools == nil || *targetProfile.MCPPolicy.IncludeMachineTools
+	targetIncludeApps := targetProfile.MCPPolicy.IncludeAppTools == nil || *targetProfile.MCPPolicy.IncludeAppTools
+	effectiveIncludeHistory := parentTurn.includeGuildHistoryTools && targetIncludeHistory
+	effectiveIncludeMachine := parentTurn.includeMachineTools && targetIncludeMachine
+	effectiveIncludeApps := parentTurn.includeAppTools && targetIncludeApps
+
+	var surfaceDenylist []string
+	if !effectiveIncludeHistory {
+		surfaceDenylist = append(surfaceDenylist, "thread_history", "thread_search")
+	}
+	if !effectiveIncludeApps {
+		surfaceDenylist = append(surfaceDenylist,
+			"app_list", "app_get", "app_publish", "app_update", "app_share", "app_call_function",
+		)
+	}
+	if !effectiveIncludeMachine {
+		surfaceDenylist = append(surfaceDenylist,
+			"project_status", "project_read", "project_write", "project_edit", "project_exec",
+			"guild-machine:*", "guild-machine-write:*",
+		)
+	}
+
 	targetAllowlist, targetDenylist := effectiveMCPToolPolicy(targetProfile.MCPPolicy)
 	effectiveAllowlist := narrowToolAllowlist(parentTurn.toolAllowlist, targetAllowlist, req.GetToolAllowlist())
-	effectiveDenylist := mergeToolDenylist(parentTurn.toolDenylist, targetDenylist)
+	effectiveDenylist := mergeToolDenylist(parentTurn.toolDenylist, targetDenylist, surfaceDenylist)
 
 	modeStr := "sync"
 	if req.GetMode() == harnesspb.SubagentMode_SUBAGENT_MODE_ASYNC {
@@ -172,7 +208,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		ModelRoute:       modelRoute,
 		ToolAllowlist:    effectiveAllowlist,
 		ToolDenylist:     effectiveDenylist,
-	}, rootTurnID, policy.MaxConcurrent, effectiveMaxTotal)
+	}, rootTurnID, effectiveMaxConcurrent, effectiveMaxTotal)
 	if err != nil {
 		if parentTurn.ctx.Err() != nil {
 			return false
@@ -418,7 +454,7 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 
 	var parentProjectCtx *threads.ProjectContext
 	var parentMachineBinding *threads.MachineBinding
-	if parentTurn != nil && parentTurn.cmd != nil {
+	if effectiveIncludeMachine && parentTurn != nil && parentTurn.cmd != nil {
 		parentProjectCtx = parentTurn.cmd.ProjectContext
 		parentMachineBinding = parentTurn.cmd.MachineBinding
 	}
@@ -439,23 +475,28 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 	}
 	effectiveApprovalRequired := mergeToolDenylist(parentTurn.approvalRequiredTools, targetProfile.MCPPolicy.ApprovalRequiredTools)
 	childTurn := &activeTurn{
-		cmd:                   childCmd,
-		profile:               targetProfile,
-		harness:               targetHarness,
-		principal:             parentTurn.principal,
-		actorUID:              handle.UID,
-		actorName:             handle.Name,
-		depth:                 subRun.Depth,
-		rootParentChatID:      subRun.ParentChatID,
-		rootParentTurnID:      rootTurnID,
-		maxTotalPerTurn:       effectiveMaxTotal,
-		subagentRunID:         subRun.ID,
-		toolAllowlist:         effectiveAllowlist,
-		toolDenylist:          effectiveDenylist,
-		approvalRequiredTools: effectiveApprovalRequired,
-		ctx:                   subCtx,
-		cancel:                subCancel,
-		doneCh:                make(chan struct{}),
+		cmd:                      childCmd,
+		profile:                  targetProfile,
+		harness:                  targetHarness,
+		principal:                parentTurn.principal,
+		actorUID:                 handle.UID,
+		actorName:                handle.Name,
+		depth:                    subRun.Depth,
+		rootParentChatID:         subRun.ParentChatID,
+		rootParentTurnID:         rootTurnID,
+		maxDepth:                 effectiveMaxDepth,
+		maxConcurrent:            effectiveMaxConcurrent,
+		maxTotalPerTurn:          effectiveMaxTotal,
+		subagentRunID:            subRun.ID,
+		toolAllowlist:            effectiveAllowlist,
+		toolDenylist:             effectiveDenylist,
+		approvalRequiredTools:    effectiveApprovalRequired,
+		includeGuildHistoryTools: effectiveIncludeHistory,
+		includeMachineTools:      effectiveIncludeMachine,
+		includeAppTools:          effectiveIncludeApps,
+		ctx:                      subCtx,
+		cancel:                   subCancel,
+		doneCh:                   make(chan struct{}),
 	}
 
 	r.activeMu.Lock()
@@ -718,13 +759,20 @@ func (r *Runtime) runSubagentExecution(
 	if modelRoute != "" {
 		childProfileCopy.ModelRoute = modelRoute
 	}
-	// toolAllowlist, toolDenylist, and approvalRequiredTools already incorporate parent +
-	// targetProfile.MCPPolicy (including Mode and Integrations) + spawn request narrowing.
+	// toolAllowlist, toolDenylist, approvalRequiredTools, and surface switches already
+	// incorporate parent + targetProfile.MCPPolicy (including Mode and Integrations) +
+	// spawn request narrowing.
 	childProfileCopy.MCPPolicy.Mode = ""
 	childProfileCopy.MCPPolicy.Integrations = nil
 	childProfileCopy.MCPPolicy.ToolAllowlist = append([]string(nil), toolAllowlist...)
 	childProfileCopy.MCPPolicy.ToolDenylist = append([]string(nil), toolDenylist...)
 	childProfileCopy.MCPPolicy.ApprovalRequiredTools = append([]string(nil), childTurn.approvalRequiredTools...)
+	incHist := childTurn.includeGuildHistoryTools
+	incMach := childTurn.includeMachineTools
+	incApps := childTurn.includeAppTools
+	childProfileCopy.MCPPolicy.IncludeGuildHistoryTools = &incHist
+	childProfileCopy.MCPPolicy.IncludeMachineTools = &incMach
+	childProfileCopy.MCPPolicy.IncludeAppTools = &incApps
 	cfgReq, err := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
 	if err != nil {
 		finishChildCommand("failed")

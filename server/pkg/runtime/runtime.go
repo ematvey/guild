@@ -628,14 +628,19 @@ type activeTurn struct {
 	principal        PrincipalInfo
 	actorUID         string
 	actorName        string
-	depth            int
-	rootParentChatID string
-	rootParentTurnID string
-	maxTotalPerTurn  int
-	subagentRunID    string
-	toolAllowlist         []string
-	toolDenylist          []string
-	approvalRequiredTools []string
+	depth                    int
+	rootParentChatID         string
+	rootParentTurnID         string
+	maxDepth                 int
+	maxConcurrent            int
+	maxTotalPerTurn          int
+	subagentRunID            string
+	toolAllowlist            []string
+	toolDenylist             []string
+	approvalRequiredTools    []string
+	includeGuildHistoryTools bool
+	includeMachineTools      bool
+	includeAppTools          bool
 
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -2567,6 +2572,13 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.principal = principal
 	turn.toolAllowlist, turn.toolDenylist = effectiveMCPToolPolicy(profile.MCPPolicy)
 	turn.approvalRequiredTools = mergeToolDenylist(profile.MCPPolicy.ApprovalRequiredTools)
+	turn.includeGuildHistoryTools = profile.MCPPolicy.IncludeGuildHistoryTools == nil || *profile.MCPPolicy.IncludeGuildHistoryTools
+	turn.includeMachineTools = profile.MCPPolicy.IncludeMachineTools == nil || *profile.MCPPolicy.IncludeMachineTools
+	turn.includeAppTools = profile.MCPPolicy.IncludeAppTools == nil || *profile.MCPPolicy.IncludeAppTools
+	rootSubPolicy := profile.SubagentPolicy.Normalized()
+	turn.maxDepth = rootSubPolicy.MaxDepth
+	turn.maxConcurrent = rootSubPolicy.MaxConcurrent
+	turn.maxTotalPerTurn = rootSubPolicy.MaxTotalPerTurn
 
 	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
 	// If an unattended Routine turn targets a different Profile than the delivery Thread's bound Profile,

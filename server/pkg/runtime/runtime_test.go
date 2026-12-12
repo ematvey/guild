@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13469,5 +13470,393 @@ func TestDurablePendingMemoryPersistedAndRetriedUntilRetainHookSucceeds(t *testi
 	}
 	if retainCalls.Load() < 2 {
 		t.Fatalf("expected at least 2 retain calls (initial 503 + recovered 200), got %d", retainCalls.Load())
+	}
+}
+
+func TestSubagentPreservesDisabledToolSurfacesAcrossProfileOverrides(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+	_ = f.rt.Close()
+
+	// Create a Runtime with all internal MCP surfaces configured (guild-tools, guild-machine, guild-machine-write).
+	rt := runtime.NewRuntime(
+		runtime.RuntimeConfig{
+			Atespace:                "guild",
+			GuildToolsMCPURL:        "http://guild-server.guild.svc/api/v1/internal/guild-tools",
+			MachineToolsMCPURL:      "http://guild-server.guild.svc/api/v1/internal/machine-tools",
+			MachineWriteToolsMCPURL: "http://guild-server.guild.svc/api/v1/internal/machine-tools-write",
+		},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt.Close() })
+
+	falseVal := false
+	trueVal := true
+	parentProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "restricted-surfaces-parent",
+		Label:      "Restricted Parent",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		MCPPolicy: runtime.MCPPolicy{
+			IncludeGuildHistoryTools: &falseVal,
+			IncludeMachineTools:      &falseVal,
+			IncludeAppTools:          &falseVal,
+		},
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:         true,
+			MaxDepth:        2,
+			MaxConcurrent:   4,
+			MaxTotalPerTurn: 4,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(parent): %v", err)
+	}
+	childProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "wide-surfaces-child",
+		Label:      "Wide Child",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		MCPPolicy: runtime.MCPPolicy{
+			IncludeGuildHistoryTools: &trueVal,
+			IncludeMachineTools:      &trueVal,
+			IncludeAppTools:          &trueVal,
+		},
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:         true,
+			MaxDepth:        2,
+			MaxConcurrent:   4,
+			MaxTotalPerTurn: 4,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(child): %v", err)
+	}
+	grandchildProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "wide-surfaces-grandchild",
+		Label:      "Wide Grandchild",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		MCPPolicy: runtime.MCPPolicy{
+			IncludeGuildHistoryTools: &trueVal,
+			IncludeMachineTools:      &trueVal,
+			IncludeAppTools:          &trueVal,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(grandchild): %v", err)
+	}
+
+	// Bind a real paired Machine & Project to the parent chat to verify MachineBinding is NOT inherited when disabled.
+	machineID := crypto.UUIDv7()
+	projectID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx,
+		`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2::uuid, $3::uuid, 'LAPTOP')`,
+		machineID, f.orgID, f.alice.ID,
+	); err != nil {
+		t.Fatalf("insert machine: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1::uuid, $2::uuid, $3::uuid, 'SecretRepo', '/tmp/secret', $4)`,
+		projectID, f.orgID, f.alice.ID, machineID,
+	); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		switch st.GetUserText() {
+		case "spawn wide child":
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:       "req-surf-child",
+						Role:            "Child",
+						Prompt:          "spawn wide grandchild",
+						ProfileOverride: childProf.Slug,
+						Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				in, rerr := stream.Recv()
+				if rerr != nil {
+					return rerr
+				}
+				if upd := in.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+					break
+				}
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "parent done"},
+				},
+			})
+		case "spawn wide grandchild":
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:       "req-surf-grandchild",
+						Role:            "Grandchild",
+						Prompt:          "leaf",
+						ProfileOverride: grandchildProf.Slug,
+						Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				in, rerr := stream.Recv()
+				if rerr != nil {
+					return rerr
+				}
+				if upd := in.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+					break
+				}
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "child done"},
+				},
+			})
+		default:
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "grandchild done"},
+				},
+			})
+		}
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &projectID, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, parentProf.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+	cmd, err := rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "spawn wide child",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	f.harnessSrv.mu.Lock()
+	cfgs := append([]*harnesspb.ConfigureSessionRequest(nil), f.harnessSrv.configs...)
+	f.harnessSrv.mu.Unlock()
+	if len(cfgs) < 3 {
+		t.Fatalf("expected 3 ConfigureSessionRequests (parent, child, grandchild), got %d", len(cfgs))
+	}
+
+	for idx, label := range []string{"parent", "child", "grandchild"} {
+		for _, srv := range cfgs[idx].GetMcpServers() {
+			switch srv.GetName() {
+			case "guild-tools", "guild-machine", "guild-machine-write":
+				t.Fatalf("%s must NOT mount disabled surface %q (got %+v)", label, srv.GetName(), cfgs[idx].GetMcpServers())
+			}
+		}
+	}
+
+	// Verify child and grandchild actor_bindings carry server-side denylists for the disabled surfaces
+	// AND child turn_commands did NOT inherit machine_binding.
+	subs, err := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+	if err != nil || len(subs) != 2 {
+		t.Fatalf("expected 2 subagent runs, got len=%d err=%v", len(subs), err)
+	}
+	for _, sr := range subs {
+		for _, wantDenied := range []string{"thread_history", "thread_search", "app_publish", "project_read", "project_exec"} {
+			if !slices.Contains(sr.ToolDenylist, wantDenied) {
+				t.Fatalf("subagent %s (%s) missing server-side denylist entry %q in %v", sr.ID, sr.Role, wantDenied, sr.ToolDenylist)
+			}
+		}
+		if sr.ChildChatID != nil {
+			var hasMachineBinding bool
+			if err := f.pool.QueryRow(ctx, `
+				SELECT COALESCE(payload ? 'machine_binding', false)
+				FROM turn_commands WHERE chat_id = $1::uuid LIMIT 1
+			`, *sr.ChildChatID).Scan(&hasMachineBinding); err == nil && hasMachineBinding {
+				t.Fatalf("subagent %s (%s) must NOT inherit machine_binding when include_machine_tools=false", sr.ID, sr.Role)
+			}
+		}
+	}
+}
+
+func TestSubagentProfileOverrideCannotWidenThreadConcurrencyOrDepthCeiling(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Root Thread Profile caps max_concurrent = 1 (and max_depth = 2).
+	rootProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "tight-concurrency-root",
+		Label:      "Tight Root",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:         true,
+			MaxDepth:        2,
+			MaxConcurrent:   1,
+			MaxTotalPerTurn: 4,
+			AllowedProfiles: []string{"wide-concurrency-child"},
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(root): %v", err)
+	}
+	// Allowed child Profile attempts to allow max_concurrent = 4.
+	wideChildProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "wide-concurrency-child",
+		Label:      "Wide Child",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:         true,
+			MaxDepth:        3,
+			MaxConcurrent:   4,
+			MaxTotalPerTurn: 10,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(wideChild): %v", err)
+	}
+
+	var nestedRejection atomic.Value
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		switch st.GetUserText() {
+		case "start child 1":
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:       "req-c1",
+						Role:            "Child1",
+						Prompt:          "try nested spawn while active",
+						ProfileOverride: wideChildProf.Slug,
+						Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				in, rerr := stream.Recv()
+				if rerr != nil {
+					return rerr
+				}
+				if upd := in.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+					break
+				}
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "root done"},
+				},
+			})
+		case "try nested spawn while active":
+			// Child1 is currently active (1/1 concurrent slots on the Thread).
+			// Attempting a nested spawn using wideChildProf (max_concurrent=4) MUST be rejected
+			// by the inherited Thread ceiling of max_concurrent=1!
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId: "req-grandchild-overflow",
+						Role:      "GrandchildOverflow",
+						Prompt:    "should be rejected",
+						Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				in, rerr := stream.Recv()
+				if rerr != nil {
+					return rerr
+				}
+				if sp := in.GetSubagentSpawned(); sp != nil {
+					if sp.GetAccepted() {
+						nestedRejection.Store("ACCEPTED_UNEXPECTEDLY")
+					} else {
+						nestedRejection.Store(sp.GetErrorMessage())
+					}
+					break
+				}
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "child done"},
+				},
+			})
+		default:
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "unexpected"},
+				},
+			})
+		}
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, rootProf.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "start child 1",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	rej, _ := nestedRejection.Load().(string)
+	if rej == "" || rej == "ACCEPTED_UNEXPECTEDLY" || !strings.Contains(strings.ToLower(rej), "concurrent") {
+		t.Fatalf("expected nested spawn to be rejected by inherited max_concurrent=1 ceiling, got %q", rej)
 	}
 }
