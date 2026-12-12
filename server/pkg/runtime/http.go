@@ -791,7 +791,11 @@ func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if ownerUserID != user.ID && user.Role != "admin" {
+	if ownerUserID != user.ID {
+		if user.Role == "admin" {
+			writeErr(w, ErrForbidden("only the run owner may steer this run"))
+			return
+		}
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}
@@ -825,7 +829,11 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if ownerUserID != user.ID && user.Role != "admin" {
+	if ownerUserID != user.ID {
+		if user.Role == "admin" {
+			writeErr(w, ErrForbidden("only the run owner may cancel this run"))
+			return
+		}
 		writeErr(w, ErrNotFound("no such run"))
 		return
 	}

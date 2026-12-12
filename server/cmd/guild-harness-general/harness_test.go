@@ -4732,3 +4732,60 @@ func TestUploadFileSandboxToolUsesStartTurnUploadUrlAndRejectsTraversal(t *testi
 		t.Fatalf("expected traversal rejection error, got %s", traversalResult)
 	}
 }
+
+func TestRunTurnFailsClosedWhenRunningCheckpointCannotBePersisted(t *testing.T) {
+	var llmCalls atomic.Int32
+	llm := newMockLLMServer(t, func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+		llmCalls.Add(1)
+		sseTextResponse("test-model", "", "should never execute", 10, 5, 0)(w, r, req)
+	})
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:      "sess-ckpt-fail-1",
+		ThreadId:       "thread-ckpt-fail-1",
+		OrgId:          "org-1",
+		ModelRoute:     "test-model",
+		GatewayBaseUrl: llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	// Block <dataDir>/turns with a regular file so SaveTurnRunningCheckpoint fails
+	// deterministically (even when running tests as root).
+	turnsPath := filepath.Join(env.dataDir, "turns")
+	_ = os.RemoveAll(turnsPath)
+	if err := os.WriteFile(turnsPath, []byte("not-a-directory"), 0o600); err != nil {
+		t.Fatalf("block turns dir: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn dial: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:    "turn-ckpt-fail-1",
+				MessageId: "turn-ckpt-fail-1",
+				UserText:  "execute side effect",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send StartTurn: %v", err)
+	}
+
+	_, recvErr := stream.Recv()
+	if recvErr == nil {
+		t.Fatal("expected RunTurn to fail when running checkpoint cannot be persisted")
+	}
+	if st, ok := status.FromError(recvErr); !ok || st.Code() != codes.Internal {
+		t.Fatalf("expected gRPC codes.Internal error, got %v", recvErr)
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls when checkpoint persistence fails, got %d", llmCalls.Load())
+	}
+}

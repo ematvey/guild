@@ -325,9 +325,9 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	return discovered, nil
 }
 
-// ensureSharedConnectionTools lazily probes an enabled Shared Connection when neither
-// the connection nor its parent integration has cached discovered_tools yet, ensuring
-// tools/call never authorizes a tool using guessed metadata without annotations.
+// ensureSharedConnectionTools lazily probes an enabled Shared Connection when its own
+// cached discovered_tools list is empty, ensuring tools/call and discovery never inherit
+// another connection's metadata or authorize a tool using guessed annotations.
 func (r *MCPRouter) ensureSharedConnectionTools(
 	ctx context.Context,
 	it *IntegrationRow,
@@ -339,9 +339,6 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 	}
 	if len(sc.DiscoveredTools) > 0 {
 		return sc.DiscoveredTools, nil
-	}
-	if len(it.DiscoveredTools) > 0 {
-		return it.DiscoveredTools, nil
 	}
 	targetURL := firstNonEmpty(sc.URLOverride, it.URL)
 	if targetURL == "" {
@@ -371,9 +368,6 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 	}
 	if len(discovered) > 0 {
 		_ = r.store.UpdateSharedConnectionProbeResult(ctx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
-		if sc.Name == "default" || len(it.SharedConnections) <= 1 {
-			_ = r.store.UpdateProbeResult(ctx, it.OrgID, it.Name, "ok", "", discovered)
-		}
 	}
 	return discovered, nil
 }
@@ -508,10 +502,7 @@ func (r *MCPRouter) listToolsForCaller(ctx context.Context, caller *CallerIdenti
 				connTools = mc.DiscoveredTools
 			}
 		} else if win.SharedConn != nil {
-			connTools = win.SharedConn.DiscoveredTools
-			if len(connTools) == 0 {
-				connTools = it.DiscoveredTools
-			}
+			connTools, _ = r.ensureSharedConnectionTools(ctx, it, win.SharedConn, caller)
 		}
 
 		for _, dt := range connTools {
@@ -605,10 +596,7 @@ func (r *MCPRouter) connToolsForCaller(
 			connTools = mc.DiscoveredTools
 		}
 	} else if win.SharedConn != nil {
-		connTools = win.SharedConn.DiscoveredTools
-		if len(connTools) == 0 {
-			connTools = it.DiscoveredTools
-		}
+		connTools, _ = r.ensureSharedConnectionTools(ctx, it, win.SharedConn, caller)
 	}
 	return win, connTools, mc
 }
@@ -949,10 +937,7 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 				connTools = mc.DiscoveredTools
 			}
 		} else if win.SharedConn != nil {
-			connTools = win.SharedConn.DiscoveredTools
-			if len(connTools) == 0 {
-				connTools = it.DiscoveredTools
-			}
+			connTools, _ = r.ensureSharedConnectionTools(ctx, it, win.SharedConn, caller)
 		}
 	} else {
 		connTools = it.DiscoveredTools

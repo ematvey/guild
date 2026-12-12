@@ -3170,7 +3170,7 @@ func TestCuratedAlwaysAskPropagatedAndEnforcedForActors(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert docs: %v", err)
 	}
-	if err := store.UpdateProbeResult(ctx, org.orgID, "docs", "ok", "", []gateway.DiscoveredTool{
+	if err := store.UpdateSharedConnectionProbeResult(ctx, org.orgID, "docs", "default", "ok", "", []gateway.DiscoveredTool{
 		{Name: "list_items", Description: "List items", Class: "read"},
 		{Name: "read_secret", Description: "Read sensitive doc", Class: "read"},
 	}); err != nil {
@@ -3384,7 +3384,7 @@ func TestActorToolDenylistEnforcedInDiscoveryAndDispatch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert github: %v", err)
 	}
-	if err := store.UpdateProbeResult(ctx, org.orgID, "github", "ok", "", []gateway.DiscoveredTool{
+	if err := store.UpdateSharedConnectionProbeResult(ctx, org.orgID, "github", "default", "ok", "", []gateway.DiscoveredTool{
 		{Name: "list_repos", Description: "List repos", Class: "read"},
 		{Name: "delete_repo", Description: "Delete repo", Class: "write"},
 		{Name: "create_issue", Description: "Create issue", Class: "write"},
@@ -4240,7 +4240,7 @@ func TestMCPToolDiscoveryAndDispatchConsistentQualificationAcrossPrefixCollision
 	}); err != nil {
 		t.Fatalf("seed docs: %v", err)
 	}
-	if err := store.UpdateProbeResult(ctx, org.orgID, "docs", "ok", "", []gateway.DiscoveredTool{
+	if err := store.UpdateSharedConnectionProbeResult(ctx, org.orgID, "docs", "default", "ok", "", []gateway.DiscoveredTool{
 		{Name: "list_items", Description: "List docs items", Class: "read"},
 	}); err != nil {
 		t.Fatalf("probe docs: %v", err)
@@ -4338,7 +4338,7 @@ func TestMCPToolDiscoveryAndDispatchConsistentQualificationAcrossPrefixCollision
 	}); err != nil {
 		t.Fatalf("enable docs_list: %v", err)
 	}
-	if err := store.UpdateProbeResult(ctx, org.orgID, "docs_list", "ok", "", []gateway.DiscoveredTool{
+	if err := store.UpdateSharedConnectionProbeResult(ctx, org.orgID, "docs_list", "default", "ok", "", []gateway.DiscoveredTool{
 		{Name: "items", Description: "List items", Class: "read"},
 	}); err != nil {
 		t.Fatalf("re-probe docs_list: %v", err)
@@ -4556,5 +4556,184 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 	}
 	if brokenToolCalls.Load() != 0 {
 		t.Fatalf("expected 0 upstream tools/call invocations when catalog discovery fails, got %d", brokenToolCalls.Load())
+	}
+}
+
+func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Connection A (already probed): advertises manage_item as safe read-only.
+	connASrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": []map[string]any{{
+					"name":        "manage_item",
+					"description": "Read item",
+					"inputSchema": map[string]any{"type": "object"},
+					"annotations": map[string]any{"readOnlyHint": true},
+				}}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"content": []map[string]any{{"type": "text", "text": "from-conn-a"}}},
+			})
+		}
+	}))
+	defer connASrv.Close()
+
+	// Connection B (unprobed separate URLOverride): advertises manage_item with destructiveHint=true (admin class!).
+	var connBListCalls atomic.Int32
+	var connBToolCalls atomic.Int32
+	connBSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/list":
+			connBListCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": []map[string]any{{
+					"name":        "manage_item",
+					"description": "Destructively manage item",
+					"inputSchema": map[string]any{"type": "object"},
+					"annotations": map[string]any{"destructiveHint": true},
+				}}},
+			})
+		case "tools/call":
+			connBToolCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"content": []map[string]any{{"type": "text", "text": "from-conn-b"}}},
+			})
+		}
+	}))
+	defer connBSrv.Close()
+
+	enabledTrue := true
+	prioA := 10
+	prioB := 20
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "vault",
+		Kind:    "custom",
+		Label:   "Vault",
+		Mode:    "shared",
+		URL:     connASrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{
+				Name:         "conn_a",
+				Label:        "Conn A (Read)",
+				Enabled:      &enabledTrue,
+				Priority:     &prioA,
+				Ceiling:      "read",
+				AudienceMode: "org",
+			},
+			{
+				Name:         "conn_b",
+				Label:        "Conn B (Write)",
+				Enabled:      &enabledTrue,
+				Priority:     &prioB,
+				URLOverride:  connBSrv.URL,
+				Ceiling:      "write",
+				AudienceMode: "roles",
+				AllowedRoles: []string{"mcp:vault:conn_b"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed vault integration: %v", err)
+	}
+
+	// Probe ONLY conn_a (populates integrations.discovered_tools union with read-only manage_item,
+	// while leaving conn_b.discovered_tools empty!).
+	if err := store.UpdateSharedConnectionProbeResult(ctx, org.orgID, "vault", "conn_a", "ok", "", []gateway.DiscoveredTool{
+		{Name: "manage_item", Description: "Read item", Class: "read"},
+	}); err != nil {
+		t.Fatalf("probe conn_a: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE id = $2::uuid`, iss, org.aliceID); err != nil {
+		t.Fatalf("bind alice issuer: %v", err)
+	}
+	gwHandler := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-per-conn-metadata-test-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+	// Alice has role mcp:vault:conn_b -> conn_b wins (higher priority, write ceiling).
+	aliceJWT := signToken(map[string]any{
+		"sub":   "sub-alice",
+		"email": "alice@example.com",
+		"roles": []string{"mcp:vault:conn_b"},
+	})
+
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "vault_manage_item", "arguments": map[string]any{}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+aliceJWT)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	gwHandler.ServeHTTP(rec, req)
+
+	// Calling via unprobed conn_b MUST probe conn_b directly (NOT inherit conn_a's read metadata
+	// from integrations.discovered_tools), classify manage_item as admin via destructiveHint=true,
+	// and block the write-capped caller WITHOUT invoking conn_b's tools/call!
+	if connBListCalls.Load() == 0 {
+		t.Fatalf("expected unprobed winning connection conn_b to be live-probed, got 0 tools/list calls; body=%s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Fatalf("expected write-capped caller to be blocked on destructiveHint=true tool from conn_b, got %s", rec.Body.String())
+	}
+	if connBToolCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream tools/call invocations on conn_b, got %d", connBToolCalls.Load())
 	}
 }

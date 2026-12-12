@@ -303,9 +303,13 @@ func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.Client
 			}
 			traceHeaders["X-Guild-Run-Id"] = turnID
 		}
-		turn, replayedDisk = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
+		var startErr error
+		turn, replayedDisk, startErr = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
 			s.executeTurn(t, st, traceHeaders)
 		})
+		if startErr != nil {
+			return startErr
+		}
 
 	case *harnesspb.ClientFrame_CompactSession:
 		cs := f.CompactSession
@@ -320,9 +324,13 @@ func (s *HarnessServer) RunTurn(stream grpc.BidiStreamingServer[harnesspb.Client
 			}
 			traceHeaders["X-Guild-Run-Id"] = turnID
 		}
-		turn, replayedDisk = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
+		var startErr error
+		turn, replayedDisk, startErr = s.getOrStartTurn(turnID, resumeAfterSeq, func(t *turnExecution) {
 			s.executeCompaction(t, cs, traceHeaders)
 		})
+		if startErr != nil {
+			return startErr
+		}
 
 	default:
 		return status.Error(codes.InvalidArgument, "first ClientFrame must be StartTurn or CompactSession")
@@ -477,31 +485,44 @@ func (s *HarnessServer) finalizeInterruptedTurnLocked(turnID string, resumeAfter
 	return frames
 }
 
-func (s *HarnessServer) getOrStartTurn(turnID string, resumeAfterSeq uint64, runner func(*turnExecution)) (*turnExecution, []*harnesspb.ServerFrame) {
+func (s *HarnessServer) getOrStartTurn(turnID string, resumeAfterSeq uint64, runner func(*turnExecution)) (*turnExecution, []*harnesspb.ServerFrame, error) {
 	s.mu.Lock()
 	if existing, ok := s.turns[turnID]; ok {
 		s.mu.Unlock()
-		return existing, nil
-	}
-	// Check disk journal for already-settled turn before starting a duplicate execution.
-	if frames, err := s.store.LoadTurnJournal(turnID); err == nil && len(frames) > 0 {
-		if hasTerminalTurnFrame(frames) {
-			s.mu.Unlock()
-			return nil, frames
-		}
-		interrupted := s.finalizeInterruptedTurnLocked(turnID, resumeAfterSeq)
-		s.mu.Unlock()
-		return nil, interrupted
-	}
-	// Check for an unresolved on-disk running checkpoint left by a prior harness crash/restart.
-	// Never re-execute side-effecting prompts/tools on reconnect after crash.
-	if running, err := s.store.HasTurnRunningCheckpoint(turnID); err == nil && running {
-		interrupted := s.finalizeInterruptedTurnLocked(turnID, resumeAfterSeq)
-		s.mu.Unlock()
-		return nil, interrupted
+		return existing, nil, nil
 	}
 	if s.store != nil {
-		_ = s.store.SaveTurnRunningCheckpoint(turnID)
+		// Check disk journal for already-settled turn before starting a duplicate execution.
+		frames, err := s.store.LoadTurnJournal(turnID)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, nil, status.Errorf(codes.Internal, "load turn journal: %v", err)
+		}
+		if len(frames) > 0 {
+			if hasTerminalTurnFrame(frames) {
+				s.mu.Unlock()
+				return nil, frames, nil
+			}
+			interrupted := s.finalizeInterruptedTurnLocked(turnID, resumeAfterSeq)
+			s.mu.Unlock()
+			return nil, interrupted, nil
+		}
+		// Check for an unresolved on-disk running checkpoint left by a prior harness crash/restart.
+		// Never re-execute side-effecting prompts/tools on reconnect after crash.
+		running, err := s.store.HasTurnRunningCheckpoint(turnID)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, nil, status.Errorf(codes.Internal, "check turn running checkpoint: %v", err)
+		}
+		if running {
+			interrupted := s.finalizeInterruptedTurnLocked(turnID, resumeAfterSeq)
+			s.mu.Unlock()
+			return nil, interrupted, nil
+		}
+		if err := s.store.SaveTurnRunningCheckpoint(turnID); err != nil {
+			s.mu.Unlock()
+			return nil, nil, status.Errorf(codes.Internal, "persist turn running checkpoint: %v", err)
+		}
 	}
 	t := newTurnExecution(turnID)
 	s.turns[turnID] = t
@@ -512,7 +533,7 @@ func (s *HarnessServer) getOrStartTurn(turnID string, resumeAfterSeq uint64, run
 		defer s.bgWG.Done()
 		runner(t)
 	}()
-	return t, nil
+	return t, nil, nil
 }
 
 // ============================================================================

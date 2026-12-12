@@ -2813,6 +2813,8 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 	var summary, errMsg *string
 	var tokens *int64
 	var profileSlug *string
+	var resultPayload []byte
+	resultEventID := RuntimeEventID("result:" + runID)
 	err := s.pool.QueryRow(ctx, `
 		SELECT tc.id::text, tc.chat_id::text, tc.user_id::text,
 		       COALESCE(ar.profile_id, tc.profile_id, c.profile_id)::text,
@@ -2820,17 +2822,23 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 		       COALESCE(ar.status, tc.status),
 		       ar.summary, ar.error_message, ar.tokens,
 		       COALESCE(ar.started_at, tc.created_at),
-		       COALESCE(ar.finished_at, tc.finished_at)
+		       COALESCE(ar.finished_at, tc.finished_at),
+		       te.payload
 		FROM turn_commands tc
 		JOIN chats c ON c.id = tc.chat_id
 		LEFT JOIN agent_runs ar ON ar.id = tc.id
 		LEFT JOIN profiles p ON p.id = COALESCE(ar.profile_id, tc.profile_id, c.profile_id)
+		LEFT JOIN thread_events te
+		       ON te.id = $3
+		      AND te.chat_id = tc.chat_id
+		      AND te.type = 'assistant_message'
 		WHERE tc.id = $1::uuid AND tc.org_id = $2::uuid
-	`, runID, orgID).Scan(
+	`, runID, orgID, resultEventID).Scan(
 		&view.RunID, &view.ThreadID, &ownerUserID,
 		&view.ProfileID, &profileSlug, &view.Status,
 		&summary, &errMsg, &tokens,
 		&view.StartedAt, &view.FinishedAt,
+		&resultPayload,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, "", ErrNotFound("no such run")
@@ -2841,7 +2849,9 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 	if profileSlug != nil {
 		view.ProfileSlug = *profileSlug
 	}
-	if summary != nil {
+	if fullText := extractAssistantEventText(resultPayload); fullText != "" {
+		view.FinalText = fullText
+	} else if summary != nil {
 		view.FinalText = *summary
 	}
 	if errMsg != nil {
@@ -2855,4 +2865,26 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 		view.Subagents = subs
 	}
 	return &view, ownerUserID, nil
+}
+
+func extractAssistantEventText(payload []byte) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	var ev struct {
+		Blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, blk := range ev.Blocks {
+		if blk.Type == "text" && blk.Text != "" {
+			b.WriteString(blk.Text)
+		}
+	}
+	return b.String()
 }

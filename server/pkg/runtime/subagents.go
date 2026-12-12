@@ -1782,11 +1782,19 @@ func intersectToolPatterns(a, b string) (string, bool) {
 	}
 
 	// Both a and b have no explicit separator and no wildcard (e.g. "docs_list_items" vs "list_items").
-	if idx := strings.IndexByte(a, '_'); idx > 0 && a[idx+1:] == b {
-		return a, true
+	// Qualify with ":" so the intersection matches ONLY (<slug>, <tool>) and never a literal raw tool
+	// named "<slug>_<tool>" on another integration (which the bare pattern did not authorize).
+	if strings.HasSuffix(a, "_"+b) && len(a) > len(b)+1 {
+		slug := strings.TrimSuffix(a, "_"+b)
+		if slug != "" && !strings.HasSuffix(slug, "_") {
+			return slug + ":" + b, true
+		}
 	}
-	if idx := strings.IndexByte(b, '_'); idx > 0 && b[idx+1:] == a {
-		return b, true
+	if strings.HasSuffix(b, "_"+a) && len(b) > len(a)+1 {
+		slug := strings.TrimSuffix(b, "_"+a)
+		if slug != "" && !strings.HasSuffix(slug, "_") {
+			return slug + ":" + a, true
+		}
 	}
 	return "", false
 }

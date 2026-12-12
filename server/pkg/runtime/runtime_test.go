@@ -13995,3 +13995,361 @@ func TestDurablePendingMemoryPreservedOnMCPToolIsError(t *testing.T) {
 		t.Fatalf("expected at least 2 retain tool calls, got %d", retainCalls.Load())
 	}
 }
+
+func TestSubagentAllowlistQualifiesBareAndUnderscoreIntersection(t *testing.T) {
+	cases := []struct {
+		name        string
+		parentAllow []string
+		spawnAllow  []string
+	}{
+		{
+			name:        "bare_parent_underscore_child",
+			parentAllow: []string{"list_items"},
+			spawnAllow:  []string{"docs_list_items"},
+		},
+		{
+			name:        "underscore_parent_bare_child",
+			parentAllow: []string{"docs_list_items"},
+			spawnAllow:  []string{"list_items"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupRuntimeTest(t)
+			ctx := context.Background()
+
+			prof := *f.profile
+			prof.MCPPolicy.ToolAllowlist = tc.parentAllow
+			prof.SubagentPolicy.Enabled = true
+			if _, err := f.store.UpsertProfile(ctx, prof); err != nil {
+				t.Fatalf("UpsertProfile: %v", err)
+			}
+
+			f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+				st := first.GetStartTurn()
+				turnID := st.GetTurnId()
+				if st.GetUserText() == "child-work" {
+					return stream.Send(&harnesspb.ServerFrame{
+						Seq:    1,
+						TurnId: turnID,
+						Event: &harnesspb.ServerFrame_TurnCompleted{
+							TurnCompleted: &harnesspb.TurnCompleted{
+								Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+								FinalText: "child ok",
+							},
+						},
+					})
+				}
+				if err := stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: turnID,
+					Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+						SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+							RequestId:     "req-" + tc.name,
+							Role:          "Narrowed Child",
+							Prompt:        "child-work",
+							Mode:          harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+							ToolAllowlist: tc.spawnAllow,
+						},
+					},
+				}); err != nil {
+					return err
+				}
+				for {
+					cf, err := stream.Recv()
+					if err != nil {
+						return err
+					}
+					if upd := cf.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+						break
+					}
+				}
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    2,
+					TurnId: turnID,
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+							FinalText: "parent ok",
+						},
+					},
+				})
+			}
+
+			chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+			if err != nil {
+				t.Fatalf("CreateChat: %v", err)
+			}
+			cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+				MessageID: crypto.UUIDv7(),
+				Content:   "spawn child " + tc.name,
+			})
+			if err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+			subs, err := f.store.ListSubagentRunsByParentChat(ctx, chat.ID)
+			if err != nil || len(subs) != 1 {
+				t.Fatalf("ListSubagentRunsByParentChat: %d err=%v", len(subs), err)
+			}
+			gotAllow := subs[0].ToolAllowlist
+			if len(gotAllow) != 1 || gotAllow[0] != "docs:list_items" {
+				t.Fatalf("expected explicitly qualified [docs:list_items], got %v", gotAllow)
+			}
+			if !gateway.ToolAllowedByAllowlist(gotAllow, "docs", "list_items") {
+				t.Fatalf("expected (docs, list_items) to be allowed by %v", gotAllow)
+			}
+			if gateway.ToolAllowedByAllowlist(gotAllow, "other", "docs_list_items") {
+				t.Fatalf("expected (other, docs_list_items) to be DENIED by %v", gotAllow)
+			}
+			if gateway.ToolAllowedByAllowlist(gotAllow, "other", "list_items") {
+				t.Fatalf("expected (other, list_items) to be DENIED by %v", gotAllow)
+			}
+		})
+	}
+}
+
+func TestHeadlessRunSteerAndCancelRequireOwnershipNotAdmin(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Create a second user who is an org admin (not the owner of Alice's run).
+	adminUser := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: f.orgID,
+		Email: "org-admin@example.com",
+		Role:  "admin",
+	}
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO users (id, org_id, email, password_hash, display_name, role)
+		VALUES ($1::uuid, $2::uuid, $3, '', 'Org Admin', 'admin')
+	`, adminUser.ID, f.orgID, adminUser.Email); err != nil {
+		t.Fatalf("insert org admin: %v", err)
+	}
+
+	turnStarted := make(chan struct{})
+	steeredCh := make(chan string, 2)
+	cancelCh := make(chan struct{}, 2)
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		close(turnStarted)
+		for {
+			cf, err := stream.Recv()
+			if err != nil {
+				return err
+			}
+			if steer := cf.GetSteerTurn(); steer != nil {
+				steeredCh <- steer.GetText()
+			}
+			if cf.GetCancelTurn() != nil {
+				cancelCh <- struct{}{}
+				return stream.Send(&harnesspb.ServerFrame{
+					Seq:    1,
+					TurnId: st.GetTurnId(),
+					Event: &harnesspb.ServerFrame_TurnCompleted{
+						TurnCompleted: &harnesspb.TurnCompleted{
+							Status: harnesspb.TurnStatus_TURN_STATUS_CANCELLED,
+						},
+					},
+				})
+			}
+		}
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "alice long running turn",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	select {
+	case <-turnStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Alice's turn to start")
+	}
+
+	h := runtime.NewHandler(f.rt, f.store, f.threadsStore)
+	mux := http.NewServeMux()
+	withHeaderUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := f.alice
+			if r.Header.Get("X-Test-Caller") == "admin" {
+				u = adminUser
+			}
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	h.RegisterRoutes(mux, withHeaderUser, withHeaderUser, withHeaderUser)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	doReq := func(caller, method, path string, body any) *http.Response {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, srv.URL+path, rdr)
+		req.Header.Set("X-Test-Caller", caller)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s (%s): %v", method, path, caller, err)
+		}
+		return resp
+	}
+
+	// 1. Admin CAN inspect Alice's run read-only via GET /api/v1/runs/{id}.
+	resp := doReq("admin", http.MethodGet, "/api/v1/runs/"+cmd.ID, nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected admin GET /api/v1/runs/{id} to succeed (200), got %d", resp.StatusCode)
+	}
+
+	// 2. Admin MUST NOT be allowed to steer or cancel Alice's run (403 Forbidden).
+	resp = doReq("admin", http.MethodPost, "/api/v1/runs/"+cmd.ID+"/steer", map[string]any{"text": "admin hijack"})
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected admin POST /steer on another member's run to return 403, got %d", resp.StatusCode)
+	}
+	resp = doReq("admin", http.MethodPost, "/api/v1/runs/"+cmd.ID+"/cancel", nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected admin POST /cancel on another member's run to return 403, got %d", resp.StatusCode)
+	}
+
+	// Direct Runtime calls as non-owner admin must also return 403.
+	if err := f.rt.SteerRun(ctx, f.orgID, adminUser.ID, chat.ID, cmd.ID, "direct hijack"); err == nil {
+		t.Fatal("expected direct Runtime.SteerRun by non-owner to fail")
+	}
+	if err := f.rt.CancelRun(ctx, f.orgID, adminUser.ID, chat.ID, cmd.ID); err == nil {
+		t.Fatal("expected direct Runtime.CancelRun by non-owner to fail")
+	}
+
+	// 3. Owner (Alice) CAN steer and cancel her own run.
+	resp = doReq("alice", http.MethodPost, "/api/v1/runs/"+cmd.ID+"/steer", map[string]any{"text": "alice guidance"})
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected owner POST /steer to return 200, got %d", resp.StatusCode)
+	}
+	select {
+	case got := <-steeredCh:
+		if got != "alice guidance" {
+			t.Fatalf("unexpected steer text: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Alice's steer frame")
+	}
+
+	resp = doReq("alice", http.MethodPost, "/api/v1/runs/"+cmd.ID+"/cancel", nil)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected owner POST /cancel to return 200, got %d", resp.StatusCode)
+	}
+	select {
+	case <-cancelCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Alice's cancel frame")
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "cancelled")
+}
+
+func TestHeadlessRunReturnsFullUntruncatedFinalText(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	// Build a 2,000-character output (far exceeding the 500-rune agent_runs.summary cap).
+	longOutput := strings.Repeat("0123456789abcdefghij", 100)
+	if len(longOutput) != 2000 {
+		t.Fatalf("expected 2000-char test output, got %d", len(longOutput))
+	}
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event: &harnesspb.ServerFrame_TurnCompleted{
+				TurnCompleted: &harnesspb.TurnCompleted{
+					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
+					FinalText: longOutput,
+				},
+			},
+		})
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "produce long headless response",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Simulate post-eviction / post-restart Runtime with empty in-memory runStreams.
+	rtRestarted := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rtRestarted.Close() })
+
+	h := runtime.NewHandler(rtRestarted, f.store, f.threadsStore)
+	mux := http.NewServeMux()
+	withAlice := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	h.RegisterRoutes(mux, withAlice, withAlice, withAlice)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	// 1. GET /api/v1/runs/{id} must return the complete 2,000-character final_text.
+	getResp, err := http.Get(srv.URL + "/api/v1/runs/" + cmd.ID)
+	if err != nil {
+		t.Fatalf("GET /api/v1/runs/{id}: %v", err)
+	}
+	defer getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/runs/{id} status=%d", getResp.StatusCode)
+	}
+	var view runtime.HeadlessRunView
+	if err := json.NewDecoder(getResp.Body).Decode(&view); err != nil {
+		t.Fatalf("decode HeadlessRunView: %v", err)
+	}
+	if view.FinalText != longOutput {
+		t.Fatalf("GET /api/v1/runs/{id} final_text len=%d, want %d (truncated!)", len(view.FinalText), len(longOutput))
+	}
+
+	// 2. Post-eviction GET /api/v1/runs/{id}/events SSE fallback must ALSO reconstruct the complete 2,000-char final_text.
+	evResp, err := http.Get(srv.URL + "/api/v1/runs/" + cmd.ID + "/events")
+	if err != nil {
+		t.Fatalf("GET /api/v1/runs/{id}/events: %v", err)
+	}
+	evBody, _ := io.ReadAll(evResp.Body)
+	_ = evResp.Body.Close()
+	if evResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /events status=%d body=%s", evResp.StatusCode, string(evBody))
+	}
+	if !strings.Contains(string(evBody), longOutput) {
+		t.Fatalf("expected post-eviction SSE completed event to contain full 2000-char output, got len=%d body=%q", len(evBody), string(evBody))
+	}
+}

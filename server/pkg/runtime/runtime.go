@@ -1285,6 +1285,9 @@ func (r *Runtime) SteerRun(ctx context.Context, orgID, userID, chatID, runID, te
 	if turn == nil || turn.cmd == nil || turn.cmd.ID != runID || turn.cmd.ChatID != chatID {
 		return ErrConflict("run_not_active", "requested run is not currently active")
 	}
+	if turn.cmd.OrgID != orgID || turn.cmd.UserID != userID {
+		return ErrForbidden("only the run owner may steer this run")
+	}
 	if turn.harness != nil && turn.harness.Capabilities.HarnessID != "" && !turn.harness.Capabilities.SupportsSteering {
 		return ErrConflict("steering_unsupported", "active harness does not support mid-turn steering")
 	}
@@ -1319,6 +1322,13 @@ func (r *Runtime) SteerRun(ctx context.Context, orgID, userID, chatID, runID, te
 //   - terminal ("completed"/"failed"/"cancelled"): returns harmlessly without touching other runs.
 //   - active ("running"/"submitted"): cancels only if runID is the active turn in activeByRunID.
 func (r *Runtime) CancelRun(ctx context.Context, orgID, userID, chatID, runID string) error {
+	_, ownerUserID, err := r.store.GetRunSummary(ctx, orgID, runID)
+	if err != nil {
+		return err
+	}
+	if ownerUserID != userID {
+		return ErrForbidden("only the run owner may cancel this run")
+	}
 	outcome, err := r.store.CancelOrRequestStopRun(ctx, orgID, chatID, runID)
 	if err != nil {
 		return err
