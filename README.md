@@ -1,15 +1,15 @@
 # Guild
 
-Guild is a self-hosted alternative to Codex and Cowork for teams. Choose your models and connect agents to your files and tools. Chat history and provider keys stay on your server.
+Guild is a self-hosted alternative to Codex and Cowork for teams. Connect agents to your files, tools, and MCP servers while keeping chat history, credentials, and execution under your organization's control.
 
 ![A Guild chat uses a ticket export to identify password resets as the most common support issue.](docs/screenshots/support-brief.png)
 
 ## What you can do
 
-- **Work with your files.** Attach a document in chat or pair the desktop app to let an agent work in a local project folder.
-- **Share agents and skills.** Give teammates access to an agent with its own instructions and tools. Turn a procedure into a skill they can use in chat with `/name`.
-- **Schedule recurring work.** Have an agent deliver a brief every Monday. Open **Scheduled tasks** to review its instructions and past runs.
-- **Manage access and costs.** Choose which integrations agents can use, require approval for sensitive actions, and track costs by team, member, or model.
+- **Work with your files.** Attach documents, images, or audio in chat, or pair the desktop app to let an agent work in a local project folder.
+- **Share skills and apps.** Turn repeatable procedures into versioned skills and publish interactive apps backed by live data functions with per-viewer permissions.
+- **Schedule recurring work.** Create recurring routines on a cron schedule that deliver updates into a linked thread and pause automatically after repeated failures.
+- **Manage access and visibility.** Sign in through Keycloak SSO with role and group sync, require approval for sensitive tool calls, and review token usage and activity by team, member, or model.
 
 | Skill catalog | Scheduled tasks |
 | --- | --- |
@@ -17,24 +17,33 @@ Guild is a self-hosted alternative to Codex and Cowork for teams. Choose your mo
 
 ## Get started
 
-**Join a workspace.** Sign in at your organization’s Guild address and select **New**. To use local files, pair your computer through **Set up a device**.
+**Join a workspace.** Sign in through your organization’s SSO at your Guild address and select **New**. To work with local project folders, pair your computer through **Set up a device**.
 
-**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md), then [create the first admin account and connect a model](deploy/README.md#first-run-bootstrap).
+**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Keycloak OIDC, kagent, and Agent Gateway. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
 
 <details>
 <summary>Developer quick reference</summary>
 
-From the repository root, install dependencies and start the desktop app.
+From the repository root, install workspace dependencies and start the desktop app or run the Go server tests:
 
 ```sh
 npm ci
-npm run tauri --workspace apps/desktop -- dev
+npm run tauri --workspace client -- dev
+(cd server && go test ./...)
 ```
 
-Run `scripts/check.sh` for the full checks (requires `cargo-nextest`) or `scripts/check.sh --fast` to skip the Rust and server test suites.
+Run `scripts/check.sh` for the full quality gate (requires `cargo-nextest` and Go) or `scripts/check.sh --fast` to skip the Rust and Go server test suites. Build the server container image with `Dockerfile.server`.
 
-The clients and server live in `apps/`, the Rust engine in `crates/`, shared TypeScript libraries in `packages/`, and wire contracts in `protocol/`.
+Repository layout:
 
-[API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md)
+- `server/` — Go server (`guild-server`), PostgreSQL migrations, and static exec-policy rules
+- `client/` — Work web SPA, Tauri desktop client (`client/src-tauri`), and Rust workspace (`client/Cargo.toml`, `client/crates/`: `guild-core`, `app-server`, `protocol`)
+- `controlcenter/` — Control Center web SPA (served at `/control`)
+- `packages/` — Shared TypeScript libraries (`ui`, `wire`)
+- `harnesses/` — kagent Harness overlays and shims
+- `protocol/` — JSON Schema wire contracts and fixtures
+- `tests/` — Standalone integration, protocol contract (`tests/integration/`), and Chromium browser E2E (`tests/e2e/`, run via `scripts/e2e-browser.sh`) suites
+
+[API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md) · [Harness authoring](docs/harnesses.md)
 
 </details>

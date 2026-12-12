@@ -1,0 +1,28 @@
+{{- if and .Values.substrate.enabled .Values.substrate.workerPool.enabled }}
+{{- $poolName := .Values.substrate.workerPool.name | default "guild-default" }}
+{{- $poolNS := .Values.substrate.workerPool.namespace | default .Release.Namespace }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $poolName | quote }}
+  namespace: {{ $poolNS | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: {{ $poolName | quote }}
+  namespace: {{ $poolNS | quote }}
+  labels:
+    guild.dev/worker-pool-name: {{ $poolName | quote }}
+    guild.dev/worker-pool-namespace: {{ $poolNS | quote }}
+spec:
+  replicas: {{ .Values.substrate.workerPool.replicas | default 1 }}
+  workerImage: {{ .Values.substrate.workerPool.image | default "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0" | quote }}
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: {{ .Values.substrate.workerPool.sandboxConfigRef | default "gvisor-default" | quote }}
+  template:
+    serviceAccountName: {{ $poolName | quote }}
+{{- end }}

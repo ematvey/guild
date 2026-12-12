@@ -1,0 +1,62 @@
+image: ""
+serviceAccountName: guild-agent-manager
+secretName: guild-server
+orgName: ""
+remoteImages: auto
+# Canonical HTTPS origin when an external proxy serves this installation.
+publicOrigin: ""
+# Public GitHub repository serving signed desktop client releases (owner/repo).
+releaseRepository: ""
+oidc:
+  rolesClaim: ""
+  adminRole: guild-admin
+  groupsClaim: groups
+titleModel: {}
+hostedFilesOrigin: ""
+telemetry:
+  collector: ""
+  captureContent: false
+# Direct Agent Substrate integration (ate-api-server SPIFFE mTLS, atenet-router gRPC, ate-idp-server ES256 JWKS).
+substrate:
+  enabled: false
+  namespace: ate-system
+  apiAddr: "dns:///api.ate-system.svc:443"
+  routerAddr: "atenet-router.ate-system.svc:443"
+  atespace: guild
+  actorJwtIssuer: "https://idp.ate-system.svc"
+  actorJwtJwksUrl: "https://idp.ate-system.svc/openid/v1/jwks"
+  actorJwtControlAudience: guild-control
+  actorJwtGatewayAudience: guild-gateway
+  workerPool:
+    enabled: true
+    name: guild-default
+    namespace: ""
+  harnesses:
+    generalImage: ""
+    primeImage: ""
+  defaultModelRoute: ""
+  defaultHindsightHookUrl: ""
+  # Optional namespace hosting hindsight-mcp (e.g. "memory") for NetworkPolicy egress on TCP 8080.
+  memoryNamespace: ""
+data:
+  enabled: true
+  # Defaults to top-level secretName when empty.
+  secretName: ""
+  objectImage: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+# Optional list of Kubernetes NetworkPolicy egress rules for the configured IdP.
+oidcEgress: []
+# Local DNS overrides for private installation services.
+hostAliases: []
+# Semi-independent Guild Gateway pod set (Integrations, per-user OAuth 2.1, Hosted LLM Gateway).
+# Owns its own encryption key (GUILD_GATEWAY_MASTER_KEY_HEX in gateway.secretName); guild-server
+# never mounts gateway.secretName in full and only reads GUILD_GATEWAY_INTERNAL_KEY.
+gateway:
+  enabled: false
+  image: ""
+  replicas: 1
+  secretName: guild-gateway
+  oidcIssuer: ""
+  oidcJwksUrl: ""
+  allowPrivateMcp: true
+  allowedHosts: ""
+  extraEgress: []

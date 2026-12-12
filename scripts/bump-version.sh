@@ -31,12 +31,11 @@ else
 fi
 
 FILES=(
-  Cargo.toml                            # [workspace.package] version — every crate, the Tauri app included (version.workspace)
-  apps/desktop/src-tauri/tauri.conf.json
-  apps/desktop/package.json
-  apps/server/package.json
+  client/Cargo.toml                     # [workspace.package] version — every crate, the Tauri app included (version.workspace)
+  client/src-tauri/tauri.conf.json
+  client/package.json
   packages/ui/package.json
-  package-lock.json                     # the three workspace members' version fields (see below)
+  package-lock.json                     # the workspace members' version fields (see below)
 )
 
 for f in "${FILES[@]}"; do
@@ -48,7 +47,7 @@ for f in "${FILES[@]}"; do
     let stamped;
     if (file === "package-lock.json") {
       const lock = JSON.parse(original);
-      for (const key of ["apps/desktop", "apps/server", "packages/ui"]) {
+      for (const key of ["client", "packages/ui"]) {
         if (!lock.packages?.[key]?.version) throw new Error(`missing workspace version: ${key}`);
         lock.packages[key].version = version;
       }
@@ -68,12 +67,12 @@ done
 # `cargo update -w` touches only workspace members in the lock, external
 # deps stay pinned. The Tauri app is a workspace member: one lock.
 if command -v cargo >/dev/null; then
-  cargo update -w --quiet
+  (cd client && cargo update -w --quiet)
   echo "lockfile refreshed"
 else
-  echo "cargo not found — run 'cargo update -w' before committing" >&2
+  echo "cargo not found — run '(cd client && cargo update -w)' before committing" >&2
 fi
 
 echo
 echo "All product versions set to $V. Verify with:"
-echo "  git grep -n '$V' -- Cargo.toml 'apps/*/package.json' 'packages/*/package.json' 'apps/desktop/src-tauri/tauri.conf.json'"
+echo "  git grep -n '$V' -- client/Cargo.toml 'client/package.json' 'packages/*/package.json' 'client/src-tauri/tauri.conf.json'"

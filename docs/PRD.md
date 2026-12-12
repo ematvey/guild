@@ -4,9 +4,10 @@
 
 Guild is a self-hosted replacement for commercial AI coding and coworking
 services at the organization level. An organization runs its own Guild server
-and owns its data and its model resources: chat history, skills, integration
-credentials, provider keys, usage records, and cost control all live on the
-org server instead of with a vendor.
+and backing infrastructure — PostgreSQL, S3-compatible object storage, Keycloak
+SSO, kagent + Substrate, and Agent Gateway — keeping chat history, skills,
+apps, credentials, provider keys, usage records, and cost control under
+organization control instead of with a vendor.
 
 Members chat with models through the org gateway. Agents run tools where the
 work lives: on a member's machine through the paired desktop app, or in a
@@ -20,7 +21,7 @@ Product surfaces:
   the webview is a pure interface that owns context assembly.
 - **Web UI** — served by the org server; a browser tab is a full chat client
   with the same work navigation as the desktop app.
-- **Control Center** — role-scoped web app for workspace and agent setup,
+- **Control Center** — admin-only web app for workspace and agent setup,
   integration configuration, usage, and administrative activity. It is built
   independently and served at `/control`. The desktop ships the Work frontend.
 - **Headless CLI / engine callers** — scripts and tools that drive the local
@@ -28,9 +29,12 @@ Product surfaces:
 
 ## 2. Actors
 
-- **Org admin** — configures the org: provider keys, model routes and quotas,
-  integrations and their tools, registry review, users and teams, approval
-  defaults, releases, usage and audit surfaces.
+- **Org admin** — granted the admin role via Keycloak OIDC (`guild-admin` by
+  default); configures workspace settings, target kagent Agents for Threads and
+  Routines, Guild-provisioned kagent AgentTemplates, registry review, org API
+  keys, read-only user/team directories, usage, and activity surfaces. Provider
+  keys, model routes, quotas, and organization MCP routes are managed in Agent
+  Gateway and kagent.
 - **Org member** — chats, binds chats to projects, installs skills and
   registry items, creates routines, answers approvals.
 - **Desktop user** — a member on a paired machine. The desktop app is both a
@@ -287,12 +291,17 @@ An artifact materializes as a real file inside the workspace.
 ### 3.9 Routines and triggers
 
 **PRD-24 — Routines.**
-Users create durable routines — a trigger plus an agent configuration — that
-run on the server without a chat open.
+Members create durable recurring routines — a cron schedule, timezone, and
+prompt — that run unattended on the server and deliver output to a linked
+Thread.
 
-- Trigger kinds are cron schedules and one-off runs at a set time.
-- Routine runs are journaled and resumable; run history is visible.
-- A routine that exhausts its step budget ends with a visible explanation.
+- Schedules use cron expressions with an explicit timezone and are claimed
+  durably in PostgreSQL.
+- Routine runs execute via the organization's configured Routine kagent Agent
+  acting for the Routine owner, auto-deny approval-required tool calls, and
+  expose full run history.
+- Three consecutive failed scheduled runs automatically pause the routine and
+  post a failure notice in its delivery thread.
 
 ### 3.10 Web UI and admin surfaces
 
@@ -307,31 +316,38 @@ A browser tab is a full chat client.
 - A web chat with no project runs tools in the server sandbox.
 
 **PRD-26 — Admin surfaces.**
-Members open the web Control Center for configuration they can manage.
-Admins also manage the workspace there.
+Only Guild admins (members holding the configured Keycloak OIDC admin role,
+default `guild-admin`) may open the web Control Center at `/control`. Non-admin
+members are denied access (`403 Forbidden` on Control Center API and WebSocket
+routes, and an access-denied screen in the Control Center SPA) and stay in the
+Work client, which hides Control Center navigation from non-admins.
 
-- Users, teams, provider keys and routes, integrations and their tools,
-  registry review, org approval defaults, and prompts are all manageable.
-- Desktop releases are not managed here; they are published from the dev
-  checkout.
-- The console shows org events (including integration audit) and usage
-  surfaces.
+- Workspace settings (name, logo, remote-image policy), Thread and Routine
+  target kagent Agents, Guild-managed AgentTemplates, registry review, Skills,
+  Apps, org API keys, and read-only Keycloak-synced users and teams are
+  surfaced in Control Center.
+- Desktop releases are not managed here; they are published from the release
+  workflow and matched to the deployed server version and commit.
+- Control Center shows org events, Activity conversation transcripts, and
+  PostgreSQL-backed token usage surfaces.
 
 ### 3.11 Usage and cost
 
 **PRD-27 — Usage and cost dashboards.**
-Admins see cost and token usage per user, team, model, and day.
+Admins see token usage per user, team, model, and day from PostgreSQL usage
+records; Agent Gateway remains authoritative for upstream spend accounting.
 
-- Cost is computed per request from token counts and org-configured prices.
-- Dashboards answer roll-ups directly from usage records.
+- Token usage is persisted once per completed execution in PostgreSQL, keeping
+  unknown readings distinct from zero.
+- Dashboards answer roll-ups directly from PostgreSQL usage records.
 - Members see their own usage.
 
 **PRD-28 — Quotas.**
-Admins cap monthly spend per model.
+Organizations cap spend and request rates in Agent Gateway.
 
-- A turn that would exceed the quota is rejected with an explicit
-  over-quota error before any model call.
-- Quota state reflects recorded usage.
+- A turn that exceeds configured gateway quotas is rejected with an explicit
+  error before reaching an upstream model provider.
+- Quota state reflects gateway-recorded usage.
 
 ## Assistant
 

@@ -10,13 +10,11 @@
 import type {
   Agent,
   App,
-  AttachableIntegration,
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
   ActivityListQuery,
   ActivityConversationRow,
-  CoordinationSnapshot,
   AgentRunStep,
   AgentThread,
   Chat,
@@ -24,6 +22,7 @@ import type {
   EventRow,
   Json,
   MachineInfo,
+  MemberConnection,
   MessageAttachment,
   Project,
   SkillCatalogItem,
@@ -33,6 +32,12 @@ import type {
   ToolCall,
   ToolKind,
   UserInfo,
+  WorkProfile,
+  AdminProfileRow,
+  AdminIntegrationRow,
+  AdminLLMProviderRow,
+  AdminLLMModelRouteRow,
+  HarnessRow,
 } from "./rest.js";
 
 export type { Chat, EventRow, Json, MachineInfo, Project, SubagentNode, ThreadEventRow, ToolCall, ToolKind };
@@ -43,10 +48,14 @@ export type Uuid = string;
 /** How clients treat a remote image in agent content. */
 export type RemoteImagesPolicy = "auto" | "click" | "never";
 
-/** The 11 stream event variants. `live_frame.event` carries one. */
+/** Runtime execution phase of an active Turn. */
+export type TurnPhase = "starting" | "recalling_memory" | "working";
+
+/** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =
   | { type: "delta"; content: string }
   | { type: "thinking_delta"; content: string }
+  | { type: "phase"; phase: TurnPhase }
   | { type: "idle" }
   | {
       type: "done";
@@ -97,7 +106,7 @@ export type StreamEvent =
 export interface QueuedInput {
   id: string;
   kind: "message" | "turn" | "child_result";
-  mode: "steer" | "queue";
+  mode: "queue" | "stop_and_send";
   text: string;
   attachments: MessageAttachment[];
 }
@@ -140,6 +149,7 @@ export type ServerFrame =
       text: string;
       thinking: string;
       generating: boolean;
+      phase?: TurnPhase;
       project_id?: Uuid;
       project_name?: string;
       project_machine_label?: string;
@@ -147,6 +157,9 @@ export type ServerFrame =
       /** True while a compaction of the chat's context runs. Absent from
        *  servers that do not report it. */
       compacting?: boolean;
+      /** True when the chat's active Session Harness advertises a recognized
+       *  manual compaction command. */
+      compaction_available?: boolean;
       /** The chat's inputs waiting for the agent, in placement order. A
        *  row reaches `events` only once its input is taken. Absent from
        *  servers that do not report it. */
@@ -174,6 +187,7 @@ export type ServerFrame =
   | { type: "machine_list"; machines: MachineInfo[] }
   | {
       type: "workspace_identity";
+      assistant_options?: { target: string; uid: string; guildProvisioned: boolean; displayName?: string }[];
       name: string;
       logo_url?: string;
       telemetry: boolean;
@@ -185,13 +199,10 @@ export type ServerFrame =
       /** The running server image's product/build version. */
       server_version?: string;
     }
-  | { type: "model_list"; models: ModelOption[] }
   /** The member's own account; sent on connect and whenever its role,
    *  name, avatar or onboarding flag changes. */
   | { type: "member_profile"; user: UserInfo }
   | { type: "agent_list"; agents: Agent[] }
-  /** The Integrations the member may add to an agent they manage. */
-  | { type: "integration_access"; integrations: AttachableIntegration[] }
   | { type: "agent_run"; run: AgentRun }
   | {
       type: "activity_run";
@@ -205,12 +216,28 @@ export type ServerFrame =
   /** The requested Activity list could not be read; the client offers a retry. */
   | { type: "activity_list_unavailable"; query: ActivityListQuery }
   | { type: "activity_conversation"; chat_id: Uuid; detail: ConversationSnapshot | null }
-  | { type: "agent_coordination"; agent_id: Uuid; snapshot: CoordinationSnapshot }
   | { type: "agent_threads"; agent_id: Uuid; threads: AgentThread[] }
   | { type: "agent_routines"; agent_id: Uuid; routines: AgentRoutine[] }
+  | { type: "routine_list"; routines: AgentRoutine[] }
   | { type: "skill_catalog"; items: SkillCatalogItem[]; installs: SkillInstall[] }
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }
+  /** The member's personal OAuth and org-managed integration connections. */
+  | {
+      type: "member_connections";
+      required_missing_count: number;
+      connections: MemberConnection[];
+    }
+  /** The member's authorized Execution Profiles available in Work. */
+  | { type: "profiles"; profiles: WorkProfile[] }
+  /** Full organization Execution Profiles pushed to Control Center admins. */
+  | { type: "admin_profiles"; profiles: AdminProfileRow[] }
+  /** Registered Substrate Harnesses pushed to Control Center admins. */
+  | { type: "harnesses"; harnesses: HarnessRow[] }
+  /** Organization integrations and shared connections pushed to Control Center admins. */
+  | { type: "admin_integrations"; role_prefix: string; integrations: AdminIntegrationRow[] }
+  /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
+  | { type: "admin_llm_config"; providers: AdminLLMProviderRow[]; routes: AdminLLMModelRouteRow[] }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */
@@ -221,24 +248,21 @@ export type ServerFrame =
       type: "context_usage";
       chat_id: Uuid;
       tokens: number | null;
+      context_limit?: number | null;
       usage_model: string | null;
       usage_model_alias: string | null;
     };
 
-/** One enabled chat model: the route id and the admin's display name
- *  (empty when unnamed). */
-export interface ModelOption {
-  id: string;
-  alias: string;
-  /** The model's context window in tokens; absent from servers that do
-   *  not report it. */
-  context_window?: number;
-}
-
 /** Client → server. */
 export type ClientFrame =
   | { type: "ping" }
-  | { type: "sync"; chat_id?: string | null; run_id?: Uuid; activity_chat_id?: Uuid; activity_list?: ActivityListQuery; coordination_agent_id?: Uuid }
+  | {
+      type: "sync";
+      chat_id?: string | null;
+      run_id?: Uuid;
+      activity_chat_id?: Uuid;
+      activity_list?: ActivityListQuery;
+    }
   | { type: "read"; chat_id: Uuid }
   | {
       type: "machine_response";

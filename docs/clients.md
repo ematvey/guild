@@ -18,8 +18,8 @@ automatic daemon spawn — a CLI verb without a running app fails with
 | `Guild daemon` | the same engine headless on the local socket; nothing spawns it automatically — manual fallback for debugging, or the unit's ExecStart on headless hosts |
 | `Guild daemon install [--linger]` | Linux: install/upgrade the daemon as a systemd **user unit** (`guild-daemon.service`, `Restart=always` + `RestartSec=5s`, enabled at login); works while a Guild app is running — the app's in-process socket host is retired via `daemon.shutdown` (the handshake verifies the owner is a Guild daemon) and defers to the unit, reclaiming the socket when the unit stops; verifies the retired host's socket actually released before `enable --now` and that the unit's daemon is reachable after; `--linger` best-effort enables `loginctl enable-linger` |
 | `Guild daemon status` / `uninstall` | unit state / stop + remove the unit |
-| `Guild login --url U --email E --password P` (or `--token CODE`) | CLI verb via the running app's local socket (the GUI, or the unit daemon on headless hosts — no spawn fallback); login validates and persists the session to `~/.config/guild/token.json` |
-| `Guild chat --model M "text"` | CLI verb via the running app's local socket (streams the reply through it) |
+| `Guild login --code CODE` (or `--token CODE`) | CLI verb via the running app's local socket (the GUI, or the unit daemon on headless hosts — no spawn fallback); pairs with a web-issued pairing code (`g1\|<url>\|<secret>`) and persists the session to `~/.config/guild/token.json` |
+| `Guild chat "text"` | CLI verb via the running app's local socket (streams the reply through it; the configured kagent Agent owns the model) |
 | `Guild publish --kind K --dir D --version V` | CLI verb via the running app's local socket |
 | `Guild install --slug S [--project P]` | CLI verb via the running app's local socket (`--project` defaults to `.`) |
 | `Guild verify --file F --sig SIG --key KEY` | offline ed25519 verification of a downloaded release artifact (no socket, no network) |
@@ -74,24 +74,17 @@ default: turn it on in Settings → About (persisted across launches) or with
 `GUILD_DAEMON_TRACE=1` (headless daemons). Lines name methods, ids and
 sizes, never request or response payloads.
 
-## 2. Web mode + admin sections (product flow)
+## 2. Web mode and Control Center (product flow)
 
-The same chat frontend runs in two hosts:
+The Work frontend (`client/`) runs in two hosts, alongside the separate Control Center SPA (`controlcenter/`):
 
-- **Desktop (Tauri)**: engine login → full agent view (project, tools,
-  approvals).
-- **Web** (served by the TS server): the SAME frontend at `/` —
-  it detects the browser (no `__TAURI_INTERNALS__`), uses same-origin
-  HTTP plus the member WebSocket instead of the engine, and runs in
-  **chat mode** (streaming gateway chat; agent mode with local tools stays
-  desktop-only — tools run on the machine that has the project).
-- **Admin sections**: workspace-wide Settings pages (General, Usage,
-  Assistant, Users, Teams, Models, Integrations, SSO, Registry) are
-  admin-gated and share the app's session. There is no separate admin app;
-  `/admin` falls through to the chat SPA.
+- **Desktop (Tauri)**: pairs via pairing code → full Work interface plus paired-Machine local tool execution (`client/src-tauri` + `client/crates/app-server`).
+- **Work web app** (served by the Go server at `/`): the same `client/` frontend — it detects the browser (no `__TAURI_INTERNALS__`), uses same-origin HTTP plus the member WebSocket instead of the local engine, and can still work with bound paired-Machine projects remotely while hosted tools run in kagent/Substrate.
+- **Control Center** (served by the Go server at `/control`): a separate role-scoped web SPA (`controlcenter/`) for workspace settings, target Agent configuration, Skills and Apps management, registry reviews, Usage, and Activity.
 
-Serving: the TS server embeds the frontend (`/` = chat app from
-`apps/desktop/dist`, built in the webui stage of `Dockerfile.server-ts`).
+Serving: the Go server (`server/`, built with `Dockerfile.server`) embeds both
+web bundles (`/` from `client/dist`, `/control` from `controlcenter/dist`,
+built in the `webui` stage of `Dockerfile.server`).
 
 ## Tauri release builds need `custom-protocol`
 
@@ -100,7 +93,7 @@ set whenever the `custom-protocol` feature is off, and the window then tries
 to load the vite dev server (`http://localhost:1420`) showing "Connection
 refused". Always build release binaries with:
 
-    cargo build --release -p guild-desktop --features tauri/custom-protocol
+    (cd client && cargo build --release -p guild-desktop --features tauri/custom-protocol)
 
 (`tauri build` sets it automatically; the release script does this for the
 AppImage and macOS DMG builds — cross-verified by launching the shipped
@@ -187,7 +180,7 @@ in GitHub's encrypted environment secret, not in the checkout.
 
 Only the master release workflow changes committed product versions. Other
 branches keep a stable version and may synchronize a released version from
-`master`. The version policy checks the workspace Cargo version and lock entries,
+`master`. The version policy checks the workspace Cargo version and lock entries (`client/Cargo.toml`, `client/Cargo.lock`),
 Tauri config, npm package versions and workspace lock entries. It rejects committed
 preview stamps and version drift, including changes hidden in lockfiles.
 
@@ -383,8 +376,7 @@ Nothing else in the client changes.
 
 ### 8.3 The one code change: split `IS_TAURI` from "has an engine"
 
-`IS_TAURI` (`apps/desktop/src/lib/session.ts`) is read in 58 places across 23
-files, and it carries two different meanings today:
+`IS_TAURI` (`client/src/lib/session.ts`) is read across the Work client, and it carries two different meanings today:
 
 - "this host is a Tauri shell", and
 - "this host runs a local engine".
@@ -477,7 +469,7 @@ Traps that cost days: sandbox vs production endpoint (`BadDeviceToken` from a
 debug token), `apns-push-type` missing or wrong, `410` never handled so stale
 tokens pile up, and carrying state in a push that the app cannot re-fetch.
 
-### 8.7 The cheaper experiment
+### 8.7 The lower-cost validation
 
 iOS 16.4+ supports Web Push for web apps added to the Home Screen. It runs
 through APNs, so it needs the same device registry and APNs credentials, and
@@ -492,12 +484,12 @@ already carries it:
 
 | Piece | Where |
 |---|---|
-| `manifest.webmanifest` — name, `start_url`, `scope: "/"`, `display: standalone`, 192/512/maskable icons | `apps/desktop/public/` |
-| `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` | `apps/desktop/public/` |
-| `<link rel="manifest">`, the three `apple-mobile-web-app-*` metas, `theme-color` | `apps/desktop/index.html` |
-| `application/manifest+json` and `no-cache` on non-hashed files | `apps/server/src/http/web.ts` (`MIME`, `serveFile`) |
+| `manifest.webmanifest` — name, `start_url`, `scope: "/"`, `display: standalone`, 192/512/maskable icons | `client/public/` |
+| `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` | `client/public/` |
+| `<link rel="manifest">`, the three `apple-mobile-web-app-*` metas, `theme-color` | `client/index.html` |
+| `application/manifest+json` and `no-cache` on non-hashed files | `server/pkg/web/web.go` |
 
-The service worker (`apps/desktop/public/sw.js`) receives Web Push and
+The service worker (`client/public/sw.js`) receives Web Push and
 answers an offline launch from a shell cache. The shell is network-first, so
 an online launch always gets the current bundle and a deploy never leaves a
 stale shell behind. Without a cached shell, Android and desktop Chrome may
@@ -505,7 +497,7 @@ not offer their own install prompt; their "Add to Home screen" menu item
 still works.
 
 **The steps are browser-specific, so the UI detects instead of assuming.**
-`installState()` in `apps/desktop/src/lib/session.ts` (the module that already
+`installState()` in `client/src/lib/session.ts` (the module that already
 answers "which host am I in" with `IS_TAURI`) is pure over an injected surface
 and answers one question with five answers:
 
@@ -521,7 +513,7 @@ and answers one question with five answers:
 Three surfaces render the same `InstallSteps`:
 
 - **`/install`** — the guide as its own route (`InstallGuide` in
-  `apps/desktop/src/views/thread/ThreadOverlays.tsx`), so a help link or a
+  `client/src/views/thread/ThreadOverlays.tsx`), so a help link or a
   colleague can share the address. Chat-independent, like `/onboard`.
 - **A floating prompt** — one dismissible line on any screen, signed in or
   not, at the top on a phone and bottom-right on a wide screen
@@ -531,7 +523,7 @@ Three surfaces render the same `InstallSteps`:
 - **The onboarding guide** — an "On your phone" section, added only when
   `installOffered()` is true.
 
-`InstallSteps` itself lives in `apps/desktop/src/views/onboarding.tsx`: the
+`InstallSteps` itself lives in `client/src/views/onboarding.tsx`: the
 steps are onboarding, and three surfaces render the same block.
 
 Each shows a "check again" button that re-reads the surface, because the
@@ -544,7 +536,7 @@ push model decision (§8.6), not to the install step.
 
 #### Viewport: no `viewport-fit=cover`
 
-The installed app does **not** ask for full-bleed. `apps/desktop/index.html`
+The installed app does **not** ask for full-bleed. `client/index.html`
 carries a plain viewport (`width=device-width, initial-scale=1.0,
 maximum-scale=1, user-scalable=no`) and the status bar style is `black`, not
 `black-translucent`.

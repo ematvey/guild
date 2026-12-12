@@ -1,125 +1,144 @@
 # API examples
 
-HTTP examples for the org server. They assume the server runs on
-`http://localhost:8080`. `$TOKEN` is a member session token from
-`POST /api/v1/auth/login`.
+HTTP examples for the Guild Go server (`server/`). They assume the server runs
+on `http://localhost:8080`. `$TOKEN` is a member session token obtained after
+Keycloak OIDC sign-in (`GET /api/v1/auth/oidc/login`) or a personal/organization
+API key (`/api/v1/api-keys`, `/api/v1/admin/api-keys`).
 
 ## Application contracts
 
 | App | HTTP base | Live session |
 | --- | --- | --- |
-| Guild, including the desktop webview | `/api/v1` | `POST /api/v1/ws/ticket` and `GET /api/v1/ws` |
+| Guild (Work web & desktop) | `/api/v1` | `POST /api/v1/ws/ticket` and `GET /api/v1/ws` |
 | Guild Control Center | `/api/v1/control` | `POST /api/v1/control/ws/ticket` and `GET /api/v1/control/ws` |
 
-Guild serves chat, projects, machine use and pairing, approvals, member app use, skill installation, and personal routines. Control serves agent setup, integration and registry management, skill publishing, workspace policy, usage and activity. Identity and the catalog operations used by both clients have an address in each contract. Each route applies the permissions of the same signed-in member. The Guild client sends `X-Guild-Client-Surface: guild` on member requests to select its contract. Control Center routes are registered under their own prefix.
+Guild serves chat, projects, machine use and pairing, approvals, member app use,
+skill installation, personal MCP connections, and personal routines. Control
+Center serves Agent configuration, organization settings, registry reviews,
+skill publishing, usage, and activity. Identity and the catalog operations used
+by both clients have an address in each contract. Each route applies the
+permissions of the same signed-in member. The Guild client sends
+`X-Guild-Client-Surface: guild` on member requests to select its contract.
+Control Center routes are registered under `/api/v1/control`.
 
-A socket ticket is valid on its issuing contract. Work receives chat, project and machine state. Control receives management state and selected Activity views. Both receive the member, workspace, models, agents, Apps and skills relevant to their surfaces. The `WorkClientFrame`, `WorkServerFrame`, `ControlClientFrame`, and `ControlServerFrame` definitions in [the socket schema](../protocol/socket.schema.json) specify the frames each contract accepts and sends.
+A socket ticket is valid on its issuing contract. Work receives chat, project,
+machine, routine, app, and skill state. Control Center receives management
+state and selected Activity views. The `WorkClientFrame`, `WorkServerFrame`,
+`ControlClientFrame`, and `ControlServerFrame` definitions in
+[the socket schema](../protocol/socket.schema.json) specify the frames each
+contract accepts and sends.
 
-Existing desktop builds can still use `/api/v1/work`. Native engine and external callers can use `/api/v1` without a surface header. The examples below use those root endpoints. OpenAI- and Anthropic-compatible requests retain their gateway addresses.
+Existing desktop builds can still use `/api/v1/work`. Native engine and
+external callers can use `/api/v1` without a surface header. The examples below
+use those root endpoints.
 
 ## Headless client
 
-The engine binary is also a CLI. It logs in and chats without the GUI:
+The Rust engine binary (`client/Cargo.toml`) is also a CLI. Generate a pairing
+code in **Settings → Connect desktop app** after signing in via Keycloak SSO,
+then pair and chat through a running desktop app or `guild-app-server daemon`:
 
 ```bash
-cargo run -p guild-app-server -- login --url http://localhost:8080 \
-  --email admin@example.org --password '<password>'
-cargo run -p guild-app-server -- chat --model gpt-4o-mini "hello"
+cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
+  login --code 'g1|https://guild.example.com|<secret>'
+cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
+  chat "hello"
 ```
 
-## Agent routines
+The configured kagent Agent selects the model.
 
-A routine belongs to a persistent agent: a prompt on a schedule. `kind` is
-`cron` (a five-field cron expression, or interval sugar such as
-`every 30m`, minimum one minute, in `timezone`, default UTC) or `once`
-(`run_at`). The scheduler in the server process claims each due occurrence
-and starts an isolated agent run. There are no webhook triggers.
+## Hosted Turns
+
+Send messages to `POST /api/v1/threads/:id/turns` with an optional `agent_id`
+to select the Agent on an unbound Thread. The mapped kagent Agent selects the
+model. For retries, send the same `user_message_id` and request body.
+
+## Agent memory
+
+Hosted memory recall and post-commit retention run through the shared Hindsight
+MCP endpoints behind Agent Gateway (`hindsight-mcp` for Actors and the direct
+MCP endpoint for principals), keyed by the canonical issuer-qualified principal.
+
+## Routines
+
+Routines are Member-owned recurring cron schedules managed under
+`/api/v1/routines`. Guild stores schedules and claims due occurrences durably
+in PostgreSQL, dispatches them to the organization's configured Routine kagent
+Agent, and delivers output to the Routine's linked Thread (or a new Thread when
+configured).
 
 ```bash
-curl -X POST localhost:8080/api/v1/agents/$AGENT/routines \
+curl -X POST http://localhost:8080/api/v1/routines \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"name":"digest","kind":"cron","schedule":"0 9 * * 1-5","prompt":"Digest the inbox."}'
-# run it now, and read its runs:
-curl -X POST localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/run -H "authorization: Bearer $TOKEN"
-curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/runs -H "authorization: Bearer $TOKEN"
-curl localhost:8080/api/v1/agents/$AGENT/routines/$ROUTINE/delivery-chat -H "authorization: Bearer $TOKEN"
+  -d '{"name":"digest","schedule":"0 9 * * 1-5","timezone":"UTC","prompt":"Digest the inbox."}'
+# pause, resume, run now, and inspect history or delivery chat:
+curl -X POST http://localhost:8080/api/v1/routines/$ROUTINE/pause -H "authorization: Bearer $TOKEN"
+curl -X POST http://localhost:8080/api/v1/routines/$ROUTINE/resume -H "authorization: Bearer $TOKEN"
+curl -X POST http://localhost:8080/api/v1/routines/$ROUTINE/run -H "authorization: Bearer $TOKEN"
+curl http://localhost:8080/api/v1/routines/$ROUTINE/runs -H "authorization: Bearer $TOKEN"
+curl http://localhost:8080/api/v1/routines/$ROUTINE/delivery-chat -H "authorization: Bearer $TOKEN"
 ```
 
-`GET`/`PATCH`/`DELETE /api/v1/agents/:id/routines/:rid` read, change and
-remove one routine (`apps/server/src/platform/http/agents.ts`).
+`GET /api/v1/routines` lists the Member's Routines, `GET /api/v1/routines/:id`
+reads one, `PATCH /api/v1/routines/:id` updates its name, schedule, timezone,
+prompt, or delivery mode, and `DELETE /api/v1/routines/:id` removes it. Three
+consecutive failed scheduled runs automatically pause the Routine and post a
+failure notice to its delivery Thread. Read-only compatibility aliases remain
+available at `GET /api/v1/agents/:agentId/routines*`.
 
-## Public OpenAI-compatible endpoint
+## SSO (Keycloak OIDC)
 
-Admins issue an org API key (plaintext shown once):
-
-```bash
-curl -X POST localhost:8080/api/v1/admin/api-keys -H "authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' -d '{"name":"ci"}'
-```
-
-Then any OpenAI client works against the org gateway:
-
-```bash
-curl -X POST localhost:8080/openai/v1/chat/completions \
-  -H "authorization: Bearer gk_..." -H 'content-type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"stream":true}'
-```
-
-## SSO
-
-Admins configure the org identity provider with
-`PUT /api/v1/admin/oidc {issuer, client_id, client_secret}`. Browser login
-starts at `GET /api/v1/auth/oidc/login?org_id=…` (302 to the IdP). The
-callback provisions `identity_type=oidc` members on first login and issues a
-normal session.
-
-## Quotas
-
-`PUT /api/v1/admin/gateway/routes` accepts `quota_monthly_usd`. The gateway
-returns 429 `quota_exceeded` once month-to-date ClickHouse spend reaches the
-cap.
+Configure the deployment's OIDC issuer, client ID, client secret, admin role,
+and groups claim as described in
+[deployment configuration](deploy-nuances.md#oidc-sign-in-keycloak-sso).
+Browser sign-in starts at `GET /api/v1/auth/oidc/login`. The callback
+(`/api/v1/auth/oidc/callback`) verifies the signed ID token and refresh token,
+provisions or updates the Member, syncs Keycloak roles and `groups` (Teams),
+and issues a session.
 
 ## Attachments
 
-`POST /api/v1/chats/{id}/attachments?filename=…` (raw body) uploads. List and
+`POST /api/v1/threads/{id}/attachments?filename=…` (raw body) uploads. List and
 org-scoped download go through `/api/v1/attachments/{id}`. Bytes live in
-object storage.
+S3-compatible object storage.
 
-## Registry integration items
+## Skills and Registry
 
-`POST /api/v1/registry/integration/{slug}/install` installs an MCP plugin
-bundle (a `manifest.json` with an `mcp` block) as a disabled org integration.
-An admin enables it and sets its secrets. A bundle that carries a
-`routine.json` is refused.
+Skills are published and managed under `/api/v1/skills*` and
+`/api/v1/registry/{kind}*`. Organization MCP servers are configured behind
+Agent Gateway, and Members manage personal MCP connections under
+`/api/v1/mcp/servers`.
 
 ## Org events
 
-Events are written to the `events` table and fanned out over Postgres
-LISTEN/NOTIFY to the member WebSocket as `org_event` frames.
-`GET /api/v1/events` returns the latest 200. Emitted on registry
-publish/update/unpublish/fork, skill install/uninstall/pin, and member join.
+Events are written to the `events` table and fanned out over PostgreSQL
+`LISTEN`/`NOTIFY` to the member WebSocket as `org_event` frames.
+`GET /api/v1/events` returns the latest 200.
 
-## Promote a queued message to steering
+## Queue a message while a Thread is busy
 
-While an agent runs, queued message chips offer **Steer now**. This keeps the
-message identity and delivers it at the next tool boundary. The session-auth
-endpoint is `POST /api/v1/threads/:chatId/pending/:messageId/steer` (empty body,
-or `{}` with JSON content type). It returns `{ "steering": true }`, or 409
-when the message has already been placed or admission is still pending.
+`POST /api/v1/threads/:chatId/turns` accepts the message with `queued: true` and
+`status: "pending"` if another kagent Task owns the Thread. Guild dispatches
+waiting commands in FIFO arrival order. Retry a delivery with the same
+`user_message_id` to receive the command's current status. The member
+WebSocket's `thread_state` carries the queue.
+`DELETE /api/v1/threads/:chatId/pending/:messageId` withdraws a waiting command,
+and `POST /api/v1/threads/:chatId/pending/:messageId/stop-and-send` cancels the
+active Task and dispatches the selected command next.
 
 ## Wire types
 
-`protocol/*.schema.json` is the contract. The TypeScript types are
-hand-written from it in `packages/wire`, the Rust types in
-`crates/protocol/src`. Nothing generates either side.
+`protocol/*.schema.json` is the contract. The TypeScript types are hand-written
+from it in `packages/wire`, the Rust types in `client/crates/protocol/src`, and
+the Go types in `server/pkg/hub/`. Nothing generates one side from another.
 
 ## Desktop release
 
 `GET /api/v1/updates/latest.json` serves the public Tauri manifest for the
-version and source commit embedded in the running server. Guild validates
+version and source commit embedded in the running Go server. Guild validates
 the exact tag in `GUILD_RELEASE_REPOSITORY` and serves HTTP 204 when it cannot
-verify the complete release. The stable or develop channel follows the
-deployed version. An explicit query for the other channel returns no release.
+verify the complete release. The stable or develop channel follows the deployed
+version. An explicit query for the other channel returns no release.
 
 The authenticated release listing and download routes expose metadata and
 GitHub download URLs for the same deployment.

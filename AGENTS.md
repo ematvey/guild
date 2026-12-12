@@ -1,8 +1,10 @@
 # AGENTS.md — Guild
 
-Self-hosted org-level Codex/Cowork replacement: a TypeScript cloud server,
-a Rust local engine with shared protocol/core crates, plus a Tauri desktop
-client.
+Self-hosted org-level Codex/Cowork replacement: a Go cloud server (`server/`)
+backed by PostgreSQL and S3-compatible object storage, a Work web and Tauri
+desktop client with its Rust local engine and shared protocol/core crates
+(`client/`, `client/Cargo.toml`, `client/crates/`), and a Control Center web
+application (`controlcenter/`).
 
 Layout and build/test commands live in `README.md`; API examples live in
 `docs/api.md`. Those files are the source of truth for them; this file carries
@@ -14,8 +16,8 @@ only what the repo cannot tell you.
   access, execution, capabilities and live state, in numbered documents
   read in order. Its terms are the project's vocabulary; a change to a
   concept or rule updates the matching document in the same commit.
-- **`docs/deploy-nuances.md`** — the cluster installation, the image build
-  and rollout, and the frontend-embedding model. Read before shipping
+- **`docs/deploy-nuances.md`** — the cluster installation, the `Dockerfile.server`
+  image build and rollout, and the frontend-embedding model. Read before shipping
   anything. `deploy/kubernetes/README.md` is the chart procedure.
 - **`docs/clients.md`** — building, signing, and releasing desktop clients.
 - **`docs/PRD.md`** and **`docs/SRS.md`** — what the product is and the
@@ -25,21 +27,18 @@ only what the repo cannot tell you.
 
 - **Every chat/thread UI update arrives over the member WebSocket.** Any
   state the user sees change live — messages, run status, the subagent
-  tree, the chat list, presence — is pushed as a `ServerFrame`
-  (`WsServerMsg` in Rust and the server hub) on the member socket: inside
-  the `sync` bracket for the first view, then on the store NOTIFY. Clients
-  do not poll HTTP for state the socket carries, and a grandchild's event
-  is pushed to every ancestor chat that displays it.
+  tree, the chat list, routines, apps, skills, presence — is pushed as a
+  `ServerFrame` (`WsServerMsg` in Rust and the Go server hub) on the member
+  socket: inside the `sync` bracket for the first view, then on the PostgreSQL
+  `NOTIFY`. Clients do not poll HTTP for state the socket carries, and a
+  grandchild's event is pushed to every ancestor chat that displays it.
   New display state gets a frame variant in `protocol/socket.schema.json`
   (the contract) with a fixture in `protocol/fixtures/socket.ServerFrame.json`,
-  the matching variant in `crates/protocol/src/ws.rs` and
-  `packages/wire/src/types.ts`, its tag in `SERVER_TAG_NAMES`
-  (`packages/wire/src/parse.ts`), a NOTIFY channel, a feed handler, and
-  its place in the sync gate's deferred-frame classification
-  (`DEFERRED_UNTIL_SYNC` in `apps/server/src/hub/protocol.ts`: held
-  during a `sync` bracket or not).
-  The server serializer (`apps/server/src/hub/protocol.ts`) is generic and
-  needs no arm.
+  the matching variant in `client/crates/protocol/src/ws.rs`, `packages/wire/src/types.ts`,
+  and `server/pkg/hub/`, its tag in `SERVER_TAG_NAMES`
+  (`packages/wire/src/parse.ts`), a PostgreSQL `NOTIFY` channel, a feed handler,
+  and its place in the sync gate's deferred-frame classification in
+  `server/pkg/hub/` (held during a `sync` bracket or not).
   The client applies the frame; it never re-fetches.
 - **The server pushes all operational, status and chat state; clients never
   poll for it.** Machine online/offline, run status, unread, approvals,
@@ -52,15 +51,16 @@ only what the repo cannot tell you.
   server, and a client handler.
 - **All navigation state is URL state.** Every page, tab, panel and
   sub-page the user can reach has its own fixed URL (rail tabs, threads,
-  projects, new chats per surface, skills pages, settings sections and
-  sub-pages). Navigation never mutates local state without a matching
-  history entry: deep link, reload and back/forward must land exactly
+  projects, new chats per surface, skills pages, routines, apps, settings
+  sections and sub-pages). Navigation never mutates local state without a
+  matching history entry: deep link, reload and back/forward must land exactly
   where the user was. The route model is `ChatRoute`/`applyRoutePatch` in
-  `apps/desktop/src/views/thread/route.ts` (driven by
-  `thread/hooks/use-thread-route.ts`); the reference implementation of
-  the contract is `apps/desktop/src/views/skills/skills-route.ts`.
+  `client/src/views/thread/route.ts` (driven by
+  `client/src/views/thread/hooks/use-thread-route.ts`); the reference
+  implementation of the contract is `client/src/views/skills/skills-route.ts`.
 - **Local iterations use local tools.** Run builds and checks on the
-  development host. For app changes, build the server image and roll the
+  development host (`(cd server && go test ./...)`, `scripts/check.sh`). For
+  app changes, build the server image with `Dockerfile.server` and roll the
   dev installation through Helm (`docs/deploy-nuances.md` §1). Run the build
   detached and verify the served bundle. Run GitHub Actions or other CI only
   when the user explicitly requests CI or a release.
@@ -113,17 +113,10 @@ only what the repo cannot tell you.
   domains (`example.com`, `example.org`, `example.test`).
   `scripts/check-identifiers.py` fails the gate on a listed identifier or on
   an email domain outside those.
-- **Each Guild deployment has its own workspace CSI driver identity.**
-  Set it in the installation's Helm values. Use the same identity in its
-  cluster-scoped CSI registration, adapter, StorageClass provisioner,
-  admission rules, CSI plugin, and node socket path. Keep the identity
-  stable across upgrades and use a distinct Substrate atespace per
-  deployment.
-- **Production backing services and persistent data are Kubernetes-managed.**
-  Run PostgreSQL, ClickHouse, object storage, and JuiceFS metadata services
-  in Kubernetes. Use Kubernetes-managed volumes for persistent data and
-  separate application and JuiceFS workspace buckets per deployment.
-  Reserve node mounts and sockets for CSI and runtime plumbing.
+- **Each Guild deployment has isolated data and hosted execution.**
+  Use a distinct Substrate namespace, PostgreSQL database, and application
+  object bucket for each deployment. Manage persistent backing services in
+  Kubernetes.
 - **One installation's data never enters this repository.** Addresses,
   cluster and host names, DSNs, credentials and the deployment manifests of
   a particular installation belong to that installation: its own repository
@@ -141,17 +134,17 @@ only what the repo cannot tell you.
 ## Traps
 
 - **Wire types are hand-written**: `packages/wire` on the TypeScript side,
-  `crates/protocol/src` on the Rust side, both from `protocol/*.schema.json`.
-  Nothing generates TypeScript from Rust. A shipped shape leaves only through
-  its `protocol/deprecations.json` cooldown (see `docs/clients.md` §4).
-- **Default cargo members exclude the Tauri app** (`apps/desktop`): its
-  dependency tree dominates compile time. `cargo test/build` skip it —
-  target it explicitly with `-p guild-desktop`.
-- **Server-side tools run in gVisor sandboxes** (workspace sessions and
-  plain chats) via the Substrate actor workers — never in the server
-  process. Production refuses `GUILD_SANDBOX=inprocess-unsafe` and
-  requires a runner (there is no disabled mode); the
-  test suite uses it by default. Sandbox integration tests need the host's
-  `runsc` runtime: `scripts/sandbox-it.sh`. Shell calls still go through
-  the static exec-policy rules in `apps/server/assets/exec_policy_base.rules`
-  (TS matcher) before any approval gate.
+  `client/crates/protocol/src` on the Rust side, and Go types in `server/pkg/hub/`,
+  all from `protocol/*.schema.json`. Nothing generates TypeScript or Go from Rust.
+  A shipped shape leaves only through its `protocol/deprecations.json` cooldown
+  (see `docs/clients.md` §4).
+- **Default cargo members exclude the Tauri app** (`client/src-tauri`): its
+  dependency tree dominates compile time. `(cd client && cargo test)` skips it —
+  target it explicitly with `(cd client && cargo test -p guild-desktop)`.
+- **PostgreSQL is Guild's only database.** Usage token aggregates, Activity
+  conversation totals, Skill `read_stats`, Routines, and Thread history all live
+  in PostgreSQL.
+- **kagent and Substrate own hosted execution.** The Go server observes
+  kagent Tasks and checks access for Guild tool calls. Paired-Machine shell
+  calls (`project_exec`) require `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static
+  policy in `server/assets/exec_policy_base.rules`, and claim an exact approval.

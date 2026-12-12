@@ -21,11 +21,11 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STABLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const PREVIEW = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-dev\.([1-9]\d*)$/;
-const MEMBERS = ["apps/desktop", "apps/server", "packages/ui"];
+const MEMBERS = ["client", "packages/ui"];
 const PRODUCT_FILES = [
-  "Cargo.toml",
-  "Cargo.lock",
-  "apps/desktop/src-tauri/tauri.conf.json",
+  "client/Cargo.toml",
+  "client/Cargo.lock",
+  "client/src-tauri/tauri.conf.json",
   ...MEMBERS.map((m) => `${m}/package.json`),
   "package-lock.json",
 ];
@@ -40,12 +40,25 @@ function assert(ok, message) {
 }
 
 export function versions(read) {
-  const cargo = read("Cargo.toml").match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
-  const values = [cargo, JSON.parse(read("apps/desktop/src-tauri/tauri.conf.json")).version];
-  for (const member of MEMBERS) values.push(JSON.parse(read(`${member}/package.json`)).version);
+  let cargoToml;
+  let desktopPrefix = "client";
+  let cargoLockPath = "client/Cargo.lock";
+  let members = MEMBERS;
+  try {
+    cargoToml = read("client/Cargo.toml");
+  } catch {
+    // Support reading pre-restructure base commits (develop/master) before client/ moved from root/apps/desktop.
+    cargoToml = read("Cargo.toml");
+    desktopPrefix = "apps/desktop";
+    cargoLockPath = "Cargo.lock";
+    members = ["apps/desktop", "packages/ui"];
+  }
+  const cargo = cargoToml.match(/\[workspace.package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
+  const values = [cargo, JSON.parse(read(`${desktopPrefix}/src-tauri/tauri.conf.json`)).version];
+  for (const member of members) values.push(JSON.parse(read(`${member}/package.json`)).version);
   const lock = JSON.parse(read("package-lock.json"));
-  for (const member of MEMBERS) values.push(lock.packages[member].version);
-  const packages = read("Cargo.lock").split("[[package]]").slice(1);
+  for (const member of members) values.push(lock.packages[member].version);
+  const packages = read(cargoLockPath).split("[[package]]").slice(1);
   for (const name of ["guild-app-server", "guild-core", "guild-desktop", "protocol"]) {
     values.push(packages.find((p) => p.includes(`name = "${name}"\n`))?.match(/^version = "([^"]+)"/m)?.[1]);
   }
@@ -101,14 +114,15 @@ export function assemble(directory, version, repository, commit, sourceRef = "HE
   assert(STABLE.test(version) || PREVIEW.test(version), "invalid release version");
   assert(/^[\w.-]+\/[\w.-]+$/.test(repository), "set GITHUB_REPOSITORY to owner/repository");
   assert(/^[a-f0-9]{40}$/.test(commit), "release provenance requires a committed source revision");
+  const root = realpathSync(path.resolve(directory));
   const tag = `client-v${version}`;
   const base = `https://github.com/${repository}/releases/download/${tag}`;
   const artifacts = [];
   const platforms = {};
   for (const platform of PLATFORMS) {
     for (const filename of filenames(version, platform)) {
-      const bytes = readFileSync(path.join(directory, filename));
-      const signature = readFileSync(path.join(directory, `${filename}.sig`), "utf8").trim();
+      const bytes = readFileSync(path.join(root, filename));
+      const signature = readFileSync(path.join(root, `${filename}.sig`), "utf8").trim();
       assert(bytes.length > 0 && signature.length > 0, `empty artifact or signature: ${filename}`);
       const artifact = {
         platform,
@@ -130,14 +144,14 @@ export function assemble(directory, version, repository, commit, sourceRef = "HE
     channel: PREVIEW.test(version) ? "develop" : "stable",
     artifacts,
   };
-  save(path.join(directory, "release.json"), metadata);
-  save(path.join(directory, "latest.json"), {
+  save(path.join(root, "release.json"), metadata);
+  save(path.join(root, "latest.json"), {
     version,
     pub_date: new Date().toISOString(),
     notes: `Guild ${version}`,
     platforms,
   });
-  writeFileSync(path.join(directory, "SHA256SUMS"), artifacts.map((a) => `${a.sha256}  ${a.filename}\n`).join(""));
+  writeFileSync(path.join(root, "SHA256SUMS"), artifacts.map((a) => `${a.sha256}  ${a.filename}\n`).join(""));
   return metadata;
 }
 
@@ -409,10 +423,12 @@ function preview(build) {
     process.env.GITHUB_REPOSITORY ?? JSON.parse(run("gh", ["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
   const directory = mkdtempSync(path.join(tmpdir(), "guild-preview-"));
   const checkout = path.join(directory, "source");
-  const output = path.resolve(process.env.OUTPUT_DIR ?? path.join(tmpdir(), "guild-releases", version));
+  const output = process.env.OUTPUT_DIR
+    ? path.resolve(process.env.OUTPUT_DIR)
+    : mkdtempSync(path.join(tmpdir(), "guild-release-"));
   try {
     run("git", ["worktree", "add", "--detach", checkout, source], { stdio: "inherit" });
-    for (const name of ["target"])
+    for (const name of ["client/target"])
       if (existsSync(path.join(ROOT, name)))
         symlinkSync(realpathSync(path.join(ROOT, name)), path.join(checkout, name), "dir");
     run("npm", ["ci"], { cwd: checkout, stdio: "inherit" });
@@ -610,7 +626,7 @@ async function main() {
   switch (command) {
     case "check-policy": {
       const [base, head, master, branch] = args;
-      const read = (ref) => (file) => run("git", ["show", `${ref}:${file}`]);
+      const read = (ref) => (file) => run("git", ["show", `${ref}:${file}`], { stdio: ["ignore", "pipe", "pipe"] });
       checkPolicy({
         before: read(base),
         after: read(head),

@@ -122,23 +122,25 @@
     "text": "hello",
     "thinking": "",
     "generating": true,
+    "phase": "working",
     "project_id": "018f0b7c-0000-7000-8000-000000000002",
     "project_name": "Guild",
     "project_machine_label": "laptop",
     "has_more_events": true,
     "compacting": true,
+    "compaction_available": true,
     "queue": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000051",
         "kind": "message",
-        "mode": "steer",
+        "mode": "stop_and_send",
         "text": "also check the tests",
         "attachments": []
       },
       {
         "id": "submission:812",
         "kind": "child_result",
-        "mode": "steer",
+        "mode": "queue",
         "text": "Echo \"QA PONG test\": succeeded",
         "attachments": []
       }
@@ -244,6 +246,7 @@
   },
   {
     "type": "workspace_identity",
+    "assistant_options": [{ "target": "kagent/guild-assistant", "uid": "01a00000-0000-7000-8000-000000000001", "guildProvisioned": true, "displayName": "Guild Assistant" }],
     "name": "Guild",
     "telemetry": true,
     "server_version": "0.6.127-dev.200"
@@ -287,53 +290,10 @@
         "team_ids": [
           "018f0b7c-0000-7000-8000-000000000081"
         ],
-        "integrations": [
-          {
-            "slug": "hubspot",
-            "ceiling": "write"
-          }
-        ],
-        "integration_warnings": [
-          {
-            "integration": "hubspot",
-            "subject": "team",
-            "subject_id": "018f0b7c-0000-7000-8000-000000000051",
-            "subject_label": "Support",
-            "ceiling": "write",
-            "granted": "read"
-          },
-          {
-            "integration": "hubspot",
-            "subject": "member",
-            "subject_id": "018f0b7c-0000-7000-8000-000000000002",
-            "subject_label": "Ada",
-            "ceiling": "write",
-            "granted": null
-          }
-        ],
         "deleted_at": null,
         "purge_after": null,
         "created_at": "2026-11-01T10:00:00Z",
         "updated_at": "2026-11-01T10:00:00Z"
-      }
-    ]
-  },
-  {
-    "type": "integration_access",
-    "integrations": [
-      {
-        "slug": "hubspot",
-        "title": "HubSpot",
-        "summary": "CRM contacts, companies and deals.",
-        "enabled": true,
-        "ceiling": "write"
-      },
-      {
-        "slug": "github",
-        "title": "GitHub",
-        "summary": "",
-        "enabled": false,
-        "ceiling": "read"
       }
     ]
   },
@@ -446,11 +406,6 @@
   { "type": "activity_list_unavailable", "query": { "period": "7d", "query": "", "background": false, "limit": 50 } },
   { "type": "activity_conversation", "chat_id": "018f0b7c-0000-7000-8000-000000000001", "detail": null },
   {
-    "type": "agent_coordination",
-    "agent_id": "00000000-0000-4000-8000-000000000001",
-    "snapshot": { "paused": false, "outcomes": [] }
-  },
-  {
     "type": "agent_threads",
     "agent_id": "018f0b7c-0000-7000-8000-000000000041",
     "threads": [
@@ -490,6 +445,7 @@
         "prompt": "Summarize yesterday's filings.",
         "context": "isolated",
         "delivery": "thread",
+        "schedule_managed_by": "kagent",
         "enabled": true,
         "next_run_at": "2026-11-03T08:00:00Z",
         "created_at": "2026-11-01T10:00:00Z",
@@ -516,6 +472,34 @@
           "agent_name": "researcher",
           "routine_name": "Morning digest"
         }
+      }
+    ]
+  },
+  {
+    "type": "routine_list",
+    "routines": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000072",
+        "agent_id": "018f0b7c-0000-7000-8000-000000000041",
+        "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "delivery_chat_id": "018f0b7c-0000-7000-8000-000000000010",
+        "created_by_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "name": "Daily standup brief",
+        "kind": "cron",
+        "schedule": "0 9 * * 1-5",
+        "timezone": "UTC",
+        "run_at": null,
+        "prompt": "Summarize open pull requests and blockers.",
+        "context": "isolated",
+        "delivery": "thread",
+        "enabled": false,
+        "consecutive_failures": 3,
+        "last_failure_at": "2026-11-03T09:00:12Z",
+        "auto_paused_at": "2026-11-03T09:00:12Z",
+        "next_run_at": null,
+        "created_at": "2026-11-01T10:00:00Z",
+        "updated_at": "2026-11-03T09:00:12Z",
+        "last_run": null
       }
     ]
   },
@@ -616,20 +600,6 @@
     }
   },
   {
-    "type": "model_list",
-    "models": [
-      {
-        "id": "claude-sonnet",
-        "alias": "Auto",
-        "context_window": 200000
-      },
-      {
-        "id": "gpt-5",
-        "alias": ""
-      }
-    ]
-  },
-  {
     "type": "member_profile",
     "user": {
       "id": "0192f5d2-6c1e-7a00-8000-000000000001",
@@ -669,6 +639,7 @@
     "type": "context_usage",
     "chat_id": "018f0b7c-0000-7000-8000-000000000010",
     "tokens": 48213,
+    "context_limit": 200000,
     "usage_model": "claude-sonnet",
     "usage_model_alias": "Auto"
   },
@@ -678,5 +649,194 @@
     "tokens": null,
     "usage_model": null,
     "usage_model_alias": null
+  },
+  {
+    "type": "member_connections",
+    "required_missing_count": 1,
+    "connections": [
+      {
+        "integration": "github",
+        "kind": "github",
+        "label": "GitHub",
+        "mode": "per_user_oauth",
+        "required": true,
+        "required_teams": ["engineering"],
+        "status": "not_connected",
+        "ceiling": "write",
+        "tool_count": 6,
+        "oauth_configured": true
+      }
+    ]
+  },
+  {
+    "type": "profiles",
+    "profiles": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000091",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "slug": "assistant",
+        "label": "Assistant",
+        "description": "Default work profile",
+        "harness_id": "018f0b7c-0000-7000-8000-000000000090",
+        "model_route": "gpt-5",
+        "available_in_work": true,
+        "is_default_thread": true,
+        "is_default_routine": true,
+        "revision": 1,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ]
+  },
+  {
+    "type": "admin_profiles",
+    "profiles": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000091",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "slug": "default",
+        "label": "Default",
+        "description": "Default organization profile",
+        "harness_id": "018f0b7c-0000-7000-8000-000000000090",
+        "model_route": "gpt-5",
+        "system_prompt": "",
+        "mcp_policy": { "mode": "all_allowed" },
+        "egress_profile": {},
+        "hooks_config": null,
+        "subagent_policy": { "enabled": true },
+        "allowed_roles": [],
+        "available_in_work": true,
+        "is_default_thread": true,
+        "is_default_routine": true,
+        "revision": 1,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ]
+  },
+  {
+    "type": "harnesses",
+    "harnesses": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000090",
+        "org_id": null,
+        "slug": "guild-general",
+        "label": "Guild General",
+        "description": "Built-in general-purpose Substrate harness",
+        "image_ref": "ghcr.io/example/guild-harness-general@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "capabilities": {
+          "harness_id": "guild-general",
+          "harness_version": "0.9.0",
+          "supports_thinking": true,
+          "supports_compaction": true,
+          "compaction_command": "/compact",
+          "supports_steering": true,
+          "supports_approvals": true,
+          "supports_ask_user": true,
+          "supports_subagents": true,
+          "context_window_tokens": 128000,
+          "supported_protocols": ["openai_chat", "anthropic_messages"]
+        },
+        "default_cpu_millicores": 1000,
+        "default_memory_bytes": 1073741824,
+        "snapshot_fidelity": "volumes",
+        "wakeup_probe_port": 8081,
+        "wakeup_probe_path": "/readyz",
+        "worker_pool": "",
+        "idle_timeout_seconds": 300,
+        "default_env": {},
+        "builtin": true,
+        "enabled": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ]
+  },
+  {
+    "type": "admin_integrations",
+    "role_prefix": "mcp:",
+    "integrations": [
+      {
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "name": "docs",
+        "kind": "custom",
+        "label": "Docs MCP",
+        "mode": "shared",
+        "url": "https://mcp.example.com/docs",
+        "enabled": true,
+        "config": {},
+        "tool_curation": {},
+        "discovered_tools": [
+          { "name": "list_items", "description": "List documentation items", "class": "read" }
+        ],
+        "shared_connections": [
+          {
+            "name": "default",
+            "label": "Default",
+            "priority": 100,
+            "enabled": true,
+            "ceiling": "read",
+            "audience_mode": "org",
+            "allowed_roles": [],
+            "effective_roles": [],
+            "allow_autonomous": true,
+            "tool_overrides": {},
+            "config": {},
+            "secret_keys": ["Authorization"],
+            "discovered_tools": [],
+            "last_probe_status": "ok",
+            "updated_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "member_auth": {
+          "enabled": false,
+          "method": "oauth_dcr",
+          "ceiling": "write",
+          "audience_mode": "org",
+          "allowed_roles": [],
+          "effective_roles": [],
+          "oauth_config": {},
+          "required_teams": [],
+          "secret_keys": []
+        },
+        "allow_member_auth": false,
+        "last_probe_status": "ok",
+        "last_probed_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ]
+  },
+  {
+    "type": "admin_llm_config",
+    "providers": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000095",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "provider": "openai",
+        "protocol": "openai",
+        "base_url": "https://api.example.com/v1",
+        "has_key": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "routes": [
+      {
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "model": "gpt-5",
+        "alias": "GPT-5",
+        "upstream_model": "gpt-5-2026",
+        "provider": "openai",
+        "enabled": true,
+        "context_window": 128000,
+        "price_per_mtok_in_usd": 2.5,
+        "price_per_mtok_out_usd": 10.0,
+        "monthly_spend_limit_usd": 500.0,
+        "reasoning": true,
+        "modalities": ["image"],
+        "max_output_tokens": 16384,
+        "temperature": 0.2
+      }
+    ]
   }
 ]

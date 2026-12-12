@@ -4,20 +4,17 @@ This document names the concepts of Guild and the rules each one keeps. The code
 
 ## Flow
 
-Work enters a Thread as an Input. A Member writes one, a Routine fires one, or a parent Thread spawns or messages a child. The Thread's Agent runs a Turn on it. The Turn calls the model through the gateway, one Step at a time. It calls Tools on an Executor, and a risky call waits for an Approval. A Run records each Turn: what started it, who it acted for and how it ended. A child Thread's Turn end comes back to its parent as an Input. Everything the Turn produced is appended to the Thread's events and pushed to the clients that show it.
+A Member signs in through Keycloak OIDC and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, provisions or reuses a **Substrate Actor** running the Thread's **Profile** and **Harness**, and streams execution over `HarnessService.RunTurn`. Hosted Actors route models and curated tools through **Guild Gateway** (`guild-gateway`). Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably by Guild in PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
 
 ```mermaid
 flowchart LR
-  M[Member] -->|message| T[Thread]
-  R[Routine] -->|occurrence| T
-  P[Parent Thread] -->|spawn / send| T
-  T -->|Input| U[Turn]
-  U -->|Step| G[Model via gateway]
-  U -->|Tool call| X[Executor: sandbox or machine]
-  X -.->|risky call| A[Approval]
-  U -->|record| N[Run]
-  U -->|turn end| P
-  T -->|Thread events| C[Clients]
+  M[Member] --> T[Guild Server & Runtime]
+  M -->|OAuth connect & direct MCP| GG[Guild Gateway]
+  T -->|HarnessService gRPC| S[Substrate Actor & Harness]
+  S -->|models & curated tools| GG
+  T -->|lifecycle hooks| H[Memory MCP / Hindsight]
+  T --> PG[PostgreSQL]
+  T -->|Thread events and Run| C[Clients]
 ```
 
 ## Concepts
@@ -26,62 +23,40 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Org | The tenant that owns every record, key and member | Every row carries its org. Nothing crosses orgs. Provider keys, integration secrets and the model catalog are per org | The org owns its data and pays for its models |
-| Member | One person in an Org, with a role (`admin` or `member`) and an identity (`managed` password or `oidc`) | An Org always keeps at least one admin. Revoking a member's credentials revokes all of them at once (see 002) | Every action and every token is attributed to someone |
-| Team | A group of Members | Used for agent grants and usage attribution. It holds no data of its own | Sharing and cost reporting at a group level |
-| Agent | A named, persistent worker: instructions, a default model with optional role models, a tool allowlist, an Integration list, a Generated UI switch, a visibility and a Workspace | Has one owner. Each Member has exactly one personal Agent, which stays private and cannot be archived or deleted. Other Agents are shared as `private`, `team` or `org`. Lifecycle: `active` → `archived` or `deleting` → purged. Only an `active` Agent starts Runs | Whoever does the work, with the same configuration for everyone who uses it |
-| Workspace | The Agent's private directory: its files, its `AGENTS.md` and `MEMORY.md`, and its notes | One per Agent, shared by every Member who uses the Agent. Tools reach it only inside the Agent's sandbox. It is never merged with a project folder | Durable memory and working state that outlive any one Thread |
-| Thread | One conversation for an Agent, either Member-facing or internal coordination; `chat` in storage and on the wire | Links one Agent, one Member and optionally one Project. Is of type `user`, `subagent` or `routine`. An Agent's creator gets one ordinary Thread with it, made with the Agent; other Members have none, and reading an Agent never creates a Thread. Member-facing writes belong to its Member. An enabled Agent also has exactly one hidden coordinator Thread shared across all Members; each Member can open an inbox for an enabled shared Agent. Reflection Threads are internal. A spawned Thread names its parent, and that link is the only tree edge | The unit of history, privacy and live display |
-| Thread event | One row of a Thread's append-only log, with a sequence number | Never edited. Read state, unread state and the client's view are all derived from it | The durable record clients render and resume from |
-| Input | One queued instruction for a Thread's Agent: a Member's message, a posted Turn, a child result, a compaction summary, a posted agent message or a notice | Takes one of three placements: `steer` joins the running Turn at the next tool boundary, `followUp` starts the next Turn, `write` lands at once when idle, else at the next boundary, without starting a Turn. A Member's message is admitted once per message id | Separates "what was asked" from "when the Agent takes it" |
-| Turn | One continuous piece of Agent work on a Thread: Steps until the model stops calling tools | Only one Turn runs on a Thread at a time. It survives a restart and resumes from its recorded Steps. Stop ends it at the next Step | The unit of execution and of durability |
-| Step | One model call inside a Turn, with the Tool calls it requested | Numbered within its Turn | The unit of cost, tracing and steering |
-| Run | The record of one Turn: its trigger, the Member it acted for, its status and its final text | One Run per Turn: it opens before the Turn's first model call and settles when the Turn ends, never earlier. Trigger is `message`, `routine`, `manual` or `delegation`. Settles exactly once to `succeeded`, `failed`, `silent`, `skipped` or `cancelled`. Always names a Member | Activity, attribution, and the result a parent or routine waits on |
-| Tool call | One model-requested invocation and its result | Runs on exactly one Executor. A shell command passes exec policy before any Approval. A result past its tool's window names a full-output file in the call's environment | Everything an Agent does outside the model |
-| Executor | Where a Tool call runs: the Agent's sandbox (`server`) or a Member's paired Machine (`machine`) | Chosen per call: a coding tool call that names `machine` runs on that Machine, in its home directory or the folder the call names. A call that names none runs in the Thread's own environment: the sandbox, or the Project's Machine and folder on a Thread bound to a Project. A Machine is addressable only by the Member who paired it | Contains execution, and puts it where the files are |
-| Approval | A Tool call waiting for the Thread owner's answer | Only the Thread's owner answers. The first answer wins. No answer within the timeout counts as a denial. Stored as a pair of Thread events | A person decides what is risky |
+| Org | The tenant that owns Guild records, workspace settings, and member access | Created automatically on first SSO sign-in using `GUILD_ORG_NAME`. Integration records, model aliases, and spend policies remain scoped to their Org | Tenant isolation and attribution |
+| Member | One person in an Org, authenticated through Keycloak OIDC | Role (`admin` or `member`) is synced read-only from Keycloak's configured admin role (`guild-admin` by default). Revoking a member's credentials revokes all Guild sessions and keys at once (see 002) | Every action and every token is attributed to someone |
+| Team | A group of Members synced read-only from Keycloak OIDC `groups` claims | Membership follows Keycloak on sign-in and token refresh and is not edited locally in Guild. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
+| Harness | A registered container runtime implementing `HarnessService` (built-in `guild-general`, `prime-v2`, or org-scoped custom) | Defines container image, resource sizing, idle timeout, and discovered capabilities; org edits are scoped to org-owned Harnesses | Pluggable agent execution runtimes |
+| Profile | An org-scoped agent configuration binding a Harness, model route, prompt, tool policy, egress profile, hooks, subagent policy, and role restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_roles` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
+| Memory bank | A Hindsight or MCP memory collection used for durable remembered context | Invoked via Profile/org lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_session_end`), scoped by Org, Profile, and Member | Context that outlives one Thread |
+| Thread | One conversation for a Member | Binds to a Profile and persistent Substrate Actor, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
+| Thread event | One row of a Thread's append-only log in PostgreSQL, with a sequence number | Never edited. Read state, unread state, session restoration notices, confirmed compactions, and the client's view are all derived from it | The durable record clients render and resume from |
+| Input | A queued Member message for a Thread | Admitted once per message ID. Waiting inputs remain visible in FIFO order until admitted, removed, or dispatched via Stop and send | Stable reference for execution and queue control |
+| Turn | One piece of Agent work on a Thread | Guild admits a durable `TurnCommand`, assembles per-Turn system instructions, streams `HarnessService.RunTurn`, and settles outcome once | Work attributed to a Profile and Member |
+| Subagent | A child execution spawned by a running Turn in `sync` or `async` mode | Reserved atomically under depth/concurrency/per-turn quotas in an ephemeral Substrate Actor with narrowed tool policy and durable wakeup delivery | Delegated parallel or specialized work |
+| Run | Guild representation of a Turn, Headless Run, Subagent, or Routine execution | Records the trigger, Member, Profile, Actor, status, token usage, and terminal summary in PostgreSQL. Guild projects a terminal outcome once | Activity and history |
+| Tool call | An invocation and its result | Executes through Guild Gateway (curated org or per-user OAuth MCP), Guild Actor tools, or paired Machine. Paired-Machine write, edit, and shell tools apply static policy and exact-call approval where required | Work outside the model |
+| Executor | Where the action runs | Hosted execution uses the Substrate Actor or a configured MCP server through Guild Gateway. A paired Machine is scoped to its Member and Project | Execution placement |
+| Approval | A decision required before a pending tool call can proceed | Interactive Threads record the Member’s authoritative decision and forward it over `RunTurn`. Exact-call receipts authorize one gated dispatch. Unattended runs evaluate policy/judge and auto-deny human-required calls | Human control of tool actions |
 | Machine | One paired desktop host that can run tools | Belongs to one Member and is identified by a hardware fingerprint. It is online only while it holds its live socket slot. A tool call on an offline Machine fails explicitly | The Member's own files and environment |
-| Project | A named folder on one Machine | Belongs to one Member. One live Project per (Machine, folder). Archiving frees the folder. A Machine with bound Projects cannot be removed | Gives a Thread its working directory and project instructions |
-| Routine | A saved prompt an Agent runs on a schedule (`cron`) or once (`once`); a reminder is a `once` Routine the Agent sets itself | Runs on behalf of its creator, only while the creator can still use the Agent. Each scheduled instant is one Occurrence. A Run's messages go to the Routine's feed Thread or to a new Thread each | Work nobody has to ask for each time |
-| Occurrence | One scheduled instant of a Routine | `(routine, scheduled_for)` is unique. It is claimed once, retried up to three times, and then fails with a Notice | Idempotent scheduling across restarts and processes |
-| Notice | One item in a Member's agent inbox: an agent message, a routine failure or a routine disable | Per Member, with a read marker | Tells a person what happened without them asking |
-| Attachment | A file carried by a message, in either direction | Its bytes are frozen in object storage when it is attached. For one Turn it is materialized outside the Workspace, at `/tmp/attachments/<run>/` | Files move between people and agents without copying into workspaces |
+| Project | A named folder on one Machine | Belongs to one Member. One live Project per (Machine, folder). Archiving frees the folder. A Machine with bound Projects cannot be removed | Gives a Thread its working directory and `AGENTS.md` instructions |
+| Routine | A Member-owned recurring prompt on a cron schedule and timezone | Guild stores schedules and claims due occurrences durably in PostgreSQL, authorizes and dispatches via the Routine Profile, delivers output to a linked Guild Thread, and auto-pauses after three consecutive failed scheduled runs | Recurring autonomous work with durable delivery |
+| Occurrence | Guild record of one Routine execution | Links the Routine to its projected Run, scheduled time, and delivery outcome | Delivery and execution history |
+| Notice | One item in a Member's inbox: a routine failure, routine pause, or agent notice | Per Member, with a read marker | Tells a person what happened without them asking |
+| Attachment | A file carried by a message or staged by an Agent | Guild stores the object in S3-compatible storage and checks Thread access when serving it | File sharing through conversations |
+| App | A published HTML view with named safe (`read`-class) data functions | Owned by the Member the publishing Thread acts for. Data functions execute only safe read-only tools through Guild Gateway under the viewer's reach with no confirmations | Live interactive views that outlast a Thread |
+| Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL, and synced to paired Machines | Reusable procedures with provenance |
 
-Aggregates: an **Agent** holds its Workspace, Routines, grants and Runs. A **Thread** holds its events, its Input queue, its approval mode and its child Threads. A **Run** belongs to one Thread and one Agent and refers to its parent Run when it was delegated. A **Member** holds their Machines, Projects, Notices, skill installs and read markers.
+## Configuration ownership
 
-Capabilities are what a Turn can use. They are defined in [004 Capabilities](004-capabilities.md): the model behind a Step (a Model route), the Tools on offer (built-in tools, Integration tools, MCP tools) and the knowledge the Agent loads (Skills).
-
-## Rejected concepts
-
-| Rejected | Reason |
+| Part | Owner |
 | --- | --- |
-| A plain-chat runtime beside the agent runtime | Two paths drift. A Thread without an Agent is adopted by its Member's personal Agent at its first Turn |
-| A per-Thread model override | The model is a property of the Agent, so every Member of a shared Agent gets the same worker |
-| A per-Member workspace on a shared Agent | One Workspace per Agent is the product: sharing an Agent shares its files, never its Threads |
-| Sharing a Thread, or Threads with several Members | A Thread is private to its Member. Several participants per Thread would be a future `participants` relation, not a flag |
-| A separate "session" or "call" noun for agent-to-agent work | A spawn creates one Thread, and that Thread is the tree node |
-| A `wait` tool, or a parent blocking on a child | The parent ends its Turn. The child's Turn end arrives as an Input |
-| Upward messages other than a Turn end, such as `needs_input` | A child that needs a decision ends its Turn with the question |
-| A Member posting into a child Thread | Authority flows down the tree only. A Member can read and cancel a child Thread, not write to it |
-| Copying deliverables into a Workspace | Files travel as Attachments on messages, and the Workspace holds working state only |
-| A token or time budget for an agent tree | The tree is bounded by its shape: depth and children per node |
-| An org-wide cap on Agent count | The limits are workspace quota and storage, not a count |
-| Telling the Member about workspace conflicts | Two Turns writing the same file is the Agent's problem. The warning goes into the Agent's context |
-| Agent identity files (`SOUL.md`, `IDENTITY.md`, `USER.md`) | Name and description live on the Agent. Only `AGENTS.md` and `MEMORY.md` ride the prompt |
-| A chat-scoped or agent-scoped attachment directory | One sandbox serves every Thread of an Agent, so only a Turn-scoped path keeps one Member's files from another's Turn |
-
-## What is fixed and what each Org sets
-
-The concepts and their rules are fixed. Each Org supplies the content:
-
-| Part | Set by the Org |
-| --- | --- |
-| Members and Teams | Users, roles, teams, and an optional OIDC provider |
-| Agents | Instructions, model, tool allowlist, Integration list, visibility, Workspace contents and Routines |
-| Models | Providers, Model routes, aliases, prices and monthly quotas |
-| Tools | Enabled Integrations, their curated tools and audiences, and Members' own MCP servers |
-| Skills | The registry catalog, its reviews, and each Member's installs and pins |
-| Prompts | The assistant prompt and the auto-approval policy prompt |
+| Identity, active status, admin roles (`guild-admin`), and group membership (`groups` → Teams) | Keycloak OIDC (projected read-only into Guild and Guild Gateway) |
+| OIDC issuer, client credentials, claim mapping, and application origin | Deployment configuration |
+| Threads, Turn queue, Harnesses, Profiles, Actor bindings, Subagents, Routines and durable schedules, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) |
+| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & Substrate Actor MCP dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
+| Isolated sandbox Actors, `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
+| Private and published memory | Lifecycle hook MCP / Hindsight, scoped by Org, Profile, and Member principal |
 
 ## Glossary
 
@@ -89,42 +64,42 @@ The later documents explain the terms not introduced above. The **In code** colu
 
 | Term | Meaning | In code |
 | --- | --- | --- |
-| Org | The tenant | `orgs` |
-| Member | A person in an Org | `users` |
-| Admin | A Member with the `admin` role | `role = 'admin'` |
-| Team | A group of Members | `teams` |
-| Agent | A persistent worker | `agents` |
-| Personal agent | The one private Agent each Member has, named Assistant by default | `agents.is_personal` |
-| Generated UI | Components an Agent writes into a reply as an `openui` block | `agents.generative_ui`, `packages/genui` |
-| Workspace | An Agent's directory | `agents/<org>/<agent>` on the workspace volume |
-| Thread | A conversation of an Agent with a Member | `chats` + `agent_threads` |
-| Thread event | One row of a Thread's log | `thread_events` |
-| Input | Queued instruction for a Thread | inbox item |
-| Turn | One continuous piece of Agent work | a pi-durable run; `generation` on the wire |
-| Step | One model call in a Turn | `step` |
-| Run | The record of a Turn | `agent_runs` |
-| Turn command | A queued stop, steer or withdraw for a Turn | `turn_commands` |
+| Org | The tenant that owns Guild records and workspace settings | `orgs` |
+| Member | A person in an Org, authenticated via Keycloak OIDC | `users` |
+| Admin | A Member granted the `admin` role by Keycloak | `role = 'admin'` |
+| Team | A group of Members synced from Keycloak `groups` | `teams` + `team_members` |
+| Harness | A registered `HarnessService` container runtime | `harnesses` |
+| Profile | An org-scoped agent execution configuration | `profiles` |
+| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `openui` blocks |
+| Memory bank | A scoped store for remembered context | Hindsight / recall hook |
+| Thread | A conversation of a Member | `chats` |
+| Thread event | One row of a Thread's append-only log | `thread_events` |
+| Input | Queued Member message for a Thread | `turn_commands` |
+| Turn | One piece of Agent work on a Thread | `turn_commands` + `RunTurn` stream |
+| Subagent | A child execution spawned by a running Turn | `subagent_runs` |
+| Run | Guild representation of a Turn, Headless Run, Subagent, or Routine execution | `agent_runs` (`org_id`, `chat_id`, `profile_id`, `actor_uid`) |
+| Turn command | A queued Turn admission, removal, or stop-and-send intent | `turn_commands` |
 | Tool call | One tool invocation and its result | `tool_call` / `tool_result` events |
 | Tool artifact | Bytes a Tool result does not carry inline (an image, a staged file) | `tool_artifacts` |
-| Executor | Where a Tool call runs | `executorKind`: `server` or `machine` |
-| Sandbox | The gVisor container that runs an Agent's server-side tools | `sandbox-runner` |
-| Approval | A Tool call waiting for the owner | `approval_request` / `approval_decision` events |
-| Exec policy | Static rules for shell commands | `exec_policy_base.rules` |
+| Executor | Where a tool action runs (Substrate Actor, MCP server, or paired Machine) | `server` / `machine` |
+| Actor | Substrate execution sandbox bound to a Thread, Routine, or Subagent | Substrate Actor + `actor_bindings` |
+| Approval | A Member decision authorizing a gated tool call | exact-call receipt |
+| Exec policy | Static rules for paired-Machine shell commands | `server/assets/exec_policy_base.rules` |
 | Machine | A paired desktop host | `machines` |
 | Machine link | A Machine's live socket to the server | machine socket |
-| Project | A folder on a Machine | `projects` |
-| Routine | A scheduled or one-shot prompt | `agent_routines` |
-| Reminder | A `once` Routine an Agent set for itself | `schedule_reminder` |
-| Occurrence | One scheduled instant of a Routine | `agent_routine_occurrences` |
-| Feed thread | The one Thread a Routine delivers into | `agent_threads.routine_feed` |
-| Notice | An item in a Member's agent inbox | `agent_notices` |
-| Attachment | A file on a message | `attachments` |
+| Project | A folder on a paired Machine | `projects` |
+| Routine | A Member-owned recurring cron prompt | `agent_routines` |
+| Occurrence | One scheduled or manual Routine execution | `routine_occurrences` |
+| Delivery thread | The linked Guild Thread where a Routine posts output and failure notices | `delivery_chat_id` |
+| Notice | An item in a Member's inbox | `agent_notices` |
+| Attachment | A file uploaded by a Member or staged by an Agent on a Thread | `attachments` |
 | Child result | A child Thread's Turn end, delivered to its parent | `child_result` event |
-| Model route | One model name mapped to a provider, key, price and quota | `model_routes` |
-| Integration | A third-party service the Org connects: one instance of a kind, with its own credentials, tools and audience | `integrations` |
-| Skill | A published instruction bundle | registry item of kind `skill` |
+| Model route | Org model alias configured in Guild Gateway and selected by a Profile | `gateway_llm_routes` |
+| Personal MCP connection | A Member-configured remote MCP server exposed via the member-filtered Gateway route | `user_mcp_servers` |
+| App | A published HTML view with named data functions | `apps` |
+| Skill | A published instruction bundle in the Org registry | registry item of kind `skill` |
 | Member socket | A client's one WebSocket to the server | `/api/v1/ws` |
-| Frame | One message on a socket | `ServerFrame` / `WsServerMsg` |
+| Frame | One tagged message on a socket | `ServerFrame` / `WsServerMsg` |
 
 | Group | Values |
 | --- | --- |
@@ -133,19 +108,13 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Access level | read · edit |
 | Agent status | active · archived · deleting |
 | Thread type | user · subagent · routine |
-| Input placement | steer · followUp · write |
+| Send mode | queue · stop_and_send |
 | Run trigger | message · routine · manual · delegation |
 | Run status | queued · running · succeeded · failed · silent · skipped · cancelled |
 | Executor | server · machine |
 | Approval mode | ask · approve_for_me · full_access · default |
 | Exec policy decision | allow · prompt · forbidden |
 | Tool class | read · write · admin |
-| Routine kind | cron · once |
+| Routine kind | cron |
 | Routine delivery | thread · new_chat |
-| Occurrence status | pending · claimed · done · failed · skipped |
-
-## Persistent coordination
-
-An Agent enables its coordinator in `resources.assistant`; personal Agents enable it by default. One coordinator receives attributed Inputs from every Member and shares the Agent Workspace. Internal coordinator and reflection histories are available to Org admins in Activity through the background threads filter and Activity detail links. They are absent from Member sockets, search and ordinary Thread APIs. Explicit deliveries appear only in the addressed Member's Thread.
-
-The coordinator handles conversation, memory and delegation. It uses its Workspace and coordination capabilities, while workers perform Integration and Machine work. A general worker is another Thread of the same Agent with its own context and shared writable Workspace. Attribution identifies the originating Member, message, Thread and Input; the latest speaker is never an implicit reply destination.
+| Occurrence status | pending · claimed · running · succeeded · failed · skipped |

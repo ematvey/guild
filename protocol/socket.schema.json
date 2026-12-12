@@ -37,11 +37,8 @@
     "ProjectList": { "$ref": "#/$defs/ProjectList" },
     "MachineList": { "$ref": "#/$defs/MachineList" },
     "WorkspaceIdentity": { "$ref": "#/$defs/WorkspaceIdentity" },
-    "ModelList": { "$ref": "#/$defs/ModelList" },
     "MemberProfile": { "$ref": "#/$defs/MemberProfile" },
-    "ModelOption": { "$ref": "#/$defs/ModelOption" },
     "AgentList": { "$ref": "#/$defs/AgentList" },
-    "IntegrationAccess": { "$ref": "#/$defs/IntegrationAccess" },
     "AgentRunFrame": { "$ref": "#/$defs/AgentRunFrame" },
     "ActivityRunFrame": { "$ref": "#/$defs/ActivityRunFrame" },
     "ActivityRunUnavailableFrame": { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
@@ -49,13 +46,17 @@
     "ActivityListUnavailableFrame": { "$ref": "#/$defs/ActivityListUnavailableFrame" },
     "ActivityConversationFrame": { "$ref": "#/$defs/ActivityConversationFrame" },
     "ActivityListFrame": { "$ref": "#/$defs/ActivityListFrame" },
-    "AgentCoordination": { "$ref": "#/$defs/AgentCoordination" },
-    "CoordinationSnapshot": { "$ref": "#/$defs/CoordinationSnapshot" },
-    "CoordinationOutcome": { "$ref": "#/$defs/CoordinationOutcome" },
     "AgentThreads": { "$ref": "#/$defs/AgentThreads" },
     "AgentRoutines": { "$ref": "#/$defs/AgentRoutines" },
+    "RoutineList": { "$ref": "#/$defs/RoutineList" },
     "SkillCatalog": { "$ref": "#/$defs/SkillCatalog" },
     "AppList": { "$ref": "#/$defs/AppList" },
+    "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
+    "Profiles": { "$ref": "#/$defs/Profiles" },
+    "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
+    "Harnesses": { "$ref": "#/$defs/Harnesses" },
+    "AdminIntegrations": { "$ref": "#/$defs/AdminIntegrations" },
+    "AdminLLMConfig": { "$ref": "#/$defs/AdminLLMConfig" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
@@ -74,7 +75,9 @@
     "StreamToolStarted": { "$ref": "#/$defs/StreamToolStarted" },
     "StreamToolCompleted": { "$ref": "#/$defs/StreamToolCompleted" },
     "StreamApprovalRequested": { "$ref": "#/$defs/StreamApprovalRequested" },
-    "StreamApprovalResolved": { "$ref": "#/$defs/StreamApprovalResolved" }
+    "StreamApprovalResolved": { "$ref": "#/$defs/StreamApprovalResolved" },
+    "TurnPhase": { "$ref": "#/$defs/TurnPhase" },
+    "StreamPhase": { "$ref": "#/$defs/StreamPhase" }
   },
   "additionalProperties": false,
   "$defs": {
@@ -84,19 +87,19 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list", "agent_list", "agent_run", "agent_threads", "agent_routines", "skill_catalog", "app_list", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "model_list", "agent_list", "integration_access", "agent_run", "agent_threads", "agent_routines", "agent_coordination", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
       "allOf": [
         {"$ref": "#/$defs/ClientFrame"},
-        {"properties": {"type": {"enum": ["ping", "sync", "read"]}, "run_id": false, "activity_chat_id": false, "activity_list": false, "coordination_agent_id": false}}
+        {"properties": {"type": {"enum": ["ping", "sync", "read"]}, "run_id": false, "activity_chat_id": false, "activity_list": false}}
       ]
     },
     "ControlClientFrame": {
@@ -129,10 +132,8 @@
         { "$ref": "#/$defs/ProjectList" },
         { "$ref": "#/$defs/MachineList" },
         { "$ref": "#/$defs/WorkspaceIdentity" },
-        { "$ref": "#/$defs/ModelList" },
         { "$ref": "#/$defs/MemberProfile" },
         { "$ref": "#/$defs/AgentList" },
-        { "$ref": "#/$defs/IntegrationAccess" },
         { "$ref": "#/$defs/AgentRunFrame" },
         { "$ref": "#/$defs/ActivityRunFrame" },
         { "$ref": "#/$defs/ActivityRunUnavailableFrame" },
@@ -140,10 +141,16 @@
         { "$ref": "#/$defs/ActivityListFrame" },
         { "$ref": "#/$defs/ActivityListUnavailableFrame" },
         { "$ref": "#/$defs/AgentThreads" },
-        { "$ref": "#/$defs/AgentCoordination" },
         { "$ref": "#/$defs/AgentRoutines" },
+        { "$ref": "#/$defs/RoutineList" },
         { "$ref": "#/$defs/SkillCatalog" },
         { "$ref": "#/$defs/AppList" },
+        { "$ref": "#/$defs/MemberConnections" },
+        { "$ref": "#/$defs/Profiles" },
+        { "$ref": "#/$defs/AdminProfiles" },
+        { "$ref": "#/$defs/Harnesses" },
+        { "$ref": "#/$defs/AdminIntegrations" },
+        { "$ref": "#/$defs/AdminLLMConfig" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
         { "$ref": "#/$defs/ContextUsage" }
@@ -299,6 +306,10 @@
         "text": { "type": "string" },
         "thinking": { "type": "string" },
         "generating": { "type": "boolean" },
+        "phase": {
+          "$ref": "#/$defs/TurnPhase",
+          "description": "Runtime execution phase for an active Turn. Absent when idle or unreported."
+        },
         "project_id": { "$ref": "#/$defs/Uuid" },
         "project_name": { "type": "string" },
         "project_machine_label": { "type": "string" },
@@ -309,6 +320,10 @@
         "compacting": {
           "type": "boolean",
           "description": "True while a compaction of the chat's context is running. Absent from servers that do not report it."
+        },
+        "compaction_available": {
+          "type": "boolean",
+          "description": "True when the chat's active Session Harness advertises a recognized manual compaction command."
         },
         "queue": {
           "type": "array",
@@ -330,7 +345,7 @@
           "enum": ["message", "turn", "child_result"],
           "description": "message: a member's message; turn: a turn posted by an agent or routine; child_result: a child thread's result."
         },
-        "mode": { "enum": ["steer", "queue"] },
+        "mode": { "enum": ["queue", "stop_and_send"] },
         "text": { "type": "string" },
         "attachments": {
           "type": "array",
@@ -425,6 +440,20 @@
       "required": ["type", "name", "telemetry"],
       "additionalProperties": false,
       "properties": {
+        "assistant_options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["target", "uid", "guildProvisioned"],
+            "additionalProperties": false,
+            "properties": {
+              "target": { "type": "string" },
+              "uid": { "type": "string" },
+              "guildProvisioned": { "type": "boolean" },
+              "displayName": { "type": "string" }
+            }
+          }
+        },
         "type": { "const": "workspace_identity" },
         "name": { "type": "string" },
         "logo_url": { "type": "string" },
@@ -447,19 +476,6 @@
         }
       }
     },
-    "ModelList": {
-      "type": "object",
-      "required": ["type", "models"],
-      "additionalProperties": false,
-      "properties": {
-        "type": { "const": "model_list" },
-        "models": {
-          "type": "array",
-          "description": "The org's enabled chat models, ordered by id. Sent with every workspace push and to every member socket of the org when an admin changes a route.",
-          "items": { "$ref": "#/$defs/ModelOption" }
-        }
-      }
-    },
     "MemberProfile": {
       "type": "object",
       "required": ["type", "user"],
@@ -469,23 +485,6 @@
         "user": {
           "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/UserInfo",
           "description": "The member's own account. Sent with every workspace push and whenever its role, name, avatar or onboarding flag changes."
-        }
-      }
-    },
-    "ModelOption": {
-      "type": "object",
-      "required": ["id", "alias"],
-      "additionalProperties": false,
-      "properties": {
-        "id": { "type": "string" },
-        "alias": {
-          "type": "string",
-          "description": "The admin's display name; empty when the route is unnamed."
-        },
-        "context_window": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "The model's context window in tokens (the route's setting, else the server default): the denominator of the composer's context meter. Absent from servers that do not report it."
         }
       }
     },
@@ -499,19 +498,6 @@
         "agents": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/Agent" }
-        }
-      }
-    },
-    "IntegrationAccess": {
-      "description": "The Integrations the member may add to an agent they manage, each with the highest class they may give. Sent on connect and to every member of the org when an Integration's audience, its team grants, its enabled flag or a team membership changes.",
-      "type": "object",
-      "required": ["type", "integrations"],
-      "additionalProperties": false,
-      "properties": {
-        "type": { "const": "integration_access" },
-        "integrations": {
-          "type": "array",
-          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AttachableIntegration" }
         }
       }
     },
@@ -612,202 +598,6 @@
         }
       }
     },
-    "AgentCoordination": {
-      "type": "object",
-      "required": [
-        "type",
-        "agent_id",
-        "snapshot"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "agent_coordination"
-        },
-        "agent_id": {
-          "$ref": "#/$defs/Uuid"
-        },
-        "snapshot": {
-          "$ref": "#/$defs/CoordinationSnapshot"
-        }
-      }
-    },
-    "CoordinationSnapshot": {
-      "type": "object",
-      "required": [
-        "paused",
-        "outcomes"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "paused": {
-          "type": "boolean"
-        },
-        "outcomes": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CoordinationOutcome"
-          },
-          "maxItems": 100
-        },
-        "unavailable": { "type": "boolean" }
-      }
-    },
-    "CoordinationOutcome": {
-      "type": "object",
-      "required": [
-        "id",
-        "kind",
-        "source_name",
-        "source_key",
-        "created_at",
-        "delivered_at",
-        "reply_queued",
-        "reply_missing",
-        "reply_delivered_at",
-        "reply_failed_at",
-        "decision",
-        "decision_reason",
-        "matched_rule",
-        "accepted_scope",
-        "launched_run_id",
-        "launch_error",
-        "run_status",
-        "work_report_state",
-        "work_report_summary",
-        "work_report_question",
-        "source_chat_id",
-        "worker_chat_id",
-        "owned",
-        "retryable"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "source_name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source_key": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "created_at": {
-          "type": "string"
-        },
-        "delivered_at": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "reply_queued": {
-          "type": "boolean"
-        },
-        "reply_missing": {
-          "type": "boolean"
-        },
-        "reply_delivered_at": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "reply_failed_at": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "decision": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "decision_reason": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "matched_rule": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "accepted_scope": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "launched_run_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "launch_error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "run_status": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "work_report_state": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "work_report_summary": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "work_report_question": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "source_chat_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "worker_chat_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "owned": {
-          "type": "boolean"
-        },
-        "retryable": {
-          "type": "boolean"
-        }
-      }
-    },
     "AgentThreads": {
       "description": "The caller's open user threads with one agent, newest activity first: the same page GET /api/v1/agents/:id/threads returns. Sent to the threads' owner when one of them changes.",
       "type": "object",
@@ -830,6 +620,19 @@
       "properties": {
         "type": { "const": "agent_routines" },
         "agent_id": { "$ref": "#/$defs/Uuid" },
+        "routines": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AgentRoutine" }
+        }
+      }
+    },
+    "RoutineList": {
+      "description": "The caller's member-owned routines with their newest runs. Sent on connect and whenever one of the member's routines is created, changed, scheduled, auto-paused or deleted.",
+      "type": "object",
+      "required": ["type", "routines"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "routine_list" },
         "routines": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AgentRoutine" }
@@ -866,6 +669,90 @@
         }
       }
     },
+    "MemberConnections": {
+      "description": "The member's personal OAuth and org-managed integration connection summary, including the count of required integrations not yet connected. Sent on connect and whenever org integrations or the member's connections change.",
+      "type": "object",
+      "required": ["type", "required_missing_count", "connections"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "member_connections" },
+        "required_missing_count": { "type": "integer", "minimum": 0 },
+        "connections": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/MemberConnection" }
+        }
+      }
+    },
+    "Profiles": {
+      "description": "The member's authorized Execution Profiles available in Work. Sent on connect, reconnect, role changes, and whenever organization profiles change.",
+      "type": "object",
+      "required": ["type", "profiles"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "profiles" },
+        "profiles": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/WorkProfile" }
+        }
+      }
+    },
+    "AdminProfiles": {
+      "description": "Full organization Execution Profiles visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever organization profiles change.",
+      "type": "object",
+      "required": ["type", "profiles"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_profiles" },
+        "profiles": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminProfileRow" }
+        }
+      }
+    },
+    "Harnesses": {
+      "description": "Registered Substrate Harnesses visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever harnesses or their discovered capabilities change.",
+      "type": "object",
+      "required": ["type", "harnesses"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "harnesses" },
+        "harnesses": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/HarnessRow" }
+        }
+      }
+    },
+    "AdminIntegrations": {
+      "description": "Organization integrations (including shared connections, priority order, Member Auth config, tool curation, and probe status) visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever integrations or shared connections change.",
+      "type": "object",
+      "required": ["type", "role_prefix", "integrations"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_integrations" },
+        "role_prefix": { "type": "string" },
+        "integrations": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminIntegrationRow" }
+        }
+      }
+    },
+    "AdminLLMConfig": {
+      "description": "Sanitized Hosted LLM Gateway upstream providers and model routes visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever providers or model routes change.",
+      "type": "object",
+      "required": ["type", "providers", "routes"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_llm_config" },
+        "providers": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminLLMProviderRow" }
+        },
+        "routes": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminLLMModelRouteRow" }
+        }
+      }
+    },
     "ChatTreeFrame": {
       "description": "One chat's tree facts for its header. Sent inside the chat's sync bracket and to the chat owner's sockets whenever its title, run status, parent title or flags change.",
       "type": "object",
@@ -888,14 +775,15 @@
       }
     },
     "ContextUsage": {
-      "description": "One chat's context usage: the prompt-plus-response tokens of its last completed model request since the last compaction, and the model that request ran on. Sent inside the chat's sync bracket and to the chat owner's sockets when it changes (a turn ends, a compaction lands). The meter's denominator is the selected model's `ModelOption.context_window`.",
+      "description": "One chat's context usage reported by the active Session Harness: occupied tokens and context limit. Sent inside the chat's sync bracket and to the chat owner's sockets when it changes (a turn ends, a compaction lands, or a Session is replaced).",
       "type": "object",
       "required": ["type", "chat_id", "tokens", "usage_model", "usage_model_alias"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "context_usage" },
         "chat_id": { "$ref": "#/$defs/Uuid" },
-        "tokens": { "type": ["integer", "null"], "description": "Null when no completed request is measured yet." },
+        "tokens": { "type": ["integer", "null"], "description": "Null when no current Harness occupancy reading is available." },
+        "context_limit": { "type": ["integer", "null"], "description": "Harness-reported context limit in tokens; null or omitted when unreported." },
         "usage_model": { "type": ["string", "null"], "description": "The model the measured request ran on." },
         "usage_model_alias": { "type": ["string", "null"], "description": "Display name of `usage_model`; null when that route is gone or unnamed." }
       }
@@ -919,8 +807,7 @@
           "$ref": "#/$defs/Uuid",
           "description": "Optional. The Activity Conversation this socket is watching."
         },
-        "activity_list": { "$ref": "#/$defs/ActivityListQuery" },
-        "coordination_agent_id": { "$ref": "#/$defs/Uuid" }
+        "activity_list": { "$ref": "#/$defs/ActivityListQuery" }
       }
     },
     "Read": {
@@ -978,8 +865,22 @@
         { "$ref": "#/$defs/StreamToolCompleted" },
         { "$ref": "#/$defs/StreamApprovalRequested" },
         { "$ref": "#/$defs/StreamApprovalResolved" },
-        { "$ref": "#/$defs/StreamThinkingDelta" }
+        { "$ref": "#/$defs/StreamThinkingDelta" },
+        { "$ref": "#/$defs/StreamPhase" }
       ]
+    },
+    "TurnPhase": {
+      "type": "string",
+      "enum": ["starting", "recalling_memory", "working"]
+    },
+    "StreamPhase": {
+      "type": "object",
+      "required": ["type", "phase"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "phase" },
+        "phase": { "$ref": "#/$defs/TurnPhase" }
+      }
     },
     "StreamDelta": {
       "type": "object",

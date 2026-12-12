@@ -1,27 +1,27 @@
 # 005 Live state
 
-This document explains how what the server knows reaches what a person sees. It covers the member socket, frames, push notifications and addresses. It builds on [001 Domain model](001-domain.md) through [004 Capabilities](004-capabilities.md).
+This document explains how what the server knows reaches what a person sees. It covers the member socket, frames, push notifications, and URL addresses. It builds on [001 Domain model](001-domain.md) through [004 Capabilities](004-capabilities.md).
 
 ## The rule
 
 **The server pushes every fact a person sees change; the client applies it and never re-fetches.**
 
-That covers messages, Turn progress, Run status, the Thread list, the agent tree, unread state, Machine presence, the Agent list, Routines, the skill catalog, the model list and the Member's own profile. An HTTP read may seed the first paint. After that the socket is the only live source: no timers, no interval refetch, no refresh on focus. A new display fact is not done until it has a frame, a push site in the server and a handler in the client.
+That covers messages, Turn progress, Run status, the Thread list, the subagent tree, unread state, context occupancy, compaction availability, Machine presence, the Agent list, Member Routines, the Skill catalog, the App list, workspace identity, and the Member's profile. An HTTP read may seed the first paint. After that the socket is the only live source: no timers, no interval refetch, no refresh on focus. A new display fact is not done until it has a frame, a push site in the server, and a handler in the client.
 
-Two kinds of data stay as reads, because they are not live state:
+Two kinds of data stay as HTTP reads because they are not live state:
 
-- **Windowed analytics:** traces, spans and usage over a time range. They have a Refresh button.
-- **Admin editing lists:** users, Teams, Integrations, routes and SSO. They are read when opened, and the admin who edits them is the one viewing them.
+- **Windowed analytics:** Usage token aggregates and Activity over a time range, queried from PostgreSQL with an explicit Refresh control.
+- **Read-only admin directories:** Keycloak-synced user and team lists read when opened in Control Center.
 
 ## Concepts
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Member socket | A client's one WebSocket to the server | Opened with a single-use connect ticket. At most 32 sockets per Member. Pinged every 5 s and closed after 10 s of silence. Each client message rechecks the session | One channel for all live state |
-| Frame | One tagged message on a socket | Every tag is declared in `protocol/socket.schema.json` with a fixture. A reader ignores unknown tags and fields, and never fails a frame for what it does not know | A typed contract that older clients survive |
-| Sync | The bracket in which a client asks for one Thread and receives its authoritative view | `sync_begin` … `sync_done`. Holds back deferred frames until the bracket closes. Names the socket's shown Thread | A first view consistent with what follows it |
-| Shown Thread | The Thread a socket's latest Sync named | Thread-view frames go only to sockets showing that Thread. A socket that never syncs receives every Thread of its Member | A socket gets only what it displays |
-| Read marker | A Member's highest read event of a Thread | Moves only forward. A client sets it only while the Thread is open, visible and its window has focus, and again when the window regains focus | Unread state, and the presence signal for notifications |
+| Member socket | A client's one WebSocket to the server (`/api/v1/ws`, `/api/v1/work/ws`, `/api/v1/control/ws`) | Opened with a single-use connect ticket. At most 32 sockets per Member. Pinged every 5 s and closed after 10 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
+| Frame | One tagged message on a socket | Every tag is declared in `protocol/socket.schema.json` with a fixture. Readers ignore unknown tags and fields | A typed contract across Go, Rust, and TypeScript |
+| Sync | The bracket in which a client asks for one Thread (or Activity view) and receives its authoritative view | `sync_begin` … `sync_done`. Holds back deferred frames until the bracket closes | A first view consistent with what follows it |
+| Shown Thread | The Thread a socket's latest `sync` named | Thread-view frames go only to sockets showing that Thread | A socket gets only what it displays |
+| Read marker | A Member's highest read event of a Thread | Moves only forward while the Thread is open, visible, and focused | Unread state and notification suppression |
 | Push subscription | A browser or device registered for Web Push | Removed when the push service reports it gone | Tells a Member a Run ended when no client is watching |
 
 ## Frames and where they go
@@ -29,108 +29,96 @@ Two kinds of data stay as reads, because they are not live state:
 | Scope | Frames |
 | --- | --- |
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
-| Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list` |
-| The Member's member sockets | `machine_status`, `member_profile`, `integration_access` (the Integrations they may add to an Agent, re-sent when an audience, a grant or a team membership moves) |
-| Members who may see the Agent or Skill | `agent_list`, `agent_routines`, `skill_catalog`; `agent_threads` contains the visible Threads owned by that Member, or by any Member of the Organization for an admin, and `agent_run` reaches only the requesting Member |
-| Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin. Background Conversations reach only Org admins |
-| The socket that asked for an Activity list | `activity_list` carries the list it can read, and `activity_list_unavailable` reports that the read failed, for the query it names |
-| Members who may read the Run in Activity | `activity_run` carries the Run and its Thread's Run counts to the requesting Member or an Org admin. Background Run updates reach only Org admins |
-| Every socket of the Org | `org_event`, `workspace_identity`, `model_list` |
+| Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list`, `routine_list` |
+| The Member's member sockets | `machine_status`, `member_profile`, `member_connections` (required and available Team Integrations, personal OAuth connection status, and the live unconnected/expired badge count for onboarding and the Connections nav item) |
+| Members who may see the Agent, App, or Skill | `agent_list`, `skill_catalog`, `app_list` (including each App's per-viewer readiness/missing-connection status); `agent_threads` carries visible Threads and `agent_run` reaches the requesting Member |
+| Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin |
+| Sockets subscribed to the Activity list | `activity_list` carries the authorized list backed by PostgreSQL totals; `activity_list_unavailable` reports a query failure for retry |
+| Members who may read a Run in Activity | `activity_run` carries the Run, durable steps, and counts; `activity_run_unavailable` reports an inaccessible or missing Run |
+| Every socket of the Org | `org_event`, `workspace_identity` |
 | One socket | `hello`, `pong`, `error`, `sync_begin`, `sync_done`, `auth_required`, `displaced` |
 | One Machine | `tool_dispatch`, `tool_cancel`, `machine_request` |
 
-A client sends `sync`, `read` and `ping`. A Machine also sends `tool_result` and `machine_response`.
+A client sends `sync` (carrying `chat_id`, `run_id`, `activity_chat_id`, or `activity_list`), `read`, and `ping`. A paired Machine also sends `tool_result` and `machine_response`.
 
-### The first view
+### The first view, `thread_state`, and `context_usage`
 
-On connect the server sends `hello`, then the Member's workspace (Threads, Projects, Machines, identity, models, profile), then the Agent list (with each Agent's Integration warnings), the Integrations the Member may attach, and the skill catalog. To show a Thread, the client sends `sync`. Inside the bracket the server:
+On connect the server sends `hello`, then the Member's workspace (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`, `routine_list`, `workspace_identity`, `member_profile`, `member_connections` required-account badge state), followed by `agent_list`, `skill_catalog`, and `app_list` (with per-viewer readiness).
 
-1. Checks read access.
-2. Sends the Thread's tree and context usage.
-3. Sends `thread_state`: the newest 120 events, whether older ones exist, the unsaved text and thinking of a running Step, `generating`, `compacting`, and the Project.
+- **`workspace_identity`** carries the workspace name, logo URL, `server_version`, active `remote_images` policy (default `auto`), and `telemetry: true`. Telemetry is always enabled; browser telemetry proxies through `POST /faro/collect` and server Run traces export over OTLP whenever configured.
+- To show a Thread, the client sends `sync`. Inside `sync_begin` … `sync_done` the server:
+  1. Checks read access.
+  2. Sends `chat_tree`, `subagent_tree`, and `context_usage`.
+  3. Sends `thread_state`: the newest durable events, `has_more`, unsaved text and thinking of a running Turn, `generating`, `phase` (`starting`, `recalling_memory`, or `working` while generating), `compacting`, `compaction_available` (boolean, `true` only when the active Session's Harness advertises a recognized `guild.dev/compaction-command` annotation), the bound `project`, and the atomic FIFO `queue` (queued inputs with `mode: "queue" | "stop_and_send"`).
+- **`context_usage`** carries `tokens` (the last completed LLM request's occupied tokens) and `context_limit` from the active Session's `https://guild.dev/extensions/context-occupancy/v1` extension. Both values are `null` when unreported, and clear immediately on confirmed compaction or Session replacement. The client renders the context meter only when `tokens >= 0` and `context_limit > 0`.
 
-Frames that would race the view are held until the bracket closes: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree` and `context_usage`. Every other frame goes out at once. Each new frame tag takes its place in this classification (`DEFERRED_UNTIL_SYNC`).
+Frames that would race the view are held by the socket sync gate (`DEFERRED_UNTIL_SYNC`) until `sync_done`: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree`, and `context_usage`. Every other frame goes out immediately.
 
 ### The durable log and the live stream
 
 Two streams reach a shown Thread:
 
-- `thread_events` carries durable rows past the client's sequence number.
-- `live_frame` carries a running Step's text, thinking and tool progress. It is never stored. It comes straight from the running Turn and is stamped with the current sequence number.
+- `thread_events` carries durable PostgreSQL rows past the client's sequence number (including session restoration notices and confirmed compaction events).
+- `live_frame` carries a running Turn's streaming `StreamEvent` deltas (`delta`, `thinking_delta`, `phase`, `idle`, `done`, `error`, `tool_call_delta`, `tool_call_done`, `tool_started`, `tool_completed`, `approval_requested`, `approval_resolved`). It is never stored and is stamped with the current sequence number.
+- Hosted tool calls and results are durable Thread events persisted from the `HarnessService.RunTurn` stream and replayed across reconnects and server restarts.
 
-Both go through the Thread's one ordered chain, so a durable row never overtakes its own live frames. A client drops a `thread_state` that is not newer than the one it holds.
+Both go through the Thread's ordered chain so a durable row never overtakes its own live frames. A client drops any `thread_state` older than the one it holds.
 
 ### From a write to a frame
 
-A write that changes display state notifies a Postgres channel in the same statement or transaction. Some channels are raised by code at the write site. Others are raised by table triggers on Agents, Runs, Routines, Threads, grants, team membership, chat flags, Skills and profiles, so a new write site cannot forget them. One forwarder listens and turns each notification into frames for the Members allowed to see them.
+A write that changes display state notifies a PostgreSQL `LISTEN`/`NOTIFY` channel in the same statement or transaction (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`). Usage and Run commits in PostgreSQL raise `guild_activity_list` directly. One dedicated `pgx` listener (`NotifyHub`) receives notifications and fans them out into authorized frames.
 
-Two facts do not travel through Postgres:
+Two facts do not travel through PostgreSQL:
 
-- **Machine presence** lives in the server's socket registry, and the registry raises it directly.
-- **Live frames** come straight from the running Turn.
+- **Machine presence** lives in the server's socket registry and raises `machine_status` directly.
+- **Live frames** stream directly from the running Turn.
 
 Bursts are shaped:
 
-- A changed Thread view is republished after one quiet 100 ms tick, or after 300 ms at most, and only if it differs from what was sent.
-- Agent-list and skill-catalog pushes coalesce over 50 ms quiet, or 250 ms at most.
-- Each socket remembers what it already holds and skips identical frames. A Thread list that keeps its rows and order goes out as single `chat_row` frames to clients that declared support for them.
+- A changed Thread view republishes after one quiet 100 ms tick (300 ms max) and only when changed.
+- Catalog and list pushes coalesce bursts and skip identical frames per socket. A Thread list whose row set and order are unchanged emits single `chat_row` deltas to clients supporting `chat_row`.
 
-When the Postgres listener reconnects, the forwarder re-pushes the workspace, Agent and skill state of every connected Member and re-captures every shown Thread.
+When the PostgreSQL listener reconnects, the hub re-pushes workspace, Agent, App, Routine, and Skill state for every connected Member and re-captures every shown Thread.
 
-### Unread and notifications
+### Blocked and unread Threads
+
+A Thread's list row shows **Blocked** when an approval or unanswered `ask_user` question on its active hosted Turn requires Member input. The request, recorded response, and Turn settlement re-push the Thread list.
 
 A Thread is unread when it is not generating and has an assistant message past the Member's read marker. Moving the marker re-pushes the Member's Thread lists.
 
-When a Turn ends, the server waits four seconds. If the read marker has not reached the Turn's last event, it sends one Web Push per device: at most one per Thread every 20 seconds, with one topic per Thread so they replace each other. The push names the Thread and how the Run ended, never its content. Opening the app syncs.
+When a Turn ends, the server waits through a short read grace period. If the read marker has not reached the Turn's last event, it sends one Web Push per registered device (at most one per Thread every 20 seconds, keyed by Thread topic). The push names the Thread and outcome, never message content.
 
 ## Machines on the socket
 
-A Machine connects on the same endpoint with its id and an instance id. It is online exactly while it holds its slot:
+A paired Machine connects on `/api/v1/ws` with its machine ID and instance ID. It is online exactly while it holds its slot:
 
 - A second instance is refused with `displaced`.
-- A reconnect of the same instance replaces its own stale slot.
-- Only a first claim or a release changes presence and pushes `machine_status`.
+- A reconnect of the same instance replaces its stale slot.
+- Only a first claim or release changes presence and pushes `machine_status`.
 
-Skills are not sent over the socket. The Machine pulls them over HTTP (see 004).
+Skills are pulled over HTTP (`GET /api/v1/skills/sync-payload`) on connect and converged on `skills.sync_v1` `machine_request` frames.
 
 ## Addresses
 
-All navigation state is URL state. The route model parses the path into a `ChatRoute` and applies changes as patches, and one function writes every history entry. A discrete pick pushes an entry; a text filter or a normalizing rewrite replaces one. A deep link, a reload and back or forward all land where the Member was. An unknown address is replaced by the page actually shown.
+All navigation state is URL state. The route model (`client/src/views/thread/route.ts`) parses the path into a `ChatRoute` and applies changes as patches through one history writer. A discrete pick pushes an entry; a text filter or normalizing rewrite replaces one. Deep links, reloads, and back/forward navigation always land on the exact view.
 
 ## The client
 
-The client keeps server state in stores that only frames write. Seeds from HTTP fill a store the socket has not filled yet, and a frame always wins over a seed. Agent Runs seed again on a new member socket connection. Updates from that connection win even when they arrive before the read starts. Sign-out resets every store at once.
+The client keeps server state in stores written only by frames. HTTP seeds fill a store only before a frame arrives; frames always win over seeds. Sign-out resets every store immediately.
 
-The only state the client owns is a pending send and the Member's drafts. A pending send retires when a frame speaks for that Thread. In an existing Thread, the composer keeps an attachment draft until turn submission starts. Sending that same draft again uses the pending command and any uploads it already completed. `busy` is derived from `generating` and the pending send; it is never stored.
+The only client-owned state is a pending send and composer drafts. `busy` is derived from `generating` and pending sends. While a Turn is running and no trailing work block owns the indicator, the client renders the server-reported runtime phase: `starting` remains silent for the first 5 seconds and shows `"Waiting for the agent to start"` thereafter; `recalling_memory` shows `"Recalling memory"`; `working` shows `"Agent is working"` with an elapsed timer; `compacting` indicates active compaction. The Work composer submits directly to the Thread's configured Profile (with optional Profile selection when multiple Profiles are available in Work), supports mid-turn **Steer**, displays queued inputs with **Remove** and **Stop and send** actions, enables the compact control strictly from `thread_state.compaction_available`, and displays the context meter strictly when `context_usage` carries valid active-Session occupancy (`tokens >= 0` and `context_limit > 0`).
 
-The chat header and transcript do not show a generic Working label. Actual Run details, streaming responses and Stop controls communicate execution progress.
+Guild names an untitled Member Thread from its first nonblank message using `GUILD_TITLE_MODEL_URL` / `GUILD_TITLE_MODEL` when configured (or derives a short label from the first message otherwise) and pushes the title over the member WebSocket. Manually renamed Threads keep their title.
 
-The transcript keeps the server's Turn identity on committed assistant blocks. A settled Turn keeps its final message visible and folds its intermediate messages into the work row. A steer does not split a Turn, and a child result waking an idle parent does not fold the preceding Turn's final message. Posted messages remain visible outside that grouping.
-
-The Activity list address adds its filters and visible row limit to `sync`. The server sends an authorized `activity_list` snapshot on connect, filter changes, and conversation or analytics changes. A read that fails sends `activity_list_unavailable` for the same query, and the view offers a retry that asks the socket to sync again; the next list that reads whole replaces the failure. Loading more rows increases the limit and replaces the whole list in activity order. The Activity conversation address adds its Chat ID to `sync`. Authorized sockets receive pages of durable Thread events through `activity_conversation` when the Thread or its related Threads change. The reader renders these events in the regular chat pane without write controls. A missing or inaccessible Conversation clears the transcript. HTTP supplies the initial page and older pages. A socket page wins over an HTTP seed that arrives later.
-
-On every reconnect the client clears its watermarks and syncs again. When it wakes or becomes visible, it checks the socket and syncs; it never calls HTTP.
+On every reconnect the client clears its watermarks and syncs again. When it wakes or becomes visible, it checks the socket and syncs without HTTP polling.
 
 ## Rejected
 
 | Rejected | Reason |
 | --- | --- |
-| Polling, interval refetch, refresh on focus | State goes stale between polls, and a hung client cannot be told apart from a quiet one |
-| A second stream for Thread updates (SSE) | Two transports drift. The member socket is the only push path |
-| Re-sending the whole workspace on every change | It cost about 90 KB per Turn. A per-socket diff sends only what changed |
-| Sending every Thread's view to every socket | A socket on another page received megabytes it never displayed |
-| Notifying whenever no socket is open | An open but unwatched app is not presence; the read marker is |
-| Push content in the notification | A push is a hint. The content stays on the server until the app syncs |
-
-The `workspace_identity` snapshot includes `server_version`, the running server’s
-build version. Desktop clients invalidate pending update offers when it changes.
-
-## Assistant visibility
-
-The Member's assistant is an ordinary Thread at its canonical `/thread/<chat-id>` address, and the Chats tab opens on it: the tab root asks the server for the Member's inbox Thread and replaces the address with that Thread. A rail entry, a page and an activity view of their own do not exist. The inbox composer hides the Thread approval control because the coordinator executes its requests. Internal coordinator and reflection Threads are visible only in admin Activity and never send Web Push.
-
-Chats opens the regular chat composer. A new chat runs with the Member’s personal Assistant. Existing chats keep their Agent. Shared Agent inboxes appear in Recent and carry `shared_agent_inbox` in `thread_list` and `chat_row` frames. Their composer omits context usage, and their header and sidebar row omit Thread actions.
-
-The Chats panel holds Pinned, Projects, Recent, and Archived. Recent includes standalone Threads and Threads in active Projects, ordered by latest activity. Project rows expand to their Threads and offer a project-scoped composer. Opening a Project from its URL or a Thread header reveals its folder in Chats. Switching Threads preserves the expanded state of sidebar sections and folders.
-
-A Member can pin their own ordinary Threads and Projects. The server stores the pin timestamp with each row and pushes it in `thread_list`, `chat_row`, or `project_list`. Pinned accepts dragged Threads and Projects and supports a shared manual order. Pins without a rank appear first, newest pinned first. A reorder writes the ranks on the server and pushes the changed rows to every Member socket. A pinned Project is shown only in Pinned. Pinned Threads also appear in Recent and in their Project. Archiving hides pins, including pins on Threads in an archived Project. Restoring the item makes its pin visible again.
+| Polling, interval refetch, refresh on focus | State drifts between polls and obscures hung clients |
+| A second stream for Thread updates (SSE) | Two transports drift; the member WebSocket is the single push path |
+| Re-sending the whole workspace on every change | Per-socket diffs and `chat_row` deltas keep traffic minimal |
+| Sending every Thread's view to every socket | Only sockets showing a Thread receive its event and live streams |
+| Push content in Web Push notifications | A push is a hint; message content stays on the server until sync |
+| Disabling telemetry from a client/admin toggle | Telemetry is always enabled; payload and email capture are controlled by deployment configuration |

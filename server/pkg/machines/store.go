@@ -1,0 +1,513 @@
+package machines
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/db"
+)
+
+const (
+	NotifyChannelMachines      = "guild_machines"
+	NotifyChannelMachineStatus = "guild_machine_status"
+	NotifyChannelWorkspace     = "guild_workspace"
+)
+
+// APIError is a structured HTTP error for machine routes.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string     { return e.Message }
+func (e *APIError) HTTPStatus() int   { return e.Status }
+func (e *APIError) ErrorCode() string { return e.Code }
+
+func errBadRequest(msg string) *APIError   { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func errUnauthorized(msg string) *APIError { return &APIError{http.StatusUnauthorized, "unauthorized", msg} }
+func errForbidden(msg string) *APIError    { return &APIError{http.StatusForbidden, "forbidden", msg} }
+func errNotFound(msg string) *APIError     { return &APIError{http.StatusNotFound, "not_found", msg} }
+func errConflict(code, msg string) *APIError {
+	return &APIError{http.StatusConflict, code, msg}
+}
+func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
+
+// MachineRow represents one durable paired-Machine registry record.
+type MachineRow struct {
+	MachineID           string  `json:"machine_id"`
+	OrgID               string  `json:"org_id"`
+	UserID              string  `json:"user_id"`
+	Label               *string `json:"label"`
+	HardwareFingerprint *string `json:"hardware_fingerprint"`
+	OS                  *string `json:"os"`
+	OSVersion           *string `json:"os_version"`
+	AppVersion          *string `json:"app_version"`
+	LastIP              *string `json:"last_ip"`
+	FirstConnectedAt    string  `json:"first_connected_at"`
+	LastConnectedAt     string  `json:"last_connected_at"`
+	LastSeenAt          string  `json:"last_seen_at"`
+	RePairedAt          *string `json:"re_paired_at"`
+	Online              bool    `json:"online"`
+}
+
+// MachineInfo is the wire representation matching protocol/rest.schema.json#/$defs/MachineInfo.
+type MachineInfo struct {
+	MachineID        string `json:"machine_id"`
+	Name             string `json:"name"`
+	OS               string `json:"os,omitempty"`
+	OSVersion        string `json:"os_version,omitempty"`
+	AppVersion       string `json:"app_version,omitempty"`
+	LastIP           string `json:"last_ip,omitempty"`
+	FirstConnectedAt string `json:"first_connected_at"`
+	LastConnectedAt  string `json:"last_connected_at"`
+	LastSeenAt       string `json:"last_seen_at"`
+	Connected        bool   `json:"connected"`
+}
+
+// ToInfo projects a durable MachineRow into the wire MachineInfo contract.
+func (r MachineRow) ToInfo() MachineInfo {
+	name := r.MachineID
+	if r.Label != nil && strings.TrimSpace(*r.Label) != "" {
+		name = *r.Label
+	}
+	info := MachineInfo{
+		MachineID:        r.MachineID,
+		Name:             name,
+		FirstConnectedAt: r.FirstConnectedAt,
+		LastConnectedAt:  r.LastConnectedAt,
+		LastSeenAt:       r.LastSeenAt,
+		Connected:        r.Online,
+	}
+	if r.OS != nil && *r.OS != "" {
+		info.OS = *r.OS
+	}
+	if r.OSVersion != nil && *r.OSVersion != "" {
+		info.OSVersion = *r.OSVersion
+	}
+	if r.AppVersion != nil && *r.AppVersion != "" {
+		info.AppVersion = *r.AppVersion
+	}
+	if r.LastIP != nil && *r.LastIP != "" {
+		info.LastIP = *r.LastIP
+	}
+	return info
+}
+
+// UpsertInput carries metadata reported when registering or reconnecting a Machine.
+type UpsertInput struct {
+	OrgID               string
+	UserID              string
+	MachineID           string
+	Label               *string
+	HardwareFingerprint *string
+	OS                  *string
+	OSVersion           *string
+	AppVersion          *string
+	LastIP              *string
+	SessionHash         *string
+}
+
+// UpsertOutcome reports the upserted Machine and whether an earlier machine_id
+// was adopted via matching hardware fingerprint.
+type UpsertOutcome struct {
+	Row         MachineRow
+	AdoptedFrom *string
+}
+
+// UpdatePatch holds editable metadata fields for PATCH /api/v1/machines/{id}.
+type UpdatePatch struct {
+	Label      *string
+	OS         *string
+	OSVersion  *string
+	AppVersion *string
+}
+
+// DeauthorizeKind describes the outcome of removing a Machine.
+type DeauthorizeKind string
+
+const (
+	DeauthorizeRemoved DeauthorizeKind = "removed"
+	DeauthorizeBlocked DeauthorizeKind = "blocked"
+	DeauthorizeMissing DeauthorizeKind = "missing"
+)
+
+// DeauthorizeResult is returned by Store.Deauthorize.
+type DeauthorizeResult struct {
+	Kind        DeauthorizeKind
+	SessionHash *string
+	Projects    []string
+}
+
+// Store manages the durable paired-Machine registry in PostgreSQL.
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// NewStore creates a machines Store.
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool}
+}
+
+const machineSelectColumns = `
+	machine_id, org_id::text, user_id::text, label, hardware_fingerprint,
+	os, os_version, app_version, last_ip,
+	first_connected_at, last_connected_at, last_seen_at, re_paired_at
+`
+
+func scanMachine(row pgx.Row) (*MachineRow, error) {
+	var m MachineRow
+	var firstConn, lastConn, lastSeen time.Time
+	var rePaired *time.Time
+	err := row.Scan(
+		&m.MachineID, &m.OrgID, &m.UserID, &m.Label, &m.HardwareFingerprint,
+		&m.OS, &m.OSVersion, &m.AppVersion, &m.LastIP,
+		&firstConn, &lastConn, &lastSeen, &rePaired,
+	)
+	if err != nil {
+		return nil, err
+	}
+	m.FirstConnectedAt = firstConn.UTC().Format(time.RFC3339Nano)
+	m.LastConnectedAt = lastConn.UTC().Format(time.RFC3339Nano)
+	m.LastSeenAt = lastSeen.UTC().Format(time.RFC3339Nano)
+	if rePaired != nil {
+		s := rePaired.UTC().Format(time.RFC3339Nano)
+		m.RePairedAt = &s
+	}
+	return &m, nil
+}
+
+func nonEmptyPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*p)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func notifyMachinesTx(ctx context.Context, exec db.Querier, orgID, userID, machineID, action string) error {
+	payload, _ := json.Marshal(map[string]string{
+		"org_id":     orgID,
+		"user_id":    userID,
+		"machine_id": machineID,
+		"action":     action,
+	})
+	if err := db.Notify(ctx, exec, NotifyChannelMachines, string(payload)); err != nil {
+		return err
+	}
+	wsPayload, _ := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   []string{"machines"},
+	})
+	return db.Notify(ctx, exec, NotifyChannelWorkspace, string(wsPayload))
+}
+
+// NotifyStatus emits a guild_machine_status PG NOTIFY when a Machine goes online or offline.
+func (s *Store) NotifyStatus(ctx context.Context, orgID, userID, machineID string, online bool) error {
+	payload, _ := json.Marshal(map[string]any{
+		"org_id":     orgID,
+		"user_id":    userID,
+		"machine_id": machineID,
+		"online":     online,
+	})
+	return db.Notify(ctx, s.pool, NotifyChannelMachineStatus, string(payload))
+}
+
+// OwnerOf returns the (userID, orgID) owning machineID, or ok=false when unregistered.
+func (s *Store) OwnerOf(ctx context.Context, machineID string) (userID, orgID string, ok bool, err error) {
+	err = s.pool.QueryRow(ctx,
+		`SELECT user_id::text, org_id::text FROM machines WHERE machine_id = $1`,
+		machineID,
+	).Scan(&userID, &orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return userID, orgID, true, nil
+}
+
+// UpsertConnected registers or refreshes a paired Machine, adopting an earlier row
+// with the same hardware fingerprint for the same org and user.
+func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOutcome, error) {
+	in.MachineID = strings.TrimSpace(in.MachineID)
+	if in.MachineID == "" {
+		return nil, errBadRequest("machine_id is required")
+	}
+	label := nonEmptyPtr(in.Label)
+	fp := nonEmptyPtr(in.HardwareFingerprint)
+	osName := nonEmptyPtr(in.OS)
+	osVer := nonEmptyPtr(in.OSVersion)
+	appVer := nonEmptyPtr(in.AppVersion)
+	ip := nonEmptyPtr(in.LastIP)
+	sessHash := nonEmptyPtr(in.SessionHash)
+
+	var outcome UpsertOutcome
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		existing, err := scanMachine(tx.QueryRow(ctx,
+			fmt.Sprintf(`SELECT %s FROM machines WHERE machine_id = $1 FOR UPDATE`, machineSelectColumns),
+			in.MachineID,
+		))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if existing != nil {
+			if existing.OrgID != in.OrgID {
+				return errForbidden("this machine belongs to another organization")
+			}
+			if existing.UserID != in.UserID {
+				return errForbidden("this machine belongs to another user")
+			}
+			updated, err := scanMachine(tx.QueryRow(ctx,
+				fmt.Sprintf(`UPDATE machines SET
+				   label = COALESCE($2, label),
+				   hardware_fingerprint = COALESCE($3, hardware_fingerprint),
+				   os = COALESCE($4, os),
+				   os_version = COALESCE($5, os_version),
+				   app_version = COALESCE($6, app_version),
+				   last_ip = COALESCE($7, last_ip),
+				   session_hash = COALESCE($8, session_hash),
+				   last_connected_at = now(), last_seen_at = now()
+				 WHERE machine_id = $1
+				 RETURNING %s`, machineSelectColumns),
+				in.MachineID, label, fp, osName, osVer, appVer, ip, sessHash,
+			))
+			if err != nil {
+				return err
+			}
+			outcome.Row = *updated
+			return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "updated")
+		}
+
+		// New registration: adopt same-org same-user fingerprint if present.
+		if fp != nil {
+			oldRow, err := scanMachine(tx.QueryRow(ctx,
+				fmt.Sprintf(`SELECT %s FROM machines
+				 WHERE org_id = $1 AND hardware_fingerprint = $2 AND user_id = $3
+				 ORDER BY last_seen_at DESC LIMIT 1 FOR UPDATE`, machineSelectColumns),
+				in.OrgID, *fp, in.UserID,
+			))
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if oldRow != nil {
+				oldID := oldRow.MachineID
+				adopted, err := scanMachine(tx.QueryRow(ctx,
+					fmt.Sprintf(`UPDATE machines SET
+					   machine_id = $2,
+					   label = COALESCE($3, label),
+					   os = COALESCE($4, os),
+					   os_version = COALESCE($5, os_version),
+					   app_version = COALESCE($6, app_version),
+					   last_ip = COALESCE($7, last_ip),
+					   session_hash = COALESCE($8, session_hash),
+					   last_connected_at = now(), last_seen_at = now(), re_paired_at = now()
+					 WHERE machine_id = $1
+					 RETURNING %s`, machineSelectColumns),
+					oldID, in.MachineID, label, osName, osVer, appVer, ip, sessHash,
+				))
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE projects SET machine_id = $2 WHERE machine_id = $1 AND org_id = $3`, oldID, in.MachineID, in.OrgID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE chats SET machine_id = $2 WHERE machine_id = $1 AND org_id = $3`, oldID, in.MachineID, in.OrgID); err != nil {
+					return err
+				}
+				outcome.Row = *adopted
+				outcome.AdoptedFrom = &oldID
+				return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "adopted")
+			}
+		}
+
+		inserted, err := scanMachine(tx.QueryRow(ctx,
+			fmt.Sprintf(`INSERT INTO machines
+			   (machine_id, org_id, user_id, label, hardware_fingerprint, os, os_version, app_version, last_ip, session_hash)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			 RETURNING %s`, machineSelectColumns),
+			in.MachineID, in.OrgID, in.UserID, label, fp, osName, osVer, appVer, ip, sessHash,
+		))
+		if err != nil {
+			return err
+		}
+		outcome.Row = *inserted
+		return notifyMachinesTx(ctx, tx, in.OrgID, in.UserID, in.MachineID, "created")
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &outcome, nil
+}
+
+// Get returns one Machine owned by (orgID, userID).
+func (s *Store) Get(ctx context.Context, orgID, userID, machineID string) (*MachineRow, error) {
+	m, err := scanMachine(s.pool.QueryRow(ctx,
+		fmt.Sprintf(`SELECT %s FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3`, machineSelectColumns),
+		machineID, orgID, userID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such machine")
+	}
+	return m, err
+}
+
+// ListForUser returns all Machines registered to (orgID, userID), ordered by last_connected_at DESC.
+func (s *Store) ListForUser(ctx context.Context, orgID, userID string) ([]MachineRow, error) {
+	rows, err := s.pool.Query(ctx,
+		fmt.Sprintf(`SELECT %s FROM machines WHERE org_id = $1 AND user_id = $2 ORDER BY last_connected_at DESC`, machineSelectColumns),
+		orgID, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]MachineRow, 0)
+	for rows.Next() {
+		m, err := scanMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
+// Update modifies editable metadata on an owned Machine and notifies listeners.
+func (s *Store) Update(ctx context.Context, orgID, userID, machineID string, patch UpdatePatch) (*MachineRow, error) {
+	label := nonEmptyPtr(patch.Label)
+	osName := nonEmptyPtr(patch.OS)
+	osVer := nonEmptyPtr(patch.OSVersion)
+	appVer := nonEmptyPtr(patch.AppVersion)
+
+	var updated *MachineRow
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		m, err := scanMachine(tx.QueryRow(ctx,
+			fmt.Sprintf(`UPDATE machines SET
+			   label = COALESCE($4, label),
+			   os = COALESCE($5, os),
+			   os_version = COALESCE($6, os_version),
+			   app_version = COALESCE($7, app_version)
+			 WHERE machine_id = $1 AND org_id = $2 AND user_id = $3
+			 RETURNING %s`, machineSelectColumns),
+			machineID, orgID, userID, label, osName, osVer, appVer,
+		))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such machine")
+		}
+		if err != nil {
+			return err
+		}
+		if label != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE chats SET machine_label = $2 WHERE machine_id = $1 AND org_id = $3`,
+				machineID, *label, orgID,
+			); err != nil {
+				return err
+			}
+		}
+		updated = m
+		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// Deauthorize removes a Machine owned by (orgID, userID) unless Projects are bound to it.
+func (s *Store) Deauthorize(ctx context.Context, orgID, userID, machineID string) (DeauthorizeResult, error) {
+	var res DeauthorizeResult
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var sessHash *string
+		err := tx.QueryRow(ctx,
+			`SELECT session_hash FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3 FOR UPDATE`,
+			machineID, orgID, userID,
+		).Scan(&sessHash)
+		if errors.Is(err, pgx.ErrNoRows) {
+			res = DeauthorizeResult{Kind: DeauthorizeMissing}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		rows, err := tx.Query(ctx,
+			`SELECT name FROM projects WHERE machine_id = $1 AND org_id = $2 ORDER BY name`,
+			machineID, orgID,
+		)
+		if err != nil {
+			return err
+		}
+		var bound []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			bound = append(bound, name)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(bound) > 0 {
+			res = DeauthorizeResult{Kind: DeauthorizeBlocked, Projects: bound}
+			return nil
+		}
+
+		if _, err := tx.Exec(ctx,
+			`UPDATE chats SET machine_id = NULL, machine_label = NULL WHERE machine_id = $1 AND org_id = $2`,
+			machineID, orgID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM machines WHERE machine_id = $1`, machineID); err != nil {
+			return err
+		}
+		if err := notifyMachinesTx(ctx, tx, orgID, userID, machineID, "deleted"); err != nil {
+			return err
+		}
+		statusPayload, _ := json.Marshal(map[string]any{
+			"org_id":     orgID,
+			"user_id":    userID,
+			"machine_id": machineID,
+			"online":     false,
+		})
+		if err := db.Notify(ctx, tx, NotifyChannelMachineStatus, string(statusPayload)); err != nil {
+			return err
+		}
+		res = DeauthorizeResult{Kind: DeauthorizeRemoved, SessionHash: sessHash}
+		return nil
+	})
+	return res, err
+}
+
+// TouchLastSeen refreshes last_seen_at for a connected Machine.
+func (s *Store) TouchLastSeen(ctx context.Context, machineID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE machines SET last_seen_at = now() WHERE machine_id = $1`, machineID)
+	return err
+}
+
+// Bindable reports whether machineID is registered to userID in orgID.
+func (s *Store) Bindable(ctx context.Context, machineID, userID, orgID string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND user_id = $2 AND org_id = $3)`,
+		machineID, userID, orgID,
+	).Scan(&ok)
+	return ok, err
+}

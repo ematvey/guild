@@ -1,0 +1,317 @@
+package machines
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Caller identifies the authenticated Member making a machines request.
+type Caller struct {
+	OrgID   string
+	UserID  string
+	IsAdmin bool
+}
+
+// CallerLookup resolves the authenticated caller from a request context.
+type CallerLookup func(ctx context.Context) (Caller, bool)
+
+// MachineHub provides live online presence and socket displacement for paired Machines.
+type MachineHub interface {
+	IsMachineOnline(machineID string) bool
+	DisplaceMachine(machineID string)
+}
+
+// SessionRevoker revokes the login session a Machine paired with upon deauthorization.
+type SessionRevoker interface {
+	RevokeSessionHash(ctx context.Context, sessionHash string) error
+}
+
+// Handler exposes /api/v1/machines registry and remote folder browse endpoints.
+type Handler struct {
+	store       *Store
+	hub         MachineHub
+	dispatcher  *Dispatcher
+	sessions    SessionRevoker
+	requireUser func(http.Handler) http.Handler
+	caller      CallerLookup
+}
+
+// NewHandler creates a machines Handler.
+func NewHandler(
+	store *Store,
+	hub MachineHub,
+	dispatcher *Dispatcher,
+	sessions SessionRevoker,
+	requireUser func(http.Handler) http.Handler,
+	caller CallerLookup,
+) *Handler {
+	return &Handler{
+		store:       store,
+		hub:         hub,
+		dispatcher:  dispatcher,
+		sessions:    sessions,
+		requireUser: requireUser,
+		caller:      caller,
+	}
+}
+
+// RegisterRoutes attaches all /api/v1/machines routes.
+func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/v1/machines", h.requireUser(http.HandlerFunc(h.handleList)))
+	mux.Handle("POST /api/v1/machines", h.requireUser(http.HandlerFunc(h.handleCreate)))
+	mux.Handle("GET /api/v1/machines/{id}", h.requireUser(http.HandlerFunc(h.handleGet)))
+	mux.Handle("PATCH /api/v1/machines/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
+	mux.Handle("DELETE /api/v1/machines/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
+	mux.Handle("POST /api/v1/machines/{id}/fs", h.requireUser(http.HandlerFunc(h.handleFS)))
+}
+
+func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	rows, err := h.store.ListForUser(r.Context(), c.OrgID, c.UserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	for i := range rows {
+		if h.hub != nil {
+			rows[i].Online = h.hub.IsMachineOnline(rows[i].MachineID)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Online != rows[j].Online {
+			return rows[i].Online
+		}
+		return rows[i].LastSeenAt > rows[j].LastSeenAt
+	})
+	out := make([]MachineInfo, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.ToInfo())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"machines": out})
+}
+
+func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	var body struct {
+		MachineID           string  `json:"machine_id"`
+		Label               *string `json:"label"`
+		HardwareFingerprint *string `json:"hardware_fingerprint"`
+		OS                  *string `json:"os"`
+		OSVersion           *string `json:"os_version"`
+		AppVersion          *string `json:"app_version"`
+		LastIP              *string `json:"last_ip"`
+		SessionHash         *string `json:"session_hash"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	out, err := h.store.UpsertConnected(r.Context(), UpsertInput{
+		OrgID:               c.OrgID,
+		UserID:              c.UserID,
+		MachineID:           body.MachineID,
+		Label:               body.Label,
+		HardwareFingerprint: body.HardwareFingerprint,
+		OS:                  body.OS,
+		OSVersion:           body.OSVersion,
+		AppVersion:          body.AppVersion,
+		LastIP:              body.LastIP,
+		SessionHash:         body.SessionHash,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if out.AdoptedFrom != nil && h.hub != nil {
+		h.hub.DisplaceMachine(*out.AdoptedFrom)
+	}
+	if h.hub != nil {
+		out.Row.Online = h.hub.IsMachineOnline(out.Row.MachineID)
+	}
+	writeJSON(w, http.StatusOK, out.Row.ToInfo())
+}
+
+func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid machine id"))
+		return
+	}
+	row, err := h.store.Get(r.Context(), c.OrgID, c.UserID, machineID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.hub != nil {
+		row.Online = h.hub.IsMachineOnline(row.MachineID)
+	}
+	writeJSON(w, http.StatusOK, row.ToInfo())
+}
+
+func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid machine id"))
+		return
+	}
+	var body struct {
+		Label      *string `json:"label"`
+		OS         *string `json:"os"`
+		OSVersion  *string `json:"os_version"`
+		AppVersion *string `json:"app_version"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	updated, err := h.store.Update(r.Context(), c.OrgID, c.UserID, machineID, UpdatePatch{
+		Label:      body.Label,
+		OS:         body.OS,
+		OSVersion:  body.OSVersion,
+		AppVersion: body.AppVersion,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.hub != nil {
+		updated.Online = h.hub.IsMachineOnline(updated.MachineID)
+	}
+	writeJSON(w, http.StatusOK, updated.ToInfo())
+}
+
+func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid machine id"))
+		return
+	}
+	res, err := h.store.Deauthorize(r.Context(), c.OrgID, c.UserID, machineID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	switch res.Kind {
+	case DeauthorizeMissing:
+		writeError(w, errNotFound("no such machine"))
+		return
+	case DeauthorizeBlocked:
+		writeError(w, errConflict(
+			"machine_has_projects",
+			fmt.Sprintf("this machine has projects bound to it: %s — delete them first", strings.Join(res.Projects, ", ")),
+		))
+		return
+	case DeauthorizeRemoved:
+		if h.hub != nil {
+			h.hub.DisplaceMachine(machineID)
+		}
+		if res.SessionHash != nil && *res.SessionHash != "" && h.sessions != nil {
+			_ = h.sessions.RevokeSessionHash(r.Context(), *res.SessionHash)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}
+}
+
+func (h *Handler) handleFS(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid machine id"))
+		return
+	}
+	if _, err := h.store.Get(r.Context(), c.OrgID, c.UserID, machineID); err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Op      string `json:"op"`
+		Payload any    `json:"payload"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	if body.Op != "fs_list" && body.Op != "fs_home" {
+		writeError(w, errBadRequest("unknown op"))
+		return
+	}
+	val, err := h.dispatcher.MachineRequest(r.Context(), machineID, c.OrgID, body.Op, body.Payload, 10*time.Second)
+	if err != nil {
+		if errors.Is(err, ErrMachineOffline) {
+			writeError(w, &APIError{Status: http.StatusServiceUnavailable, Code: "machine_offline", Message: "machine offline"})
+			return
+		}
+		if errors.Is(err, ErrMachineTimeout) {
+			writeError(w, &APIError{Status: http.StatusGatewayTimeout, Code: "machine_timeout", Message: "machine did not answer"})
+			return
+		}
+		writeError(w, errInternal(err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": val})
+}
+
+func decodeJSON(r *http.Request, out any) error {
+	if r.Body == nil {
+		return errBadRequest("expected JSON body")
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(out); err != nil {
+		return errBadRequest("invalid JSON body")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	var apiErr *APIError
+	if e, ok := err.(*APIError); ok {
+		apiErr = e
+	} else {
+		apiErr = errInternal("internal server error")
+	}
+	writeJSON(w, apiErr.Status, map[string]any{
+		"error": map[string]string{
+			"code":    apiErr.Code,
+			"message": apiErr.Message,
+		},
+	})
+}

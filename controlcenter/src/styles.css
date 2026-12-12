@@ -1,0 +1,146 @@
+@import "../../client/src/index.css";
+@source "./";
+@source "../../client/src";
+
+/* Data pages share a readable inset even when a title or action wraps. */
+.control-surface header h1 {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.control-surface header p {
+  white-space: normal;
+}
+
+/* Page sections, forms, and resource summaries share the same surfaces. */
+.console-content {
+  @apply mx-0 w-full max-w-none px-4 py-5 sm:px-6 sm:py-6 lg:px-8;
+}
+
+.console-panel {
+  @apply min-w-0 rounded-lg border border-border bg-card;
+}
+
+.console-panel-heading {
+  @apply border-b border-border px-4 py-3 text-base font-semibold sm:px-5;
+}
+
+.console-toolbar {
+  @apply flex flex-wrap items-center gap-2 border-b border-border px-4 py-3 sm:px-5;
+}
+
+.console-panel-footer {
+  @apply flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3 sm:px-5;
+}
+
+.console-facts {
+  @apply grid gap-x-6 gap-y-4 px-4 py-4 text-sm sm:grid-cols-2 sm:px-5;
+}
+
+.console-facts dt {
+  @apply text-muted-foreground;
+}
+
+.console-facts dd {
+  @apply mt-1 break-words font-medium;
+}
+
+.control-surface header h1 {
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
+}
+
+@media (width < 40rem) {
+  .console-users-table :is(th, td):nth-child(3),
+  .console-users-table :is(th, td):nth-child(4),
+  .console-users-table :is(th, td):nth-child(5),
+  .console-users-table :is(th, td):nth-child(6) {
+    display: none;
+  }
+
+  .console-agents-table :is(th, td):nth-child(2),
+  .console-agents-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+
+  .console-conversations-table :is(th, td):nth-child(2),
+  .console-conversations-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+}
+
+@media (width < 64rem) {
+  .console-users-table :is(th, td):nth-child(4),
+  .console-users-table :is(th, td):nth-child(5) {
+    display: none;
+  }
+}
+
+@media (width < 48rem) {
+  .console-agents-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+}
+
+html[data-surface="control"] {
+  --background: #f7f9fc;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --foreground: #1c2738;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: #edf1f7;
+  --muted-foreground: #53637b;
+  --secondary: #eaf0f8;
+  --secondary-foreground: #263853;
+  --accent: #e9eff9;
+  --accent-foreground: #213d6c;
+  --border: #e0e6ef;
+  --input: #cbd5e3;
+  --primary: #365c99;
+  --primary-foreground: #ffffff;
+  --ring: #4c72b1;
+}
+
+html.dark[data-surface="control"] {
+  color-scheme: dark;
+  --background: #151a23;
+  --card: #1b2230;
+  --popover: #212a3a;
+  --foreground: #e6ecf5;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --muted: #232c3b;
+  --muted-foreground: #a2b0c5;
+  --secondary: #273345;
+  --secondary-foreground: #d9e3f2;
+  --accent: #29384e;
+  --accent-foreground: #deebfd;
+  --border: #2b3648;
+  --input: #3a4960;
+  --primary: #8aafea;
+  --primary-foreground: #142239;
+  --ring: #a2c3f7;
+}
+
+html[data-surface="control"] .guild-sidebar-theme {
+  --sidebar: #eff3f9;
+  --sidebar-foreground: #233148;
+  --sidebar-accent: #e5ecf7;
+  --guild-sidebar-selection: #dce8fa;
+  --guild-sidebar-selection-text: #264c86;
+}
+
+html.dark[data-surface="control"] .guild-sidebar-theme {
+  --sidebar: #181f2c;
+  --sidebar-foreground: #dce5f2;
+  --sidebar-accent: #262f40;
+  --guild-sidebar-selection: #283b58;
+  --guild-sidebar-selection-text: #d8e8ff;
+}
+
+@layer base {
+  html[data-surface="control"] :where(*, ::before, ::after) {
+    border-color: var(--border);
+  }
+}

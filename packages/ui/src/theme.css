@@ -225,7 +225,7 @@ b {
 }
 
 /* Floating scrollbars: native bars are hidden and take no space; the
-   scroll tracker (apps/desktop scroll-activity.ts) renders a
+   scroll tracker (client scroll-activity.ts) renders a
    .floating-scrollbar-thumb over each scrolling container's right edge
    while it is being scrolled. */
 * {
@@ -251,9 +251,24 @@ b {
   transition: opacity 150ms ease;
 }
 
-/* Focus indication policy: no global suppression. Each component declares its
-   own focus styling — interactive components carry outline-none, menus and
-   dialogs show focus position via background/selected styles. */
+/* Text fields use a quiet outline. The message composer is a single surface. */
+:where(
+  input:not([type]),
+  input:is(
+    [type="text"],
+    [type="email"],
+    [type="password"],
+    [type="search"],
+    [type="url"],
+    [type="tel"],
+    [type="number"]
+  ),
+  select,
+  textarea:not([data-scrollable])
+):focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--muted-foreground) 75%, var(--background));
+  outline-offset: 1px;
+}
 
 .guild-sidebar-theme {
   --sidebar: oklch(0.97 0.007 255);

@@ -20,6 +20,13 @@ export interface ToolCall {
   arguments: Json;
 }
 
+/** A question in an Agent's request for Member input. */
+export interface ThreadQuestion {
+  question: string;
+  choices: string[];
+  multiple: boolean;
+}
+
 /** One durable thread event. */
 export type ThreadEvent =
   | {
@@ -66,7 +73,12 @@ export type ThreadEvent =
       tokens_before?: number;
       keep_last?: number;
       model?: string;
+      reason?: string;
       usage?: UsagePayload;
+    }
+  | {
+      type: "session_restored";
+      summary: string;
     }
   | {
       type: "approval_request";
@@ -74,6 +86,7 @@ export type ThreadEvent =
       name: string;
       arguments: string;
       judge?: JudgeVerdict;
+      asked_by?: string;
     }
   | {
       type: "approval_decision";
@@ -82,6 +95,8 @@ export type ThreadEvent =
       reason?: string;
       expired?: boolean;
     }
+  | { type: "question_request"; request_id: string; questions: ThreadQuestion[]; asked_by?: string }
+  | { type: "question_answer"; request_id: string; answers: string[][] }
   | { type: "turn_error"; message: string }
   | {
       type: "child_spawned";
@@ -130,6 +145,17 @@ export interface SubagentNode {
   depth: number;
   /** Always serialized. null before the thread's first run. */
   status: string | null;
+  run_id?: string;
+  role?: string;
+  mode?: string;
+  run_status?: string;
+  child_chat_id?: string;
+  prompt?: string;
+  result_summary?: string;
+  error_message?: string;
+  started_at?: string;
+  finished_at?: string;
+  created_at?: string;
 }
 
 /** One org-scoped event row, as the `org_event` frame carries it. */
@@ -154,14 +180,7 @@ export interface EventRow {
 // coherence:seam owner=@maintainer until=2027-06-01 reason="shipped clients carry the team visibility"
 export type AgentVisibility = "private" | "team" | "org";
 export type AgentStatus = "active" | "archived" | "deleting" | "deleted";
-export type AgentRunStatus =
-  | "queued"
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "silent"
-  | "skipped"
-  | "cancelled";
+export type AgentRunStatus = "queued" | "running" | "succeeded" | "failed" | "silent" | "skipped" | "cancelled";
 export type AgentTrigger = "message" | "routine" | "manual" | "delegation";
 
 /** One persistent agent as its viewers see it. */
@@ -193,15 +212,8 @@ export interface Agent {
   /** The viewer manages this agent: the owner, an admin, or an `edit` entry.
    *  False on rows built for the whole org. */
   can_manage: boolean;
-  /** Teams granted this agent, at any level: the audience the Integration
-   *  warnings read. */
+  /** Teams granted this agent, at any level. */
   team_ids: string[];
-  /** The Integrations the agent's Turns see, each with its class ceiling.
-   *  Integrations are never implied by `tools_mode`. */
-  integrations: AgentIntegration[];
-  /** Where the agent gives someone more of an Integration than the
-   *  Integration's audience grants them. */
-  integration_warnings: IntegrationWarning[];
   deleted_at: string | null;
   purge_after: string | null;
   created_at: string;
@@ -210,33 +222,6 @@ export interface Agent {
 
 /** A tool's risk class: read < write < admin. */
 export type ToolClass = "read" | "write" | "admin";
-
-/** One entry of an agent's Integration list. */
-export interface AgentIntegration {
-  slug: string;
-  ceiling: ToolClass;
-}
-
-/** One subject the agent gives more of an Integration than the
- *  Integration's audience grants them. */
-export interface IntegrationWarning {
-  integration: string;
-  subject: "org" | "team" | "member";
-  subject_id: string | null;
-  subject_label: string;
-  ceiling: ToolClass;
-  granted: ToolClass | null;
-}
-
-/** An Integration the member may add to an agent they manage, with the
- *  highest class they may give. */
-export interface AttachableIntegration {
-  slug: string;
-  title: string;
-  summary: string;
-  enabled: boolean;
-  ceiling: ToolClass;
-}
 
 /** One durable transcript step in a Run detail. */
 export interface AgentRunStep {
@@ -256,6 +241,7 @@ export interface ConversationOwner {
   id: string;
   email: string;
   display_name: string | null;
+  avatar_url?: string | null;
 }
 
 export interface ConversationAgent {
@@ -327,7 +313,7 @@ export interface ActivityConversationRow {
 
 export interface ConversationRunRow {
   id: string;
-  agent_id: string;
+  agent_id: string | null;
   agent_name: string;
   trigger: string;
   status: string;
@@ -378,7 +364,9 @@ export interface AgentRun {
   /** The Run belongs to a background Thread visible in admin Activity. */
   internal?: boolean;
   id: string;
-  agent_id: string;
+  agent_id: string | null;
+  chat_id?: string | null;
+  kagent_agent?: string | null;
   user_id: string | null;
   thread_id: string | null;
   routine_id: string | null;
@@ -404,39 +392,6 @@ export interface AgentRun {
 }
 
 /** One of the caller's threads with an agent, with its chat's flags. */
-export interface CoordinationOutcome {
-  id: string;
-  kind: string;
-  source_name: string | null;
-  source_key: string | null;
-  created_at: string;
-  delivered_at: string | null;
-  reply_queued: boolean;
-  reply_missing: boolean;
-  reply_delivered_at: string | null;
-  reply_failed_at: string | null;
-  decision: string | null;
-  decision_reason: string | null;
-  matched_rule: string | null;
-  accepted_scope: string | null;
-  launched_run_id: string | null;
-  launch_error: string | null;
-  run_status: string | null;
-  work_report_state: string | null;
-  work_report_summary: string | null;
-  work_report_question: string | null;
-  source_chat_id: string | null;
-  worker_chat_id: string | null;
-  owned: boolean;
-  retryable: boolean;
-}
-
-export interface CoordinationSnapshot {
-  unavailable?: boolean;
-  paused: boolean;
-  outcomes: CoordinationOutcome[];
-}
-
 export interface AgentThread {
   id: string;
   agent_id: string;
@@ -464,6 +419,8 @@ export interface AgentThread {
 export interface AgentRoutine {
   id: string;
   agent_id: string;
+  owner_user_id?: string | null;
+  delivery_chat_id?: string | null;
   created_by_user_id: string | null;
   name: string;
   kind: "cron" | "once";
@@ -476,7 +433,11 @@ export interface AgentRoutine {
   /** Where a run's send_message lands: `thread` appends to the routine's one
    *  conversation per user; `new_chat` opens a conversation per message. */
   delivery: "thread" | "new_chat";
+  schedule_managed_by?: "kagent";
   enabled: boolean;
+  consecutive_failures?: number;
+  last_failure_at?: string | null;
+  auto_paused_at?: string | null;
   next_run_at: string | null;
   created_at: string;
   updated_at: string;
@@ -558,6 +519,8 @@ export interface AccessEntry {
   subject_kind: AccessSubjectKind;
   subject_id: string | null;
   subject_label: string;
+  subject_email?: string | null;
+  subject_avatar_url?: string | null;
   level: AccessLevel;
 }
 
@@ -571,6 +534,7 @@ export interface AccessList {
 export interface AccessPerson {
   id: string;
   label: string;
+  email?: string;
   avatar_url: string | null;
 }
 
@@ -598,6 +562,188 @@ export interface App {
   functions: AppFunction[];
   created_at: string;
   updated_at: string;
+  /** Viewer's computed ability to run this App's safe data functions. */
+  access_status?: "ready" | "needs_connection" | "unavailable";
+  /** Per-user OAuth integration slugs the viewer must connect to run this App. */
+  missing_connections?: string[];
+  /** Integration/tool pairs unavailable to the viewer. */
+  missing_tools?: string[];
+}
+
+/** One personal or org-managed Integration connection status for the signed-in Member. */
+export interface MemberConnection {
+  integration: string;
+  kind: string;
+  label: string;
+  mode: "per_user_oauth" | "shared";
+  auth_method?: "oauth_dcr" | "oauth_static" | "personal_token" | "shared";
+  icon_url?: string;
+  description?: string;
+  required: boolean;
+  required_teams?: string[];
+  status: "connected" | "not_connected" | "expired" | "error" | "org_managed";
+  account_label?: string;
+  last_error?: string;
+  connected_at?: string | null;
+  ceiling: string;
+  tool_count: number;
+  allow_member_auth?: boolean;
+  static_oauth_required?: boolean;
+  oauth_configured: boolean;
+}
+
+/** Redacted member-facing Execution Profile available in Work pickers. */
+export interface WorkProfile {
+  id: string;
+  org_id: string;
+  slug: string;
+  label: string;
+  description: string;
+  harness_id: string;
+  model_route: string;
+  available_in_work: boolean;
+  is_default_thread: boolean;
+  is_default_routine: boolean;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Full organization Execution Profile registry entry pushed to Control Center admins. */
+export interface AdminProfileRow {
+  id: string;
+  org_id: string;
+  slug: string;
+  label: string;
+  description: string;
+  harness_id: string;
+  model_route: string;
+  system_prompt: string;
+  mcp_policy: Record<string, unknown>;
+  egress_profile: Record<string, unknown>;
+  hooks_config?: Record<string, unknown> | Record<string, unknown>[] | null;
+  subagent_policy: Record<string, unknown>;
+  allowed_roles: string[];
+  available_in_work: boolean;
+  is_default_thread: boolean;
+  is_default_routine: boolean;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Organization integration instance pushed to Control Center admins. */
+export interface AdminIntegrationRow {
+  org_id: string;
+  name: string;
+  kind: string;
+  label: string;
+  mode: string;
+  url: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  oauth_config?: Record<string, unknown>;
+  audience_mode?: string;
+  audience_ceiling?: string;
+  team_grants?: Record<string, unknown>;
+  tool_curation: Record<string, unknown>;
+  discovered_tools: Record<string, unknown>[];
+  secret_keys?: string[];
+  shared_connections: Record<string, unknown>[];
+  member_auth: Record<string, unknown>;
+  allow_member_auth?: boolean;
+  supported_member_auth_modes?: string[];
+  auth_summary?: string;
+  last_probe_status: string;
+  last_probe_error?: string;
+  last_probed_at?: string | null;
+  updated_at: string;
+}
+
+/** Sanitized Hosted LLM Gateway upstream provider pushed to Control Center admins. */
+export interface AdminLLMProviderRow {
+  id: string;
+  org_id: string;
+  provider: string;
+  protocol: string;
+  base_url: string;
+  has_key: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Hosted LLM Gateway model route pushed to Control Center admins. */
+export interface AdminLLMModelRouteRow {
+  org_id: string;
+  model: string;
+  original_model?: string;
+  alias: string;
+  upstream_model: string;
+  provider: string;
+  enabled: boolean;
+  context_window: number;
+  price_per_mtok_in_usd: number;
+  price_per_mtok_out_usd: number;
+  monthly_spend_limit_usd?: number | null;
+  reasoning: boolean;
+  modalities: string[];
+  max_output_tokens?: number | null;
+  temperature?: number | null;
+}
+
+/** Discovered runtime capabilities cached for a Substrate Harness. */
+export interface HarnessCapabilities {
+  harness_id?: string;
+  harness_version?: string;
+  supports_thinking: boolean;
+  supports_compaction: boolean;
+  compaction_command?: string;
+  supports_steering: boolean;
+  supports_approvals: boolean;
+  supports_ask_user: boolean;
+  supports_subagents: boolean;
+  context_window_tokens?: number;
+  supported_protocols?: string[];
+}
+
+/** Containerized Substrate Harness registry entry pushed to Control Center admins. */
+export interface HarnessRow {
+  id: string;
+  org_id?: string | null;
+  slug: string;
+  label: string;
+  description: string;
+  image_ref: string;
+  capabilities: HarnessCapabilities;
+  default_cpu_millicores: number;
+  default_memory_bytes: number;
+  snapshot_fidelity: string;
+  wakeup_probe_port: number;
+  wakeup_probe_path: string;
+  worker_pool: string;
+  idle_timeout_seconds: number;
+  default_env: Record<string, string>;
+  builtin: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One blocking tool in an App owner's Team access simulation. */
+export interface ToolCheckFailure {
+  integration: string;
+  tool: string;
+  reason: string;
+}
+
+/** One Keycloak Team's simulated ability to run an App's safe data functions. */
+export interface TeamAppSimulation {
+  team_id: string;
+  team_name: string;
+  member_count: number;
+  status: "ready" | "requires_user_connection" | "blocked";
+  required_connections: string[];
+  blocking_tools: ToolCheckFailure[];
 }
 
 export interface SkillCatalogItem {
@@ -811,7 +957,7 @@ export interface Chat {
   unread: boolean;
   /** This chat or a descendant thread has a queued or running run. */
   working: boolean;
-  /** A tool call waits for the user's approval. */
+  /** The chat is waiting for an approval or an answer. */
   blocked: boolean;
   /** The latest thread event, falling back to created_at. */
   last_activity_at: string;
@@ -852,18 +998,6 @@ export interface UserInfo {
   onboarded: boolean;
 }
 
-/** `POST /api/v1/auth/login` body. */
-export interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-/** `POST /api/v1/auth/login` answer. */
-export interface LoginResponse {
-  token: string;
-  user: UserInfo;
-}
-
 /** Desktop pairing: the one-time code redeemed for a session. */
 export interface PairRequest {
   code: string;
@@ -895,13 +1029,13 @@ export interface PairingTokenInfo {
   expires_at: string;
 }
 
-/** `POST /api/v1/chats` body. */
+/** `POST /api/v1/threads` body. */
 export interface CreateChatRequest {
   title?: string;
   project_id?: string;
 }
 
-/** `PATCH /api/v1/chats/{id}` body. Only present fields change. */
+/** `PATCH /api/v1/threads/{id}` body. Only present fields change. */
 export interface UpdateChatRequest {
   pinned?: boolean;
   title?: string;
@@ -935,8 +1069,9 @@ export interface MachineInfo {
   connected: boolean;
 }
 
-/** `POST /api/v1/gateway/chat` body: the in-app turn submission. */
+/** `POST /api/v1/threads/{id}/turns` body: the in-app turn submission. */
 export interface ChatCompletionRequest {
+  kagent_agent_uid?: string;
   /** Stable identity for the committed user-message echo. */
   user_message_id?: string;
   chat_id: string;
@@ -956,6 +1091,6 @@ export interface ChatCompletionRequest {
   skills_index?: string;
   /** Client-discovered AGENTS.md chain. */
   agents_md?: string;
-  /** `queue` (default) or `steer`. */
+  /** `queue` (default) or `stop_and_send`. */
   send_mode?: string;
 }

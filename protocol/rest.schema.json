@@ -15,8 +15,12 @@
     "ThreadEventAssistantMessage": { "$ref": "#/$defs/ThreadEventAssistantMessage" },
     "ThreadEventToolResult": { "$ref": "#/$defs/ThreadEventToolResult" },
     "ThreadEventCompaction": { "$ref": "#/$defs/ThreadEventCompaction" },
+    "ThreadEventSessionRestored": { "$ref": "#/$defs/ThreadEventSessionRestored" },
     "ThreadEventApprovalRequest": { "$ref": "#/$defs/ThreadEventApprovalRequest" },
     "ThreadEventApprovalDecision": { "$ref": "#/$defs/ThreadEventApprovalDecision" },
+    "ThreadQuestion": { "$ref": "#/$defs/ThreadQuestion" },
+    "ThreadEventQuestionRequest": { "$ref": "#/$defs/ThreadEventQuestionRequest" },
+    "ThreadEventQuestionAnswer": { "$ref": "#/$defs/ThreadEventQuestionAnswer" },
     "ThreadEventTurnError": { "$ref": "#/$defs/ThreadEventTurnError" },
     "ThreadEventChildSpawned": { "$ref": "#/$defs/ThreadEventChildSpawned" },
     "ThreadEventChildResult": { "$ref": "#/$defs/ThreadEventChildResult" },
@@ -49,9 +53,6 @@
     "EventRow": { "$ref": "#/$defs/EventRow" },
     "Agent": { "$ref": "#/$defs/Agent" },
     "ToolClass": { "$ref": "#/$defs/ToolClass" },
-    "AgentIntegration": { "$ref": "#/$defs/AgentIntegration" },
-    "IntegrationWarning": { "$ref": "#/$defs/IntegrationWarning" },
-    "AttachableIntegration": { "$ref": "#/$defs/AttachableIntegration" },
     "ConversationOwner": { "$ref": "#/$defs/ConversationOwner" },
     "ConversationAgent": { "$ref": "#/$defs/ConversationAgent" },
     "ConversationThread": { "$ref": "#/$defs/ConversationThread" },
@@ -77,9 +78,15 @@
     "AccessTeam": { "$ref": "#/$defs/AccessTeam" },
     "AppFunction": { "$ref": "#/$defs/AppFunction" },
     "AppParam": { "$ref": "#/$defs/AppParam" },
+    "MemberConnection": { "$ref": "#/$defs/MemberConnection" },
+    "WorkProfile": { "$ref": "#/$defs/WorkProfile" },
+    "AdminProfileRow": { "$ref": "#/$defs/AdminProfileRow" },
+    "HarnessCapabilities": { "$ref": "#/$defs/HarnessCapabilities" },
+    "HarnessRow": { "$ref": "#/$defs/HarnessRow" },
+    "AdminIntegrationRow": { "$ref": "#/$defs/AdminIntegrationRow" },
+    "AdminLLMProviderRow": { "$ref": "#/$defs/AdminLLMProviderRow" },
+    "AdminLLMModelRouteRow": { "$ref": "#/$defs/AdminLLMModelRouteRow" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
-    "LoginRequest": { "$ref": "#/$defs/LoginRequest" },
-    "LoginResponse": { "$ref": "#/$defs/LoginResponse" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
     "CreatePairingTokenRequest": { "$ref": "#/$defs/CreatePairingTokenRequest" },
@@ -116,8 +123,11 @@
         { "$ref": "#/$defs/ThreadEventAssistantMessage" },
         { "$ref": "#/$defs/ThreadEventToolResult" },
         { "$ref": "#/$defs/ThreadEventCompaction" },
+        { "$ref": "#/$defs/ThreadEventSessionRestored" },
         { "$ref": "#/$defs/ThreadEventApprovalRequest" },
         { "$ref": "#/$defs/ThreadEventApprovalDecision" },
+        { "$ref": "#/$defs/ThreadEventQuestionRequest" },
+        { "$ref": "#/$defs/ThreadEventQuestionAnswer" },
         { "$ref": "#/$defs/ThreadEventTurnError" },
         { "$ref": "#/$defs/ThreadEventChildSpawned" },
         { "$ref": "#/$defs/ThreadEventChildResult" },
@@ -142,7 +152,7 @@
         },
         "mode": {
           "type": "string",
-          "description": "Omitted when absent. `steer` or `queue`."
+          "description": "Omitted when absent. `queue` or `stop_and_send`."
         }
       }
     },
@@ -165,7 +175,7 @@
         "step": { "type": "integer", "minimum": 0 },
         "blocks": { "type": "array", "items": { "$ref": "#/$defs/Block" } },
         "usage": { "$ref": "#/$defs/UsagePayload" },
-        "model": { "type": "string" },
+        "model": { "type": "string", "description": "Provider model label, or an empty string if unavailable." },
         "attachments": {
           "type": "array",
           "items": { "$ref": "#/$defs/MessageAttachment" },
@@ -237,7 +247,20 @@
           "type": "string",
           "description": "Omitted when absent."
         },
+        "reason": {
+          "type": "string",
+          "description": "Omitted when absent. E.g. `session_restored` when a replacement Session was seeded from the transcript."
+        },
         "usage": { "$ref": "#/$defs/UsagePayload" }
+      }
+    },
+    "ThreadEventSessionRestored": {
+      "type": "object",
+      "required": ["type", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "session_restored" },
+        "summary": { "type": "string" }
       }
     },
     "ThreadEventApprovalRequest": {
@@ -249,6 +272,7 @@
         "call_id": { "type": "string" },
         "name": { "type": "string" },
         "arguments": { "type": "string" },
+        "asked_by": { "type": "string" },
         "judge": {
           "$ref": "#/$defs/JudgeVerdict",
           "description": "Omitted when absent. The approval judge did not run."
@@ -271,6 +295,37 @@
           "type": "boolean",
           "description": "Omitted when false. Present and true when nobody was waiting for the decision."
         }
+      }
+    },
+    "ThreadQuestion": {
+      "type": "object",
+      "required": ["question", "choices", "multiple"],
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string" },
+        "choices": { "type": "array", "items": { "type": "string" } },
+        "multiple": { "type": "boolean" }
+      }
+    },
+    "ThreadEventQuestionRequest": {
+      "type": "object",
+      "required": ["type", "request_id", "questions"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "question_request" },
+        "request_id": { "type": "string", "format": "uuid" },
+        "questions": { "type": "array", "items": { "$ref": "#/$defs/ThreadQuestion" } },
+        "asked_by": { "type": "string" }
+      }
+    },
+    "ThreadEventQuestionAnswer": {
+      "type": "object",
+      "required": ["type", "request_id", "answers"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "question_answer" },
+        "request_id": { "type": "string", "format": "uuid" },
+        "answers": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
       }
     },
     "ThreadEventTurnError": {
@@ -803,7 +858,7 @@
         },
         "blocked": {
           "type": "boolean",
-          "description": "A tool call waits for the user's approval. Always serialized; `#[serde(default)]`."
+          "description": "The chat is waiting for an approval or an answer. Always serialized; `#[serde(default)]`."
         },
         "last_activity_at": {
           "$ref": "#/$defs/DateTime",
@@ -889,7 +944,18 @@
         "status": {
           "description": "Always serialized. null before the thread's first run.",
           "type": ["string", "null"]
-        }
+        },
+        "run_id": { "$ref": "#/$defs/Uuid" },
+        "role": { "type": "string" },
+        "mode": { "type": "string" },
+        "run_status": { "type": "string" },
+        "child_chat_id": { "$ref": "#/$defs/Uuid" },
+        "prompt": { "type": "string" },
+        "result_summary": { "type": "string" },
+        "error_message": { "type": "string" },
+        "started_at": { "$ref": "#/$defs/DateTime" },
+        "finished_at": { "$ref": "#/$defs/DateTime" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "EventRow": {
@@ -916,47 +982,10 @@
       "type": "string",
       "enum": ["read", "write", "admin"]
     },
-    "AgentIntegration": {
-      "description": "One entry of an agent's Integration list.",
-      "type": "object",
-      "required": ["slug", "ceiling"],
-      "additionalProperties": false,
-      "properties": {
-        "slug": { "type": "string" },
-        "ceiling": { "$ref": "#/$defs/ToolClass" }
-      }
-    },
-    "IntegrationWarning": {
-      "description": "One subject (every member, a team or one member) the agent gives more of an Integration than the Integration's audience grants them.",
-      "type": "object",
-      "required": ["integration", "subject", "subject_id", "subject_label", "ceiling", "granted"],
-      "additionalProperties": false,
-      "properties": {
-        "integration": { "type": "string" },
-        "subject": { "type": "string", "enum": ["org", "team", "member"] },
-        "subject_id": { "type": ["string", "null"] },
-        "subject_label": { "type": "string" },
-        "ceiling": { "$ref": "#/$defs/ToolClass" },
-        "granted": { "anyOf": [{ "$ref": "#/$defs/ToolClass" }, { "type": "null" }] }
-      }
-    },
-    "AttachableIntegration": {
-      "description": "An Integration the member may add to an agent they manage, with the highest class they may give.",
-      "type": "object",
-      "required": ["slug", "title", "summary", "enabled", "ceiling"],
-      "additionalProperties": false,
-      "properties": {
-        "slug": { "type": "string" },
-        "title": { "type": "string" },
-        "summary": { "type": "string" },
-        "enabled": { "type": "boolean" },
-        "ceiling": { "$ref": "#/$defs/ToolClass" }
-      }
-    },
     "Agent": {
       "description": "One persistent agent as its viewers see it: the `agent_list` frame row and the body of the agent reads and writes.",
       "type": "object",
-      "required": ["id", "org_id", "owner_user_id", "owner_label", "owner_email", "owner_avatar_url", "name", "description", "model", "model_alias", "tools", "tools_mode", "generative_ui", "visibility", "resources", "status", "is_personal", "can_manage", "team_ids", "integrations", "integration_warnings", "deleted_at", "purge_after", "created_at", "updated_at"],
+      "required": ["id", "org_id", "owner_user_id", "owner_label", "owner_email", "owner_avatar_url", "name", "description", "model", "model_alias", "tools", "tools_mode", "generative_ui", "visibility", "resources", "status", "is_personal", "can_manage", "team_ids", "deleted_at", "purge_after", "created_at", "updated_at"],
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
@@ -977,17 +1006,7 @@
         "status": { "type": "string", "enum": ["active", "archived", "deleting", "deleted"] },
         "is_personal": { "type": "boolean", "description": "The user's personal agent: always private, never deleted." },
         "can_manage": { "type": "boolean", "description": "The viewer manages this agent: the owner, an admin, or an `edit` entry. False on rows built for the whole org." },
-        "team_ids": { "type": "array", "items": { "type": "string" }, "description": "Teams granted this agent, at any level: the audience the Integration warnings read." },
-        "integrations": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/AgentIntegration" },
-          "description": "The Integrations the agent's Turns see, each with its class ceiling. Integrations are never implied by `tools_mode`."
-        },
-        "integration_warnings": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/IntegrationWarning" },
-          "description": "Where the agent gives someone more of an Integration than the Integration's audience grants them."
-        },
+        "team_ids": { "type": "array", "items": { "type": "string" }, "description": "Teams granted this agent, at any level." },
         "deleted_at": { "type": ["string", "null"], "format": "date-time" },
         "purge_after": { "type": ["string", "null"], "format": "date-time" },
         "created_at": { "$ref": "#/$defs/DateTime" },
@@ -1001,7 +1020,8 @@
       "properties": {
         "id": {"$ref": "#/$defs/Uuid"},
         "email": {"type": "string"},
-        "display_name": {"type": ["string", "null"]}
+        "display_name": {"type": ["string", "null"]},
+        "avatar_url": {"type": ["string", "null"]}
       }
     },
     "ConversationAgent": {
@@ -1009,7 +1029,7 @@
       "required": ["id", "name"],
       "additionalProperties": false,
       "properties": {
-        "id": {"$ref": "#/$defs/Uuid"},
+        "id": {"type": "string"},
         "name": {"type": "string"}
       }
     },
@@ -1054,7 +1074,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {"$ref": "#/$defs/Uuid"},
-        "agent_id": {"$ref": "#/$defs/Uuid"},
+        "agent_id": {"type": ["string", "null"], "format": "uuid"},
         "agent_name": {"type": "string"},
         "trigger": {"type": "string"},
         "status": {"type": "string"},
@@ -1126,7 +1146,9 @@
       "properties": {
         "internal": { "type": "boolean", "description": "The Run belongs to a background Thread visible in admin Activity." },
         "id": { "$ref": "#/$defs/Uuid" },
-        "agent_id": { "$ref": "#/$defs/Uuid" },
+        "agent_id": { "type": ["string", "null"], "format": "uuid" },
+        "chat_id": { "type": ["string", "null"], "format": "uuid" },
+        "kagent_agent": { "type": ["string", "null"] },
         "user_id": { "type": ["string", "null"], "format": "uuid" },
         "thread_id": { "type": ["string", "null"], "format": "uuid" },
         "routine_id": { "type": ["string", "null"], "format": "uuid" },
@@ -1181,6 +1203,8 @@
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "agent_id": { "$ref": "#/$defs/Uuid" },
+        "owner_user_id": { "type": ["string", "null"], "format": "uuid" },
+        "delivery_chat_id": { "type": ["string", "null"], "format": "uuid" },
         "created_by_user_id": { "type": ["string", "null"], "format": "uuid" },
         "name": { "type": "string" },
         "kind": { "type": "string", "enum": ["cron", "once"] },
@@ -1194,7 +1218,11 @@
           "enum": ["thread", "new_chat"],
           "description": "Where a run's send_message lands: `thread` appends to the routine's one conversation per user; `new_chat` opens a conversation per message."
         },
+        "schedule_managed_by": { "const": "kagent" },
         "enabled": { "type": "boolean" },
+        "consecutive_failures": { "type": "integer", "minimum": 0 },
+        "last_failure_at": { "type": ["string", "null"], "format": "date-time" },
+        "auto_paused_at": { "type": ["string", "null"], "format": "date-time" },
         "next_run_at": { "type": ["string", "null"], "format": "date-time" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" },
@@ -1305,6 +1333,8 @@
         "subject_kind": { "type": "string", "enum": ["org", "team", "user"] },
         "subject_id": { "type": ["string", "null"], "format": "uuid" },
         "subject_label": { "type": "string" },
+        "subject_email": { "type": ["string", "null"] },
+        "subject_avatar_url": { "type": ["string", "null"] },
         "level": { "type": "string", "enum": ["read", "edit"] }
       }
     },
@@ -1326,6 +1356,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "label": { "type": "string" },
+        "email": { "type": "string" },
         "avatar_url": { "type": ["string", "null"] }
       }
     },
@@ -1358,6 +1389,289 @@
         "can_edit": { "type": "boolean", "description": "The viewer manages this app: its owner, an admin, or an `edit` entry." },
         "version": { "type": "integer" },
         "functions": { "type": "array", "items": { "$ref": "#/$defs/AppFunction" } },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" },
+        "access_status": { "enum": ["ready", "needs_connection", "unavailable"] },
+        "missing_connections": { "type": "array", "items": { "type": "string" } },
+        "missing_tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "MemberConnection": {
+      "description": "One personal or org-managed Integration connection status for the signed-in Member.",
+      "type": "object",
+      "required": ["integration", "kind", "label", "mode", "required", "status", "ceiling", "tool_count", "oauth_configured"],
+      "additionalProperties": false,
+      "properties": {
+        "integration": { "type": "string" },
+        "kind": { "type": "string" },
+        "label": { "type": "string" },
+        "mode": { "enum": ["per_user_oauth", "shared"] },
+        "auth_method": { "enum": ["oauth_dcr", "oauth_static", "personal_token", "shared"] },
+        "icon_url": { "type": "string" },
+        "description": { "type": "string" },
+        "required": { "type": "boolean" },
+        "required_teams": { "type": "array", "items": { "type": "string" } },
+        "status": { "enum": ["connected", "not_connected", "expired", "error", "org_managed"] },
+        "account_label": { "type": "string" },
+        "last_error": { "type": "string" },
+        "connected_at": { "oneOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] },
+        "ceiling": { "type": "string" },
+        "tool_count": { "type": "integer", "minimum": 0 },
+        "allow_member_auth": { "type": "boolean" },
+        "static_oauth_required": { "type": "boolean" },
+        "oauth_configured": { "type": "boolean" }
+      }
+    },
+    "WorkProfile": {
+      "description": "Redacted member-facing Execution Profile available in Work pickers.",
+      "type": "object",
+      "required": ["id", "org_id", "slug", "label", "description", "harness_id", "model_route", "available_in_work", "is_default_thread", "is_default_routine", "revision", "created_at", "updated_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "slug": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "harness_id": { "$ref": "#/$defs/Uuid" },
+        "model_route": { "type": "string" },
+        "available_in_work": { "type": "boolean" },
+        "is_default_thread": { "type": "boolean" },
+        "is_default_routine": { "type": "boolean" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminProfileRow": {
+      "description": "Full organization Execution Profile registry entry pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "slug",
+        "label",
+        "description",
+        "harness_id",
+        "model_route",
+        "system_prompt",
+        "mcp_policy",
+        "egress_profile",
+        "subagent_policy",
+        "allowed_roles",
+        "available_in_work",
+        "is_default_thread",
+        "is_default_routine",
+        "revision",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "slug": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "harness_id": { "$ref": "#/$defs/Uuid" },
+        "model_route": { "type": "string" },
+        "system_prompt": { "type": "string" },
+        "mcp_policy": { "type": "object" },
+        "egress_profile": { "type": "object" },
+        "hooks_config": { "anyOf": [{ "type": "object" }, { "type": "array" }, { "type": "null" }] },
+        "subagent_policy": { "type": "object" },
+        "allowed_roles": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "available_in_work": { "type": "boolean" },
+        "is_default_thread": { "type": "boolean" },
+        "is_default_routine": { "type": "boolean" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminIntegrationRow": {
+      "description": "Organization integration instance (including shared connections, Member Auth policy, tool curation, and probe status) pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "org_id",
+        "name",
+        "kind",
+        "label",
+        "mode",
+        "url",
+        "enabled",
+        "config",
+        "tool_curation",
+        "discovered_tools",
+        "shared_connections",
+        "member_auth",
+        "last_probe_status",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string" },
+        "kind": { "type": "string" },
+        "label": { "type": "string" },
+        "mode": { "type": "string" },
+        "url": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "config": { "type": "object" },
+        "oauth_config": { "type": "object" },
+        "audience_mode": { "type": "string" },
+        "audience_ceiling": { "type": "string" },
+        "team_grants": { "type": "object" },
+        "tool_curation": { "type": "object" },
+        "discovered_tools": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "secret_keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "shared_connections": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "member_auth": { "type": "object" },
+        "allow_member_auth": { "type": "boolean" },
+        "supported_member_auth_modes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "auth_summary": { "type": "string" },
+        "last_probe_status": { "type": "string" },
+        "last_probe_error": { "type": "string" },
+        "last_probed_at": { "type": ["string", "null"], "format": "date-time" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminLLMProviderRow": {
+      "description": "Sanitized Hosted LLM Gateway upstream provider metadata pushed to Control Center admins (never includes API keys).",
+      "type": "object",
+      "required": ["id", "org_id", "provider", "protocol", "base_url", "has_key", "created_at", "updated_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "provider": { "type": "string" },
+        "protocol": { "type": "string" },
+        "base_url": { "type": "string" },
+        "has_key": { "type": "boolean" },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "AdminLLMModelRouteRow": {
+      "description": "Hosted LLM Gateway model route configuration pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "org_id",
+        "model",
+        "alias",
+        "upstream_model",
+        "provider",
+        "enabled",
+        "context_window",
+        "price_per_mtok_in_usd",
+        "price_per_mtok_out_usd",
+        "reasoning",
+        "modalities"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "model": { "type": "string" },
+        "original_model": { "type": "string" },
+        "alias": { "type": "string" },
+        "upstream_model": { "type": "string" },
+        "provider": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "context_window": { "type": "integer" },
+        "price_per_mtok_in_usd": { "type": "number" },
+        "price_per_mtok_out_usd": { "type": "number" },
+        "monthly_spend_limit_usd": { "type": ["number", "null"] },
+        "reasoning": { "type": "boolean" },
+        "modalities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "max_output_tokens": { "type": ["integer", "null"] },
+        "temperature": { "type": ["number", "null"] }
+      }
+    },
+    "HarnessCapabilities": {
+      "description": "Discovered runtime capabilities cached for a Substrate Harness.",
+      "type": "object",
+      "required": ["supports_thinking", "supports_compaction", "supports_steering", "supports_approvals", "supports_ask_user", "supports_subagents"],
+      "additionalProperties": false,
+      "properties": {
+        "harness_id": { "type": "string" },
+        "harness_version": { "type": "string" },
+        "supports_thinking": { "type": "boolean" },
+        "supports_compaction": { "type": "boolean" },
+        "compaction_command": { "type": "string" },
+        "supports_steering": { "type": "boolean" },
+        "supports_approvals": { "type": "boolean" },
+        "supports_ask_user": { "type": "boolean" },
+        "supports_subagents": { "type": "boolean" },
+        "context_window_tokens": { "type": "integer" },
+        "supported_protocols": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "HarnessRow": {
+      "description": "Containerized Substrate Harness registry entry pushed to Control Center admins.",
+      "type": "object",
+      "required": [
+        "id",
+        "slug",
+        "label",
+        "description",
+        "image_ref",
+        "capabilities",
+        "default_cpu_millicores",
+        "default_memory_bytes",
+        "snapshot_fidelity",
+        "wakeup_probe_port",
+        "wakeup_probe_path",
+        "worker_pool",
+        "idle_timeout_seconds",
+        "default_env",
+        "builtin",
+        "enabled",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "anyOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
+        "slug": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "image_ref": { "type": "string" },
+        "capabilities": { "$ref": "#/$defs/HarnessCapabilities" },
+        "default_cpu_millicores": { "type": "integer" },
+        "default_memory_bytes": { "type": "integer" },
+        "snapshot_fidelity": { "type": "string" },
+        "wakeup_probe_port": { "type": "integer" },
+        "wakeup_probe_path": { "type": "string" },
+        "worker_pool": { "type": "string" },
+        "idle_timeout_seconds": { "type": "integer" },
+        "default_env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "builtin": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }
@@ -1403,26 +1717,6 @@
           "type": "boolean",
           "description": "The first-run guide was dismissed. Always serialized; `#[serde(default)]`."
         }
-      }
-    },
-    "LoginRequest": {
-      "description": "`POST /api/v1/auth/login` body.",
-      "type": "object",
-      "required": ["email", "password"],
-      "additionalProperties": false,
-      "properties": {
-        "email": { "type": "string" },
-        "password": { "type": "string" }
-      }
-    },
-    "LoginResponse": {
-      "description": "`POST /api/v1/auth/login` answer.",
-      "type": "object",
-      "required": ["token", "user"],
-      "additionalProperties": false,
-      "properties": {
-        "token": { "type": "string" },
-        "user": { "$ref": "#/$defs/UserInfo" }
       }
     },
     "PairRequest": {
@@ -1479,7 +1773,7 @@
       }
     },
     "CreateChatRequest": {
-      "description": "`POST /api/v1/chats` body.",
+      "description": "`POST /api/v1/threads` body.",
       "type": "object",
       "required": [],
       "additionalProperties": false,
@@ -1489,7 +1783,7 @@
       }
     },
     "UpdateChatRequest": {
-      "description": "`PATCH /api/v1/chats/{id}` body. Only present fields change.",
+      "description": "`PATCH /api/v1/threads/{id}` body. Only present fields change.",
       "type": "object",
       "required": [],
       "additionalProperties": false,
@@ -1550,11 +1844,15 @@
       }
     },
     "ChatCompletionRequest": {
-      "description": "`POST /api/v1/gateway/chat` body. The in-app turn submission.",
+      "description": "`POST /api/v1/threads/{id}/turns` body. The in-app turn submission.",
       "type": "object",
       "required": ["chat_id", "model", "messages", "client_tools"],
       "additionalProperties": false,
       "properties": {
+        "kagent_agent_uid": {
+          "$ref": "#/$defs/Uuid",
+          "description": "Registry selection for a new personal Thread. Omitted when unset."
+        },
         "user_message_id": {
           "$ref": "#/$defs/Uuid",
           "description": "Stable identity for the committed user-message echo. Omitted when unset."
@@ -1592,7 +1890,7 @@
         },
         "send_mode": {
           "type": "string",
-          "description": "`queue` (default) or `steer`. Omitted when unset."
+          "description": "`queue` (default) or `stop_and_send`. Omitted when unset."
         }
       }
     }

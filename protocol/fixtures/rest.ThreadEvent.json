@@ -17,7 +17,7 @@
       }
     ],
     "queued": true,
-    "mode": "steer"
+    "mode": "stop_and_send"
   },
   {
     "type": "system_message",
@@ -112,11 +112,16 @@
     "tokens_before": 90000,
     "keep_last": 20,
     "model": "gpt-5",
+    "reason": "manual",
     "usage": {
       "tokens_in": 90000,
       "tokens_out": 800,
       "cost_usd": 0.12
     }
+  },
+  {
+    "type": "session_restored",
+    "summary": "Session was restored from transcript"
   },
   {
     "type": "approval_request",
@@ -206,5 +211,19 @@
   {
     "type": "child_closed",
     "thread_id": "018f0b7c-0000-7000-8000-000000000001"
+  },
+  {
+    "type": "question_request",
+    "request_id": "018f0b7c-0000-7000-8000-000000000002",
+    "questions": [
+      { "question": "What should we call it?", "choices": [], "multiple": false },
+      { "question": "Which options?", "choices": ["A", "B"], "multiple": true }
+    ],
+    "asked_by": "researcher"
+  },
+  {
+    "type": "question_answer",
+    "request_id": "018f0b7c-0000-7000-8000-000000000002",
+    "answers": [["Example"], ["A", "B"]]
   }
 ]

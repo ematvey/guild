@@ -1,15 +1,16 @@
 {
   "model_roots": [
-    "crates/protocol/src"
+    "client/crates/protocol/src"
   ],
   "concepts": [
     {
       "id": "ws-frame",
       "definition": "One message on the member or machine WebSocket, tagged by type.",
-      "canonical": "crates/protocol/src/ws.rs",
+      "canonical": "client/crates/protocol/src/ws.rs",
       "types": [
         "WsClientMsg",
-        "WsServerMsg"
+        "WsServerMsg",
+        "AssistantOption"
       ],
       "aliases": [
         "ws_message",
@@ -17,12 +18,8 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/ws.rs",
+          "where": "client/crates/protocol/src/ws.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/hub/protocol.ts",
-          "role": "domain"
         },
         {
           "where": "packages/wire/src/types.ts",
@@ -33,25 +30,15 @@
           "role": "wire"
         },
         {
-          "where": "apps/desktop/src/lib/socket-client.ts",
+          "where": "client/src/lib/socket-client.ts",
           "role": "ui"
         }
       ],
       "translations": [
         {
           "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/hub/protocol.ts"
-        },
-        {
-          "from": "domain",
-          "to": "wire",
-          "at": "apps/server/src/hub/protocol.ts"
-        },
-        {
-          "from": "wire",
           "to": "ui",
-          "at": "apps/desktop/src/lib/socket-client.ts"
+          "at": "client/src/lib/socket-client.ts"
         }
       ]
     },
@@ -83,7 +70,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/tests/fixtures.rs",
+          "where": "client/crates/protocol/tests/fixtures.rs",
           "role": "wire"
         }
       ],
@@ -92,7 +79,7 @@
     {
       "id": "rpc-envelope",
       "definition": "A JSON-RPC request, response or event on the engine's stdio and local daemon socket.",
-      "canonical": "crates/protocol/src/rpc.rs",
+      "canonical": "client/crates/protocol/src/rpc.rs",
       "types": [
         "Request",
         "Response",
@@ -106,15 +93,15 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/rpc.rs",
+          "where": "client/crates/protocol/src/rpc.rs",
           "role": "wire"
         },
         {
-          "where": "crates/app-server/src/jsonrpc_loop.rs",
+          "where": "client/crates/app-server/src/jsonrpc_loop.rs",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/lib/machine-rpc.ts",
+          "where": "client/src/lib/machine-rpc.ts",
           "role": "ui"
         },
         {
@@ -142,7 +129,7 @@
         {
           "from": "wire",
           "to": "domain",
-          "at": "crates/app-server/src/jsonrpc_loop.rs"
+          "at": "client/crates/app-server/src/jsonrpc_loop.rs"
         },
         {
           "from": "wire",
@@ -154,7 +141,7 @@
     {
       "id": "tool-call",
       "definition": "One model-requested tool invocation and its result.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "ToolCall",
         "ToolSpec",
@@ -164,35 +151,26 @@
       "aliases": [],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
-          "where": "crates/guild-core/src/tools/mod.rs",
+          "where": "client/crates/guild-core/src/tools/mod.rs",
           "role": "domain"
-        },
-        {
-          "where": "apps/server/src/machines/dispatch.ts",
-          "role": "db"
         }
       ],
       "translations": [
         {
           "from": "domain",
           "to": "wire",
-          "at": "crates/guild-core/src/tools/mod.rs"
-        },
-        {
-          "from": "wire",
-          "to": "db",
-          "at": "apps/server/src/machines/dispatch.ts"
+          "at": "client/crates/guild-core/src/tools/mod.rs"
         }
       ]
     },
     {
       "id": "registry-bundle",
       "definition": "A signed archive of skills or integrations published to the org registry.",
-      "canonical": "crates/protocol/src/registry.rs",
+      "canonical": "client/crates/protocol/src/registry.rs",
       "types": [
         "BundleManifest",
         "ManifestError",
@@ -210,30 +188,16 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/registry.rs",
+          "where": "client/crates/protocol/src/registry.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/bundle.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/registry-manifest.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/platform/bundle.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "message",
       "definition": "One chat message in the legacy completions shape, with role and content.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "Message",
         "MessageAudio"
@@ -241,56 +205,36 @@
       "aliases": [],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/provider/openai.ts",
-          "role": "domain"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/platform/provider/openai.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "usage",
       "definition": "Token counts and cost for one model request.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "UsagePayload"
       ],
       "aliases": [],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
-          "where": "apps/server/src/platform/usage.ts",
-          "role": "db"
-        },
-        {
-          "where": "apps/desktop/src/lib/thread-events.ts",
+          "where": "client/src/lib/thread-events.ts",
           "role": "ui"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "db",
-          "at": "apps/server/src/platform/usage.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "model-request",
       "definition": "One request to a model through the org gateway, and its streamed answer.",
-      "canonical": "crates/protocol/src/api.rs",
+      "canonical": "client/crates/protocol/src/api.rs",
       "types": [
         "ChatCompletionRequest",
         "StreamEvent"
@@ -300,30 +244,11 @@
       ],
       "representations": [
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
-        },
-        {
-          "where": "apps/server/src/platform/provider/openai.ts",
-          "role": "domain"
-        },
-        {
-          "where": "apps/server/src/platform/provider/anthropic.ts",
-          "role": "db"
         }
       ],
-      "translations": [
-        {
-          "from": "wire",
-          "to": "domain",
-          "at": "apps/server/src/platform/provider/openai.ts"
-        },
-        {
-          "from": "domain",
-          "to": "db",
-          "at": "apps/server/src/platform/provider/anthropic.ts"
-        }
-      ]
+      "translations": []
     },
     {
       "id": "rest-dto",
@@ -331,6 +256,7 @@
       "canonical": "protocol/rest.schema.json",
       "types": [
         "ThreadEvent",
+        "ThreadQuestion",
         "Block",
         "Message",
         "MessageAudio",
@@ -348,7 +274,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/src/api.rs",
+          "where": "client/crates/protocol/src/api.rs",
           "role": "wire"
         },
         {
@@ -364,7 +290,7 @@
           "role": "wire"
         },
         {
-          "where": "crates/protocol/tests/fixtures.rs",
+          "where": "client/crates/protocol/tests/fixtures.rs",
           "role": "wire"
         }
       ],
@@ -373,12 +299,13 @@
   ],
   "no_concept": [
     {
-      "where": "crates/protocol/src/lib.rs",
+      "where": "client/crates/protocol/src/lib.rs",
       "reason": "barrel"
     }
   ],
   "shared_canonical": [
-    "crates/protocol/src/api.rs"
+    "client/crates/protocol/src/api.rs",
+    "client/crates/protocol/src/ws.rs"
   ],
   "attaches": []
 }

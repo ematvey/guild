@@ -2,13 +2,13 @@
 
 This research note concerns the existing Agent Workspace and Thread concepts. [Domain](domain/001-domain.md) and [Execution](domain/003-execution.md) define their current rules. Design recommendations below are proposals, not implemented behavior. The note introduces no runtime concept, type or dependency.
 
-## Current Guild behavior
+## Historical Guild workspace baseline
 
-An Agent has one Workspace. [Workspace resolution](../apps/server/src/agents/workspace.ts) keys its sandbox and directory by Org and Agent, not Thread. Two Threads using the same Agent therefore reach the same files. [Spawn](../apps/server/src/agents/subagents.ts) creates a child Thread in the parent Agent’s Workspace. The worker shares that Agent’s permissions and has its own transcript.
+In the pre-kagent workspace design studied here, an Agent had one Workspace keyed by Org and Agent rather than by Thread, so two Threads using the same Agent reached the same files. Spawning a subagent created a child Thread in the parent Agent’s Workspace, sharing that Agent’s permissions with its own transcript.
 
-[Workspace configuration](../apps/server/src/agents/workspace-config.ts) reads `AGENTS.md` and `MEMORY.md` from that directory, and [Turn tool composition](../apps/server/src/harness/turn-tools.ts) loads them for the Thread’s Agent. File and shell tools can write the Workspace when allowed. A worker is not inherently restricted to read-only memory.
+Workspace configuration read `AGENTS.md` and `MEMORY.md` from that directory for the Thread’s Agent, and file and shell tools could write the Workspace when allowed. A worker was not inherently restricted to read-only memory.
 
-The [conflict journal](../apps/server/src/agents/conflict.ts) records observed writes and warns overlapping concurrent Turns to re-read. Its hook never blocks a write, and shell-path detection is best-effort. It is a coordination aid, not locking, isolated copies, compare-and-swap or prevention of lost updates. Sharing a directory does not establish safe concurrent editing.
+The conflict journal recorded observed writes and warned overlapping concurrent Turns to re-read. Its hook never blocked a write, and shell-path detection was best-effort. It was a coordination aid, not locking, isolated copies, compare-and-swap or prevention of lost updates. Sharing a directory did not establish safe concurrent editing.
 
 ## Primary-source comparisons
 

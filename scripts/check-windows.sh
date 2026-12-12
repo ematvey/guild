@@ -3,7 +3,7 @@
 # helpers called from ungated code only break on this target.
 # Exit 2 means SKIP: the target is not installed on this host.
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../client"
 TARGET=x86_64-pc-windows-gnu
 if ! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
   echo "SKIP: rustup target $TARGET is not installed"
