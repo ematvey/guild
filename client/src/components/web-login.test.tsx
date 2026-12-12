@@ -14,6 +14,9 @@ describe("readSsoError", () => {
   it("maps known SSO error codes to actionable guidance", () => {
     expect(readSsoError("?error=missing_refresh_token", "")).toContain("offline_access");
     expect(readSsoError("", "#error=invalid_id_token")).toContain("ID token");
+    expect(readSsoError("?error=account_deactivated", "")).toBe(
+      "Your account has been deactivated by your organization.",
+    );
     expect(readSsoError("", "")).toBeNull();
   });
 });
@@ -40,5 +43,80 @@ describe("WebLogin", () => {
     expect(screen.queryByPlaceholderText("Password")).toBeNull();
     expect(screen.queryByPlaceholderText("Email")).toBeNull();
     expect(screen.queryByText(/keycloak/i)).toBeNull();
+  });
+
+  it("renders a single named provider button when one non-generic provider is configured", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          org_id: "org-1",
+          providers: [
+            {
+              id: "p1",
+              slug: "okta",
+              name: "Okta",
+              protocol: "oidc",
+              is_default: true,
+              login_url: "/api/v1/auth/oidc/login?provider=okta",
+            },
+          ],
+        }),
+      ),
+    );
+    render(<WebLogin />);
+    expect(await screen.findByRole("button", { name: "Continue with Okta" })).toBeTruthy();
+  });
+
+  it("renders primary default provider and secondary OIDC/SAML buttons with protocol badges", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          org_id: "org-1",
+          providers: [
+            {
+              id: "p-saml",
+              slug: "entra-saml",
+              name: "Microsoft Entra ID",
+              protocol: "saml",
+              is_default: false,
+            },
+            {
+              id: "p-oidc",
+              slug: "okta",
+              name: "Okta",
+              protocol: "oidc",
+              is_default: true,
+            },
+          ],
+        }),
+      ),
+    );
+    render(<WebLogin />);
+    await screen.findByRole("button", { name: /Continue with Okta/i });
+    const buttons = screen.getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    // Default provider comes first
+    expect(buttons[0].textContent).toContain("Continue with Okta");
+    expect(buttons[0].textContent).toContain("OIDC");
+    expect(buttons[1].textContent).toContain("Continue with Microsoft Entra ID");
+    expect(buttons[1].textContent).toContain("SAML");
+  });
+
+  it("falls back to /api/v1/auth/oidc/status when /api/v1/auth/providers returns 404", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/providers")) {
+        return new Response("not found", { status: 404 });
+      }
+      if (url.includes("/api/v1/auth/oidc/status")) {
+        return Response.json({ configured: true, org_id: "org-legacy" });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<WebLogin />);
+    expect(await screen.findByRole("button", { name: "Continue with SSO" })).toBeTruthy();
   });
 });

@@ -179,3 +179,33 @@ func TestParseAccessTokenClaims(t *testing.T) {
 		t.Fatalf("expected nil for expired access token, got %v", got)
 	}
 }
+
+func TestExtractBoolClaimWithPresenceDoesNotFallThroughFalse(t *testing.T) {
+	userinfo := map[string]any{"email": "a@example.com", "email_verified": false}
+	idToken := map[string]any{"email": "a@example.com", "email_verified": true}
+
+	val, present := ExtractBoolClaimWithPresence("email_verified", userinfo, idToken)
+	if !present || val {
+		t.Fatalf("expected (false, true) without falling through to id_token, got (%v, %v)", val, present)
+	}
+
+	// When userinfo omits email_verified, falls through to id_token.
+	userinfoNoKey := map[string]any{"email": "a@example.com"}
+	val, present = ExtractBoolClaimWithPresence("email_verified", userinfoNoKey, idToken)
+	if !present || !val {
+		t.Fatalf("expected (true, true) from id_token when userinfo omits key, got (%v, %v)", val, present)
+	}
+
+	// Non-boolean value in first source is treated as present+false (no fallthrough).
+	userinfoStr := map[string]any{"email_verified": "false"}
+	val, present = ExtractBoolClaimWithPresence("email_verified", userinfoStr, idToken)
+	if !present || val {
+		t.Fatalf("expected (false, true) for non-bool claim in first source, got (%v, %v)", val, present)
+	}
+
+	// ExtractStringClaimWithSource returns the exact winning source map.
+	gotEmail, src := ExtractStringClaimWithSource("", "email", userinfoNoKey, idToken)
+	if gotEmail != "a@example.com" || &src == nil || src["email_verified"] != nil {
+		t.Fatalf("expected email from userinfoNoKey, got email=%q src=%v", gotEmail, src)
+	}
+}

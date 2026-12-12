@@ -3265,8 +3265,35 @@ func derefStr(p *string) string {
 	return *p
 }
 
+// IsUserDeactivated reports whether userID refers to a persisted Guild user whose
+// account has been deactivated (users.active = false).
+func (s *Store) IsUserDeactivated(ctx context.Context, orgID, userID string) (bool, error) {
+	userID = strings.TrimSpace(userID)
+	if !crypto.IsUUID(userID) {
+		return false, nil
+	}
+	var active bool
+	var err error
+	if crypto.IsUUID(strings.TrimSpace(orgID)) {
+		err = s.pool.QueryRow(ctx, `
+			SELECT active FROM users WHERE id = $1::uuid AND org_id = $2::uuid
+		`, userID, strings.TrimSpace(orgID)).Scan(&active)
+	} else {
+		err = s.pool.QueryRow(ctx, `
+			SELECT active FROM users WHERE id = $1::uuid
+		`, userID).Scan(&active)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !active, nil
+}
+
 // ResolveActorBinding resolves an active Substrate Actor binding by immutable actor_uid
-// (backed by a short-TTL in-RAM cache), rejecting unknown or revoked bindings.
+// (backed by a short-TTL in-RAM cache), rejecting unknown, revoked, or deactivated bindings.
 func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*CallerIdentity, error) {
 	actorUID = strings.TrimSpace(actorUID)
 	if actorUID == "" {
@@ -3290,6 +3317,7 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		userRole       string
 		bindingRoles   []string
 		userRoles      []string
+		userActive     bool
 		chatID         string
 		subagentRunID  string
 		profileID      string
@@ -3305,6 +3333,7 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		       COALESCE(u.role, ''),
 		       COALESCE(b.oidc_roles, '{}'),
 		       COALESCE(u.oidc_roles, '{}'),
+		       COALESCE(u.active, true),
 		       COALESCE(b.chat_id::text, ''),
 		       COALESCE(b.subagent_run_id::text, ''),
 		       COALESCE(b.profile_id::text, ''),
@@ -3317,7 +3346,7 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 		LIMIT 1
 	`, actorUID).Scan(
 		&orgID, &userID, &principalKind, &email, &bindingRole, &userRole,
-		&bindingRoles, &userRoles, &chatID, &subagentRunID, &profileID, &toolAllowlist, &toolDenylist,
+		&bindingRoles, &userRoles, &userActive, &chatID, &subagentRunID, &profileID, &toolAllowlist, &toolDenylist,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -3328,6 +3357,10 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 	}
 
 	isBot := strings.ToLower(strings.TrimSpace(principalKind)) != "human"
+	if !isBot && userID != "" && !userActive {
+		s.InvalidateActorBinding(actorUID)
+		return nil, errAccountDeactivated
+	}
 	var role string
 	var roles []string
 	var teams []string

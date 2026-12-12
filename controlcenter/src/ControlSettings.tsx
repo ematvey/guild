@@ -4,6 +4,7 @@ import { IntegrationsSection } from "./integrations/IntegrationsSection";
 import { LLMGatewaySection } from "./integrations/LLMGatewaySection";
 import { HarnessesSection } from "./runtime/HarnessesSection";
 import { ProfilesSection } from "./runtime/ProfilesSection";
+import IdentitySection from "./settings/IdentitySection";
 import TeamsSection from "./settings/TeamsSection";
 import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
@@ -78,6 +79,8 @@ function SettingsBody({
       return <UsersSection detail={detail} onDetailChange={onDetailChange} />;
     case "teams":
       return <TeamsSection detail={detail} onDetailChange={onDetailChange} />;
+    case "identity":
+      return <IdentitySection />;
     case "integrations":
       return <IntegrationsSection detail={detail} onDetailChange={onDetailChange} />;
     case "llm-gateway":

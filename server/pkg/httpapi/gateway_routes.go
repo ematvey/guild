@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -335,6 +336,11 @@ func resolvePublicAPIKeyCaller(
 	}
 	id, err := authStore.ValidateAPIKey(r.Context(), tok)
 	if err != nil {
+		var apiErr *auth.APIError
+		if errors.As(err, &apiErr) {
+			WriteError(w, apiErr.HTTPStatus(), apiErr.ErrorCode(), apiErr.Error())
+			return nil, true
+		}
 		WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid or revoked api key")
 		return nil, true
 	}

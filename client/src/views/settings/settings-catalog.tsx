@@ -1,4 +1,17 @@
-import { Bell, Building2, Cpu, Info, KeyRound, Palette, Plug, Sparkles, User, Users, UsersRound } from "lucide-react";
+import {
+  Bell,
+  Building2,
+  Cpu,
+  Info,
+  KeyRound,
+  Palette,
+  Plug,
+  ShieldCheck,
+  Sparkles,
+  User,
+  Users,
+  UsersRound,
+} from "lucide-react";
 import { isAdminSection, type SettingsSectionId as SectionId } from "./section-nav";
 
 export interface SectionDef {
@@ -26,5 +39,6 @@ export const SETTINGS_SECTIONS: SectionDef[] = (
     { id: "usage", label: "Usage", icon: <Sparkles className="size-4" />, group: "workspace" },
     { id: "users", label: "Users", icon: <Users className="size-4" />, group: "workspace" },
     { id: "teams", label: "Teams", icon: <UsersRound className="size-4" />, group: "workspace" },
+    { id: "identity", label: "Identity & Provisioning", icon: <ShieldCheck className="size-4" />, group: "workspace" },
   ] satisfies Omit<SectionDef, "admin">[]
 ).map((s) => ({ ...s, admin: isAdminSection(s.id) }));

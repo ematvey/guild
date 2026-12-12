@@ -28,6 +28,8 @@ interface TeamRow {
   id: string;
   name: string;
   member_count: number;
+  external_id?: string | null;
+  scim_managed?: boolean;
 }
 
 interface UserRow {
@@ -49,9 +51,14 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
         accessorKey: "name",
         header: "Team",
         cell: ({ row }) => (
-          <div className="flex items-center gap-3">
-            <UsersRound className="size-4 text-muted-foreground" />
+          <div className="flex items-center gap-2.5">
+            <UsersRound className="size-4 shrink-0 text-muted-foreground" />
             <span className="font-medium">{row.original.name}</span>
+            {row.original.scim_managed && (
+              <Badge variant="outline" className="text-[11px] font-normal">
+                SCIM
+              </Badge>
+            )}
           </div>
         ),
       },
@@ -99,12 +106,15 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Teams" description="Groups synchronized from your identity provider for shared access." />
+      <PageHeader
+        title="Teams"
+        description="Groups synchronized from your identity provider / SCIM directory for shared access."
+      />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          Identity provider groups own teams and team membership. Create, rename, or delete groups and manage members in
-          your identity provider.
+          Identity provider / SCIM groups own teams and team membership. Create, rename, or delete groups and manage
+          members in your identity provider.
         </span>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
@@ -118,7 +128,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             icon={UsersRound}
             title="No teams yet"
-            hint="Teams appear here automatically when members sign in with identity provider group claims."
+            hint="Teams appear here automatically when synced from SCIM or when members sign in with identity provider group claims."
           />
         }
       />
@@ -265,12 +275,24 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
 
   return (
     <div className="space-y-5">
-      <PageHeader title={team.name} back={{ label: "Teams", onClick: onBack }} />
+      <PageHeader
+        title={
+          <span className="flex flex-wrap items-center gap-2">
+            <span>{team.name}</span>
+            {team.scim_managed && (
+              <Badge variant="outline" className="text-xs font-normal">
+                SCIM
+              </Badge>
+            )}
+          </span>
+        }
+        back={{ label: "Teams", onClick: onBack }}
+      />
       <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0" />
         <span>
-          Membership for this team is owned by your identity provider. Add or remove members in the matching identity
-          provider group.
+          Membership for this team is owned by your identity provider / SCIM directory. Add or remove members in the
+          matching identity provider group.
         </span>
       </div>
 

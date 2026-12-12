@@ -204,7 +204,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       label: "Configuration",
       items: settings(["integrations", "llm-gateway"]),
     },
-    { label: "Organization", items: settings(["workspace", "users", "teams"]) },
+    { label: "Organization", items: settings(["workspace", "identity", "users", "teams"]) },
     {
       label: "Workspace",
       items: [

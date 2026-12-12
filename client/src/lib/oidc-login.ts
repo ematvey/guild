@@ -3,15 +3,47 @@ import { clientApiPath } from "./session";
 const NONCE_KEY = "guild.oidc.nonce";
 type LoginStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-export function beginOidcLogin(org: string, storage: LoginStorage = sessionStorage): string {
+export interface PublicAuthProvider {
+  id: string;
+  slug: string;
+  name: string;
+  protocol: "oidc" | "saml" | string;
+  is_default?: boolean;
+  login_url?: string;
+  metadata_url?: string;
+}
+
+function createNonce(storage: LoginStorage): string {
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
   storage.setItem(NONCE_KEY, nonce);
+  return nonce;
+}
+
+function controlReturnToParam(): string {
+  return import.meta.env.MODE === "control"
+    ? `&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`
+    : "";
+}
+
+export function beginOidcLogin(org: string, storage: LoginStorage = sessionStorage): string {
+  const nonce = createNonce(storage);
   const path = clientApiPath("/api/v1/auth/oidc/login");
-  const returnTo =
-    import.meta.env.MODE === "control"
-      ? `&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`
-      : "";
-  return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${returnTo}`;
+  return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${controlReturnToParam()}`;
+}
+
+export function beginProviderLogin(
+  provider: Pick<PublicAuthProvider, "slug" | "protocol">,
+  orgId?: string | null,
+  storage: LoginStorage = sessionStorage,
+): string {
+  const nonce = createNonce(storage);
+  const endpoint = provider.protocol === "saml" ? "/api/v1/auth/saml/login" : "/api/v1/auth/oidc/login";
+  const path = clientApiPath(endpoint);
+  const params: string[] = [];
+  if (orgId) params.push(`org_id=${encodeURIComponent(orgId)}`);
+  if (provider.slug) params.push(`provider=${encodeURIComponent(provider.slug)}`);
+  params.push(`nonce=${nonce}`);
+  return `${path}?${params.join("&")}${controlReturnToParam()}`;
 }
 
 /** Only a callback for this tab's pending login may replace its session. */

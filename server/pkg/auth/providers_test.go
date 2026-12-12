@@ -1,0 +1,583 @@
+package auth_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/testutil"
+)
+
+func generateTestCertPEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "Test Provider Cert"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestAuthProviderCRUDValidationAndSecretRedaction(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	store := auth.NewStore(pool)
+	orgID, err := store.EnsureDefaultOrg(ctx, "Providers Org")
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	masterKey, _ := crypto.MasterKeyBytes(strings.Repeat("cd", 32))
+	boolPtr := func(b bool) *bool { return &b }
+
+	// Validation rejections.
+	badCases := []auth.AuthProviderInput{
+		{Slug: "Bad_Slug!", Name: "Bad", Protocol: "oidc", Config: auth.AuthProviderConfig{OIDC: &auth.OIDCProviderConfig{Issuer: "https://idp.example.com", ClientID: "cid"}}},
+		{Slug: "-leading", Name: "Bad", Protocol: "oidc", Config: auth.AuthProviderConfig{OIDC: &auth.OIDCProviderConfig{Issuer: "https://idp.example.com", ClientID: "cid"}}},
+		{Slug: "non-https", Name: "Bad", Protocol: "oidc", Config: auth.AuthProviderConfig{OIDC: &auth.OIDCProviderConfig{Issuer: "http://idp.example.com", ClientID: "cid"}}},
+		{Slug: "bad-proto", Name: "Bad", Protocol: "ldap"},
+		{Slug: "bad-cert", Name: "Bad SAML", Protocol: "saml", Config: auth.AuthProviderConfig{SAML: &auth.SAMLProviderConfig{IDPEntityID: "https://idp.example.com", IDPSSOURL: "https://idp.example.com/sso", IDPCertificatePEM: "not-a-cert"}}},
+	}
+	for _, tc := range badCases {
+		if _, err := store.CreateAuthProvider(ctx, orgID, masterKey, tc); err == nil {
+			t.Fatalf("expected validation error for %+v", tc)
+		}
+	}
+
+	// Create first OIDC provider (default=true) with secret.
+	p1, err := store.CreateAuthProvider(ctx, orgID, masterKey, auth.AuthProviderInput{
+		Slug:         "okta-oidc",
+		Name:         "Okta OIDC",
+		Protocol:     auth.ProtocolOIDC,
+		IsDefault:    boolPtr(true),
+		ClientSecret: "super-secret-value-123",
+		Config: auth.AuthProviderConfig{OIDC: &auth.OIDCProviderConfig{
+			Issuer:      "https://acme.okta.com/oauth2/default/",
+			ClientID:    "okta-client-1",
+			GroupsClaim: "okta_groups",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateAuthProvider p1: %v", err)
+	}
+	if !p1.HasSecret || !p1.IsDefault || p1.Source != auth.ProviderSourceDB {
+		t.Fatalf("unexpected p1: %+v", p1)
+	}
+	if p1.Config.OIDC == nil || p1.Config.OIDC.Issuer != "https://acme.okta.com/oauth2/default" {
+		t.Fatalf("expected trailing slash trimmed on issuer, got %+v", p1.Config.OIDC)
+	}
+
+	// Secret must NEVER appear in serialized JSON.
+	rawJSON, err := json.Marshal(p1)
+	if err != nil {
+		t.Fatalf("marshal p1: %v", err)
+	}
+	if strings.Contains(string(rawJSON), "super-secret-value-123") || strings.Contains(string(rawJSON), "secret_enc") {
+		t.Fatalf("provider JSON leaked secret material: %s", rawJSON)
+	}
+
+	// Decrypt secret via Store method.
+	dec, err := store.DecryptProviderSecret(masterKey, p1.SecretEnc())
+	if err != nil || dec != "super-secret-value-123" {
+		t.Fatalf("DecryptProviderSecret: got %q err=%v", dec, err)
+	}
+
+	// Duplicate slug fails with 409.
+	if _, err := store.CreateAuthProvider(ctx, orgID, masterKey, auth.AuthProviderInput{
+		Slug:     "okta-oidc",
+		Name:     "Dup",
+		Protocol: auth.ProtocolOIDC,
+		Config:   auth.AuthProviderConfig{OIDC: &auth.OIDCProviderConfig{Issuer: "https://other.example.com", ClientID: "c2"}},
+	}); err == nil {
+		t.Fatal("expected conflict for duplicate slug")
+	} else if apiErr, ok := err.(*auth.APIError); !ok || apiErr.Status != http.StatusConflict {
+		t.Fatalf("expected 409 APIError, got %T %v", err, err)
+	}
+
+	// Update p1 with empty ClientSecret -> preserves existing secret!
+	p1Updated, err := store.UpdateAuthProvider(ctx, orgID, p1.ID, masterKey, auth.AuthProviderInput{
+		Name:   "Okta OIDC Renamed",
+		Config: p1.Config,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAuthProvider preserve secret: %v", err)
+	}
+	decAfter, err := store.DecryptProviderSecret(masterKey, p1Updated.SecretEnc())
+	if err != nil || decAfter != "super-secret-value-123" {
+		t.Fatalf("expected preserved secret, got %q err=%v", decAfter, err)
+	}
+
+	// Create second SAML provider with is_default=true -> atomically clears p1's is_default!
+	p2, err := store.CreateAuthProvider(ctx, orgID, masterKey, auth.AuthProviderInput{
+		Slug:      "entra-saml",
+		Name:      "Entra SAML",
+		Protocol:  auth.ProtocolSAML,
+		IsDefault: boolPtr(true),
+		Config: auth.AuthProviderConfig{SAML: &auth.SAMLProviderConfig{
+			IDPEntityID:       "https://sts.windows.net/tenant-1/",
+			IDPSSOURL:         "https://login.microsoftonline.com/tenant-1/saml2",
+			IDPCertificatePEM: generateTestCertPEM(t),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateAuthProvider p2: %v", err)
+	}
+	if !p2.IsDefault || !p2.Config.SAML.WantSignedAssertions() {
+		t.Fatalf("unexpected p2: %+v", p2)
+	}
+
+	p1Reloaded, err := store.GetAuthProviderByID(ctx, orgID, p1.ID)
+	if err != nil {
+		t.Fatalf("GetAuthProviderByID p1: %v", err)
+	}
+	if p1Reloaded.IsDefault {
+		t.Fatal("expected p1.IsDefault to be cleared when p2 became default")
+	}
+
+	// Delete p1.
+	if err := store.DeleteAuthProvider(ctx, orgID, p1.ID); err != nil {
+		t.Fatalf("DeleteAuthProvider: %v", err)
+	}
+	if _, err := store.GetAuthProviderByID(ctx, orgID, p1.ID); err == nil {
+		t.Fatal("expected 404 after delete")
+	}
+}
+
+func TestEnvOIDCFallbackAndPublicDiscovery(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	masterKeyHex := strings.Repeat("ef", 32)
+	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
+	cfg := &config.Config{
+		APIURL:       "https://guild.example.com",
+		OrgName:      "Env Fallback Org",
+		JWTSecret:    "jwt-secret-env-fallback",
+		MasterKeyHex: masterKeyHex,
+		OIDC: &config.OIDCConfig{
+			Issuer:       "https://keycloak.example.com/realms/guild",
+			ClientID:     "guild-web",
+			ClientSecret: "env-client-secret",
+			RolesClaim:   config.DefaultOIDCRolesClaim,
+			AdminRole:    config.DefaultOIDCAdminRole,
+			GroupsClaim:  config.DefaultOIDCGroupsClaim,
+		},
+	}
+
+	store := auth.NewStore(pool)
+	orgID, err := store.EnsureDefaultOrg(ctx, cfg.OrgName)
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+
+	// Seed an admin user + session for admin routes.
+	admin, adminTok, err := store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:                 orgID,
+		Issuer:                cfg.OIDC.Issuer,
+		Subject:               "admin-sub",
+		Email:                 "admin@example.com",
+		Role:                  "admin",
+		OIDCRoles:             []string{"guild-admin"},
+		TokenEndpoint:         "https://keycloak.example.com/token",
+		EncryptedRefreshToken: "enc-rt",
+		ProviderKey:           cfg.OIDC.ProviderKey(),
+		EncryptedIDToken:      "enc-id",
+		IDTokenExpiresAt:      time.Now().Add(time.Hour),
+	})
+	if err != nil || admin == nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+
+	h := auth.NewHandler(store, nil, cfg, masterKey, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// 1. Public discovery shows env OIDC provider.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /providers: %d %s", rec.Code, rec.Body.String())
+	}
+	var pubResp struct {
+		Providers []auth.PublicAuthProvider `json:"providers"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pubResp); err != nil {
+		t.Fatalf("decode /providers: %v", err)
+	}
+	if len(pubResp.Providers) != 1 || pubResp.Providers[0].Slug != "default" || pubResp.Providers[0].LoginURL != "/api/v1/auth/oidc/login?provider=default" {
+		t.Fatalf("unexpected public providers: %+v", pubResp.Providers)
+	}
+
+	// 2. Backward-compatible /api/v1/auth/oidc/status returns configured:true + providers array.
+	statRec := httptest.NewRecorder()
+	mux.ServeHTTP(statRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/status", nil))
+	var statBody map[string]any
+	_ = json.Unmarshal(statRec.Body.Bytes(), &statBody)
+	if statBody["configured"] != true {
+		t.Fatalf("expected configured=true, got %+v", statBody)
+	}
+
+	// 3. Env provider is read-only on PUT/DELETE.
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/auth/providers/env-default", nil)
+	delReq.Header.Set("Authorization", "Bearer "+adminTok)
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 deleting env-default, got %d", delRec.Code)
+	}
+
+	// 4. Adding a DB OIDC provider with the same issuer shadows env-default without duplication.
+	createBody := `{"slug":"kc-db","name":"Keycloak DB","protocol":"oidc","config":{"issuer":"https://keycloak.example.com/realms/guild","client_id":"guild-web-2"}}`
+	cReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/auth/providers", bytes.NewBufferString(createBody))
+	cReq.Header.Set("Authorization", "Bearer "+adminTok)
+	cRec := httptest.NewRecorder()
+	mux.ServeHTTP(cRec, cReq)
+	if cRec.Code != http.StatusCreated {
+		t.Fatalf("POST /admin/auth/providers: %d %s", cRec.Code, cRec.Body.String())
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/admin/auth/providers", nil)
+	listReq.Header.Set("Authorization", "Bearer "+adminTok)
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, listReq)
+	var adminList struct {
+		Providers []auth.AuthProvider `json:"providers"`
+	}
+	_ = json.Unmarshal(listRec.Body.Bytes(), &adminList)
+	if len(adminList.Providers) != 1 || adminList.Providers[0].Slug != "kc-db" || adminList.Providers[0].Source != auth.ProviderSourceDB {
+		t.Fatalf("expected env provider to be shadowed by same-issuer DB provider, got %+v", adminList.Providers)
+	}
+}
+
+func TestMultiProviderOIDCLoginCustomClaimsAndTestEndpoint(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	// Spin up a mock OIDC IdP on loopback.
+	var idpURL string
+	idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 idpURL,
+				"authorization_endpoint": idpURL + "/authorize",
+				"token_endpoint":         idpURL + "/token",
+				"userinfo_endpoint":      idpURL + "/userinfo",
+				"jwks_uri":               idpURL + "/jwks",
+			})
+		case "/jwks":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"keys": []any{map[string]any{"kty": "RSA", "kid": "k1"}},
+			})
+		case "/token":
+			idTok, _ := crypto.SignHS256JWT("idp-key", map[string]any{
+				"iss": idpURL,
+				"sub": "custom-sub-42",
+				"aud": "corp-client-id",
+				"exp": time.Now().Add(time.Hour).Unix(),
+			})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "opaque-access",
+				"refresh_token": "refresh-tok-42",
+				"id_token":      idTok,
+			})
+		case "/userinfo":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sub": "custom-sub-42",
+				"corp": map[string]any{
+					"mail":      "dana@corp.example.com",
+					"full_name": "Dana Custom",
+					"avatar":    "https://cdn.corp.example.com/dana.png",
+				},
+				"corp_groups": []string{"/platform", "data"},
+				"corp_roles":  []string{"super-admin", "mcp:linear"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer idpSrv.Close()
+	idpURL = idpSrv.URL
+
+	masterKeyHex := strings.Repeat("12", 32)
+	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
+	cfg := &config.Config{
+		APIURL:       "http://127.0.0.1:8080",
+		OrgName:      "Custom OIDC Org",
+		JWTSecret:    "jwt-secret-custom-oidc",
+		MasterKeyHex: masterKeyHex,
+	}
+	store := auth.NewStore(pool)
+	orgID, err := store.EnsureDefaultOrg(ctx, cfg.OrgName)
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+
+	prov, err := store.CreateAuthProvider(ctx, orgID, masterKey, auth.AuthProviderInput{
+		Slug:         "corp-oidc",
+		Name:         "Corp Custom OIDC",
+		Protocol:     auth.ProtocolOIDC,
+		ClientSecret: "corp-secret",
+		Config: auth.AuthProviderConfig{OIDC: &auth.OIDCProviderConfig{
+			Issuer:       idpURL,
+			ClientID:     "corp-client-id",
+			Scopes:       "openid profile corp_claims",
+			EmailClaim:   "corp.mail",
+			NameClaim:    "corp.full_name",
+			PictureClaim: "corp.avatar",
+			GroupsClaim:  "corp_groups",
+			RolesClaim:   "corp_roles",
+			AdminRole:    "super-admin",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateAuthProvider: %v", err)
+	}
+
+	h := auth.NewHandler(store, nil, cfg, masterKey, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// TestAuthProvider verifies discovery + JWKS.
+	testRes, err := h.TestAuthProvider(ctx, orgID, prov.ID)
+	if err != nil || !testRes.OK {
+		t.Fatalf("TestAuthProvider OIDC: res=%+v err=%v", testRes, err)
+	}
+	if testRes.Details["jwks_key_count"] != 1 {
+		t.Fatalf("expected jwks_key_count=1, got %+v", testRes.Details)
+	}
+
+	// Run login -> callback flow with ?provider=corp-oidc.
+	nonce, _ := crypto.RandomToken()
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?provider=corp-oidc&nonce="+nonce, nil))
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	loc, _ := url.Parse(loginRec.Header().Get("Location"))
+	if loc.Query().Get("scope") != "openid profile corp_claims" {
+		t.Fatalf("expected custom scopes, got %q", loc.Query().Get("scope"))
+	}
+	state := loc.Query().Get("state")
+	nonceCookie := loginRec.Result().Cookies()[0]
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/callback?code=abc&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(nonceCookie)
+	cbRec := httptest.NewRecorder()
+	mux.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("callback failed: %d %s", cbRec.Code, cbRec.Body.String())
+	}
+
+	u, err := store.FindByOIDCSubject(ctx, orgID, idpURL, "custom-sub-42")
+	if err != nil || u == nil {
+		t.Fatalf("FindByOIDCSubject: u=%+v err=%v", u, err)
+	}
+	if u.Email != "dana@corp.example.com" || u.Role != "admin" ||
+		u.DisplayName == nil || *u.DisplayName != "Dana Custom" ||
+		u.AvatarURL == nil || *u.AvatarURL != "https://cdn.corp.example.com/dana.png" {
+		t.Fatalf("custom OIDC claims not applied: %+v", u)
+	}
+}
+
+func TestSCIMPreProvisionedLinkingGroupCoexistenceAndActiveEnforcement(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	store := auth.NewStore(pool)
+	orgID, err := store.EnsureDefaultOrg(ctx, "SCIM Coexist Org")
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	// Pre-provision Alice via SCIM (identity_type='scim', oidc_issuer/subject NULL, scim_managed=true).
+	scimAliceID := crypto.UUIDv7()
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, given_name, family_name, title, department, external_id, scim_managed, active)
+		VALUES ($1, $2, 'alice@acme.example.com', '', 'member', 'scim', 'Alice SCIM', 'Alice', 'Smith', 'Staff Engineer', 'Core', 'scim-ext-alice', true, true)`,
+		scimAliceID, orgID)
+
+	// Create one SCIM-managed team and one non-SCIM team, both with Alice as member.
+	scimTeamID := crypto.UUIDv7()
+	idpTeamID := crypto.UUIDv7()
+	mustExec(`INSERT INTO teams (id, org_id, name, external_id, scim_managed) VALUES ($1, $2, 'SCIM-Eng', 'scim-grp-1', true)`, scimTeamID, orgID)
+	mustExec(`INSERT INTO teams (id, org_id, name, scim_managed) VALUES ($1, $2, 'Old-IdP-Team', false)`, idpTeamID, orgID)
+	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $3), ($2, $3)`, scimTeamID, idpTeamID, scimAliceID)
+
+	// 1. Alice logs in via OIDC with matching email, omitting profile fields and reporting groups=['New-IdP-Team'].
+	linkedAlice, aliceSess, err := store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:     orgID,
+		Issuer:    "https://idp.acme.example.com",
+		Subject:   "oidc-sub-alice",
+		Email:     "ALICE@acme.example.com",
+		Role:      "admin",
+		OIDCRoles: []string{"guild-admin"},
+		Groups:    []string{"New-IdP-Team"},
+		HasGroups: true,
+	})
+	if err != nil {
+		t.Fatalf("OIDC link SCIM user: %v", err)
+	}
+	if linkedAlice.ID != scimAliceID {
+		t.Fatalf("expected SCIM user ID %s to be linked, got new ID %s", scimAliceID, linkedAlice.ID)
+	}
+	if linkedAlice.IdentityType != auth.ProtocolOIDC || !linkedAlice.SCIMManaged ||
+		linkedAlice.DisplayName == nil || *linkedAlice.DisplayName != "Alice SCIM" ||
+		linkedAlice.Title == nil || *linkedAlice.Title != "Staff Engineer" ||
+		linkedAlice.Department == nil || *linkedAlice.Department != "Core" {
+		t.Fatalf("SCIM fields were not preserved on OIDC link: %+v", linkedAlice)
+	}
+
+	// Verify SCIM-managed team membership was PRESERVED, Old-IdP-Team was pruned, New-IdP-Team was added!
+	users, err := store.ListUsers(ctx, orgID)
+	if err != nil || len(users) != 1 {
+		t.Fatalf("ListUsers: %+v err=%v", users, err)
+	}
+	if !slices.Equal(users[0].Teams, []string{"New-IdP-Team", "SCIM-Eng"}) {
+		t.Fatalf("expected teams [New-IdP-Team SCIM-Eng], got %v", users[0].Teams)
+	}
+
+	// Also verify if IdP login mentions 'SCIM-Eng', teams.scim_managed stays true!
+	if err := store.SyncRoleAndGroups(ctx, orgID, scimAliceID, "admin", []string{"SCIM-Eng", "New-IdP-Team"}, true, []string{"guild-admin"}); err != nil {
+		t.Fatalf("SyncRoleAndGroups: %v", err)
+	}
+	teams, err := store.ListTeams(ctx, orgID)
+	if err != nil {
+		t.Fatalf("ListTeams: %v", err)
+	}
+	for _, tm := range teams {
+		if tm.Name == "SCIM-Eng" && !tm.SCIMManaged {
+			t.Fatal("SCIM-Eng team had scim_managed overwritten to false!")
+		}
+	}
+
+	// 2. Pre-provision Bob via SCIM and link via SAML using external_id even when email changed!
+	scimBobID := crypto.UUIDv7()
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type, display_name, external_id, scim_managed, active)
+		VALUES ($1, $2, 'bob-old@acme.example.com', '', 'member', 'scim', 'Bob SCIM', 'scim-ext-bob', true, true)`,
+		scimBobID, orgID)
+	extBob := "scim-ext-bob"
+	linkedBob, err := store.UpsertFederatedUser(ctx, auth.FederatedLoginSyncInput{
+		OrgID:        orgID,
+		IdentityType: auth.ProtocolSAML,
+		Issuer:       "https://saml.acme.example.com",
+		Subject:      "saml-nameid-bob",
+		ExternalID:   &extBob,
+		Email:        "bob-new@acme.example.com",
+		Role:         "member",
+	})
+	if err != nil {
+		t.Fatalf("SAML link SCIM user by external_id: %v", err)
+	}
+	if linkedBob.ID != scimBobID || linkedBob.IdentityType != auth.ProtocolSAML || !linkedBob.SCIMManaged || linkedBob.Email != "bob-new@acme.example.com" {
+		t.Fatalf("unexpected linkedBob: %+v", linkedBob)
+	}
+
+	// 3. Different active federated user attempting to claim Alice's email gets 409 email_taken!
+	_, err = store.UpsertFederatedUser(ctx, auth.FederatedLoginSyncInput{
+		OrgID:        orgID,
+		IdentityType: auth.ProtocolSAML,
+		Issuer:       "https://saml.acme.example.com",
+		Subject:      "different-subject-evil",
+		Email:        "alice@acme.example.com",
+		Role:         "member",
+	})
+	if err == nil {
+		t.Fatal("expected 409 email_taken for conflicting federated email")
+	} else if apiErr, ok := err.(*auth.APIError); !ok || apiErr.Status != http.StatusConflict || apiErr.Code != "email_taken" {
+		t.Fatalf("expected 409 email_taken, got %T %+v", err, err)
+	}
+
+	// 4. Create personal API key for Alice while active, then deactivate Alice!
+	_, aliceAPIKey, err := store.CreateAPIKey(ctx, orgID, scimAliceID, "alice-cli", &scimAliceID, nil)
+	if err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+
+	mustExec(`UPDATE users SET active = false WHERE id = $1`, scimAliceID)
+
+	// ValidateSession rejects deactivated user with 403 account_deactivated.
+	if _, err := store.ValidateSession(ctx, aliceSess); err == nil {
+		t.Fatal("expected ValidateSession to reject deactivated user")
+	} else if apiErr, ok := err.(*auth.APIError); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "account_deactivated" {
+		t.Fatalf("expected 403 account_deactivated from ValidateSession, got %T %+v", err, err)
+	}
+
+	// ValidateAPIKey rejects deactivated user with 403 account_deactivated.
+	if _, err := store.ValidateAPIKey(ctx, aliceAPIKey); err == nil {
+		t.Fatal("expected ValidateAPIKey to reject deactivated user")
+	} else if apiErr, ok := err.(*auth.APIError); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "account_deactivated" {
+		t.Fatalf("expected 403 account_deactivated from ValidateAPIKey, got %T %+v", err, err)
+	}
+
+	// RequireUser + /api/v1/auth/me rejects deactivated user with 403.
+	masterKey, _ := crypto.MasterKeyBytes(strings.Repeat("99", 32))
+	h := auth.NewHandler(store, nil, &config.Config{APIURL: "http://localhost:8080", JWTSecret: "s", OrgName: "SCIM Coexist Org"}, masterKey, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	meReq := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+aliceSess)
+	meRec := httptest.NewRecorder()
+	mux.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusForbidden || !strings.Contains(meRec.Body.String(), "account deactivated") {
+		t.Fatalf("expected 403 account deactivated on /me, got %d %s", meRec.Code, meRec.Body.String())
+	}
+
+	// Federated re-login of deactivated user also rejects with 403 account_deactivated!
+	if _, _, err := store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:   orgID,
+		Issuer:  "https://idp.acme.example.com",
+		Subject: "oidc-sub-alice",
+		Email:   "alice@acme.example.com",
+		Role:    "admin",
+	}); err == nil {
+		t.Fatal("expected login of deactivated user to fail")
+	} else if apiErr, ok := err.(*auth.APIError); !ok || apiErr.Status != http.StatusForbidden || apiErr.Code != "account_deactivated" {
+		t.Fatalf("expected 403 account_deactivated on login, got %T %+v", err, err)
+	}
+}

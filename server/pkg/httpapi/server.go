@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/scim"
 	"guild.dev/server/pkg/skills"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/telemetry"
@@ -158,6 +160,8 @@ type App struct {
 	NotifyHub         *db.NotifyHub
 	Telemetry         *telemetry.Emitter
 	Auth              *auth.Handler
+	SCIM              *scim.Handler
+	SCIMStore         *scim.Store
 	Org               *org.Handler
 	OrgStore          *org.Store
 	Access            *access.Handler
@@ -236,10 +240,19 @@ func NewApp(
 		}
 	}
 
-	// 1. Auth (Keycloak SSO, RBAC/Group sync, IdpRecheck, sessions, pairing, API keys, read-only admin).
+	// 1. Auth (Keycloak/OIDC/SAML SSO, RBAC/Group sync, IdpRecheck, sessions, pairing, API keys, read-only admin).
 	authStore := auth.NewStore(pool)
 	recheck := auth.NewIDPRecheck(authStore, cfg, masterKey, logger)
 	authHandler := auth.NewHandler(authStore, recheck, cfg, masterKey, logger)
+
+	// 1b. SCIM 2.0 Provisioning Server (RFC 7643/7644 /scim/v2/* + admin bearer token CRUD).
+	scimStore := scim.NewStore(pool)
+	scimHandler := scim.NewHandler(scimStore, func() string {
+		if cfg == nil {
+			return ""
+		}
+		return strings.TrimRight(cfg.APIURL, "/")
+	}, logger)
 
 	// 2. Org (branding name/logo, remote_images, Thread/Routine kagent targets, org events).
 	orgStore := org.NewStore(pool, cfg)
@@ -845,6 +858,8 @@ func NewApp(
 	requireAutomationOrUser := buildHeadlessAuthMiddleware(authStore, authHandler, oidcVerifier, cfg)
 
 	authHandler.RegisterRoutes(apiMux)
+	scimHandler.RegisterRoutes(apiMux)
+	registerSCIMAdminRoutes(apiMux, scimStore, cfg, authHandler.RequireAdmin)
 	orgHandler.RegisterRoutes(apiMux)
 	rtHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin, requireAutomationOrUser)
 	accessHandler.RegisterRoutes(apiMux)
@@ -882,6 +897,10 @@ func NewApp(
 	apiMux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		WriteError(w, http.StatusNotFound, "not_found", "no such route")
 	})
+	// Unmatched /scim/v2/* paths return a spec-compliant SCIM 404 error.
+	apiMux.HandleFunc("/scim/v2/", func(w http.ResponseWriter, _ *http.Request) {
+		writeSCIMNotFound(w)
+	})
 
 	// 22. Telemetry Faro proxy + Work/Control SPA static web handler.
 	faroHandler := telemetry.FaroHandler(cfg.FaroURL, nil)
@@ -902,6 +921,10 @@ func NewApp(
 				return
 			}
 			gwClient.ProxyRequest(w, r, normalizePublicGatewayPath(r.URL.Path), caller)
+			return
+		}
+		if r.URL.Path == "/scim/v2" || strings.HasPrefix(r.URL.Path, "/scim/v2/") {
+			apiMux.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
@@ -927,6 +950,8 @@ func NewApp(
 		NotifyHub:         opt.notifyHub,
 		Telemetry:         opt.telemetry,
 		Auth:              authHandler,
+		SCIM:              scimHandler,
+		SCIMStore:         scimStore,
 		Org:               orgHandler,
 		OrgStore:          orgStore,
 		Access:            accessHandler,
@@ -1275,6 +1300,11 @@ func buildHeadlessAuthMiddleware(
 			if strings.HasPrefix(bearer, "gk_") || strings.HasPrefix(bearer, "guild_") {
 				keyID, err := authStore.ValidateAPIKey(r.Context(), bearer)
 				if err != nil || keyID == nil {
+					var apiErr *auth.APIError
+					if errors.As(err, &apiErr) {
+						WriteError(w, apiErr.HTTPStatus(), apiErr.ErrorCode(), apiErr.Error())
+						return
+					}
 					WriteError(w, http.StatusUnauthorized, "unauthorized", "invalid or revoked api key")
 					return
 				}
@@ -1283,6 +1313,10 @@ func buildHeadlessAuthMiddleware(
 					liveUser, gerr := authStore.GetUser(r.Context(), keyID.UserID)
 					if gerr != nil || liveUser == nil || liveUser.OrgID != keyID.OrgID {
 						WriteError(w, http.StatusUnauthorized, "unauthorized", "api key user is unavailable")
+						return
+					}
+					if !liveUser.Active {
+						WriteError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
 						return
 					}
 					u = liveUser
@@ -1353,6 +1387,10 @@ func buildHeadlessAuthMiddleware(
 				u, uerr := authStore.FindByOIDCSubjectGlobal(r.Context(), iss, sub)
 				if uerr != nil || u == nil {
 					WriteError(w, http.StatusUnauthorized, "unauthorized", "oidc identity is not bound to a guild user")
+					return
+				}
+				if !u.Active {
+					WriteError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
 					return
 				}
 				copyUser := *u

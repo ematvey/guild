@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
-import { beginOidcLogin } from "../lib/oidc-login";
+import { beginOidcLogin, beginProviderLogin, type PublicAuthProvider } from "../lib/oidc-login";
 import { request } from "../lib/api/request";
 
-/// Web-mode login (served by the Guild server): OIDC SSO only.
+/// Web-mode login (served by the Guild server): OIDC / SAML SSO only.
 
 export type Profile = {
   email: string;
@@ -14,6 +14,41 @@ export type Profile = {
   avatar_url?: string;
   onboarded?: boolean;
 };
+
+interface ProvidersPayload {
+  providers?: PublicAuthProvider[];
+  org_id?: string;
+  configured?: boolean;
+}
+
+interface LoginDiscovery {
+  providers: PublicAuthProvider[];
+  orgId: string | null;
+  legacyOrgId: string | null;
+}
+
+const GENERIC_PROVIDER_NAMES = new Set(["", "sso", "oidc sso", "saml sso"]);
+
+function providerButtonLabel(provider: PublicAuthProvider): string {
+  const trimmed = (provider.name ?? "").trim();
+  if (GENERIC_PROVIDER_NAMES.has(trimmed.toLowerCase())) {
+    return "Continue with SSO";
+  }
+  return `Continue with ${trimmed}`;
+}
+
+function protocolTag(protocol: string): string {
+  const lower = protocol.toLowerCase();
+  if (lower === "saml") return "SAML";
+  if (lower === "oidc") return "OIDC";
+  return protocol.toUpperCase();
+}
+
+function orderProviders(providers: PublicAuthProvider[]): PublicAuthProvider[] {
+  const idx = providers.findIndex((p) => p.is_default);
+  if (idx <= 0) return providers;
+  return [providers[idx], ...providers.slice(0, idx), ...providers.slice(idx + 1)];
+}
 
 /** Reads an SSO error message carried back in query or hash callback parameters. */
 export function readSsoError(search: string, hash: string): string | null {
@@ -38,9 +73,47 @@ function formatSsoErrorCode(code: string): string {
       return "Identity provider did not return a usable ID token. Verify the OIDC client configuration and try signing in again.";
     case "access_denied":
       return "Sign-in was cancelled or denied by the identity provider.";
+    case "account_deactivated":
+      return "Your account has been deactivated by your organization.";
     default:
       return `Sign-in failed (${code}). Try again or contact your workspace administrator.`;
   }
+}
+
+async function discoverLoginProviders(): Promise<LoginDiscovery> {
+  try {
+    const res = await request<ProvidersPayload>("GET", "/api/v1/auth/providers");
+    if (Array.isArray(res?.providers)) {
+      return {
+        providers: orderProviders(res.providers),
+        orgId: res.org_id ?? null,
+        legacyOrgId: null,
+      };
+    }
+    if (typeof res?.configured === "boolean") {
+      return {
+        providers: [],
+        orgId: res.org_id ?? null,
+        legacyOrgId: res.configured && res.org_id ? res.org_id : null,
+      };
+    }
+  } catch {
+    // Fall back to legacy /api/v1/auth/oidc/status endpoint.
+  }
+
+  const status = await request<ProvidersPayload>("GET", "/api/v1/auth/oidc/status");
+  if (Array.isArray(status?.providers) && status.providers.length > 0) {
+    return {
+      providers: orderProviders(status.providers),
+      orgId: status.org_id ?? null,
+      legacyOrgId: null,
+    };
+  }
+  return {
+    providers: [],
+    orgId: status?.org_id ?? null,
+    legacyOrgId: status?.configured && status.org_id ? status.org_id : null,
+  };
 }
 
 export function WebLogin({
@@ -51,7 +124,7 @@ export function WebLogin({
   title?: string;
 }) {
   const [error, setError] = useState<string | null>(() => readSsoError(window.location.search, window.location.hash));
-  const [sso, setSso] = useState<{ org_id: string } | null>(null);
+  const [discovery, setDiscovery] = useState<LoginDiscovery | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -65,12 +138,14 @@ export function WebLogin({
 
   useEffect(() => {
     let live = true;
-    request<{ configured?: boolean; org_id?: string }>("GET", "/api/v1/auth/oidc/status")
-      .then((v) => {
+    discoverLoginProviders()
+      .then((result) => {
         if (!live) return;
-        if (v?.configured && v.org_id) {
-          setSso({ org_id: v.org_id });
+        const hasAny = result.providers.length > 0 || result.legacyOrgId !== null;
+        if (hasAny) {
+          setDiscovery(result);
         } else {
+          setDiscovery(null);
           setError((prev) => prev ?? "SSO is not configured for this workspace. Contact your workspace administrator.");
         }
       })
@@ -92,6 +167,9 @@ export function WebLogin({
     };
   }, []);
 
+  const providers = discovery?.providers ?? [];
+  const multipleProviders = providers.length > 1;
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
       <Card className="w-full max-w-sm">
@@ -104,7 +182,7 @@ export function WebLogin({
           )}
           <CardTitle className="text-xl">{title}</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-3">
+        <CardContent className="flex flex-col gap-2.5">
           {error && (
             <div
               role="alert"
@@ -114,16 +192,49 @@ export function WebLogin({
               <span>{error}</span>
             </div>
           )}
-          <Button
-            disabled={loading || !sso}
-            onClick={() => {
-              if (!sso) return;
-              setError(null);
-              window.location.href = beginOidcLogin(sso.org_id);
-            }}
-          >
-            {loading ? "Checking sign-in…" : "Continue with SSO"}
-          </Button>
+
+          {loading ? (
+            <Button disabled>Checking sign-in…</Button>
+          ) : providers.length > 0 ? (
+            providers.map((provider, index) => {
+              const isPrimary = index === 0;
+              return (
+                <Button
+                  key={provider.id || provider.slug}
+                  variant={isPrimary ? "default" : "outline"}
+                  className={multipleProviders ? "justify-between" : undefined}
+                  onClick={() => {
+                    setError(null);
+                    window.location.href = beginProviderLogin(provider, discovery?.orgId);
+                  }}
+                >
+                  <span className="truncate">{providerButtonLabel(provider)}</span>
+                  {multipleProviders && (
+                    <span
+                      className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+                        isPrimary
+                          ? "bg-primary-foreground/15 text-primary-foreground"
+                          : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {protocolTag(provider.protocol)}
+                    </span>
+                  )}
+                </Button>
+              );
+            })
+          ) : (
+            <Button
+              disabled={!discovery?.legacyOrgId}
+              onClick={() => {
+                if (!discovery?.legacyOrgId) return;
+                setError(null);
+                window.location.href = beginOidcLogin(discovery.legacyOrgId);
+              }}
+            >
+              Continue with SSO
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>

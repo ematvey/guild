@@ -216,15 +216,16 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 	err := a.authStore.Pool().QueryRow(ctx,
 		`SELECT u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
 		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, COALESCE(u.oidc_roles, '{}'),
-		        s.auth_generation, s.expires_at
+		        u.active, s.auth_generation, s.expires_at
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+		   AND u.active = true
 		   AND s.auth_generation = u.auth_generation`,
 		sessionHash,
 	).Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
-		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &sessGen, &expiresAt,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &u.Active, &sessGen, &expiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, time.Time{}, errors.New("invalid or expired session")
@@ -338,11 +339,15 @@ func resolveActorSessionScope(
 		isHuman := strings.ToLower(strings.TrimSpace(binding.PrincipalKind)) == "human"
 		if userID != "" {
 			var uRole, uEmail, uLabel string
+			var uActive bool
 			qerr := pool.QueryRow(ctx,
-				`SELECT role, email, COALESCE(NULLIF(display_name, ''), email) FROM users WHERE id = $1::uuid`,
+				`SELECT role, email, COALESCE(NULLIF(display_name, ''), email), active FROM users WHERE id = $1::uuid`,
 				userID,
-			).Scan(&uRole, &uEmail, &uLabel)
+			).Scan(&uRole, &uEmail, &uLabel, &uActive)
 			if qerr == nil {
+				if isHuman && !uActive {
+					return nil, errors.New("actor user account is deactivated")
+				}
 				if isHuman || role == "" {
 					// Always prefer the live role from users for human actor bindings so
 					// admin demotions take effect immediately on long-lived Actors.
@@ -390,6 +395,7 @@ func resolveActorSessionScope(
 		 FROM chats c
 		 JOIN users u ON u.id = c.user_id
 		 WHERE c.deleted_at IS NULL
+		   AND u.active = true
 		   AND (
 		     (c.id::text = $1 AND (
 		       c.active_actor_name = $3
