@@ -736,3 +736,81 @@ func TestStreamOpenAIChatToAnthropicSSERejectsTruncatedStreams(t *testing.T) {
 		}
 	})
 }
+
+func TestTranslateAnthropicToolResultPreservesImages(t *testing.T) {
+	const tinyPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	wantDataURL := "data:image/png;base64," + tinyPNGBase64
+
+	payload := map[string]any{
+		"model": "claude-sonnet-4-6",
+		"messages": []any{
+			map[string]any{"role": "user", "content": "Take a screenshot"},
+			map[string]any{
+				"role": "assistant",
+				"content": []any{
+					map[string]any{"type": "tool_use", "id": "toolu_img1", "name": "screenshot", "input": map[string]any{}},
+				},
+			},
+			map[string]any{
+				"role": "user",
+				"content": []any{
+					map[string]any{
+						"type":        "tool_result",
+						"tool_use_id": "toolu_img1",
+						"content": []any{
+							map[string]any{"type": "text", "text": "Captured viewport 1280x720"},
+							map[string]any{
+								"type": "image",
+								"source": map[string]any{
+									"type":       "base64",
+									"media_type": "image/png",
+									"data":       tinyPNGBase64,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	raw, err := translateAnthropicToOpenAIChatRequest(payload, "gpt-5")
+	if err != nil {
+		t.Fatalf("translateAnthropicToOpenAIChatRequest: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	msgs, _ := out["messages"].([]any)
+	// user + assistant(tool_use) + tool(text) + user(multimodal image_url) = 4 messages.
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 OpenAI messages, got %d: %s", len(msgs), string(raw))
+	}
+	toolMsg, _ := msgs[2].(map[string]any)
+	if toolMsg["role"] != "tool" || toolMsg["tool_call_id"] != "toolu_img1" {
+		t.Fatalf("unexpected tool message: %+v", toolMsg)
+	}
+	toolContent, _ := toolMsg["content"].(string)
+	if toolContent != "Captured viewport 1280x720" {
+		t.Fatalf("expected text-only tool content without flattened base64 JSON, got %q", toolContent)
+	}
+
+	userImgMsg, _ := msgs[3].(map[string]any)
+	if userImgMsg["role"] != "user" {
+		t.Fatalf("expected follow-up role=user message for tool_result image, got %+v", userImgMsg)
+	}
+	parts, _ := userImgMsg["content"].([]any)
+	foundImg := false
+	for _, rawPart := range parts {
+		pm, _ := rawPart.(map[string]any)
+		if pm != nil && pm["type"] == "image_url" {
+			if iu, _ := pm["image_url"].(map[string]any); iu != nil && iu["url"] == wantDataURL {
+				foundImg = true
+			}
+		}
+	}
+	if !foundImg {
+		t.Fatalf("expected follow-up user message to contain image_url %q, got %s", wantDataURL, string(raw))
+	}
+}

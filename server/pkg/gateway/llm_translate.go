@@ -864,11 +864,22 @@ func translateAnthropicToOpenAIChatRequest(payload map[string]any, upstreamModel
 						switch bt {
 						case "tool_result":
 							callID, _ := blk["tool_use_id"].(string)
+							toolText, toolImages := extractAnthropicToolResultContent(blk["content"])
 							openAIMsgs = append(openAIMsgs, map[string]any{
 								"role":         "tool",
 								"tool_call_id": callID,
-								"content":      extractPlainTextOrJSON(blk["content"]),
+								"content":      toolText,
 							})
+							if len(toolImages) > 0 {
+								hasNonText = true
+								if len(mixedParts) == 0 {
+									mixedParts = append(mixedParts, map[string]any{
+										"type": "text",
+										"text": "Image(s) returned by tool result:",
+									})
+								}
+								mixedParts = append(mixedParts, toolImages...)
+							}
 						case "text":
 							txt, _ := blk["text"].(string)
 							textParts = append(textParts, txt)
@@ -1000,6 +1011,44 @@ func translateAnthropicToOpenAIChatRequest(payload map[string]any, upstreamModel
 	}
 
 	return json.Marshal(out)
+}
+
+func extractAnthropicToolResultContent(content any) (string, []map[string]any) {
+	items, ok := content.([]any)
+	if !ok {
+		return extractPlainTextOrJSON(content), nil
+	}
+	var texts []string
+	var images []map[string]any
+	for _, raw := range items {
+		blk, ok := raw.(map[string]any)
+		if !ok {
+			if txt := extractPlainTextOrJSON(raw); txt != "" {
+				texts = append(texts, txt)
+			}
+			continue
+		}
+		bt, _ := blk["type"].(string)
+		switch bt {
+		case "image":
+			if imgPart := anthropicImageBlockToOpenAI(blk); imgPart != nil {
+				images = append(images, imgPart)
+			}
+		case "text":
+			if txt, _ := blk["text"].(string); txt != "" {
+				texts = append(texts, txt)
+			}
+		default:
+			if txt := extractPlainTextOrJSON(blk); txt != "" {
+				texts = append(texts, txt)
+			}
+		}
+	}
+	joined := strings.Join(texts, "\n")
+	if joined == "" && len(images) > 0 {
+		joined = "[image attached below]"
+	}
+	return joined, images
 }
 
 func anthropicImageBlockToOpenAI(blk map[string]any) map[string]any {
