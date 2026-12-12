@@ -372,10 +372,11 @@ func (r *Runtime) dispatchSessionEnd(
 	actorUID string,
 	reason string,
 ) {
-	if r == nil || r.hookRunner == nil || binding == nil || profile == nil || profile.HooksConfig == nil {
+	if r == nil || r.hookRunner == nil || binding == nil {
 		return
 	}
-	if len(profile.HooksConfig.HooksForEvent(HookEventSessionEnd)) == 0 {
+	hooksCfg := r.effectiveHooksConfig(ctx, binding.OrgID, profile)
+	if hooksCfg == nil || len(hooksCfg.HooksForEvent(HookEventSessionEnd)) == 0 {
 		return
 	}
 	sessionKey := binding.ChatID + ":" + strings.TrimSpace(actorUID)
@@ -387,10 +388,14 @@ func (r *Runtime) dispatchSessionEnd(
 	r.endedSessions[sessionKey] = struct{}{}
 	r.endedSessionsMu.Unlock()
 
-	r.hookRunner.RunRetainHooks(ctx, profile.HooksConfig, HookEventSessionEnd, HookInput{
+	profileSlug := ""
+	if profile != nil {
+		profileSlug = profile.Slug
+	}
+	r.hookRunner.RunRetainHooks(ctx, hooksCfg, HookEventSessionEnd, HookInput{
 		OrgID:       binding.OrgID,
 		ThreadID:    binding.ChatID,
-		ProfileSlug: profile.Slug,
+		ProfileSlug: profileSlug,
 		Principal:   principal,
 		Status:      reason,
 		Metadata: map[string]string{

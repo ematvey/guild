@@ -34,6 +34,7 @@ import (
 	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
@@ -14562,5 +14563,138 @@ func TestWorkloadRoleChangeReplacesThreadActorAndEnforcesImmediatelyInGateway(t 
 	}
 	if len(caller3.Roles) != 0 {
 		t.Fatalf("expected run 3 gateway roles to be empty after revocation, got %v", caller3.Roles)
+	}
+}
+
+type fakeOrgSettingsKV struct {
+	kv map[string]string
+}
+
+func (f *fakeOrgSettingsKV) GetIdentity(_ context.Context, _ string) (*org.Identity, error) {
+	return &org.Identity{Name: "Test Org"}, nil
+}
+
+func (f *fakeOrgSettingsKV) GetKV(_ context.Context, _, key string) (string, bool, error) {
+	v, ok := f.kv[key]
+	return v, ok, nil
+}
+
+func TestInheritedOrgSessionEndHookRunsOnEndSessionAndRespectsProfileOptOut(t *testing.T) {
+	sessionEndCh := make(chan string, 4)
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "capabilities": map[string]any{}},
+			})
+		case "tools/call":
+			if req.Params.Name == "flush_session_end" {
+				threadID := r.Header.Get("X-Guild-Thread-ID")
+				sessionEndCh <- threadID
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}},
+			})
+		}
+	}))
+	t.Cleanup(hookSrv.Close)
+
+	orgHooksJSON, err := json.Marshal(runtime.HooksConfig{
+		Hooks: []runtime.LifecycleHook{{
+			ID:        "org-session-end",
+			Event:     runtime.HookEventSessionEnd,
+			MCPURL:    hookSrv.URL,
+			ToolName:  "flush_session_end",
+			TimeoutMs: 2000,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal org hooks: %v", err)
+	}
+
+	f := setupRuntimeTest(t, runtime.WithOrgSettings(&fakeOrgSettingsKV{
+		kv: map[string]string{
+			runtime.DefaultHooksKVKey: string(orgHooksJSON),
+		},
+	}))
+	ctx := context.Background()
+
+	// Profile A: HooksConfig == nil (inherits org default_hooks_config).
+	inheritProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           f.orgID,
+		Slug:            "inherit-session-end",
+		Label:           "Inherit Session End",
+		HarnessID:       f.harness.ID,
+		ModelRoute:      "gpt-5",
+		HooksConfig:     nil,
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(inherit): %v", err)
+	}
+
+	// Profile B: HooksConfig == &HooksConfig{Hooks: []LifecycleHook{}} (explicit opt-out).
+	optOutProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           f.orgID,
+		Slug:            "optout-session-end",
+		Label:           "OptOut Session End",
+		HarnessID:       f.harness.ID,
+		ModelRoute:      "gpt-5",
+		HooksConfig:     &runtime.HooksConfig{Hooks: []runtime.LifecycleHook{}},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(optout): %v", err)
+	}
+
+	// 1. Thread on inheriting profile -> EndSession MUST dispatch org-level on_session_end hook!
+	chatInherit, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(inherit): %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chatInherit.ID, inheritProf.ID); err != nil {
+		t.Fatalf("SetChatProfile(inherit): %v", err)
+	}
+	f.rt.EndSession(ctx, f.orgID, f.alice.ID, chatInherit.ID, "thread_archived")
+
+	select {
+	case gotThread := <-sessionEndCh:
+		if gotThread != chatInherit.ID {
+			t.Fatalf("expected on_session_end for %s, got %s", chatInherit.ID, gotThread)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inherited org on_session_end hook to fire")
+	}
+
+	// 2. Thread on opted-out profile -> EndSession MUST NOT dispatch org-level on_session_end hook!
+	chatOptOut, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(optout): %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chatOptOut.ID, optOutProf.ID); err != nil {
+		t.Fatalf("SetChatProfile(optout): %v", err)
+	}
+	f.rt.EndSession(ctx, f.orgID, f.alice.ID, chatOptOut.ID, "thread_deleted")
+
+	select {
+	case unexpected := <-sessionEndCh:
+		t.Fatalf("expected opted-out profile NOT to fire org on_session_end hook, got thread %s", unexpected)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
