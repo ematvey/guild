@@ -36,6 +36,7 @@ var reservedToolNames = map[string]bool{
 	"edit_file":       true,
 	"list_files":      true,
 	"search_files":    true,
+	"upload_file":     true,
 }
 
 // isEagerMCPServer reports whether tools from serverName stay eagerly loaded

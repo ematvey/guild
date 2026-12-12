@@ -4989,3 +4989,203 @@ func TestAsyncSubagentResultPersistedBeforeSubagentConsumedAck(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPToolNamedUploadFileIsNamespacedAndDoesNotCollideWithNativeTool(t *testing.T) {
+	var mcpUploadCalls atomic.Int32
+	mcpSrv := newMockMCPServer(t, []mcp.Tool{
+		{
+			Name:        "upload_file",
+			Description: "Remote MCP upload_file tool",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"dest":{"type":"string"}}}`),
+		},
+	}, func(name string, args map[string]any) (string, bool) {
+		if name == "upload_file" {
+			mcpUploadCalls.Add(1)
+			return "mcp-uploaded:" + fmt.Sprint(args["dest"]), false
+		}
+		return "unknown", true
+	})
+
+	var nativeUploadCalls atomic.Int32
+	uploadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nativeUploadCalls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":           "att-native-1",
+			"filename":     r.URL.Query().Get("filename"),
+			"content_type": r.URL.Query().Get("content_type"),
+			"size_bytes":   len(body),
+			"download_url": "https://guild.example.com/api/v1/internal/hosted-files/att-native-1",
+		})
+	}))
+	t.Cleanup(uploadSrv.Close)
+
+	// Subcase A: With sandbox tools + StartTurn.UploadUrl enabled, BOTH native "upload_file"
+	// and namespaced MCP "storage__upload_file" are advertised and routed distinctly.
+	t.Run("coexists_with_native_upload_file", func(t *testing.T) {
+		var sawNames []string
+		llm := newMockLLMServer(t,
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				for _, td := range req.Tools {
+					if fn, _ := td["function"].(map[string]any); fn != nil {
+						if name, _ := fn["name"].(string); name != "" {
+							sawNames = append(sawNames, name)
+						}
+					}
+				}
+				sseToolCallResponse("test-model", "", "", []LLMToolCall{
+					{
+						ID:   "call-native-upload",
+						Type: "function",
+						Function: LLMFunctionCall{
+							Name:      "upload_file",
+							Arguments: `{"path":"note.txt"}`,
+						},
+					},
+					{
+						ID:   "call-mcp-upload",
+						Type: "function",
+						Function: LLMFunctionCall{
+							Name:      "storage__upload_file",
+							Arguments: `{"dest":"bucket/a"}`,
+						},
+					},
+				}, 15, 8)(w, r, req)
+			},
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				sseTextResponse("test-model", "", "both uploads succeeded", 25, 10, 0)(w, r, req)
+			},
+		)
+
+		env := startTestHarness(t, "", 128000)
+		defer env.close()
+		if err := os.WriteFile(filepath.Join(env.srv.workspaceDir, "note.txt"), []byte("hello"), 0o600); err != nil {
+			t.Fatalf("write note.txt: %v", err)
+		}
+
+		ctx := context.Background()
+		if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+			SessionId:      "sess-mcp-upload-1",
+			ThreadId:       "thread-mcp-upload-1",
+			OrgId:          "org-1",
+			ModelRoute:     "test-model",
+			GatewayBaseUrl: llm.srv.URL + "/v1",
+			McpServers: []*harnesspb.McpServerConfig{{
+				Name: "storage",
+				Url:  mcpSrv.srv.URL,
+			}},
+		}); err != nil {
+			t.Fatalf("ConfigureSession: %v", err)
+		}
+
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    "turn-mcp-upload-1",
+					MessageId: "turn-mcp-upload-1",
+					UserText:  "upload locally and remotely",
+					UploadUrl: uploadSrv.URL + "/api/v1/internal/hosted-files/turn-mcp-upload-1",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn: %v", err)
+		}
+		for {
+			_, rerr := stream.Recv()
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				t.Fatalf("Recv: %v", rerr)
+			}
+		}
+
+		var nativeCount, namespacedCount int
+		for _, n := range sawNames {
+			if n == "upload_file" {
+				nativeCount++
+			}
+			if n == "storage__upload_file" {
+				namespacedCount++
+			}
+		}
+		if nativeCount != 1 || namespacedCount != 1 {
+			t.Fatalf("expected exactly one native upload_file and one storage__upload_file, got native=%d namespaced=%d all=%v", nativeCount, namespacedCount, sawNames)
+		}
+		if nativeUploadCalls.Load() != 1 || mcpUploadCalls.Load() != 1 {
+			t.Fatalf("expected native=1 and mcp=1 upload calls, got native=%d mcp=%d", nativeUploadCalls.Load(), mcpUploadCalls.Load())
+		}
+	})
+
+	// Subcase B: With sandbox tools disabled, MCP's namespaced storage__upload_file still routes cleanly.
+	t.Run("routes_namespaced_mcp_when_sandbox_disabled", func(t *testing.T) {
+		beforeMCP := mcpUploadCalls.Load()
+		llm := newMockLLMServer(t,
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+					ID:   "call-mcp-only",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "storage__upload_file",
+						Arguments: `{"dest":"bucket/b"}`,
+					},
+				}}, 10, 5)(w, r, req)
+			},
+			func(w http.ResponseWriter, r *http.Request, req capturedLLMReq) {
+				sseTextResponse("test-model", "", "mcp upload ok", 15, 6, 0)(w, r, req)
+			},
+		)
+
+		env := startTestHarness(t, "", 128000)
+		defer env.close()
+		env.srv.disableSandboxTools = true
+
+		ctx := context.Background()
+		if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+			SessionId:      "sess-mcp-upload-2",
+			ThreadId:       "thread-mcp-upload-2",
+			OrgId:          "org-1",
+			ModelRoute:     "test-model",
+			GatewayBaseUrl: llm.srv.URL + "/v1",
+			McpServers: []*harnesspb.McpServerConfig{{
+				Name: "storage",
+				Url:  mcpSrv.srv.URL,
+			}},
+		}); err != nil {
+			t.Fatalf("ConfigureSession: %v", err)
+		}
+
+		stream, err := env.client.RunTurn(ctx)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if err := stream.Send(&harnesspb.ClientFrame{
+			Frame: &harnesspb.ClientFrame_StartTurn{
+				StartTurn: &harnesspb.StartTurn{
+					TurnId:    "turn-mcp-upload-2",
+					MessageId: "turn-mcp-upload-2",
+					UserText:  "upload via mcp",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("Send StartTurn: %v", err)
+		}
+		for {
+			_, rerr := stream.Recv()
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				t.Fatalf("Recv: %v", rerr)
+			}
+		}
+		if mcpUploadCalls.Load() != beforeMCP+1 {
+			t.Fatalf("expected MCP upload_file call count %d, got %d", beforeMCP+1, mcpUploadCalls.Load())
+		}
+	})
+}
