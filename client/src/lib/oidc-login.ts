@@ -4,6 +4,12 @@ const NONCE_KEY = "guild.oidc.nonce";
 const SIGNED_OUT_KEY = "guild.sso.signed_out";
 type LoginStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+export type OidcLoginPrompt = "select_account" | "login";
+
+export interface BeginLoginOptions {
+  prompt?: OidcLoginPrompt;
+}
+
 export interface PublicAuthProvider {
   id: string;
   slug: string;
@@ -33,6 +39,11 @@ export function consumeSignedOut(storage: LoginStorage = sessionStorage): boolea
   }
 }
 
+/** Reads whether the IdP redirected back with `?signed_out=1`. */
+export function readSignedOutParam(search: string): boolean {
+  return new URLSearchParams(search).get("signed_out") === "1";
+}
+
 /** Clears the explicit sign-out marker once the user initiates a new sign-in. */
 export function clearSignedOut(storage: LoginStorage = sessionStorage): void {
   try {
@@ -54,26 +65,34 @@ function controlReturnToParam(): string {
     : "";
 }
 
-export function beginOidcLogin(org: string, storage: LoginStorage = sessionStorage): string {
+export function beginOidcLogin(
+  org: string,
+  storage: LoginStorage = sessionStorage,
+  options?: BeginLoginOptions,
+): string {
   clearSignedOut(storage);
   const nonce = createNonce(storage);
   const path = clientApiPath("/api/v1/auth/oidc/login");
-  return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${controlReturnToParam()}`;
+  const promptParam = options?.prompt ? `&prompt=${encodeURIComponent(options.prompt)}` : "";
+  return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${promptParam}${controlReturnToParam()}`;
 }
 
 export function beginProviderLogin(
   provider: Pick<PublicAuthProvider, "slug" | "protocol">,
   orgId?: string | null,
   storage: LoginStorage = sessionStorage,
+  options?: BeginLoginOptions,
 ): string {
   clearSignedOut(storage);
   const nonce = createNonce(storage);
-  const endpoint = provider.protocol === "saml" ? "/api/v1/auth/saml/login" : "/api/v1/auth/oidc/login";
+  const isSaml = provider.protocol === "saml";
+  const endpoint = isSaml ? "/api/v1/auth/saml/login" : "/api/v1/auth/oidc/login";
   const path = clientApiPath(endpoint);
   const params: string[] = [];
   if (orgId) params.push(`org_id=${encodeURIComponent(orgId)}`);
   if (provider.slug) params.push(`provider=${encodeURIComponent(provider.slug)}`);
   params.push(`nonce=${nonce}`);
+  if (!isSaml && options?.prompt) params.push(`prompt=${encodeURIComponent(options.prompt)}`);
   return `${path}?${params.join("&")}${controlReturnToParam()}`;
 }
 

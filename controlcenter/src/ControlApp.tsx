@@ -32,7 +32,7 @@ import { WebLogin, type Profile } from "../../client/src/components/web-login";
 import { ThemeProvider } from "../../client/src/theme";
 import { apiLogout, apiMe } from "../../client/src/lib/api/servers";
 import { markSignedOut } from "../../client/src/lib/oidc-login";
-import { clearToken, setToken } from "../../client/src/lib/session";
+import { HAS_ENGINE, clearToken, setToken } from "../../client/src/lib/session";
 import { resetSessionState } from "../../client/src/lib/session-reset";
 import { startSocket } from "../../client/src/lib/socket-client";
 import { applyMemberProfile, useMemberProfile } from "../../client/src/lib/profile-store";
@@ -443,9 +443,13 @@ export default function ControlApp() {
   }, []);
   const signOut = useCallback(() => {
     markSignedOut();
-    void apiLogout().finally(() => {
+    void apiLogout().then((res) => {
       clearToken();
       resetSessionState();
+      if (!HAS_ENGINE && res.logoutUrl) {
+        window.location.assign(res.logoutUrl);
+        return;
+      }
       setProfile(null);
     });
   }, []);

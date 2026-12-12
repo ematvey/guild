@@ -176,6 +176,45 @@ describe("WebLogin", () => {
     const url = new URL(navigate.mock.calls[0][0], "https://guild.test");
     expect(url.pathname).toBe("/api/v1/auth/oidc/login");
     expect(url.searchParams.get("provider")).toBe("keycloak");
+    expect(url.searchParams.get("prompt")).toBe("select_account");
+  });
+
+  it("handles ?signed_out=1 by suppressing auto-redirect, persisting marker, scrubbing URL, and passing prompt=select_account on re-sign-in", async () => {
+    window.history.replaceState(null, "", "/?signed_out=1");
+    const navigate = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          org_id: "org-1",
+          providers: [
+            {
+              id: "p1",
+              slug: "keycloak",
+              name: "Keycloak",
+              protocol: "oidc",
+              is_default: true,
+              auto_redirect: true,
+            },
+          ],
+        }),
+      ),
+    );
+    render(<WebLogin navigate={navigate} />);
+    expect(screen.getByText("You signed out.")).toBeTruthy();
+    const signInAgain = await screen.findByRole("button", { name: "Sign in again" });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(consumeSignedOut()).toBe(true);
+    expect(window.location.search).toBe("");
+    expect(window.location.pathname).toBe("/");
+
+    fireEvent.click(signInAgain);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(consumeSignedOut()).toBe(false);
+    const url = new URL(navigate.mock.calls[0][0], "https://guild.test");
+    expect(url.pathname).toBe("/api/v1/auth/oidc/login");
+    expect(url.searchParams.get("provider")).toBe("keycloak");
+    expect(url.searchParams.get("prompt")).toBe("select_account");
   });
 
   it("prevents auto-redirect on SSO callback error (?error=account_deactivated) and surfaces the error alert", async () => {

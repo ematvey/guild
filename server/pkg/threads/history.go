@@ -233,7 +233,7 @@ func (s *Store) ThreadSearch(ctx context.Context, orgID, userID, chatID, query s
 		`SELECT e.chat_id::text, c.title, e.seq, e.type, e.payload, e.created_at
 		 FROM thread_events e
 		 JOIN chats c ON c.id = e.chat_id
-		 WHERE c.org_id = $1 AND c.user_id = $2 AND c.deleted_at IS NULL
+		 WHERE c.org_id = $1 AND c.user_id = $2 AND c.deleted_at IS NULL AND c.internal = FALSE
 		   AND e.type IN ('user_message', 'assistant_message')
 		   AND lower(e.payload::text) LIKE $3 ESCAPE '\'
 		 ORDER BY e.seq DESC
@@ -420,7 +420,7 @@ func (s *Store) legacyPiSearch(ctx context.Context, orgID, userID, lowerQ, likeP
 		 FROM entries e
 		 JOIN chat_conversations cc ON cc.conversation_id = e.conversation_id
 		 JOIN chats c ON c.id = cc.chat_id
-		 WHERE c.org_id = $1 AND c.user_id = $2 AND c.deleted_at IS NULL
+		 WHERE c.org_id = $1 AND c.user_id = $2 AND c.deleted_at IS NULL AND c.internal = FALSE
 		   AND e.kind IN ('pi.user', 'pi.assistant')
 		   AND lower(e.record) LIKE $3 ESCAPE '\'
 		   AND NOT EXISTS (SELECT 1 FROM thread_events te WHERE te.chat_id = c.id)

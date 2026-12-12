@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
-import { beginOidcLogin, beginProviderLogin, consumeSignedOut, type PublicAuthProvider } from "../lib/oidc-login";
+import {
+  beginOidcLogin,
+  beginProviderLogin,
+  consumeSignedOut,
+  markSignedOut,
+  readSignedOutParam,
+  type PublicAuthProvider,
+} from "../lib/oidc-login";
 import { request } from "../lib/api/request";
 
 /// Web-mode login (served by the Guild server): OIDC / SAML SSO only.
@@ -148,7 +155,7 @@ export function WebLogin({
   navigate?: (url: string) => void;
 }) {
   const [error, setError] = useState<string | null>(() => readSsoError(window.location.search, window.location.hash));
-  const [signedOut] = useState<boolean>(() => consumeSignedOut());
+  const [signedOut] = useState<boolean>(() => consumeSignedOut() || readSignedOutParam(window.location.search));
   const [discovery, setDiscovery] = useState<LoginDiscovery | null>(null);
   const [loading, setLoading] = useState(true);
   const [redirecting, setRedirecting] = useState(false);
@@ -159,11 +166,22 @@ export function WebLogin({
   const redirectedRef = useRef(false);
 
   useEffect(() => {
-    // Scrub one-shot callback error parameters from the address bar so a reload
-    // starts cleanly.
-    if (readSsoError(window.location.search, window.location.hash) !== null) {
+    // Scrub one-shot callback error or post-logout query parameters from the
+    // address bar so a reload starts cleanly.
+    const hasError = readSsoError(window.location.search, window.location.hash) !== null;
+    const hasSignedOutParam = readSignedOutParam(window.location.search);
+    if (hasSignedOutParam) {
+      markSignedOut();
+    }
+    if (hasError) {
       const cleanPath = window.location.pathname || "/";
       window.history.replaceState(null, "", cleanPath);
+    } else if (hasSignedOutParam) {
+      const params = new URLSearchParams(window.location.search);
+      params.delete("signed_out");
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname || "/"}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState(null, "", nextUrl);
     }
   }, []);
 
@@ -262,7 +280,14 @@ export function WebLogin({
                   onClick={() => {
                     setError(null);
                     setRedirecting(true);
-                    navigateRef.current(beginProviderLogin(provider, discovery?.orgId));
+                    navigateRef.current(
+                      beginProviderLogin(
+                        provider,
+                        discovery?.orgId,
+                        undefined,
+                        signedOut ? { prompt: "select_account" } : undefined,
+                      ),
+                    );
                   }}
                 >
                   <span className="truncate">
@@ -289,7 +314,13 @@ export function WebLogin({
                 if (!discovery?.legacyOrgId) return;
                 setError(null);
                 setRedirecting(true);
-                navigateRef.current(beginOidcLogin(discovery.legacyOrgId));
+                navigateRef.current(
+                  beginOidcLogin(
+                    discovery.legacyOrgId,
+                    undefined,
+                    signedOut ? { prompt: "select_account" } : undefined,
+                  ),
+                );
               }}
             >
               {signedOut ? "Sign in again" : "Continue with SSO"}

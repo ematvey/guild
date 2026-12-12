@@ -333,9 +333,13 @@ function AppInner() {
   if (!HAS_ENGINE) {
     const signOut = async () => {
       markSignedOut();
-      await apiLogout();
+      const res = await apiLogout();
       clearToken();
       resetSessionState();
+      if (res.logoutUrl) {
+        window.location.assign(res.logoutUrl);
+        return;
+      }
       setEmail(null);
     };
     const onLoggedIn = (profile: Profile) => {

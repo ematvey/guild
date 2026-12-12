@@ -6,6 +6,7 @@ import {
   consumeOidcLogin,
   consumeSignedOut,
   markSignedOut,
+  readSignedOutParam,
 } from "./oidc-login";
 
 const storage = () => {
@@ -73,9 +74,35 @@ describe("beginProviderLogin", () => {
     expect(url.searchParams.get("org_id")).toBeNull();
     expect(url.searchParams.get("provider")).toBe("google-saml");
   });
+
+  it("includes prompt on OIDC logins when specified and omits it for SAML", () => {
+    const s = storage();
+    const oidcUrl = new URL(
+      beginProviderLogin({ slug: "keycloak", protocol: "oidc" }, "org-1", s, { prompt: "select_account" }),
+      "https://guild.test",
+    );
+    expect(oidcUrl.searchParams.get("prompt")).toBe("select_account");
+
+    const legacyUrl = new URL(beginOidcLogin("org-1", s, { prompt: "login" }), "https://guild.test");
+    expect(legacyUrl.searchParams.get("prompt")).toBe("login");
+
+    const samlUrl = new URL(
+      beginProviderLogin({ slug: "entra-saml", protocol: "saml" }, "org-1", s, { prompt: "select_account" }),
+      "https://guild.test",
+    );
+    expect(samlUrl.searchParams.get("prompt")).toBeNull();
+  });
 });
 
 describe("signed-out marker", () => {
+  it("detects ?signed_out=1 query parameter", () => {
+    expect(readSignedOutParam("?signed_out=1")).toBe(true);
+    expect(readSignedOutParam("?foo=bar&signed_out=1")).toBe(true);
+    expect(readSignedOutParam("signed_out=1")).toBe(true);
+    expect(readSignedOutParam("?signed_out=0")).toBe(false);
+    expect(readSignedOutParam("")).toBe(false);
+  });
+
   it("tracks explicit sign-out and clears when sign-in begins", () => {
     const s = storage();
     expect(consumeSignedOut(s)).toBe(false);

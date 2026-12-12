@@ -44,6 +44,7 @@ type oidcDiscovery struct {
 	TokenEndpoint         string `json:"token_endpoint"`
 	UserinfoEndpoint      string `json:"userinfo_endpoint"`
 	JWKSURI               string `json:"jwks_uri"`
+	EndSessionEndpoint    string `json:"end_session_endpoint"`
 }
 
 // Handler wires OIDC/SAML SSO, sessions, pairing tokens, API keys, account preferences,
@@ -321,6 +322,10 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	params.Set("code_challenge", challenge)
 	params.Set("code_challenge_method", "S256")
 	params.Set("access_type", "offline")
+	switch q.Get("prompt") {
+	case "select_account", "login":
+		params.Set("prompt", q.Get("prompt"))
+	}
 	authURL.RawQuery = params.Encode()
 
 	http.SetCookie(w, buildNonceCookie(h.cfg.APIURL, nonce, oidcStateTTLSeconds))
@@ -622,6 +627,7 @@ func (h *Handler) handleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
+	user := UserFromContext(r.Context())
 	token, err := bearerToken(r)
 	if err != nil {
 		writeError(w, err)
@@ -631,7 +637,144 @@ func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errInternal("failed to revoke session"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	resp := map[string]any{"ok": true}
+	if logoutURL := h.buildOIDCLogoutURL(r, user); logoutURL != "" {
+		resp["logout_url"] = logoutURL
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *Handler) buildOIDCLogoutURL(r *http.Request, user *User) string {
+	if user == nil || user.IdentityType != ProtocolOIDC || user.OIDCIssuer == nil {
+		return ""
+	}
+	userIssuer := normalizeIssuer(*user.OIDCIssuer)
+	if userIssuer == "" {
+		return ""
+	}
+	oidcCfg := h.resolveOIDCProviderForLogout(r.Context(), user.OrgID, userIssuer)
+	if oidcCfg == nil {
+		return ""
+	}
+
+	discCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	disc, err := fetchDiscovery(discCtx, h.httpClient, oidcCfg.Issuer)
+	if err != nil {
+		h.logger.Debug("oidc logout discovery failed; returning local logout only", "issuer", oidcCfg.Issuer, "err", err)
+		return ""
+	}
+	endSessionRaw := strings.TrimSpace(disc.EndSessionEndpoint)
+	if endSessionRaw == "" {
+		return ""
+	}
+	validEndSession, err := validateIdentityEndpoint(endSessionRaw)
+	if err != nil {
+		h.logger.Warn("oidc end_session_endpoint failed validation", "issuer", oidcCfg.Issuer, "err", err)
+		return ""
+	}
+	endSessionURL, err := url.Parse(validEndSession)
+	if err != nil {
+		return ""
+	}
+
+	params := endSessionURL.Query()
+	if oidcCfg.ClientID != "" {
+		params.Set("client_id", oidcCfg.ClientID)
+	}
+	if origin := h.resolvePostLogoutOrigin(r); origin != "" {
+		params.Set("post_logout_redirect_uri", origin+"/?signed_out=1")
+	}
+	if idTokenHint := h.lookupIDTokenHint(r.Context(), user.ID, oidcCfg); idTokenHint != "" {
+		params.Set("id_token_hint", idTokenHint)
+	}
+	endSessionURL.RawQuery = params.Encode()
+	return endSessionURL.String()
+}
+
+func (h *Handler) resolveOIDCProviderForLogout(ctx context.Context, orgID, userIssuer string) *config.OIDCConfig {
+	if h.store != nil {
+		if p, err := h.store.GetAuthProviderByIssuer(ctx, orgID, userIssuer); err == nil && p != nil && p.Config.OIDC != nil {
+			return &config.OIDCConfig{
+				Issuer:   normalizeIssuer(p.Config.OIDC.Issuer),
+				ClientID: p.Config.OIDC.ClientID,
+			}
+		}
+	}
+	if h.cfg != nil && h.cfg.OIDC != nil && normalizeIssuer(h.cfg.OIDC.Issuer) == userIssuer {
+		return &config.OIDCConfig{
+			Issuer:   normalizeIssuer(h.cfg.OIDC.Issuer),
+			ClientID: h.cfg.OIDC.ClientID,
+		}
+	}
+	return nil
+}
+
+func (h *Handler) lookupIDTokenHint(ctx context.Context, userID string, provider *config.OIDCConfig) string {
+	if h.store == nil || len(h.masterKey) == 0 || provider == nil {
+		return ""
+	}
+	link, err := h.store.GetOIDCIdentity(ctx, nil, userID)
+	if err != nil || link == nil || link.EncryptedIDToken == nil || *link.EncryptedIDToken == "" {
+		return ""
+	}
+	if !oidcIdentityMatchesProvider(link, provider) {
+		return ""
+	}
+	idToken, err := crypto.DecryptSecret(h.masterKey, *link.EncryptedIDToken)
+	if err != nil || strings.TrimSpace(idToken) == "" {
+		return ""
+	}
+	return idToken
+}
+
+func oidcIdentityMatchesProvider(link *OIDCIdentity, provider *config.OIDCConfig) bool {
+	if link == nil || provider == nil || link.ProviderKey == nil || strings.TrimSpace(*link.ProviderKey) == "" {
+		return false
+	}
+	if *link.ProviderKey == provider.ProviderKey() {
+		return true
+	}
+	var parts []string
+	if err := json.Unmarshal([]byte(*link.ProviderKey), &parts); err == nil && len(parts) >= 1 {
+		if normalizeIssuer(parts[0]) != normalizeIssuer(provider.Issuer) {
+			return false
+		}
+		if len(parts) >= 2 && parts[1] != "" && provider.ClientID != "" && parts[1] != provider.ClientID {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func (h *Handler) resolvePostLogoutOrigin(r *http.Request) string {
+	var fallback string
+	if h.cfg != nil {
+		fallback = strings.TrimRight(strings.TrimSpace(h.cfg.APIURL), "/")
+	}
+	allowed := canonicalOrigin(fallback)
+	if allowed == "" {
+		return fallback
+	}
+	for _, raw := range []string{r.Header.Get("Origin"), r.Header.Get("Referer")} {
+		if cand := canonicalOrigin(raw); cand != "" && cand == allowed {
+			return cand
+		}
+	}
+	return allowed
+}
+
+func canonicalOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return scheme + "://" + strings.ToLower(u.Host)
 }
 
 // ---------- Pairing ----------

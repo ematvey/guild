@@ -46,13 +46,18 @@ export async function serverSignOut(baseUrl?: string): Promise<void> {
   if (res.error) throw new Error(res.error.message ?? "sign-out failed");
 }
 
-export async function apiLogout(): Promise<void> {
+export async function apiLogout(): Promise<{ logoutUrl?: string }> {
   markSignedOut();
   try {
-    await requestResponse("POST", "/api/v1/auth/logout", { signal: AbortSignal.timeout(3000) });
+    const res = await requestResponse("POST", "/api/v1/auth/logout", { signal: AbortSignal.timeout(5000) });
+    const body = (await res.json().catch(() => null)) as { logout_url?: unknown } | null;
+    if (typeof body?.logout_url === "string" && body.logout_url !== "") {
+      return { logoutUrl: body.logout_url };
+    }
   } catch {
     /* Revocation is best effort; local sign-out must finish. */
   }
+  return {};
 }
 
 export async function apiMe(): Promise<{

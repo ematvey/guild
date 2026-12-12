@@ -622,3 +622,196 @@ func TestSCIMPreProvisionedLinkingGroupCoexistenceAndActiveEnforcement(t *testin
 		t.Fatalf("expected 403 account_deactivated on login, got %T %+v", err, err)
 	}
 }
+
+func TestOIDCLogoutRPInitiatedAndPromptAllowlist(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	var idpURL string
+	idpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 idpURL,
+				"authorization_endpoint": idpURL + "/protocol/openid-connect/auth",
+				"token_endpoint":         idpURL + "/protocol/openid-connect/token",
+				"userinfo_endpoint":      idpURL + "/protocol/openid-connect/userinfo",
+				"end_session_endpoint":   idpURL + "/protocol/openid-connect/logout",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer idpSrv.Close()
+	idpURL = idpSrv.URL
+
+	masterKeyHex := strings.Repeat("5a", 32)
+	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
+	cfg := &config.Config{
+		APIURL:       "https://guild.example.com",
+		OrgName:      "Logout Org",
+		JWTSecret:    "jwt-secret-logout-test",
+		MasterKeyHex: masterKeyHex,
+		OIDC: &config.OIDCConfig{
+			Issuer:       idpURL,
+			ClientID:     "guild-web",
+			ClientSecret: "secret",
+			RolesClaim:   config.DefaultOIDCRolesClaim,
+			AdminRole:    config.DefaultOIDCAdminRole,
+			GroupsClaim:  config.DefaultOIDCGroupsClaim,
+		},
+	}
+
+	store := auth.NewStore(pool)
+	orgID, err := store.EnsureDefaultOrg(ctx, cfg.OrgName)
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+
+	h := auth.NewHandler(store, nil, cfg, masterKey, nil)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// 1. Verify GET /api/v1/auth/oidc/login prompt allowlist.
+	for _, tc := range []struct {
+		name       string
+		queryParam string
+		wantPrompt string
+	}{
+		{name: "no prompt", queryParam: "", wantPrompt: ""},
+		{name: "select_account allowed", queryParam: "&prompt=select_account", wantPrompt: "select_account"},
+		{name: "login allowed", queryParam: "&prompt=login", wantPrompt: "login"},
+		{name: "evil ignored", queryParam: "&prompt=evil", wantPrompt: ""},
+		{name: "none ignored", queryParam: "&prompt=none", wantPrompt: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nonce, _ := crypto.RandomToken()
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/login?nonce="+nonce+tc.queryParam, nil))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("expected 302, got %d %s", rec.Code, rec.Body.String())
+			}
+			loc, err := url.Parse(rec.Header().Get("Location"))
+			if err != nil {
+				t.Fatalf("parse redirect Location: %v", err)
+			}
+			if got := loc.Query().Get("prompt"); got != tc.wantPrompt {
+				t.Fatalf("prompt=%q, want %q (Location=%s)", got, tc.wantPrompt, loc.String())
+			}
+		})
+	}
+
+	// 2. Seed OIDC user with encrypted_id_token and active session, then POST /api/v1/auth/logout with untrusted Origin.
+	rawIDToken := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.sig"
+	encRefresh, err := crypto.EncryptSecret(masterKey, "refresh-token-1")
+	if err != nil {
+		t.Fatalf("encrypt refresh: %v", err)
+	}
+	encIDToken, err := crypto.EncryptSecret(masterKey, rawIDToken)
+	if err != nil {
+		t.Fatalf("encrypt id token: %v", err)
+	}
+	_, sessTok, err := store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:                 orgID,
+		Issuer:                idpURL,
+		Subject:               "logout-sub-1",
+		Email:                 "logout-user@example.com",
+		Role:                  "member",
+		TokenEndpoint:         idpURL + "/protocol/openid-connect/token",
+		EncryptedRefreshToken: encRefresh,
+		ProviderKey:           cfg.OIDC.ProviderKey(),
+		EncryptedIDToken:      encIDToken,
+		IDTokenExpiresAt:      time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("ResolveAndSyncOIDCLogin: %v", err)
+	}
+
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq.Header.Set("Authorization", "Bearer "+sessTok)
+	logoutReq.Header.Set("Origin", "https://evil.attacker.example")
+	logoutRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("POST /logout: %d %s", logoutRec.Code, logoutRec.Body.String())
+	}
+
+	var logoutBody struct {
+		OK        bool   `json:"ok"`
+		LogoutURL string `json:"logout_url"`
+	}
+	if err := json.Unmarshal(logoutRec.Body.Bytes(), &logoutBody); err != nil {
+		t.Fatalf("decode logout body: %v", err)
+	}
+	if !logoutBody.OK {
+		t.Fatalf("expected ok=true, got %+v", logoutBody)
+	}
+	if logoutBody.LogoutURL == "" {
+		t.Fatalf("expected non-empty logout_url, got %s", logoutRec.Body.String())
+	}
+
+	parsedLogout, err := url.Parse(logoutBody.LogoutURL)
+	if err != nil {
+		t.Fatalf("parse logout_url: %v", err)
+	}
+	if parsedLogout.Scheme+"://"+parsedLogout.Host+parsedLogout.Path != idpURL+"/protocol/openid-connect/logout" {
+		t.Fatalf("unexpected logout endpoint: %s", parsedLogout.String())
+	}
+	if got := parsedLogout.Query().Get("client_id"); got != "guild-web" {
+		t.Fatalf("client_id=%q, want guild-web", got)
+	}
+	if got := parsedLogout.Query().Get("id_token_hint"); got != rawIDToken {
+		t.Fatalf("id_token_hint=%q, want %q", got, rawIDToken)
+	}
+	if got := parsedLogout.Query().Get("post_logout_redirect_uri"); got != "https://guild.example.com/?signed_out=1" {
+		t.Fatalf("post_logout_redirect_uri=%q, want https://guild.example.com/?signed_out=1 (untrusted Origin must be ignored)", got)
+	}
+
+	// Verify the Guild session was actually revoked.
+	if _, err := store.ValidateSession(ctx, sessTok); err == nil {
+		t.Fatal("expected session to be revoked after POST /api/v1/auth/logout")
+	}
+
+	// 3. If the IdP discovery endpoint is unreachable, POST /api/v1/auth/logout still revokes the session and returns 200 {"ok": true} without logout_url.
+	idpSrv.Close()
+
+	_, sessTok2, err := store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:                 orgID,
+		Issuer:                idpURL,
+		Subject:               "logout-sub-1",
+		Email:                 "logout-user@example.com",
+		Role:                  "member",
+		TokenEndpoint:         idpURL + "/protocol/openid-connect/token",
+		EncryptedRefreshToken: encRefresh,
+		ProviderKey:           cfg.OIDC.ProviderKey(),
+		EncryptedIDToken:      encIDToken,
+		IDTokenExpiresAt:      time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("second login: %v", err)
+	}
+
+	logoutReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+	logoutReq2.Header.Set("Authorization", "Bearer "+sessTok2)
+	logoutRec2 := httptest.NewRecorder()
+	mux.ServeHTTP(logoutRec2, logoutReq2)
+	if logoutRec2.Code != http.StatusOK {
+		t.Fatalf("POST /logout when IdP unreachable: expected 200, got %d %s", logoutRec2.Code, logoutRec2.Body.String())
+	}
+	var logoutBody2 map[string]any
+	if err := json.Unmarshal(logoutRec2.Body.Bytes(), &logoutBody2); err != nil {
+		t.Fatalf("decode logout2 body: %v", err)
+	}
+	if logoutBody2["ok"] != true {
+		t.Fatalf("expected ok=true, got %+v", logoutBody2)
+	}
+	if _, hasURL := logoutBody2["logout_url"]; hasURL {
+		t.Fatalf("expected no logout_url when IdP is unreachable, got %+v", logoutBody2)
+	}
+	if _, err := store.ValidateSession(ctx, sessTok2); err == nil {
+		t.Fatal("expected second session to be revoked even when IdP is unreachable")
+	}
+}
