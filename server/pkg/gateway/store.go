@@ -2999,103 +2999,136 @@ func (s *Store) RecordLLMUsageForChatRun(
 		chatPtr = &cid
 	}
 
-	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var runPtr *string
-		if chatPtr != nil {
-			// Serialize usage reconciliation with runtime turn settlement for this chat
-			// so concurrent commits cannot leave both a fallback substrate row and a gateway row.
-			if _, err := tx.Exec(ctx,
-				`SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`,
-				*chatPtr,
-			); err != nil {
-				return err
-			}
-			if crypto.IsUUID(orgID) {
-				if requestedRunID != "" {
-					// Validate caller-supplied X-Guild-Run-Id against this exact (org_id, chat_id)
-					// so a caller cannot spoof another org/thread's run and late commits for turn N
-					// never misattribute to turn N+1.
-					if crypto.IsUUID(requestedRunID) {
-						var validatedRunID string
-						if err := tx.QueryRow(ctx, `
-							SELECT id::text FROM agent_runs
-							WHERE id = $1::uuid AND org_id = $2::uuid AND chat_id = $3::uuid
-							UNION ALL
-							SELECT id::text FROM turn_commands
-							WHERE id = $1::uuid AND org_id = $2::uuid AND chat_id = $3::uuid
-							LIMIT 1
-						`, requestedRunID, orgID, *chatPtr).Scan(&validatedRunID); err == nil && validatedRunID != "" {
-							runPtr = &validatedRunID
+	runOnce := func() error {
+		return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+			var runPtr *string
+			if chatPtr != nil {
+				// Lock the chat row BEFORE acquiring usage_reconcile so lock acquisition order
+				// strictly matches runtime.settleTurnWithStart (chats -> usage_reconcile),
+				// preventing AB/BA deadlocks when SSE flush overlaps turn settlement.
+				if _, err := tx.Exec(ctx,
+					`SELECT 1 FROM chats WHERE id = $1::uuid FOR KEY SHARE`,
+					*chatPtr,
+				); err != nil {
+					return err
+				}
+				// Serialize usage reconciliation with runtime turn settlement for this chat
+				// so concurrent commits cannot leave both a fallback substrate row and a gateway row.
+				if _, err := tx.Exec(ctx,
+					`SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`,
+					*chatPtr,
+				); err != nil {
+					return err
+				}
+				if crypto.IsUUID(orgID) {
+					if requestedRunID != "" {
+						// Validate caller-supplied X-Guild-Run-Id against this exact (org_id, chat_id)
+						// so a caller cannot spoof another org/thread's run and late commits for turn N
+						// never misattribute to turn N+1.
+						if crypto.IsUUID(requestedRunID) {
+							var validatedRunID string
+							if err := tx.QueryRow(ctx, `
+								SELECT id::text FROM agent_runs
+								WHERE id = $1::uuid AND org_id = $2::uuid AND chat_id = $3::uuid
+								UNION ALL
+								SELECT id::text FROM turn_commands
+								WHERE id = $1::uuid AND org_id = $2::uuid AND chat_id = $3::uuid
+								LIMIT 1
+							`, requestedRunID, orgID, *chatPtr).Scan(&validatedRunID); err == nil && validatedRunID != "" {
+								runPtr = &validatedRunID
+							}
 						}
-					}
-				} else {
-					var activeRunID string
-					if err := tx.QueryRow(ctx, `
-						SELECT id::text
-						FROM agent_runs
-						WHERE org_id = $1::uuid
-						  AND chat_id = $2::uuid
-						  AND status IN ('running', 'queued')
-						ORDER BY created_at DESC, id DESC
-						LIMIT 1
-					`, orgID, *chatPtr).Scan(&activeRunID); err == nil && activeRunID != "" {
-						runPtr = &activeRunID
-					}
-					// If turn settlement already completed ahead of this gateway commit,
-					// locate the recently-settled run carrying a substrate fallback row (or most recent run).
-					if runPtr == nil {
-						var settledFallbackRunID string
-						if err := tx.QueryRow(ctx, `
-							SELECT ar.id::text
-							FROM agent_runs ar
-							JOIN usage_events ue
-							  ON ue.org_id = ar.org_id
-							 AND ue.execution_key = 'substrate:' || ar.id::text
-							WHERE ar.org_id = $1::uuid
-							  AND ar.chat_id = $2::uuid
-							  AND ue.created_at >= now() - interval '60 seconds'
-							ORDER BY ue.created_at DESC, ar.created_at DESC
-							LIMIT 1
-						`, orgID, *chatPtr).Scan(&settledFallbackRunID); err == nil && settledFallbackRunID != "" {
-							runPtr = &settledFallbackRunID
-						}
-					}
-					if runPtr == nil {
-						var recentRunID string
+					} else {
+						var activeRunID string
 						if err := tx.QueryRow(ctx, `
 							SELECT id::text
 							FROM agent_runs
 							WHERE org_id = $1::uuid
 							  AND chat_id = $2::uuid
-							  AND created_at >= now() - interval '60 seconds'
+							  AND status IN ('running', 'queued')
 							ORDER BY created_at DESC, id DESC
 							LIMIT 1
-						`, orgID, *chatPtr).Scan(&recentRunID); err == nil && recentRunID != "" {
-							runPtr = &recentRunID
+						`, orgID, *chatPtr).Scan(&activeRunID); err == nil && activeRunID != "" {
+							runPtr = &activeRunID
+						}
+						// If turn settlement already completed ahead of this gateway commit,
+						// locate the recently-settled run carrying a substrate fallback row (or most recent run).
+						if runPtr == nil {
+							var settledFallbackRunID string
+							if err := tx.QueryRow(ctx, `
+								SELECT ar.id::text
+								FROM agent_runs ar
+								JOIN usage_events ue
+								  ON ue.org_id = ar.org_id
+								 AND ue.execution_key = 'substrate:' || ar.id::text
+								WHERE ar.org_id = $1::uuid
+								  AND ar.chat_id = $2::uuid
+								  AND ue.created_at >= now() - interval '60 seconds'
+								ORDER BY ue.created_at DESC, ar.created_at DESC
+								LIMIT 1
+							`, orgID, *chatPtr).Scan(&settledFallbackRunID); err == nil && settledFallbackRunID != "" {
+								runPtr = &settledFallbackRunID
+							}
+						}
+						if runPtr == nil {
+							var recentRunID string
+							if err := tx.QueryRow(ctx, `
+								SELECT id::text
+								FROM agent_runs
+								WHERE org_id = $1::uuid
+								  AND chat_id = $2::uuid
+								  AND created_at >= now() - interval '60 seconds'
+								ORDER BY created_at DESC, id DESC
+								LIMIT 1
+							`, orgID, *chatPtr).Scan(&recentRunID); err == nil && recentRunID != "" {
+								runPtr = &recentRunID
+							}
+						}
+					}
+					if runPtr != nil && *runPtr != "" {
+						if _, err := tx.Exec(ctx, `
+							DELETE FROM usage_events
+							WHERE org_id = $1::uuid
+							  AND execution_key = 'substrate:' || $2
+						`, orgID, *runPtr); err != nil {
+							return err
 						}
 					}
 				}
-				if runPtr != nil && *runPtr != "" {
-					if _, err := tx.Exec(ctx, `
-						DELETE FROM usage_events
-						WHERE org_id = $1::uuid
-						  AND execution_key = 'substrate:' || $2
-					`, orgID, *runPtr); err != nil {
-						return err
-					}
-				}
 			}
-		}
 
-		_, err := tx.Exec(ctx, `
-			INSERT INTO usage_events (
-				id, org_id, user_id, team_id, chat_id, run_id, model, provider, source,
-				input_tokens, output_tokens, reasoning_tokens, cached_tokens, cost_usd, token_known
-			)
-			VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, 'gateway', $9, $10, $11, $12, $13, $14)
-		`, uuid.NewString(), orgID, userID, teamID, chatPtr, runPtr, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
+			_, err := tx.Exec(ctx, `
+				INSERT INTO usage_events (
+					id, org_id, user_id, team_id, chat_id, run_id, model, provider, source,
+					input_tokens, output_tokens, reasoning_tokens, cached_tokens, cost_usd, token_known
+				)
+				VALUES ($1::uuid, $2::uuid, NULLIF($3, '')::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $8, 'gateway', $9, $10, $11, $12, $13, $14)
+			`, uuid.NewString(), orgID, userID, teamID, chatPtr, runPtr, model, provider, inTok, outTok, reasoningTok, cachedTok, costUSD, tokenKnown)
+			return err
+		})
+	}
+
+	const maxAttempts = 3
+	backoff := 25 * time.Millisecond
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		err = runOnce()
+		if err == nil {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if attempt < maxAttempts && errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001") {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(backoff):
+			}
+			backoff *= 3
+			continue
+		}
 		return err
-	})
+	}
+	return err
 }
 
 func derefStr(p *string) string {

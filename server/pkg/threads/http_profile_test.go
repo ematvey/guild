@@ -188,3 +188,38 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 		t.Fatalf("expected 200 creating default thread as admin, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSubmitTurnRejectsInvalidProjectID(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	h := threads.NewHandler(f.store, nil, nil, nil, nil)
+	apiMux := http.NewServeMux()
+	h.RegisterRoutes(apiMux, func(next http.Handler) http.Handler { return next })
+
+	raw, _ := json.Marshal(map[string]any{
+		"content":    "hello with bad project id",
+		"project_id": "not-a-uuid",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/threads/"+chat.ID+"/turns", bytes.NewReader(raw))
+	req = req.WithContext(auth.WithUser(req.Context(), f.alice))
+	rec := httptest.NewRecorder()
+	apiMux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for non-UUID project_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var queuedCount int
+	if err := f.store.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM turn_commands WHERE chat_id = $1::uuid`, chat.ID).Scan(&queuedCount); err != nil {
+		t.Fatalf("count turn_commands: %v", err)
+	}
+	if queuedCount != 0 {
+		t.Fatalf("expected 0 queued turn_commands after invalid project_id, got %d", queuedCount)
+	}
+}

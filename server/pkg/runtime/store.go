@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -457,6 +459,36 @@ func (s *Store) EnsureBuiltinHarnesses(ctx context.Context, orgID *string, defau
 			}
 		}
 		if err == nil && existing != nil {
+			desiredImage := strings.TrimSpace(def.ImageRef)
+			if existing.Builtin && desiredImage != "" && existing.ImageRef != desiredImage {
+				if verr := substrate.ValidateDigestPinnedImage(desiredImage); verr != nil {
+					return nil, ErrBadRequest(verr.Error())
+				}
+				var updated *HarnessRow
+				uerr := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+					row, serr := scanHarnessRow(tx.QueryRow(ctx, fmt.Sprintf(`
+						UPDATE harnesses
+						SET image_ref = $2, updated_at = NOW()
+						WHERE id = $1::uuid AND builtin = true
+						RETURNING %s
+					`, harnessSelectCols), existing.ID, desiredImage))
+					if serr != nil {
+						return serr
+					}
+					updated = row
+					notifyOrg := ""
+					if updated.OrgID != nil {
+						notifyOrg = *updated.OrgID
+					}
+					notifyPayload, _ := json.Marshal(map[string]string{"org_id": notifyOrg, "harness_id": updated.ID})
+					return db.Notify(ctx, tx, "guild_harnesses", string(notifyPayload))
+				})
+				if uerr != nil {
+					return nil, uerr
+				}
+				out = append(out, *updated)
+				continue
+			}
 			out = append(out, *existing)
 			continue
 		}
@@ -1965,6 +1997,17 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 		}
 	}
 
+	if in.ProjectID != nil {
+		trimmed := strings.TrimSpace(*in.ProjectID)
+		if trimmed == "" {
+			in.ProjectID = nil
+		} else if !crypto.IsUUID(trimmed) {
+			return nil, false, "", ErrBadRequest("invalid project_id")
+		} else {
+			in.ProjectID = &trimmed
+		}
+	}
+
 	p := runtimeTurnPayload{
 		UserMessage:    in.UserText,
 		AttachmentIDs:  in.AttachmentIDs,
@@ -2021,6 +2064,9 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	if out.OrgID != in.OrgID || out.UserID != in.UserID || out.ChatID != in.ChatID {
 		return nil, false, "", ErrConflict("command_id_conflict", "message ID was already used for a different command")
 	}
+	if !inserted && !jsonSemanticallyEqual(out.Request, reqBytes) {
+		return nil, false, "", ErrConflict("command_id_conflict", "message ID was already used with different request material")
+	}
 
 	var stoppedRunningID string
 	if inserted && in.StopAndSend && out.Status == "pending" {
@@ -2051,6 +2097,17 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 		}
 	}
 	return &out, inserted, stoppedRunningID, nil
+}
+
+func jsonSemanticallyEqual(a, b []byte) bool {
+	var va, vb any
+	if err := json.Unmarshal(a, &va); err != nil {
+		return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+	}
+	if err := json.Unmarshal(b, &vb); err != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
 }
 
 // AdmitNextTurn atomically claims the next pending Turn command for chatID.

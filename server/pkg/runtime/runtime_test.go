@@ -12772,3 +12772,172 @@ func TestRecoveryPreservesOriginalTurnNumber(t *testing.T) {
 		t.Fatalf("expected at least 4 events (step-1 commentary, tool_call, tool_result, final reply), got %d", count)
 	}
 }
+
+func TestAcceptTurnCommandDuplicateIDChecksRequestMaterialAndProjectUUID(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	// 1. Non-UUID project_id is rejected before touching turn_commands.
+	badProject := "not-a-uuid"
+	if _, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		MessageID: crypto.UUIDv7(),
+		Content:   "hello",
+		ProjectID: &badProject,
+	}); err == nil {
+		t.Fatal("expected Submit with non-UUID project_id to fail")
+	} else {
+		var tErr *threads.APIError
+		if !errors.As(err, &tErr) || tErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected threads 400 Bad Request for invalid project_id, got %T (%v)", err, err)
+		}
+	}
+	var count int
+	if err := f.pool.QueryRow(ctx, `SELECT COUNT(*) FROM turn_commands WHERE chat_id = $1::uuid`, chat.ID).Scan(&count); err != nil {
+		t.Fatalf("count turn_commands: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 queued commands after invalid project_id, got %d", count)
+	}
+
+	// 2. Submitting the same message_id with identical request succeeds idempotently.
+	msgID := crypto.UUIDv7()
+	req := threads.SubmitTurnRequest{
+		MessageID: msgID,
+		Content:   "original prompt",
+		SendMode:  "queue",
+	}
+	cmd1, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, req)
+	if err != nil {
+		t.Fatalf("first Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, chat.ID, "completed")
+
+	cmd2, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, req)
+	if err != nil {
+		t.Fatalf("identical retry Submit should succeed idempotently, got %v", err)
+	}
+	if cmd2.ID != cmd1.ID {
+		t.Fatalf("expected identical retry to return same command ID %s, got %s", cmd1.ID, cmd2.ID)
+	}
+
+	// 3. Reusing the same message_id with modified content MUST fail with 409 command_id_conflict.
+	tampered := req
+	tampered.Content = "different prompt with same id"
+	if _, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, tampered); err == nil {
+		t.Fatal("expected duplicate message_id with different content to fail with 409 command_id_conflict")
+	} else {
+		var tErr *threads.APIError
+		if !errors.As(err, &tErr) || tErr.Status != http.StatusConflict || tErr.Code != "command_id_conflict" {
+			t.Fatalf("expected 409 command_id_conflict, got %T (%v)", err, err)
+		}
+	}
+
+	// 4. Reusing the same message_id with different send_mode MUST also fail with 409 command_id_conflict.
+	diffMode := req
+	diffMode.SendMode = "stop_and_send"
+	if _, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, diffMode); err == nil {
+		t.Fatal("expected duplicate message_id with different send_mode to fail with 409 command_id_conflict")
+	} else {
+		var tErr *threads.APIError
+		if !errors.As(err, &tErr) || tErr.Status != http.StatusConflict || tErr.Code != "command_id_conflict" {
+			t.Fatalf("expected 409 command_id_conflict for modified send_mode, got %T (%v)", err, err)
+		}
+	}
+}
+
+func TestEnsureBuiltinHarnessesReconcilesUpgradedImageRef(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	const (
+		slug     = "builtin-upgrade-test"
+		oldImage = "ghcr.io/example/guild-harness-general@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		newImage = "ghcr.io/example/guild-harness-general@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	)
+
+	// 1. Seed initial global built-in harness.
+	seeded, err := f.store.EnsureBuiltinHarnesses(ctx, nil, []runtime.HarnessRow{{
+		Slug:     slug,
+		Label:    "Upgrade Test Harness",
+		ImageRef: oldImage,
+		Enabled:  true,
+	}})
+	if err != nil || len(seeded) != 1 {
+		t.Fatalf("initial EnsureBuiltinHarnesses: seeded=%+v err=%v", seeded, err)
+	}
+	origID := seeded[0].ID
+
+	// Bind a Profile to this built-in harness and record discovered capabilities.
+	prof, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "upgrade-profile",
+		Label:      "Upgrade Profile",
+		HarnessID:  origID,
+		ModelRoute: "gpt-5",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+	caps := runtime.HarnessCapabilities{
+		HarnessID:           slug,
+		SupportsCompaction:  true,
+		SupportsSteering:    true,
+		ContextWindowTokens: 200000,
+	}
+	if err := f.store.UpdateHarnessCapabilities(ctx, origID, caps); err != nil {
+		t.Fatalf("UpdateHarnessCapabilities: %v", err)
+	}
+
+	// Listen for guild_harnesses NOTIFY before reconciling the upgraded image digest.
+	listenConn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire listen conn: %v", err)
+	}
+	t.Cleanup(listenConn.Release)
+	if _, err := listenConn.Exec(ctx, "LISTEN guild_harnesses"); err != nil {
+		t.Fatalf("LISTEN guild_harnesses: %v", err)
+	}
+
+	// 2. Re-run EnsureBuiltinHarnesses with the upgraded image digest.
+	upgraded, err := f.store.EnsureBuiltinHarnesses(ctx, nil, []runtime.HarnessRow{{
+		Slug:     slug,
+		Label:    "Upgrade Test Harness",
+		ImageRef: newImage,
+		Enabled:  true,
+	}})
+	if err != nil || len(upgraded) != 1 {
+		t.Fatalf("upgrade EnsureBuiltinHarnesses: upgraded=%+v err=%v", upgraded, err)
+	}
+	if upgraded[0].ID != origID {
+		t.Fatalf("expected built-in harness ID to remain %s across image upgrade, got %s", origID, upgraded[0].ID)
+	}
+	if upgraded[0].ImageRef != newImage {
+		t.Fatalf("expected reconciled image_ref %q, got %q", newImage, upgraded[0].ImageRef)
+	}
+	if !upgraded[0].Capabilities.SupportsCompaction || upgraded[0].Capabilities.ContextWindowTokens != 200000 {
+		t.Fatalf("expected discovered capabilities to be preserved, got %+v", upgraded[0].Capabilities)
+	}
+
+	// Verify guild_harnesses NOTIFY fired so Control Center updates live.
+	nCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	n, nerr := listenConn.Conn().WaitForNotification(nCtx)
+	if nerr != nil || !strings.Contains(n.Payload, origID) {
+		t.Fatalf("expected guild_harnesses NOTIFY for %s, got n=%+v err=%v", origID, n, nerr)
+	}
+
+	// Verify the existing Profile still points to the same Harness ID with the upgraded ImageRef.
+	reloadedProf, err := f.store.GetProfileByID(ctx, prof.ID)
+	if err != nil || reloadedProf.HarnessID != origID {
+		t.Fatalf("expected profile binding to stay on %s, got prof=%+v err=%v", origID, reloadedProf, err)
+	}
+	reloadedHarness, err := f.store.GetHarnessByID(ctx, reloadedProf.HarnessID)
+	if err != nil || reloadedHarness.ImageRef != newImage {
+		t.Fatalf("expected GetHarnessByID to return upgraded image %q, got harness=%+v err=%v", newImage, reloadedHarness, err)
+	}
+}

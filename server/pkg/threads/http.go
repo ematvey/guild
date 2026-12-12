@@ -778,6 +778,17 @@ func (h *Handler) submitTurn(w http.ResponseWriter, r *http.Request, user *auth.
 		writeErr(w, ErrBadRequest("send_mode must be queue or stop_and_send"))
 		return
 	}
+	if req.ProjectID != nil {
+		trimmed := strings.TrimSpace(*req.ProjectID)
+		if trimmed == "" {
+			req.ProjectID = nil
+		} else if !crypto.IsUUID(trimmed) {
+			writeErr(w, ErrBadRequest("invalid project_id"))
+			return
+		} else {
+			req.ProjectID = &trimmed
+		}
+	}
 	if err := h.store.ValidateThreadAttachments(r.Context(), user.OrgID, chatID, req.AttachmentIDs); err != nil {
 		writeErr(w, err)
 		return

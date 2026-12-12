@@ -1012,9 +1012,34 @@ func (r *Runtime) subscribeRunEventsWithStatus(runID string, afterSeq uint64) ([
 // Public threads.TurnRuntime Methods + Steer / Recover
 // ============================================================================
 
+func toThreadsErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var rtErr *APIError
+	if errors.As(err, &rtErr) {
+		return &threads.APIError{
+			Status:  rtErr.Status,
+			Code:    rtErr.Code,
+			Message: rtErr.Message,
+		}
+	}
+	return err
+}
+
 // Submit durably accepts a Turn command and kicks off asynchronous per-Thread queue drain.
 // Implements threads.TurnRuntime.
 func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+	if req.ProjectID != nil {
+		trimmed := strings.TrimSpace(*req.ProjectID)
+		if trimmed == "" {
+			req.ProjectID = nil
+		} else if !crypto.IsUUID(trimmed) {
+			return nil, threads.ErrBadRequest("invalid project_id")
+		} else {
+			req.ProjectID = &trimmed
+		}
+	}
 	if r.threadsStore != nil && len(req.AttachmentIDs) > 0 {
 		if err := r.threadsStore.ValidateThreadAttachments(ctx, orgID, chatID, req.AttachmentIDs); err != nil {
 			return nil, err
@@ -1023,7 +1048,7 @@ func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req 
 
 	profile, err := r.resolveProfileForSubmit(ctx, orgID, chatID, req.KagentAgent, req.Unattended)
 	if err != nil {
-		return nil, err
+		return nil, toThreadsErr(err)
 	}
 	if profile != nil {
 		if !req.Unattended && !profile.AvailableInWork {
@@ -1082,7 +1107,7 @@ func (r *Runtime) Submit(ctx context.Context, orgID, userID, chatID string, req 
 		Request:       req,
 	})
 	if err != nil {
-		return nil, err
+		return nil, toThreadsErr(err)
 	}
 
 	if inserted && stopAndSend && stoppedRunningID != "" {
@@ -1118,6 +1143,9 @@ func (r *Runtime) SubmitHeadlessRun(
 		return nil, nil, ErrForbidden("caller is not authorized for this profile")
 	}
 
+	if threadID != "" && !crypto.IsUUID(threadID) {
+		return nil, nil, ErrBadRequest("invalid thread_id")
+	}
 	if len(attachmentIDs) > 0 {
 		if threadID == "" {
 			return nil, nil, ErrBadRequest("attachment_ids require an existing thread_id owning those attachments")

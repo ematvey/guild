@@ -17,10 +17,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"guild.dev/server/migrations"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -4030,5 +4032,115 @@ func TestDirectOIDCPreservesExplicitlyEmptyRolesAndGroups(t *testing.T) {
 	tools := listTools(omittedClaimsJWT)
 	if len(tools) != 2 {
 		t.Fatalf("expected 2 tools when JWT omits roles/groups claims (DB fallback), got %v", tools)
+	}
+}
+
+func TestRecordLLMUsageForChatRunConsistentLockOrderNoDeadlock(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	chatID := crypto.UUIDv7()
+	if _, err := store.Pool().Exec(ctx, `
+		INSERT INTO chats (id, org_id, user_id, title)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Lock Order Test')
+	`, chatID, org.orgID, org.aliceID); err != nil {
+		t.Fatalf("insert chat: %v", err)
+	}
+
+	const iterations = 25
+	for i := 0; i < iterations; i++ {
+		runID := crypto.UUIDv7()
+		if _, err := store.Pool().Exec(ctx, `
+			INSERT INTO agent_runs (id, org_id, user_id, chat_id, trigger, status)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'message', 'running')
+		`, runID, org.orgID, org.aliceID, chatID); err != nil {
+			t.Fatalf("iter %d insert agent_run: %v", i, err)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		errCh := make(chan error, 2)
+
+		// Goroutine A: matches runtime.settleTurnWithStart lock order (chats FOR UPDATE -> usage_reconcile).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errCh <- db.WithTx(ctx, store.Pool(), func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1::uuid FOR UPDATE`, chatID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1, 0))`, chatID); err != nil {
+					return err
+				}
+				var hasGateway bool
+				if err := tx.QueryRow(ctx, `
+					SELECT EXISTS(
+						SELECT 1 FROM usage_events
+						WHERE org_id = $1::uuid AND run_id = $2::uuid AND source = 'gateway'
+					)
+				`, org.orgID, runID).Scan(&hasGateway); err != nil {
+					return err
+				}
+				if !hasGateway {
+					_, err := tx.Exec(ctx, `
+						INSERT INTO usage_events (
+							id, org_id, user_id, chat_id, run_id, execution_key,
+							model, provider, source, input_tokens, output_tokens, token_known
+						)
+						VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, 'gpt-5', 'substrate', 'substrate', 100, 20, true)
+					`, crypto.UUIDv7(), org.orgID, org.aliceID, chatID, runID, "substrate:"+runID)
+					return err
+				}
+				return nil
+			})
+		}()
+
+		// Goroutine B: gateway RecordLLMUsageForChatRun (now chats FOR KEY SHARE -> usage_reconcile).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			inTok, outTok, reasonTok, cacheTok := int64(100), int64(20), int64(0), int64(0)
+			costUSD := 0.01
+			errCh <- store.RecordLLMUsageForChatRun(
+				ctx, org.orgID, org.aliceID, chatID, runID,
+				"gpt-5", "openai", &inTok, &outTok, &reasonTok, &cacheTok, &costUSD,
+			)
+		}()
+
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if err != nil {
+				t.Fatalf("iter %d concurrent usage reconciliation failed (deadlock?): %v", i, err)
+			}
+		}
+
+		// Verify exact single-counted usage: strictly 1 gateway row and 0 substrate rows for runID.
+		var gatewayCount, substrateCount int
+		if err := store.Pool().QueryRow(ctx, `
+			SELECT
+				COUNT(*) FILTER (WHERE source = 'gateway'),
+				COUNT(*) FILTER (WHERE source = 'substrate')
+			FROM usage_events
+			WHERE org_id = $1::uuid AND run_id = $2::uuid
+		`, org.orgID, runID).Scan(&gatewayCount, &substrateCount); err != nil {
+			t.Fatalf("iter %d count usage_events: %v", i, err)
+		}
+		if gatewayCount != 1 || substrateCount != 0 {
+			t.Fatalf("iter %d expected 1 gateway row and 0 substrate rows, got gateway=%d substrate=%d", i, gatewayCount, substrateCount)
+		}
 	}
 }
