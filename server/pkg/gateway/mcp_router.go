@@ -325,6 +325,59 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	return discovered, nil
 }
 
+// ensureSharedConnectionTools lazily probes an enabled Shared Connection when neither
+// the connection nor its parent integration has cached discovered_tools yet, ensuring
+// tools/call never authorizes a tool using guessed metadata without annotations.
+func (r *MCPRouter) ensureSharedConnectionTools(
+	ctx context.Context,
+	it *IntegrationRow,
+	sc *SharedConnectionRow,
+	caller *CallerIdentity,
+) ([]DiscoveredTool, error) {
+	if it == nil || sc == nil {
+		return nil, errors.New("shared connection is not configured")
+	}
+	if len(sc.DiscoveredTools) > 0 {
+		return sc.DiscoveredTools, nil
+	}
+	if len(it.DiscoveredTools) > 0 {
+		return it.DiscoveredTools, nil
+	}
+	targetURL := firstNonEmpty(sc.URLOverride, it.URL)
+	if targetURL == "" {
+		return nil, errors.New("integration URL is empty")
+	}
+	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
+		return nil, err
+	}
+	headers, err := r.buildSharedConnectionHeaders(ctx, it, sc, caller)
+	if err != nil {
+		return nil, err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
+	if err != nil {
+		return nil, err
+	}
+	discovered := make([]DiscoveredTool, 0, len(tools))
+	for _, t := range tools {
+		discovered = append(discovered, DiscoveredTool{
+			Name:        t.Name,
+			Description: t.Description,
+			Class:       classifyDefaultTool(t.Name, t.Annotations),
+			InputSchema: t.InputSchema,
+		})
+	}
+	if len(discovered) > 0 {
+		_ = r.store.UpdateSharedConnectionProbeResult(ctx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
+		if sc.Name == "default" || len(it.SharedConnections) <= 1 {
+			_ = r.store.UpdateProbeResult(ctx, it.OrgID, it.Name, "ok", "", discovered)
+		}
+	}
+	return discovered, nil
+}
+
 // ensureMemberConnectionTools lazily probes a connected personal connection when its cached
 // discovered_tools list is empty (e.g. pre-migration connection or initial probe timeout).
 func (r *MCPRouter) ensureMemberConnectionTools(
@@ -688,17 +741,24 @@ func (r *MCPRouter) callToolForCaller(
 	}
 
 	// Strict per-connection isolation: resolve tools ONLY from the single winning connection.
+	// Fail closed when discovered tool metadata is unavailable rather than authorizing with
+	// guessed classifications that miss upstream annotations such as destructiveHint.
 	var connTools []DiscoveredTool
+	var discoveryErr error
 	if win.UsePersonal {
 		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
 		if mc != nil {
 			connTools = mc.DiscoveredTools
 		}
 	} else if win.SharedConn != nil {
-		connTools = win.SharedConn.DiscoveredTools
-		if len(connTools) == 0 {
-			connTools = it.DiscoveredTools
+		connTools, discoveryErr = r.ensureSharedConnectionTools(ctx, it, win.SharedConn, caller)
+	}
+	if len(connTools) == 0 {
+		msg := fmt.Sprintf("tool catalog for %q (%s) has not been discovered; refusing unverified tool call", it.Name, win.ConnectionLabel)
+		if discoveryErr != nil {
+			msg = fmt.Sprintf("tool discovery failed for %q (%s): %v", it.Name, win.ConnectionLabel, discoveryErr)
 		}
+		return nil, -32602, msg
 	}
 
 	var matched *DiscoveredTool
@@ -708,13 +768,10 @@ func (r *MCPRouter) callToolForCaller(
 			break
 		}
 	}
-	if matched == nil && len(connTools) > 0 {
+	if matched == nil {
 		return nil, -32602, fmt.Sprintf("tool %q is not available on active connection %s", rawTool, win.ConnectionLabel)
 	}
-	toolMeta := DiscoveredTool{Name: rawTool, Class: classifyDefaultTool(rawTool, nil)}
-	if matched != nil {
-		toolMeta = *matched
-	}
+	toolMeta := *matched
 
 	resolution := ResolveToolForWinner(it, win, toolMeta)
 	if !resolution.Allowed {

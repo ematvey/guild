@@ -13126,3 +13126,348 @@ func TestRecoveryCancelsSurvivingHarnessBeforeSettlingStop(t *testing.T) {
 		}
 	})
 }
+
+func TestSubagentInheritsParentApprovalRequiredToolsRecursively(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	parentProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "parent-approval-prof",
+		Label:      "Parent Approval",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		MCPPolicy: runtime.MCPPolicy{
+			ApprovalRequiredTools: []string{"thread_search"},
+		},
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:         true,
+			MaxDepth:        2,
+			MaxConcurrent:   4,
+			MaxTotalPerTurn: 4,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(parent): %v", err)
+	}
+	childProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "child-open-prof",
+		Label:      "Child Open",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		MCPPolicy: runtime.MCPPolicy{
+			// Intentionally NO approval_required_tools of its own.
+		},
+		SubagentPolicy: runtime.SubagentPolicy{
+			Enabled:         true,
+			MaxDepth:        2,
+			MaxConcurrent:   4,
+			MaxTotalPerTurn: 4,
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(child): %v", err)
+	}
+	grandchildProf, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "grandchild-extra-prof",
+		Label:      "Grandchild Extra",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		MCPPolicy: runtime.MCPPolicy{
+			ApprovalRequiredTools: []string{"custom_write"},
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(grandchild): %v", err)
+	}
+
+	f.harnessSrv.mu.Lock()
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		switch st.GetUserText() {
+		case "delegate to child":
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:   "req-child",
+						Role:        "Child",
+						Prompt:      "delegate to grandchild",
+						ProfileOverride: childProf.Slug,
+						Mode:        harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				in, rerr := stream.Recv()
+				if rerr != nil {
+					return rerr
+				}
+				if upd := in.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+					break
+				}
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "parent done"},
+				},
+			})
+		case "delegate to grandchild":
+			if err := stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
+					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
+						RequestId:   "req-grandchild",
+						Role:        "Grandchild",
+						Prompt:      "leaf task",
+						ProfileOverride: grandchildProf.Slug,
+						Mode:        harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+					},
+				},
+			}); err != nil {
+				return err
+			}
+			for {
+				in, rerr := stream.Recv()
+				if rerr != nil {
+					return rerr
+				}
+				if upd := in.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
+					break
+				}
+			}
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    2,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "child done"},
+				},
+			})
+		default:
+			return stream.Send(&harnesspb.ServerFrame{
+				Seq:    1,
+				TurnId: st.GetTurnId(),
+				Event: &harnesspb.ServerFrame_TurnCompleted{
+					TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "grandchild done"},
+				},
+			})
+		}
+	}
+	f.harnessSrv.mu.Unlock()
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, parentProf.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "delegate to child",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Inspect ConfigureSessionRequests for parent (0), child (1), and grandchild (2).
+	f.harnessSrv.mu.Lock()
+	cfgs := append([]*harnesspb.ConfigureSessionRequest(nil), f.harnessSrv.configs...)
+	f.harnessSrv.mu.Unlock()
+	if len(cfgs) < 3 {
+		t.Fatalf("expected at least 3 ConfigureSessionRequests (parent, child, grandchild), got %d", len(cfgs))
+	}
+
+	hasApprovalTool := func(cfg *harnesspb.ConfigureSessionRequest, serverName, wantTool string) bool {
+		for _, srv := range cfg.GetMcpServers() {
+			if srv.GetName() != serverName {
+				continue
+			}
+			for _, tool := range srv.GetApprovalRequiredTools() {
+				if tool == wantTool {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Child (index 1) must inherit parent's "thread_search" approval requirement even though childProf omitted it.
+	if !hasApprovalTool(cfgs[1], "guild-gateway", "thread_search") {
+		t.Fatalf("child ConfigureSession must preserve parent ApprovalRequiredTools [thread_search], got servers=%+v", cfgs[1].GetMcpServers())
+	}
+	// Grandchild (index 2) must inherit parent's "thread_search" AND preserve its own "custom_write".
+	if !hasApprovalTool(cfgs[2], "guild-gateway", "thread_search") || !hasApprovalTool(cfgs[2], "guild-gateway", "custom_write") {
+		t.Fatalf("grandchild ConfigureSession must union [thread_search, custom_write], got servers=%+v", cfgs[2].GetMcpServers())
+	}
+}
+
+func TestDurablePendingMemoryPersistedAndRetriedUntilRetainHookSucceeds(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	var (
+		failRetain   atomic.Bool
+		retainCalls  atomic.Int32
+		mu           sync.Mutex
+		lastRetainDoc string
+	)
+	failRetain.Store(true)
+
+	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpcReq struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpcReq)
+		if rpcReq.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if rpcReq.Method == "tools/call" && rpcReq.Params.Name == "retain_turn" {
+			retainCalls.Add(1)
+			if failRetain.Load() {
+				http.Error(w, "memory backend temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			mu.Lock()
+			if docID, ok := rpcReq.Params.Arguments["document_id"].(string); ok {
+				lastRetainDoc = docID
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": "stored"}}},
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"result": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"serverInfo":      map[string]any{"name": "memory-retain", "version": "1.0"},
+			},
+		})
+	}))
+	t.Cleanup(hookSrv.Close)
+
+	prof, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:      f.orgID,
+		Slug:       "durable-retain-profile",
+		Label:      "Durable Retain",
+		HarnessID:  f.harness.ID,
+		ModelRoute: "gpt-5",
+		HooksConfig: &runtime.HooksConfig{
+			Hooks: []runtime.LifecycleHook{{
+				ID:        "retain-after-turn",
+				Event:     runtime.HookEventAfterTurn,
+				MCPURL:    hookSrv.URL,
+				ToolName:  "retain_turn",
+				TimeoutMs: 2000,
+			}},
+		},
+		AvailableInWork: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile: %v", err)
+	}
+
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, prof.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+
+	// 1. Complete turn while retain hook returns 503.
+	cmd, err := f.rt.Submit(ctx, f.orgID, f.alice.ID, chat.ID, threads.SubmitTurnRequest{
+		Content:  "remember that project aurora launches Tuesday",
+		SendMode: "queue",
+	})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+
+	// Wait until the initial async retain attempt fails and increments pending_memory.attempts.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var hasPending bool
+		var attempts int
+		_ = f.pool.QueryRow(ctx, `
+			SELECT payload ? 'pending_memory',
+			       COALESCE((payload->'pending_memory'->>'attempts')::int, 0)
+			FROM turn_commands WHERE id = $1::uuid
+		`, cmd.ID).Scan(&hasPending, &attempts)
+		if hasPending && attempts >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected pending_memory to remain persisted with attempts>=1 after 503 failure (hasPending=%v attempts=%d)", hasPending, attempts)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 2. Simulate restart recovery AFTER retain endpoint recovers (returns 200 OK).
+	_ = f.rt.Close()
+	failRetain.Store(false)
+
+	rt2 := runtime.NewRuntime(
+		runtime.RuntimeConfig{Atespace: "guild"},
+		f.store,
+		f.threadsStore,
+		f.objects,
+		f.mockSub,
+		runtime.WithHookRunner(runtime.NewHookRunner(mcp.NewClient(mcp.URLPolicy{AllowPrivate: true}), slog.New(slog.NewTextHandler(io.Discard, nil)))),
+		runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	t.Cleanup(func() { _ = rt2.Close() })
+	if err := rt2.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	// Wait until pending_memory is delivered and cleared from PostgreSQL.
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		var hasPending bool
+		_ = f.pool.QueryRow(ctx, `SELECT payload ? 'pending_memory' FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&hasPending)
+		if !hasPending {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for recovered pending_memory to be delivered and cleared")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	mu.Lock()
+	gotDoc := lastRetainDoc
+	mu.Unlock()
+	if gotDoc != "turn:"+cmd.ID {
+		t.Fatalf("expected deterministic retain document_id %q, got %q", "turn:"+cmd.ID, gotDoc)
+	}
+	if retainCalls.Load() < 2 {
+		t.Fatalf("expected at least 2 retain calls (initial 503 + recovered 200), got %d", retainCalls.Load())
+	}
+}

@@ -474,6 +474,20 @@ type UsageCheckpoint struct {
 	UsageSeq        uint64 `json:"usage_seq,omitempty"`
 }
 
+// PendingMemoryRecord durably tracks a completed turn's after_turn retain payload inside
+// turn_commands.payload.pending_memory (indexed by turn_commands_pending_memory) until
+// retain hooks succeed, ensuring crashes or transient hook outages never drop memory retention.
+type PendingMemoryRecord struct {
+	CommandID   string    `json:"command_id,omitempty"`
+	DocumentID  string    `json:"document_id"`
+	Event       HookEvent `json:"event"`
+	ProfileID   string    `json:"profile_id,omitempty"`
+	ProfileSlug string    `json:"profile_slug,omitempty"`
+	Input       HookInput `json:"input"`
+	Attempts    int       `json:"attempts,omitempty"`
+	LastError   string    `json:"last_error,omitempty"`
+}
+
 // AdmittedTurn represents one claimed running Turn command from turn_commands.
 type AdmittedTurn struct {
 	ID             string

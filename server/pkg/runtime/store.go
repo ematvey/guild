@@ -2340,6 +2340,81 @@ func (s *Store) SetTurnNumber(ctx context.Context, commandID string, turnNum int
 	return err
 }
 
+// ClearPendingMemory removes payload.pending_memory from a completed turn_commands row
+// once its after_turn retain hooks have succeeded.
+func (s *Store) ClearPendingMemory(ctx context.Context, commandID string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = payload - 'pending_memory'
+		WHERE id = $1::uuid
+	`, commandID)
+	return err
+}
+
+// RecordPendingMemoryAttempt increments pending_memory.attempts and records last_error
+// without clearing pending_memory so a background retry or restart recovery will retry delivery.
+func (s *Store) RecordPendingMemoryAttempt(ctx context.Context, commandID, lastErr string) error {
+	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE turn_commands
+		SET payload = jsonb_set(
+			jsonb_set(
+				payload,
+				'{pending_memory,attempts}',
+				to_jsonb(COALESCE((payload->'pending_memory'->>'attempts')::int, 0) + 1),
+				true
+			),
+			'{pending_memory,last_error}',
+			to_jsonb($2::text),
+			true
+		)
+		WHERE id = $1::uuid AND payload ? 'pending_memory'
+	`, commandID, truncateRunes(lastErr, 500))
+	return err
+}
+
+// ListPendingMemory returns completed turn commands that still carry payload.pending_memory,
+// backed by the turn_commands_pending_memory partial index (migration 0156).
+func (s *Store) ListPendingMemory(ctx context.Context, limit int) ([]PendingMemoryRecord, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, payload->'pending_memory'
+		FROM turn_commands
+		WHERE status = 'completed' AND payload ? 'pending_memory'
+		ORDER BY created_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]PendingMemoryRecord, 0)
+	for rows.Next() {
+		var cmdID string
+		var raw []byte
+		if err := rows.Scan(&cmdID, &raw); err != nil {
+			return nil, err
+		}
+		var rec PendingMemoryRecord
+		if len(raw) == 0 || json.Unmarshal(raw, &rec) != nil {
+			continue
+		}
+		rec.CommandID = cmdID
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 // IsTurnStopRequested reports whether commandID has stop_requested = true in PostgreSQL.
 func (s *Store) IsTurnStopRequested(ctx context.Context, commandID string) (bool, error) {
 	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {

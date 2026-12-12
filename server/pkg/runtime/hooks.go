@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -240,6 +241,39 @@ func (r *HookRunner) RunRecallHooks(
 	return strings.Join(sections, "\n\n"), nil
 }
 
+// RunRetainHooksSync executes all configured post-commit hooks for event synchronously,
+// returning a non-nil joined error if any configured hook fails so callers can keep
+// durable pending_memory records queued for retry until delivery succeeds.
+func (r *HookRunner) RunRetainHooksSync(
+	ctx context.Context,
+	cfg *HooksConfig,
+	event HookEvent,
+	input HookInput,
+) error {
+	if r == nil || cfg == nil {
+		return nil
+	}
+	hooks := cfg.HooksForEvent(event)
+	if len(hooks) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, hook := range hooks {
+		if _, err := r.invokeHook(ctx, hook, event, input); err != nil {
+			r.logger.Warn("lifecycle retain hook failed",
+				"event", event,
+				"hook_id", hook.ID,
+				"tool", hook.ToolName,
+				"thread_id", input.ThreadID,
+				"turn_id", input.TurnID,
+				"err", err,
+			)
+			errs = append(errs, fmt.Errorf("hook %s (%s): %w", hook.ID, hook.ToolName, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // RunRetainHooks executes all configured post-commit hooks for event asynchronously
 // with bounded timeouts so foreground Turn settlement is never blocked.
 func (r *HookRunner) RunRetainHooks(
@@ -259,18 +293,7 @@ func (r *HookRunner) RunRetainHooks(
 	go func() {
 		defer r.wg.Done()
 		baseCtx := context.WithoutCancel(ctx)
-		for _, hook := range hooks {
-			if _, err := r.invokeHook(baseCtx, hook, event, input); err != nil {
-				r.logger.Warn("lifecycle retain hook failed",
-					"event", event,
-					"hook_id", hook.ID,
-					"tool", hook.ToolName,
-					"thread_id", input.ThreadID,
-					"turn_id", input.TurnID,
-					"err", err,
-				)
-			}
-		}
+		_ = r.RunRetainHooksSync(baseCtx, cfg, event, input)
 	}()
 }
 

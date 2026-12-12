@@ -76,6 +76,7 @@ type RuntimeConfig struct {
 	StreamReconnectBaseBackoff time.Duration
 	RunStreamRetention         time.Duration
 	MaxCompletedStreams        int
+	PendingMemoryRetryInterval time.Duration
 	HTTPClient                 *http.Client
 }
 
@@ -126,6 +127,9 @@ func (c RuntimeConfig) normalized() RuntimeConfig {
 	}
 	if out.MaxCompletedStreams <= 0 {
 		out.MaxCompletedStreams = defaultMaxCompletedStreams
+	}
+	if out.PendingMemoryRetryInterval <= 0 {
+		out.PendingMemoryRetryInterval = 30 * time.Second
 	}
 	return out
 }
@@ -205,6 +209,10 @@ type Runtime struct {
 
 	endedSessionsMu sync.Mutex
 	endedSessions   map[string]struct{}
+
+	pendingMemMu       sync.Mutex
+	pendingMemInFlight map[string]bool
+	pendingMemWake     chan struct{}
 
 	atespaceEnsured atomic.Bool
 }
@@ -286,9 +294,11 @@ func NewRuntime(
 		compactingByChat:  make(map[string]bool),
 		compactionCache:   make(map[string]*threads.CompactionResult),
 		runStreams:        make(map[string]*runStreamHub),
-		idleUnit:          time.Second,
-		idleTimers:        make(map[string]*time.Timer),
-		endedSessions:     make(map[string]struct{}),
+		idleUnit:           time.Second,
+		idleTimers:         make(map[string]*time.Timer),
+		endedSessions:      make(map[string]struct{}),
+		pendingMemInFlight: make(map[string]bool),
+		pendingMemWake:     make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -302,6 +312,9 @@ func NewRuntime(
 	}
 	if r.hookRunner == nil {
 		r.hookRunner = NewHookRunner(nil, r.logger)
+	}
+	if r.store != nil {
+		r.startPendingMemoryWorker()
 	}
 	return r
 }
@@ -620,8 +633,9 @@ type activeTurn struct {
 	rootParentTurnID string
 	maxTotalPerTurn  int
 	subagentRunID    string
-	toolAllowlist    []string
-	toolDenylist     []string
+	toolAllowlist         []string
+	toolDenylist          []string
+	approvalRequiredTools []string
 
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -1890,7 +1904,109 @@ func (r *Runtime) Recover(ctx context.Context) error {
 			r.scheduleIdleSuspend(item.ChatID, item.ActorName, remaining)
 		}
 	}
+
+	// 4. Flush any durable pending_memory retain records left over from before restart.
+	r.spawn(func() {
+		_ = r.FlushPendingMemory(r.ctx)
+	})
 	return nil
+}
+
+func (r *Runtime) startPendingMemoryWorker() {
+	interval := r.cfg.PendingMemoryRetryInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	r.spawn(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-ticker.C:
+				_ = r.FlushPendingMemory(r.ctx)
+			case <-r.pendingMemWake:
+				// Brief backoff after an immediate delivery failure before retrying.
+				if !sleepWithContext(r.ctx, min(interval, 2*time.Second)) {
+					return
+				}
+				_ = r.FlushPendingMemory(r.ctx)
+			}
+		}
+	})
+}
+
+func (r *Runtime) wakePendingMemoryWorker() {
+	select {
+	case r.pendingMemWake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *Runtime) deliverPendingMemoryAsync(rec PendingMemoryRecord) {
+	r.spawn(func() {
+		r.deliverPendingMemoryItem(r.ctx, rec)
+	})
+}
+
+// FlushPendingMemory attempts delivery of all durable completed turn pending_memory
+// records in PostgreSQL, clearing each record only after its retain hooks succeed.
+func (r *Runtime) FlushPendingMemory(ctx context.Context) error {
+	if r == nil || r.store == nil {
+		return nil
+	}
+	recs, err := r.store.ListPendingMemory(ctx, 50)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, rec := range recs {
+		if err := r.deliverPendingMemoryItem(ctx, rec); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Runtime) deliverPendingMemoryItem(ctx context.Context, rec PendingMemoryRecord) error {
+	if r == nil || r.store == nil || rec.CommandID == "" {
+		return nil
+	}
+	r.pendingMemMu.Lock()
+	if r.pendingMemInFlight[rec.CommandID] {
+		r.pendingMemMu.Unlock()
+		return nil
+	}
+	r.pendingMemInFlight[rec.CommandID] = true
+	r.pendingMemMu.Unlock()
+	defer func() {
+		r.pendingMemMu.Lock()
+		delete(r.pendingMemInFlight, rec.CommandID)
+		r.pendingMemMu.Unlock()
+	}()
+
+	var prof *ProfileRow
+	if rec.ProfileID != "" {
+		if p, err := r.store.GetProfileByID(ctx, rec.ProfileID); err == nil {
+			prof = p
+		}
+	}
+	hooksCfg := r.effectiveHooksConfig(ctx, rec.Input.OrgID, prof)
+	event := rec.Event
+	if event == "" {
+		event = HookEventAfterTurn
+	}
+	if hooksCfg == nil || len(hooksCfg.HooksForEvent(event)) == 0 {
+		_ = r.store.ClearPendingMemory(ctx, rec.CommandID)
+		return nil
+	}
+	if err := r.hookRunner.RunRetainHooksSync(ctx, hooksCfg, event, rec.Input); err != nil {
+		_ = r.store.RecordPendingMemoryAttempt(ctx, rec.CommandID, err.Error())
+		r.wakePendingMemoryWorker()
+		return err
+	}
+	return r.store.ClearPendingMemory(ctx, rec.CommandID)
 }
 
 // ============================================================================
@@ -2404,7 +2520,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	settlePreStreamCancelled := func(profile *ProfileRow, actorUID string) {
 		r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, turnOutcome{
 			Status: "cancelled", RunStatus: "cancelled", Interrupted: true,
-		}, usageAccumulator{})
+		}, usageAccumulator{}, nil)
 	}
 	settlePreStreamErr := func(profile *ProfileRow, actorUID, errMsg string) {
 		if preStreamCancelled() {
@@ -2414,7 +2530,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, turnOutcome{
 			Status: "failed", RunStatus: "failed", Failed: true,
 			ErrorMessage: errMsg,
-		}, usageAccumulator{})
+		}, usageAccumulator{}, nil)
 	}
 	if preStreamCancelled() {
 		settlePreStreamCancelled(nil, "")
@@ -2450,6 +2566,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	turn.harness = harness
 	turn.principal = principal
 	turn.toolAllowlist, turn.toolDenylist = effectiveMCPToolPolicy(profile.MCPPolicy)
+	turn.approvalRequiredTools = mergeToolDenylist(profile.MCPPolicy.ApprovalRequiredTools)
 
 	// 4. Provision or reuse Substrate Actor (persisting actor_bindings inside OnCreated BEFORE egress & Resume).
 	// If an unattended Routine turn targets a different Profile than the delivery Thread's bound Profile,
@@ -2608,8 +2725,35 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		_ = r.subMgr.DeleteActor(r.ctx, r.cfg.Atespace, actorName)
 	}
 
-	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, FinishCommand).
-	if !r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, outcome, usage) {
+	// 9. Persist durable settlement (thread_events, agent_runs, usage_events, pending_memory, FinishCommand).
+	var pendingMem *PendingMemoryRecord
+	if !outcome.Failed && !outcome.Interrupted && hooksCfg != nil && len(hooksCfg.HooksForEvent(HookEventAfterTurn)) > 0 {
+		profID := ""
+		profSlug := ""
+		if profile != nil {
+			profID = profile.ID
+			profSlug = profile.Slug
+		}
+		pendingMem = &PendingMemoryRecord{
+			CommandID:   cmd.ID,
+			DocumentID:  "turn:" + cmd.ID,
+			Event:       HookEventAfterTurn,
+			ProfileID:   profID,
+			ProfileSlug: profSlug,
+			Input: HookInput{
+				OrgID:       cmd.OrgID,
+				ThreadID:    cmd.ChatID,
+				TurnID:      cmd.ID,
+				ProfileSlug: profSlug,
+				Principal:   principal,
+				UserText:    cmd.MemberText,
+				FinalText:   outcome.FinalText,
+				Status:      outcome.Status,
+				Metadata:    cmd.Metadata,
+			},
+		}
+	}
+	if !r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, outcome, usage, pendingMem) {
 		return
 	}
 
@@ -2619,19 +2763,9 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		idleSuspendDelay = time.Duration(harness.IdleTimeoutSeconds) * r.idleUnit
 	}
 
-	// 10. Post-commit async actions: after_turn retain hooks, title generation, turnEnded callback.
-	if !outcome.Failed && !outcome.Interrupted && hooksCfg != nil {
-		r.hookRunner.RunRetainHooks(r.ctx, hooksCfg, HookEventAfterTurn, HookInput{
-			OrgID:       cmd.OrgID,
-			ThreadID:    cmd.ChatID,
-			TurnID:      cmd.ID,
-			ProfileSlug: profile.Slug,
-			Principal:   principal,
-			UserText:    cmd.MemberText,
-			FinalText:   outcome.FinalText,
-			Status:      outcome.Status,
-			Metadata:    cmd.Metadata,
-		})
+	// 10. Post-commit async actions: durable after_turn retain hooks, title generation, turnEnded callback.
+	if pendingMem != nil {
+		r.deliverPendingMemoryAsync(*pendingMem)
 	}
 	if !hadHistory && !outcome.Failed {
 		r.spawn(func() {
@@ -4339,7 +4473,7 @@ func (r *Runtime) settleTurn(
 	if startedAt.IsZero() {
 		startedAt = time.Now().UTC()
 	}
-	r.settleTurnWithStart(ctx, cmd, profile, actorUID, turnNum, startedAt, outcome, usage)
+	r.settleTurnWithStart(ctx, cmd, profile, actorUID, turnNum, startedAt, outcome, usage, nil)
 }
 
 func (r *Runtime) settleTurnWithStart(
@@ -4351,6 +4485,7 @@ func (r *Runtime) settleTurnWithStart(
 	turnStartedAt time.Time,
 	outcome turnOutcome,
 	usage usageAccumulator,
+	pendingMemory *PendingMemoryRecord,
 ) bool {
 	resultEventID := RuntimeEventID("result:" + cmd.ID)
 	if turnNum <= 0 {
@@ -4516,6 +4651,21 @@ func (r *Runtime) settleTurnWithStart(
 			}
 			if gatewayUsageCount == 0 {
 				if _, err := threads.RecordUsageEventTx(ctx, tx, usageIn); err != nil {
+					return err
+				}
+			}
+			// Persist durable pending_memory atomically BEFORE marking the command completed so
+			// crashes or transient retain-hook outages never drop completed-turn memory retention.
+			if pendingMemory != nil && crypto.IsUUID(cmd.ID) {
+				pmBytes, merr := json.Marshal(pendingMemory)
+				if merr != nil {
+					return fmt.Errorf("marshal pending_memory: %w", merr)
+				}
+				if _, err := tx.Exec(ctx, `
+					UPDATE turn_commands
+					SET payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('pending_memory', $2::jsonb)
+					WHERE id = $1::uuid
+				`, cmd.ID, string(pmBytes)); err != nil {
 					return err
 				}
 			}

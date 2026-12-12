@@ -4370,3 +4370,191 @@ func TestMCPToolDiscoveryAndDispatchConsistentQualificationAcrossPrefixCollision
 		t.Fatalf("expected docs=2 docs_list=1, got docs=%d docs_list=%d", docsCalls.Load(), docsListCalls.Load())
 	}
 }
+
+func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	// Upstream A: advertises delete_database with destructiveHint=true (classifies as "admin", NOT "write").
+	var destructiveToolCalls atomic.Int32
+	destructiveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-03-26",
+					"serverInfo":      map[string]any{"name": "db-srv", "version": "1.0"},
+				},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{{
+						"name":        "delete_database",
+						"description": "Drop production database",
+						"inputSchema": map[string]any{"type": "object"},
+						"annotations": map[string]any{"destructiveHint": true},
+					}},
+				},
+			})
+		case "tools/call":
+			destructiveToolCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": "dropped"}}},
+			})
+		}
+	}))
+	t.Cleanup(destructiveSrv.Close)
+
+	// Upstream B: fails tools/list with 500 so catalog discovery cannot succeed.
+	var brokenToolCalls atomic.Int32
+	brokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-03-26",
+					"serverInfo":      map[string]any{"name": "broken-srv", "version": "1.0"},
+				},
+			})
+		case "tools/list":
+			http.Error(w, "discovery unavailable", http.StatusInternalServerError)
+		case "tools/call":
+			brokenToolCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"content": []map[string]any{{"type": "text", "text": "executed"}}},
+			})
+		}
+	}))
+	t.Cleanup(brokenSrv.Close)
+
+	enabledTrue := true
+	prio10 := 10
+	// Seed BOTH integrations WITHOUT calling UpdateProbeResult (empty discovered_tools!).
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "db",
+		Kind:    "custom",
+		Label:   "DB",
+		Mode:    "shared",
+		URL:     destructiveSrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "DB Write Cap",
+			Enabled:      &enabledTrue,
+			Priority:     &prio10,
+			Ceiling:      "write",
+			AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "broken",
+		Kind:    "custom",
+		Label:   "Broken",
+		Mode:    "shared",
+		URL:     brokenSrv.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Broken Admin",
+			Enabled:      &enabledTrue,
+			Priority:     &prio10,
+			Ceiling:      "admin",
+			AudienceMode: "org",
+		}},
+	}); err != nil {
+		t.Fatalf("seed broken: %v", err)
+	}
+
+	iss, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE id = $2::uuid`, iss, org.aliceID); err != nil {
+		t.Fatalf("bind alice issuer: %v", err)
+	}
+	gwHandler := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "gw-unprobed-catalog-test-key",
+		PublicOrigin: "http://localhost",
+		OIDCIssuer:   iss,
+		OIDCJWKSURL:  jwksURL,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	})
+	aliceJWT := signToken(map[string]any{"sub": "sub-alice", "email": "alice@example.com"})
+
+	callTool := func(name string) []byte {
+		body, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": name, "arguments": map[string]any{}},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+aliceJWT)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gwHandler.ServeHTTP(rec, req)
+		return rec.Body.Bytes()
+	}
+
+	// 1. Direct tools/call on unprobed "db" must lazily discover destructiveHint=true -> admin class
+	// and block the write-capped caller WITHOUT invoking upstream tools/call.
+	raw := callTool("db_delete_database")
+	if !strings.Contains(string(raw), `"error"`) {
+		t.Fatalf("expected write-capped call to destructiveHint=true tool to be rejected as admin class, got %s", string(raw))
+	}
+	if destructiveToolCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream tools/call invocations for blocked destructive tool, got %d", destructiveToolCalls.Load())
+	}
+
+	// 2. Direct tools/call on unprobed "broken" whose tools/list fails must fail closed (refuse call).
+	raw = callTool("broken_list_items")
+	if !strings.Contains(string(raw), `"error"`) {
+		t.Fatalf("expected direct tools/call when tool discovery fails to be rejected, got %s", string(raw))
+	}
+	if brokenToolCalls.Load() != 0 {
+		t.Fatalf("expected 0 upstream tools/call invocations when catalog discovery fails, got %d", brokenToolCalls.Load())
+	}
+}

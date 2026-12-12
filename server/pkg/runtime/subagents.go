@@ -437,23 +437,25 @@ func (r *Runtime) handleSpawnSubagent(parentTurn *activeTurn, req *harnesspb.Spa
 		ProjectContext: parentProjectCtx,
 		MachineBinding: parentMachineBinding,
 	}
+	effectiveApprovalRequired := mergeToolDenylist(parentTurn.approvalRequiredTools, targetProfile.MCPPolicy.ApprovalRequiredTools)
 	childTurn := &activeTurn{
-		cmd:              childCmd,
-		profile:          targetProfile,
-		harness:          targetHarness,
-		principal:        parentTurn.principal,
-		actorUID:         handle.UID,
-		actorName:        handle.Name,
-		depth:            subRun.Depth,
-		rootParentChatID: subRun.ParentChatID,
-		rootParentTurnID: rootTurnID,
-		maxTotalPerTurn:  effectiveMaxTotal,
-		subagentRunID:    subRun.ID,
-		toolAllowlist:    effectiveAllowlist,
-		toolDenylist:     effectiveDenylist,
-		ctx:              subCtx,
-		cancel:           subCancel,
-		doneCh:           make(chan struct{}),
+		cmd:                   childCmd,
+		profile:               targetProfile,
+		harness:               targetHarness,
+		principal:             parentTurn.principal,
+		actorUID:              handle.UID,
+		actorName:             handle.Name,
+		depth:                 subRun.Depth,
+		rootParentChatID:      subRun.ParentChatID,
+		rootParentTurnID:      rootTurnID,
+		maxTotalPerTurn:       effectiveMaxTotal,
+		subagentRunID:         subRun.ID,
+		toolAllowlist:         effectiveAllowlist,
+		toolDenylist:          effectiveDenylist,
+		approvalRequiredTools: effectiveApprovalRequired,
+		ctx:                   subCtx,
+		cancel:                subCancel,
+		doneCh:                make(chan struct{}),
 	}
 
 	r.activeMu.Lock()
@@ -716,12 +718,13 @@ func (r *Runtime) runSubagentExecution(
 	if modelRoute != "" {
 		childProfileCopy.ModelRoute = modelRoute
 	}
-	// toolAllowlist and toolDenylist already incorporate parent + targetProfile.MCPPolicy
-	// (including Mode and Integrations) + spawn request narrowing.
+	// toolAllowlist, toolDenylist, and approvalRequiredTools already incorporate parent +
+	// targetProfile.MCPPolicy (including Mode and Integrations) + spawn request narrowing.
 	childProfileCopy.MCPPolicy.Mode = ""
 	childProfileCopy.MCPPolicy.Integrations = nil
 	childProfileCopy.MCPPolicy.ToolAllowlist = append([]string(nil), toolAllowlist...)
 	childProfileCopy.MCPPolicy.ToolDenylist = append([]string(nil), toolDenylist...)
+	childProfileCopy.MCPPolicy.ApprovalRequiredTools = append([]string(nil), childTurn.approvalRequiredTools...)
 	cfgReq, err := r.buildConfigureSessionRequest(subCtx, subRun.OrgID, childChatID, handle.UID, &childProfileCopy, harness, subRun.Depth)
 	if err != nil {
 		finishChildCommand("failed")
