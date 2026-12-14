@@ -15,6 +15,7 @@ vi.mock("../../lib/session", () => ({
   refreshSession: async () => false,
 }));
 
+import { WorkAppearanceProvider } from "../../theme";
 import { SETTINGS_SECTIONS } from "./settings-catalog";
 import { SettingsSectionPane } from "./settings-sections";
 import { clearSettingsCaches } from "./use-cached-api";
@@ -117,5 +118,42 @@ describe("SettingsSectionPane", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.getByRole("heading", { name: "LLM Gateway" })).toBeTruthy();
     expect(adminRequests()).toEqual([]);
+  });
+
+  it("defaults to Black & White palette and upgrades unversioned legacy Slate default", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+      clear: () => store.clear(),
+    });
+    const { unmount } = render(
+      <WorkAppearanceProvider>
+        <SettingsSectionPane sectionId="appearance" email="m@example.com" role="member" />
+      </WorkAppearanceProvider>,
+    );
+    expect(document.documentElement.dataset.workPalette).toBe("Black & White");
+    expect(screen.getByRole("button", { name: "Black & White" }).getAttribute("aria-pressed")).toBe("true");
+    unmount();
+
+    // Legacy unversioned default "Slate" upgrades to "Black & White"
+    store.set("guild.work.appearance", JSON.stringify({ palette: "Slate", font: "Inter" }));
+    const { unmount: unmountLegacy } = render(
+      <WorkAppearanceProvider>
+        <SettingsSectionPane sectionId="appearance" email="m@example.com" role="member" />
+      </WorkAppearanceProvider>,
+    );
+    expect(document.documentElement.dataset.workPalette).toBe("Black & White");
+    unmountLegacy();
+
+    // Explicit v2 selection of "Slate" is preserved
+    store.set("guild.work.appearance", JSON.stringify({ version: 2, palette: "Slate", font: "Inter" }));
+    render(
+      <WorkAppearanceProvider>
+        <SettingsSectionPane sectionId="appearance" email="m@example.com" role="member" />
+      </WorkAppearanceProvider>,
+    );
+    expect(document.documentElement.dataset.workPalette).toBe("Slate");
   });
 });

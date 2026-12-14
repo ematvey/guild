@@ -52,6 +52,7 @@ const SERVER_TAG_NAMES = [
   "harnesses",
   "admin_integrations",
   "admin_llm_config",
+  "admin_identity",
   "chat_tree",
   "chat_row",
   "context_usage",

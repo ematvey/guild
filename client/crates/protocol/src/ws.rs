@@ -369,6 +369,13 @@ pub enum WsServerMsg {
         providers: Vec<serde_json::Value>,
         routes: Vec<serde_json::Value>,
     },
+    /// Sanitized upstream OIDC/SAML identity providers and SCIM bearer tokens
+    /// pushed to Control Center admins. Daemons tag-peek and ignore it.
+    AdminIdentity {
+        providers: Vec<serde_json::Value>,
+        scim_tokens: Vec<serde_json::Value>,
+        scim_base_url: String,
+    },
     /// One chat's tree facts for its header: sent inside the chat's sync
     /// bracket and whenever its title, run status, parent or flags change.
     /// Daemons tag-peek and ignore it.

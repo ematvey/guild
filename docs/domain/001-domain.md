@@ -4,7 +4,7 @@ This document names the concepts of Guild and the rules each one keeps. The code
 
 ## Flow
 
-A Member signs in through Keycloak OIDC and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, provisions or reuses a **Substrate Actor** running the Thread's **Profile** and **Harness**, and streams execution over `HarnessService.RunTurn`. Hosted Actors route models and curated tools through **Guild Gateway** (`guild-gateway`). Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably by Guild in PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
+A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, provisions or reuses a **Substrate Actor** running the Thread's **Profile** and **Harness**, and streams execution over `HarnessService.RunTurn`. Hosted Actors route models and curated tools through **Guild Gateway** (`guild-gateway`). Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably by Guild in PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
 
 ```mermaid
 flowchart LR
@@ -24,8 +24,8 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
 | Org | The tenant that owns Guild records, workspace settings, and member access | Created automatically on first SSO sign-in using `GUILD_ORG_NAME`. Integration records, model aliases, and spend policies remain scoped to their Org | Tenant isolation and attribution |
-| Member | One person in an Org, authenticated through Keycloak OIDC | Role (`admin` or `member`) is synced read-only from Keycloak's configured admin role (`guild-admin` by default). Revoking a member's credentials revokes all Guild sessions and keys at once (see 002) | Every action and every token is attributed to someone |
-| Team | A group of Members synced read-only from Keycloak OIDC `groups` claims | Membership follows Keycloak on sign-in and token refresh and is not edited locally in Guild. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
+| Member | One person in an Org, authenticated through an upstream Identity Provider (OIDC 1.0 or SAML 2.0) and optionally pre-provisioned via SCIM 2.0 | Role (`admin` or `member`) is synced read-only from the IdP's configured admin role (`guild-admin` by default). Pre-provisioned `scim` users carry profile attributes and `active` status and link seamlessly on first OIDC or SAML sign-in. Deactivating a member or revoking their credentials revokes all Guild sessions, keys, pairing tokens, and gateway access at once (see 002) | Every action and every token is attributed to someone |
+| Team | A group of Members synced read-only from SSO group claims (OIDC `groups` or SAML group attributes) or provisioned via SCIM 2.0 (`scim_managed`) | Membership is owned upstream and not edited locally in Guild: SCIM is authoritative for `scim_managed` teams (neither removed nor re-added by SSO token claims), while non-SCIM teams follow SSO claims on sign-in and token refresh. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
 | Harness | A registered container runtime implementing `HarnessService` (built-in `guild-general`, `prime-v2`, or org-scoped custom) | Defines container image, resource sizing, idle timeout, and discovered capabilities; org edits are scoped to org-owned Harnesses | Pluggable agent execution runtimes |
 | Profile | An org-scoped agent configuration binding a Harness, model route, prompt, tool policy, egress profile, hooks, subagent policy, and role restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_roles` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
 | Memory bank | A Hindsight or MCP memory collection used for durable remembered context | Invoked via Profile/org lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_session_end`), scoped by Org, Profile, and Member | Context that outlives one Thread |
@@ -51,8 +51,8 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 
 | Part | Owner |
 | --- | --- |
-| Identity, active status, admin roles (`guild-admin`), and group membership (`groups` → Teams) | Keycloak OIDC (projected read-only into Guild and Guild Gateway) |
-| OIDC issuer, client credentials, claim mapping, and application origin | Deployment configuration |
+| Identity, active status, admin roles (`guild-admin`), and group membership (SSO group claims and SCIM 2.0 `scim_managed` groups → Teams) | Upstream Identity Provider — OIDC 1.0, SAML 2.0, and optional SCIM 2.0 directory provisioning (projected read-only into Guild and Guild Gateway) |
+| Upstream Identity Provider definitions (`auth_providers`, with encrypted secrets at rest) and org-scoped SCIM 2.0 bearer tokens (`scim_tokens`) | Control Center (per-org in PostgreSQL), alongside deployment-configured `GUILD_OIDC_*` env fallback and application origin |
 | Threads, Turn queue, Harnesses, Profiles, Actor bindings, Subagents, Routines and durable schedules, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) |
 | Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & Substrate Actor MCP dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
 | Isolated sandbox Actors, `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
@@ -65,9 +65,11 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Term | Meaning | In code |
 | --- | --- | --- |
 | Org | The tenant that owns Guild records and workspace settings | `orgs` |
-| Member | A person in an Org, authenticated via Keycloak OIDC | `users` |
-| Admin | A Member granted the `admin` role by Keycloak | `role = 'admin'` |
-| Team | A group of Members synced from Keycloak `groups` | `teams` + `team_members` |
+| Identity provider | An upstream OIDC 1.0 or SAML 2.0 SSO provider configured per Org (or via `GUILD_OIDC_*` fallback) | `auth_providers` |
+| Member | A person in an Org, authenticated via OIDC 1.0 or SAML 2.0 and optionally pre-provisioned via SCIM 2.0 | `users` |
+| Admin | A Member granted the `admin` role by the upstream Identity Provider | `role = 'admin'` |
+| Team | A group of Members synced from SSO group claims or provisioned via SCIM 2.0 (`scim_managed`) | `teams` + `team_members` |
+| SCIM token | An org-scoped bearer token authorizing RFC 7643/7644 directory provisioning under `/scim/v2/*` | `scim_tokens` |
 | Harness | A registered `HarnessService` container runtime | `harnesses` |
 | Profile | An org-scoped agent execution configuration | `profiles` |
 | Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `openui` blocks |
@@ -104,6 +106,8 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Group | Values |
 | --- | --- |
 | Role | admin · member |
+| Auth protocol | oidc · saml |
+| Identity type | oidc · saml · scim · managed |
 | Access subject | org · team · user |
 | Access level | read · edit |
 | Agent status | active · archived · deleting |

@@ -85,6 +85,8 @@ type ServerFrame struct {
 	RolePrefix           string          `json:"role_prefix,omitempty"`
 	Providers            json.RawMessage `json:"providers,omitempty"`
 	Routes               json.RawMessage `json:"routes,omitempty"`
+	SCIMTokens           json.RawMessage `json:"scim_tokens,omitempty"`
+	SCIMBaseURL          string          `json:"scim_base_url,omitempty"`
 	Tree                 json.RawMessage `json:"tree,omitempty"`
 	User                 json.RawMessage `json:"user,omitempty"`
 
@@ -117,7 +119,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_llm_config" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -215,6 +217,16 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		}
 		if _, ok := m["routes"]; !ok {
 			m["routes"] = json.RawMessage("[]")
+		}
+	case "admin_identity":
+		if _, ok := m["providers"]; !ok {
+			m["providers"] = json.RawMessage("[]")
+		}
+		if _, ok := m["scim_tokens"]; !ok {
+			m["scim_tokens"] = json.RawMessage("[]")
+		}
+		if _, ok := m["scim_base_url"]; !ok {
+			m["scim_base_url"] = json.RawMessage(`""`)
 		}
 	}
 	if f.hasNullPayload {
@@ -391,6 +403,7 @@ var DeferredUntilSync = map[string]bool{
 	"harnesses":                 false,
 	"admin_integrations":        false,
 	"admin_llm_config":          false,
+	"admin_identity":            false,
 	"agent_list":                false,
 	"agent_run":                 false,
 	"activity_run":              false,

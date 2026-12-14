@@ -691,6 +691,35 @@ export interface AdminLLMModelRouteRow {
   temperature?: number | null;
 }
 
+/** Sanitized upstream OIDC/SAML identity provider pushed to Control Center admins. */
+export interface AdminAuthProviderRow {
+  id: string;
+  org_id: string;
+  slug: string;
+  name: string;
+  protocol: string;
+  enabled: boolean;
+  is_default: boolean;
+  source: string;
+  config: Record<string, unknown>;
+  has_secret: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Sanitized SCIM 2.0 bearer token metadata pushed to Control Center admins. */
+export interface AdminSCIMTokenRow {
+  id: string;
+  org_id: string;
+  name: string;
+  token_prefix: string;
+  created_by?: string | null;
+  last_used_at?: string | null;
+  expires_at?: string | null;
+  revoked_at?: string | null;
+  created_at: string;
+}
+
 /** Discovered runtime capabilities cached for a Substrate Harness. */
 export interface HarnessCapabilities {
   harness_id?: string;

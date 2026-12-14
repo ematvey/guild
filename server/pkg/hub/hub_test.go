@@ -2799,3 +2799,113 @@ func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconn
 		t.Fatalf("expected admin_llm_config frame on HandleReconnect, got %+v", got)
 	}
 }
+
+func TestAdminIdentityPushControlOnlyAndNotify(t *testing.T) {
+	ctx := context.Background()
+	orgID := "018f0b7c-0000-7000-8000-000000000001"
+	adminID := "018f0b7c-0000-7000-8000-000000000011"
+	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
+
+	type identitySnap struct {
+		providers json.RawMessage
+		tokens    json.RawMessage
+		baseURL   string
+	}
+	var current atomic.Value
+	current.Store(identitySnap{
+		providers: json.RawMessage(`[{"id":"p1","slug":"okta","name":"Okta","protocol":"oidc","enabled":true,"is_default":true,"source":"db","config":{},"has_secret":true,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}]`),
+		tokens:    json.RawMessage(`[{"id":"018f0b7c-0000-7000-8000-000000000098","org_id":"018f0b7c-0000-7000-8000-000000000001","name":"Okta SCIM","token_prefix":"gscim_abcd1234…","created_at":"2026-01-01T00:00:00Z"}]`),
+		baseURL:   "https://guild.example.com/scim/v2",
+	})
+
+	liveHub := hub.NewLiveHub()
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		AdminIdentity: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, string, error) {
+			s := current.Load().(identitySnap)
+			return s.providers, s.tokens, s.baseURL, nil
+		},
+	}, nil)
+
+	controlSink := hub.NewSocketSink("control", nil)
+	controlMember := &hub.LiveMember{
+		ConnID: "conn-control-id-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   controlSink,
+	}
+	controlMember.SetUser(adminUser)
+	liveHub.RegisterMember(controlMember)
+	defer liveHub.UnregisterMember(adminID, "conn-control-id-1")
+
+	workSink := hub.NewSocketSink("work", nil)
+	workMember := &hub.LiveMember{
+		ConnID: "conn-work-id-1",
+		UserID: adminID,
+		OrgID:  orgID,
+		Sink:   workSink,
+	}
+	workMember.SetUser(adminUser)
+	liveHub.RegisterMember(workMember)
+	defer liveHub.UnregisterMember(adminID, "conn-work-id-1")
+
+	drainAdminIdentity := func(s *hub.SocketSink) []hub.ServerFrame {
+		var out []hub.ServerFrame
+		items, _, _, _, _, _ := s.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "admin_identity" {
+				out = append(out, it.Frame)
+			}
+		}
+		return out
+	}
+
+	// 1. SyncMember pushes admin_identity strictly to Control socket, never Work socket.
+	if err := feed.SyncMember(ctx, controlMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(control): %v", err)
+	}
+	if err := feed.SyncMember(ctx, workMember, adminUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(work): %v", err)
+	}
+	got := drainAdminIdentity(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Providers), `"okta"`) || !strings.Contains(string(got[0].SCIMTokens), `"Okta SCIM"`) || got[0].SCIMBaseURL != "https://guild.example.com/scim/v2" {
+		t.Fatalf("expected initial admin_identity frame on Control socket, got %+v", got)
+	}
+	if gotWork := drainAdminIdentity(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive admin_identity, got %+v", gotWork)
+	}
+
+	// 2. PushAdminIdentity pushes updated providers & SCIM tokens to Control socket only.
+	current.Store(identitySnap{
+		providers: json.RawMessage(`[{"id":"p2","slug":"entra-saml","name":"Microsoft Entra ID","protocol":"saml","enabled":true,"is_default":true,"source":"db","config":{},"has_secret":false,"created_at":"2026-01-02T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"}]`),
+		tokens:    json.RawMessage(`[]`),
+		baseURL:   "https://guild.example.com/scim/v2",
+	})
+	feed.PushAdminIdentity(ctx, orgID)
+	got = drainAdminIdentity(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Providers), `"entra-saml"`) || string(got[0].SCIMTokens) != "[]" {
+		t.Fatalf("expected updated admin_identity frame on PushAdminIdentity, got %+v", got)
+	}
+	if gotWork := drainAdminIdentity(workSink); len(gotWork) != 0 {
+		t.Fatalf("expected Work socket never to receive PushAdminIdentity, got %+v", gotWork)
+	}
+
+	// 3. HandleRoleChange demotion clears admin_identity; promotion restores it.
+	demoted := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "member"}
+	feed.HandleRoleChange(ctx, controlMember, adminUser, demoted)
+	got = drainAdminIdentity(controlSink)
+	if len(got) != 1 || string(got[0].Providers) != "[]" || string(got[0].SCIMTokens) != "[]" || got[0].SCIMBaseURL != "" {
+		t.Fatalf("expected empty admin_identity frame on demotion, got %+v", got)
+	}
+	feed.HandleRoleChange(ctx, controlMember, demoted, adminUser)
+	got = drainAdminIdentity(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Providers), `"entra-saml"`) {
+		t.Fatalf("expected restored admin_identity frame on promotion, got %+v", got)
+	}
+
+	// 4. HandleReconnect republishes admin_identity snapshot.
+	feed.HandleReconnect()
+	got = drainAdminIdentity(controlSink)
+	if len(got) != 1 || !strings.Contains(string(got[0].Providers), `"entra-saml"`) {
+		t.Fatalf("expected admin_identity frame on HandleReconnect, got %+v", got)
+	}
+}
