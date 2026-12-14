@@ -37,6 +37,8 @@ import type {
   AdminIntegrationRow,
   AdminLLMProviderRow,
   AdminLLMModelRouteRow,
+  AdminAuthProviderRow,
+  AdminSCIMTokenRow,
   HarnessRow,
 } from "./rest.js";
 
@@ -238,6 +240,13 @@ export type ServerFrame =
   | { type: "admin_integrations"; role_prefix: string; integrations: AdminIntegrationRow[] }
   /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
   | { type: "admin_llm_config"; providers: AdminLLMProviderRow[]; routes: AdminLLMModelRouteRow[] }
+  /** Sanitized identity providers and SCIM bearer tokens pushed to Control Center admins. */
+  | {
+      type: "admin_identity";
+      providers: AdminAuthProviderRow[];
+      scim_tokens: AdminSCIMTokenRow[];
+      scim_base_url: string;
+    }
   | { type: "chat_tree"; chat_id: Uuid; tree: ChatTree }
   /** One active-list row changed in place: replace it by id. Sent only to
    *  sockets that connected with `features=chat_row`. */

@@ -22,6 +22,13 @@ type User struct {
 	OIDCIssuer        *string
 	OIDCSubject       *string
 	OIDCRoles         []string
+	Active            bool
+	ExternalID        *string
+	GivenName         *string
+	FamilyName        *string
+	Title             *string
+	Department        *string
+	SCIMManaged       bool
 }
 
 // UserInfo is the wire representation returned by /api/v1/auth/me and /api/v1/auth/pair.
@@ -56,6 +63,13 @@ type UserListRow struct {
 	AvatarURL             *string  `json:"avatar_url,omitempty"`
 	Role                  string   `json:"role"`
 	IdentityType          string   `json:"identity_type"`
+	Active                bool     `json:"active"`
+	ExternalID            *string  `json:"external_id,omitempty"`
+	GivenName             *string  `json:"given_name,omitempty"`
+	FamilyName            *string  `json:"family_name,omitempty"`
+	Title                 *string  `json:"title,omitempty"`
+	Department            *string  `json:"department,omitempty"`
+	SCIMManaged           bool     `json:"scim_managed"`
 	Teams                 []string `json:"teams"`
 	OIDCRoles             []string `json:"oidc_roles"`
 	ConnectedIntegrations int      `json:"connected_integrations"`
@@ -65,12 +79,17 @@ type UserListRow struct {
 
 // TeamRow is returned by GET /api/v1/admin/teams.
 type TeamRow struct {
-	ID          string `json:"id"`
-	OrgID       string `json:"org_id"`
-	Name        string `json:"name"`
-	CreatedAt   string `json:"created_at"`
-	MemberCount int64  `json:"member_count"`
+	ID          string  `json:"id"`
+	OrgID       string  `json:"org_id"`
+	Name        string  `json:"name"`
+	ExternalID  *string `json:"external_id,omitempty"`
+	SCIMManaged bool    `json:"scim_managed"`
+	CreatedAt   string  `json:"created_at"`
+	MemberCount int64   `json:"member_count"`
 }
+
+// Team is an alias for TeamRow representing a directory/IdP-synced team.
+type Team = TeamRow
 
 // APIKeyRow represents one row from api_keys.
 type APIKeyRow struct {
@@ -137,6 +156,9 @@ func (e *APIError) ErrorCode() string  { return e.Code }
 func errBadRequest(msg string) *APIError   { return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: msg} }
 func errUnauthorized(msg string) *APIError { return &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: msg} }
 func errForbidden(msg string) *APIError    { return &APIError{Status: http.StatusForbidden, Code: "forbidden", Message: msg} }
+func errAccountDeactivated() *APIError {
+	return &APIError{Status: http.StatusForbidden, Code: "account_deactivated", Message: "account deactivated"}
+}
 func errNotFound(msg string) *APIError     { return &APIError{Status: http.StatusNotFound, Code: "not_found", Message: msg} }
 func errConflict(code, msg string) *APIError {
 	return &APIError{Status: http.StatusConflict, Code: code, Message: msg}

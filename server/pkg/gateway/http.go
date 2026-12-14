@@ -236,6 +236,15 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		if orgID == "" {
 			orgID = s.defaultOrgID(r.Context())
 		}
+		if userID != "" {
+			deactivated, err := s.store.IsUserDeactivated(r.Context(), orgID, userID)
+			if err != nil {
+				return nil, err
+			}
+			if deactivated {
+				return nil, errAccountDeactivated
+			}
+		}
 		role := roleHdr
 		if role == "" {
 			if userID == "" {
@@ -289,14 +298,11 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 
 	// 2. Guild API key lookup (hashed in api_keys table). Fail closed when an API
 	// key token or x-api-key header was supplied so revoked keys never fall back to JWTs.
-	if fromXAPIKey || strings.HasPrefix(tok, "gk_") || strings.HasPrefix(tok, "guild_") {
-		if !strings.HasPrefix(tok, "gk_") && !strings.HasPrefix(tok, "guild_") {
+	if fromXAPIKey || isGatewayAPIKeyPrefix(tok) {
+		if !isGatewayAPIKeyPrefix(tok) {
 			return nil, errUnauthorizedAPIKey
 		}
-		if caller := s.resolveAPIKey(r.Context(), tok); caller != nil {
-			return caller, nil
-		}
-		return nil, errUnauthorizedAPIKey
+		return s.resolveAPIKey(r.Context(), tok)
 	}
 
 	// 3. Substrate ActorJWT (direct ate-idp-server ES256 verification + actor_bindings lookup).
@@ -349,12 +355,16 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 			return nil, errors.New("oidc token missing issuer or subject")
 		}
 		var userID, boundOrgID string
+		var active bool
 		if err := s.store.Pool().QueryRow(r.Context(), `
-			SELECT id::text, org_id::text FROM users
+			SELECT id::text, org_id::text, active FROM users
 			WHERE oidc_issuer = $1 AND oidc_subject = $2
 			LIMIT 1
-		`, iss, sub).Scan(&userID, &boundOrgID); err != nil {
+		`, iss, sub).Scan(&userID, &boundOrgID, &active); err != nil {
 			return nil, errors.New("oidc identity is not bound to a guild user")
+		}
+		if !active {
+			return nil, errAccountDeactivated
 		}
 		orgID = boundOrgID
 		// Only fall back to stored DB memberships/roles when the verified OIDC token
@@ -399,17 +409,30 @@ func (s *Server) resolveActorJWT(ctx context.Context, rawToken string) (*CallerI
 	return s.store.ResolveActorBinding(ctx, claims.ActorUID)
 }
 
-var errUnauthorizedAPIKey = errors.New("invalid or revoked api key")
+var (
+	errUnauthorizedAPIKey = errors.New("invalid or revoked api key")
+	errAccountDeactivated = errors.New("account deactivated")
+)
 
-func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdentity {
+func isGatewayAPIKeyPrefix(tok string) bool {
+	return strings.HasPrefix(tok, "gk_") ||
+		strings.HasPrefix(tok, "guild_") ||
+		strings.HasPrefix(tok, "gw_") ||
+		strings.HasPrefix(tok, "gld_")
+}
+
+func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) (*CallerIdentity, error) {
 	hash := crypto.SHA256HexString(rawKey)
 	var orgID string
 	var userID *string
 	var role string
 	var email string
 	var roles []string
+	var creatorActive bool
+	var ownerActive bool
 	err := s.store.Pool().QueryRow(ctx, `
-		SELECT k.org_id::text, k.user_id::text, COALESCE(u.role, 'bot'), COALESCE(u.email, ''), COALESCE(u.oidc_roles, '{}')
+		SELECT k.org_id::text, k.user_id::text, COALESCE(u.role, 'bot'), COALESCE(u.email, ''), COALESCE(u.oidc_roles, '{}'),
+		       creator.active, COALESCE(u.active, true)
 		FROM api_keys k
 		JOIN users creator ON creator.id = k.created_by
 		LEFT JOIN users u ON u.id = k.user_id
@@ -417,9 +440,12 @@ func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdenti
 		  AND k.revoked_at IS NULL
 		  AND k.auth_generation = creator.auth_generation
 		LIMIT 1
-	`, hash).Scan(&orgID, &userID, &role, &email, &roles)
+	`, hash).Scan(&orgID, &userID, &role, &email, &roles, &creatorActive, &ownerActive)
 	if err != nil {
-		return nil
+		return nil, errUnauthorizedAPIKey
+	}
+	if !creatorActive || !ownerActive {
+		return nil, errAccountDeactivated
 	}
 	uid := ""
 	if userID != nil {
@@ -437,7 +463,7 @@ func (s *Server) resolveAPIKey(ctx context.Context, rawKey string) *CallerIdenti
 		Teams:  teams,
 		Roles:  roles,
 		IsBot:  uid == "",
-	}
+	}, nil
 }
 
 func (s *Server) defaultOrgID(ctx context.Context) string {
@@ -453,6 +479,10 @@ func (s *Server) withCaller(next func(http.ResponseWriter, *http.Request, *Calle
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, err := s.resolveCaller(r)
 		if err != nil || caller == nil || caller.OrgID == "" {
+			if errors.Is(err, errAccountDeactivated) {
+				writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
+				return
+			}
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
@@ -499,8 +529,12 @@ func (s *Server) handleActorMCP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Header.Get("X-Guild-User-ID") == "" && r.Header.Get("X-Guild-Org-ID") == "" {
-			caller := s.resolveVerifiedActor(r)
-			if caller == nil || caller.OrgID == "" {
+			caller, err := s.resolveVerifiedActor(r)
+			if err != nil || caller == nil || caller.OrgID == "" {
+				if errors.Is(err, errAccountDeactivated) {
+					writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
+					return
+				}
 				writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid actor credentials")
 				return
 			}
@@ -511,13 +545,17 @@ func (s *Server) handleActorMCP(w http.ResponseWriter, r *http.Request) {
 	// Fallback when proxied through an internal verified gateway hop.
 	caller, err := s.resolveCaller(r)
 	if err != nil || caller == nil || caller.OrgID == "" {
+		if errors.Is(err, errAccountDeactivated) {
+			writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
+			return
+		}
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid actor credentials")
 		return
 	}
 	s.mcp.ServeMCP(w, r, caller, "", "actor_mcp")
 }
 
-func (s *Server) resolveVerifiedActor(r *http.Request) *CallerIdentity {
+func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) {
 	kind := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Verified-Principal-Kind")))
 	sub := strings.TrimSpace(r.Header.Get("X-Verified-Subject"))
 	email := strings.TrimSpace(r.Header.Get("X-Verified-Email"))
@@ -530,13 +568,17 @@ func (s *Server) resolveVerifiedActor(r *http.Request) *CallerIdentity {
 	if kind == "human" && (sub != "" || email != "") {
 		var userID, dbOrgID, dbRole, dbEmail string
 		var dbRoles []string
+		var active bool
 		err := s.store.Pool().QueryRow(r.Context(), `
-			SELECT id::text, org_id::text, COALESCE(role, ''), COALESCE(email, ''), COALESCE(oidc_roles, '{}')
+			SELECT id::text, org_id::text, COALESCE(role, ''), COALESCE(email, ''), COALESCE(oidc_roles, '{}'), active
 			FROM users
 			WHERE ($1 <> '' AND oidc_subject = $1) OR ($2 <> '' AND lower(email) = lower($2))
 			LIMIT 1
-		`, sub, email).Scan(&userID, &dbOrgID, &dbRole, &dbEmail, &dbRoles)
+		`, sub, email).Scan(&userID, &dbOrgID, &dbRole, &dbEmail, &dbRoles, &active)
 		if err == nil {
+			if !active {
+				return nil, errAccountDeactivated
+			}
 			if dbOrgID != "" {
 				orgID = dbOrgID
 			}
@@ -572,7 +614,7 @@ func (s *Server) resolveVerifiedActor(r *http.Request) *CallerIdentity {
 			Teams:  teams,
 			Roles:  roles,
 			IsBot:  false,
-		}
+		}, nil
 	}
 
 	return &CallerIdentity{
@@ -580,7 +622,7 @@ func (s *Server) resolveVerifiedActor(r *http.Request) *CallerIdentity {
 		Role:  "bot",
 		Roles: headerRoles,
 		IsBot: true,
-	}
+	}, nil
 }
 
 func parseCommaHeader(raw string) []string {
@@ -1103,6 +1145,17 @@ func (s *Server) handleAppToolCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
 	}
+	if body.UserID != "" {
+		deactivated, err := s.store.IsUserDeactivated(r.Context(), body.OrgID, body.UserID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if deactivated {
+			writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
+			return
+		}
+	}
 	if body.Teams == nil && body.UserID != "" && body.OrgID != "" {
 		body.Teams, _ = s.store.MemberTeams(r.Context(), body.OrgID, body.UserID)
 	}
@@ -1134,6 +1187,17 @@ func (s *Server) handleAppToolCall(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
+	}
+	if body.UserID != "" {
+		deactivated, err := s.store.IsUserDeactivated(r.Context(), body.OrgID, body.UserID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		if deactivated {
+			writeJSONError(w, http.StatusForbidden, "account_deactivated", "account deactivated")
+			return
+		}
 	}
 	if body.Teams == nil && body.UserID != "" && body.OrgID != "" {
 		body.Teams, _ = s.store.MemberTeams(r.Context(), body.OrgID, body.UserID)

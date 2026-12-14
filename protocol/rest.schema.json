@@ -86,6 +86,8 @@
     "AdminIntegrationRow": { "$ref": "#/$defs/AdminIntegrationRow" },
     "AdminLLMProviderRow": { "$ref": "#/$defs/AdminLLMProviderRow" },
     "AdminLLMModelRouteRow": { "$ref": "#/$defs/AdminLLMModelRouteRow" },
+    "AdminAuthProviderRow": { "$ref": "#/$defs/AdminAuthProviderRow" },
+    "AdminSCIMTokenRow": { "$ref": "#/$defs/AdminSCIMTokenRow" },
     "UserInfo": { "$ref": "#/$defs/UserInfo" },
     "PairRequest": { "$ref": "#/$defs/PairRequest" },
     "PairResponse": { "$ref": "#/$defs/PairResponse" },
@@ -1603,6 +1605,56 @@
         },
         "max_output_tokens": { "type": ["integer", "null"] },
         "temperature": { "type": ["number", "null"] }
+      }
+    },
+    "AdminAuthProviderRow": {
+      "description": "Sanitized upstream OIDC 1.0 or SAML 2.0 identity provider pushed to Control Center admins (never includes client secrets).",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "slug",
+        "name",
+        "protocol",
+        "enabled",
+        "is_default",
+        "source",
+        "config",
+        "has_secret",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "slug": { "type": "string" },
+        "name": { "type": "string" },
+        "protocol": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "is_default": { "type": "boolean" },
+        "source": { "type": "string" },
+        "config": { "type": "object" },
+        "has_secret": { "type": "boolean" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      }
+    },
+    "AdminSCIMTokenRow": {
+      "description": "Sanitized SCIM 2.0 bearer token metadata pushed to Control Center admins (secret hash and plaintext token are never included).",
+      "type": "object",
+      "required": ["id", "org_id", "name", "token_prefix", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "name": { "type": "string" },
+        "token_prefix": { "type": "string" },
+        "created_by": { "type": ["string", "null"] },
+        "last_used_at": { "type": ["string", "null"], "format": "date-time" },
+        "expires_at": { "type": ["string", "null"], "format": "date-time" },
+        "revoked_at": { "type": ["string", "null"], "format": "date-time" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "HarnessCapabilities": {

@@ -38,6 +38,7 @@ type SnapshotProviders struct {
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminIntegrations    func(ctx context.Context, orgID, userID string) (rolePrefix string, integrations json.RawMessage, err error)
 	AdminLLMConfig       func(ctx context.Context, orgID, userID string) (providers json.RawMessage, routes json.RawMessage, err error)
+	AdminIdentity        func(ctx context.Context, orgID, userID string) (providers json.RawMessage, scimTokens json.RawMessage, scimBaseURL string, err error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Routines             func(ctx context.Context, orgID, userID, agentID string) (json.RawMessage, error)
 	MemberRoutines       func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -298,6 +299,22 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			}
 		} else {
 			member.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: json.RawMessage("[]"), Routes: json.RawMessage("[]")})
+		}
+	}
+	// Refresh Control Center admin identity providers & SCIM tokens on admin promotion or demotion.
+	if f.providers.AdminIdentity != nil && sinkAllows(member.Sink, "admin_identity") {
+		if newUser.Role == "admin" {
+			if providers, scimTokens, scimBaseURL, err := f.providers.AdminIdentity(ctx, member.OrgID, member.UserID); err == nil {
+				if len(providers) == 0 {
+					providers = json.RawMessage("[]")
+				}
+				if len(scimTokens) == 0 {
+					scimTokens = json.RawMessage("[]")
+				}
+				member.Sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
+			}
+		} else {
+			member.Sink.Send(ServerFrame{Type: "admin_identity", Providers: json.RawMessage("[]"), SCIMTokens: json.RawMessage("[]"), SCIMBaseURL: ""})
 		}
 	}
 	wasAdmin := prevUser != nil && prevUser.Role == "admin"
@@ -671,6 +688,11 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 					m.Sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
 				}
 			}
+		}
+	case "guild_admin_identity":
+		orgID := parseOrgNotifyPayload(payload)
+		if orgID != "" {
+			f.PushAdminIdentity(ctx, orgID)
 		}
 	case "guild_agents":
 		var msg struct {
@@ -1230,6 +1252,17 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
 		}
 	}
+	if f.providers.AdminIdentity != nil && sinkAllows(sink, "admin_identity") {
+		if providers, scimTokens, scimBaseURL, err := f.providers.AdminIdentity(ctx, member.OrgID, member.UserID); err == nil {
+			if len(providers) == 0 {
+				providers = json.RawMessage("[]")
+			}
+			if len(scimTokens) == 0 {
+				scimTokens = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
+		}
+	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {
 		if raw, err := f.providers.Agents(ctx, member.OrgID, member.UserID); err == nil {
 			sink.Send(ServerFrame{Type: "agent_list", Agents: raw})
@@ -1496,6 +1529,33 @@ func (f *FeedForwarder) handleReconnect() {
 			if tree, err := f.providers.ChatTree(ctx, m.OrgID, cid, viewerID); err == nil && len(tree) > 0 && string(tree) != "null" {
 				m.Sink.Send(ServerFrame{Type: "chat_tree", ChatID: cid, Tree: tree})
 			}
+		}
+	}
+}
+
+// PushAdminIdentity broadcasts the authoritative admin_identity snapshot to all
+// eligible Control Center sockets in orgID.
+func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
+	if f == nil || orgID == "" || f.hub == nil || f.providers.AdminIdentity == nil {
+		return
+	}
+	for _, m := range f.hub.MembersOfOrg(orgID) {
+		if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_identity") {
+			continue
+		}
+		if providers, scimTokens, scimBaseURL, err := f.providers.AdminIdentity(ctx, m.OrgID, m.UserID); err == nil {
+			if len(providers) == 0 {
+				providers = json.RawMessage("[]")
+			}
+			if len(scimTokens) == 0 {
+				scimTokens = json.RawMessage("[]")
+			}
+			m.Sink.Send(ServerFrame{
+				Type:        "admin_identity",
+				Providers:   providers,
+				SCIMTokens:  scimTokens,
+				SCIMBaseURL: scimBaseURL,
+			})
 		}
 	}
 }

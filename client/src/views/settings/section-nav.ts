@@ -50,6 +50,7 @@ const SECTION_DETAILS = {
   "kagent-registry": rowDetailCodec,
   users: entityDetailCodec,
   teams: entityDetailCodec,
+  identity: null,
   integrations: rowDetailCodec,
   "llm-gateway": null,
   mcp: rowDetailCodec,
@@ -75,6 +76,7 @@ const ADMIN_SECTIONS: ReadonlySet<SettingsSectionId> = new Set<SettingsSectionId
   "kagent-registry",
   "users",
   "teams",
+  "identity",
   "integrations",
   "llm-gateway",
 ]);

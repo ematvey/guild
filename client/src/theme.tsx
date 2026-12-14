@@ -3,7 +3,7 @@ export { ThemeProvider, useTheme, applyTheme, resolvedDark, type Theme } from "@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-export const workPalettes = ["Slate", "Jade", "Ember", "Ocean", "Iris", "Rose"] as const;
+export const workPalettes = ["Black & White", "Slate", "Jade", "Ember", "Ocean", "Iris", "Rose"] as const;
 export const workFonts = ["Inter", "System", "Serif", "Mono"] as const;
 type WorkAppearance = {
   palette: (typeof workPalettes)[number];
@@ -11,7 +11,8 @@ type WorkAppearance = {
 };
 
 const appearanceKey = "guild.work.appearance";
-const defaults: WorkAppearance = { palette: "Slate", font: "Inter" };
+const appearanceVersion = 2;
+const defaults: WorkAppearance = { palette: "Black & White", font: "Inter" };
 const Appearance = createContext({
   appearance: defaults,
   setAppearance: (_next: Partial<WorkAppearance>) => {},
@@ -20,8 +21,14 @@ const Appearance = createContext({
 function readWorkAppearance(): WorkAppearance {
   try {
     const stored = JSON.parse(localStorage.getItem(appearanceKey) ?? "{}");
+    const rawPalette = stored?.palette;
+    // Earlier versions eagerly wrote the old default ("Slate") without a version tag;
+    // upgrade unversioned "Slate" to the new "Black & White" default while keeping
+    // explicit non-default palette choices and any v2+ selections intact.
+    const migratedPalette =
+      stored?.version >= appearanceVersion ? rawPalette : rawPalette === "Slate" ? defaults.palette : rawPalette;
     return {
-      palette: workPalettes.includes(stored?.palette) ? stored.palette : defaults.palette,
+      palette: workPalettes.includes(migratedPalette) ? migratedPalette : defaults.palette,
       font: workFonts.includes(stored?.font) ? stored.font : defaults.font,
     };
   } catch {
@@ -36,7 +43,7 @@ export function WorkAppearanceProvider({ children }: { children: ReactNode }) {
     root.dataset.workPalette = appearance.palette;
     root.dataset.workFont = appearance.font;
     try {
-      localStorage.setItem(appearanceKey, JSON.stringify(appearance));
+      localStorage.setItem(appearanceKey, JSON.stringify({ ...appearance, version: appearanceVersion }));
     } catch {}
     return () => {
       delete root.dataset.workPalette;

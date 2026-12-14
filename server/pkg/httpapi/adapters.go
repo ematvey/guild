@@ -30,6 +30,7 @@ import (
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/scim"
 	"guild.dev/server/pkg/skills"
 	"guild.dev/server/pkg/threads"
 )
@@ -216,15 +217,16 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 	err := a.authStore.Pool().QueryRow(ctx,
 		`SELECT u.id::text, u.org_id::text, u.email, u.role, u.identity_type, u.display_name, u.avatar_url,
 		        u.onboarded_at, u.auth_generation, u.oidc_issuer, u.oidc_subject, COALESCE(u.oidc_roles, '{}'),
-		        s.auth_generation, s.expires_at
+		        u.active, s.auth_generation, s.expires_at
 		 FROM sessions s
 		 JOIN users u ON u.id = s.user_id
 		 WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()
+		   AND u.active = true
 		   AND s.auth_generation = u.auth_generation`,
 		sessionHash,
 	).Scan(
 		&u.ID, &u.OrgID, &u.Email, &u.Role, &u.IdentityType, &u.DisplayName, &u.AvatarURL,
-		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &sessGen, &expiresAt,
+		&u.OnboardedAt, &u.AuthGeneration, &u.OIDCIssuer, &u.OIDCSubject, &u.OIDCRoles, &u.Active, &sessGen, &expiresAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, time.Time{}, errors.New("invalid or expired session")
@@ -338,11 +340,15 @@ func resolveActorSessionScope(
 		isHuman := strings.ToLower(strings.TrimSpace(binding.PrincipalKind)) == "human"
 		if userID != "" {
 			var uRole, uEmail, uLabel string
+			var uActive bool
 			qerr := pool.QueryRow(ctx,
-				`SELECT role, email, COALESCE(NULLIF(display_name, ''), email) FROM users WHERE id = $1::uuid`,
+				`SELECT role, email, COALESCE(NULLIF(display_name, ''), email), active FROM users WHERE id = $1::uuid`,
 				userID,
-			).Scan(&uRole, &uEmail, &uLabel)
+			).Scan(&uRole, &uEmail, &uLabel, &uActive)
 			if qerr == nil {
+				if isHuman && !uActive {
+					return nil, errors.New("actor user account is deactivated")
+				}
 				if isHuman || role == "" {
 					// Always prefer the live role from users for human actor bindings so
 					// admin demotions take effect immediately on long-lived Actors.
@@ -390,6 +396,7 @@ func resolveActorSessionScope(
 		 FROM chats c
 		 JOIN users u ON u.id = c.user_id
 		 WHERE c.deleted_at IS NULL
+		   AND u.active = true
 		   AND (
 		     (c.id::text = $1 AND (
 		       c.active_actor_name = $3
@@ -1296,8 +1303,10 @@ func buildModelRouteLookup(pool *pgxpool.Pool) runtime.ModelRouteLookup {
 
 func buildSnapshotProviders(
 	pool *pgxpool.Pool,
+	cfg *config.Config,
 	build BuildInfo,
 	authStore *auth.Store,
+	scimStore *scim.Store,
 	orgStore *org.Store,
 	projectsStore *projects.Store,
 	machinesStore *machines.Store,
@@ -1480,6 +1489,44 @@ func buildSnapshotProviders(
 				return nil, nil, err
 			}
 			return providers, routes, nil
+		},
+		AdminIdentity: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, string, error) {
+			if authStore == nil {
+				return json.RawMessage("[]"), json.RawMessage("[]"), "", nil
+			}
+			u, err := authStore.GetUser(ctx, userID)
+			if err != nil || u == nil || u.Role != "admin" {
+				return json.RawMessage("[]"), json.RawMessage("[]"), "", nil
+			}
+			providers, err := effectiveAdminAuthProviders(ctx, authStore, cfg, orgID)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			providersJSON, err := json.Marshal(providers)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			var tokens []scim.SCIMToken
+			if scimStore != nil {
+				tokens, err = scimStore.ListTokens(ctx, orgID)
+				if err != nil {
+					return nil, nil, "", err
+				}
+			}
+			if tokens == nil {
+				tokens = []scim.SCIMToken{}
+			}
+			tokensJSON, err := json.Marshal(tokens)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			baseURL := ""
+			if cfg != nil {
+				if origin := strings.TrimRight(strings.TrimSpace(cfg.APIURL), "/"); origin != "" {
+					baseURL = origin + "/scim/v2"
+				}
+			}
+			return providersJSON, tokensJSON, baseURL, nil
 		},
 		Projects: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if projectsStore == nil {
@@ -2350,4 +2397,59 @@ func buildSnapshotProviders(
 		},
 		ServerVersion: build.Version,
 	}
+}
+
+func effectiveAdminAuthProviders(ctx context.Context, authStore *auth.Store, cfg *config.Config, orgID string) ([]auth.AuthProvider, error) {
+	dbProviders, err := authStore.ListAuthProviders(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if dbProviders == nil {
+		dbProviders = []auth.AuthProvider{}
+	}
+	if cfg == nil || cfg.OIDC == nil {
+		return dbProviders, nil
+	}
+
+	envIssuer := strings.TrimRight(cfg.OIDC.Issuer, "/")
+	hasDefault := false
+	shadowed := false
+	for _, p := range dbProviders {
+		if p.IsDefault {
+			hasDefault = true
+		}
+		if p.Slug == auth.EnvDefaultProviderSlug {
+			shadowed = true
+		}
+		if p.Protocol == auth.ProtocolOIDC && p.Config.OIDC != nil && strings.TrimRight(p.Config.OIDC.Issuer, "/") == envIssuer {
+			shadowed = true
+		}
+	}
+	if shadowed {
+		return dbProviders, nil
+	}
+
+	envProvider := auth.AuthProvider{
+		ID:        auth.EnvDefaultProviderID,
+		OrgID:     orgID,
+		Slug:      auth.EnvDefaultProviderSlug,
+		Name:      "OIDC SSO",
+		Protocol:  auth.ProtocolOIDC,
+		Enabled:   true,
+		IsDefault: !hasDefault,
+		Source:    auth.ProviderSourceEnv,
+		HasSecret: cfg.OIDC.ClientSecret != "",
+		Config: auth.AuthProviderConfig{
+			OIDC: &auth.OIDCProviderConfig{
+				Issuer:       envIssuer,
+				ClientID:     cfg.OIDC.ClientID,
+				Scopes:       auth.DefaultOIDCScopes,
+				GroupsClaim:  cfg.OIDC.GroupsClaim,
+				RolesClaim:   cfg.OIDC.RolesClaim,
+				AdminRole:    cfg.OIDC.AdminRole,
+				AutoRedirect: true,
+			},
+		},
+	}
+	return append(dbProviders, envProvider), nil
 }

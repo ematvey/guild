@@ -30,6 +30,14 @@ func TestSurfaceAllowlistsIncludeConnectionsAndGateway(t *testing.T) {
 		{http.MethodGet, "/runs/789/events", true},
 		{http.MethodPost, "/runs/789/steer", true},
 		{http.MethodPost, "/runs/789/cancel", true},
+		{http.MethodGet, "/auth/providers", true},
+		{http.MethodGet, "/auth/saml/metadata", true},
+		{http.MethodGet, "/auth/saml/login", true},
+		{http.MethodPost, "/auth/saml/acs", true},
+		{http.MethodGet, "/admin/auth/providers", false},
+		{http.MethodPost, "/admin/auth/providers", false},
+		{http.MethodGet, "/admin/scim/tokens", false},
+		{http.MethodPost, "/admin/scim/tokens", false},
 		{http.MethodGet, "/org/harnesses", false},
 		{http.MethodGet, "/org/profiles", false},
 		{http.MethodGet, "/gateway/catalog", false},
@@ -60,11 +68,40 @@ func TestSurfaceAllowlistsIncludeConnectionsAndGateway(t *testing.T) {
 		{http.MethodPut, "/org/profiles/456", true},
 		{http.MethodDelete, "/org/profiles/456", true},
 		{http.MethodGet, "/admin/teams", true},
+		{http.MethodGet, "/auth/providers", true},
+		{http.MethodGet, "/auth/saml/metadata", true},
+		{http.MethodGet, "/auth/saml/login", true},
+		{http.MethodPost, "/auth/saml/acs", true},
+		{http.MethodGet, "/admin/auth/providers", true},
+		{http.MethodPost, "/admin/auth/providers", true},
+		{http.MethodPut, "/admin/auth/providers/123", true},
+		{http.MethodDelete, "/admin/auth/providers/123", true},
+		{http.MethodPost, "/admin/auth/providers/123/test", true},
+		{http.MethodGet, "/admin/scim/tokens", true},
+		{http.MethodPost, "/admin/scim/tokens", true},
+		{http.MethodDelete, "/admin/scim/tokens/123", true},
 		{http.MethodGet, "/connections", false},
 	}
 	for _, tc := range controlCases {
 		if got := allowControlRoute(tc.method, tc.path); got != tc.want {
 			t.Errorf("allowControlRoute(%s, %s) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+
+	bypassCases := []struct {
+		suffix string
+		want   bool
+	}{
+		{"/auth/providers", true},
+		{"/auth/saml/metadata", true},
+		{"/auth/saml/login", true},
+		{"/auth/saml/acs", true},
+		{"/admin/auth/providers", false},
+		{"/admin/scim/tokens", false},
+	}
+	for _, tc := range bypassCases {
+		if got := reControlAdminBypass.MatchString(tc.suffix); got != tc.want {
+			t.Errorf("reControlAdminBypass(%s) = %v, want %v", tc.suffix, got, tc.want)
 		}
 	}
 }

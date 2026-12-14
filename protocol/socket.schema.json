@@ -57,6 +57,7 @@
     "Harnesses": { "$ref": "#/$defs/Harnesses" },
     "AdminIntegrations": { "$ref": "#/$defs/AdminIntegrations" },
     "AdminLLMConfig": { "$ref": "#/$defs/AdminLLMConfig" },
+    "AdminIdentity": { "$ref": "#/$defs/AdminIdentity" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
     "ChatRow": { "$ref": "#/$defs/ChatRow" },
     "ContextUsage": { "$ref": "#/$defs/ContextUsage" },
@@ -93,7 +94,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "admin_identity", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -151,6 +152,7 @@
         { "$ref": "#/$defs/Harnesses" },
         { "$ref": "#/$defs/AdminIntegrations" },
         { "$ref": "#/$defs/AdminLLMConfig" },
+        { "$ref": "#/$defs/AdminIdentity" },
         { "$ref": "#/$defs/ChatTreeFrame" },
         { "$ref": "#/$defs/ChatRow" },
         { "$ref": "#/$defs/ContextUsage" }
@@ -751,6 +753,24 @@
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminLLMModelRouteRow" }
         }
+      }
+    },
+    "AdminIdentity": {
+      "description": "Sanitized upstream OIDC/SAML identity providers and SCIM 2.0 bearer token metadata visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever identity providers or SCIM tokens change.",
+      "type": "object",
+      "required": ["type", "providers", "scim_tokens", "scim_base_url"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_identity" },
+        "providers": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminAuthProviderRow" }
+        },
+        "scim_tokens": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminSCIMTokenRow" }
+        },
+        "scim_base_url": { "type": "string" }
       }
     },
     "ChatTreeFrame": {

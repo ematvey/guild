@@ -838,5 +838,43 @@
         "temperature": 0.2
       }
     ]
+  },
+  {
+    "type": "admin_identity",
+    "providers": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000097",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "slug": "okta",
+        "name": "Okta",
+        "protocol": "oidc",
+        "enabled": true,
+        "is_default": true,
+        "source": "db",
+        "config": {
+          "oidc": {
+            "issuer": "https://idp.example.com/oauth2/default",
+            "client_id": "guild-client"
+          }
+        },
+        "has_secret": true,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "scim_tokens": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000098",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "name": "Okta SCIM",
+        "token_prefix": "gscim_abcd1234…",
+        "created_by": "018f0b7c-0000-7000-8000-000000000002",
+        "last_used_at": null,
+        "expires_at": null,
+        "revoked_at": null,
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "scim_base_url": "https://guild.example.com/scim/v2"
   }
 ]

@@ -21,6 +21,8 @@ import type {
   AdminIntegrationRow,
   AdminLLMProviderRow,
   AdminLLMModelRouteRow,
+  AdminAuthProviderRow,
+  AdminSCIMTokenRow,
 } from "@guild/wire/rest";
 import { HOSTED_MODEL_FEATURE, parseServerFrame, serializeClientFrame } from "@guild/wire/parse";
 
@@ -106,6 +108,8 @@ export interface SocketHandlers {
   onAdminIntegrations?: (integrations: AdminIntegrationRow[], rolePrefix: string) => void;
   /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
   onAdminLLMConfig?: (providers: AdminLLMProviderRow[], routes: AdminLLMModelRouteRow[]) => void;
+  /** Sanitized upstream identity providers and SCIM bearer tokens pushed to Control Center admins. */
+  onAdminIdentity?: (providers: AdminAuthProviderRow[], scimTokens: AdminSCIMTokenRow[], scimBaseUrl: string) => void;
   /** One chat's tree facts for its header. */
   onChatTree?: (tree: ChatTree) => void;
   /** The workspace's identity (name, logo, telemetry switch, served web
@@ -260,6 +264,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "admin_llm_config":
       handlers.onAdminLLMConfig?.(message.providers, message.routes);
+      return;
+    case "admin_identity":
+      handlers.onAdminIdentity?.(message.providers, message.scim_tokens, message.scim_base_url);
       return;
     case "chat_tree":
       handlers.onChatTree?.(message.tree);

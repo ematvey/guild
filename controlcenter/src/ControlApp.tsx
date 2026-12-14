@@ -31,7 +31,8 @@ import { ThemedToaster } from "@guild/ui/components/toaster";
 import { WebLogin, type Profile } from "../../client/src/components/web-login";
 import { ThemeProvider } from "../../client/src/theme";
 import { apiLogout, apiMe } from "../../client/src/lib/api/servers";
-import { clearToken, setToken } from "../../client/src/lib/session";
+import { markSignedOut } from "../../client/src/lib/oidc-login";
+import { HAS_ENGINE, clearToken, setToken } from "../../client/src/lib/session";
 import { resetSessionState } from "../../client/src/lib/session-reset";
 import { startSocket } from "../../client/src/lib/socket-client";
 import { applyMemberProfile, useMemberProfile } from "../../client/src/lib/profile-store";
@@ -72,6 +73,7 @@ import { applyHarnesses } from "./runtime/harnesses-store";
 import { applyAdminProfiles } from "./runtime/profiles-store";
 import { applyAdminIntegrations } from "./integrations/integrations-store";
 import { applyAdminLLMConfig } from "./integrations/llm-config-store";
+import { applyAdminIdentity } from "./settings/identity-store";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
@@ -137,6 +139,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       onAdminProfiles: applyAdminProfiles,
       onAdminIntegrations: applyAdminIntegrations,
       onAdminLLMConfig: applyAdminLLMConfig,
+      onAdminIdentity: applyAdminIdentity,
       onThreadList: () => {},
       onChatStatus: () => {},
       onFrame: () => {},
@@ -204,7 +207,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       label: "Configuration",
       items: settings(["integrations", "llm-gateway"]),
     },
-    { label: "Organization", items: settings(["workspace", "users", "teams"]) },
+    { label: "Organization", items: settings(["workspace", "identity", "users", "teams"]) },
     {
       label: "Workspace",
       items: [
@@ -441,9 +444,14 @@ export default function ControlApp() {
     };
   }, []);
   const signOut = useCallback(() => {
-    void apiLogout().finally(() => {
+    markSignedOut();
+    void apiLogout().then((res) => {
       clearToken();
       resetSessionState();
+      if (!HAS_ENGINE && res.logoutUrl) {
+        window.location.assign(res.logoutUrl);
+        return;
+      }
       setProfile(null);
     });
   }, []);

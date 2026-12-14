@@ -47,15 +47,10 @@ func NewIDPRecheck(store *Store, cfg *config.Config, masterKey []byte, logger *s
 		logger = slog.Default()
 	}
 	return &IDPRecheck{
-		store:     store,
-		cfg:       cfg,
-		masterKey: masterKey,
-		httpClient: &http.Client{
-			Timeout: idpRecheckTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		store:       store,
+		cfg:         cfg,
+		masterKey:   masterKey,
+		httpClient:  newOIDCHTTPClient(idpRecheckTimeout),
 		logger:      logger,
 		nextAttempt: make(map[string]time.Time),
 		inflight:    make(map[string]*inflightRefresh),
@@ -64,7 +59,7 @@ func NewIDPRecheck(store *Store, cfg *config.Config, masterKey []byte, logger *s
 
 // NoteActivity schedules a background IdP recheck when the per-user interval has elapsed.
 func (r *IDPRecheck) NoteActivity(user *User) {
-	if r == nil || r.cfg.OIDC == nil || r.cfg.IDPRecheckSeconds <= 0 || user == nil || user.IdentityType != "oidc" {
+	if r == nil || r.cfg.IDPRecheckSeconds <= 0 || user == nil || !user.Active || user.IdentityType != ProtocolOIDC {
 		return
 	}
 	now := time.Now()
@@ -125,10 +120,71 @@ func (r *IDPRecheck) singleFlight(ctx context.Context, user *User, fn func() (*A
 	return call.res, call.err
 }
 
+func (r *IDPRecheck) resolveProviderForUser(ctx context.Context, user *User, link *OIDCIdentity) (*config.OIDCConfig, error) {
+	if user == nil || link == nil || link.ProviderKey == nil {
+		return nil, nil
+	}
+	linkIssuer, linkClientID, ok := parseProviderKey(*link.ProviderKey)
+	if !ok || linkClientID == "" {
+		return nil, nil
+	}
+	if user.OIDCIssuer != nil {
+		if userIssuer := normalizeIssuer(*user.OIDCIssuer); userIssuer != "" && userIssuer != linkIssuer {
+			return nil, nil
+		}
+	}
+	if r.store != nil {
+		p, err := r.store.GetAuthProviderByIssuerAndClient(ctx, user.OrgID, linkIssuer, linkClientID)
+		if err != nil {
+			return nil, err
+		}
+		if p != nil && p.Config.OIDC != nil {
+			secret, err := p.DecryptSecret(r.masterKey)
+			if err != nil {
+				return nil, err
+			}
+			oc := p.Config.OIDC
+			return &config.OIDCConfig{
+				Issuer:       normalizeIssuer(oc.Issuer),
+				ClientID:     oc.ClientID,
+				ClientSecret: secret,
+				RolesClaim:   oc.EffectiveRolesClaim(),
+				AdminRole:    oc.EffectiveAdminRole(),
+				GroupsClaim:  oc.EffectiveGroupsClaim(),
+			}, nil
+		}
+	}
+	if r.cfg != nil && r.cfg.OIDC != nil {
+		envIssuer := normalizeIssuer(r.cfg.OIDC.Issuer)
+		if envIssuer == linkIssuer && r.cfg.OIDC.ClientID == linkClientID {
+			cp := *r.cfg.OIDC
+			cp.Issuer = envIssuer
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func oidcProviderKeyMatches(link *OIDCIdentity, provider *config.OIDCConfig) bool {
+	if link == nil || provider == nil || link.ProviderKey == nil {
+		return false
+	}
+	if *link.ProviderKey == provider.ProviderKey() {
+		return true
+	}
+	linkIssuer, linkClientID, ok := parseProviderKey(*link.ProviderKey)
+	if !ok || linkClientID == "" {
+		return false
+	}
+	return linkIssuer == normalizeIssuer(provider.Issuer) && linkClientID == provider.ClientID
+}
+
 func (r *IDPRecheck) refresh(ctx context.Context, user *User, claimIntervalSec int, waitLock bool, forceRefresh bool) (*AdmissionIdentity, error) {
-	provider := r.cfg.OIDC
-	if provider == nil || user.IdentityType != "oidc" {
+	if user == nil || user.IdentityType != ProtocolOIDC {
 		return nil, errUnauthorized("OIDC authentication is required")
+	}
+	if !user.Active {
+		return nil, errAccountDeactivated()
 	}
 
 	var outcome *AdmissionIdentity
@@ -142,7 +198,15 @@ func (r *IDPRecheck) refresh(ctx context.Context, user *User, claimIntervalSec i
 		if err != nil {
 			return err
 		}
-		if link == nil || link.ProviderKey == nil || *link.ProviderKey != provider.ProviderKey() {
+		if link == nil || link.ProviderKey == nil {
+			reauth = true
+			return nil
+		}
+		provider, err := r.resolveProviderForUser(ctx, user, link)
+		if err != nil {
+			return err
+		}
+		if provider == nil || !oidcProviderKeyMatches(link, provider) {
 			reauth = true
 			return nil
 		}
@@ -178,7 +242,9 @@ func (r *IDPRecheck) refresh(ctx context.Context, user *User, claimIntervalSec i
 			"grant_type":    {"refresh_token"},
 			"refresh_token": {refreshToken},
 			"client_id":     {provider.ClientID},
-			"client_secret": {provider.ClientSecret},
+		}
+		if provider.ClientSecret != "" {
+			form.Set("client_secret", provider.ClientSecret)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, link.TokenEndpoint, strings.NewReader(form.Encode()))
 		if err != nil {
