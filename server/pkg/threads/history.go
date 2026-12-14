@@ -21,7 +21,7 @@ const (
 	minQueryChars      = 2
 )
 
-// HistoryOptions filters and paginates ThreadHistory reads (G05).
+// HistoryOptions filters and paginates ThreadHistory reads.
 type HistoryOptions struct {
 	TargetChatID string
 	Role         string // "", "user", or "assistant"
@@ -66,7 +66,7 @@ type SearchResult struct {
 }
 
 // ThreadHistory reads past messages for chatID (or opts.TargetChatID within the same owner scope),
-// newest first, with server-side role/text filtering, cursor pagination, and legacy Pi fallback (G05).
+// newest first, with server-side role/text filtering, cursor pagination, and legacy Pi fallback.
 func (s *Store) ThreadHistory(ctx context.Context, orgID, userID, chatID string, opts HistoryOptions) (*HistoryResult, error) {
 	targetID := chatID
 	if opts.TargetChatID != "" && opts.TargetChatID != chatID {
@@ -203,7 +203,7 @@ func (s *Store) ThreadHistory(ctx context.Context, orgID, userID, chatID string,
 	}, nil
 }
 
-// ThreadSearch searches messages across every non-deleted Thread owned by (orgID, userID) (G05).
+// ThreadSearch searches messages across every non-deleted Thread owned by (orgID, userID).
 func (s *Store) ThreadSearch(ctx context.Context, orgID, userID, chatID, query string, opts SearchOptions) (*SearchResult, error) {
 	// Verify the caller's anchor chat belongs to (orgID, userID) when supplied.
 	if chatID != "" {

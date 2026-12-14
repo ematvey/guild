@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Resolve the same corporate Member across MCP clients
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 Corporate OAuth establishes a stable Member principal across clients. Browser-capable direct clients authorize against the corporate identity provider for Agent Gateway. Guild uses trusted token exchange to give its Actor a short-lived gateway token for the same Member. The delegated token preserves the workload identity separately so authorization and audit can identify both the responsible Member and the acting client.
 
@@ -29,4 +31,4 @@ All clients — Guild, direct MCP clients (Claude Code, Codex), and external kag
 - **kagent admission:** Clients present a verified OIDC ID token at the shared Agent Gateway (`:4007`). The gateway verifies issuer, signature, audience, and `typ == "ID"`, enforces exact path matching, and stamps the canonical `X-User-Id: human|<issuer>|<sub>` header before forwarding to kagent.
 - **Actor MCP & Hindsight resolution:** Substrate Actors carry a dedicated kagent Actor JWT. The shared Agent Gateway forwards Actor calls through the standalone `actor-identity-resolver`, which verifies the Actor JWT with kagent, looks up the Session's committed principal, and resolves organization roles, Workspace account mapping, and Hindsight bank scope directly from installation policy — without calling Guild.
 - **Direct MCP clients:** Native Claude Code and Codex complete Keycloak Authorization Code + S256 PKCE on the shared organization listener and invoke permitted read tools directly without requiring Guild login.
-- **Guild OIDC binding:** Guild binds the verified issuer and subject during OIDC sign-in, stores an encrypted refresh credential and cached ID token, and refreshes admission tokens under the Member's refresh lock. [Guild OIDC callback](../../apps/server/src/platform/http/oidc.ts) · [Actor hosted-files authentication](../../apps/server/src/platform/http/actor-mcp.ts)
+- **Guild OIDC binding:** Guild binds the verified issuer and subject during OIDC sign-in, stores an encrypted refresh credential and cached ID token, and refreshes admission tokens under the Member's refresh lock. [Guild OIDC callback](../../server/pkg/httpapi/server.go) · [Actor hosted-files authentication](../../server/pkg/runtime/actor_auth.go)

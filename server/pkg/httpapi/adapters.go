@@ -499,12 +499,12 @@ type turnInstructionAssembler struct {
 func (a *turnInstructionAssembler) AssembleTurnInstructions(ctx context.Context, in runtime.TurnInstructionInput) (string, error) {
 	var sections []string
 
-	// Generated UI (OpenUI Lang) instructions (G03).
+	// Generated UI (OpenUI Lang) instructions.
 	if openUI := strings.TrimSpace(apps.OpenUIPrompt()); openUI != "" {
 		sections = append(sections, openUI)
 	}
 
-	// Automatic Skills discovery and matched SKILL.md injection (G13).
+	// Automatic Skills discovery and matched SKILL.md injection.
 	if a.skillsSvc != nil && in.OrgID != "" && in.UserID != "" {
 		if ts, err := a.skillsSvc.AssembleTurnSkills(ctx, in.OrgID, in.UserID, in.UserText); err != nil {
 			if a.logger != nil {
@@ -515,7 +515,7 @@ func (a *turnInstructionAssembler) AssembleTurnInstructions(ctx context.Context,
 		}
 	}
 
-	// Project AGENTS.md read from bound paired Machine (G13).
+	// Project AGENTS.md read from bound paired Machine.
 	if a.projectsStore != nil && a.machineReader != nil && in.ProjectContext != nil && in.ProjectContext.ID != "" {
 		if agentsMD := projects.ReadProjectAgentsMD(ctx, a.projectsStore, in.ProjectContext.ID, a.machineReader); agentsMD != "" {
 			header := "## Project Instructions (AGENTS.md)"

@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Correlate execution telemetry through OpenTelemetry
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 Guild owns product Run context. kagent owns generation and native tool observations. Substrate and Agent Gateway own their transport, policy and upstream execution observations. Carry W3C trace context across those boundaries and use an OpenTelemetry Collector to export the complete trace to the installation's Langfuse project. Keep the Activity read model and authorization audit records distinct from trace delivery.
 

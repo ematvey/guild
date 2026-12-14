@@ -34,12 +34,14 @@ Group index:
 ## 1. Architecture invariants
 
 **SRS-1 — One agent loop.**
-kagent owns the agent loop, Session history, tool execution, approval pauses,
-and Task recovery. Agent Substrate hosts each Session in an isolated Actor.
-The Go Guild server (`server/`) authorizes Thread ingress, manages durable
-queues and Routines in PostgreSQL, correlates commands with kagent Tasks, and
-projects results to the member socket. Agent Gateway routes model and MCP
-traffic. Hindsight retains and retrieves Member-scoped memory.
+The Go Guild server (`server/pkg/runtime`) admits Turns, owns durable queues and
+Routines in PostgreSQL, provisions and reconciles Substrate Actors, orchestrates
+approvals and native subagents, and projects results to the member socket. A
+Harness inside the Substrate Actor implements the `HarnessService` gRPC contract
+(`RunTurn`, `ConfigureSession`, `CompactSession`, `GetCapabilities`,
+`ResumeStream`) and runs the model and tool loop for each Turn. Guild Gateway
+routes model and MCP traffic. Configured MCP lifecycle hooks supply external
+context and retention at Turn and session boundaries.
 
 **SRS-2 — Frontends carry no agent semantics.**
 A frontend (desktop webview, browser tab, engine stdio client) sends
@@ -47,8 +49,8 @@ messages, renders `thread_state`, answers approvals, and assembles client
 context; it never sequences tool calls or builds model turns.
 
 **SRS-3 — Rust never talks to the model.**
-Agent Gateway holds provider credentials and routes model requests on behalf
-of kagent. The desktop backend, CLI, and engine code contain no provider
+Guild Gateway holds provider credentials and routes model requests for hosted
+Substrate Actors. The desktop backend, CLI, and engine code contain no provider
 client path.
 
 **SRS-4 — Parity by construction.**
@@ -57,19 +59,20 @@ feature lands once in the Work frontend (`client/`) and Go server (`server/`),
 and desktop and web both get it.
 
 **SRS-5 — Executors are a dispatch shape, not architectures.**
-Tool execution routes through one kagent/MCP dispatch contract (`server/pkg/machines/`,
-`server/pkg/kagent/`, `server/pkg/mcptools/`) without forking the
-agent loop. Hosted execution runs in the kagent/Substrate Actor; paired-Machine
-execution dispatches through `/api/v1/internal/machine-tools` with static
-exec-policy and exact-call approval gates enforced before dispatch.
+Tool execution routes through one Guild runtime and MCP dispatch contract
+(`server/pkg/runtime/`, `server/pkg/machines/`, `server/pkg/mcptools/`) without
+forking the agent loop. Hosted execution runs in a Substrate Actor;
+paired-Machine execution dispatches through `/api/v1/internal/machine-tools`
+and `/api/v1/internal/machine-tools-write` with static exec-policy and
+exact-call approval gates enforced before dispatch.
 
 ## 2. Executor taxonomy
 
 **SRS-6 — Two executors.**
-Tool execution targets either `server` (hosted kagent/Substrate Actor and
-configured MCP servers through Agent Gateway) or `machine` (a paired Member
-Machine via `server/pkg/machines/`). One Thread may invoke tools on both
-during a single Turn.
+Tool execution targets either `server` (hosted Substrate Actor and configured
+MCP servers through Guild Gateway) or `machine` (a paired Member Machine via
+`server/pkg/machines/`). One Thread may invoke tools on both during a single
+Turn.
 
 **SRS-7 — Machine executor.**
 The `machine` executor dispatches over the Machine's singleton WebSocket to
@@ -88,18 +91,19 @@ Project binding owned by the Thread's Member.
   completions are ignored.
 
 **SRS-8 — Server executor.**
-The `server` executor runs hosted Agent Turns inside kagent/Substrate Actors
-with gVisor isolation and scoped egress policies. Every unbound Thread uses
-hosted execution exclusively. Organization MCP tools, Guild Actor tools
-(`/api/v1/internal/guild-tools`), member-filtered personal MCP tools
-(`/api/v1/internal/personal-mcp`), and hosted Thread files
-(`/api/v1/internal/hosted-files`) execute behind Agent Gateway using
-Substrate Actor JWTs verified via kagent's `AgentIdentityService`.
+The `server` executor runs hosted Agent Turns inside Substrate Actors with gVisor
+isolation and scoped egress policies. Every unbound Thread uses hosted execution
+exclusively. Organization MCP tools route through Guild Gateway (`/mcp/*`).
+Guild Actor tools (`/api/v1/internal/guild-tools`), member-filtered personal MCP
+tools (`/api/v1/internal/personal-mcp`), paired-Machine tools
+(`/api/v1/internal/machine-tools`, `/api/v1/internal/machine-tools-write`), and
+hosted Thread files (`/api/v1/internal/hosted-files`) are internal routes that
+verify Substrate ES256 Actor JWTs directly against `actor_bindings`.
 
 **SRS-9 — No third executor.**
 There is no separate batch workspace or host Docker runner. Hosted execution
-belongs to kagent/Substrate Actors, and local project execution belongs to
-paired Machines.
+belongs to Substrate Actors, and local project execution belongs to paired
+Machines.
 
 ## 3. Binding model
 
@@ -111,7 +115,7 @@ is no machine-bound-without-project state.
 **SRS-11 — No direct chat→machine binding paths.**
 No create-time `machine_id` on Thread create, no per-Thread machine
 bind/unbind endpoint, and no desktop-origin auto-bind exist. Without a bound
-Project, execution stays strictly hosted in kagent/Substrate.
+Project, execution stays strictly hosted in a Substrate Actor.
 
 **SRS-12 — `origin_machine_id` is audit metadata.**
 The originating desktop's Machine ID may ride the Turn request as provenance
@@ -166,11 +170,12 @@ thin over it. The webview holds its own session token for direct HTTP; the
 backend uses its stored credentials for the Machine socket.
 
 **SRS-18 — Agent turns run server-side.**
-The hosted kagent runtime coordinated by the Go server (`server/`) drives
-every Agent Turn; the local Rust engine never runs a model loop. The engine
-executes paired-Machine tools dispatched over the Machine link, syncs Skills,
-and serves the `fs.*` file bridge. Its CLI `chat.send` entry point streams a
-plain Turn from the server (`client/crates/app-server/src/chat_stream.rs`).
+The Go server Runtime (`server/pkg/runtime`) drives every hosted Agent Turn
+through `HarnessService.RunTurn` on a Substrate Actor; the local Rust engine
+never runs a model loop. The engine executes paired-Machine tools dispatched
+over the Machine link, syncs Skills, and serves the `fs.*` file bridge. Its CLI
+`chat.send` entry point streams a plain Turn from the server
+(`client/crates/app-server/src/chat_stream.rs`).
 
 ## 5. Machine registry + WS transport
 
@@ -207,18 +212,20 @@ At most 32 sockets per user (`server/pkg/hub/live.go`,
 error.
 
 **SRS-23 — Liveness is the socket.**
-Server→client protocol ping every 5 s with a unique challenge payload; only
-the byte-matching pong counts; an unmatched challenge expires after 10 s and
-closes the socket. Every server write has a deadline and bounded outbound
-backlog. Desktop side: 20 s read-silence deadline, 20 s bootstrap deadline,
-outbound queue 1024 with a 16-slot priority lane for pong/close. There is no
-HTTP heartbeat endpoint.
+The server sends a WebSocket ping every 15 s and closes the socket after 30 s
+without a pong or inbound frame (`wsPingPeriod` and `wsPongWait` in
+`server/pkg/hub/ws.go`). A client `ping` frame receives a `pong` frame. Every
+server write has a deadline and bounded outbound backlog. The paired Machine
+link treats a missing inbound frame as an idle link and reconnects. There is
+no HTTP heartbeat endpoint.
 
 **SRS-24 — State sync on every connect.**
 A (re)connect is a stateless client: the server pushes initial workspace
 frames (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`,
-`routine_list`, `workspace_identity`, `member_profile`, `agent_list`,
-`skill_catalog`, `app_list`), the client declares its open Thread with `sync`,
+`routine_list`, `workspace_identity`, `member_profile`, `member_connections`,
+`agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`; admin
+sockets also receive `admin_profiles`, `admin_integrations`,
+`admin_llm_config`, `admin_identity`), the client declares its open Thread with `sync`,
 and the server answers `sync_begin → chat_tree → subagent_tree → context_usage → thread_state → sync_done`,
 where `thread_state` is the atomic authoritative view under a `seq` watermark.
 Older events come from `GET /api/v1/threads/{id}/events?before=&limit=`.
@@ -236,28 +243,38 @@ PostgreSQL is the source of truth; the socket is fan-out only.
 
 **SRS-26 — PostgreSQL is Guild's sole database.**
 Live tables (defined by embedded, checksummed migrations in
-`server/migrations/` applied under an advisory lock) are grouped by area:
+`server/migrations/` applied under an advisory lock and tracked in
+`schema_history`) are grouped by area:
 
 - Identity and access: `orgs`, `users`, `teams`, `team_members`, `sessions`
-  (opaque tokens, sha256-hashed), `oidc_links` (encrypted refresh tokens and
-  cached ID tokens), `pairing_tokens`, `api_keys`.
+  (opaque tokens, sha256-hashed), `oidc_identities` (encrypted refresh tokens
+  and cached ID tokens), `auth_providers` (OIDC and SAML providers with
+  encrypted secrets), `scim_tokens`, `pairing_tokens`, `api_keys`.
 - Threads and execution: `chats`, `thread_events` (append-only history log),
-  `chat_reads`, `attachments`, `turn_commands`, `tool_artifacts`, `agent_threads`,
-  `agent_runs`, `agent_notices`.
+  `chat_reads`, `attachments`, `turn_commands`, `tool_artifacts`, `agent_runs`,
+  `agent_notices`, `harnesses`, `profiles`, `actor_bindings`, `subagent_runs`,
+  `dispatch_approvals`, `agent_threads`.
 - Projects and Machines: `projects`, `machines` (SRS-19).
 - Routines: `agent_routines`, `routine_occurrences`.
 - Apps, Skills, and Registry: `apps`, `app_versions`, `app_grants`,
-  `registry_items`, `registry_versions`, `skill_installs`, `skill_reads`.
+  `registry_items`, `registry_versions`, `skill_installs`, `skill_read_events`.
 - Personal MCP: `user_mcp_servers` (AES-256-GCM encrypted credentials).
+- Integrations and Gateway: `integrations`, `integration_connections`,
+  `integration_secrets`, `member_integration_connections`,
+  `integration_audit_events`, `model_routes`, `provider_keys`.
 - Usage and ops: `usage_events`, `events` (org audit log), `push_subscriptions`,
-  `schema_migrations`.
+  `schema_history`.
 
 **SRS-27 — PostgreSQL holds usage and analytics.**
-`usage_events` persists kagent-reported Task input and output token counts
-once per execution in PostgreSQL (`server/pkg/analytics/`), preserving
-unknown readings as unknown rather than zero. Usage dashboards
+`usage_events` persists reported input, output, reasoning, and cached token
+counts once per execution in PostgreSQL (`server/pkg/analytics/`,
+`server/pkg/runtime/`, `server/pkg/gateway/`), preserving unknown readings as
+unknown (`token_known = false`) rather than zero. Guild Gateway records
+per-request usage with model, provider, and cost; Guild Runtime records a
+turn-level fallback row only when Guild Gateway recorded none. Usage dashboards
 (`/api/v1/usage*`), Activity conversation totals (`/api/v1/activity/conversations*`),
-and Skill `read_stats` query PostgreSQL directly. Agent Gateway remains
+and Skill `read_stats` (`skill_read_events`) query PostgreSQL directly. Guild
+Gateway enforces each model route's monthly spend limit and remains
 authoritative for provider spend and quotas.
 
 **SRS-28 — Object storage holds the bytes.**
@@ -268,11 +285,13 @@ credentials; downloads go through member-authenticated HTTP endpoints or
 Actor-authenticated hosted-file routes.
 
 **SRS-29 — Active execution durability.**
-kagent and Substrate own active hosted Session checkpoints and Task state.
-Guild persists durable `turn_commands`, `routine_occurrences`, approval
-receipts, and projected `thread_events` in PostgreSQL so restarts recover
-pending queues, reconnect to in-flight Tasks, and resume scheduled Routines
-without duplicating execution.
+Harnesses write a durable in-progress turn checkpoint before model or tool
+calls, and Substrate owns Actor lifecycle and suspension state. Guild persists
+durable `turn_commands` (with `last_harness_seq`, payload, and pending memory),
+`routine_occurrences`, `dispatch_approvals`, `actor_bindings`, `thread_events`,
+`agent_runs`, and `usage_events` in PostgreSQL so restarts recover pending
+queues, resume running Turns over `ResumeStream`, fail orphaned subagents, and
+resume scheduled Routines without duplicating execution.
 
 ## 7. WS protocol
 
@@ -300,7 +319,8 @@ Server → client:
 | `sync_begin` / `sync_done` | State-sync bracket for one Thread or Activity view. |
 | `thread_state`, `thread_events`, `live_frame`, `context_usage` | Authoritative Thread view, durable incremental rows, streaming Turn deltas, and active Session context occupancy. |
 | `thread_list`, `archived_thread_list`, `chat_row`, `chat_status`, `chat_tree`, `subagent_tree` | Sidebar lists, incremental row updates, generation status, and Thread hierarchy. |
-| `project_list`, `machine_list`, `machine_status`, `routine_list`, `agent_list`, `skill_catalog`, `app_list`, `workspace_identity`, `member_profile`, `org_event` | Workspace, catalog, and operational state pushed live on change. |
+| `project_list`, `machine_list`, `machine_status`, `routine_list`, `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`, `workspace_identity`, `member_profile`, `member_connections`, `org_event` | Workspace, catalog, and operational state pushed live on change. |
+| `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` | Control Center admin state pushed live on change. |
 | `activity_list`, `activity_list_unavailable`, `activity_conversation`, `activity_run`, `activity_run_unavailable` | Authorized Activity views in Control Center and Work. |
 | `tool_dispatch`, `tool_cancel`, `machine_request` | Paired-Machine tool dispatch, cancellation, and Skill sync commands. |
 
@@ -321,25 +341,39 @@ rather than re-executing.
 ## 8. HTTP API surface
 
 **SRS-33 — Route families.**
-Guild HTTP API routes live under `/api/v1` (with `/api/v1/work` compatibility
-and `/api/v1/control` Control Center contract), registered in
-`server/pkg/httpapi/server.go`:
+Guild HTTP API routes live under `/api/v1` (with `/api/v1/work` and
+`/api/v1/control` surface prefixes), registered across `server/pkg/httpapi/`
+and the package handlers:
 
 - Health: `GET /api/v1/health`.
-- Auth and identity (Keycloak OIDC SSO): `/api/v1/auth/oidc/{status,login,callback}`,
-  `/api/v1/auth/{me,refresh,logout,pair,pairing-tokens*}`, `/api/v1/me/{approval,onboarded}`,
-  `/api/v1/api-keys*`.
+- Auth and identity (upstream OIDC 1.0, SAML 2.0, and SCIM 2.0):
+  `/api/v1/auth/providers`, `/api/v1/auth/oidc/{status,login,callback}`,
+  `/api/v1/auth/saml/{metadata,login,acs}`,
+  `/api/v1/auth/{me,refresh,logout,pair,pairing-tokens*}`,
+  `/api/v1/me/{approval,onboarded}`, `/api/v1/api-keys*`; admin
+  `/api/v1/admin/auth/providers*`, `/api/v1/admin/scim/tokens*`; SCIM 2.0
+  `/scim/v2/*`.
 - Organization and Control Center admin: `/api/v1/org*` (workspace name, logo,
-  remote-image policy, default Thread and Routine target kagent Agents),
-  `/api/v1/admin/api-keys*`, read-only Keycloak-synced `/api/v1/admin/{users,teams,teams/{id}/members}`.
+  remote-image policy, settings), `/api/v1/org/harnesses*`,
+  `/api/v1/org/profiles*`, `/api/v1/admin/api-keys*`,
+  `/api/v1/admin/approval-policy-prompt`, read-only Identity-Provider-synced
+  `/api/v1/admin/{users,teams,teams/{id}/members}`.
+- Profiles: `GET /api/v1/profiles` (Work Profile picker filtered by role).
 - Threads and Turns: `POST|GET /api/v1/threads`, `GET|PATCH|DELETE /api/v1/threads/{id}`,
   `POST /api/v1/threads/{id}/turns`, `GET /api/v1/threads/{id}/events`,
-  `/threads/{id}/{project,approval,read,agent,compact,stop}`,
+  `/threads/{id}/{context,project,approval,read,agent,compact,stop,steer,subagents,archive,unarchive}`,
   `/threads/{id}/pending/{messageId}` (`DELETE` remove, `POST .../stop-and-send`),
-  `/threads/{id}/approvals/{callId}`, `/threads/{id}/attachments`,
-  `/threads/{id}/tool_artifacts`.
-- Agents: `/api/v1/agents*` (kagent Agent listing, Guild-managed `AgentTemplate`
-  configuration, read-only external Agents).
+  `/threads/{id}/approvals/{approvalId}`, `/threads/{id}/questions/{requestId}`,
+  `/threads/{id}/compactions/{taskId}`, `/threads/{id}/attachments`,
+  `/threads/{id}/tool_artifacts`, `/api/v1/sidebar/pins/{id}/order`,
+  `/api/v1/preview_link`.
+- Subagents: `POST /api/v1/subagents/{id}/{steer,cancel}`.
+- Headless Runs: `POST /api/v1/runs`, `GET /api/v1/runs/{id}`,
+  `GET /api/v1/runs/{id}/events`, `POST /api/v1/runs/{id}/{steer,cancel}`, plus
+  Activity `GET /api/v1/runs`, `GET /api/v1/runs/{id}/children`.
+- Agents: `/api/v1/agents*` (read-only historical Agent records, Agent Thread
+  and Turn compatibility routes; coordinator and worker write routes return
+  `410 Gone`).
 - Routines: `GET|POST /api/v1/routines`, `GET|PATCH|DELETE /api/v1/routines/{id}`,
   `POST /api/v1/routines/{id}/{pause,resume,run}`,
   `GET /api/v1/routines/{id}/{runs,delivery-chat}` (plus read-only
@@ -354,10 +388,16 @@ and `/api/v1/control` Control Center contract), registered in
 - Usage, Activity, and Events: `/api/v1/usage*`, `/api/v1/activity/conversations*`,
   `GET /api/v1/events`.
 - Push and Releases: `/api/v1/push/*`, `/api/v1/releases*`, `GET /api/v1/updates/latest.json`.
+- Gateway: `/api/v1/gateway/*` (admin integrations, catalog, access test, audit,
+  LLM providers and routes), `/api/v1/connections*` (member connections),
+  `GET /api/v1/models`; public Guild Gateway paths `/mcp`, `/mcp/{slug}`,
+  `/oauth/mcp/callback`, `/v1/{models,chat/completions,responses,messages}`
+  (with `/openai/v1/*` and `/anthropic/v1/messages` aliases).
 - Telemetry proxy: `POST /faro/collect`.
-- Internal Actor capability routes (behind Agent Gateway with Actor JWTs):
+- Internal Actor capability routes (behind Substrate Actor JWT verification):
   `/api/v1/internal/{machine-tools,machine-tools-write,guild-tools,personal-mcp,hosted-files}`.
-- WebSocket: `POST /api/v1/ws/ticket`, `GET /api/v1/ws` (and `/api/v1/control/ws/*`).
+- WebSocket: `POST /api/v1/ws/ticket`, `GET /api/v1/ws` (also under
+  `/api/v1/work` and `/api/v1/control` surface prefixes).
 
 Work and Control Center use the namespaced HTTP and member socket contracts in
 [API examples](api.md#application-contracts).
@@ -434,14 +474,18 @@ through.
 **SRS-41 — Skill context.**
 On each Turn, Guild injects automatic Skills discovery guidance and the
 Member's installed/available Skills catalog into per-Turn system instructions
-via `{{GUILD_INSTRUCTIONS}}` without mutating shared `AgentTemplate` state.
-Org Skill reads record directly in PostgreSQL for `read_stats`.
+via `{{GUILD_INSTRUCTIONS}}` without mutating shared Profile state. Org Skill
+reads record directly in PostgreSQL `skill_read_events` for `read_stats`.
 
 **SRS-42 — Agent instructions.**
-The mapped kagent `AgentTemplate` supplies base hosted instructions. Guild
-supplies per-Turn dynamic instructions (Generated UI guidance, Skills
-discovery, and paired-Machine Project `AGENTS.md`) via A2A Turn metadata.
-Hindsight owns private and published remembered context behind Agent Gateway.
+A Profile's `system_prompt` supplies base hosted instructions and carries the
+`{{GUILD_INSTRUCTIONS}}` placeholder. Guild supplies per-Turn dynamic
+instructions (`turn_instructions`) containing Generated UI guidance, Skills
+discovery and matched `SKILL.md` content, paired-Machine Project `AGENTS.md`
+(for a Project-bound Thread), and recalled context from configured or inherited
+MCP lifecycle hooks. Profiles are stateless and hold no workspace, `AGENTS.md`,
+or `MEMORY.md`; lifecycle hooks are generic Streamable HTTP MCP `tools/call`
+endpoints with no built-in memory backend.
 
 ## 12. MCP and tool governance
 
@@ -449,18 +493,20 @@ Per `server/pkg/mcp/`, `server/pkg/mcptools/`, and
 `server/pkg/machines/`.
 
 **SRS-43 — Organization and personal MCP separation.**
-Organization MCP endpoints run behind Agent Gateway and authenticate Actor
-calls with Substrate Actor JWTs and optional RFC 8693 token exchange. Member
-personal MCP connections are managed in Guild (`server/pkg/mcp/`) and
-exposed to hosted Turns through one member-filtered Gateway route
-(`/api/v1/internal/personal-mcp`).
+Organization MCP integrations run in Guild Gateway (`/mcp/*`) and authenticate
+hosted Substrate Actors with Substrate ES256 Actor JWTs verified directly
+against `actor_bindings`, live Member roles, and Integration role
+authorization. Member personal MCP connections are managed in Guild
+(`server/pkg/mcp/`, `user_mcp_servers`) and exposed to hosted Turns through one
+member-filtered internal aggregator (`/api/v1/internal/personal-mcp`).
 
 **SRS-44 — App data functions.**
-Published Apps (`server/pkg/apps/`) declare typed, bounded data
-functions targeting supported Gateway MCP tools. Functions execute under the
-viewer's own reach, enforce per-Member rate limits and response size caps,
-and require version-scoped viewer confirmation for `write`-class,
-`admin`-class, or confirmation-required actions.
+Published Apps (`server/pkg/apps/`) declare typed, bounded data functions
+targeting safe (`read`-class, non-`always_ask`) Gateway MCP tools. Functions
+execute under the viewer's own reach, enforce per-Member rate limits (120 calls
+per minute per Member per App) and response size caps (4 MiB), and refuse
+`write`-class, `admin`-class, and confirmation-gated tools at publish and at
+runtime. Apps never prompt for confirmations or store standing App grants.
 
 **SRS-45 — Secrets.**
 Personal MCP credentials and OIDC refresh tokens live encrypted at rest
@@ -469,10 +515,11 @@ listing, log, prompt, or tool result. Personal MCP server URLs pass SSRF
 validation (`GUILD_MCP_ALLOWED_HOSTS` / private-IP guard).
 
 **SRS-46 — Actor identity and approval enforcement.**
-Every internal Guild capability route verifies the Substrate Actor JWT via
-kagent's `AgentIdentityService` and validates the active Session, Thread, and
-owning Member before executing. Revoking or disabling a personal MCP
-connection removes it from discovery and dispatch immediately.
+Every internal Guild capability route verifies the Substrate ES256 Actor JWT
+and matches it to an active, non-revoked `actor_bindings` row, then validates
+the bound Org, Thread, Profile, and owning Member before executing. Revoking or
+disabling a personal MCP connection removes it from discovery and dispatch
+immediately.
 
 **SRS-47 — Audit.**
 App function calls, Skill publications/installs, and Member events record
@@ -490,7 +537,7 @@ leak.
 
 **SRS-49 — One policy surface.**
 Authorization, exec policy, exact-call approval receipts, unattended Routine
-auto-deny, and App viewer grants are enforced exclusively on the server
+auto-deny, and App viewer reach are enforced exclusively on the server
 (`server/`). No client path re-implements policy; client-sent system prompts
 are forbidden.
 
@@ -504,10 +551,11 @@ from `server/assets/exec_policy_base.rules`
 
 **SRS-51 — Token and ticket hygiene.**
 Session tokens are opaque, sha256-hashed at rest, 30-day sliding expiry, and
-stamped with the Member's auth generation for instant revocation on Keycloak
-`invalid_grant`; WS tickets are single-use, 30 s TTL, in-memory only;
-long-lived tokens never appear in upgrade query strings or access logs; CORS
-enforces an explicit allowlist; internal error details stay in server logs.
+stamped with the Member's auth generation for instant revocation on IdP refusal
+(`invalid_grant`), SCIM deactivation, or credential revocation; WS tickets are
+single-use, 30 s TTL, in-memory only; long-lived tokens never appear in upgrade
+query strings or access logs; CORS enforces an explicit allowlist; internal
+error details stay in server logs.
 
 ## 14. Error handling + testing requirements
 

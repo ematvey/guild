@@ -158,7 +158,7 @@ type UpdateInput struct {
 	CallerAuthKnown bool
 }
 
-// NativeScheduleDisabler disables an upstream kagent native schedule prior to Guild cutover.
+// NativeScheduleDisabler disables an upstream native schedule during cutover.
 type NativeScheduleDisabler interface {
 	DisableNativeSchedule(ctx context.Context, orgID, nativeScheduleID string) error
 }
@@ -1019,9 +1019,9 @@ func (s *Store) ResolveRoutineKagentAgent(ctx context.Context, orgID, fallbackAg
 	return target, nil
 }
 
-// CutoverNativeSchedule disables any legacy upstream kagent native schedule FIRST,
-// records it in retired_native_schedule_id, clears kagent_schedule_id, and activates
-// Guild scheduling while preserving all historical runs and Threads.
+// CutoverNativeSchedule disables the upstream native schedule first, records it in
+// retired_native_schedule_id, clears kagent_schedule_id, and activates Guild
+// scheduling while preserving all historical runs and Threads.
 func (s *Store) CutoverNativeSchedule(ctx context.Context, routineID string, nativeDisabler NativeScheduleDisabler) (*Routine, error) {
 	cur, err := s.GetByID(ctx, routineID)
 	if err != nil {

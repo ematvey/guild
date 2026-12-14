@@ -21,7 +21,7 @@ const (
 	ThreadStateEventLimit = 500
 	// ThreadStateByteBudget bounds serialized event bytes in a ThreadState frame.
 	ThreadStateByteBudget = 512 * 1024
-	// SessionRestoredSummary is the canonical durable event summary on Session replacement (G05).
+	// SessionRestoredSummary is the canonical durable event summary on Session replacement.
 	SessionRestoredSummary = "Session was restored from transcript"
 )
 
@@ -1194,7 +1194,7 @@ func scanEventRows(rows pgx.Rows) ([]ThreadEventRow, error) {
 }
 
 // CaptureThreadState performs a single REPEATABLE READ snapshot transaction reading
-// chats, thread_events, pending/unplaced turn_commands, and the global watermark together (G12).
+// chats, thread_events, pending/unplaced turn_commands, and the global watermark together.
 // A queued input whose command is claimed ('running') but whose user_message event is not
 // yet committed in thread_events remains visible in Queue — eliminating any visibility gap.
 func (s *Store) CaptureThreadState(
@@ -1501,7 +1501,7 @@ func (s *Store) ReplaceKagentSession(ctx context.Context, chatID, agent, newSess
 // RecordSessionRestored persists one durable compaction-style event stating
 // "Session was restored from transcript" when a Thread with existing history moves to
 // a replacement Session. It is idempotent per (chatID, newSessionID) and a no-op for
-// empty Threads with no prior conversation messages (G05).
+// empty Threads with no prior conversation messages.
 func (s *Store) RecordSessionRestored(ctx context.Context, chatID, newSessionID string) (*ThreadEventRow, bool, error) {
 	if strings.TrimSpace(newSessionID) == "" {
 		return nil, false, ErrBadRequest("newSessionID is required")
@@ -1556,7 +1556,7 @@ func (s *Store) RecordSessionRestored(ctx context.Context, chatID, newSessionID 
 
 // UpdateContextOccupancy stores context occupancy on chats ONLY if sessionID matches
 // the Thread's active actor UID or kagent session ID and occupied >= 0 && limit > 0, then
-// emits guild_context_usage PG NOTIFY (G16). Returns true if persisted.
+// emits guild_context_usage PG NOTIFY. Returns true if persisted.
 func (s *Store) UpdateContextOccupancy(
 	ctx context.Context,
 	chatID, sessionID string,
@@ -1604,7 +1604,7 @@ func (s *Store) UpdateContextOccupancy(
 	return updated, err
 }
 
-// GetContextOccupancy returns the active Session's reported context occupancy (G16).
+// GetContextOccupancy returns the active Session's reported context occupancy.
 // When unreported, missing a positive limit, or belonging to a replaced Session,
 // Tokens and ContextLimit are nil.
 func (s *Store) GetContextOccupancy(ctx context.Context, orgID, chatID string) (*ContextOccupancy, error) {
@@ -1843,13 +1843,13 @@ func (s *Store) QuestionAnswer(ctx context.Context, chatID, requestID string) ([
 }
 
 // RecordUsageEvent persists one execution's usage row into PostgreSQL usage_events
-// deduplicated by execution_key (G17). Returns true if a new row was inserted.
+// deduplicated by execution_key. Returns true if a new row was inserted.
 func (s *Store) RecordUsageEvent(ctx context.Context, in UsageEventInput) (bool, error) {
 	return recordUsageEvent(ctx, s.pool, in)
 }
 
 // RecordUsageEventTx persists one execution's usage row into PostgreSQL usage_events
-// within an existing transaction, deduplicated by execution_key (G17). Returns true
+// within an existing transaction, deduplicated by execution_key. Returns true
 // if a new row was inserted.
 func RecordUsageEventTx(ctx context.Context, tx pgx.Tx, in UsageEventInput) (bool, error) {
 	return recordUsageEvent(ctx, tx, in)

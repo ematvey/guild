@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Share exact-call approval and audit across MCP clients
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 A shared approval service owns tool approval requests, human decisions, expiry, and single-use dispatch receipts. Agent Gateway consults the service before dispatch. Guild chat and the corporate OAuth approval page display and submit decisions against the same record. Claude, Codex, and other clients can present the approval link when they have no native approval UI. The link takes the approver to an authenticated decision page and carries no approval authority itself.
 
@@ -32,7 +34,7 @@ paths. A shared live route backed by the new app remains a cutover gate.
 
 ## Verification
 
-The shared approval processor, HTTPS decision page, and PostgreSQL store enforce exact-call decisions across Guild and direct MCP clients through Agent Gateway's ExtMCP guardrail. [Guild approval claim](../../apps/server/src/platform/store/thread.ts) · [Execution contract](../domain/003-execution.md#tools-and-approval)
+The shared approval processor, HTTPS decision page, and PostgreSQL store enforce exact-call decisions across Guild and direct MCP clients through Agent Gateway's ExtMCP guardrail. [Guild approval claim](../../server/pkg/runtime/approvals.go) · [Execution contract](../domain/003-execution.md#tools-paired-machine-projects-and-approvals)
 
 In an isolated OAuth fixture, Agent Gateway's HTTP external authorization returned an approval link to both gateway-authenticated test clients and stopped the call before connector dispatch. The TypeScript MCP SDK 1.32.2 exposed the link in a transport error with a 2025-11-25 MCP upstream. The single-target OpenAPI fixture instead advertised 2026-07-28 during initialization, which this SDK rejected. Treat the HTTP denial as evidence of enforcement and link delivery only. A protocol-level approval response and successful retry still need verification in the target clients. [MCP elicitation and protocol compatibility](https://ts.sdk.modelcontextprotocol.io/v2/servers/elicitation)
 

@@ -2,9 +2,7 @@
 
 ## 1. Executive Summary
 
-Guild `v0.9` adopts a **Direct-Substrate + Guild Harness gRPC** architecture for hosted agent execution. It removes `kagent` (~18.9k LOC in `server/pkg/kagent`), `kagent-postgres`, `actor-identity-resolver`, and `AgentGateway`, replacing them with a minimal, five-component stack where `guild-server` orchestrates Agent Substrate (`ate-system` `v1.0.0`) directly and `guild-gateway` owns the credential vault, LLM proxy, and multi-connection MCP router.
-
-This is a clean architectural cutover: there is **no migration of kagent test data, kagent Sessions, or kagent Tasks**. Existing Guild PostgreSQL data (Organizations, Members, Teams, Threads, Routines, Apps, Skills, Machines, and Gateway Integrations/LLM routes) continues seamlessly.
+Guild `v0.9` uses a **Direct-Substrate + Guild Harness gRPC** architecture for hosted agent execution. `guild-server` orchestrates Agent Substrate (`ate-system` `v1.0.0`) directly, and `guild-gateway` owns the credential vault, LLM proxy, and multi-connection MCP router. The stack has five components: the upstream IdP, Agent Substrate, Guild Server, Guild Gateway, and optional external memory services over MCP lifecycle hooks.
 
 ### Core Design Principles
 
@@ -12,8 +10,8 @@ This is a clean architectural cutover: there is **no migration of kagent test da
 2. **Stateless PostgreSQL Profiles**: Agent definitions live as stateless configuration rows in Guild's PostgreSQL database (model, system instructions, harness type, tool/egress policies, and lifecycle hooks). There is **no persistent logical agent workspace** shared across Threads; every Thread and Native Subagent runs inside its own ephemeral gVisor Actor with a private `/data` volume.
 3. **Hybrid Data/Control Plane Split**: High-volume LLM token streams and MCP tool payloads flow directly from the Harness inside the Actor to `guild-gateway` via `atenet-egress`, never bottlenecking `guild-server`. Control events, approvals, steering, and subagent orchestration flow directly between `guild-server` and the Harness over `atenet-router` gRPC.
 4. **Zero Secrets in Sandboxes**: Actors never hold LLM API keys, OAuth tokens, shared MCP secrets, or Guild signing keys. `atenet-egress` injects short-lived ES256 `ActorJWT`s in-flight with strict audience separation (`guild-gateway` vs `guild-control`), and `guild-gateway` / `guild-server` verify them directly against `ate-idp-server` JWKS and PostgreSQL `actor_bindings`.
-5. **Swappable Memory via Generic Lifecycle Hooks**: Memory is not coupled to Guild core or any Harness. External memory services (such as Hindsight) attach as ordinary configured MCP lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`).
-6. **Preserved Product Surface**: Work Web/Desktop UI (`client/`), shared wire schemas (`protocol/`), member WebSocket live state (`pkg/hub`), Threads/Runs/Queues (`pkg/threads`), Routines (`pkg/routines`), Apps, Skills, Machines, and `guild-gateway`'s core engine remain intact.
+5. **Swappable Memory via Generic Lifecycle Hooks**: Memory is not coupled to Guild core or any Harness. External memory services attach as ordinary configured MCP lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`).
+6. **Single Product Surface**: Work Web/Desktop UI (`client/`), shared wire schemas (`protocol/`), member WebSocket live state (`pkg/hub`), Threads/Runs/Queues (`pkg/threads`), Routines (`pkg/routines`), Apps, Skills, Machines, and `guild-gateway` serve the same product contracts.
 
 ---
 
@@ -23,8 +21,8 @@ This is a clean architectural cutover: there is **no migration of kagent test da
 flowchart LR
     subgraph Clients["Clients & Identity"]
         UI["Work Web / Desktop / Control Center"]
-        ExtMCP["External MCP & A2A Clients"]
-        KC["1. Keycloak (IdP)\nHuman OIDC + Workload client_credentials"]
+        ExtMCP["External MCP Clients"]
+        KC["1. Upstream IdP (e.g. Keycloak)\nHuman OIDC + Workload client_credentials"]
     end
 
     subgraph GuildNS["Namespace: guild"]
@@ -47,12 +45,12 @@ flowchart LR
     subgraph Upstreams["External & Pluggable Services"]
         LLM["Upstream LLM Providers\n(OpenAI, Anthropic, vLLM)"]
         MCP["External MCP Servers\n(CRM, Issue Tracker, Docs)"]
-        MEM["5. Swappable Memory Service\n(e.g. Hindsight via MCP Hooks)"]
+        MEM["5. Swappable Memory Service\n(via MCP Hooks)"]
     end
 
     UI -->|"OIDC + WebSocket ServerFrames"| GS
     ExtMCP -->|"OIDC Human or client_credentials JWT"| GG
-    ExtMCP -->|"Headless Run / A2A API"| GS
+    ExtMCP -->|"Headless Run API"| GS
     GS -->|"OIDC Discovery / JWKS"| KC
     GG -->|"OIDC JWKS (Human & Bot)"| KC
 
@@ -82,11 +80,11 @@ flowchart LR
 
 | # | Component | Primary Ownership | Key Trust Boundaries |
 | --- | --- | --- | --- |
-| 1 | **Keycloak (IdP)** | Users, groups (synced to Guild Teams), and roles. Issues human OIDC JWTs and autonomous workload `client_credentials` JWTs. | Authoritative identity source for humans and external autonomous workloads; verified via JWKS by both `guild-server` and `guild-gateway`. |
+| 1 | **Upstream IdP** | Users, groups (synced to Guild Teams), and roles. Issues human OIDC JWTs and autonomous workload `client_credentials` JWTs. | Authoritative identity source for humans and external autonomous workloads; verified via JWKS by both `guild-server` and `guild-gateway`. |
 | 2 | **Agent Substrate (`ate-system`, `v1.0.0`)** | Ephemeral gVisor sandboxes (`WorkerPool`), volume/memory snapshots, `ate-idp-server` ES256 `ActorJWT` minting, `atenet-router` gRPC ingress, and default-deny `atenet-egress`. | Enforces sandbox isolation, network default-deny, and cryptographic `ActorJWT` injection bound to immutable `actor_uid`. |
-| 3 | **Guild Server (`cmd/guild-server`)** | Threads, Runs, Queues, Routines, Apps, Skills, Machines, **Stateless PostgreSQL Profiles**, **Substrate Runtime (`pkg/substrate` + `pkg/runtime`)**, **Thread-scoped Native Subagents**, **Generic MCP Lifecycle Hooks**, and **Headless Run / A2A-compatible API**. | Holds SPIFFE SVID to manage Actors and open `HarnessService` streams; verifies `ActorJWT` (`aud: ["guild-control"]`) on internal callbacks; pushes live `ServerFrame`s over WebSocket. |
-| 4 | **Guild Gateway (`cmd/guild-gateway`)** | Semi-independent pod set owning the isolated credential vault (`GUILD_GATEWAY_MASTER_KEY_HEX`), multi-connection Integrations (strict single-winning-connection isolation, per-connection tool discovery, lock-free in-RAM `atomic.Pointer` `RuntimeSnapshot` cache), Hosted LLM Gateway (`/v1/*`), usage accounting, and tool audit logs. | Verifies Keycloak human JWTs, Keycloak `client_credentials` JWTs, Guild internal HMAC headers, and `ate-idp-server` ES256 `ActorJWT`s (`aud: ["guild-gateway"]`) directly via `actor_bindings` — zero `actor-identity-resolver`. |
-| 5 | **Swappable Memory Service (e.g., Hindsight)** | External long-term memory recall and retention service invoked strictly through generic configured MCP lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`). | Zero memory-vendor code, SDKs, or bank schemas in Guild core or Harnesses; replaceable by any MCP-compatible hook endpoint. |
+| 3 | **Guild Server (`cmd/guild-server`)** | Threads, Runs, Queues, Routines, Apps, Skills, Machines, **Stateless PostgreSQL Profiles**, **Substrate Runtime (`pkg/substrate` + `pkg/runtime`)**, **Thread-scoped Native Subagents**, **Generic MCP Lifecycle Hooks**, and **Headless Run API**. | Holds SPIFFE SVID to manage Actors and open `HarnessService` streams; verifies `ActorJWT` (`aud: ["guild-control"]`) on internal callbacks; pushes live `ServerFrame`s over WebSocket. |
+| 4 | **Guild Gateway (`cmd/guild-gateway`)** | Semi-independent pod set owning the isolated credential vault (`GUILD_GATEWAY_MASTER_KEY_HEX`), multi-connection Integrations (strict single-winning-connection isolation, per-connection tool discovery, lock-free in-RAM `atomic.Pointer` `RuntimeSnapshot` cache), Hosted LLM Gateway (`/v1/*`), usage accounting, and tool audit logs. | Verifies upstream IdP human JWTs, workload OIDC JWTs, Guild internal HMAC headers, and `ate-idp-server` ES256 `ActorJWT`s (`aud: ["guild-gateway"]`) directly via `actor_bindings`. |
+| 5 | **Swappable Memory Service (optional)** | External long-term memory recall and retention service invoked strictly through generic configured MCP lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`). | Zero memory-vendor code, SDKs, or bank schemas in Guild core or Harnesses; replaceable by any MCP-compatible hook endpoint. |
 
 ---
 
@@ -164,9 +162,9 @@ A compromised process inside an Actor cannot replay an `ActorJWT` across trust d
 
 ### Stateless PostgreSQL Profiles
 
-In `v0.9`, an agent Profile is a pure PostgreSQL configuration record (`agent_profiles`) owned by `guild-server`:
+In `v0.9`, an agent Profile is a pure PostgreSQL configuration record (`profiles`) owned by `guild-server`:
 
-- **Runtime selection**: Harness identifier (e.g., `codex`, `claude-code`, `pi`) mapped to a content-addressed `ActorTemplate`, plus resource sizing and optional snapshot fidelity override.
+- **Runtime selection**: Harness identifier (slug such as `general` or `prime-v2`) plus resource sizing and optional snapshot fidelity override.
 - **Model & prompting**: Gateway model alias, system prompt, compaction thresholds, and default approval policy.
 - **Capability & network scope**: Allowed Guild capabilities (hosted files, machine tools, guild tools), optional profile-specific `ActorEgressPolicy` external HTTPS/TLS rules, and subagent delegation limits (max depth, max concurrency, allowed child profiles).
 - **Lifecycle hooks**: Ordered list of generic MCP hook bindings (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`) with endpoint/integration target, tool name, timeout, and failure mode (`fail_open` vs `fail_closed`).
@@ -189,22 +187,22 @@ Subagents are first-class, Thread-scoped executions managed by `guild-server` (`
 | Hook Event | Execution Timing | Typical Use Case |
 | --- | --- | --- |
 | `on_session_start` | Once when a Thread starts its first Run or restores from transcript | Load user/org standing context or initialize external session state |
-| `before_turn` | Before dispatching `StartTurn` to the Harness | Memory recall (e.g., Hindsight `recall`), dynamic context enrichment |
-| `after_turn` | After `TurnCompleted` is committed to PostgreSQL | Memory retention (e.g., Hindsight `retain`), compliance logging, external webhooks |
+| `before_turn` | Before dispatching `StartTurn` to the Harness | Memory recall, dynamic context enrichment |
+| `after_turn` | After `TurnCompleted` is committed to PostgreSQL | Memory retention, compliance logging, external webhooks |
 | `on_subagent_complete` | After a Thread-scoped subagent finishes | Distill subagent findings into external memory or telemetry |
 
-Guild core has **zero Hindsight-specific types, prompts, bank naming rules, or API paths**. A Hindsight deployment is configured purely as an external MCP hook target in Control Center and can be swapped for any other MCP server without code changes.
+Guild core has **no memory-vendor types, prompts, bank naming rules, or API paths**. A memory service is configured as an external MCP hook target in Control Center and can be swapped for any other MCP server without code changes.
 
-### Headless Run & A2A-Compatible API
+### Headless Run API
 
-`guild-server` exposes an HTTP API for non-interactive automation and external agent interoperability:
+`guild-server` exposes an HTTP API for non-interactive automation:
 
-- **Headless Runs**: Authenticated callers (human OIDC, Guild API keys, or Keycloak `client_credentials` workloads) can create or target a Thread, submit a Turn, stream SSE progress events or poll/await completion, and retrieve structured outputs and artifacts.
-- **A2A-Compatible Surface**: Thin protocol adapter over Guild's native Thread/Run/Profile engine (Agent Card discovery, task submission, streaming updates, cancellation) without requiring `kagent` or a separate task database.
+- **Headless Runs**: Authenticated callers (human OIDC, Guild API keys, browser sessions, or workload `client_credentials` JWTs) can create or target a Thread, submit a Turn, stream SSE progress events, steer or cancel the Run, and retrieve run summaries and events. See [03-subagents-profiles-hooks.md](03-subagents-profiles-hooks.md#42-headless-run-api-on-guild-server-apiv1runs).
+- **A2A compatibility**: The server does not currently implement an A2A compatibility adapter.
 
 ---
 
-## 5. Guild Gateway Authentication & Keycloak Autonomous Workload RBAC
+## 5. Guild Gateway Authentication & Autonomous Workload RBAC
 
 `guild-gateway` (`cmd/guild-gateway`, port `8081`) remains a semi-independent pod set with its own encryption key (`GUILD_GATEWAY_MASTER_KEY_HEX`) and lock-free in-RAM `RuntimeSnapshot` (`atomic.Pointer`) refreshed periodically from PostgreSQL.
 
@@ -214,7 +212,7 @@ Guild core has **zero Hindsight-specific types, prompts, bank naming rules, or A
 | --- | --- | --- | --- |
 | 1 | **Guild Internal HMAC Headers** (`X-Guild-Gateway-Key` + `X-Guild-Gateway-Sig`) | `guild-server` (Control Center admin APIs, App safe tool execution, title/judge LLM calls) | Trusted `OrgID`, `UserID`, `Role`, `Teams`, `Roles`, `IsBot` signed by `guild-server`. |
 | 2 | **Substrate ES256 `ActorJWT`** (`iss: https://idp.ate-system.svc`, `aud: ["guild-gateway"]`, `sub: actor/...`) | Hosted Harnesses via `atenet-egress` | `actor_uid` extracted from `actor.ate.dev.actorUID` and resolved via active non-revoked PostgreSQL `actor_bindings` row → either human Member (`IsBot: false`) or autonomous workload (`IsBot: true`) with exact `OrgID`, `Roles`, `Teams`. |
-| 3 | **Keycloak OIDC JWT** (Human OIDC or `client_credentials` workload token, verified via Keycloak JWKS) | Direct `/mcp` external clients (Cursor, Claude Code, Codex, CI/CD pipelines, autonomous bots) and Hosted `/v1/*` LLM callers | Human token (`sub` mapped to Guild Member): `IsBot: false`, synced `Teams` + token `Roles`. Service account / `client_credentials` token (no human member email/account, or `azp`/client service-account claims): `IsBot: true`, `Role: "bot"`, `Roles` extracted from `realm_access.roles` (or configured `GUILD_OIDC_ROLES_CLAIM`). |
+| 3 | **Upstream OIDC JWT** (Human OIDC or `client_credentials` workload token, verified via configured IdP JWKS) | Direct `/mcp` external clients (Cursor, Claude Code, Codex, CI/CD pipelines, autonomous bots) and Hosted `/v1/*` LLM callers | Human token (`sub` mapped to Guild Member): `IsBot: false`, synced `Teams` + token `Roles`. Service account / `client_credentials` token (no human member email/account, or `azp`/client service-account claims): `IsBot: true`, `Role: "bot"`, `Roles` extracted from the configured roles claim (for example `realm_access.roles`). |
 | 4 | **Guild API Key** (`guild_...` / `gk_...`) | Headless CLI / member scripts | Resolved from hashed `api_keys` table to the owning Member or scoped bot identity. |
 
 ### Strict Single-Winning-Connection Isolation & Autonomous Workload RBAC
@@ -222,53 +220,36 @@ Guild core has **zero Hindsight-specific types, prompts, bank naming rules, or A
 For every `(CallerIdentity, Integration)` pair, `guild-gateway` (`server/pkg/gateway/policy.go`) deterministically selects **at most one winning connection** and serves tools exclusively from that connection's discovered tool catalog — zero mixing and zero fallback to lower-priority tiers:
 
 1. **Human Callers (`IsBot == false`)**:
-   - **Priority #0 — Personal Member Auth**: If enabled on the integration, the caller qualifies (`audience_mode` + Keycloak roles/org/admin), and their personal OAuth/token connection is `connected`, Personal wins exclusively.
+   - **Priority #0 — Personal Member Auth**: If enabled on the integration, the caller qualifies (`audience_mode` + IdP roles/org/admin), and their personal OAuth/token connection is `connected`, Personal wins exclusively.
    - **Priorities #1..N — Named Shared Connections** (`Priority DESC, Name ASC`): Otherwise, the single highest-priority enabled shared connection the caller qualifies for wins.
-2. **Autonomous Workloads (`IsBot == true`) — BOTH `ActorJWT` autonomous actors (Routines, headless bot runs) AND Direct `/mcp` Keycloak `client_credentials` tokens**:
+2. **Autonomous Workloads (`IsBot == true`) — BOTH `ActorJWT` autonomous actors (Routines, headless bot runs) AND Direct `/mcp` workload OIDC tokens**:
    - **Personal connections are ALWAYS denied**: `EvaluateMemberAuth` unconditionally rejects `caller.IsBot == true`. Autonomous workloads never access any human's personal OAuth credentials or tokens.
    - **Shared connection qualification requires BOTH flags**:
      - `conn.Enabled == true` AND **`conn.AllowAutonomous == true`**, **AND**
-     - Audience & Keycloak RBAC check:
-       - `audience_mode == "roles"`: the workload's Keycloak roles (`caller.Roles` from the `client_credentials` JWT or the `actor_bindings.roles` snapshot bound to the autonomous Routine/Run) **MUST intersect `EffectiveSharedRoles`** (e.g., `mcp:crm:readonly` or custom configured roles).
+     - Audience & IdP RBAC check:
+       - `audience_mode == "roles"`: the workload's IdP roles (`caller.Roles` from the `client_credentials` JWT or the `actor_bindings.oidc_roles` snapshot bound to the autonomous Routine/Run) **MUST intersect `EffectiveSharedRoles`** (e.g., `mcp:crm:readonly` or custom configured roles).
        - `audience_mode == "org"`: allowed because `conn.AllowAutonomous == true` explicitly opted the connection in for autonomous org workloads.
        - `audience_mode == "admins"`: **denied** for autonomous workloads (no implicit admin override for bots).
    - **Single Winner**: Among qualifying shared connections, the single highest-priority connection (`Priority DESC, Name ASC`) wins, and its `ceiling` (`read` | `write` | `admin`) plus `tool_overrides` govern every tool call.
 
-> **Security Invariant**: Flipping `allow_autonomous = true` on a role-gated shared connection does **not** grant every bot in the organization access to it. An autonomous Routine or `client_credentials` service account must still hold a matching Keycloak role (for example, `mcp:billing:readonly` assigned to a Keycloak service account client or bound to an authorized Routine profile).
+> **Security Invariant**: Flipping `allow_autonomous = true` on a role-gated shared connection does **not** grant every bot in the organization access to it. An autonomous Routine or `client_credentials` service account must still hold a matching IdP role (for example, `mcp:billing:readonly` assigned to a service account client or bound to an authorized Routine profile).
 
 ---
 
-## 6. Component Impact Matrix (Untouched vs Replaced vs Added)
+## 6. Component Map
 
-### Preserved Untouched (Core Reuse)
-
-| Component / Path | Role in v0.9 | Notes |
-| --- | --- | --- |
-| `server/pkg/threads` | Thread, Message, Run, Queue, Attachment persistence | Unchanged data model; Run execution dispatches to `pkg/runtime` instead of `pkg/kagent`. |
-| `server/pkg/hub` | Member WebSocket hub, `sync` brackets, PostgreSQL `NOTIFY` fan-out | Unchanged live push architecture and ancestor subagent tree fan-out. |
-| `server/pkg/routines` | Cron / trigger scheduling and Routine run tracking | Scheduling unchanged; Routine execution creates autonomous Runs on `pkg/runtime`. |
-| `server/pkg/apps`, `pkg/skills`, `pkg/machines`, `pkg/projects` | Org Apps, Skills registry, paired desktop Machines, local project tools | Unchanged domain logic; internal capability handlers verify `ActorJWT` (`aud: ["guild-control"]`) directly. |
-| `server/pkg/gateway` core | Multi-connection Integrations, `atomic.Pointer` `RuntimeSnapshot`, Hosted LLM proxy, Access Tester, Team Onboarding, Audit | Core preserved; extended with direct `ate-idp-server` ES256 `ActorJWT` verifier, `actor_bindings` lookup, and Keycloak autonomous role RBAC in `EvaluateSharedConnection`. |
-| `protocol/` & `packages/wire` | JSON schemas, fixtures, TypeScript/Rust/Go wire contracts | Preserved; any new Harness status/compaction UI events follow standard schema-first evolution. |
-| `client/` | Work Web SPA, Tauri Desktop app, Rust local engine | Preserved untouched for all Thread, Queue, Approval, Subagent tree, Apps, Skills, and Connections flows. |
-
-### Dropped Cleanly
-
-| Removed Component | Reason for Removal |
+| Component / Path | Role |
 | --- | --- |
-| `server/pkg/kagent` (~18.9k LOC) | Replaced by direct `pkg/substrate` + `pkg/runtime` (~3–4k LOC target) with full control over Harness gRPC streaming, subagents, and lifecycle hooks. |
-| `kagent-postgres` | Guild PostgreSQL is once again the single database for Threads, Runs, Profiles, and `actor_bindings`. |
-| `actor-identity-resolver` | Eliminated: `guild-gateway` and `guild-server` verify `ate-idp-server` ES256 `ActorJWT`s directly and look up `actor_uid` in `actor_bindings`. |
-| `AgentGateway` | Eliminated: `guild-gateway` owns Hosted LLM routing, MCP tool routing, credential vaulting, and audit directly, while `atenet-egress` enforces per-Actor egress policy and JWT injection. |
-| kagent / AgentGateway Helm templates (`managed-capabilities.yaml`, `kagent-ingress.yaml`, `agent-manager.yaml`) | Replaced by lean Substrate `WorkerPool`, projected SPIFFE/CA volumes, and targeted `NetworkPolicy` manifests. |
-
-### Added / Replaced in v0.9
-
-| New / Updated Component | Responsibility |
-| --- | --- |
-| `server/pkg/substrate` | `ate-api-server` `Control` gRPC client, dynamic SPIFFE mTLS loader, `ActorTemplate` content-addressing, Actor & `ActorEgressPolicy` lifecycle, shared `atenet-router` h2c gRPC transport, and reusable `ate-idp-server` ES256 JWKS verifier. |
-| `server/pkg/runtime` | `guild.harness.v1.HarnessService` BiDi stream orchestrator, Stateless PostgreSQL Profiles store, `actor_bindings` persistence & revocation, Thread-scoped Native Subagent coordinator, Generic MCP Lifecycle Hook executor, and Headless Run / A2A-compatible HTTP API. |
-| `controlcenter/` (Profiles, Harnesses, Hooks) | Replaces kagent `AgentTemplate` / `ModelConfig` UI with native Control Center views for Profiles, Harness images/templates, Generic MCP Lifecycle Hooks, and autonomous workload access testing. |
+| `server/pkg/substrate` | `ate-api-server` `Control` gRPC client, dynamic SPIFFE mTLS loader, `ActorTemplate` content-addressing, Actor and `ActorEgressPolicy` lifecycle, shared `atenet-router` h2c gRPC transport, and reusable `ate-idp-server` ES256 JWKS verifier. |
+| `server/pkg/runtime` | `guild.harness.v1.HarnessService` BiDi stream orchestrator, stateless PostgreSQL Profiles store, `actor_bindings` persistence and revocation, Thread-scoped Native Subagent coordinator, generic MCP lifecycle hook executor, and Headless Run HTTP API. |
+| `server/pkg/threads` | Thread, Message, Run, Queue, and Attachment persistence. Run execution dispatches to `pkg/runtime`. |
+| `server/pkg/hub` | Member WebSocket hub, `sync` brackets, PostgreSQL `NOTIFY` fan-out, and ancestor subagent tree fan-out. |
+| `server/pkg/routines` | Cron and trigger scheduling and Routine run tracking. Routine execution creates autonomous Runs on `pkg/runtime`. |
+| `server/pkg/apps`, `pkg/skills`, `pkg/machines`, `pkg/projects` | Org Apps, Skills registry, paired desktop Machines, and local project tools. Internal capability handlers verify `ActorJWT` (`aud: ["guild-control"]`) directly. |
+| `server/pkg/gateway` | Multi-connection Integrations, `atomic.Pointer` `RuntimeSnapshot`, Hosted LLM proxy, Access Tester, Team Onboarding, Audit, direct `ate-idp-server` ES256 `ActorJWT` verifier, `actor_bindings` lookup, and autonomous role RBAC. |
+| `protocol/` and `packages/wire` | JSON schemas, fixtures, and TypeScript/Rust/Go wire contracts. |
+| `client/` | Work Web SPA, Tauri Desktop app, and Rust local engine. |
+| `controlcenter/` | Control Center views for Profiles, Harness images/templates, generic MCP lifecycle hooks, and autonomous workload access testing. |
 
 ---
 
@@ -278,6 +259,6 @@ For every `(CallerIdentity, Integration)` pair, `guild-gateway` (`server/pkg/gat
 | --- | --- |
 | [`00-architecture-overview.md`](./00-architecture-overview.md) | System overview, 5-component stack, hybrid data/control plane, autonomous workload RBAC, impact matrix (this document). |
 | [`01-substrate-integration.md`](./01-substrate-integration.md) | Verified `substrate@v1.0.0` APIs, SPIFFE mTLS, ActorTemplate/Actor/EgressPolicy lifecycle, `atenet-router` h2c gRPC, `ate-idp-server` JWKS verification, Kubernetes manifests & NetworkPolicies. |
-| `02-harness-grpc-protocol.md` *(planned)* | `guild.harness.v1.HarnessService` Protobuf contract, bidirectional stream state machine, approvals, `ask_user`, steering, compaction, and cursor replay. |
-| `03-profiles-hooks-subagents.md` *(planned)* | Stateless PostgreSQL Profiles schema, Generic MCP Lifecycle Hook contract, Thread-scoped Native Subagents, and Headless Run / A2A API. |
-| `04-gateway-auth-and-rbac.md` *(planned)* | `guild-gateway` direct `ActorJWT` verifier, `actor_bindings` schema & cache invalidation, and Keycloak `client_credentials` autonomous RBAC enforcement. |
+| [`02-harness-grpc-protocol.md`](./02-harness-grpc-protocol.md) | `guild.harness.v1.HarnessService` Protobuf contract, bidirectional stream state machine, approvals, `ask_user`, steering, compaction, and cursor replay. |
+| [`03-subagents-profiles-hooks.md`](./03-subagents-profiles-hooks.md) | Stateless PostgreSQL Profiles schema, Generic MCP Lifecycle Hook contract, Thread-scoped Native Subagents, and Headless Run API. |
+| [`04-implementation-plan.md`](./04-implementation-plan.md) | Implementation status, remaining work, and operational risks. |

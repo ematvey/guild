@@ -19,15 +19,16 @@ flowchart LR
 
 ## Concepts
 
-Agent, Thread, Turn and Executor form the core; the rest supports them.
+Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy Agent records (`agents`) remain for sharing and history; hosted work runs through Profiles.
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
 | Org | The tenant that owns Guild records, workspace settings, and member access | Created automatically on first SSO sign-in using `GUILD_ORG_NAME`. Integration records, model aliases, and spend policies remain scoped to their Org | Tenant isolation and attribution |
 | Member | One person in an Org, authenticated through an upstream Identity Provider (OIDC 1.0 or SAML 2.0) and optionally pre-provisioned via SCIM 2.0 | Role (`admin` or `member`) is synced read-only from the IdP's configured admin role (`guild-admin` by default). Pre-provisioned `scim` users carry profile attributes and `active` status and link seamlessly on first OIDC or SAML sign-in. Deactivating a member or revoking their credentials revokes all Guild sessions, keys, pairing tokens, and gateway access at once (see 002) | Every action and every token is attributed to someone |
 | Team | A group of Members synced read-only from SSO group claims (OIDC `groups` or SAML group attributes) or provisioned via SCIM 2.0 (`scim_managed`) | Membership is owned upstream and not edited locally in Guild: SCIM is authoritative for `scim_managed` teams (neither removed nor re-added by SSO token claims), while non-SCIM teams follow SSO claims on sign-in and token refresh. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
-| Harness | A registered container runtime implementing `HarnessService` (built-in `guild-general`, `prime-v2`, or org-scoped custom) | Defines container image, resource sizing, idle timeout, and discovered capabilities; org edits are scoped to org-owned Harnesses | Pluggable agent execution runtimes |
+| Harness | A registered container runtime implementing `HarnessService` (built-in `general`, `prime-v2`, or org-scoped custom) | Defines container image, resource sizing, idle timeout, and discovered capabilities; org edits are scoped to org-owned Harnesses | Pluggable agent execution runtimes |
 | Profile | An org-scoped agent configuration binding a Harness, model route, prompt, tool policy, egress profile, hooks, subagent policy, and role restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_roles` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
+| Agent | A named, shareable agent record with its own instructions, model, tools and access list | Stored in `agents` with `agent_access` grants; legacy Agent routes stay for older records and sharing, while hosted execution uses Profiles | Shared agent records and compatibility |
 | Lifecycle hook | An optional Profile-configured MCP hook invoked at Turn or session boundaries | Invoked at `on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`, or `on_session_end`, scoped by Org, Profile, and verified Member principal | Pluggable external context or compliance hooks |
 | Thread | One conversation for a Member | Binds to a Profile and persistent Substrate Actor, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
 | Thread event | One row of a Thread's append-only log in PostgreSQL, with a sequence number | Never edited. Read state, unread state, session restoration notices, confirmed compactions, and the client's view are all derived from it | The durable record clients render and resume from |
@@ -72,7 +73,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | SCIM token | An org-scoped bearer token authorizing RFC 7643/7644 directory provisioning under `/scim/v2/*` | `scim_tokens` |
 | Harness | A registered `HarnessService` container runtime | `harnesses` |
 | Profile | An org-scoped agent execution configuration | `profiles` |
-| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `openui` blocks |
+| Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `server/pkg/apps/openui.go` |
 | Lifecycle hook | A Profile-configured MCP tool invoked at Turn/session boundaries | `profiles.hooks_config` |
 | Thread | A conversation of a Member | `chats` |
 | Thread event | One row of a Thread's append-only log | `thread_events` |
@@ -96,7 +97,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Notice | An item in a Member's inbox | `agent_notices` |
 | Attachment | A file uploaded by a Member or staged by an Agent on a Thread | `attachments` |
 | Child result | A child Thread's Turn end, delivered to its parent | `child_result` event |
-| Model route | Org model alias configured in Guild Gateway and selected by a Profile | `gateway_llm_routes` |
+| Model route | Org model alias configured in Guild Gateway and selected by a Profile | `model_routes` |
 | Personal MCP connection | A Member-configured remote MCP server exposed via the member-filtered Gateway route | `user_mcp_servers` |
 | App | A published HTML view with named data functions | `apps` |
 | Skill | A published instruction bundle in the Org registry | registry item of kind `skill` |

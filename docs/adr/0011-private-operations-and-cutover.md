@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Keep operator access private and gate the cutover
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 The isolated deployment uses a Develop data and configuration clone, separate backing services, and a public Guild origin protected by the configured identity provider. Keep kagent administration on a tailnet-only endpoint. Allow the dashboard workload to reach its controller on the controller API port. The controller, object store, signer and private MCP listeners use internal access rules.
 

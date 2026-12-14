@@ -12,7 +12,7 @@ import (
 	"guild.dev/server/pkg/db"
 )
 
-// AcceptTurnCommand durably persists a Turn command before upstream dispatch (G11/G12).
+// AcceptTurnCommand durably persists a Turn command before upstream dispatch.
 // Retries with the same command ID and identical request payload return the existing row;
 // reusing an ID for a different command returns 409 command_id_conflict.
 func (s *Store) AcceptTurnCommand(
@@ -299,7 +299,7 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 }
 
 // MarkStopAndSend durably marks a pending queued command as stop_and_send=true
-// and requests cancellation of any active running kagent command on chatID (G11/G12).
+// and requests cancellation of any active running command on chatID.
 // Returns the currently running command (if any) so the caller can issue CancelTask.
 func (s *Store) MarkStopAndSend(ctx context.Context, chatID, messageID string) (running *KagentCommand, err error) {
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -403,7 +403,7 @@ func (s *Store) RequestStop(ctx context.Context, chatID string) (*KagentCommand,
 	return running, err
 }
 
-// WithdrawPending removes (cancels) a pending queued command before placement (G12).
+// WithdrawPending removes (cancels) a pending queued command before placement.
 func (s *Store) WithdrawPending(ctx context.Context, chatID, messageID string) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id = $1 FOR UPDATE`, chatID); err != nil {

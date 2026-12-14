@@ -136,7 +136,7 @@ type OIDCIdentity struct {
 	IDTokenExpiresAt      *time.Time
 }
 
-// AdmissionIdentity carries a verified ID token and canonical principal for kagent admission.
+// AdmissionIdentity carries a verified ID token and canonical principal for admission.
 type AdmissionIdentity struct {
 	Token     string
 	Principal string

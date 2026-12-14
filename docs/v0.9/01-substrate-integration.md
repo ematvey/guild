@@ -114,7 +114,7 @@ sequenceDiagram
     GS->>API: 1. CreateActor(atespace="guild", name="thread-uuid", template, pool)
     API-->>GS: Actor (state=SUSPENDED, actor_uid="...")
 
-    GS->>PG: 2. INSERT INTO actor_bindings (actor_uid, org_id, user_id, principal_kind, roles, chat_id, subagent_run_id, profile_id)
+    GS->>PG: 2. INSERT INTO actor_bindings (actor_uid, atespace, actor_name, org_id, user_id, principal_kind, email, role, oidc_roles, chat_id, subagent_run_id, profile_id, tool_allowlist, tool_denylist, egress_policy_hash)
     PG-->>GS: Committed (active, revoked_at=NULL)
 
     GS->>API: 3. CreateActorEgressPolicy(atespace="guild", actor="thread-uuid", name="default", rules=[gateway, control, ...profile])
@@ -127,7 +127,7 @@ sequenceDiagram
 ```
 
 1. **`CreateActor`**: Allocates the Actor in `ACTOR_STATE_SUSPENDED` and returns its immutable `actor_uid`.
-2. **Persist `actor_bindings`**: Inserts the row keyed by `actor_uid` with `org_id`, `user_id` (nullable for autonomous bots), `principal_kind` (`"member"` | `"autonomous"`), `roles` (`TEXT[]`), `teams` (`TEXT[]`), `chat_id`, `subagent_run_id` (nullable), `profile_id`, `created_at`, and `revoked_at = NULL`. Committing this row **before** `ResumeActor` eliminates any race where a booting Harness makes an egress call before `guild-gateway` or `guild-server` recognizes `actor_uid`.
+2. **Persist `actor_bindings`**: Inserts the row keyed by `actor_uid` with `atespace`, `actor_name`, `org_id`, `user_id` (nullable for bots and workloads), `principal_kind` (`"human"` | `"bot"` | `"workload"`), `email`, `role`, `oidc_roles` (`TEXT[]`), `chat_id`, `subagent_run_id` (nullable), `profile_id`, `tool_allowlist`, `tool_denylist`, `egress_policy_hash`, `created_at`, `last_seen_at`, and `revoked_at = NULL`. Committing this row **before** `ResumeActor` eliminates any race where a booting Harness makes an egress call before `guild-gateway` or `guild-server` recognizes `actor_uid`.
 3. **`CreateActorEgressPolicy` (`name: "default"`)**: Attaches the default-deny policy with exact `guild-gateway` and `guild-control` `ActorJWT` injection rules (plus any Profile-scoped external HTTPS/TLS rules) **before** `ResumeActor`.
 4. **`ResumeActor`**: Schedules the sandbox onto `WorkerPool/guild-default` and blocks until `wakeup_probe` returns HTTP `200`.
 
@@ -261,17 +261,19 @@ rules:
 
 ## 5. `ate-idp-server` JWKS Verification (`guild-gateway` & `guild-server`)
 
-Both `guild-gateway` and `guild-server` embed a shared ES256 `ActorJWT` verifier (implemented in `server/pkg/substrate/actorjwt.go` and wired into `server/pkg/gateway` and `server/pkg/httpapi`), eliminating `actor-identity-resolver` entirely.
+Both `guild-gateway` and `guild-server` embed a shared ES256 `ActorJWT` verifier (`server/pkg/substrate/actorjwt.go`), wired into `server/pkg/gateway` and `server/pkg/httpapi`.
 
 ### Verifier Configuration
 
 | Parameter | Value |
 | --- | --- |
-| JWKS URL | `https://idp.ate-system.svc/openid/v1/jwks` |
+| JWKS URL | `https://idp.ate-system.svc/openid/v1/jwks` (`GUILD_ACTOR_JWT_JWKS_URL`; legacy fallback `GUILD_SUBSTRATE_IDP_JWKS_URL`) |
 | TLS Root CA | `ClusterTrustBundle` `servicedns.podcert.ate.dev/identity` (`/var/run/secrets/ate/ca/ca.crt`) |
-| Expected Issuer (`iss`) | `https://idp.ate-system.svc` |
+| Expected Issuer (`iss`) | `https://idp.ate-system.svc` (`GUILD_ACTOR_JWT_ISSUER`; legacy fallback `GUILD_SUBSTRATE_IDP_ISSUER`) |
 | Allowed Algorithm (`alg`) | **`ES256` ONLY** (ECDSA P-256) |
 | Key Caching | In-memory map keyed by `kid`, refreshed on cache miss (rate-limited to prevent JWKS DoS) and periodic TTL (5 min) |
+
+`server/pkg/config/config.go` reads `GUILD_ACTOR_JWT_ISSUER` and `GUILD_ACTOR_JWT_JWKS_URL`. It also accepts the legacy `GUILD_SUBSTRATE_IDP_ISSUER` and `GUILD_SUBSTRATE_IDP_JWKS_URL` fallbacks. It does not read `ATE_IDP_JWKS_URL`. `guild-gateway` reads `GUILD_ACTOR_JWT_ISSUER`, `GUILD_ACTOR_JWT_JWKS_URL`, `GUILD_ACTOR_JWT_CA_FILE`, and `GUILD_ACTOR_JWT_AUDIENCE` with the same legacy fallbacks for issuer and JWKS URL.
 
 ### Mandatory Fail-Closed Validation Checklist
 
@@ -294,32 +296,44 @@ Every request carrying an `ActorJWT` **MUST** pass all seven checks in order; an
    - Query PostgreSQL `actor_bindings` for `actor_uid` (backed by a short-TTL in-RAM cache, e.g., 10s, immediately invalidated via PostgreSQL `NOTIFY actor_binding_revoked` on teardown or crash replacement).
    - Reject if no row exists OR `revoked_at IS NOT NULL`.
    - Construct `CallerIdentity`:
-     - If `principal_kind == "member"`: `IsBot: false`, `OrgID`, `UserID`, plus the Member's current synced Teams and Keycloak Roles.
-     - If `principal_kind == "autonomous"`: `IsBot: true`, `Role: "bot"`, `OrgID`, and the bound autonomous Keycloak `Roles` (never personal connections; enforces `allow_autonomous == true` AND role match when `audience_mode == "roles"`).
+     - If `principal_kind == "human"`: `IsBot: false`, `OrgID`, `UserID`, `Email`, `Role`, plus the Member's current synced Teams and IdP roles.
+     - If `principal_kind == "bot"` or `"workload"`: `IsBot: true`, `Role: "bot"`, `OrgID`, and the bound `oidc_roles` (never personal connections; enforces `allow_autonomous == true` AND role match when `audience_mode == "roles"`).
    - On `guild-server` internal callbacks, also verify `chat_id` (and `subagent_run_id`) matches the active Run and Thread resource being accessed.
 
 ### `actor_bindings` PostgreSQL Schema
 
+The table comes from `server/migrations/0164_v09_substrate_runtime.sql`. Migrations `0168` and `0169` add `tool_denylist` and `egress_policy_hash`.
+
 ```sql
 CREATE TABLE actor_bindings (
-    actor_uid       TEXT PRIMARY KEY,
-    atespace        TEXT NOT NULL,
-    actor_name      TEXT NOT NULL UNIQUE,
-    org_id          UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
-    user_id         UUID REFERENCES users(id) ON DELETE SET NULL,
-    principal_kind  TEXT NOT NULL CHECK (principal_kind IN ('member', 'autonomous')),
-    roles           TEXT[] NOT NULL DEFAULT '{}',
-    teams           TEXT[] NOT NULL DEFAULT '{}',
-    chat_id         UUID NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-    subagent_run_id UUID,
-    profile_id      UUID NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    revoked_at      TIMESTAMPTZ
+    actor_uid          TEXT PRIMARY KEY,
+    atespace           TEXT NOT NULL,
+    actor_name         TEXT NOT NULL,
+    org_id             UUID NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+    user_id            UUID REFERENCES users(id) ON DELETE SET NULL,
+    principal_kind     TEXT NOT NULL CHECK (principal_kind IN ('human', 'bot', 'workload')),
+    email              TEXT NOT NULL DEFAULT '',
+    role               TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member', 'bot')),
+    oidc_roles         TEXT[] NOT NULL DEFAULT '{}',
+    chat_id            UUID REFERENCES chats(id) ON DELETE CASCADE,
+    subagent_run_id    UUID REFERENCES subagent_runs(id) ON DELETE CASCADE,
+    profile_id         UUID REFERENCES profiles(id) ON DELETE SET NULL,
+    tool_allowlist     TEXT[],
+    tool_denylist      TEXT[] NOT NULL DEFAULT '{}',
+    egress_policy_hash TEXT NOT NULL DEFAULT '',
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at         TIMESTAMPTZ
 );
 
-CREATE INDEX idx_actor_bindings_chat_active
-    ON actor_bindings (chat_id)
-    WHERE revoked_at IS NULL;
+CREATE INDEX actor_bindings_chat_idx
+    ON actor_bindings (chat_id) WHERE chat_id IS NOT NULL;
+CREATE INDEX actor_bindings_subagent_run_idx
+    ON actor_bindings (subagent_run_id) WHERE subagent_run_id IS NOT NULL;
+CREATE INDEX actor_bindings_org_actor_name_idx
+    ON actor_bindings (org_id, actor_name);
+CREATE INDEX actor_bindings_active_idx
+    ON actor_bindings (actor_uid) WHERE revoked_at IS NULL;
 ```
 
 ---
@@ -380,22 +394,28 @@ spec:
       containers:
         - name: guild
           env:
-            - name: GUILD_SUBSTRATE_API_TARGET
+            - name: GUILD_SUBSTRATE_API_ADDR
               value: "dns:///api.ate-system.svc:443"
             - name: GUILD_SUBSTRATE_ROUTER_ADDR
               value: "atenet-router.ate-system.svc:443"
-            - name: GUILD_SUBSTRATE_IDP_ISSUER
+            - name: GUILD_ACTOR_JWT_ISSUER
               value: "https://idp.ate-system.svc"
-            - name: GUILD_SUBSTRATE_IDP_JWKS_URL
+            - name: GUILD_ACTOR_JWT_JWKS_URL
               value: "https://idp.ate-system.svc/openid/v1/jwks"
-            - name: GUILD_SUBSTRATE_CA_FILE
+            - name: GUILD_ACTOR_JWT_CA_FILE
               value: "/var/run/secrets/ate/ca/ca.crt"
-            - name: GUILD_SUBSTRATE_CREDENTIAL_BUNDLE
+            - name: GUILD_ACTOR_JWT_CONTROL_AUDIENCE
+              value: "guild-control"
+            - name: GUILD_SUBSTRATE_SERVER_CA_FILE
+              value: "/var/run/secrets/ate/ca/ca.crt"
+            - name: GUILD_SUBSTRATE_CLIENT_CERT_FILE
               value: "/var/run/secrets/ate/identity/credential-bundle.pem"
             - name: GUILD_SUBSTRATE_ATESPACE
               value: "guild"
             - name: GUILD_SUBSTRATE_WORKER_POOL
-              value: "guild/guild-default"
+              value: "guild-default"
+            - name: GUILD_SUBSTRATE_WORKER_POOL_NS
+              value: "guild"
           volumeMounts:
             - name: ate-ca
               mountPath: /var/run/secrets/ate/ca
@@ -434,12 +454,14 @@ spec:
       containers:
         - name: guild-gateway
           env:
-            - name: GUILD_SUBSTRATE_IDP_ISSUER
+            - name: GUILD_ACTOR_JWT_ISSUER
               value: "https://idp.ate-system.svc"
-            - name: GUILD_SUBSTRATE_IDP_JWKS_URL
+            - name: GUILD_ACTOR_JWT_JWKS_URL
               value: "https://idp.ate-system.svc/openid/v1/jwks"
-            - name: GUILD_SUBSTRATE_CA_FILE
+            - name: GUILD_ACTOR_JWT_CA_FILE
               value: "/var/run/secrets/ate/ca/ca.crt"
+            - name: GUILD_ACTOR_JWT_AUDIENCE
+              value: "guild-gateway"
           volumeMounts:
             - name: ate-ca
               mountPath: /var/run/secrets/ate/ca
@@ -462,7 +484,7 @@ spec:
 
 #### `guild-egress` (`deploy/guild` → `ate-system`)
 
-Add the following egress rules to `NetworkPolicy/guild-egress` (alongside existing DNS, PostgreSQL `:5432`, S3 `:9000`, `guild-gateway` `:8081`, OTLP `:4318`, and Keycloak OIDC egress):
+Add the following egress rules to `NetworkPolicy/guild-egress` (alongside existing DNS, PostgreSQL `:5432`, S3 `:9000`, `guild-gateway` `:8081`, OTLP `:4318`, and IdP OIDC egress):
 
 ```yaml
 # Added to NetworkPolicy/guild-egress (podSelector: app=guild)
@@ -502,7 +524,7 @@ Add the following egress rules to `NetworkPolicy/guild-egress` (alongside existi
 
 #### `guild-gateway-egress` (`deploy/guild-gateway` → `ate-system`)
 
-Add the following egress rule to `NetworkPolicy/guild-gateway-egress` (alongside existing DNS, PostgreSQL `:5432`, external HTTPS/HTTP upstreams, and Keycloak OIDC egress):
+Add the following egress rule to `NetworkPolicy/guild-gateway-egress` (alongside existing DNS, PostgreSQL `:5432`, external HTTPS/HTTP upstreams, and IdP OIDC egress):
 
 ```yaml
 # Added to NetworkPolicy/guild-gateway-egress (podSelector: app=guild-gateway)

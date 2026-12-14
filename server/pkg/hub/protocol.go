@@ -90,7 +90,7 @@ type ServerFrame struct {
 	Tree                 json.RawMessage `json:"tree,omitempty"`
 	User                 json.RawMessage `json:"user,omitempty"`
 
-	// Context occupancy (G16)
+	// Context occupancy
 	Tokens          *int    `json:"tokens,omitempty"`
 	ContextLimit    *int    `json:"context_limit,omitempty"`
 	SessionID       *string `json:"session_id,omitempty"`
@@ -511,7 +511,7 @@ func ThreadStateFrame(c *threads.ThreadStateCapture) ServerFrame {
 	return f
 }
 
-// ContextUsageFrame builds a context_usage ServerFrame (G16).
+// ContextUsageFrame builds a context_usage ServerFrame.
 func ContextUsageFrame(chatID string, tokens, limit *int, sessionID, model *string) ServerFrame {
 	f := ServerFrame{
 		Type:         "context_usage",

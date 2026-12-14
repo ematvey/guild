@@ -10,11 +10,11 @@ Capabilities cover hosted model routing, paired-Machine Project tools, Guild Act
 | Model route | An Org model alias in Guild Gateway | Referenced by a Profile (`model_route`, or inherited from the Org default route) | Selects the model for hosted Turns, Subagents, and Routines |
 | Usage event | Token counts and spend attributed to work | Recorded authoritatively in PostgreSQL by Guild Gateway per Org, Member, Team, and model and projected for Guild Usage & Activity reporting | Spend enforcement, usage, and Activity reporting |
 | Tool | One capability an Agent can call | Built-in runtime tools, paired-Machine Project tools, Guild Actor tools, Shared Connection MCP tools, or Member personal MCP tools | Everything an Agent does outside the model |
-| Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, tool ceilings (`read`/`write`/`admin`), optional per-tool overrides, Keycloak role auth, an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus optional role gate; per-group onboarding prompts drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
+| Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, tool ceilings (`read`/`write`/`admin`), optional per-tool overrides, IdP role authorization, an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus optional role gate; per-group onboarding prompts drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL `read_stats`, and synced to paired Machines | Reusable procedures with provenance |
 | Generated UI | Interactive components in an `openui` fenced block | OpenUI fence grammar and component guidance inject automatically per Turn via `{{GUILD_INSTRUCTIONS}}` when enabled | Rich structured replies and interactive forms |
 | App | A published HTML view with named safe (`read`-class) live data functions | Owned by the Member the publishing Thread acts for; functions execute only safe read-only tools via Guild Gateway under viewer reach with no confirmations; displays per-Member readiness and owner per-Team access simulation | Live views of org data that outlast a Thread |
-| Data function | One named safe (`read`-class, non-`always_ask`) Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own Keycloak role reach and deterministic connection priority with no confirmation dialogs | Safe, non-destructive, auditable live data access from sandboxed pages |
+| Data function | One named safe (`read`-class, non-`always_ask`) Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own IdP role reach and deterministic connection priority with no confirmation dialogs | Safe, non-destructive, auditable live data access from sandboxed pages |
 | Registry item | A reviewed Org catalog entry (such as a `skill` or `integration`) | Unique per `(Org, kind, slug)`; approval covers one version and sha256 | Reviewed catalog for installable bundles |
 
 ## Models and Guild Gateway
@@ -45,7 +45,7 @@ Hosted Agents call Guild-owned capabilities through `/api/v1/internal/guild-tool
 
 ## Integrations and Tool Gateway (`cmd/guild-gateway`)
 
-Guild Gateway (`cmd/guild-gateway`) is the single Tool Gateway and Integrations runtime for both hosted Substrate Actors (via its Substrate Actor MCP listener, verifying ES256 `ActorJWT` directly against `actor_bindings` and live `users` roles) and external MCP clients such as IDEs and CLIs (via its direct OIDC MCP listener, authenticated strictly by `(oidc_issuer, oidc_subject)` against the Org's Keycloak OIDC realm). Guild Gateway uses its own encryption key (`GATEWAY_MASTER_KEY_HEX`) and database role so Guild Server never holds connector secrets, provider API keys, or Member credentials.
+Guild Gateway (`cmd/guild-gateway`) is the single Tool Gateway and Integrations runtime for both hosted Substrate Actors (via its Substrate Actor MCP listener, verifying ES256 `ActorJWT` directly against `actor_bindings` and live `users` roles) and external MCP clients such as IDEs and CLIs (via its direct OIDC MCP listener, authenticated strictly by `(oidc_issuer, oidc_subject)` against the configured OIDC provider). Guild Gateway uses its own encryption key (`GATEWAY_MASTER_KEY_HEX`) and database role so Guild Server never holds connector secrets, provider API keys, or Member credentials.
 
 An Integration uses a built-in manifest, an imported MCP catalog definition (including vendor remote and self-hosted containerized entries from `obot-platform/mcp-catalog`, explicitly excluding third-party vendor-hosted cloud proxies), or an approved registry bundle naming an MCP server. Guild Gateway discovers its Tools live, enforces SSRF validation on upstream URLs, and tracks each Tool's class (`read`, `write`, or `admin`).
 
@@ -56,7 +56,7 @@ An Integration row (`kind`, instance `name` slug, admin `label`, default upstrea
 - **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection has:
   - Its own encrypted credentials
   - A tool ceiling (`read`, `write`, or `admin`) and optional per-tool overrides
-  - IDP (Keycloak) role authorization (default `mcp:<slug>` for `default`, `mcp:<slug>:<name>` for named shared connections — always overridable per connection, plus an **"Everyone in org"** option)
+  - IdP role authorization (default `mcp:<slug>` for `default`, `mcp:<slug>:<name>` for named shared connections — always overridable per connection, plus an **"Everyone in org"** option)
   - An explicit **"Allow autonomous agents"** toggle (**off by default**), governing whether non-human (`bot`) Actors may use this connection
   - An optional collapsed upstream URL override
 - **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three authentication methods:
@@ -69,13 +69,13 @@ An Integration row (`kind`, instance `name` slug, admin `label`, default upstrea
 
 Access control and onboarding prompts stay cleanly separated:
 
-- **IDP (Keycloak) Roles → Access control:** Keycloak roles (synced at login + OIDC refresh for Guild Web; verified live from JWT for Direct `/mcp`) decide which Shared Connections and Member Auth an identity may use.
-- **Guild Groups (synced from Keycloak) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally (driving the Work onboarding modal and live notification badge).
+- **IdP Roles → Access control:** Upstream IdP roles (synced at login and OIDC refresh for Guild Web; verified live from JWT for Direct `/mcp`) decide which Shared Connections and Member Auth an identity may use.
+- **Guild Groups (synced from the IdP) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally (driving the Work onboarding modal and live notification badge).
 
 For each tool call, Guild Gateway resolves the executing connection deterministically per tool (served from its immutable `atomic.Pointer` RAM config cache without querying PostgreSQL for config):
 
 1. **Personal wins when connected & permitted:** If the Member has a connected, permitted personal connection that allows the tool, it runs on `personal`.
-2. **Strongest allowed Shared Connection:** Otherwise, the highest-priority Shared Connection authorized by the Member's Keycloak roles that permits that tool runs it (`shared:<name>`).
+2. **Strongest allowed Shared Connection:** Otherwise, the highest-priority Shared Connection authorized by the Member's IdP roles that permits that tool runs it (`shared:<name>`).
 3. **Graceful fallback vs reconnect error:** When a Member's personal connection is expired or errored, shared-covered tools gracefully fall back to the strongest allowed Shared Connection, while personal-only tools return an explicit reconnect error.
 4. **Autonomous (`bot`) Actors:** Receive only Shared Connections with **"Allow autonomous agents"** enabled (off by default) and never personal connections.
 5. **Audit attribution:** Every `integration.tool_called` audit record captures the executing connection (`personal` or `shared:<name>`).
@@ -85,8 +85,8 @@ For each tool call, Guild Gateway resolves the executing connection deterministi
 Control Center hosts the **Admin Integrations UI** backed by Guild Gateway:
 
 - Admins browse the catalog, create Integration containers, manage priority-ordered Shared Connections and optional Member Auth (Automatic OAuth DCR, Static OAuth App, or Personal API token/header), test connections, and inspect `integration.tool_called` audit logs (including executing connection `personal` or `shared:<name>`).
-- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, per-connection ceilings and overrides), set Keycloak role authorization per connection (or "Everyone in org"), and configure per-group personal-connection onboarding prompts.
-- **Control Center Access Tester:** Each Integration includes an interactive Access Tester (by User or Team) showing synced Keycloak roles, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
+- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, per-connection ceilings and overrides), set IdP role authorization per connection (or "Everyone in org"), and configure per-group personal-connection onboarding prompts.
+- **Control Center Access Tester:** Each Integration includes an interactive Access Tester (by User or Team) showing synced IdP roles, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
 
 The slugs `catalog`, `connect`, and `sources` are reserved addresses of the Control Center Integrations page.
 
@@ -137,10 +137,10 @@ A block behaves as a single-turn dialog: once a subsequent Member message appear
 An App is an HTML bundle with declared live data functions published by an Agent through `/api/v1/internal/guild-tools` (`publish_app`, `read_app`, `list_apps`, `set_app_access`, `call_app`). Every publish creates a new version and pushes `app_list` live over the member WebSocket.
 
 - **Safe tools only (no confirmations):** `publish_app` checks every data function against the publisher's reach and validates that every referenced tool is **safe** (`read`-class and not curated `always_ask`). Any `write`-class, `admin`-class, or confirmation-gated tool is refused at publish and at runtime; Apps never display confirmation dialogs or store standing App grants.
-- **Member access visibility:** The Apps page shows each Member whether they can run each App right now (`ready`), whether they need to connect one or more personal accounts first (with direct links to Connections), or whether their Keycloak roles lack access to required Integrations/tools (`unavailable`, naming the missing capability).
-- **Owner Team access simulation:** For App owners, `edit` collaborators, and admins, the App view displays a **simulated access check per Guild Group/Team** evaluated against the App's declared data functions, member Keycloak roles, connection priorities, and current tool curation — showing which Teams can run the App, which are blocked (and by which tool/Integration), and which require Members to connect a personal account first.
+- **Member access visibility:** The Apps page shows each Member whether they can run each App right now (`ready`), whether they need to connect one or more personal accounts first (with direct links to Connections), or whether their IdP roles lack access to required Integrations/tools (`unavailable`, naming the missing capability).
+- **Owner Team access simulation:** For App owners, `edit` collaborators, and admins, the App view displays a **simulated access check per Guild Group/Team** evaluated against the App's declared data functions, member IdP roles, connection priorities, and current tool curation — showing which Teams can run the App, which are blocked (and by which tool/Integration), and which require Members to connect a personal account first.
 - **Sandboxed framing:** Opening an App serves its page from a signed ten-minute link (`GET /api/v1/apps/:id/page_link` → `/api/v1/apps/:id/page`) with an opaque origin and strict CSP blocking direct network fetches, sockets, remote images, popups, and top-level navigation. Guild injects a bridge script exposing `guild.call(name, params)` through the parent client.
-- **Live data functions:** `POST /api/v1/apps/:id/functions/:name` executes the declared safe read-only tool through Guild Gateway under the viewer's own Keycloak role authorization, deterministic connection priority resolution, curation, and connected personal account, validating typed bounded parameters (`{"$param": "<name>"}`), enforcing a rate limit of 120 calls per minute per Member per App and a 4 MiB response cap, and recording an `integration.tool_called` audit event (with executing connection `personal` or `shared:<name>`).
+- **Live data functions:** `POST /api/v1/apps/:id/functions/:name` executes the declared safe read-only tool through Guild Gateway under the viewer's own IdP role authorization, deterministic connection priority resolution, curation, and connected personal account, validating typed bounded parameters (`{"$param": "<name>"}`), enforcing a rate limit of 120 calls per minute per Member per App and a 4 MiB response cap, and recording an `integration.tool_called` audit event (with executing connection `personal` or `shared:<name>`).
 - **Sharing:** An App's Access list (`org`, `team`, `user` with `read` or `edit`) controls who can open and edit it; only the owner or an admin can delete it.
 
 ## Rejected
@@ -151,7 +151,7 @@ An App is an HTML bundle with declared live data functions published by an Agent
 | Generated UI executing tools directly from a block | Tool calls must pass through Turn execution, Approvals, and exec policy |
 | Apps calling `write`, `admin`, or confirmation-gated Tools | Apps must not rely on tool confirmation dialogs; restricting Apps strictly to safe read-only tools keeps App execution predictable and non-destructive |
 | An App calling arbitrary tools or acting as its author | Data functions fix the tool and argument template and always run under the viewer's own reach |
-| Local Team or Role editing inside Guild | Authentication, Teams, and Roles belong to Keycloak so offboarding and group changes stay authoritative |
+| Local Team or Role editing inside Guild | Authentication, Teams, and Roles belong to the upstream IdP so offboarding and group changes stay authoritative |
 | Third-party cloud-hosted MCP proxies for private Org data | Org email, drive, and CRM credentials and payloads stay inside the Org's own deployment boundary |
 | Removing unmanaged skill folders on a paired Machine | Only folders carrying Guild's provenance file are managed by sync |
 

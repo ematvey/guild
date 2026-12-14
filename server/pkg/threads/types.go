@@ -128,7 +128,7 @@ type ThreadStateCapture struct {
 	Queue               []QueuedInput    `json:"queue,omitempty"`
 }
 
-// ContextOccupancy holds the active Session's reported context window usage (G16).
+// ContextOccupancy holds the active Session's reported context window usage.
 type ContextOccupancy struct {
 	Tokens       *int    `json:"tokens"`
 	ContextLimit *int    `json:"context_limit"`
@@ -290,7 +290,7 @@ type HostedFileScope struct {
 	AttachmentIDs []string
 }
 
-// UsageEventInput captures one execution's token counts for PostgreSQL usage_events (G17).
+// UsageEventInput captures one execution's token counts for PostgreSQL usage_events.
 type UsageEventInput struct {
 	OrgID           string
 	UserID          *string

@@ -14,8 +14,8 @@ API key (`/api/v1/api-keys`, `/api/v1/admin/api-keys`).
 
 Guild serves chat, projects, machine use and pairing, approvals, member app use,
 skill installation, personal MCP connections, and personal routines. Control
-Center serves Agent configuration, organization settings, registry reviews,
-skill publishing, usage, and activity. Identity and the catalog operations used
+Center serves Harness, Profile, and Integration configuration, organization
+settings, registry reviews, skill publishing, usage, and activity. Identity and the catalog operations used
 by both clients have an address in each contract. Each route applies the
 permissions of the same signed-in member. The Guild client sends
 `X-Guild-Client-Surface: guild` on member requests to select its contract.
@@ -45,27 +45,30 @@ cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
   chat "hello"
 ```
 
-The configured kagent Agent selects the model.
+The Thread's Profile model route selects the model.
 
 ## Hosted Turns
 
-Send messages to `POST /api/v1/threads/:id/turns` with an optional `agent_id`
-to select the Agent on an unbound Thread. The mapped kagent Agent selects the
-model. For retries, send the same `user_message_id` and request body.
+Send messages to `POST /api/v1/threads/:id/turns`. The Thread's Profile selects
+the Harness and model route. Per-Turn Agent overrides are refused; configure the
+organization's default Thread Profile in Control Center. For retries, send the
+same `user_message_id` and request body.
 
 ## Agent memory
 
-Hosted memory recall and post-commit retention run through the shared Hindsight
-MCP endpoints behind Agent Gateway (`hindsight-mcp` for Actors and the direct
-MCP endpoint for principals), keyed by the canonical issuer-qualified principal.
+Hosted memory recall and retention run through Profile-configured or
+org-inherited MCP lifecycle hooks (`on_session_start`, `before_turn`,
+`after_turn`, `on_subagent_complete`, `on_session_end`). Configure any
+compatible MCP endpoint in Control Center. Guild invokes the hook with the
+verified Org, Profile, and Member principal headers.
 
 ## Routines
 
 Routines are Member-owned recurring cron schedules managed under
 `/api/v1/routines`. Guild stores schedules and claims due occurrences durably
-in PostgreSQL, dispatches them to the organization's configured Routine kagent
-Agent, and delivers output to the Routine's linked Thread (or a new Thread when
-configured).
+in PostgreSQL, dispatches them through the organization's configured Routine
+Profile (or a Routine-specific Profile), and delivers output to the Routine's
+linked Thread (or a new Thread when configured).
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/routines \
@@ -81,7 +84,8 @@ curl http://localhost:8080/api/v1/routines/$ROUTINE/delivery-chat -H "authorizat
 
 `GET /api/v1/routines` lists the Member's Routines, `GET /api/v1/routines/:id`
 reads one, `PATCH /api/v1/routines/:id` updates its name, schedule, timezone,
-prompt, or delivery mode, and `DELETE /api/v1/routines/:id` removes it. Three
+prompt, Profile, or delivery mode, and `DELETE /api/v1/routines/:id` removes
+it. Three
 consecutive failed scheduled runs automatically pause the Routine and post a
 failure notice to its delivery Thread. Read-only compatibility aliases remain
 available at `GET /api/v1/agents/:agentId/routines*`.
@@ -105,8 +109,8 @@ S3-compatible object storage.
 ## Skills and Registry
 
 Skills are published and managed under `/api/v1/skills*` and
-`/api/v1/registry/{kind}*`. Organization MCP servers are configured behind
-Agent Gateway, and Members manage personal MCP connections under
+`/api/v1/registry/{kind}*`. Organization Integrations and model routes are
+configured in Guild Gateway, and Members manage personal MCP connections under
 `/api/v1/mcp/servers`.
 
 ## Org events
@@ -118,13 +122,13 @@ Events are written to the `events` table and fanned out over PostgreSQL
 ## Queue a message while a Thread is busy
 
 `POST /api/v1/threads/:chatId/turns` accepts the message with `queued: true` and
-`status: "pending"` if another kagent Task owns the Thread. Guild dispatches
+`status: "pending"` if another hosted Turn owns the Thread. Guild dispatches
 waiting commands in FIFO arrival order. Retry a delivery with the same
 `user_message_id` to receive the command's current status. The member
 WebSocket's `thread_state` carries the queue.
 `DELETE /api/v1/threads/:chatId/pending/:messageId` withdraws a waiting command,
 and `POST /api/v1/threads/:chatId/pending/:messageId/stop-and-send` cancels the
-active Task and dispatches the selected command next.
+active Turn and dispatches the selected command next.
 
 ## Wire types
 

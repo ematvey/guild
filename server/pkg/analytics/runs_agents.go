@@ -108,7 +108,7 @@ type RunFilters struct {
 	Limit     int
 }
 
-// AgentRow represents one legacy or managed Guild Agent row matching protocol/rest.schema.json#/$defs/Agent.
+// AgentRow represents one Guild Agent row matching protocol/rest.schema.json#/$defs/Agent.
 type AgentRow struct {
 	ID             string          `json:"id"`
 	OrgID          string          `json:"org_id"`
@@ -163,7 +163,7 @@ type CoordinationOutcome struct {
 	Retryable           bool    `json:"retryable"`
 }
 
-// CoordinationSnapshot is the read-only historical coordinator record snapshot (G10).
+// CoordinationSnapshot is the read-only historical coordinator record snapshot.
 type CoordinationSnapshot struct {
 	Paused   bool                  `json:"paused"`
 	Retired  bool                  `json:"retired"`
@@ -526,7 +526,7 @@ func (s *Store) GetAgent(ctx context.Context, orgID, viewerID string, isAdmin bo
 	return a, err
 }
 
-// GetCoordinationSnapshot returns preserved historical coordinator records for an Agent (G10).
+// GetCoordinationSnapshot returns preserved historical coordinator records for an Agent.
 // Coordinators and background workers are retired; this read path preserves historical audit visibility.
 func (s *Store) GetCoordinationSnapshot(ctx context.Context, orgID, viewerID string, isAdmin bool, agentID string) (*CoordinationSnapshot, error) {
 	if _, err := s.GetAgent(ctx, orgID, viewerID, isAdmin, agentID); err != nil {

@@ -19,7 +19,7 @@ Guild is a self-hosted alternative to Codex and Cowork for teams. Connect agents
 
 **Join a workspace.** Sign in through your organization’s SSO at your Guild address and select **New**. To work with local project folders, pair your computer through **Set up a device**.
 
-**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Keycloak OIDC, kagent, and Agent Gateway. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
+**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Keycloak OIDC, and the Substrate and Guild Gateway integrations. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
 
 <details>
 <summary>Developer quick reference</summary>
@@ -40,7 +40,7 @@ Repository layout:
 - `client/` — Work web SPA, Tauri desktop client (`client/src-tauri`), and Rust workspace (`client/Cargo.toml`, `client/crates/`: `guild-core`, `app-server`, `protocol`)
 - `controlcenter/` — Control Center web SPA (served at `/control`)
 - `packages/` — Shared TypeScript libraries (`ui`, `wire`)
-- `harnesses/` — kagent Harness overlays and shims
+- `harnesses/` — Harness container images and shims (`general`, `prime-v2`, `adk`, `prime`)
 - `protocol/` — JSON Schema wire contracts and fixtures
 - `tests/` — Standalone integration, protocol contract (`tests/integration/`), and Chromium browser E2E (`tests/e2e/`, run via `scripts/e2e-browser.sh`) suites
 
