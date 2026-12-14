@@ -252,6 +252,12 @@ func (s *Store) ResolveAndSyncFederatedLogin(ctx context.Context, in FederatedLo
 			); err != nil {
 				return fmt.Errorf("persist oidc_identities: %w", err)
 			}
+		} else {
+			// Reconcile away any stale refresh credentials from a previously used
+			// OIDC client/provider when the current sign-in did not issue a refresh token.
+			if _, err := tx.Exec(ctx, `DELETE FROM oidc_identities WHERE user_id = $1`, u.ID); err != nil {
+				return fmt.Errorf("clear stale oidc_identities: %w", err)
+			}
 		}
 
 		if _, err := tx.Exec(ctx,

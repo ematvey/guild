@@ -1099,3 +1099,65 @@ func TestOIDCRefreshAndLogoutResolveByProviderClientPair(t *testing.T) {
 		}
 	}
 }
+
+func TestNonRefreshLoginClearsStaleOIDCIdentityLink(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	store := auth.NewStore(pool)
+	orgID, err := store.EnsureDefaultOrg(ctx, "Switch Client Org")
+	if err != nil {
+		t.Fatalf("EnsureDefaultOrg: %v", err)
+	}
+	masterKey := make([]byte, 32)
+	for i := range masterKey {
+		masterKey[i] = byte(i + 11)
+	}
+
+	// 1. First login via client A with a refresh token stores an oidc_identities row.
+	encRT, err := crypto.EncryptSecret(masterKey, "refresh-from-client-a")
+	if err != nil {
+		t.Fatalf("encrypt refresh token: %v", err)
+	}
+	user, _, err := store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:                 orgID,
+		Issuer:                "https://idp.example.com",
+		Subject:               "sub-switch-1",
+		Email:                 "switch@example.com",
+		Role:                  "member",
+		TokenEndpoint:         "https://idp.example.com/token",
+		ProviderKey:           "https://idp.example.com|client-a",
+		EncryptedRefreshToken: encRT,
+	})
+	if err != nil {
+		t.Fatalf("first OIDC login: %v", err)
+	}
+	var linkCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM oidc_identities WHERE user_id = $1`, user.ID).Scan(&linkCount); err != nil {
+		t.Fatalf("count oidc_identities after first login: %v", err)
+	}
+	if linkCount != 1 {
+		t.Fatalf("expected 1 oidc_identities row after refresh login, got %d", linkCount)
+	}
+
+	// 2. Subsequent login via client B WITHOUT a refresh token clears the stale client A link.
+	_, _, err = store.ResolveAndSyncOIDCLogin(ctx, auth.OIDCLoginSyncInput{
+		OrgID:       orgID,
+		Issuer:      "https://idp.example.com",
+		Subject:     "sub-switch-1",
+		Email:       "switch@example.com",
+		Role:        "member",
+		ProviderKey: "https://idp.example.com|client-b",
+	})
+	if err != nil {
+		t.Fatalf("second non-refresh OIDC login: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM oidc_identities WHERE user_id = $1`, user.ID).Scan(&linkCount); err != nil {
+		t.Fatalf("count oidc_identities after non-refresh login: %v", err)
+	}
+	if linkCount != 0 {
+		t.Fatalf("expected stale oidc_identities row to be cleared on non-refresh login, got %d", linkCount)
+	}
+}
