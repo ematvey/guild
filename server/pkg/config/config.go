@@ -106,7 +106,6 @@ type SubstrateConfig struct {
 	DefaultGeneralImage     string
 	DefaultPrimeImage       string
 	DefaultModelRoute       string
-	DefaultHindsightHookURL string
 	GuildInternalHost       string
 	GuildInternalPort       int
 	GuildGatewayHost        string
@@ -610,7 +609,6 @@ func parseSubstrateConfig(lookup func(string) (string, bool)) (SubstrateConfig, 
 		DefaultGeneralImage:     get("GUILD_HARNESS_GENERAL_IMAGE"),
 		DefaultPrimeImage:       get("GUILD_HARNESS_PRIME_IMAGE"),
 		DefaultModelRoute:       get("GUILD_DEFAULT_MODEL_ROUTE"),
-		DefaultHindsightHookURL: get("GUILD_DEFAULT_HINDSIGHT_HOOK_URL"),
 		GuildInternalHost:       internalHost,
 		GuildInternalPort:       internalPort,
 		GuildGatewayHost:        gatewayHost,

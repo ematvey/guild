@@ -112,10 +112,6 @@ spec:
             - name: GUILD_DEFAULT_MODEL_ROUTE
               value: {{ . | quote }}
             {{- end }}
-            {{- with .Values.substrate.defaultHindsightHookUrl }}
-            - name: GUILD_DEFAULT_HINDSIGHT_HOOK_URL
-              value: {{ . | quote }}
-            {{- end }}
             - name: GUILD_INTERNAL_HOST
               value: {{ printf "guild.%s.svc.cluster.local" .Release.Namespace | quote }}
             - name: GUILD_INTERNAL_PORT
@@ -245,17 +241,6 @@ spec:
               app: ate-idp-server
       ports:
         - {port: 8443, protocol: TCP}
-    {{- with .Values.substrate.memoryNamespace }}
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ . | quote }}
-          podSelector:
-            matchLabels:
-              app: hindsight-mcp
-      ports:
-        - {port: 8080, protocol: TCP}
-    {{- end }}
     {{- end }}
     - to:
         - podSelector:

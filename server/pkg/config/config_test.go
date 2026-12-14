@@ -121,15 +121,13 @@ func TestLoadSubstrateConfig(t *testing.T) {
 	env["GUILD_HARNESS_GENERAL_IMAGE"] = "ghcr.io/guild/harness-general@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	env["GUILD_HARNESS_PRIME_IMAGE"] = "ghcr.io/guild/harness-prime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	env["GUILD_DEFAULT_MODEL_ROUTE"] = "claude-sonnet-4-5"
-	env["GUILD_DEFAULT_HINDSIGHT_HOOK_URL"] = "http://hindsight-mcp.memory.svc:8080/mcp"
 	cfg2, err := LoadFrom(mapLookup(env))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cfg2.Substrate.APIAddr != "dns:///api.ate-system.svc:443" ||
 		cfg2.Substrate.ActorJWTCAFile != "/run/servicedns.podcert.ate.dev/trust-bundle.pem" ||
-		cfg2.Substrate.DefaultModelRoute != "claude-sonnet-4-5" ||
-		cfg2.Substrate.DefaultHindsightHookURL != "http://hindsight-mcp.memory.svc:8080/mcp" {
+		cfg2.Substrate.DefaultModelRoute != "claude-sonnet-4-5" {
 		t.Fatalf("unexpected substrate config: %+v", cfg2.Substrate)
 	}
 }

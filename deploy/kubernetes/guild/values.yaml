@@ -35,9 +35,6 @@ substrate:
     generalImage: ""
     primeImage: ""
   defaultModelRoute: ""
-  defaultHindsightHookUrl: ""
-  # Optional namespace hosting hindsight-mcp (e.g. "memory") for NetworkPolicy egress on TCP 8080.
-  memoryNamespace: ""
 data:
   enabled: true
   # Defaults to top-level secretName when empty.
