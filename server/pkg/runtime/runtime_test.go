@@ -388,13 +388,13 @@ func setupRuntimeTest(t *testing.T, opts ...runtime.RuntimeOption) *runtimeFixtu
 		HooksConfig: &runtime.HooksConfig{
 			Hooks: []runtime.LifecycleHook{
 				{
-					ID:       "hindsight-recall",
+					ID:       "memory-recall",
 					Event:    runtime.HookEventSessionStart,
 					MCPURL:   hookSrv.srv.URL,
 					ToolName: "recall_memory",
 				},
 				{
-					ID:       "hindsight-retain",
+					ID:       "memory-retain",
 					Event:    runtime.HookEventAfterTurn,
 					MCPURL:   hookSrv.srv.URL,
 					ToolName: "retain_turn",

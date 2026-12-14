@@ -12,7 +12,7 @@ flowchart LR
   M -->|OAuth connect & direct MCP| GG[Guild Gateway]
   T -->|HarnessService gRPC| S[Substrate Actor & Harness]
   S -->|models & curated tools| GG
-  T -->|lifecycle hooks| H[Memory MCP / Hindsight]
+  T -->|optional lifecycle hooks| H[Lifecycle Hook MCP]
   T --> PG[PostgreSQL]
   T -->|Thread events and Run| C[Clients]
 ```
@@ -28,7 +28,7 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 | Team | A group of Members synced read-only from SSO group claims (OIDC `groups` or SAML group attributes) or provisioned via SCIM 2.0 (`scim_managed`) | Membership is owned upstream and not edited locally in Guild: SCIM is authoritative for `scim_managed` teams (neither removed nor re-added by SSO token claims), while non-SCIM teams follow SSO claims on sign-in and token refresh. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
 | Harness | A registered container runtime implementing `HarnessService` (built-in `guild-general`, `prime-v2`, or org-scoped custom) | Defines container image, resource sizing, idle timeout, and discovered capabilities; org edits are scoped to org-owned Harnesses | Pluggable agent execution runtimes |
 | Profile | An org-scoped agent configuration binding a Harness, model route, prompt, tool policy, egress profile, hooks, subagent policy, and role restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_roles` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
-| Memory bank | A Hindsight or MCP memory collection used for durable remembered context | Invoked via Profile/org lifecycle hooks (`on_session_start`, `before_turn`, `after_turn`, `on_session_end`), scoped by Org, Profile, and Member | Context that outlives one Thread |
+| Lifecycle hook | An optional Profile-configured MCP hook invoked at Turn or session boundaries | Invoked at `on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`, or `on_session_end`, scoped by Org, Profile, and verified Member principal | Pluggable external context or compliance hooks |
 | Thread | One conversation for a Member | Binds to a Profile and persistent Substrate Actor, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
 | Thread event | One row of a Thread's append-only log in PostgreSQL, with a sequence number | Never edited. Read state, unread state, session restoration notices, confirmed compactions, and the client's view are all derived from it | The durable record clients render and resume from |
 | Input | A queued Member message for a Thread | Admitted once per message ID. Waiting inputs remain visible in FIFO order until admitted, removed, or dispatched via Stop and send | Stable reference for execution and queue control |
@@ -56,7 +56,7 @@ Agent, Thread, Turn and Executor form the core; the rest supports them.
 | Threads, Turn queue, Harnesses, Profiles, Actor bindings, Subagents, Routines and durable schedules, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) |
 | Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & Substrate Actor MCP dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
 | Isolated sandbox Actors, `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
-| Private and published memory | Lifecycle hook MCP / Hindsight, scoped by Org, Profile, and Member principal |
+| Optional external lifecycle hooks | Profile-configured MCP endpoints invoked by Guild Runtime with verified Org/Member principal headers |
 
 ## Glossary
 
@@ -73,7 +73,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Harness | A registered `HarnessService` container runtime | `harnesses` |
 | Profile | An org-scoped agent execution configuration | `profiles` |
 | Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `openui` blocks |
-| Memory bank | A scoped store for remembered context | Hindsight / recall hook |
+| Lifecycle hook | A Profile-configured MCP tool invoked at Turn/session boundaries | `profiles.hooks_config` |
 | Thread | A conversation of a Member | `chats` |
 | Thread event | One row of a Thread's append-only log | `thread_events` |
 | Input | Queued Member message for a Thread | `turn_commands` |

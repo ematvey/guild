@@ -1143,33 +1143,6 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 		return
 	}
 
-	var hooksCfg *runtime.HooksConfig
-	if hookURL := strings.TrimSpace(sub.DefaultHindsightHookURL); hookURL != "" {
-		failOpen := true
-		inject := true
-		hooksCfg = &runtime.HooksConfig{
-			Hooks: []runtime.LifecycleHook{
-				{
-					ID:                   "hindsight-recall",
-					Event:                runtime.HookEventSessionStart,
-					MCPURL:               hookURL,
-					ToolName:             "recall",
-					TimeoutMs:            runtime.DefaultHookTimeoutMs,
-					FailOpen:             &failOpen,
-					InjectAsInstructions: &inject,
-				},
-				{
-					ID:        "hindsight-retain",
-					Event:     runtime.HookEventAfterTurn,
-					MCPURL:    hookURL,
-					ToolName:  "retain",
-					TimeoutMs: runtime.DefaultHookTimeoutMs,
-					FailOpen:  &failOpen,
-				},
-			},
-		}
-	}
-
 	rows, err := a.Pool.Query(ctx, `SELECT id::text FROM orgs ORDER BY created_at ASC`)
 	if err != nil {
 		return
@@ -1191,7 +1164,6 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 			HarnessID:        defaultHarnessID,
 			ModelRoute:       strings.TrimSpace(sub.DefaultModelRoute),
 			EgressProfile:    runtime.EgressProfileConfig{Name: "guild-gateway-only"},
-			HooksConfig:      hooksCfg,
 			SubagentPolicy:   runtime.SubagentPolicy{Enabled: true}.Normalized(),
 			AvailableInWork:  true,
 			IsDefaultThread:  true,
