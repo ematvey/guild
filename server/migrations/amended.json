@@ -11,5 +11,11 @@
       "9567901ec943d29120624f08efa6b234d15ac3995a31ab56b29fc1116b222a38"
     ],
     "reason": "Guarded to a no-op on a schema without the durable tables, so a fresh database applies it; databases that ran the unguarded form already hold its backfill."
+  },
+  "0172_legacy_routine_threads": {
+    "replaces": [
+      "8861609861c25e9897ca588b74aec143147484ce7f2d21a55d2a6d2593b5774f"
+    ],
+    "reason": "The title timestamp pattern also accepts 3-digit milliseconds from the agent runtime."
   }
 }

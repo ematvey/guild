@@ -68,7 +68,7 @@ BEGIN
        AND (
          c.title = r.name
          OR c.title IN (
-           SELECT substring(ec.title from '^(.*) — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$')
+           SELECT substring(ec.title from '^(.*) — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$')
              FROM chats ec
              JOIN agent_runs ar ON ar.chat_id = ec.id
             WHERE ar.routine_id = r.id
@@ -96,7 +96,7 @@ BEGIN
          AND c.internal = false
          AND c.parent_chat_id IS NULL
          AND c.id <> feed_chat
-         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'
+         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$'
          AND EXISTS (
            SELECT 1 FROM agent_runs ar
             WHERE ar.routine_id = r.id AND ar.chat_id = c.id
@@ -115,7 +115,7 @@ BEGIN
        WHERE c.org_id = r.org_id
          AND c.user_id = r.owner_user_id
          AND c.internal = false
-         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$'
+         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$'
          AND EXISTS (
            SELECT 1 FROM agent_runs ar
             WHERE ar.routine_id = r.id AND ar.chat_id = c.id
@@ -132,4 +132,4 @@ UPDATE chats
  WHERE type = 'user'
    AND internal = false
    AND deleted_at IS NULL
-   AND title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z$';
+   AND title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$';

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -559,6 +560,9 @@ func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *te
 			return nil, errors.New("submit must never be called during WatchRoutineTask")
 		},
 		getCommandFn: func(_ context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+			if chatID != "run-chat-1" {
+				return nil, fmt.Errorf("unexpected command chat %q", chatID)
+			}
 			st := "running"
 			if stopped.Load() {
 				st = "cancelled"
@@ -582,6 +586,7 @@ func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *te
 		RoutineID:      "routine-1",
 		OccurrenceID:   cmdID,
 		DeliveryChatID: "chat-1",
+		RunChatID:      "run-chat-1",
 	}, cmdID)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded error, got err=%v res=%+v", err, res)

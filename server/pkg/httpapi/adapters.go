@@ -682,6 +682,10 @@ func (r *routineTaskRunner) WatchRoutineTask(ctx context.Context, req routines.T
 
 func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines.TaskRequest, commandID, lastTaskID string) (routines.TaskResult, error) {
 	cmd := &threads.TurnCommand{ID: commandID}
+	runChatID := req.RunChatID
+	if runChatID == "" {
+		runChatID = req.DeliveryChatID
+	}
 
 	resultFor := func(qCtx context.Context, cur *threads.TurnCommand) routines.TaskResult {
 		taskID := lastTaskID
@@ -739,7 +743,7 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 		if ctx.Err() != nil {
 			break
 		}
-		cur, err := r.getTurnCommand(ctx, cmd.ID, req.DeliveryChatID)
+		cur, err := r.getTurnCommand(ctx, cmd.ID, runChatID)
 		if err != nil {
 			if ctx.Err() != nil {
 				break
@@ -753,7 +757,7 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 				"routine_id", req.RoutineID,
 				"occurrence_id", req.OccurrenceID,
 				"command_id", cmd.ID,
-				"chat_id", req.DeliveryChatID,
+				"chat_id", runChatID,
 				"attempt", consecutiveReadErrs,
 				"retry_in", errBackoff,
 				"err", err,
@@ -787,7 +791,7 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 
 	var stopErrBackoff time.Duration
 	for {
-		cur, err := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID)
+		cur, err := r.getTurnCommand(stopCtx, cmd.ID, runChatID)
 		if err != nil {
 			if stopCtx.Err() == nil {
 				if isRoutineNotFoundErr(err) {
@@ -816,8 +820,8 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 			}
 			switch cur.Status {
 			case "pending":
-				_ = r.withdrawPending(stopCtx, req.DeliveryChatID, cmd.ID)
-				if after, aerr := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); aerr == nil && after != nil {
+				_ = r.withdrawPending(stopCtx, runChatID, cmd.ID)
+				if after, aerr := r.getTurnCommand(stopCtx, cmd.ID, runChatID); aerr == nil && after != nil {
 					if after.KagentTaskID != nil && *after.KagentTaskID != "" {
 						lastTaskID = *after.KagentTaskID
 					}
@@ -825,8 +829,8 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 						return res, err
 					}
 					if after.Status == "running" || after.Status == "submitted" {
-						_ = r.stopTurn(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
-						if stopped, serr := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); serr == nil && stopped != nil {
+						_ = r.stopTurn(stopCtx, req.OrgID, req.UserID, runChatID)
+						if stopped, serr := r.getTurnCommand(stopCtx, cmd.ID, runChatID); serr == nil && stopped != nil {
 							if res, err, done := terminalResult(stopCtx, stopped, true); done {
 								return res, err
 							}
@@ -834,8 +838,8 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 					}
 				}
 			case "running", "submitted":
-				_ = r.stopTurn(stopCtx, req.OrgID, req.UserID, req.DeliveryChatID)
-				if after, aerr := r.getTurnCommand(stopCtx, cmd.ID, req.DeliveryChatID); aerr == nil && after != nil {
+				_ = r.stopTurn(stopCtx, req.OrgID, req.UserID, runChatID)
+				if after, aerr := r.getTurnCommand(stopCtx, cmd.ID, runChatID); aerr == nil && after != nil {
 					if after.KagentTaskID != nil && *after.KagentTaskID != "" {
 						lastTaskID = *after.KagentTaskID
 					}
