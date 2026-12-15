@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { memo, useCallback } from "react";
 import { useMachines } from "../../../lib/machines-store";
 import type { PickedProject } from "../../projects/projects";
 import { ChatsPanel } from "../../sidebar/chats-panel";
@@ -6,7 +6,7 @@ import { archivedProjectsStore, projectsStore, useSidebarRows } from "../chat-st
 import { useChatActions } from "../hooks/use-chat-actions";
 import type { ChatRoute } from "../route";
 
-export function SidebarSurface({
+export const SidebarSurface = memo(function SidebarSurface({
   mode,
   historyFilter,
   onHistoryFilter,
@@ -123,4 +123,4 @@ export function SidebarSurface({
       onDeleteChat={deleteChatRow}
     />
   );
-}
+});

@@ -1,0 +1,261 @@
+// The workspace sidebar column: its navigation, chat history, mobile sheet,
+// search dialog and account menu. It owns its store subscriptions (chats,
+// projects, machines, agents, connections) so chat state never renders it.
+import { memo, useCallback, useRef } from "react";
+import { ArrowUp } from "lucide-react";
+import { Button } from "@guild/ui/components/button";
+import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
+import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
+import { useAgentList } from "../../agents/agents-store";
+import { useMemberConnections } from "../../connections/connections-store";
+import { useWorkspaceIdentity } from "../../../lib/workspace-store";
+import { Sidebar, type useSidebar } from "../../sidebar/sidebar";
+import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../../sidebar-rail";
+import type { PickedProject } from "../../projects/projects";
+import { SidebarSurface } from "./sidebar-surface";
+import { CHAT_ROOT, type ChatRoute, type RoutePatch } from "../route";
+
+export type SidebarState = ReturnType<typeof useSidebar>;
+
+export const ThreadSidebar = memo(function ThreadSidebar({
+  route,
+  pushRoute,
+  isMobile,
+  mobileOpen,
+  onMobileOpenChange,
+  sidebar,
+  sidebarScrolled,
+  setSidebarScrolled,
+  historyFilter,
+  chatId,
+  projectId,
+  projectsDestination,
+  onNewChat,
+  onNewChatInProject,
+  onOpenProject,
+  onBackToProjects,
+  onHistoryFilter,
+  onOpenChat,
+  onOpenChatDeleted,
+  onNewProject,
+  onTabChange,
+  onOpenSettings,
+  onOpenConnections,
+  email,
+  displayName,
+  avatarUrl,
+  role,
+  memberId,
+  onSignOut,
+  onAddWorkspace,
+}: {
+  route: ChatRoute;
+  pushRoute: (next: RoutePatch) => void;
+  isMobile: boolean;
+  mobileOpen: boolean;
+  onMobileOpenChange: (open: boolean) => void;
+  sidebar: SidebarState;
+  sidebarScrolled: boolean;
+  setSidebarScrolled: (scrolled: boolean) => void;
+  historyFilter: ChatRoute["historyFilter"];
+  chatId: string | null;
+  projectId: string | null;
+  projectsDestination: boolean;
+  onNewChat: () => void;
+  onNewChatInProject: (project: PickedProject) => void;
+  onOpenProject: (projectId: string) => void;
+  onBackToProjects: () => void;
+  onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
+  onOpenChat: (chatId: string) => void;
+  onOpenChatDeleted: () => void;
+  onNewProject: () => void;
+  onTabChange: (tab: RailTab) => void;
+  onOpenSettings: (section: string) => void;
+  onOpenConnections: () => void;
+  email: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  role: string;
+  memberId: string | null;
+  onSignOut: () => void;
+  onAddWorkspace?: (baseUrl?: string) => void;
+}) {
+  const allAgents = useAgentList();
+  const personalAgent = memberId
+    ? allAgents?.find((item) => item.is_personal && item.owner_user_id === memberId && item.status === "active")
+    : undefined;
+  const { requiredMissingCount } = useMemberConnections();
+  const workspace = useWorkspaceIdentity();
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const syncSidebarScroll = useCallback(
+    (element: HTMLDivElement | null) => {
+      scroller.current = element;
+      if (element) setSidebarScrolled(element.scrollTop > 0);
+    },
+    [setSidebarScrolled],
+  );
+
+  const closeMobile = () => {
+    if (isMobile) onMobileOpenChange(false);
+  };
+  const openSearch = () => {
+    closeMobile();
+    pushRoute({ searchOpen: true });
+  };
+  const openProjects = () => {
+    closeMobile();
+    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, projectsPage: true });
+  };
+  const openRoutines = () => {
+    closeMobile();
+    pushRoute({
+      ...CHAT_ROOT,
+      agents: {
+        view: "agent",
+        agentId: personalAgent?.id ?? "me",
+        tab: "routines",
+        personalRoutines: true,
+      },
+    });
+  };
+  const railTab: RailTab = route.skills ? "skills" : route.apps ? "apps" : route.tab;
+  const workNavigation = (
+    <WorkNavigation
+      active={
+        route.connectionsPage
+          ? "connections"
+          : projectsDestination
+            ? "projects"
+            : route.agents?.view === "agent" && route.agents.personalRoutines
+              ? "routines"
+              : railTab
+      }
+      onNewChat={onNewChat}
+      showNewChatShortcut={!isMobile}
+      onSearch={openSearch}
+      onProjects={openProjects}
+      onConnections={onOpenConnections}
+      requiredConnectionsCount={requiredMissingCount}
+      onTabChange={onTabChange}
+      onOpenRoutines={openRoutines}
+    />
+  );
+
+  const renderSidebar = (mode: "history" | "projects" | "search") => (
+    <SidebarSurface
+      mode={mode}
+      historyFilter={historyFilter}
+      onHistoryFilter={onHistoryFilter}
+      chatId={chatId}
+      projectId={projectId}
+      onOpenChat={onOpenChat}
+      onNewChatInProject={onNewChatInProject}
+      onNewProject={onNewProject}
+      onOpenProject={onOpenProject}
+      onBackToProjects={onBackToProjects}
+      onOpenChatDeleted={onOpenChatDeleted}
+    />
+  );
+
+  const sidebarBody = (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={syncSidebarScroll}
+        onScroll={(event) => setSidebarScrolled(event.currentTarget.scrollTop > 0)}
+        className="work-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
+      >
+        {workNavigation}
+        {renderSidebar("history")}
+      </div>
+      {sidebarScrolled && (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Scroll sidebar to top"
+          title="Scroll sidebar to top"
+          className="absolute right-2 top-2 z-20 size-8 rounded-full border border-border bg-sidebar text-muted-foreground shadow-sm hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-foreground"
+          onClick={(event) => {
+            const element = scroller.current;
+            if (event.detail === 0)
+              element?.querySelector<HTMLButtonElement>("nav button")?.focus({ preventScroll: true });
+            element?.scrollTo({
+              top: 0,
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+            });
+          }}
+        >
+          <ArrowUp aria-hidden="true" />
+        </Button>
+      )}
+    </div>
+  );
+
+  const menu = (
+    <SidebarMenu
+      onOpenSettings={onOpenSettings}
+      onSetupDevice={() => {
+        closeMobile();
+        pushRoute({ overlay: { kind: "device" } });
+      }}
+      onOpenControl={
+        role === "admin"
+          ? () => {
+              closeMobile();
+              pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "users" });
+            }
+          : undefined
+      }
+      onOpenHelp={() => {
+        closeMobile();
+        pushRoute({ ...CHAT_ROOT, overlay: { kind: "onboard" } });
+      }}
+      email={email}
+      displayName={displayName}
+      avatarUrl={avatarUrl}
+      onSignOut={onSignOut}
+      onAddWorkspace={onAddWorkspace}
+      workspaceName={workspace?.name}
+    />
+  );
+
+  return (
+    <>
+      {isMobile ? (
+        <Sheet open={mobileOpen} onOpenChange={onMobileOpenChange}>
+          <SheetContent
+            id="work-sidebar"
+            side="left"
+            className="guild-sidebar-theme w-72 gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+            hideClose
+          >
+            <SheetTitle className="sr-only">Guild sidebar</SheetTitle>
+            <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+            {sidebarBody}
+            {menu}
+          </SheetContent>
+        </Sheet>
+      ) : (
+        <Sidebar
+          collapsed={sidebar.collapsed}
+          width={sidebar.width}
+          resizing={sidebar.resizing}
+          startDrag={sidebar.startDrag}
+        >
+          {sidebarBody}
+          {menu}
+        </Sidebar>
+      )}
+      <Dialog
+        open={route.searchOpen === true}
+        onOpenChange={(open) => {
+          if (!open) pushRoute({ searchOpen: false });
+        }}
+      >
+        <DialogContent className="max-w-xl" aria-describedby={undefined}>
+          <DialogTitle className="text-base">Search</DialogTitle>
+          {renderSidebar("search")}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+});

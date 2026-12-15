@@ -171,8 +171,11 @@ A production deployment requires this exact sequence:
 1. Publish the stable signed desktop release for all four platforms.
 2. Read the stable version and exact source commit from `release.json`.
 3. Build the server, gateway, and harness images from that source commit.
-4. Stamp the server with that stable version and source commit.
-5. Verify `/api/v1/health` and `/api/v1/updates/latest.json` after rollout.
+4. Push the images to the installation registry. Push each harness image to the
+   Substrate actor registry and verify that its digest resolves there.
+5. Stamp the server with that stable version and source commit.
+6. Verify `/api/v1/health` and `/api/v1/updates/latest.json` after rollout.
+7. Submit one test turn and verify that the actor starts.
 
 Never deploy a preview version, a branch-launched `-dev` image, or a local
 image to production. A `204` from `/api/v1/updates/latest.json` means the

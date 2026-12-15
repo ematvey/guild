@@ -8,6 +8,8 @@ import type { Project } from "../../lib/api/projects";
 import {
   PROJECT_PAGE_INITIAL,
   PROJECT_PAGE_STEP,
+  RECENT_PAGE_INITIAL,
+  RECENT_PAGE_STEP,
   breadcrumbs,
   canonicalDir,
   chatProjectOf,
@@ -101,6 +103,11 @@ describe("sidebarGrouping", () => {
   it("pagination constants: a fold-out opens with 5, each click adds 20", () => {
     expect(PROJECT_PAGE_INITIAL).toBe(5);
     expect(PROJECT_PAGE_STEP).toBe(20);
+  });
+
+  it("history pagination constants: opens with 30, each click adds 50", () => {
+    expect(RECENT_PAGE_INITIAL).toBe(30);
+    expect(RECENT_PAGE_STEP).toBe(50);
   });
 });
 
