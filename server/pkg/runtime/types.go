@@ -51,10 +51,12 @@ func (e *APIError) Error() string     { return e.Message }
 func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 
-func ErrBadRequest(msg string) *APIError   { return &APIError{http.StatusBadRequest, "bad_request", msg} }
-func ErrUnauthorized(msg string) *APIError { return &APIError{http.StatusUnauthorized, "unauthorized", msg} }
-func ErrForbidden(msg string) *APIError    { return &APIError{http.StatusForbidden, "forbidden", msg} }
-func ErrNotFound(msg string) *APIError     { return &APIError{http.StatusNotFound, "not_found", msg} }
+func ErrBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func ErrUnauthorized(msg string) *APIError {
+	return &APIError{http.StatusUnauthorized, "unauthorized", msg}
+}
+func ErrForbidden(msg string) *APIError { return &APIError{http.StatusForbidden, "forbidden", msg} }
+func ErrNotFound(msg string) *APIError  { return &APIError{http.StatusNotFound, "not_found", msg} }
 func ErrConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
@@ -340,24 +342,24 @@ func (p ProfileRow) MemberView() MemberProfileView {
 
 // ActorBindingRow maps directly to the PostgreSQL actor_bindings table (migration 0164).
 type ActorBindingRow struct {
-	ActorUID      string     `json:"actor_uid"`
-	Atespace      string     `json:"atespace"`
-	ActorName     string     `json:"actor_name"`
-	OrgID         string     `json:"org_id"`
-	UserID        *string    `json:"user_id,omitempty"`
-	PrincipalKind string     `json:"principal_kind"`
-	Email         string     `json:"email"`
-	Role          string     `json:"role"`
-	OIDCRoles     []string   `json:"oidc_roles"`
-	ChatID        *string    `json:"chat_id,omitempty"`
-	SubagentRunID *string    `json:"subagent_run_id,omitempty"`
+	ActorUID         string     `json:"actor_uid"`
+	Atespace         string     `json:"atespace"`
+	ActorName        string     `json:"actor_name"`
+	OrgID            string     `json:"org_id"`
+	UserID           *string    `json:"user_id,omitempty"`
+	PrincipalKind    string     `json:"principal_kind"`
+	Email            string     `json:"email"`
+	Role             string     `json:"role"`
+	OIDCRoles        []string   `json:"oidc_roles"`
+	ChatID           *string    `json:"chat_id,omitempty"`
+	SubagentRunID    *string    `json:"subagent_run_id,omitempty"`
 	ProfileID        *string    `json:"profile_id,omitempty"`
 	ToolAllowlist    []string   `json:"tool_allowlist,omitempty"`
 	ToolDenylist     []string   `json:"tool_denylist,omitempty"`
 	EgressPolicyHash string     `json:"egress_policy_hash,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
-	LastSeenAt    time.Time  `json:"last_seen_at"`
-	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	LastSeenAt       time.Time  `json:"last_seen_at"`
+	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
 }
 
 // SubagentRunRow maps directly to the PostgreSQL subagent_runs table (migration 0164).
@@ -424,6 +426,7 @@ type ChatBinding struct {
 	ChatID          string
 	OrgID           string
 	UserID          string
+	Type            string
 	Title           *string
 	ProfileID       *string
 	ActiveActorUID  *string

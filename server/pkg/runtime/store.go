@@ -1774,7 +1774,7 @@ func (s *Store) ListIdlePersistentChatActors(ctx context.Context) ([]IdlePersist
 func (s *Store) GetChatBinding(ctx context.Context, chatID string) (*ChatBinding, error) {
 	var b ChatBinding
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, user_id::text, title,
+		SELECT id::text, org_id::text, user_id::text, type, title,
 		       profile_id::text, active_actor_uid, active_actor_name,
 		       parent_chat_id::text, subagent_run_id::text,
 		       project_id::text, machine_id, machine_label,
@@ -1782,7 +1782,7 @@ func (s *Store) GetChatBinding(ctx context.Context, chatID string) (*ChatBinding
 		FROM chats
 		WHERE id = $1::uuid
 	`, chatID).Scan(
-		&b.ChatID, &b.OrgID, &b.UserID, &b.Title,
+		&b.ChatID, &b.OrgID, &b.UserID, &b.Type, &b.Title,
 		&b.ProfileID, &b.ActiveActorUID, &b.ActiveActorName,
 		&b.ParentChatID, &b.SubagentRunID,
 		&b.ProjectID, &b.MachineID, &b.MachineLabel,
