@@ -162,6 +162,22 @@ preserved over the deployment default.
 
 ## 1. Build and deploy the server
 
+### Production release precondition
+
+Do not deploy to production from a local checkout or a development branch.
+
+A production deployment requires this exact sequence:
+
+1. Publish the stable signed desktop release for all four platforms.
+2. Read the stable version and exact source commit from `release.json`.
+3. Build the server, gateway, and harness images from that source commit.
+4. Stamp the server with that stable version and source commit.
+5. Verify `/api/v1/health` and `/api/v1/updates/latest.json` after rollout.
+
+Never deploy a preview version, a branch-launched `-dev` image, or a local
+image to production. A `204` from `/api/v1/updates/latest.json` means the
+desktop release is missing or incompatible. Roll back the deployment.
+
 `Dockerfile.server` compiles the static Go server binary (`guild-server`) and
 embeds the Work SPA (`client/dist`) and Control Center SPA
 (`controlcenter/dist`). The server serves Work at `/` and Control Center at
@@ -202,10 +218,12 @@ curl -fsS "$BASE/api/v1/health" \
     '.status == "ok" and .version == $version and .commit == $commit'
 ```
 
-Health, WebSocket identity, and release eligibility use the version baked into
-the Go binary. When deploying a paired desktop release, use the
-[release pairing procedure](clients.md#pairing-a-deployment-with-a-desktop-release).
-For a published preview, create its pending pin before the Helm upgrade.
+Health, WebSocket identity, and release eligibility use the version and source
+commit baked into the Go binary. A production deployment must use the exact
+source commit and stable version of a published signed desktop release. Follow
+the [mandatory pairing procedure](clients.md#pairing-a-deployment-with-a-desktop-release).
+For a published preview, create its pending pin before the Helm upgrade. A
+preview is not valid for production.
 
 ---
 
