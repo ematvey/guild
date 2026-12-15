@@ -6,6 +6,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"guild.dev/server/migrations"
@@ -749,6 +750,9 @@ func TestRestoreRoutineThreadProvenanceScript(t *testing.T) {
 	dumpCmd := exec.Command("pg_dump", "--format=custom", "--file", dumpPath,
 		"--table=agent_threads", "--table=agent_runs", "--table=agent_routines", sourceURL)
 	if out, err := dumpCmd.CombinedOutput(); err != nil {
+		if strings.Contains(string(out), "server version mismatch") {
+			t.Skipf("pg_dump version does not match the test PostgreSQL server: %s", strings.TrimSpace(string(out)))
+		}
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
 
