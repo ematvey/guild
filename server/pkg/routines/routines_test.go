@@ -2745,6 +2745,30 @@ func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T
 			if err != nil {
 				t.Fatalf("create routine: %v", err)
 			}
+			var projectID, machineID string
+			if delivery == "thread" && created.DeliveryChatID != nil {
+				machineID = "machine-run-thread-binding"
+				projectID = crypto.UUIDv7()
+				if _, err := pool.Exec(ctx,
+					`INSERT INTO machines (machine_id, org_id, user_id, label) VALUES ($1, $2, $3, 'WORKSTATION-A')`,
+					machineID, orgID, userID,
+				); err != nil {
+					t.Fatalf("insert machine: %v", err)
+				}
+				if _, err := pool.Exec(ctx,
+					`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id) VALUES ($1, $2, $3, 'run-thread-project', '/workspace/project', $4)`,
+					projectID, orgID, userID, machineID,
+				); err != nil {
+					t.Fatalf("insert project: %v", err)
+				}
+				if _, err := pool.Exec(ctx,
+					`UPDATE chats SET project_id = $2, machine_id = $3, machine_label = 'WORKSTATION-A' WHERE id = $1::uuid`,
+					*created.DeliveryChatID, projectID, machineID,
+				); err != nil {
+					t.Fatalf("bind delivery chat: %v", err)
+				}
+			}
+
 			runner := &postingRunner{pool: pool}
 			sc := routines.NewScheduler(routines.SchedulerConfig{
 				Pool:               pool,
@@ -2781,6 +2805,18 @@ func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T
 			}
 			if chatType != "routine" || !internal || parentID == nil || *parentID != req.DeliveryChatID {
 				t.Fatalf("run chat relation: type=%q internal=%v parent=%v want parent=%q", chatType, internal, parentID, req.DeliveryChatID)
+			}
+			if delivery == "thread" {
+				var gotProject, gotMachine, gotLabel *string
+				if err := pool.QueryRow(ctx,
+					`SELECT project_id::text, machine_id, machine_label FROM chats WHERE id = $1::uuid`,
+					req.RunChatID,
+				).Scan(&gotProject, &gotMachine, &gotLabel); err != nil {
+					t.Fatalf("read run chat binding: %v", err)
+				}
+				if gotProject == nil || *gotProject != projectID || gotMachine == nil || *gotMachine != machineID || gotLabel == nil || *gotLabel != "WORKSTATION-A" {
+					t.Fatalf("run chat binding project=%v machine=%v label=%v, want %q/%q/WORKSTATION-A", gotProject, gotMachine, gotLabel, projectID, machineID)
+				}
 			}
 
 			var storedRunChatID *string
@@ -2836,5 +2872,91 @@ func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T
 				t.Fatalf("expected only final text in delivery, got %+v", parsed.Blocks)
 			}
 		})
+	}
+}
+
+type attachmentOnlyRunner struct {
+	pool *pgxpool.Pool
+}
+
+func (r *attachmentOnlyRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2::uuid, 'assistant_message', $3::jsonb)`,
+		crypto.UUIDv7(), req.RunChatID,
+		`{"type":"assistant_message","blocks":[{"type":"text","text":"intermediate commentary"}]}`,
+	); err != nil {
+		return routines.TaskResult{}, err
+	}
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2::uuid, 'assistant_message', $3::jsonb)`,
+		crypto.UUIDv7(), req.RunChatID,
+		`{"type":"assistant_message","blocks":[{"type":"reasoning","text":"hidden"}],"attachments":[{"id":"att-1","filename":"report.csv","content_type":"text/csv","size_bytes":12,"modality":"file"}]}`,
+	); err != nil {
+		return routines.TaskResult{}, err
+	}
+	return routines.TaskResult{TaskID: "task-" + req.OccurrenceID}, nil
+}
+
+func TestRoutineRunResultPostsTerminalAttachmentsOnly(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+	store := routines.NewStore(pool)
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Attachment Routine",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Return only an attachment",
+		Delivery: "thread",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	runner := &attachmentOnlyRunner{pool: pool}
+	sc := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/guild-assistant",
+	})
+	t.Cleanup(sc.Close)
+
+	if _, err := sc.RunNow(ctx, orgID, userID, created.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	sc.Wait()
+
+	var payload []byte
+	if err := pool.QueryRow(ctx,
+		`SELECT payload FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message' AND payload->>'posted' = 'true' ORDER BY seq DESC LIMIT 1`,
+		*created.DeliveryChatID,
+	).Scan(&payload); err != nil {
+		t.Fatalf("read posted payload: %v", err)
+	}
+	var parsed struct {
+		Blocks []struct {
+			Text string `json:"text"`
+		} `json:"blocks"`
+		Attachments []struct {
+			Filename string `json:"filename"`
+		} `json:"attachments"`
+	}
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		t.Fatalf("parse posted payload: %v", err)
+	}
+	if len(parsed.Blocks) != 0 {
+		t.Fatalf("terminal result has no text, got blocks %+v", parsed.Blocks)
+	}
+	if len(parsed.Attachments) != 1 || parsed.Attachments[0].Filename != "report.csv" {
+		t.Fatalf("expected terminal attachment in delivery, got %+v", parsed.Attachments)
+	}
+	var commentary int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM thread_events WHERE chat_id = $1::uuid AND payload::text LIKE '%intermediate commentary%'`,
+		*created.DeliveryChatID,
+	).Scan(&commentary); err != nil {
+		t.Fatalf("count commentary: %v", err)
+	}
+	if commentary != 0 {
+		t.Fatalf("delivery must not receive intermediate commentary, got %d", commentary)
 	}
 }
