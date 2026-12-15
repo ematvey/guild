@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyWorkProfiles, resetWorkProfiles } from "../thread/work-profiles-store";
-import type { AgentRoutine } from "./agents-api";
+import type { AgentRoutine, AgentRun } from "./agents-api";
 import { makeRoutine, makeRun } from "./test-fixtures";
 
 const chatsApi = vi.hoisted(() => ({
@@ -15,7 +15,7 @@ const agentsApi = vi.hoisted(() => ({
   createAgentThread: vi.fn(),
   deleteMemberRoutine: vi.fn(),
   getScheduledTaskDeliveryChat: vi.fn(),
-  listMemberRoutineRuns: vi.fn(async () => []),
+  listMemberRoutineRuns: vi.fn(async (): Promise<AgentRun[]> => []),
   listMemberRoutines: vi.fn(),
   listRoutineRuns: vi.fn(async () => []),
   listRoutines: vi.fn(async () => []),
