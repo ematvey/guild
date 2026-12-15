@@ -14869,15 +14869,10 @@ func TestAnswerQuestionDeliversAuthoritativePersistedAnswer(t *testing.T) {
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
 }
 
-func TestRoutineTurnEndedNotificationTargetsDeliveryThread(t *testing.T) {
-	type turnEndedEvent struct {
-		chatID string
-		title  string
-		failed bool
-	}
-	events := make(chan turnEndedEvent, 1)
-	f := setupRuntimeTest(t, runtime.WithTurnEndedHook(func(_ context.Context, _, _, chatID, title string, failed bool) {
-		events <- turnEndedEvent{chatID: chatID, title: title, failed: failed}
+func TestRoutineRunChatTurnEndedNotificationIsLeftToScheduler(t *testing.T) {
+	events := make(chan struct{}, 1)
+	f := setupRuntimeTest(t, runtime.WithTurnEndedHook(func(_ context.Context, _, _, _, _ string, _ bool) {
+		events <- struct{}{}
 	}))
 	ctx := context.Background()
 
@@ -14914,18 +14909,9 @@ func TestRoutineTurnEndedNotificationTargetsDeliveryThread(t *testing.T) {
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, runChat.ID, "completed")
 
 	select {
-	case ev := <-events:
-		if ev.chatID != delivery.ID {
-			t.Fatalf("notification chatID = %q, want delivery chat %q", ev.chatID, delivery.ID)
-		}
-		if ev.title != deliveryTitle {
-			t.Fatalf("notification title = %q, want %q", ev.title, deliveryTitle)
-		}
-		if ev.failed {
-			t.Fatal("expected successful notification")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for turn-ended notification")
+	case <-events:
+		t.Fatal("runtime must not emit a completion notification for a routine run chat; the scheduler emits it after delivery commits")
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 

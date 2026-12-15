@@ -2842,22 +2842,13 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 			r.maybeNameThread(cmd)
 		})
 	}
-	if r.onTurnEnded != nil {
-		notifyChatID := cmd.ChatID
+	if r.onTurnEnded != nil && binding.Type != "routine" {
 		title := ""
 		if binding.Title != nil {
 			title = *binding.Title
 		}
-		if binding.Type == "routine" && binding.ParentChatID != nil {
-			if parentID := strings.TrimSpace(*binding.ParentChatID); parentID != "" {
-				notifyChatID = parentID
-				if parent, perr := r.store.GetChatBinding(r.ctx, parentID); perr == nil && parent != nil && parent.Title != nil && strings.TrimSpace(*parent.Title) != "" {
-					title = *parent.Title
-				}
-			}
-		}
 		r.spawn(func() {
-			r.onTurnEnded(r.ctx, cmd.OrgID, cmd.UserID, notifyChatID, title, outcome.Failed)
+			r.onTurnEnded(r.ctx, cmd.OrgID, cmd.UserID, cmd.ChatID, title, outcome.Failed)
 		})
 	}
 }
