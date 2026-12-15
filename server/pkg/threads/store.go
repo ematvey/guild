@@ -154,7 +154,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at IS NOT NULL, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       COALESCE(at.type, CASE WHEN c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL THEN 'subagent' ELSE 'user' END),
+		       c.type,
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at),
 		       EXISTS (
 		         SELECT 1 FROM thread_events e
@@ -165,7 +165,6 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
-		LEFT JOIN agent_threads at ON at.chat_id = c.id
 		WHERE c.id = $1 AND c.org_id = $2 %s
 	`, chatBlockedSQL, deletedClause)
 
@@ -209,7 +208,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
 		       c.pinned_at IS NOT NULL, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
-		       COALESCE(at.type, 'user'),
+		       c.type,
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity,
 		       EXISTS (
 		         SELECT 1 FROM thread_events e
@@ -220,12 +219,11 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
-		LEFT JOIN agent_threads at ON at.chat_id = c.id
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
 		  AND c.internal = FALSE
+		  AND c.type = 'user'
 		  AND %s
-		  AND (at.type IS NULL OR at.type = 'user')
 		  AND c.parent_chat_id IS NULL
 		  AND c.subagent_run_id IS NULL
 		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pin_rank ASC NULLS FIRST, c.pinned_at DESC, last_activity DESC

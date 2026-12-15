@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyWorkProfiles, resetWorkProfiles } from "../thread/work-profiles-store";
-import type { AgentRoutine } from "./agents-api";
-import { makeRoutine } from "./test-fixtures";
+import type { AgentRoutine, AgentRun } from "./agents-api";
+import { makeRoutine, makeRun } from "./test-fixtures";
 
 const chatsApi = vi.hoisted(() => ({
   createChat: vi.fn(),
@@ -15,7 +15,7 @@ const agentsApi = vi.hoisted(() => ({
   createAgentThread: vi.fn(),
   deleteMemberRoutine: vi.fn(),
   getScheduledTaskDeliveryChat: vi.fn(),
-  listMemberRoutineRuns: vi.fn(async () => []),
+  listMemberRoutineRuns: vi.fn(async (): Promise<AgentRun[]> => []),
   listMemberRoutines: vi.fn(),
   listRoutineRuns: vi.fn(async () => []),
   listRoutines: vi.fn(async () => []),
@@ -209,5 +209,61 @@ describe("AgentRoutinesPage (member-owned)", () => {
 
     await screen.findByText("Morning digest");
     expect(screen.queryByRole("combobox", { name: "Task profile" })).toBeNull();
+  });
+
+  it("opens the internal run thread from a routine run row and detail", async () => {
+    applyRoutineList([
+      makeRoutine({
+        id: "rt-1",
+        name: "Morning digest",
+        owner_user_id: "u1",
+        enabled: true,
+        delivery_chat_id: "delivery-chat-1",
+      }),
+    ]);
+    agentsApi.listMemberRoutineRuns.mockResolvedValue([
+      makeRun({
+        id: "run-1",
+        routine_id: "rt-1",
+        chat_id: "run-chat-1",
+        status: "succeeded",
+        summary: "Digest sent",
+      }),
+    ]);
+    const onOpenChat = vi.fn();
+
+    const { unmount } = render(
+      <AgentRoutinesPage
+        agentId="personal"
+        routineId="rt-1"
+        memberOwned
+        canManage
+        onNavigate={vi.fn()}
+        onOpenChat={onOpenChat}
+      />,
+    );
+
+    await screen.findByText("Digest sent");
+    fireEvent.click(screen.getByTitle("Open run thread"));
+    expect(onOpenChat).toHaveBeenCalledWith("run-chat-1");
+    expect(onOpenChat).not.toHaveBeenCalledWith("delivery-chat-1");
+    onOpenChat.mockClear();
+    unmount();
+
+    render(
+      <AgentRoutinesPage
+        agentId="personal"
+        routineId="rt-1"
+        routineRunId="run-1"
+        memberOwned
+        canManage
+        onNavigate={vi.fn()}
+        onOpenChat={onOpenChat}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Open run thread" });
+    fireEvent.click(screen.getByRole("button", { name: "Open run thread" }));
+    expect(onOpenChat).toHaveBeenCalledWith("run-chat-1");
   });
 });

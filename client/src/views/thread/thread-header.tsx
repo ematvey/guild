@@ -42,7 +42,7 @@ export function ThreadHeader({
   onOpenDevices,
   onOpenProject,
   childTree,
-  isSubagent,
+  isChildThread,
   showMenu,
   foreign,
   archived,
@@ -63,7 +63,7 @@ export function ThreadHeader({
   onOpenDevices?: () => void;
   onOpenProject?: (id: string) => void;
   childTree: ChatTree | null;
-  isSubagent: boolean;
+  isChildThread: boolean;
   /** The chat menu: a user thread that still exists. */
   showMenu: boolean;
   /** Another member's chat: every write is the owner's. */
@@ -104,7 +104,7 @@ export function ThreadHeader({
           <Menu />
         </Button>
       )}
-      {isSubagent && childTree?.parent ? (
+      {isChildThread && childTree?.parent ? (
         <ChildThreadHeader tree={childTree} onBack={onOpenChat} />
       ) : (
         <div className="flex min-w-0 items-center gap-2">

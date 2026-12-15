@@ -212,8 +212,22 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	if st != http.StatusOK {
 		t.Fatalf("GET /routines/%s/runs failed: %d %v", routineID, st, runsResp1)
 	}
-	if runsList, _ := runsResp1["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
+	runsList1, _ := runsResp1["runs"].([]any)
+	if len(runsList1) == 0 || runsList1[0].(map[string]any)["status"] != "succeeded" {
 		t.Fatalf("expected first RunNow settled succeeded, got %v", runsResp1)
+	}
+	var run1ChatID string
+	if err := pool.QueryRow(ctx,
+		`SELECT COALESCE(run_chat_id::text, '') FROM routine_occurrences WHERE id = $1::uuid`,
+		occID1,
+	).Scan(&run1ChatID); err != nil {
+		t.Fatalf("query occurrence run chat for %s: %v", occID1, err)
+	}
+	if !crypto.IsUUID(run1ChatID) || run1ChatID == personalChatID {
+		t.Fatalf("expected separate internal run chat for occ %s, got %q (delivery %q)", occID1, run1ChatID, personalChatID)
+	}
+	if got := runsList1[0].(map[string]any)["chat_id"]; got != run1ChatID {
+		t.Fatalf("expected run history chat_id=%q, got %v", run1ChatID, got)
 	}
 	var cmd1Status, cmd1ChatID, cmd1ProfileID string
 	if err := pool.QueryRow(ctx,
@@ -222,9 +236,9 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	).Scan(&cmd1Status, &cmd1ChatID, &cmd1ProfileID); err != nil {
 		t.Fatalf("expected durable turn_commands row with id == occurrence_id (%s): %v", occID1, err)
 	}
-	if cmd1Status != "completed" || cmd1ChatID != personalChatID || cmd1ProfileID != routineProfileID {
-		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q profile=%q (want %q)",
-			occID1, cmd1Status, cmd1ChatID, cmd1ProfileID, routineProfileID)
+	if cmd1Status != "completed" || cmd1ChatID != run1ChatID || cmd1ProfileID != routineProfileID {
+		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q profile=%q (want chat %q, profile %q)",
+			occID1, cmd1Status, cmd1ChatID, cmd1ProfileID, run1ChatID, routineProfileID)
 	}
 
 	turnMu.Lock()
@@ -273,19 +287,19 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 			personalProfileID, personalActorUID, personalActorName, boundProfile, boundUID, boundName)
 	}
 
-	// Verify agent_runs attributes the Routine Run to routineProfileID and delivery personalChatID.
-	var run1ProfileID, run1ChatID string
+	// Verify agent_runs attributes the Routine Run to routineProfileID and the internal run chat.
+	var run1ProfileID, run1RunChatID string
 	if err := pool.QueryRow(ctx,
 		`SELECT COALESCE(profile_id::text, ''), chat_id::text FROM agent_runs WHERE id = $1::uuid`,
 		occID1,
-	).Scan(&run1ProfileID, &run1ChatID); err != nil {
+	).Scan(&run1ProfileID, &run1RunChatID); err != nil {
 		t.Fatalf("query agent_runs for %s: %v", occID1, err)
 	}
 	if run1ProfileID != routineProfileID {
 		t.Fatalf("expected agent_runs.profile_id=%q for routine run, got %q", routineProfileID, run1ProfileID)
 	}
-	if run1ChatID != personalChatID {
-		t.Fatalf("expected agent_runs.chat_id=%q, got %q", personalChatID, run1ChatID)
+	if run1RunChatID != run1ChatID {
+		t.Fatalf("expected agent_runs.chat_id=%q, got %q", run1ChatID, run1RunChatID)
 	}
 
 	// 2. Archive the delivery Thread and trigger RunNow again -> Routine must create & persist
@@ -321,6 +335,16 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	if runsList, _ := runsResp2["runs"].([]any); len(runsList) == 0 || runsList[0].(map[string]any)["status"] != "succeeded" {
 		t.Fatalf("expected second RunNow settled succeeded, got %v", runsResp2)
 	}
+	var run2ChatID string
+	if err := pool.QueryRow(ctx,
+		`SELECT COALESCE(run_chat_id::text, '') FROM routine_occurrences WHERE id = $1::uuid`,
+		occID2,
+	).Scan(&run2ChatID); err != nil {
+		t.Fatalf("query occurrence run chat for %s: %v", occID2, err)
+	}
+	if !crypto.IsUUID(run2ChatID) || run2ChatID == replacementChatID {
+		t.Fatalf("expected separate internal run chat for occ %s, got %q (delivery %q)", occID2, run2ChatID, replacementChatID)
+	}
 	var cmd2Status, cmd2ChatID, cmd2ProfileID string
 	if err := pool.QueryRow(ctx,
 		`SELECT status, chat_id::text, COALESCE(profile_id::text, '') FROM turn_commands WHERE id = $1::uuid`,
@@ -328,8 +352,9 @@ func TestRoutineExecutesAgainstConfiguredRoutineAgentAndReplacesArchivedDelivery
 	).Scan(&cmd2Status, &cmd2ChatID, &cmd2ProfileID); err != nil {
 		t.Fatalf("expected durable turn_commands row with id == occurrence_id (%s): %v", occID2, err)
 	}
-	if cmd2Status != "completed" || cmd2ChatID != replacementChatID || cmd2ProfileID != routineProfileID {
-		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q profile=%q", occID2, cmd2Status, cmd2ChatID, cmd2ProfileID)
+	if cmd2Status != "completed" || cmd2ChatID != run2ChatID || cmd2ProfileID != routineProfileID {
+		t.Fatalf("unexpected linked turn_commands row for occ %s: status=%q chat=%q profile=%q (want chat %q, profile %q)",
+			occID2, cmd2Status, cmd2ChatID, cmd2ProfileID, run2ChatID, routineProfileID)
 	}
 
 	// Verify agent_routines persisted the replacement delivery_chat_id.
@@ -690,8 +715,8 @@ func TestRoutineCommandScopedSessionAuthenticatesGuildToolsAndPersonalMCP(t *tes
 	if gotProbe.historyStatus != http.StatusOK {
 		t.Fatalf("in-flight guild-tools thread_history status=%d want 200 (body=%s)", gotProbe.historyStatus, gotProbe.historyBody)
 	}
-	if !strings.Contains(gotProbe.historyBody, historyNote) {
-		t.Fatalf("expected in-flight thread_history to contain %q, got %s", historyNote, gotProbe.historyBody)
+	if !strings.Contains(gotProbe.historyBody, "Review Thread history and summarize overnight notes.") {
+		t.Fatalf("expected in-flight thread_history to contain the routine prompt, got %s", gotProbe.historyBody)
 	}
 	if gotProbe.skillStatus != http.StatusOK {
 		t.Fatalf("in-flight guild-tools skill_search status=%d want 200 (body=%s)", gotProbe.skillStatus, gotProbe.skillBody)

@@ -162,7 +162,7 @@ const conversationSelectExpr = `
 	       ) AS thread_id,
 	       COALESCE(
 	         xt.type,
-	         CASE WHEN c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL THEN 'subagent' ELSE NULL END
+	         CASE WHEN c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL THEN c.type ELSE NULL END
 	       ) AS thread_type,
 	       xt.parent_thread_id::text,
 	       COALESCE(pt.chat_id::text, pc.id::text) AS parent_chat_id,

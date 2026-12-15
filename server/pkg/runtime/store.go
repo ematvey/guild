@@ -1774,7 +1774,7 @@ func (s *Store) ListIdlePersistentChatActors(ctx context.Context) ([]IdlePersist
 func (s *Store) GetChatBinding(ctx context.Context, chatID string) (*ChatBinding, error) {
 	var b ChatBinding
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, user_id::text, title,
+		SELECT id::text, org_id::text, user_id::text, type, title,
 		       profile_id::text, active_actor_uid, active_actor_name,
 		       parent_chat_id::text, subagent_run_id::text,
 		       project_id::text, machine_id, machine_label,
@@ -1782,7 +1782,7 @@ func (s *Store) GetChatBinding(ctx context.Context, chatID string) (*ChatBinding
 		FROM chats
 		WHERE id = $1::uuid
 	`, chatID).Scan(
-		&b.ChatID, &b.OrgID, &b.UserID, &b.Title,
+		&b.ChatID, &b.OrgID, &b.UserID, &b.Type, &b.Title,
 		&b.ProfileID, &b.ActiveActorUID, &b.ActiveActorName,
 		&b.ParentChatID, &b.SubagentRunID,
 		&b.ProjectID, &b.MachineID, &b.MachineLabel,
@@ -1840,8 +1840,8 @@ func (s *Store) CreateChildChat(ctx context.Context, orgID, userID, parentChatID
 		titlePtr = &t
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid)
+		INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, type)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid, 'subagent')
 	`, childID, orgID, userID, titlePtr, profPtr, parentChatID, subagentRunID)
 	if err != nil {
 		return "", err

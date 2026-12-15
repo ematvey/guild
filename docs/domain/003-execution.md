@@ -79,9 +79,11 @@ Routines are Member-owned recurring cron schedules managed through `/api/v1/rout
 
 Guild's durable Routine scheduler claims due occurrences in PostgreSQL using `FOR UPDATE SKIP LOCKED`, verifies the Routine owner's current live roles against the resolved Routine Profile's `allowed_roles`, and dispatches each occurrence once under a stable occurrence ID through Guild Runtime:
 
-- **Delivery:** Output delivers directly into the Routine's linked Guild Thread (or a new Thread when configured) and records a Run and Occurrence in PostgreSQL.
+- **Run Threads:** Each occurrence runs in its own internal child Thread of the delivery Thread. The Run transcript, prompt and tool steps stay in that run Thread. The Member opens it from Run history; it stays out of the sidebar and Activity.
+- **Delivery:** On success the run Thread's final text blocks post as one assistant message into the Routine's linked Guild Thread (or a new Thread when configured). The delivery Thread links to its latest run Thread through `chats.parent_chat_id` and `chats.type = 'routine'`.
 - **Failure notice and auto-pause:** A terminal failure records the failed Run and posts one failure notice in the delivery Thread. Three consecutive failed scheduled runs automatically pause the Routine until the Member resumes it.
 - **Manual execution:** `POST /api/v1/routines/:id/run` creates an immediate occurrence using the same execution and delivery pipeline.
+- **Run Thread relation:** `chats.type` is `user`, `subagent` or `routine`. Routine run chats have `type = 'routine'`, `internal = true` and `parent_chat_id` set to the delivery Thread. Routine run Threads from the agent runtime keep this same relation.
 
 ## Memory and Files
 
