@@ -29,14 +29,13 @@ import (
 )
 
 const (
-	defaultHarnessID          = "general"
-	defaultContextWindow      = int32(128000)
-	guildInstructionsToken    = "{{GUILD_INSTRUCTIONS}}"
-	maxAgenticSteps                = 32
-	maxToolResultSummaryBytes      = 16 * 1024
-	maxAttachmentFetchBytes        = 8 * 1024 * 1024
-	maxTextAttachmentBytes         = 128 * 1024
-	defaultMaxCompletedTurnsInMem  = 16
+	defaultHarnessID              = "general"
+	defaultContextWindow          = int32(128000)
+	guildInstructionsToken        = "{{GUILD_INSTRUCTIONS}}"
+	maxToolResultSummaryBytes     = 16 * 1024
+	maxAttachmentFetchBytes       = 8 * 1024 * 1024
+	maxTextAttachmentBytes        = 128 * 1024
+	defaultMaxCompletedTurnsInMem = 16
 )
 
 // ServerConfig configures a HarnessServer instance.
@@ -134,9 +133,9 @@ func NewHarnessServer(cfg ServerConfig) *HarnessServer {
 		defaultContextWindow:      cfg.DefaultContextWindow,
 		maxCompletedTurnsInMemory: maxCompletedInMem,
 		authHeader:                cfg.AuthHeader,
-		store:                NewSessionStore(cfg.DataDir),
-		llm:                  NewLLMClient(cfg.AuthHeader),
-		mcp:                  NewMCPBridge(cfg.AuthHeader, deferThreshold, cfg.Logger),
+		store:                     NewSessionStore(cfg.DataDir),
+		llm:                       NewLLMClient(cfg.AuthHeader),
+		mcp:                       NewMCPBridge(cfg.AuthHeader, deferThreshold, cfg.Logger),
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
@@ -1142,7 +1141,7 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 		}})
 	}
 
-	for step := 0; step < maxAgenticSteps; step++ {
+	for step := 1; ; step++ {
 		if turn.cancelled.Load() || turnCtx.Err() != nil {
 			emitCancel()
 			return
@@ -1204,7 +1203,7 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 			},
 		}})
 
-		partID := fmt.Sprintf("step-%d", step+1)
+		partID := fmt.Sprintf("step-%d", step)
 		var streamedText, streamedThinking bool
 		tools := s.buildToolDefs(subagentsEnabled, uploadEnabled)
 
@@ -1411,15 +1410,6 @@ func (s *HarnessServer) executeTurn(turn *turnExecution, start *harnesspb.StartT
 
 		_ = s.commitHistory(history, lastOccupied, false)
 	}
-
-	s.commitHistory(history, lastOccupied, false)
-	turn.emit(&harnesspb.ServerFrame{Event: &harnesspb.ServerFrame_TurnCompleted{
-		TurnCompleted: &harnesspb.TurnCompleted{
-			Status:       harnesspb.TurnStatus_TURN_STATUS_FAILED,
-			ErrorCode:    "max_steps_exceeded",
-			ErrorMessage: fmt.Sprintf("turn exceeded maximum of %d tool steps", maxAgenticSteps),
-		},
-	}})
 }
 
 func appendCancelledToolResults(history []ChatMessage, remaining []LLMToolCall) []ChatMessage {

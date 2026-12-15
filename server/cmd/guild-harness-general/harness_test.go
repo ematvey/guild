@@ -652,14 +652,14 @@ func TestMultiTurnStreamingMCPAndInstructions(t *testing.T) {
 	assertMonotonicSeq(t, frames, 0)
 
 	var (
-		gotThinking     strings.Builder
-		gotText         strings.Builder
-		stepCommitSeq   uint64
-		toolStartedSeq  uint64
-		toolCompleted   *harnesspb.ToolCallCompleted
-		usageReports    int
-		occupancies     []*harnesspb.ContextOccupancy
-		completed       *harnesspb.TurnCompleted
+		gotThinking    strings.Builder
+		gotText        strings.Builder
+		stepCommitSeq  uint64
+		toolStartedSeq uint64
+		toolCompleted  *harnesspb.ToolCallCompleted
+		usageReports   int
+		occupancies    []*harnesspb.ContextOccupancy
+		completed      *harnesspb.TurnCompleted
 	)
 	for _, f := range frames {
 		switch e := f.GetEvent().(type) {
@@ -2485,11 +2485,11 @@ func TestSandboxListFilesAndSearchFiles(t *testing.T) {
 
 	// Seed files including .git and node_modules which must be skipped.
 	files := map[string]string{
-		"a.py":                       "def compute():\n    return 'NEEDLE_PY'\n",
-		"sub/b.go":                   "package sub\n// NEEDLE_GO here\n",
-		"sub/deep/c/d.txt":           "deep NEEDLE_DEEP\n",
-		".git/config":                "NEEDLE_GIT should be skipped\n",
-		"node_modules/pkg/index.js":  "NEEDLE_NM should be skipped\n",
+		"a.py":                      "def compute():\n    return 'NEEDLE_PY'\n",
+		"sub/b.go":                  "package sub\n// NEEDLE_GO here\n",
+		"sub/deep/c/d.txt":          "deep NEEDLE_DEEP\n",
+		".git/config":               "NEEDLE_GIT should be skipped\n",
+		"node_modules/pkg/index.js": "NEEDLE_NM should be skipped\n",
 	}
 	for rel, content := range files {
 		full := filepath.Join(srv.workspaceDir, rel)
@@ -2746,6 +2746,80 @@ func TestSandboxToolsEndToEndRunTurn(t *testing.T) {
 	}
 	if completed == nil || completed.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || completed.GetFinalText() != "The script computed result=42." {
 		t.Fatalf("unexpected completion: %+v", completed)
+	}
+}
+
+func TestTurnRunsPastFormerToolStepLimit(t *testing.T) {
+	const toolSteps = 35
+	handlers := make([]mockLLMHandler, 0, toolSteps+1)
+	for i := 0; i < toolSteps; i++ {
+		callID := fmt.Sprintf("call-list-%d", i+1)
+		handlers = append(handlers, sseToolCallResponse("test-model", "", "", []LLMToolCall{{
+			ID:   callID,
+			Type: "function",
+			Function: LLMFunctionCall{
+				Name:      "list_files",
+				Arguments: `{}`,
+			},
+		}}, 50, 10))
+	}
+	handlers = append(handlers, sseTextResponse("test-model", "", "Finished after many tool steps.", 50, 10, 0))
+	llm := newMockLLMServer(t, handlers...)
+
+	env := startTestHarness(t, "", 128000)
+	defer env.close()
+	ctx := context.Background()
+	if _, err := env.client.ConfigureSession(ctx, &harnesspb.ConfigureSessionRequest{
+		SessionId:        "sess-many-steps",
+		BaseSystemPrompt: "You are a coding assistant.",
+		ModelRoute:       "test-model",
+		GatewayBaseUrl:   llm.srv.URL + "/v1",
+	}); err != nil {
+		t.Fatalf("ConfigureSession: %v", err)
+	}
+
+	stream, err := env.client.RunTurn(ctx)
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if err := stream.Send(&harnesspb.ClientFrame{
+		Frame: &harnesspb.ClientFrame_StartTurn{
+			StartTurn: &harnesspb.StartTurn{
+				TurnId:   "turn-many-steps",
+				UserText: "Keep listing files until done.",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("send StartTurn: %v", err)
+	}
+	_ = stream.CloseSend()
+
+	var completed *harnesspb.TurnCompleted
+	var completedTools int
+	for {
+		f, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("recv: %v", err)
+		}
+		if e := f.GetToolCallCompleted(); e != nil && !e.GetIsError() {
+			completedTools++
+		}
+		if c := f.GetTurnCompleted(); c != nil {
+			completed = c
+		}
+	}
+
+	if completed == nil || completed.GetStatus() != harnesspb.TurnStatus_TURN_STATUS_COMPLETED || completed.GetFinalText() != "Finished after many tool steps." {
+		t.Fatalf("unexpected completion: %+v", completed)
+	}
+	if completedTools != toolSteps {
+		t.Fatalf("expected %d completed tool calls, got %d", toolSteps, completedTools)
+	}
+	if calls := llm.getCalls(); len(calls) != toolSteps+1 {
+		t.Fatalf("expected %d LLM calls, got %d", toolSteps+1, len(calls))
 	}
 }
 
