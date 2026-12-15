@@ -215,16 +215,28 @@ stacks. Signing and packaging do not publish to a Guild database.
 
 ### Pairing a deployment with a desktop release
 
-Publish the signed desktop release, then deploy the server image built from the
-same source commit and stamped with the same version. Configure the server's
-public release source with `GUILD_RELEASE_REPOSITORY`. Guild serves the exact
+This procedure is mandatory. Never deploy a server to production without a
+matching signed desktop release.
+
+1. Publish the stable signed desktop release for all four platforms.
+2. Read the exact source commit and version from `release.json`.
+3. Build the server, gateway, and harness images from that commit. Stamp the
+   server with that same stable version.
+4. Configure `GUILD_RELEASE_REPOSITORY` and deploy the images.
+5. Verify `/api/v1/health` reports the stable version and commit.
+6. Verify `/api/v1/updates/latest.json` returns `200` with that version, commit,
+   and signed download URLs for all four platforms.
+
+A missing, incomplete, or non-matching release returns `204`. A `204` blocks
+production deployment and requires rollback. Do not use a branch commit, a
+preview version, or a local image for production. Guild serves the exact
 matching tag automatically.
 
 For a develop preview, put a pending pin on the release before rolling the
 server. Roll out the image through Helm and confirm the running version and
 commit at `/api/v1/health`. Check that `/api/v1/updates/latest.json` reports
-that same version with signed download URLs for all four platforms. A missing
-or incomplete release yields HTTP 204 until the server can verify it.
+that same version with signed download URLs for all four platforms. A preview
+is for development and is not a production release.
 
 ```bash
 node scripts/release.mjs pin "$installation" "client-v$version" --pending

@@ -68,6 +68,13 @@ only what the repo cannot tell you.
   release, publish a prerelease from the working branch, approve it on the dev
   stack, and verify all four platforms in its updater manifest
   (`docs/clients.md` §4).
+- **A production server always has a matching desktop release.** Publish the
+  stable signed desktop release first for all four platforms. Build the server
+  from the exact source commit in its `release.json`, with the same stable
+  version. Do not deploy a branch commit, a preview stamp, or a local image to
+  production. Before opening traffic, verify `/api/v1/health` and
+  `/api/v1/updates/latest.json` report that version, commit, and four platforms.
+  A `204` response is a missing release and blocks production deployment.
 - **Title stable release PRs `Release X.Y.Z`.** Use the intended stable
   version. The master release workflow reads and validates the merged PR title.
 - **Committed versions change only in the master release workflow.**
@@ -92,7 +99,8 @@ only what the repo cannot tell you.
   worktree has no leftover edits from the task and preserve other work.
 - **Never touch prod while developing.** Use the dev installation
   and its release registry for development. Deploy or release to prod only
-  when the user explicitly requests it.
+  when the user explicitly requests it. A production deployment also requires
+  the matching published stable desktop release and exact source commit.
 - **Type sizes come from the theme scale.** `packages/ui/src/theme.css`
   declares the only steps (`text-3xs` … `text-2xl`). Views use those names;
   no raw `text-[Npx]`/`text-[Nrem]` sizes. Resize text by editing the token.
