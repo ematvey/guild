@@ -87,6 +87,10 @@ only what the repo cannot tell you.
   `verify/roundN` worktrees, merged `--no-ff`; branches and worktrees are
   retired after merge, and orchestrator prompt/report files stay out of the
   repo root (reports live in git history).
+- **Every change reaches `develop` and `master` through a pull request.**
+  Commit on a task branch, push it, and merge it with a PR. Never commit or
+  merge directly on `develop` or `master`. After the PR merges, update the
+  local branch from `origin`.
 - **Sessions run this repo concurrently.** Check `git log` / `git status`
   for fresh commits before and after editing; pull/rebase rather than
   clobber.
