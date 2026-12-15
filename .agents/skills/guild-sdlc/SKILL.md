@@ -1,0 +1,100 @@
+---
+name: guild-sdlc
+description: Follow the Guild repository software delivery workflow. Use for every Guild change that needs a branch, commit, pull request, review, merge, branch sync, or worktree cleanup. Use when the user asks to push, merge, fix, or ship code and expects pull-request discipline.
+---
+
+# Guild SDLC
+
+Every change reaches `develop` and `master` through a pull request. Do not
+commit or merge directly on `develop` or `master`.
+
+## 1. Choose a task worktree
+
+Read `AGENTS.md` and the relevant docs before editing.
+
+Check concurrent work first:
+
+```bash
+git fetch origin
+git worktree list
+git status --short --branch
+git log --oneline -5
+```
+
+Create the task branch in an isolated worktree from the intended base, usually
+`origin/develop`:
+
+```bash
+git worktree add -b <task-branch> <worktree-path> origin/develop
+cd <worktree-path>
+```
+
+If the task already has a worktree, use it. Edit, test, and commit there. If
+the base changes, move the task branch onto the new base. Preserve other
+sessions' work in the starting worktree.
+
+## 2. Make and verify the change
+
+Keep the change inside the relevant domain concept. Update its domain document
+in the same commit when a rule or concept changes.
+
+Use the project checks:
+
+- Run the smallest relevant test first.
+- Run the broader check suite when the change touches shared behavior.
+- Check `git diff` for personal identifiers, installation details, and stale
+  or historical wording in documents and comments.
+- Do not commit credentials, hostnames, addresses, or deployment values of a
+  particular installation.
+
+Commit on the task branch with a clear message.
+
+## 3. Open a pull request
+
+Push the task branch and open a PR to `develop`:
+
+```bash
+git push -u origin <task-branch>
+gh pr create --base develop --head <task-branch> --title "<title>" --body "<body>"
+```
+
+The PR body states the change, its verification, and any unsupported edge.
+
+## 4. Wait for checks and review
+
+Wait for all required checks and the Codex review comment. Read every finding.
+Fix real issues on the task branch, push, and wait again. Do not merge while a
+required check is pending or failing.
+
+Merge through the PR only:
+
+```bash
+gh pr merge <number> --merge
+```
+
+Record the merge commit. Verify that the PR state is `MERGED`.
+
+## 5. Sync local branches
+
+After merge, update local `develop` from `origin/develop`.
+
+Enter the worktree that checks out local `develop`. Check its branch and
+working tree before a hard reset. Inspect local commits that are not on origin.
+Preserve them on a named branch so another session can recover them.
+
+```bash
+cd <develop-worktree>
+git status --short --branch
+git fetch origin
+git branch -f preserve/local-develop-<shortsha> <sha>
+git reset --hard origin/develop
+```
+
+Use the same PR rule for `master`. Stable releases use the `guild-release`
+skill. Development deployments use the `guild-dev-deploy` skill.
+
+## 6. Retire the task branch
+
+Remove the worktree only after the branch is merged and the worktree is clean.
+Remove temporary files and symlinks that you created. Keep other worktrees and
+untracked user files intact.
