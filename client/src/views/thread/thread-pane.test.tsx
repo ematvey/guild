@@ -37,7 +37,14 @@ const blocks: RenderBlock[] = [
 
 function render(
   busy: boolean,
-  opts?: { blocks?: RenderBlock[]; hasMore?: boolean; phase?: TurnPhase | null; phaseStartedAt?: number | null },
+  opts?: {
+    blocks?: RenderBlock[];
+    hasMore?: boolean;
+    phase?: TurnPhase | null;
+    phaseStartedAt?: number | null;
+    originLink?: { chat_id: string; title: string } | null;
+    originAsThreadLink?: boolean;
+  },
 ): string {
   return renderToStaticMarkup(
     <ThreadPane
@@ -54,7 +61,8 @@ function render(
       phaseStartedAt={opts?.phaseStartedAt ?? null}
       stopping={{}}
       subagentNodes={[]}
-      originLink={null}
+      originLink={opts?.originLink ?? null}
+      originAsThreadLink={opts?.originAsThreadLink ?? false}
       onOpenChat={() => {}}
       onOpenChildChat={() => {}}
       scroll={{
@@ -133,4 +141,21 @@ it("wraps markdown tables inside a horizontal scroll container with cell-code wr
   expect(html).toContain('class="my-2 w-full max-w-full overflow-x-auto"><table>');
   expect(html).toContain("[&amp;_td_code]:[overflow-wrap:anywhere]");
   expect(html).not.toContain("[&amp;_table]:block");
+});
+
+describe("ThreadPane routine origin link", () => {
+  it("renders a delivery thread's latest run as a thread-level link, not under the first message", () => {
+    const posted: RenderBlock[] = [
+      blocks[0]!,
+      { kind: "text", text: "routine result", key: "r1", ts: "2026-10-15T12:00:01.000Z", posted: true },
+    ];
+    const html = render(false, {
+      blocks: posted,
+      originLink: { chat_id: "run-chat", title: "Morning digest — 2026-10-15T12:00:00Z" },
+      originAsThreadLink: true,
+    });
+    expect(html).toContain("Latest routine run");
+    expect(html).toContain("Morning digest — 2026-10-15T12:00:00Z");
+    expect(html).not.toContain("Opened by the agent run");
+  });
 });

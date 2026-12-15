@@ -998,9 +998,9 @@ func (sc *Scheduler) ensureRunChat(ctx context.Context, r Routine, occ Occurrenc
 			return nil
 		}
 		tag, err := tx.Exec(ctx,
-			`INSERT INTO chats (id, org_id, user_id, title, internal, type, parent_chat_id, profile_id, project_id, machine_id, machine_label)
+			`INSERT INTO chats (id, org_id, user_id, title, internal, type, parent_chat_id, profile_id, project_id, machine_id, machine_label, approval)
 			 SELECT $1::uuid, $2::uuid, $3::uuid, $4, true, 'routine', dc.id,
-			        COALESCE($6::uuid, dc.profile_id), dc.project_id, dc.machine_id, dc.machine_label
+			        COALESCE($6::uuid, dc.profile_id), dc.project_id, dc.machine_id, dc.machine_label, dc.approval
 			   FROM chats dc
 			  WHERE dc.id = $5::uuid AND dc.org_id = $2::uuid AND dc.user_id = $3::uuid`,
 			newID, r.OrgID, r.OwnerUserID, title, deliveryChatID, r.ProfileID,

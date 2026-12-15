@@ -954,3 +954,72 @@ func TestRestoreRoutineThreadProvenanceScript(t *testing.T) {
 		t.Fatalf("routine B delivery_chat_id=%q, want nil", *deliveryB)
 	}
 }
+
+func TestMigration0174RepairsLegacyRoutineThreadsMissedByEarlier0172(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyPlatformMigrationsUpTo(ctx, pool, migrations.FS, "0171", nil); err != nil {
+		t.Fatalf("ApplyPlatformMigrationsUpTo(0171): %v", err)
+	}
+	if err := db.ApplyDurableMigrations(ctx, pool); err != nil {
+		t.Fatalf("ApplyDurableMigrations: %v", err)
+	}
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	// State left by the earlier accepted 0172 hash: its schema exists, but its
+	// data backfill missed whole-second titles.
+	mustExec(`ALTER TABLE chats ADD COLUMN type TEXT NOT NULL DEFAULT 'user'`)
+	mustExec(`ALTER TABLE chats ADD CONSTRAINT chats_type_check CHECK (type IN ('user', 'subagent', 'routine'))`)
+	mustExec(`ALTER TABLE routine_occurrences ADD COLUMN run_chat_id UUID REFERENCES chats(id) ON DELETE SET NULL`)
+	mustExec(`CREATE INDEX chats_routine_parent_idx ON chats (parent_chat_id, created_at DESC) WHERE type = 'routine'`)
+	mustExec(`INSERT INTO schema_history (name, content_hash)
+		VALUES ('0172_legacy_routine_threads', '88998d23f20e32f899e3a533b69d226c964c700fe00e5328aa58c4a8e848c541')`)
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	routineID := crypto.UUIDv7()
+	feedChat := crypto.UUIDv7()
+	wholeSecondRun := crypto.UUIDv7()
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Routine Repair Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type)
+		VALUES ($1, $2, 'dave@example.com', 'hash', 'member', 'oidc')`, userID, orgID)
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES
+		($1, $2, $3, 'Morning digest', false),
+		($4, $2, $3, 'Morning digest — 2026-10-25T11:20:00Z', false)`,
+		feedChat, orgID, userID, wholeSecondRun)
+	mustExec(`INSERT INTO agent_routines (id, org_id, owner_user_id, created_by_user_id, name, kind, schedule, timezone, prompt, delivery)
+		VALUES ($1, $2, $3, $3, 'Morning digest', 'cron', '0 9 * * *', 'UTC', 'Morning prompt', 'thread')`,
+		routineID, orgID, userID)
+	mustExec(`INSERT INTO agent_runs (id, user_id, thread_id, routine_id, trigger, status, tokens, chat_id, org_id)
+		VALUES ($1, $2, NULL, $3, 'routine', 'succeeded', 1, $4, $5)`,
+		crypto.UUIDv7(), userID, routineID, wholeSecondRun, orgID)
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations repeat: %v", err)
+	}
+
+	var gotType string
+	var internal bool
+	var parent *string
+	if err := pool.QueryRow(ctx, `SELECT type, internal, parent_chat_id::text FROM chats WHERE id = $1`, wholeSecondRun).Scan(&gotType, &internal, &parent); err != nil {
+		t.Fatalf("read repaired run chat: %v", err)
+	}
+	if gotType != "routine" || !internal || parent == nil || *parent != feedChat {
+		t.Fatalf("repaired run chat type=%q internal=%v parent=%v, want routine/true/%s", gotType, internal, parent, feedChat)
+	}
+	var delivery *string
+	if err := pool.QueryRow(ctx, `SELECT delivery_chat_id::text FROM agent_routines WHERE id = $1`, routineID).Scan(&delivery); err != nil {
+		t.Fatalf("read routine delivery: %v", err)
+	}
+	if delivery == nil || *delivery != feedChat {
+		t.Fatalf("routine delivery_chat_id=%v, want %s", delivery, feedChat)
+	}
+}

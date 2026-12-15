@@ -129,6 +129,7 @@ export function ThreadPane({
   stopping,
   subagentNodes,
   originLink,
+  originAsThreadLink = false,
   onOpenChat,
   onOpenChildChat,
   scroll,
@@ -151,6 +152,8 @@ export function ThreadPane({
   subagentNodes: ChatSubagentNode[];
   /** The run thread a delivered message came from. */
   originLink: { chat_id: string; title: string } | null;
+  /** Render a routine delivery Thread's origin as a thread-level latest-run link. */
+  originAsThreadLink?: boolean;
   onOpenChat: (chatId: string) => void;
   onOpenChildChat: (chatId: string) => void;
   scroll: ThreadPaneScroll;
@@ -265,7 +268,7 @@ export function ThreadPane({
             live={busy && i === displayEntries.length - 1}
             answer={answers.get(e.b.key) ?? null}
             showInterrupted={!busy}
-            origin={i === firstTextIndex ? originLink : null}
+            origin={!originAsThreadLink && i === firstTextIndex ? originLink : null}
             onOpenOrigin={onOpenChat}
           />
         ),
@@ -313,6 +316,19 @@ export function ThreadPane({
             className={`${CHAT_COLUMN_CLASS} space-y-6 px-4 pt-6 text-base text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
             style={{ paddingBottom: scroll.composerH + 48 }}
           >
+            {originLink && originAsThreadLink && (
+              <div className="flex justify-start">
+                <button
+                  type="button"
+                  onClick={() => onOpenChat(originLink.chat_id)}
+                  className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Latest routine run</span>
+                  <span className="max-w-56 truncate text-foreground">{originLink.title}</span>
+                </button>
+              </div>
+            )}
             {hasMore && (
               <div data-earlier-loader className="flex justify-center">
                 <Button
