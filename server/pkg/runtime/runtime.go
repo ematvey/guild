@@ -2643,7 +2643,11 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	var actorUID, actorName string
 	var restoredFromTranscript bool
 	if ephemeralRoutineActor {
-		actorUID, actorName, err = r.provisionEphemeralActor(turnCtx, binding, profile, harness, principal, "routine")
+		if binding.Type == "routine" {
+			actorUID, actorName, err = r.ensureRoutineActor(turnCtx, binding, profile, harness, principal)
+		} else {
+			actorUID, actorName, err = r.provisionEphemeralActor(turnCtx, binding, profile, harness, principal, "routine")
+		}
 	} else {
 		actorUID, actorName, restoredFromTranscript, err = r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
 	}
@@ -2839,12 +2843,21 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		})
 	}
 	if r.onTurnEnded != nil {
+		notifyChatID := cmd.ChatID
 		title := ""
 		if binding.Title != nil {
 			title = *binding.Title
 		}
+		if binding.Type == "routine" && binding.ParentChatID != nil {
+			if parentID := strings.TrimSpace(*binding.ParentChatID); parentID != "" {
+				notifyChatID = parentID
+				if parent, perr := r.store.GetChatBinding(r.ctx, parentID); perr == nil && parent != nil && parent.Title != nil && strings.TrimSpace(*parent.Title) != "" {
+					title = *parent.Title
+				}
+			}
+		}
 		r.spawn(func() {
-			r.onTurnEnded(r.ctx, cmd.OrgID, cmd.UserID, cmd.ChatID, title, outcome.Failed)
+			r.onTurnEnded(r.ctx, cmd.OrgID, cmd.UserID, notifyChatID, title, outcome.Failed)
 		})
 	}
 }
@@ -4046,6 +4059,78 @@ func (r *Runtime) ensureThreadActor(
 		}
 	}
 	return handle.UID, handle.Name, restored, nil
+}
+
+// ensureRoutineActor reuses the active routine Actor bound to a run Thread when a
+// recovered unfinished turn resumes it. If the bound Actor is missing, crashed past
+// recovery, or its provisioning configuration drifted, it revokes the stale binding
+// and provisions a fresh ephemeral routine Actor for the turn.
+func (r *Runtime) ensureRoutineActor(
+	ctx context.Context,
+	binding *ChatBinding,
+	profile *ProfileRow,
+	harness *HarnessRow,
+	principal PrincipalInfo,
+) (actorUID, actorName string, err error) {
+	atespace := r.cfg.Atespace
+	tmplSpec := r.buildTemplateSpec(harness, profile, false)
+	wantTemplateName := tmplSpec.TemplateName()
+	egressPolicy, err := r.buildEgressPolicy(profile)
+	if err != nil {
+		return "", "", fmt.Errorf("build egress policy: %w", err)
+	}
+	wantEgressHash := egressPolicyHash(egressPolicy)
+	allowlist, denylist := effectiveMCPToolPolicy(profile.MCPPolicy)
+
+	activeBinding, berr := r.store.GetActiveByChat(ctx, binding.ChatID)
+	if berr != nil {
+		return "", "", fmt.Errorf("load routine actor binding: %w", berr)
+	}
+	if activeBinding != nil {
+		existingUID := activeBinding.ActorUID
+		existingName := activeBinding.ActorName
+		info, gerr := r.subMgr.GetActor(ctx, atespace, existingName)
+		if gerr != nil && !isSubstrateNotFound(gerr) {
+			return "", "", fmt.Errorf("lookup existing routine actor %q: %w", existingName, gerr)
+		}
+		if gerr == nil && info != nil {
+			rolesMatch := true
+			if activeBinding.PrincipalKind != "human" || principal.PrincipalKind != "human" {
+				rolesMatch = activeBinding.PrincipalKind == principal.PrincipalKind &&
+					activeBinding.Role == principal.Role &&
+					slices.Equal(canonicalRoles(activeBinding.OIDCRoles), canonicalRoles(principal.OIDCRoles))
+			}
+			configMatches := info.TemplateName == wantTemplateName &&
+				activeBinding.ProfileID != nil && *activeBinding.ProfileID == profile.ID &&
+				activeBinding.EgressPolicyHash == wantEgressHash &&
+				slices.Equal(activeBinding.ToolAllowlist, allowlist) &&
+				slices.Equal(activeBinding.ToolDenylist, denylist) &&
+				rolesMatch
+			if configMatches {
+				switch info.State {
+				case ateapipb.ActorState_ACTOR_STATE_RUNNING:
+					return existingUID, existingName, nil
+				case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
+					if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+						return existingUID, existingName, nil
+					}
+				case ateapipb.ActorState_ACTOR_STATE_CRASHED:
+					r.logger.Warn("routine actor is crashed; attempting RevertActor + ResumeActor",
+						"chat_id", binding.ChatID, "actor", existingName, "crash", info.CrashMessage)
+					if revErr := r.subMgr.RevertActor(ctx, atespace, existingName); revErr == nil {
+						if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+							return existingUID, existingName, nil
+						}
+					}
+				}
+			}
+		}
+		_ = r.store.RevokeActorBinding(ctx, existingUID)
+		if gerr == nil && info != nil {
+			_ = r.subMgr.DeleteActor(ctx, atespace, existingName)
+		}
+	}
+	return r.provisionEphemeralActor(ctx, binding, profile, harness, principal, "routine")
 }
 
 // provisionEphemeralActor provisions a single-turn Substrate Actor scoped to binding.ChatID
