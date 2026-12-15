@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -38,6 +39,9 @@ func TestRoutineTaskRunnerRetriesTransientStatusReadErrorsUntilSuccess(t *testin
 		pollInterval:    5 * time.Millisecond,
 		maxErrorBackoff: 20 * time.Millisecond,
 		submitFn: func(_ context.Context, _, _, chatID string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+			if chatID != "run-chat-1" {
+				t.Errorf("submit chatID=%q, want run-chat-1", chatID)
+			}
 			return &threads.TurnCommand{
 				ID:     cmdID,
 				ChatID: chatID,
@@ -45,6 +49,9 @@ func TestRoutineTaskRunnerRetriesTransientStatusReadErrorsUntilSuccess(t *testin
 			}, nil
 		},
 		getCommandFn: func(_ context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+			if chatID != "run-chat-1" {
+				t.Errorf("get command chatID=%q, want run-chat-1", chatID)
+			}
 			n := readCalls.Add(1)
 			switch n {
 			case 1:
@@ -95,6 +102,7 @@ func TestRoutineTaskRunnerRetriesTransientStatusReadErrorsUntilSuccess(t *testin
 		RoutineID:      "routine-1",
 		OccurrenceID:   cmdID,
 		DeliveryChatID: "chat-1",
+		RunChatID:      "run-chat-1",
 		Prompt:         "Check daily status",
 	})
 	if err != nil {
@@ -150,9 +158,15 @@ func TestRoutineTaskRunnerFailsFastOnPermanentNotFoundErrors(t *testing.T) {
 				pollInterval:    5 * time.Millisecond,
 				maxErrorBackoff: 20 * time.Millisecond,
 				submitFn: func(_ context.Context, _, _, chatID string, _ threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+					if chatID != "chat-1" {
+						t.Errorf("fallback submit chatID=%q, want chat-1", chatID)
+					}
 					return &threads.TurnCommand{ID: cmdID, ChatID: chatID, Status: "pending"}, nil
 				},
-				getCommandFn: func(_ context.Context, _, _ string) (*threads.TurnCommand, error) {
+				getCommandFn: func(_ context.Context, _, chatID string) (*threads.TurnCommand, error) {
+					if chatID != "chat-1" {
+						t.Errorf("fallback get command chatID=%q, want chat-1", chatID)
+					}
 					readCalls.Add(1)
 					return tc.cur, tc.err
 				},
@@ -559,6 +573,9 @@ func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *te
 			return nil, errors.New("submit must never be called during WatchRoutineTask")
 		},
 		getCommandFn: func(_ context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+			if chatID != "run-chat-1" {
+				return nil, fmt.Errorf("unexpected command chat %q", chatID)
+			}
 			st := "running"
 			if stopped.Load() {
 				st = "cancelled"
@@ -582,6 +599,7 @@ func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *te
 		RoutineID:      "routine-1",
 		OccurrenceID:   cmdID,
 		DeliveryChatID: "chat-1",
+		RunChatID:      "run-chat-1",
 	}, cmdID)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded error, got err=%v res=%+v", err, res)
@@ -591,5 +609,90 @@ func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *te
 	}
 	if stopCalls.Load() == 0 {
 		t.Fatal("expected stopFn to be called when recovered WatchRoutineTask deadline expired")
+	}
+}
+
+func TestChatTreeUsesTypedRelationsAndLatestRoutineRunOrigin(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	deliveryID := crypto.UUIDv7()
+	oldRunID := crypto.UUIDv7()
+	latestRunID := crypto.UUIDv7()
+	subagentID := crypto.UUIDv7()
+	plainID := crypto.UUIDv7()
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Chat Tree Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role)
+		VALUES ($1, $2, 'alice@example.com', 'hash', 'member')`, userID, orgID)
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, type, internal, created_at) VALUES
+		($1, $3, $4, 'Morning digest', 'user', false, now() - interval '2 hours'),
+		($2, $3, $4, 'Morning digest — 2026-11-01T08:00:00.000000Z', 'routine', true, now() - interval '1 hour'),
+		($5, $3, $4, 'Morning digest — 2026-11-01T09:00:00.000000Z', 'routine', true, now()),
+		($6, $3, $4, 'Subagent child', 'subagent', false, now()),
+		($7, $3, $4, 'Plain chat', 'user', false, now())`,
+		deliveryID, oldRunID, orgID, userID, latestRunID, subagentID, plainID)
+	mustExec(`UPDATE chats SET parent_chat_id = $2 WHERE id IN ($1, $3, $4)`, oldRunID, deliveryID, latestRunID, subagentID)
+
+	providers := buildSnapshotProviders(pool, nil, BuildInfo{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	if providers.ChatTree == nil {
+		t.Fatal("ChatTree provider is nil")
+	}
+	type link struct {
+		ChatID string `json:"chat_id"`
+		Title  string `json:"title"`
+	}
+	type tree struct {
+		ChatID string `json:"chat_id"`
+		Type   string `json:"type"`
+		Title  string `json:"title"`
+		Depth  int    `json:"depth"`
+		Parent *link  `json:"parent"`
+		Origin *link  `json:"origin"`
+	}
+	readTree := func(chatID string) tree {
+		t.Helper()
+		raw, err := providers.ChatTree(ctx, orgID, chatID, userID)
+		if err != nil {
+			t.Fatalf("ChatTree(%s): %v", chatID, err)
+		}
+		var got tree
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal ChatTree(%s): %v", chatID, err)
+		}
+		return got
+	}
+
+	delivery := readTree(deliveryID)
+	if delivery.Type != "user" || delivery.Parent != nil || delivery.Depth != 0 {
+		t.Fatalf("delivery tree = %+v", delivery)
+	}
+	if delivery.Origin == nil || delivery.Origin.ChatID != latestRunID {
+		t.Fatalf("delivery origin = %+v, want latest run %s", delivery.Origin, latestRunID)
+	}
+	run := readTree(latestRunID)
+	if run.Type != "routine" || run.Depth != 1 || run.Parent == nil || run.Parent.ChatID != deliveryID || run.Origin != nil {
+		t.Fatalf("run tree = %+v", run)
+	}
+	oldRun := readTree(oldRunID)
+	if oldRun.Type != "routine" || oldRun.Depth != 1 || oldRun.Parent == nil || oldRun.Parent.ChatID != deliveryID || oldRun.Origin != nil {
+		t.Fatalf("old run tree = %+v", oldRun)
+	}
+	sub := readTree(subagentID)
+	if sub.Type != "subagent" || sub.Depth != 1 || sub.Parent == nil || sub.Parent.ChatID != deliveryID || sub.Origin != nil {
+		t.Fatalf("subagent tree = %+v", sub)
+	}
+	plain := readTree(plainID)
+	if plain.Type != "user" || plain.Depth != 0 || plain.Parent != nil || plain.Origin != nil {
+		t.Fatalf("plain tree = %+v", plain)
 	}
 }

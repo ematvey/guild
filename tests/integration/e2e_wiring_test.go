@@ -1393,16 +1393,16 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 
 	var cmdStatus string
 	var generating bool
-	var runID string
+	var runID, runChatID string
 	if err := pool.QueryRow(ctx,
-		`SELECT tc.status, c.generating, COALESCE(ro.run_id::text, '')
+		`SELECT tc.status, c.generating, COALESCE(ro.run_id::text, ''), COALESCE(ro.run_chat_id::text, '')
 		 FROM routine_occurrences ro
-		 JOIN chats c ON c.id = $2::uuid
-		 JOIN turn_commands tc ON tc.chat_id = c.id
+		 JOIN turn_commands tc ON tc.id = ro.id
+		 JOIN chats c ON c.id = tc.chat_id
 		 WHERE ro.routine_id = $1::uuid
 		 ORDER BY tc.position DESC LIMIT 1`,
-		slowRoutineID, slowChatID,
-	).Scan(&cmdStatus, &generating, &runID); err != nil {
+		slowRoutineID,
+	).Scan(&cmdStatus, &generating, &runID, &runChatID); err != nil {
 		t.Fatalf("query settled routine turn: %v", err)
 	}
 	if cmdStatus != "cancelled" || generating {
@@ -1410,6 +1410,22 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	}
 	if !crypto.IsUUID(runID) {
 		t.Fatalf("expected routine_occurrences.run_id populated on timeout/cancellation, got %q", runID)
+	}
+	if !crypto.IsUUID(runChatID) || runChatID == slowChatID {
+		t.Fatalf("expected a separate internal run chat, got %q (delivery %q)", runChatID, slowChatID)
+	}
+	var runChatType string
+	var runChatInternal bool
+	var runChatParent string
+	if err := pool.QueryRow(ctx,
+		`SELECT type, internal, COALESCE(parent_chat_id::text, '') FROM chats WHERE id = $1::uuid`,
+		runChatID,
+	).Scan(&runChatType, &runChatInternal, &runChatParent); err != nil {
+		t.Fatalf("query run chat relation: %v", err)
+	}
+	if runChatType != "routine" || !runChatInternal || runChatParent != slowChatID {
+		t.Fatalf("run chat relation: type=%q internal=%v parent=%q, want routine/true/%q",
+			runChatType, runChatInternal, runChatParent, slowChatID)
 	}
 
 	// GET /routines/{id}/runs returns navigable AgentRun record whose id resolves via GET /control/runs/{id}.
@@ -1422,7 +1438,7 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 		t.Fatalf("expected 1 run for slow routine, got %d", len(slowRuns))
 	}
 	sr := slowRuns[0].(map[string]any)
-	if sr["id"] != runID || sr["status"] != "cancelled" || sr["chat_id"] != slowChatID || sr["occurrence_id"] == "" || sr["scheduled_for"] == "" {
+	if sr["id"] != runID || sr["status"] != "cancelled" || sr["chat_id"] != runChatID || sr["occurrence_id"] == "" || sr["scheduled_for"] == "" {
 		t.Fatalf("unexpected cancelled routine run record: %+v", sr)
 	}
 	st, runDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+runID, aliceTok, nil)
@@ -1459,9 +1475,19 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	if len(fastRuns) != 1 {
 		t.Fatalf("expected 1 fast routine run, got %d", len(fastRuns))
 	}
+	var fastRunChatID string
+	if err := pool.QueryRow(ctx,
+		`SELECT COALESCE(run_chat_id::text, '') FROM routine_occurrences WHERE routine_id = $1::uuid ORDER BY created_at DESC LIMIT 1`,
+		fastRoutineID,
+	).Scan(&fastRunChatID); err != nil {
+		t.Fatalf("query fast routine run chat: %v", err)
+	}
+	if !crypto.IsUUID(fastRunChatID) || fastRunChatID == fastChatID {
+		t.Fatalf("expected a separate internal fast run chat, got %q (delivery %q)", fastRunChatID, fastChatID)
+	}
 	fr := fastRuns[0].(map[string]any)
 	fastRunID := fr["id"].(string)
-	if fr["status"] != "succeeded" || fr["trigger"] != "manual" || fr["chat_id"] != fastChatID || fr["summary"] != "Hello from guild!" {
+	if fr["status"] != "succeeded" || fr["trigger"] != "manual" || fr["chat_id"] != fastRunChatID || fr["summary"] != "Hello from guild!" {
 		t.Fatalf("unexpected fast routine run record: %+v", fr)
 	}
 	st, fastDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+fastRunID, aliceTok, nil)

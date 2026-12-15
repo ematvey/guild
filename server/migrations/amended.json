@@ -11,5 +11,15 @@
       "9567901ec943d29120624f08efa6b234d15ac3995a31ab56b29fc1116b222a38"
     ],
     "reason": "Guarded to a no-op on a schema without the durable tables, so a fresh database applies it; databases that ran the unguarded form already hold its backfill."
+  },
+  "0172_legacy_routine_threads": {
+    "replaces": [
+      "8861609861c25e9897ca588b74aec143147484ce7f2d21a55d2a6d2593b5774f",
+      "88998d23f20e32f899e3a533b69d226c964c700fe00e5328aa58c4a8e848c541",
+      "d01ecdcd0f7733058a2520513fed386098f7655819b9781b64b5f331e6ef4f94",
+      "2d0fcb5e069634c3fd3f9111ae4ecc504a71a7fb4235c3f055c2b7b9f9a3616e",
+      "f1873d99b75535615c7099ccc432613f32ede868d75068ee4bb9174e17bc8a12"
+    ],
+    "reason": "The title timestamp pattern accepts optional fractional seconds, and agent_threads routine links set the parent chat."
   }
 }

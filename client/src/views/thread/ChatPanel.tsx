@@ -551,7 +551,7 @@ export const ChatPanel = memo(function ChatPanel({
                 }}
                 titleLoading={threadLoading && blocks.length === 0}
                 childTree={childTree}
-                isSubagent={facts.type === "subagent"}
+                isChildThread={facts.type === "subagent" || facts.type === "routine"}
                 showMenu={
                   !!viewChatId &&
                   (listedChat !== undefined || foreignChat) &&
@@ -617,6 +617,7 @@ export const ChatPanel = memo(function ChatPanel({
                     stopping={stopping}
                     subagentNodes={subagentNodes}
                     originLink={childTree?.origin ?? null}
+                    originAsThreadLink={childTree?.type === "user"}
                     onOpenChat={onOpenChat}
                     onOpenChildChat={openChildChat}
                     scroll={{

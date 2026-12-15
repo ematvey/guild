@@ -239,19 +239,27 @@ type recordedApprovalDecision struct {
 // RuntimeOption configures optional collaborators on Runtime.
 type RuntimeOption func(*Runtime)
 
-func WithStreamSink(s StreamSink) RuntimeOption                   { return func(r *Runtime) { r.streamSink = s } }
-func WithSubagentSink(s SubagentSink) RuntimeOption               { return func(r *Runtime) { r.subagentSink = s } }
-func WithHookRunner(h *HookRunner) RuntimeOption                  { return func(r *Runtime) { r.hookRunner = h } }
-func WithOrgSettings(o OrgSettingsReader) RuntimeOption           { return func(r *Runtime) { r.orgStore = o } }
-func WithInstructionAssembler(a InstructionAssembler) RuntimeOption { return func(r *Runtime) { r.assembler = a } }
-func WithTurnEndedHook(h TurnEndedHook) RuntimeOption             { return func(r *Runtime) { r.onTurnEnded = h } }
+func WithStreamSink(s StreamSink) RuntimeOption         { return func(r *Runtime) { r.streamSink = s } }
+func WithSubagentSink(s SubagentSink) RuntimeOption     { return func(r *Runtime) { r.subagentSink = s } }
+func WithHookRunner(h *HookRunner) RuntimeOption        { return func(r *Runtime) { r.hookRunner = h } }
+func WithOrgSettings(o OrgSettingsReader) RuntimeOption { return func(r *Runtime) { r.orgStore = o } }
+func WithInstructionAssembler(a InstructionAssembler) RuntimeOption {
+	return func(r *Runtime) { r.assembler = a }
+}
+func WithTurnEndedHook(h TurnEndedHook) RuntimeOption { return func(r *Runtime) { r.onTurnEnded = h } }
 func WithAppApprovalClassifier(fn AppApprovalClassifier) RuntimeOption {
 	return func(r *Runtime) { r.appClassifier = fn }
 }
-func WithModelRouteLookup(fn ModelRouteLookup) RuntimeOption   { return func(r *Runtime) { r.modelLookup = fn } }
-func WithPrincipalResolver(fn PrincipalResolver) RuntimeOption { return func(r *Runtime) { r.principalFn = fn } }
-func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption  { return func(r *Runtime) { r.emitter = e } }
-func WithLogger(l *slog.Logger) RuntimeOption                  { return func(r *Runtime) { r.logger = l } }
+func WithModelRouteLookup(fn ModelRouteLookup) RuntimeOption {
+	return func(r *Runtime) { r.modelLookup = fn }
+}
+func WithPrincipalResolver(fn PrincipalResolver) RuntimeOption {
+	return func(r *Runtime) { r.principalFn = fn }
+}
+func WithTelemetryEmitter(e *telemetry.Emitter) RuntimeOption {
+	return func(r *Runtime) { r.emitter = e }
+}
+func WithLogger(l *slog.Logger) RuntimeOption { return func(r *Runtime) { r.logger = l } }
 func WithIdleTimeoutUnit(d time.Duration) RuntimeOption {
 	return func(r *Runtime) {
 		if d > 0 {
@@ -276,24 +284,24 @@ func NewRuntime(
 ) *Runtime {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runtime{
-		cfg:               cfg.normalized(),
-		store:             store,
-		threadsStore:      threadsStore,
-		objects:           objects,
-		subMgr:            subMgr,
-		logger:            slog.Default(),
-		ctx:               ctx,
-		cancel:            cancel,
-		liveBuffers:       make(map[string]threads.LiveBuffers),
-		draining:          make(map[string]bool),
-		drainPending:      make(map[string]bool),
-		activeByChat:      make(map[string]*activeTurn),
-		activeByRunID:     make(map[string]*activeTurn),
-		activeSubagents:   make(map[string]*activeTurn),
-		recordedApprovals: make(map[string]recordedApprovalDecision),
-		compactingByChat:  make(map[string]bool),
-		compactionCache:   make(map[string]*threads.CompactionResult),
-		runStreams:        make(map[string]*runStreamHub),
+		cfg:                cfg.normalized(),
+		store:              store,
+		threadsStore:       threadsStore,
+		objects:            objects,
+		subMgr:             subMgr,
+		logger:             slog.Default(),
+		ctx:                ctx,
+		cancel:             cancel,
+		liveBuffers:        make(map[string]threads.LiveBuffers),
+		draining:           make(map[string]bool),
+		drainPending:       make(map[string]bool),
+		activeByChat:       make(map[string]*activeTurn),
+		activeByRunID:      make(map[string]*activeTurn),
+		activeSubagents:    make(map[string]*activeTurn),
+		recordedApprovals:  make(map[string]recordedApprovalDecision),
+		compactingByChat:   make(map[string]bool),
+		compactionCache:    make(map[string]*threads.CompactionResult),
+		runStreams:         make(map[string]*runStreamHub),
 		idleUnit:           time.Second,
 		idleTimers:         make(map[string]*time.Timer),
 		endedSessions:      make(map[string]struct{}),
@@ -627,12 +635,12 @@ type pendingAsyncWakeup struct {
 }
 
 type activeTurn struct {
-	cmd              *AdmittedTurn
-	profile          *ProfileRow
-	harness          *HarnessRow
-	principal        PrincipalInfo
-	actorUID         string
-	actorName        string
+	cmd                      *AdmittedTurn
+	profile                  *ProfileRow
+	harness                  *HarnessRow
+	principal                PrincipalInfo
+	actorUID                 string
+	actorName                string
 	depth                    int
 	rootParentChatID         string
 	rootParentTurnID         string
@@ -2631,11 +2639,15 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// provision an ephemeral command-scoped Actor so the Thread's personal Actor binding stays intact
 	// and the Routine Actor's JWT binding is revoked immediately upon settlement.
 	r.setLivePhase(cmd.ChatID, cmd.ID, "starting")
-	ephemeralRoutineActor := cmd.Unattended && binding.ProfileID != nil && *binding.ProfileID != "" && *binding.ProfileID != profile.ID
+	ephemeralRoutineActor := cmd.Unattended && (binding.Type == "routine" || (binding.ProfileID != nil && *binding.ProfileID != "" && *binding.ProfileID != profile.ID))
 	var actorUID, actorName string
 	var restoredFromTranscript bool
 	if ephemeralRoutineActor {
-		actorUID, actorName, err = r.provisionEphemeralActor(turnCtx, binding, profile, harness, principal, "routine")
+		if binding.Type == "routine" {
+			actorUID, actorName, err = r.ensureRoutineActor(turnCtx, binding, profile, harness, principal)
+		} else {
+			actorUID, actorName, err = r.provisionEphemeralActor(turnCtx, binding, profile, harness, principal, "routine")
+		}
 	} else {
 		actorUID, actorName, restoredFromTranscript, err = r.ensureThreadActor(turnCtx, binding, profile, harness, principal)
 	}
@@ -2830,7 +2842,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 			r.maybeNameThread(cmd)
 		})
 	}
-	if r.onTurnEnded != nil {
+	if r.onTurnEnded != nil && binding.Type != "routine" {
 		title := ""
 		if binding.Title != nil {
 			title = *binding.Title
@@ -2851,15 +2863,15 @@ func (r *Runtime) runTurnStream(
 	startReq *harnesspb.StartTurn,
 ) (turnOutcome, usageAccumulator) {
 	var (
-		usage           usageAccumulator
-		lastSeq         = startReq.GetResumeAfterSeq()
-		currentText     strings.Builder
-		currentThinking strings.Builder
-		thinkingAllowed = turn.harness == nil || turn.harness.Capabilities.HarnessID == "" || turn.harness.Capabilities.SupportsThinking
-		stepIndex       = 0
-		maxStep         = 0
-		toolNames       = make(map[string]string)
-		toolSteps       = make(map[string]int)
+		usage            usageAccumulator
+		lastSeq          = startReq.GetResumeAfterSeq()
+		currentText      strings.Builder
+		currentThinking  strings.Builder
+		thinkingAllowed  = turn.harness == nil || turn.harness.Capabilities.HarnessID == "" || turn.harness.Capabilities.SupportsThinking
+		stepIndex        = 0
+		maxStep          = 0
+		toolNames        = make(map[string]string)
+		toolSteps        = make(map[string]int)
 		completed        *harnesspb.TurnCompleted
 		terminalSeq      uint64
 		lastContextLimit int
@@ -4040,6 +4052,78 @@ func (r *Runtime) ensureThreadActor(
 	return handle.UID, handle.Name, restored, nil
 }
 
+// ensureRoutineActor reuses the active routine Actor bound to a run Thread when a
+// recovered unfinished turn resumes it. If the bound Actor is missing, crashed past
+// recovery, or its provisioning configuration drifted, it revokes the stale binding
+// and provisions a fresh ephemeral routine Actor for the turn.
+func (r *Runtime) ensureRoutineActor(
+	ctx context.Context,
+	binding *ChatBinding,
+	profile *ProfileRow,
+	harness *HarnessRow,
+	principal PrincipalInfo,
+) (actorUID, actorName string, err error) {
+	atespace := r.cfg.Atespace
+	tmplSpec := r.buildTemplateSpec(harness, profile, false)
+	wantTemplateName := tmplSpec.TemplateName()
+	egressPolicy, err := r.buildEgressPolicy(profile)
+	if err != nil {
+		return "", "", fmt.Errorf("build egress policy: %w", err)
+	}
+	wantEgressHash := egressPolicyHash(egressPolicy)
+	allowlist, denylist := effectiveMCPToolPolicy(profile.MCPPolicy)
+
+	activeBinding, berr := r.store.GetActiveByChat(ctx, binding.ChatID)
+	if berr != nil {
+		return "", "", fmt.Errorf("load routine actor binding: %w", berr)
+	}
+	if activeBinding != nil {
+		existingUID := activeBinding.ActorUID
+		existingName := activeBinding.ActorName
+		info, gerr := r.subMgr.GetActor(ctx, atespace, existingName)
+		if gerr != nil && !isSubstrateNotFound(gerr) {
+			return "", "", fmt.Errorf("lookup existing routine actor %q: %w", existingName, gerr)
+		}
+		if gerr == nil && info != nil {
+			rolesMatch := true
+			if activeBinding.PrincipalKind != "human" || principal.PrincipalKind != "human" {
+				rolesMatch = activeBinding.PrincipalKind == principal.PrincipalKind &&
+					activeBinding.Role == principal.Role &&
+					slices.Equal(canonicalRoles(activeBinding.OIDCRoles), canonicalRoles(principal.OIDCRoles))
+			}
+			configMatches := info.TemplateName == wantTemplateName &&
+				activeBinding.ProfileID != nil && *activeBinding.ProfileID == profile.ID &&
+				activeBinding.EgressPolicyHash == wantEgressHash &&
+				slices.Equal(activeBinding.ToolAllowlist, allowlist) &&
+				slices.Equal(activeBinding.ToolDenylist, denylist) &&
+				rolesMatch
+			if configMatches {
+				switch info.State {
+				case ateapipb.ActorState_ACTOR_STATE_RUNNING:
+					return existingUID, existingName, nil
+				case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
+					if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+						return existingUID, existingName, nil
+					}
+				case ateapipb.ActorState_ACTOR_STATE_CRASHED:
+					r.logger.Warn("routine actor is crashed; attempting RevertActor + ResumeActor",
+						"chat_id", binding.ChatID, "actor", existingName, "crash", info.CrashMessage)
+					if revErr := r.subMgr.RevertActor(ctx, atespace, existingName); revErr == nil {
+						if _, rerr := r.subMgr.ResumeActor(ctx, atespace, existingName); rerr == nil {
+							return existingUID, existingName, nil
+						}
+					}
+				}
+			}
+		}
+		_ = r.store.RevokeActorBinding(ctx, existingUID)
+		if gerr == nil && info != nil {
+			_ = r.subMgr.DeleteActor(ctx, atespace, existingName)
+		}
+	}
+	return r.provisionEphemeralActor(ctx, binding, profile, harness, principal, "routine")
+}
+
 // provisionEphemeralActor provisions a single-turn Substrate Actor scoped to binding.ChatID
 // without modifying chats.profile_id / active_actor_uid / active_actor_name. The caller MUST
 // revoke its actor_bindings row and delete the Actor when the turn settles.
@@ -4084,16 +4168,16 @@ func (r *Runtime) provisionEphemeralActor(
 		EgressPolicy: egressPolicy,
 		OnCreated: func(cbCtx context.Context, h *substrate.ActorHandle) error {
 			if _, cerr := r.store.CreateActorBinding(cbCtx, ActorBindingRow{
-				ActorUID:      h.UID,
-				Atespace:      h.Atespace,
-				ActorName:     h.Name,
-				OrgID:         binding.OrgID,
-				UserID:        userPtr,
-				PrincipalKind: principal.PrincipalKind,
-				Email:         principal.Email,
-				Role:          principal.Role,
-				OIDCRoles:     principal.OIDCRoles,
-				ChatID:        &chatIDCopy,
+				ActorUID:         h.UID,
+				Atespace:         h.Atespace,
+				ActorName:        h.Name,
+				OrgID:            binding.OrgID,
+				UserID:           userPtr,
+				PrincipalKind:    principal.PrincipalKind,
+				Email:            principal.Email,
+				Role:             principal.Role,
+				OIDCRoles:        principal.OIDCRoles,
+				ChatID:           &chatIDCopy,
 				ProfileID:        &profIDCopy,
 				ToolAllowlist:    allowlist,
 				ToolDenylist:     denylist,

@@ -33,6 +33,7 @@ type TaskRequest struct {
 	OccurrenceID   string
 	OccurrenceKey  string
 	DeliveryChatID string
+	RunChatID      string
 	KagentAgent    string
 	Prompt         string
 	Unattended     bool // Always true for Routine runs: approval-requiring actions auto-deny.
@@ -71,6 +72,7 @@ type SchedulerConfig struct {
 	RunTimeout         time.Duration
 	Logger             *slog.Logger
 	Now                func() time.Time
+	OnTurnEnded        func(ctx context.Context, orgID, userID, chatID, title string, failed bool)
 }
 
 // Scheduler durably claims due recurring Routine occurrences and executes them
@@ -87,6 +89,7 @@ type Scheduler struct {
 	runTimeout         time.Duration
 	logger             *slog.Logger
 	now                func() time.Time
+	onTurnEnded        func(ctx context.Context, orgID, userID, chatID, title string, failed bool)
 
 	sem chan struct{}
 	wg  sync.WaitGroup
@@ -147,6 +150,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		runTimeout:         runTimeout,
 		logger:             logger,
 		now:                nowFn,
+		onTurnEnded:        cfg.OnTurnEnded,
 		sem:                make(chan struct{}, maxConc),
 		watching:           make(map[string]struct{}),
 		lifeCtx:            lifeCtx,
@@ -404,16 +408,24 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			continue
 		}
 		if tc != nil {
-			chatID := tc.chatID
-			if chatID == "" {
-				chatID = defaultChatID
+			runChatID := tc.chatID
+			if runChatID == "" {
+				runChatID = defaultChatID
+			}
+			deliveryChatID := sc.deliveryChatForRun(ctx, r, runChatID)
+			if deliveryChatID == "" {
+				deliveryChatID = defaultChatID
+			}
+			if runChatID != "" {
+				chatCopy := runChatID
+				occ.RunChatID = &chatCopy
 			}
 			res := TaskResult{TaskID: tc.kagentTaskID, RunID: tc.id}
 			switch tc.status {
 			case "completed":
-				sc.settleSuccess(ctx, *r, occ, chatID, scheduled, res)
+				sc.settleSuccess(ctx, *r, occ, deliveryChatID, scheduled, res)
 			case "failed", "cancelled", "removed":
-				sc.settleFailure(ctx, *r, occ, chatID, scheduled, res, "routine turn ended with status "+tc.status)
+				sc.settleFailure(ctx, *r, occ, deliveryChatID, scheduled, res, "routine turn ended with status "+tc.status)
 			default:
 				// Turn is still pending/submitted/running in Runtime: refresh lease, ensure
 				// persisted execution_deadline_at, and restore deadline supervision without re-submitting.
@@ -426,20 +438,25 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 					runID = &tc.id
 				}
 				deadline := sc.effectiveExecutionDeadline(occ, now)
+				var runChatIDPtr *string
+				if runChatID != "" {
+					runChatIDPtr = &runChatID
+				}
 				if _, err := sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET runtime_run_id = COALESCE($2, runtime_run_id),
 					     kagent_task_id = COALESCE($2, kagent_task_id),
 					     run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
 					     lease_until = $4,
-					     execution_deadline_at = COALESCE(execution_deadline_at, $6)
+					     execution_deadline_at = COALESCE(execution_deadline_at, $6),
+					     run_chat_id = COALESCE(run_chat_id, $7)
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $5`,
-					occ.ID, taskID, runID, newLease, sc.workerID, deadline,
+					occ.ID, taskID, runID, newLease, sc.workerID, deadline, runChatIDPtr,
 				); err != nil {
 					sc.logger.Warn("failed to refresh active running occurrence lease",
 						"occurrence_id", occ.ID, "err", err)
 				}
-				sc.superviseRecoveredOccurrence(*r, occ, chatID, tc.id, scheduled, deadline)
+				sc.superviseRecoveredOccurrence(*r, occ, deliveryChatID, runChatID, tc.id, scheduled, deadline)
 			}
 			continue
 		}
@@ -458,9 +475,16 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			lookupRunID,
 		).Scan(&runID, &runStatus, &runErrMsg, &runChatID)
 		if runErr == nil {
-			chatID := runChatID
-			if chatID == "" {
-				chatID = defaultChatID
+			if runChatID == "" {
+				runChatID = defaultChatID
+			}
+			deliveryChatID := sc.deliveryChatForRun(ctx, r, runChatID)
+			if deliveryChatID == "" {
+				deliveryChatID = defaultChatID
+			}
+			if runChatID != "" {
+				chatCopy := runChatID
+				occ.RunChatID = &chatCopy
 			}
 			taskID := ""
 			if occ.KagentTaskID != nil {
@@ -469,34 +493,44 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			res := TaskResult{TaskID: taskID, RunID: runID}
 			switch runStatus {
 			case "succeeded", "silent":
-				sc.settleSuccess(ctx, *r, occ, chatID, scheduled, res)
+				sc.settleSuccess(ctx, *r, occ, deliveryChatID, scheduled, res)
 			case "failed", "cancelled":
 				errMsg := strings.TrimSpace(runErrMsg)
 				if errMsg == "" {
 					errMsg = "routine run ended with status " + runStatus
 				}
-				sc.settleFailure(ctx, *r, occ, chatID, scheduled, res, errMsg)
+				sc.settleFailure(ctx, *r, occ, deliveryChatID, scheduled, res, errMsg)
 			case "skipped":
+				var runChatIDPtr *string
+				if runChatID != "" {
+					runChatIDPtr = &runChatID
+				}
 				_, _ = sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET status = 'skipped',
 					     run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $2::uuid), run_id),
 					     lease_until = NULL,
+					     run_chat_id = COALESCE(run_chat_id, $4),
 					     settled_at = now()
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $3`,
-					occ.ID, runID, sc.workerID,
+					occ.ID, runID, sc.workerID, runChatIDPtr,
 				)
 			default:
 				deadline := sc.effectiveExecutionDeadline(occ, now)
+				var runChatIDPtr *string
+				if runChatID != "" {
+					runChatIDPtr = &runChatID
+				}
 				_, _ = sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $2::uuid), run_id),
 					     lease_until = $3,
-					     execution_deadline_at = COALESCE(execution_deadline_at, $5)
+					     execution_deadline_at = COALESCE(execution_deadline_at, $5),
+					     run_chat_id = COALESCE(run_chat_id, $6)
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $4`,
-					occ.ID, runID, newLease, sc.workerID, deadline,
+					occ.ID, runID, newLease, sc.workerID, deadline, runChatIDPtr,
 				)
-				sc.superviseRecoveredOccurrence(*r, occ, chatID, runID, scheduled, deadline)
+				sc.superviseRecoveredOccurrence(*r, occ, deliveryChatID, runChatID, runID, scheduled, deadline)
 			}
 			continue
 		}
@@ -921,6 +955,77 @@ func (sc *Scheduler) ensureDeliveryChat(ctx context.Context, r *Routine) (string
 	return deliveryChatID, nil
 }
 
+func (sc *Scheduler) deliveryChatForRun(ctx context.Context, r *Routine, runChatID string) string {
+	if strings.TrimSpace(runChatID) != "" {
+		var parentChatID *string
+		err := sc.pool.QueryRow(ctx,
+			`SELECT parent_chat_id::text FROM chats WHERE id = $1::uuid`,
+			runChatID,
+		).Scan(&parentChatID)
+		if err == nil && parentChatID != nil && strings.TrimSpace(*parentChatID) != "" {
+			return strings.TrimSpace(*parentChatID)
+		}
+	}
+	if r.DeliveryChatID != nil {
+		return strings.TrimSpace(*r.DeliveryChatID)
+	}
+	return ""
+}
+
+// ensureRunChat creates the internal run Thread for one Routine occurrence and
+// records it on the occurrence so crash recovery reuses the same Thread.
+func (sc *Scheduler) ensureRunChat(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string) (string, error) {
+	if occ.RunChatID != nil && crypto.IsUUID(strings.TrimSpace(*occ.RunChatID)) {
+		return strings.TrimSpace(*occ.RunChatID), nil
+	}
+	if !crypto.IsUUID(deliveryChatID) {
+		return "", errors.New("routine delivery thread is missing")
+	}
+	now := sc.now().UTC()
+	title := fmt.Sprintf("%s — %s", r.Name, now.Format("2006-01-02T15:04:05.000000Z"))
+	newID := crypto.UUIDv7()
+	var runChatID string
+	err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+		var existing *string
+		if err := tx.QueryRow(ctx,
+			`SELECT run_chat_id::text FROM routine_occurrences WHERE id = $1::uuid FOR UPDATE`,
+			occ.ID,
+		).Scan(&existing); err != nil {
+			return err
+		}
+		if existing != nil && crypto.IsUUID(strings.TrimSpace(*existing)) {
+			runChatID = strings.TrimSpace(*existing)
+			return nil
+		}
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, internal, type, parent_chat_id, profile_id, project_id, machine_id, machine_label, approval)
+			 SELECT $1::uuid, $2::uuid, $3::uuid, $4, true, 'routine', dc.id,
+			        COALESCE($6::uuid, dc.profile_id), dc.project_id, dc.machine_id, dc.machine_label, dc.approval
+			   FROM chats dc
+			  WHERE dc.id = $5::uuid AND dc.org_id = $2::uuid AND dc.user_id = $3::uuid`,
+			newID, r.OrgID, r.OwnerUserID, title, deliveryChatID, r.ProfileID,
+		)
+		if err != nil {
+			return fmt.Errorf("create routine run thread: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("routine delivery thread is missing")
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE routine_occurrences SET run_chat_id = $2 WHERE id = $1::uuid`,
+			occ.ID, newID,
+		); err != nil {
+			return err
+		}
+		runChatID = newID
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return runChatID, nil
+}
+
 func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence {
 	r := job.routine
 	occ := job.occurrence
@@ -1025,6 +1130,15 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, "routine task runner is not configured")
 	}
 
+	runChatID, err := sc.ensureRunChat(ctx, r, occ, deliveryChatID)
+	if err != nil {
+		sCtx, sCancel := settleCtx()
+		defer sCancel()
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
+	}
+	chatCopy := runChatID
+	occ.RunChatID = &chatCopy
+
 	res, runErr := sc.runner.RunRoutineTask(ctx, TaskRequest{
 		OrgID:          r.OrgID,
 		UserID:         r.OwnerUserID,
@@ -1033,6 +1147,7 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		OccurrenceID:   occ.ID,
 		OccurrenceKey:  occ.OccurrenceKey,
 		DeliveryChatID: deliveryChatID,
+		RunChatID:      runChatID,
 		KagentAgent:    targetAgent,
 		Prompt:         r.Prompt,
 		Unattended:     true,
@@ -1066,6 +1181,7 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 	r Routine,
 	occ Occurrence,
 	deliveryChatID string,
+	runChatID string,
 	commandID string,
 	scheduled bool,
 	deadline time.Time,
@@ -1150,6 +1266,7 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 			OccurrenceID:   occ.ID,
 			OccurrenceKey:  occ.OccurrenceKey,
 			DeliveryChatID: deliveryChatID,
+			RunChatID:      runChatID,
 			Prompt:         r.Prompt,
 			Unattended:     true,
 			Scheduled:      scheduled,
@@ -1171,6 +1288,107 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 	}()
 }
 
+// postRoutineOutputTx posts the run Thread's final text blocks into the delivery
+// Thread as one posted assistant message, without the routine prompt or tool steps.
+func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChatID string) error {
+	if runChatID == "" || deliveryChatID == "" || runChatID == deliveryChatID {
+		return nil
+	}
+	var raw []byte
+	err := tx.QueryRow(ctx,
+		`SELECT payload FROM thread_events
+		 WHERE chat_id = $1::uuid AND type = 'assistant_message'
+		 ORDER BY seq DESC LIMIT 1`,
+		runChatID,
+	).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var source struct {
+		Blocks      []map[string]any `json:"blocks"`
+		Attachments json.RawMessage  `json:"attachments"`
+	}
+	if err := json.Unmarshal(raw, &source); err != nil {
+		return nil
+	}
+	var attachmentChips []struct {
+		ID string `json:"id"`
+	}
+	if len(source.Attachments) > 0 {
+		_ = json.Unmarshal(source.Attachments, &attachmentChips)
+	}
+	blocks := make([]map[string]any, 0, len(source.Blocks))
+	for _, block := range source.Blocks {
+		if kind, _ := block["type"].(string); kind != "text" {
+			continue
+		}
+		text, _ := block["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		blocks = append(blocks, block)
+	}
+	if len(blocks) == 0 && len(source.Attachments) == 0 {
+		return nil
+	}
+	payload := map[string]any{
+		"type":   "assistant_message",
+		"posted": true,
+		"blocks": blocks,
+	}
+	if len(attachmentChips) > 0 {
+		payload["attachments"] = source.Attachments
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	deliveryEvent, _, err := threads.AppendEventTx(ctx, tx, deliveryChatID, crypto.UUIDv7(), "assistant_message", body)
+	if err != nil {
+		return err
+	}
+	attachmentIDs := make([]string, 0, len(attachmentChips))
+	for _, chip := range attachmentChips {
+		if id := strings.ToLower(strings.TrimSpace(chip.ID)); crypto.IsUUID(id) {
+			attachmentIDs = append(attachmentIDs, id)
+		}
+	}
+	if len(attachmentIDs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE attachments
+			 SET chat_id = $1::uuid, event_id = $2::uuid
+			 WHERE chat_id = $3::uuid AND id = ANY($4::uuid[])`,
+			deliveryChatID, deliveryEvent.ID, runChatID, attachmentIDs,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// notifyRoutineTurnEnded emits the completion notification after the occurrence
+// settlement transaction (including delivery output) commits.
+func (sc *Scheduler) notifyRoutineTurnEnded(ctx context.Context, r Routine, deliveryChatID string, failed bool) {
+	if sc.onTurnEnded == nil || strings.TrimSpace(deliveryChatID) == "" {
+		return
+	}
+	title := r.Name
+	var storedTitle *string
+	if err := sc.pool.QueryRow(ctx, `SELECT title FROM chats WHERE id = $1::uuid`, deliveryChatID).Scan(&storedTitle); err == nil && storedTitle != nil && strings.TrimSpace(*storedTitle) != "" {
+		title = *storedTitle
+	}
+	cb := sc.onTurnEnded
+	orgID, userID := r.OrgID, r.OwnerUserID
+	go func() {
+		cbCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cb(cbCtx, orgID, userID, deliveryChatID, title, failed)
+	}()
+}
+
 func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, res TaskResult) *Occurrence {
 	var taskID *string
 	if res.TaskID != "" {
@@ -1182,19 +1400,25 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 	}
 	var settled *Occurrence
 	var alreadySettled bool
-	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+	var occRunChatID *string
+	if occ.RunChatID != nil && strings.TrimSpace(*occ.RunChatID) != "" {
+		v := strings.TrimSpace(*occ.RunChatID)
+		occRunChatID = &v
+	}
+	txErr := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'succeeded',
 			   runtime_run_id = COALESCE($2, runtime_run_id),
 			   kagent_task_id = COALESCE($2, kagent_task_id),
 			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
+			   run_chat_id = COALESCE(run_chat_id, $4),
 			   lease_until = NULL,
 			   error_text = NULL,
 			   settled_at = now()
 			 WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'skipped')
 			 RETURNING %s`, occurrenceSelectColumns),
-			occ.ID, taskID, runID,
+			occ.ID, taskID, runID, occRunChatID,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			alreadySettled = true
@@ -1219,6 +1443,16 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 				return err
 			}
 		}
+		runChatID := ""
+		if o.RunChatID != nil {
+			runChatID = strings.TrimSpace(*o.RunChatID)
+		}
+		if runChatID == "" && occ.RunChatID != nil {
+			runChatID = strings.TrimSpace(*occ.RunChatID)
+		}
+		if err := postRoutineOutputTx(ctx, tx, runChatID, deliveryChatID); err != nil {
+			return err
+		}
 		// Any successful run resets consecutive_failures to 0.
 		if _, err := tx.Exec(ctx,
 			`UPDATE agent_routines SET consecutive_failures = 0, updated_at = now()
@@ -1236,6 +1470,9 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 		)); err == nil && existing != nil {
 			settled = existing
 		}
+	}
+	if !alreadySettled && txErr == nil {
+		sc.notifyRoutineTurnEnded(ctx, r, deliveryChatID, false)
 	}
 	if settled != nil {
 		if deliveryChatID != "" {
@@ -1261,19 +1498,25 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 	}
 	var settled *Occurrence
 	var alreadySettled bool
-	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+	var occRunChatID *string
+	if occ.RunChatID != nil && strings.TrimSpace(*occ.RunChatID) != "" {
+		v := strings.TrimSpace(*occ.RunChatID)
+		occRunChatID = &v
+	}
+	txErr := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'failed',
 			   runtime_run_id = COALESCE($2, runtime_run_id),
 			   kagent_task_id = COALESCE($2, kagent_task_id),
 			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
+			   run_chat_id = COALESCE(run_chat_id, $5),
 			   lease_until = NULL,
 			   error_text = $4,
 			   settled_at = now()
 			 WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'skipped')
 			 RETURNING %s`, occurrenceSelectColumns),
-			occ.ID, taskID, runID, errMsg,
+			occ.ID, taskID, runID, errMsg, occRunChatID,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			alreadySettled = true
@@ -1360,6 +1603,9 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 		)); err == nil && existing != nil {
 			settled = existing
 		}
+	}
+	if !alreadySettled && txErr == nil {
+		sc.notifyRoutineTurnEnded(ctx, r, deliveryChatID, true)
 	}
 	if settled != nil {
 		if deliveryChatID != "" {

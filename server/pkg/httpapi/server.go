@@ -744,6 +744,15 @@ func NewApp(
 		PollInterval:       opt.pollInterval,
 		RunTimeout:         opt.routineRunTimeout,
 		Logger:             logger,
+		OnTurnEnded: func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
+			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
+				OrgID:  orgID,
+				UserID: userID,
+				ChatID: chatID,
+				Title:  title,
+				Failed: failed,
+			})
+		},
 	})
 	routinesHandler := routines.NewHandler(
 		routinesStore,

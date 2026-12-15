@@ -1,7 +1,7 @@
 import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Clock, Ellipsis, Loader2, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Clock, Ellipsis, ExternalLink, Loader2, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
@@ -657,6 +657,12 @@ function RoutineDetail({
                   </Markdown>
                 </div>
               )}
+              {run.chat_id && (
+                <Button variant="outline" size="sm" onClick={() => onOpenChat(run.chat_id!)}>
+                  <ExternalLink />
+                  Open run thread
+                </Button>
+              )}
             </>
           ) : (
             <ErrorState message="This run is unavailable." />
@@ -816,10 +822,10 @@ function RoutineDetail({
                 const date = run.started_at ?? run.created_at;
                 const runPreview = stripMarkdown(run.error_message || run.summary);
                 return (
-                  <li key={run.id}>
+                  <li key={run.id} className="flex items-center gap-1">
                     <button
                       type="button"
-                      className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
+                      className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
                       onClick={() =>
                         onNavigate(
                           work
@@ -845,6 +851,17 @@ function RoutineDetail({
                       </span>
                       {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}
                     </button>
+                    {run.chat_id && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => onOpenChat(run.chat_id!)}
+                        aria-label={`Open run thread for ${formatDate(date)}`}
+                        title="Open run thread"
+                      >
+                        <ExternalLink />
+                      </Button>
+                    )}
                   </li>
                 );
               })}
