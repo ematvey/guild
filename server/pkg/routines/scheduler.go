@@ -1309,10 +1309,16 @@ func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChat
 	}
 	var source struct {
 		Blocks      []map[string]any `json:"blocks"`
-		Attachments []any            `json:"attachments"`
+		Attachments json.RawMessage  `json:"attachments"`
 	}
 	if err := json.Unmarshal(raw, &source); err != nil {
 		return nil
+	}
+	var attachmentChips []struct {
+		ID string `json:"id"`
+	}
+	if len(source.Attachments) > 0 {
+		_ = json.Unmarshal(source.Attachments, &attachmentChips)
 	}
 	blocks := make([]map[string]any, 0, len(source.Blocks))
 	for _, block := range source.Blocks {
@@ -1333,15 +1339,34 @@ func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChat
 		"posted": true,
 		"blocks": blocks,
 	}
-	if len(source.Attachments) > 0 {
+	if len(attachmentChips) > 0 {
 		payload["attachments"] = source.Attachments
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	_, _, err = threads.AppendEventTx(ctx, tx, deliveryChatID, crypto.UUIDv7(), "assistant_message", body)
-	return err
+	deliveryEvent, _, err := threads.AppendEventTx(ctx, tx, deliveryChatID, crypto.UUIDv7(), "assistant_message", body)
+	if err != nil {
+		return err
+	}
+	attachmentIDs := make([]string, 0, len(attachmentChips))
+	for _, chip := range attachmentChips {
+		if id := strings.ToLower(strings.TrimSpace(chip.ID)); crypto.IsUUID(id) {
+			attachmentIDs = append(attachmentIDs, id)
+		}
+	}
+	if len(attachmentIDs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE attachments
+			 SET chat_id = $1::uuid, event_id = $2::uuid
+			 WHERE chat_id = $3::uuid AND id = ANY($4::uuid[])`,
+			deliveryChatID, deliveryEvent.ID, runChatID, attachmentIDs,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // notifyRoutineTurnEnded emits the completion notification after the occurrence

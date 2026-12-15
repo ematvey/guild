@@ -3035,3 +3035,77 @@ func TestSchedulerNotifiesRoutineCompletionAfterDeliveryCommit(t *testing.T) {
 		t.Fatal("timed out waiting for routine completion notification")
 	}
 }
+
+func TestSchedulerMovesRoutineOutputAttachmentsIntoDeliveryThread(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+	store := routines.NewStore(pool)
+
+	var attachmentID string
+	runner := &recordingRunner{}
+	runner.onRun = func(ctx context.Context, req routines.TaskRequest) {
+		attachmentID = crypto.UUIDv7()
+		objectKey := threads.AttachmentObjectKey(orgID, attachmentID, "report.txt")
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO attachments
+			   (id, org_id, chat_id, filename, content_type, size_bytes, object_key, author_kind, author_id)
+			 VALUES ($1, $2, $3, 'report.txt', 'text/plain', 5, $4, 'agent', $5::uuid)`,
+			attachmentID, orgID, req.RunChatID, objectKey, userID,
+		); err != nil {
+			t.Errorf("insert run attachment: %v", err)
+			return
+		}
+		payload := fmt.Sprintf(`{"type":"assistant_message","blocks":[],"attachments":[{"id":%q,"filename":"report.txt","content_type":"text/plain","size_bytes":5,"modality":"document"}]}`, attachmentID)
+		if err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+			_, _, err := threads.AppendEventTx(ctx, tx, req.RunChatID, crypto.UUIDv7(), "assistant_message", []byte(payload))
+			return err
+		}); err != nil {
+			t.Errorf("append run result: %v", err)
+		}
+	}
+	sched := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/routine-runner",
+	})
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Attachment Digest",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Produce a report",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	if _, err := sched.RunNow(ctx, orgID, userID, created.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	sched.Wait()
+
+	var chatID string
+	var eventID *string
+	if err := pool.QueryRow(ctx, `SELECT chat_id::text, event_id::text FROM attachments WHERE id = $1::uuid`, attachmentID).Scan(&chatID, &eventID); err != nil {
+		t.Fatalf("load delivered attachment: %v", err)
+	}
+	if chatID != *created.DeliveryChatID {
+		t.Fatalf("delivered attachment chat_id = %q, want %q", chatID, *created.DeliveryChatID)
+	}
+	if eventID == nil || *eventID == "" {
+		t.Fatal("delivered attachment is not bound to the posted delivery event")
+	}
+	var posted bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+		  SELECT 1 FROM thread_events
+		  WHERE id = $1::uuid AND chat_id = $2::uuid AND type = 'assistant_message'
+		    AND payload->>'posted' = 'true'
+		    AND payload->'attachments' @> jsonb_build_array(jsonb_build_object('id', $3::text))
+		)
+	`, *eventID, *created.DeliveryChatID, attachmentID).Scan(&posted); err != nil {
+		t.Fatalf("check posted delivery event: %v", err)
+	}
+	if !posted {
+		t.Fatal("delivery event does not carry the moved attachment chip")
+	}
+}
