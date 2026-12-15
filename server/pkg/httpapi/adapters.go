@@ -638,12 +638,16 @@ func (r *routineTaskRunner) RunRoutineTask(ctx context.Context, req routines.Tas
 		return routines.TaskResult{}, err
 	}
 
+	runChatID := req.RunChatID
+	if runChatID == "" {
+		runChatID = req.DeliveryChatID
+	}
 	messageID := req.OccurrenceID
 	if !crypto.IsUUID(messageID) {
 		messageID = crypto.UUIDv7()
 	}
 
-	cmd, err := r.submitTurn(ctx, req.OrgID, req.UserID, req.DeliveryChatID, threads.SubmitTurnRequest{
+	cmd, err := r.submitTurn(ctx, req.OrgID, req.UserID, runChatID, threads.SubmitTurnRequest{
 		MessageID:   messageID,
 		Content:     req.Prompt,
 		Unattended:  true,
@@ -1923,23 +1927,27 @@ func buildSnapshotProviders(
 			if pool == nil || !crypto.IsUUID(chatID) {
 				return nil, nil
 			}
-			var chatTitle string
+			var chatTitle, chatType string
 			var archived, deleted, own, generating bool
-			var profileID, profileLabel, profileSlug *string
+			var profileID, profileLabel, profileSlug, chatParentID, chatParentTitle *string
 			err := pool.QueryRow(ctx,
 				`SELECT COALESCE(c.title, ''),
 				        c.archived_at IS NOT NULL AS archived,
 				        c.deleted_at IS NOT NULL AS deleted,
 				        c.user_id::text = $2 AS own,
 				        c.generating,
+				        c.type,
 				        c.profile_id::text,
 				        pr.label,
-				        pr.slug
+				        pr.slug,
+				        c.parent_chat_id::text,
+				        pp.title
 				 FROM chats c
 				 LEFT JOIN profiles pr ON pr.id = c.profile_id
+				 LEFT JOIN chats pp ON pp.id = c.parent_chat_id
 				 WHERE c.id = $1::uuid AND ($3::text = '' OR c.org_id = $3::uuid)`,
 				chatID, viewerUserID, orgID,
-			).Scan(&chatTitle, &archived, &deleted, &own, &generating, &profileID, &profileLabel, &profileSlug)
+			).Scan(&chatTitle, &archived, &deleted, &own, &generating, &chatType, &profileID, &profileLabel, &profileSlug, &chatParentID, &chatParentTitle)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, nil
 			}
@@ -1970,7 +1978,8 @@ func buildSnapshotProviders(
 				 LEFT JOIN chats pc ON pc.id = COALESCE(psr.child_chat_id, sr.parent_chat_id, c.parent_chat_id)
 				 LEFT JOIN chats oc ON oc.id = COALESCE(sr.parent_chat_id, c.parent_chat_id)
 				 WHERE c.id = $1::uuid
-				   AND (c.parent_chat_id IS NOT NULL OR c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL)
+				   AND (c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL
+				        OR (c.parent_chat_id IS NOT NULL AND NOT c.internal))
 				 LIMIT 1`,
 				chatID,
 			).Scan(
@@ -2059,15 +2068,46 @@ func buildSnapshotProviders(
 				&parentChatID, &parentTitle, &originChatID, &originTitle,
 			)
 			if errors.Is(err, pgx.ErrNoRows) {
-				return json.Marshal(wireChatTree{
+				if chatType == "" {
+					chatType = "user"
+				}
+				depth := 0
+				tree := wireChatTree{
 					ChatID:   chatID,
-					Type:     "user",
+					Type:     chatType,
 					Title:    chatTitle,
-					Depth:    0,
+					Depth:    depth,
 					Archived: archived,
 					Deleted:  deleted,
 					Own:      own,
-				})
+				}
+				if chatParentID != nil && *chatParentID != "" {
+					if chatType == "routine" || chatType == "subagent" {
+						tree.Depth = 1
+					}
+					pt := ""
+					if chatParentTitle != nil {
+						pt = *chatParentTitle
+					}
+					tree.Parent = &wireChatTreeLink{ChatID: *chatParentID, Title: pt}
+				}
+				if chatType == "user" {
+					var originChatID, originChatTitle string
+					err := pool.QueryRow(ctx,
+						`SELECT c.id::text, COALESCE(c.title, '')
+						 FROM chats c
+						 WHERE c.parent_chat_id = $1::uuid AND c.type = 'routine'
+						 ORDER BY c.created_at DESC, c.id DESC
+						 LIMIT 1`,
+						chatID,
+					).Scan(&originChatID, &originChatTitle)
+					if err == nil {
+						tree.Origin = &wireChatTreeLink{ChatID: originChatID, Title: originChatTitle}
+					} else if !errors.Is(err, pgx.ErrNoRows) {
+						return nil, err
+					}
+				}
+				return json.Marshal(tree)
 			}
 			if err != nil {
 				return nil, err

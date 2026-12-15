@@ -18,8 +18,8 @@ import (
 
 type callerKey struct{}
 
-func int64Ptr(v int64) *int64   { return &v }
-func strPtr(v string) *string   { return &v }
+func int64Ptr(v int64) *int64        { return &v }
+func strPtr(v string) *string        { return &v }
 func timePtr(t time.Time) *time.Time { return &t }
 
 func TestUsageAggregatesUnknownTokensAndScoping(t *testing.T) {
@@ -761,10 +761,10 @@ func TestAgentRowMatchesProtocolContract(t *testing.T) {
 
 	// Verify exact JSON serialization has non-null team_ids, tools, owner metadata, and can_manage.
 	byViewer := []struct {
-		name      string
-		viewerID  string
-		isAdmin   bool
-		wantEdit  bool
+		name     string
+		viewerID string
+		isAdmin  bool
+		wantEdit bool
 	}{
 		{"admin", adminID, true, true},
 		{"owner", ownerID, false, true},
@@ -903,10 +903,10 @@ func TestActivityProfileAttributionAndV09RelatedThreads(t *testing.T) {
 		sr1ID, sr2ID, orgID, rootChatID, profSlugOnlyID)
 	mustExec(`UPDATE subagent_runs SET parent_subagent_id = $2 WHERE id = $1`, sr2ID, sr1ID)
 
-	mustExec(`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, internal) VALUES
-	  ($1, $4, $5, 'Child Step 1', $6, $7, $8, false),
-	  ($2, $4, $5, 'Child Step 2', $6, $7, $9, false),
-	  ($3, $4, $5, 'Internal Background Subchat', $10, $7, NULL, true)`,
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, internal, type) VALUES
+	  ($1, $4, $5, 'Child Step 1', $6, $7, $8, false, 'subagent'),
+	  ($2, $4, $5, 'Child Step 2', $6, $7, $9, false, 'subagent'),
+	  ($3, $4, $5, 'Internal Background Subchat', $10, $7, NULL, true, 'subagent')`,
 		child1ChatID, child2ChatID, internalChildID, orgID, aliceID, profSlugOnlyID, rootChatID, sr1ID, sr2ID, profLabelID)
 	mustExec(`UPDATE subagent_runs SET child_chat_id = CASE id WHEN $1::uuid THEN $2::uuid WHEN $3::uuid THEN $4::uuid ELSE child_chat_id END WHERE id IN ($1::uuid, $3::uuid)`,
 		sr1ID, child1ChatID, sr2ID, child2ChatID)

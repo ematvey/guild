@@ -33,6 +33,7 @@ type TaskRequest struct {
 	OccurrenceID   string
 	OccurrenceKey  string
 	DeliveryChatID string
+	RunChatID      string
 	KagentAgent    string
 	Prompt         string
 	Unattended     bool // Always true for Routine runs: approval-requiring actions auto-deny.
@@ -404,16 +405,24 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			continue
 		}
 		if tc != nil {
-			chatID := tc.chatID
-			if chatID == "" {
-				chatID = defaultChatID
+			runChatID := tc.chatID
+			if runChatID == "" {
+				runChatID = defaultChatID
+			}
+			deliveryChatID := sc.deliveryChatForRun(ctx, r, runChatID)
+			if deliveryChatID == "" {
+				deliveryChatID = defaultChatID
+			}
+			if runChatID != "" {
+				chatCopy := runChatID
+				occ.RunChatID = &chatCopy
 			}
 			res := TaskResult{TaskID: tc.kagentTaskID, RunID: tc.id}
 			switch tc.status {
 			case "completed":
-				sc.settleSuccess(ctx, *r, occ, chatID, scheduled, res)
+				sc.settleSuccess(ctx, *r, occ, deliveryChatID, scheduled, res)
 			case "failed", "cancelled", "removed":
-				sc.settleFailure(ctx, *r, occ, chatID, scheduled, res, "routine turn ended with status "+tc.status)
+				sc.settleFailure(ctx, *r, occ, deliveryChatID, scheduled, res, "routine turn ended with status "+tc.status)
 			default:
 				// Turn is still pending/submitted/running in Runtime: refresh lease, ensure
 				// persisted execution_deadline_at, and restore deadline supervision without re-submitting.
@@ -439,7 +448,7 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 					sc.logger.Warn("failed to refresh active running occurrence lease",
 						"occurrence_id", occ.ID, "err", err)
 				}
-				sc.superviseRecoveredOccurrence(*r, occ, chatID, tc.id, scheduled, deadline)
+				sc.superviseRecoveredOccurrence(*r, occ, deliveryChatID, runChatID, tc.id, scheduled, deadline)
 			}
 			continue
 		}
@@ -458,9 +467,16 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			lookupRunID,
 		).Scan(&runID, &runStatus, &runErrMsg, &runChatID)
 		if runErr == nil {
-			chatID := runChatID
-			if chatID == "" {
-				chatID = defaultChatID
+			if runChatID == "" {
+				runChatID = defaultChatID
+			}
+			deliveryChatID := sc.deliveryChatForRun(ctx, r, runChatID)
+			if deliveryChatID == "" {
+				deliveryChatID = defaultChatID
+			}
+			if runChatID != "" {
+				chatCopy := runChatID
+				occ.RunChatID = &chatCopy
 			}
 			taskID := ""
 			if occ.KagentTaskID != nil {
@@ -469,13 +485,13 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 			res := TaskResult{TaskID: taskID, RunID: runID}
 			switch runStatus {
 			case "succeeded", "silent":
-				sc.settleSuccess(ctx, *r, occ, chatID, scheduled, res)
+				sc.settleSuccess(ctx, *r, occ, deliveryChatID, scheduled, res)
 			case "failed", "cancelled":
 				errMsg := strings.TrimSpace(runErrMsg)
 				if errMsg == "" {
 					errMsg = "routine run ended with status " + runStatus
 				}
-				sc.settleFailure(ctx, *r, occ, chatID, scheduled, res, errMsg)
+				sc.settleFailure(ctx, *r, occ, deliveryChatID, scheduled, res, errMsg)
 			case "skipped":
 				_, _ = sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
@@ -496,7 +512,7 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $4`,
 					occ.ID, runID, newLease, sc.workerID, deadline,
 				)
-				sc.superviseRecoveredOccurrence(*r, occ, chatID, runID, scheduled, deadline)
+				sc.superviseRecoveredOccurrence(*r, occ, deliveryChatID, runChatID, runID, scheduled, deadline)
 			}
 			continue
 		}
@@ -921,6 +937,70 @@ func (sc *Scheduler) ensureDeliveryChat(ctx context.Context, r *Routine) (string
 	return deliveryChatID, nil
 }
 
+func (sc *Scheduler) deliveryChatForRun(ctx context.Context, r *Routine, runChatID string) string {
+	if strings.TrimSpace(runChatID) != "" {
+		var parentChatID *string
+		err := sc.pool.QueryRow(ctx,
+			`SELECT parent_chat_id::text FROM chats WHERE id = $1::uuid`,
+			runChatID,
+		).Scan(&parentChatID)
+		if err == nil && parentChatID != nil && strings.TrimSpace(*parentChatID) != "" {
+			return strings.TrimSpace(*parentChatID)
+		}
+	}
+	if r.DeliveryChatID != nil {
+		return strings.TrimSpace(*r.DeliveryChatID)
+	}
+	return ""
+}
+
+// ensureRunChat creates the internal run Thread for one Routine occurrence and
+// records it on the occurrence so crash recovery reuses the same Thread.
+func (sc *Scheduler) ensureRunChat(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string) (string, error) {
+	if occ.RunChatID != nil && crypto.IsUUID(strings.TrimSpace(*occ.RunChatID)) {
+		return strings.TrimSpace(*occ.RunChatID), nil
+	}
+	if !crypto.IsUUID(deliveryChatID) {
+		return "", errors.New("routine delivery thread is missing")
+	}
+	now := sc.now().UTC()
+	title := fmt.Sprintf("%s — %s", r.Name, now.Format("2006-01-02T15:04:05.000000Z"))
+	newID := crypto.UUIDv7()
+	var runChatID string
+	err := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+		var existing *string
+		if err := tx.QueryRow(ctx,
+			`SELECT run_chat_id::text FROM routine_occurrences WHERE id = $1::uuid FOR UPDATE`,
+			occ.ID,
+		).Scan(&existing); err != nil {
+			return err
+		}
+		if existing != nil && crypto.IsUUID(strings.TrimSpace(*existing)) {
+			runChatID = strings.TrimSpace(*existing)
+			return nil
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, internal, type, parent_chat_id, profile_id)
+			 VALUES ($1, $2, $3, $4, true, 'routine', $5, $6)`,
+			newID, r.OrgID, r.OwnerUserID, title, deliveryChatID, r.ProfileID,
+		); err != nil {
+			return fmt.Errorf("create routine run thread: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE routine_occurrences SET run_chat_id = $2 WHERE id = $1::uuid`,
+			occ.ID, newID,
+		); err != nil {
+			return err
+		}
+		runChatID = newID
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return runChatID, nil
+}
+
 func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence {
 	r := job.routine
 	occ := job.occurrence
@@ -1025,6 +1105,15 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, "routine task runner is not configured")
 	}
 
+	runChatID, err := sc.ensureRunChat(ctx, r, occ, deliveryChatID)
+	if err != nil {
+		sCtx, sCancel := settleCtx()
+		defer sCancel()
+		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
+	}
+	chatCopy := runChatID
+	occ.RunChatID = &chatCopy
+
 	res, runErr := sc.runner.RunRoutineTask(ctx, TaskRequest{
 		OrgID:          r.OrgID,
 		UserID:         r.OwnerUserID,
@@ -1033,6 +1122,7 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		OccurrenceID:   occ.ID,
 		OccurrenceKey:  occ.OccurrenceKey,
 		DeliveryChatID: deliveryChatID,
+		RunChatID:      runChatID,
 		KagentAgent:    targetAgent,
 		Prompt:         r.Prompt,
 		Unattended:     true,
@@ -1066,6 +1156,7 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 	r Routine,
 	occ Occurrence,
 	deliveryChatID string,
+	runChatID string,
 	commandID string,
 	scheduled bool,
 	deadline time.Time,
@@ -1150,6 +1241,7 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 			OccurrenceID:   occ.ID,
 			OccurrenceKey:  occ.OccurrenceKey,
 			DeliveryChatID: deliveryChatID,
+			RunChatID:      runChatID,
 			Prompt:         r.Prompt,
 			Unattended:     true,
 			Scheduled:      scheduled,
@@ -1169,6 +1261,63 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 		}
 		sc.settleSuccess(settleCtx, r, occ, deliveryChatID, scheduled, res)
 	}()
+}
+
+// postRoutineOutputTx posts the run Thread's final text blocks into the delivery
+// Thread as one posted assistant message, without the routine prompt or tool steps.
+func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChatID string) error {
+	if runChatID == "" || deliveryChatID == "" || runChatID == deliveryChatID {
+		return nil
+	}
+	var raw []byte
+	err := tx.QueryRow(ctx,
+		`SELECT payload FROM thread_events
+		 WHERE chat_id = $1::uuid AND type = 'assistant_message'
+		   AND payload->'blocks' @> '[{"type":"text"}]'::jsonb
+		 ORDER BY seq DESC LIMIT 1`,
+		runChatID,
+	).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var source struct {
+		Blocks      []map[string]any `json:"blocks"`
+		Attachments []any            `json:"attachments"`
+	}
+	if err := json.Unmarshal(raw, &source); err != nil {
+		return nil
+	}
+	blocks := make([]map[string]any, 0, len(source.Blocks))
+	for _, block := range source.Blocks {
+		if kind, _ := block["type"].(string); kind != "text" {
+			continue
+		}
+		text, _ := block["text"].(string)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		blocks = append(blocks, block)
+	}
+	if len(blocks) == 0 {
+		return nil
+	}
+	payload := map[string]any{
+		"type":   "assistant_message",
+		"posted": true,
+		"blocks": blocks,
+	}
+	if len(source.Attachments) > 0 {
+		payload["attachments"] = source.Attachments
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, _, err = threads.AppendEventTx(ctx, tx, deliveryChatID, crypto.UUIDv7(), "assistant_message", body)
+	return err
 }
 
 func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, res TaskResult) *Occurrence {
@@ -1218,6 +1367,16 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 			); err != nil {
 				return err
 			}
+		}
+		runChatID := ""
+		if o.RunChatID != nil {
+			runChatID = strings.TrimSpace(*o.RunChatID)
+		}
+		if runChatID == "" && occ.RunChatID != nil {
+			runChatID = strings.TrimSpace(*occ.RunChatID)
+		}
+		if err := postRoutineOutputTx(ctx, tx, runChatID, deliveryChatID); err != nil {
+			return err
 		}
 		// Any successful run resets consecutive_failures to 0.
 		if _, err := tx.Exec(ctx,

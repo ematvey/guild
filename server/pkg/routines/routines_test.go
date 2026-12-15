@@ -2616,3 +2616,132 @@ func TestRoutineSchedulerRestoresExecutionDeadlinesOnRecovery(t *testing.T) {
 		}
 	})
 }
+
+type postingRunner struct {
+	pool     *pgxpool.Pool
+	mu       sync.Mutex
+	requests []routines.TaskRequest
+}
+
+func (r *postingRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+	r.mu.Lock()
+	r.requests = append(r.requests, req)
+	r.mu.Unlock()
+	payload := `{"type":"assistant_message","blocks":[{"type":"reasoning","text":"hidden"},{"type":"tool_use","id":"call-1","name":"tool","arguments":{}},{"type":"text","text":"Routine result"}]}`
+	if _, err := r.pool.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2::uuid, 'assistant_message', $3::jsonb)`,
+		crypto.UUIDv7(), req.RunChatID, payload,
+	); err != nil {
+		return routines.TaskResult{}, err
+	}
+	return routines.TaskResult{TaskID: "task-" + req.OccurrenceID}, nil
+}
+
+func (r *postingRunner) last() routines.TaskRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.requests[len(r.requests)-1]
+}
+
+func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T) {
+	for _, delivery := range []string{"thread", "new_chat"} {
+		t.Run(delivery, func(t *testing.T) {
+			pool, _, orgID, userID := setupRoutineEnv(t)
+			ctx := context.Background()
+			store := routines.NewStore(pool)
+			created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+				Name:     "Run Thread Routine",
+				Schedule: "0 9 * * *",
+				Timezone: "UTC",
+				Prompt:   "Routine prompt must stay in the run thread",
+				Delivery: delivery,
+			})
+			if err != nil {
+				t.Fatalf("create routine: %v", err)
+			}
+			runner := &postingRunner{pool: pool}
+			sc := routines.NewScheduler(routines.SchedulerConfig{
+				Pool:               pool,
+				Store:              store,
+				Runner:             runner,
+				DefaultKagentAgent: "kagent/guild-assistant",
+			})
+			t.Cleanup(sc.Close)
+
+			occ, err := sc.RunNow(ctx, orgID, userID, created.ID)
+			if err != nil {
+				t.Fatalf("RunNow: %v", err)
+			}
+			sc.Wait()
+			req := runner.last()
+			if req.RunChatID == "" || req.RunChatID == req.DeliveryChatID {
+				t.Fatalf("expected a separate run thread, got run=%q delivery=%q", req.RunChatID, req.DeliveryChatID)
+			}
+			if delivery == "thread" && req.DeliveryChatID != *created.DeliveryChatID {
+				t.Fatalf("thread delivery chat changed: got %q want %q", req.DeliveryChatID, *created.DeliveryChatID)
+			}
+			if delivery == "new_chat" && req.DeliveryChatID == *created.DeliveryChatID {
+				t.Fatalf("new_chat run reused the initial delivery chat %q", req.DeliveryChatID)
+			}
+
+			var chatType string
+			var internal bool
+			var parentID *string
+			if err := pool.QueryRow(ctx,
+				`SELECT type, internal, parent_chat_id::text FROM chats WHERE id = $1::uuid`,
+				req.RunChatID,
+			).Scan(&chatType, &internal, &parentID); err != nil {
+				t.Fatalf("read run chat: %v", err)
+			}
+			if chatType != "routine" || !internal || parentID == nil || *parentID != req.DeliveryChatID {
+				t.Fatalf("run chat relation: type=%q internal=%v parent=%v want parent=%q", chatType, internal, parentID, req.DeliveryChatID)
+			}
+
+			var storedRunChatID *string
+			if err := pool.QueryRow(ctx,
+				`SELECT run_chat_id::text FROM routine_occurrences WHERE id = $1::uuid`,
+				occ.ID,
+			).Scan(&storedRunChatID); err != nil {
+				t.Fatalf("read occurrence: %v", err)
+			}
+			if storedRunChatID == nil || *storedRunChatID != req.RunChatID {
+				t.Fatalf("occurrence run_chat_id=%v want %q", storedRunChatID, req.RunChatID)
+			}
+
+			var userMessages, postedMessages int
+			if err := pool.QueryRow(ctx,
+				`SELECT COUNT(*) FILTER (WHERE type = 'user_message'),
+				        COUNT(*) FILTER (WHERE type = 'assistant_message' AND payload->>'posted' = 'true')
+				 FROM thread_events WHERE chat_id = $1::uuid`,
+				req.DeliveryChatID,
+			).Scan(&userMessages, &postedMessages); err != nil {
+				t.Fatalf("count delivery events: %v", err)
+			}
+			if userMessages != 0 {
+				t.Fatalf("delivery chat must not receive the routine prompt, got %d user messages", userMessages)
+			}
+			if postedMessages != 1 {
+				t.Fatalf("expected 1 posted result in delivery chat, got %d", postedMessages)
+			}
+			var payload []byte
+			if err := pool.QueryRow(ctx,
+				`SELECT payload FROM thread_events WHERE chat_id = $1::uuid AND payload->>'posted' = 'true' LIMIT 1`,
+				req.DeliveryChatID,
+			).Scan(&payload); err != nil {
+				t.Fatalf("read posted payload: %v", err)
+			}
+			var parsed struct {
+				Blocks []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"blocks"`
+			}
+			if err := json.Unmarshal(payload, &parsed); err != nil {
+				t.Fatalf("parse posted payload: %v", err)
+			}
+			if len(parsed.Blocks) != 1 || parsed.Blocks[0].Type != "text" || parsed.Blocks[0].Text != "Routine result" {
+				t.Fatalf("expected only final text in delivery, got %+v", parsed.Blocks)
+			}
+		})
+	}
+}

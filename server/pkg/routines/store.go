@@ -44,7 +44,9 @@ func errNotFound(msg string) *APIError   { return &APIError{http.StatusNotFound,
 func errConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
-func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
 func errUnavailable(msg string) *APIError {
 	return &APIError{http.StatusServiceUnavailable, "unavailable", msg}
 }
@@ -77,20 +79,21 @@ type Routine struct {
 
 // Occurrence represents one durably claimed scheduled or manual Routine execution.
 type Occurrence struct {
-	ID             string  `json:"id"`
-	RoutineID      string  `json:"routine_id"`
-	OccurrenceKey  string  `json:"occurrence_key"`
-	ScheduledFor   string  `json:"scheduled_for"`
-	Status         string  `json:"status"`
-	KagentTaskID   *string `json:"kagent_task_id"`
-	RunID          *string `json:"run_id"`
-	DeliveryChatID *string `json:"delivery_chat_id,omitempty"`
+	ID                  string  `json:"id"`
+	RoutineID           string  `json:"routine_id"`
+	OccurrenceKey       string  `json:"occurrence_key"`
+	ScheduledFor        string  `json:"scheduled_for"`
+	Status              string  `json:"status"`
+	KagentTaskID        *string `json:"kagent_task_id"`
+	RunID               *string `json:"run_id"`
+	RunChatID           *string `json:"run_chat_id,omitempty"`
+	DeliveryChatID      *string `json:"delivery_chat_id,omitempty"`
 	ClaimedBy           *string `json:"claimed_by,omitempty"`
 	LeaseUntil          *string `json:"lease_until,omitempty"`
 	ExecutionDeadlineAt *string `json:"execution_deadline_at,omitempty"`
 	ErrorText           *string `json:"error_text"`
-	CreatedAt      string  `json:"created_at"`
-	SettledAt      *string `json:"settled_at"`
+	CreatedAt           string  `json:"created_at"`
+	SettledAt           *string `json:"settled_at"`
 }
 
 // RoutineRun is a navigable AgentRun-shaped history record joining routine_occurrences
@@ -228,13 +231,13 @@ func scanRoutine(row pgx.Row) (*Routine, error) {
 
 const occurrenceSelectColumns = `
 	id::text, routine_id::text, occurrence_key, scheduled_for, status,
-	kagent_task_id, run_id::text, claimed_by, lease_until, execution_deadline_at, error_text,
+	kagent_task_id, run_id::text, run_chat_id::text, claimed_by, lease_until, execution_deadline_at, error_text,
 	created_at, settled_at
 `
 
 const occurrenceSelectColumnsPrefixed = `
 	ro.id::text, ro.routine_id::text, ro.occurrence_key, ro.scheduled_for, ro.status,
-	ro.kagent_task_id, ro.run_id::text, ro.claimed_by, ro.lease_until, ro.execution_deadline_at, ro.error_text,
+	ro.kagent_task_id, ro.run_id::text, ro.run_chat_id::text, ro.claimed_by, ro.lease_until, ro.execution_deadline_at, ro.error_text,
 	ro.created_at, ro.settled_at
 `
 
@@ -244,7 +247,7 @@ func scanOccurrence(row pgx.Row) (*Occurrence, error) {
 	var leaseUntil, execDeadline, settledAt *time.Time
 	err := row.Scan(
 		&o.ID, &o.RoutineID, &o.OccurrenceKey, &schedFor, &o.Status,
-		&o.KagentTaskID, &o.RunID, &o.ClaimedBy, &leaseUntil, &execDeadline, &o.ErrorText,
+		&o.KagentTaskID, &o.RunID, &o.RunChatID, &o.ClaimedBy, &leaseUntil, &execDeadline, &o.ErrorText,
 		&createdAt, &settledAt,
 	)
 	if err != nil {
@@ -845,7 +848,7 @@ const routineRunSelectFrom = `
 	       COALESCE(ar.agent_id, r.agent_id)::text,
 	       COALESCE(ar.user_id, r.owner_user_id)::text,
 	       ar.thread_id::text,
-	       COALESCE(ar.chat_id, at.chat_id, r.delivery_chat_id)::text,
+	       COALESCE(ar.chat_id, ro.run_chat_id, at.chat_id, r.delivery_chat_id)::text,
 	       ro.routine_id::text,
 	       ar.parent_run_id::text,
 	       ar.delegate_agent_id::text,

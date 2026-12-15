@@ -1840,8 +1840,8 @@ func (s *Store) CreateChildChat(ctx context.Context, orgID, userID, parentChatID
 		titlePtr = &t
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid)
+		INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, type)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7::uuid, 'subagent')
 	`, childID, orgID, userID, titlePtr, profPtr, parentChatID, subagentRunID)
 	if err != nil {
 		return "", err

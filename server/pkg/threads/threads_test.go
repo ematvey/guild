@@ -760,10 +760,14 @@ func (s *stubTurnRuntime) Stop(_ context.Context, _, _, chatID string) error {
 	s.mu.Unlock()
 	return nil
 }
-func (s *stubTurnRuntime) StopAndSend(context.Context, string, string, string, string) error { return nil }
-func (s *stubTurnRuntime) RecordApproval(context.Context, string, string, bool) error        { return nil }
-func (s *stubTurnRuntime) ResolveApproval(context.Context, string, string) error             { return nil }
-func (s *stubTurnRuntime) AnswerQuestion(context.Context, string, string, [][]string) error  { return nil }
+func (s *stubTurnRuntime) StopAndSend(context.Context, string, string, string, string) error {
+	return nil
+}
+func (s *stubTurnRuntime) RecordApproval(context.Context, string, string, bool) error { return nil }
+func (s *stubTurnRuntime) ResolveApproval(context.Context, string, string) error      { return nil }
+func (s *stubTurnRuntime) AnswerQuestion(context.Context, string, string, [][]string) error {
+	return nil
+}
 func (s *stubTurnRuntime) Compact(ctx context.Context, orgID, userID, chatID string) (*threads.CompactionResult, error) {
 	if s.compactFn != nil {
 		return s.compactFn(ctx, orgID, userID, chatID)
@@ -2153,9 +2157,9 @@ func TestQueuedAttachmentsScopedToThread(t *testing.T) {
 
 	// 3. Valid attachments belonging to the same Thread work (single and duplicate IDs).
 	validCases := []struct {
-		name     string
-		ids      []string
-		wantLen  int
+		name    string
+		ids     []string
+		wantLen int
 	}{
 		{"single", []string{aliceAtt.ID}, 1},
 		{"duplicate_ids", []string{aliceAtt.ID, strings.ToUpper(aliceAtt.ID)}, 2},
@@ -2430,11 +2434,11 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("link sr2 parent_subagent_id: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, generating)
+		`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, generating, type)
 		 VALUES
-		   ($1, $4, $5, 'Child 1', $6, $7, $8, true),
-		   ($2, $4, $5, 'Child 2', $6, $7, $9, true),
-		   ($3, $4, $5, 'Archived Child', $6, $7, NULL, false)`,
+		   ($1, $4, $5, 'Child 1', $6, $7, $8, true, 'subagent'),
+		   ($2, $4, $5, 'Child 2', $6, $7, $9, true, 'subagent'),
+		   ($3, $4, $5, 'Archived Child', $6, $7, NULL, false, 'subagent')`,
 		child1ID, child2ID, archivedChildID, f.orgID, f.alice.ID, profileID, rootChat.ID, sr1ID, sr2ID,
 	); err != nil {
 		t.Fatalf("insert child chats: %v", err)
@@ -2533,9 +2537,9 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("link midSr2: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, generating)
-		 VALUES ($1, $3, $4, 'Mid C1', $5, $6, $7, true),
-		        ($2, $3, $4, 'Mid C2', $5, $6, $8, true)`,
+		`INSERT INTO chats (id, org_id, user_id, title, profile_id, parent_chat_id, subagent_run_id, generating, type)
+		 VALUES ($1, $3, $4, 'Mid C1', $5, $6, $7, true, 'subagent'),
+		        ($2, $3, $4, 'Mid C2', $5, $6, $8, true, 'subagent')`,
 		midC1, midC2, f.orgID, f.alice.ID, profileID, midRoot.ID, midSr1, midSr2,
 	); err != nil {
 		t.Fatalf("insert mid child chats: %v", err)
