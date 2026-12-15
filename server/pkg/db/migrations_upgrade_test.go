@@ -679,6 +679,124 @@ func TestMigration0172ChatTypesAndLegacyRoutineThreads(t *testing.T) {
 	}
 }
 
+func TestMigration0173RestoresDetachedRoutineDeliveryThread(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyPlatformMigrationsUpTo(ctx, pool, migrations.FS, "0172", nil); err != nil {
+		t.Fatalf("ApplyPlatformMigrationsUpTo(0172): %v", err)
+	}
+	if err := db.ApplyDurableMigrations(ctx, pool); err != nil {
+		t.Fatalf("ApplyDurableMigrations: %v", err)
+	}
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	routineID := crypto.UUIDv7()
+	feedChat := crypto.UUIDv7()
+	detachedChat := crypto.UUIDv7()
+	run1 := crypto.UUIDv7()
+	run2 := crypto.UUIDv7()
+	occ1 := crypto.UUIDv7()
+	occ2 := crypto.UUIDv7()
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Routine Delivery Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type)
+		VALUES ($1, $2, 'carol@example.com', 'hash', 'member', 'oidc')`, userID, orgID)
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, created_at) VALUES
+		($1, $2, $3, 'Morning digest', now() - interval '30 days'),
+		($4, $2, $3, 'Morning digest', now() - interval '1 day')`,
+		feedChat, orgID, userID, detachedChat)
+	mustExec(`INSERT INTO thread_events (id, chat_id, type, payload, created_at)
+		VALUES ($1, $2, 'assistant_message', '{"type":"assistant_message","posted":true,"blocks":[{"type":"text","text":"Earlier digest"}]}'::jsonb, now() - interval '10 days')`,
+		crypto.UUIDv7(), feedChat)
+	mustExec(`INSERT INTO agent_routines (id, org_id, owner_user_id, created_by_user_id, name, kind, schedule, timezone, prompt, delivery, delivery_chat_id)
+		VALUES ($1, $2, $3, $3, 'Morning digest', 'cron', '0 9 * * *', 'UTC', 'Morning prompt', 'thread', $4)`,
+		routineID, orgID, userID, detachedChat)
+
+	for _, at := range []string{"2026-12-14 04:00:00+00", "2026-12-15 04:00:00+00"} {
+		eventID := crypto.UUIDv7()
+		mustExec(`INSERT INTO thread_events (id, chat_id, type, payload, created_at)
+			VALUES ($1, $2, 'user_message', jsonb_build_object('content', 'Morning prompt'), $3::timestamptz),
+			       ($4, $2, 'assistant_message', jsonb_build_object('blocks', jsonb_build_array(jsonb_build_object('type', 'text', 'text', 'Final output'))), $3::timestamptz + interval '1 minute')`,
+			eventID, detachedChat, at, crypto.UUIDv7())
+	}
+
+	mustExec(`INSERT INTO agent_runs (id, user_id, thread_id, routine_id, trigger, status, tokens, chat_id, org_id, summary, started_at, finished_at) VALUES
+		($1, $2, NULL, $3, 'routine', 'succeeded', 1, $4, $5, 'Summary one', '2026-12-14 04:00:00+00', '2026-12-14 04:02:38+00'),
+		($6, $2, NULL, $3, 'routine', 'succeeded', 1, $4, $5, 'Summary two', '2026-12-15 04:00:00+00', '2026-12-15 04:00:29+00')`,
+		run1, userID, routineID, detachedChat, orgID, run2)
+	mustExec(`INSERT INTO routine_occurrences (id, routine_id, occurrence_key, scheduled_for, run_id) VALUES
+		($1, $3, 'routine:2026-12-14', '2026-12-14 04:00:00+00', $4),
+		($2, $3, 'routine:2026-12-15', '2026-12-15 04:00:00+00', $5)`,
+		occ1, occ2, routineID, run1, run2)
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations repeat: %v", err)
+	}
+
+	var deliveryChat string
+	if err := pool.QueryRow(ctx, `SELECT delivery_chat_id::text FROM agent_routines WHERE id = $1`, routineID).Scan(&deliveryChat); err != nil {
+		t.Fatalf("read routine delivery: %v", err)
+	}
+	if deliveryChat != feedChat {
+		t.Fatalf("delivery_chat_id=%s, want %s", deliveryChat, feedChat)
+	}
+
+	var chatType string
+	var internal bool
+	var parent *string
+	if err := pool.QueryRow(ctx, `SELECT type, internal, parent_chat_id::text FROM chats WHERE id = $1`, detachedChat).Scan(&chatType, &internal, &parent); err != nil {
+		t.Fatalf("read detached chat: %v", err)
+	}
+	if chatType != "routine" || !internal || parent == nil || *parent != feedChat {
+		t.Fatalf("detached chat: type=%q internal=%v parent=%v, want routine/true/%s", chatType, internal, parent, feedChat)
+	}
+
+	for _, occID := range []string{occ1, occ2} {
+		var runChat *string
+		if err := pool.QueryRow(ctx, `SELECT run_chat_id::text FROM routine_occurrences WHERE id = $1`, occID).Scan(&runChat); err != nil {
+			t.Fatalf("read occurrence %s: %v", occID, err)
+		}
+		if runChat == nil || *runChat != detachedChat {
+			t.Fatalf("occurrence %s run_chat_id=%v, want %s", occID, runChat, detachedChat)
+		}
+	}
+
+	var posted int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id = $1 AND type = 'assistant_message' AND payload->>'posted' = 'true'`, feedChat).Scan(&posted); err != nil {
+		t.Fatalf("count feed posted: %v", err)
+	}
+	if posted != 3 {
+		t.Fatalf("feed posted messages=%d, want 3", posted)
+	}
+	var promptsInFeed int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id = $1 AND type = 'user_message'`, feedChat).Scan(&promptsInFeed); err != nil {
+		t.Fatalf("count feed prompts: %v", err)
+	}
+	if promptsInFeed != 0 {
+		t.Fatalf("feed user messages=%d, want 0", promptsInFeed)
+	}
+	var summaries int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM thread_events e
+		WHERE e.chat_id = $1 AND e.type = 'assistant_message' AND e.payload->>'posted' = 'true'
+		  AND (e.payload->'blocks' @> '[{"type":"text","text":"Summary one"}]'::jsonb
+		    OR e.payload->'blocks' @> '[{"type":"text","text":"Summary two"}]'::jsonb)`, feedChat).Scan(&summaries); err != nil {
+		t.Fatalf("count feed summaries: %v", err)
+	}
+	if summaries != 2 {
+		t.Fatalf("feed summaries=%d, want 2", summaries)
+	}
+}
+
 func TestRestoreRoutineThreadProvenanceScript(t *testing.T) {
 	for _, tool := range []string{"pg_dump", "psql", "python3"} {
 		if _, err := exec.LookPath(tool); err != nil {
