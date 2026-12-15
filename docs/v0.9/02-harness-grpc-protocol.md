@@ -4,11 +4,11 @@
 
 In Guild v0.9, `guild-server` communicates directly with workload containers running inside Substrate Actors over a first-class, strongly typed gRPC protocol: **`guild.harness.v1.HarnessService`**.
 
-This replaces the v0.8 kagent A2A v1 transport, ad-hoc `A2A-Extensions` JSON metadata URI keys, and Kubernetes Harness annotations (`guild.dev/thinking`, `guild.dev/compaction-command`, `lifecycle.agent.dev/hooks`) with a single protobuf contract that:
+The protocol uses one protobuf contract:
 
-1. **Preserves 100% of Guild v0.8 execution capabilities**: streaming visible text, pre-tool commentary/step separation, streaming model thinking, runtime turn phases, dynamic per-turn system instructions (`{{GUILD_INSTRUCTIONS}}`), last-request context occupancy, cumulative usage telemetry, verified manual compaction, exact-call HITL approvals, interactive `ask_user` prompts, and Actor-authenticated hosted Thread files.
-2. **Adds native v0.9 capabilities**: mid-turn steering (`SteerTurn`), Guild-orchestrated thread-scoped subagents (`SpawnSubagentRequest`, `SteerSubagentRequest`, `CancelSubagentRequest`, `SubagentUpdate`), and exact-once cursor-based stream reconnection (`ServerFrame.seq` + `resume_after_seq` / `ResumeStream`).
-3. **Eliminates kagent and in-harness lifecycle hooks**: harnesses contain zero kagent SDK code and zero memory/lifecycle hook logic. Guild Runtime executes swappable MCP lifecycle hooks (such as Hindsight recall and retention) at verified turn boundaries and injects recalled context through `StartTurn.turn_instructions`.
+1. **Complete execution capabilities**: streaming visible text, pre-tool commentary/step separation, streaming model thinking, runtime turn phases, dynamic per-turn system instructions (`{{GUILD_INSTRUCTIONS}}`), last-request context occupancy, cumulative usage telemetry, verified manual compaction, exact-call HITL approvals, interactive `ask_user` prompts, and Actor-authenticated hosted Thread files.
+2. **Native coordination**: mid-turn steering (`SteerTurn`), Guild-orchestrated thread-scoped subagents (`SpawnSubagentRequest`, `SteerSubagentRequest`, `CancelSubagentRequest`, `SubagentUpdate`), and exact-once cursor-based stream reconnection (`ServerFrame.seq` + `resume_after_seq` / `ResumeStream`).
+3. **No in-harness lifecycle hooks**: harnesses contain no memory or lifecycle hook logic. Guild Runtime executes swappable MCP lifecycle hooks at verified turn boundaries and injects recalled context through `StartTurn.turn_instructions`.
 
 ---
 
@@ -21,7 +21,7 @@ Every v0.9 Harness container running inside a Substrate Actor MUST satisfy the f
 | **gRPC endpoint** | Serves `guild.harness.v1.HarnessService` over **HTTP/2 cleartext (h2c) on port `80`** (`0.0.0.0:80`). Substrate's `atenet-router` routes `guild-server` traffic to port `80` and wakes suspended Actors transparently. |
 | **Readiness probe** | Serves HTTP **`GET /readyz` on port `8081`** (`0.0.0.0:8081`) for Substrate's `wakeup_probe`. Returns `200 OK` with JSON `{"ready": true, "harness_id": "...", "configured": false\|true}` as soon as the `:80` h2c listener is accepting connections. Must return `200` *before* `ConfigureSession` is called so Substrate completes wakeup and allows `guild-server` to send `ConfigureSession`. |
 | **Ingress trust** | Only `guild-server` can reach the Actor's `:80` endpoint via Substrate `atenet-router` (authenticated end-to-end with mTLS via Kubernetes `podCertificate` + `ClusterTrustBundle`). Harnesses do not expose public ingress. |
-| **Egress identity** | Outbound calls from the Actor to `guild-gateway` (`/v1/*`, `/mcp`) and `guild-server` hosted-files endpoints send the non-secret header `Authorization: actor`. Substrate's egress proxy replaces it with a short-lived ES256 `ActorJWT` minted by `ate-idp-server` and verified directly by `guild-gateway` and `guild-server`. |
+| **Egress identity** | Outbound calls from the Actor to `guild-gateway` (`/v1/*`, `/mcp`) and `guild-server` hosted-files endpoints send the non-secret header `Authorization: placeholder` (configurable in `general` through `GUILD_HARNESS_AUTH_HEADER`). Substrate's egress proxy replaces it with a short-lived ES256 `ActorJWT` minted by `ate-idp-server` and verified directly by `guild-gateway` and `guild-server`. |
 | **Durable state** | All session state that must survive Actor suspension and snapshot restore (conversation transcript, compaction summaries, workspace files, turn journal) MUST be written under **`/data`** (e.g., `/data/session.sqlite`, `/data/turns/`, `/data/workspace/`). |
 | **Subagent isolation** | In-container background processes and nested in-container subagents are **prohibited**. Actor suspension snapshots `/data` and stops the container once active work settles. Every Harness MUST disable internal background tasks/subagents (e.g., `RLM_MAX_DEPTH=0`, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`) and delegate subagent execution through `SpawnSubagentRequest`. |
 | **Trace propagation** | Every gRPC RPC carries W3C `traceparent` and `tracestate` in incoming gRPC metadata. Harnesses MUST extract the incoming span context and propagate it to all outbound HTTP requests (`/v1/*`, `/mcp`, hosted-file fetches/uploads). |
@@ -29,27 +29,27 @@ Every v0.9 Harness container running inside a Substrate Actor MUST satisfy the f
 
 ---
 
-## 3. Capability Parity Matrix (v0.8 A2A to v0.9 gRPC)
+## 3. Capability Contract
 
-| Capability | Guild v0.8 (kagent A2A) | Guild v0.9 (`guild.harness.v1`) |
-| --- | --- | --- |
-| Capability discovery | K8s Harness labels & annotations + A2A AgentCard | `GetCapabilities` RPC (`CapabilitiesResponse`) |
-| Session bootstrap | Compiled kagent CRD revision mounted as config file | Idempotent `ConfigureSession` RPC (re-applied on cold start / restore) |
-| Visible text streaming | `TaskArtifactUpdateEvent` text parts | `ServerFrame.text_delta` (`TextDelta`) |
-| Streaming thinking | `guild.dev/thinking` label + `extensions/thinking/v1` part metadata | `CapabilitiesResponse.supports_thinking` + `ServerFrame.thinking_delta` |
-| Pre-tool commentary split | Heuristic separation across artifact updates | Explicit `ServerFrame.step_commit` before each tool round |
-| Tool call telemetry | ADK tool parts / A2A artifacts | `ServerFrame.tool_call_started` & `tool_call_completed` |
-| Turn phases | `TaskStatusUpdateEvent` metadata `guild.dev/phase` | `ServerFrame.phase_changed` (`TurnPhase` enum) |
-| Dynamic per-turn instructions | `extensions/turn-instructions/v1` + `{{GUILD_INSTRUCTIONS}}` | `StartTurn.turn_instructions` + `{{GUILD_INSTRUCTIONS}}` (includes Guild hook memory recall) |
-| HITL tool approvals | `kagent.dev/extensions/hitl/v1` task pause | `ServerFrame.approval_request` ↔ `ClientFrame.approval_decision` |
-| Interactive `ask_user` | HITL question pause | `ServerFrame.ask_user_request` ↔ `ClientFrame.ask_user_response` |
-| Context occupancy | `extensions/context-occupancy/v1` metadata | `ServerFrame.context_occupancy` (`ContextOccupancy`) |
-| Usage accounting | `kagent.dev/extensions/usage/v1` metadata | `ServerFrame.usage_report` (`UsageReport`) |
-| Manual compaction | `guild.dev/compaction-command` + `extensions/manual-compaction/v1` | `CapabilitiesResponse.supports_compaction` + `ClientFrame.compact_session` → `ServerFrame.compaction_completed` |
-| Hosted Thread files | A2A raw media parts + Actor-authenticated URLs | `StartTurn.attachments` (inline or hosted URL) + `ServerFrame.artifact_emitted` |
-| Mid-turn steering | *Not supported* | `ClientFrame.steer_turn` (`SteerTurn`) |
-| Native subagents | *Not supported* (blocked by container suspension) | `SpawnSubagentRequest` / `SubagentSpawned` / `SubagentUpdate` / `SteerSubagentRequest` / `CancelSubagentRequest` |
-| Stream reconnection | A2A task snapshot polling | Monotonic `ServerFrame.seq` + `StartTurn.resume_after_seq` + `ResumeStream` |
+| Capability | Contract |
+| --- | --- |
+| Capability discovery | `GetCapabilities` RPC (`CapabilitiesResponse`) |
+| Session bootstrap | Idempotent `ConfigureSession` RPC (re-applied on cold start or restore) |
+| Visible text streaming | `ServerFrame.text_delta` (`TextDelta`) |
+| Streaming thinking | `CapabilitiesResponse.supports_thinking` + `ServerFrame.thinking_delta` |
+| Pre-tool commentary split | Explicit `ServerFrame.step_commit` before each tool round |
+| Tool call telemetry | `ServerFrame.tool_call_started` and `tool_call_completed` |
+| Turn phases | `ServerFrame.phase_changed` (`TurnPhase` enum) |
+| Dynamic per-turn instructions | `StartTurn.turn_instructions` + `{{GUILD_INSTRUCTIONS}}` (includes Guild hook memory recall) |
+| HITL tool approvals | `ServerFrame.approval_request` ↔ `ClientFrame.approval_decision` |
+| Interactive `ask_user` | `ServerFrame.ask_user_request` ↔ `ClientFrame.ask_user_response` |
+| Context occupancy | `ServerFrame.context_occupancy` (`ContextOccupancy`) |
+| Usage accounting | `ServerFrame.usage_report` (`UsageReport`) |
+| Manual compaction | `CapabilitiesResponse.supports_compaction` + `ClientFrame.compact_session` → `ServerFrame.compaction_completed` |
+| Hosted Thread files | `StartTurn.attachments` (inline or hosted URL) + `ServerFrame.artifact_emitted` |
+| Mid-turn steering | `ClientFrame.steer_turn` (`SteerTurn`) |
+| Native subagents | `SpawnSubagentRequest` / `SubagentSpawned` / `SubagentUpdate` / `SteerSubagentRequest` / `CancelSubagentRequest` |
+| Stream reconnection | Monotonic `ServerFrame.seq` + `StartTurn.resume_after_seq` + `ResumeStream` |
 
 ---
 
@@ -702,49 +702,42 @@ sequenceDiagram
 
 ## 6. Reference and Ecosystem Harnesses
 
-| Harness | Milestone | Implementation | Thinking | Compaction | Steering | Approvals & `ask_user` | Subagents |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **Primary General (`harnesses/general`)** | M1 (M3 build) | Native Go binary on `guild.harness.v1` | Yes | Yes (`/compact`) | Yes | Yes | Yes |
-| **Prime v2 (`harnesses/prime-v2`)** | M1 (M3 build) | Thin Go gRPC shim over `prime-agent` | No* | Yes (`/compact`) | Partial** | Yes | Yes |
-| **Claude Code (`harnesses/claude-code`)** | M2 (M6 build) | Go gRPC wrapper over headless `claude` | Yes | Yes (`/compact`) | Yes | Yes | Yes |
-| **Codex (`harnesses/codex`)** | M2 (M6 build) | Go gRPC wrapper over headless `codex` | Yes | Yes (`/compact`) | Yes | Yes | Yes |
+| Harness | Implementation | Thinking | Compaction | Steering | Approvals & `ask_user` | Subagents |
+| --- | --- | --- | --- | --- | --- | --- |
+| **General (`harnesses/general`)** | Native Go binary `server/cmd/guild-harness-general` on `guild.harness.v1` | Yes | Yes (`/compact`) | Yes | Yes | Yes |
+| **Prime v2 (`harnesses/prime-v2`)** | Go gRPC shim `server/cmd/guild-harness-prime` over `prime-agent` v0.10.7 loopback A2A | No | Yes (`/compact`) | No | No | No |
 
-\* `prime-agent` v0.10.x does not emit thinking tokens over its local stream; `supports_thinking` flips to `true` once upstream exposes reasoning deltas.  
-\** Prime v2 queues `SteerTurn` for injection on the next step boundary via its loopback prompt controller where supported, or advertises `supports_steering: false` until verified.
+`harnesses/adk` and `harnesses/prime` are legacy A2A images. The server does not seed them, and the Helm chart does not reference them. The repository has no `harnesses/claude-code` or `harnesses/codex` directory.
 
-### 6.1 Primary General Harness (`harnesses/general`)
+### 6.1 General Harness (`harnesses/general`)
 
-The Primary General Harness is Guild's default, zero-kagent, native runtime written in Go for minimal cold-start latency (<150 ms) and tiny container footprint:
+The General Harness is Guild's default native runtime. It is written in Go and builds from `server/cmd/guild-harness-general`.
 
-- **Direct `guild-gateway` LLM client**: Native adapters for `MODEL_PROTOCOL_OPENAI_CHAT` (`/v1/chat/completions`), `MODEL_PROTOCOL_OPENAI_RESPONSES` (`/v1/responses`), and `MODEL_PROTOCOL_ANTHROPIC_MESSAGES` (`/v1/messages`), extracting streaming text deltas, native reasoning/thinking deltas, exact per-request `ContextOccupancy`, and `UsageReport`.
-- **Direct Streamable HTTP MCP client**: Connects to every server listed in `ConfigureSessionRequest.mcp_servers` (including `guild-gateway`'s `/mcp`, plus Guild's `thread_history`/`thread_search`, Machine MCP, and App tools), sending `Authorization: actor` and propagating W3C `traceparent`.
-- **Session persistence under `/data`**: SQLite WAL store at `/data/session.sqlite` storing message history, compacted summary checkpoints, and `/data/turns/<turn_id>.log` frame journals for exact-once `seq` replay across restarts and Substrate snapshots.
+- **Direct `guild-gateway` LLM client**: Speaks OpenAI-compatible `/v1/chat/completions`. It streams text and reasoning/thinking deltas and reports `ContextOccupancy` and `UsageReport`.
+- **Direct Streamable HTTP MCP client**: Connects to every server listed in `ConfigureSessionRequest.mcp_servers` (including `guild-gateway`'s `/mcp`, Guild `thread_history`/`thread_search`, Machine MCP, and App tools). It sends `Authorization: placeholder` (or the configured `GUILD_HARNESS_AUTH_HEADER`) and propagates W3C `traceparent`.
+- **Session persistence under `/data`**: Writes `session.json` and turn frame journals under `/data/turns/` for exact-once `seq` replay across restarts and Substrate snapshots.
 - **Built-in Harness tools**:
-  - `ask_user` → emits `AskUserRequest` and blocks for `AskUserResponse`.
-  - `spawn_subagent`, `steer_subagent`, `cancel_subagent` → exposed whenever `SubagentPolicyHint.enabled && current_depth < max_depth`, translating directly to `SpawnSubagentRequest` / `SteerSubagentRequest` / `CancelSubagentRequest` and returning `SubagentSpawned` / `SubagentUpdate` payloads to the model.
-  - Local sandbox tools (scoped under `/data/workspace`, obeying `approval_required_tools` for writes/commands) and hosted-file download/upload helpers using `Authorization: actor`.
-- **Verified manual compaction**: Summarizes active message history via a dedicated call to `guild-gateway`'s configured `model_route`, persists a compaction boundary row in `/data/session.sqlite`, recalculates `ContextOccupancy`, and emits `CompactionCompleted{compacted: true}`.
+  - `ask_user` emits `AskUserRequest` and blocks for `AskUserResponse`.
+  - `spawn_subagent`, `steer_subagent`, and `cancel_subagent` are exposed when `SubagentPolicyHint.enabled && current_depth < max_depth`. They translate to `SpawnSubagentRequest`, `SteerSubagentRequest`, and `CancelSubagentRequest` and return `SubagentSpawned` / `SubagentUpdate` payloads to the model.
+  - Local sandbox tools scoped under `/data/workspace` obey `approval_required_tools` for writes and commands. Hosted-file download/upload helpers use the configured placeholder authorization header.
+- **Manual compaction**: Summarizes active message history through `guild-gateway`'s configured `model_route`, persists the compaction boundary under `/data`, recalculates `ContextOccupancy`, and emits `CompactionCompleted{compacted: true}`.
+- **Capabilities**: `supports_thinking`, `supports_compaction` (`/compact`), `supports_steering`, `supports_approvals`, `supports_ask_user`, and `supports_subagents` are true. `supported_protocols` is `["openai_chat"]`.
 
 ### 6.2 Prime v2 Harness (`harnesses/prime-v2`)
 
-A slim Go gRPC shim wrapping `prime-agent` with **zero kagent imports** (deleting all `github.com/kagent-dev/kagent/*`, A2A server/client code, and `lifecycle.go` from the v0.8 shim):
+The Prime v2 Harness is a Go gRPC shim that wraps `prime-agent` v0.10.7:
 
 - Serves `guild.harness.v1.HarnessService` on `:80` h2c and `/readyz` on `:8081`.
-- Supervises `prime-agent` on localhost with strict stateless/containment environment variables:
-  - `RLM_GLOBAL_HARNESS_STATE_DIR=/dev/null` (prevents cross-session global state leakage)
-  - `RLM_MAX_DEPTH=0` (disables in-container nested subagents; subagent tools route through Guild's `SpawnSubagentRequest`)
-- Reuses the proven loopback model-proxy patterns from `harnesses/prime/shim/model_context.go` and `harnesses/prime/shim/model_trace.go`:
+- Supervises `prime-agent --mode a2a` on loopback with these containment environment variables:
+  - `RLM_GLOBAL_HARNESS_STATE_DIR=/dev/null` prevents cross-session global state leakage.
+  - `RLM_MAX_DEPTH=0` disables in-container nested subagents.
+- Routes model and MCP traffic through loopback proxies:
   - Rewrites system messages in outbound OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages bodies to apply per-turn `{{GUILD_INSTRUCTIONS}}` substitution without touching user messages.
-  - Parses streaming and non-streaming usage chunks to emit authoritative last-request `ContextOccupancy` and cumulative `UsageReport`.
-  - Records OTel `gen_ai` spans linked to incoming gRPC `traceparent`.
-- Forwards `CompactSession` (`/compact`) unchanged to `prime-agent` and emits `CompactionCompleted{compacted: true}` only upon explicit compaction confirmation.
+  - Parses streaming and non-streaming usage chunks to emit last-request `ContextOccupancy` and `UsageReport`.
+  - Injects `Authorization: placeholder` and propagates W3C `traceparent`.
+- Forwards `CompactSession` (`/compact`) unchanged to `prime-agent` and emits `CompactionCompleted{compacted: true}` only after explicit compaction confirmation.
+- Advertises `supports_thinking: false`, `supports_compaction: true` (`/compact`), `supports_steering: false`, `supports_approvals: false`, `supports_ask_user: false`, and `supports_subagents: false`. `supported_protocols` is `["openai_chat", "openai_responses", "anthropic_messages"]`.
 
-### 6.3 Claude Code and Codex Harnesses (Milestone 2 / M6)
+### 6.3 Claude Code and Codex Harnesses
 
-Both ecosystem harnesses plug into the exact same `HarnessService` contract on `:80` h2c via a thin Go gRPC adapter:
-
-- Mandatory environment isolation:
-  - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (memory is owned by Guild's swappable MCP lifecycle hooks, never local filesystem memory)
-  - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (prevents orphaned background processes across Substrate suspension)
-  - Session state directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, workspace) symlinked/pinned under `/data` so Substrate snapshots preserve active session transcripts.
-- All LLM traffic points to `guild-gateway` (`/v1`), and all MCP tools point to `guild-gateway` (`/mcp`) with `Authorization: actor`, so Keycloak RBAC, per-user OAuth, spend limits, audit logging, and approval policies apply identically across every Harness.
+Not implemented. The repository has no `harnesses/claude-code` or `harnesses/codex` directory.

@@ -2544,7 +2544,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// 1. Check whether this is the first turn on the thread (before journaling user_message).
 	hadHistory, _ := r.store.HasConversationHistory(turnCtx, cmd.ChatID)
 
-	// 2. Persist user_message event idempotently (G12) on both fresh turns and recovery
+	// 2. Persist user_message event idempotently on both fresh turns and recovery
 	// so a crash between AdmitNextTurn and persistUserMessage never drops the user's prompt.
 	var attachments []threads.AttachmentRow
 	if r.threadsStore != nil {

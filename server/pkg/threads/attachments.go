@@ -174,7 +174,7 @@ func (s *Store) CreateUserAttachment(
 }
 
 // StageHostedAttachment idempotently uploads and registers an Agent-produced output file
-// for an active hosted Turn (G14). Calling it repeatedly with identical (commandID, filename,
+// for an active hosted Turn. Calling it repeatedly with identical (commandID, filename,
 // contentType, bytes) returns the existing attachment row without duplicating objects.
 func (s *Store) StageHostedAttachment(
 	ctx context.Context,
@@ -348,7 +348,7 @@ func (s *Store) ValidateThreadAttachments(ctx context.Context, orgID, chatID str
 	return validateThreadAttachments(ctx, s.pool, orgID, chatID, attachmentIDs)
 }
 
-// ListAttachments returns all current and earlier attachments on a Thread (G14).
+// ListAttachments returns all current and earlier attachments on a Thread.
 func (s *Store) ListAttachments(ctx context.Context, orgID, chatID string) ([]AttachmentRow, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id::text, org_id::text, chat_id::text, filename, content_type, size_bytes,

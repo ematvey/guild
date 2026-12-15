@@ -81,7 +81,7 @@ func (r *IDPRecheck) NoteActivity(user *User) {
 }
 
 // AdmissionIDToken returns a valid decrypted OIDC ID token and canonical principal for
-// kagent admission, refreshing via the stored refresh token when near expiry.
+// admission, refreshing via the stored refresh token when near expiry.
 func (r *IDPRecheck) AdmissionIDToken(ctx context.Context, user *User) (*AdmissionIdentity, error) {
 	return r.singleFlight(ctx, user, func() (*AdmissionIdentity, error) {
 		return r.refresh(ctx, user, 0, true, false)

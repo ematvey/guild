@@ -24,7 +24,7 @@ const (
 	DefaultRunTimeout = 15 * time.Minute
 )
 
-// TaskRequest carries the complete execution parameters forwarded to kagent for one Routine run.
+// TaskRequest carries the complete execution parameters for one Routine run.
 type TaskRequest struct {
 	OrgID          string
 	UserID         string
@@ -544,7 +544,7 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 }
 
 // recoverExpiredClaims atomically reclaims pre-dispatch occurrences whose worker
-// crashed after advancing next_run_at and before dispatching to kagent.
+// crashed after advancing next_run_at and before dispatching the occurrence.
 func (sc *Scheduler) recoverExpiredClaims(ctx context.Context, now time.Time) ([]claimedJob, error) {
 	newLease := now.Add(sc.leaseDuration)
 	var recovered []Occurrence

@@ -9,7 +9,7 @@ Every part of the design is judged by whether it keeps that true. A conversation
 ## What follows for the product
 
 - **One runtime.** Every conversation is a thread of an agent. There is no separate plain-chat path: a person's own assistant is their personal agent, and it runs on the same path as every shared agent.
-- **Agents are shared; conversations are not.** An agent, its workspace and its tools can serve a team. A thread belongs to the one person it was held with, and work done on someone's behalf is recorded as theirs.
+- **Profiles are shared; conversations are not.** A Profile, its tools and its Skills can serve a team. A thread belongs to the one person it was held with, and work done on someone's behalf is recorded as theirs.
 - **Work survives.** A turn is durable. A restart resumes it from its recorded steps, a repeated request is admitted once, and a lost machine ends a tool call with an explicit outcome instead of a silent retry.
 - **Work runs where it is contained.** Server-side tools run in a gVisor sandbox, never in the server process. Tools on a member's files run on that member's paired machine. Provider keys and integration secrets never leave the server.
 - **The organization pays and sees.** Every model request goes through the org gateway, is priced, and is attributed to an org, a user and a team. Every run is recorded, including the ones that said nothing.

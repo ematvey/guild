@@ -17,11 +17,9 @@ drops payloads with HTTP 202).
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) to
 the installation’s OpenTelemetry Collector URL. Guild exports Run spans over
-OTLP/HTTP JSON under the `guild.genai` instrumentation scope. kagent and Agent
-Gateway export their own model, tool, and transport observations. The Collector
+OTLP/HTTP JSON under the `guild.genai` instrumentation scope. The Collector
 routes traces and holds backend credentials. `GUILD_TRACE_PAYLOADS=0` disables
-content capture on Guild spans. Configure payload capture for kagent and Agent
-Gateway on their respective runtimes. GenAI traces include the originating
+content capture on Guild spans. GenAI traces include the originating
 member's email as `user.email` by default. Set `GUILD_OTLP_TRACE_USER_EMAIL=0`
 in the installation Secret to omit it. The member UUID remains `user.id`.
 Internal root Runs carry neither member attribute.
@@ -39,23 +37,36 @@ repository root.
 
 ## Agent execution and memory
 
-Set `GUILD_KAGENT_URL` to the shared Agent Gateway kagent admission URL (or the
-kagent controller service URL). Guild authenticates A2A and Session requests
-with the Member's fresh signed OIDC ID token. `GUILD_KAGENT_PERSONAL_AGENT`
-names the fallback kagent Agent in `namespace/name` form when Control Center
-has not configured a Thread or Routine target Agent. Control Center configures
-the default Thread target Agent and the Routine execution Agent separately.
-`GUILD_KAGENT_AGENTS` is an optional JSON object mapping Guild Agent UUIDs to
-kagent Agent names in `namespace/name` form.
+Hosted execution connects directly to Agent Substrate. Set the chart's
+`substrate.*` values (or the matching server environment variables) to point at
+the installation's Substrate services:
 
-Set kagent Helm’s `config.sessions.idleTtl` to `0s` for installations that
-retain live Sessions with their Guild Threads. kagent owns the durable Session
-and its checkpoint storage. Guild reads and projects the Task state and opens a
-restored Session when an existing Session is missing.
+- `GUILD_SUBSTRATE_API_ADDR` and `GUILD_SUBSTRATE_ROUTER_ADDR` name
+  `ate-api-server` and `atenet-router`.
+- `GUILD_SUBSTRATE_ATESPACE`, `GUILD_SUBSTRATE_WORKER_POOL`, and
+  `GUILD_SUBSTRATE_WORKER_POOL_NS` select the atespace and WorkerPool.
+- `GUILD_SUBSTRATE_CLIENT_CERT_FILE` and `GUILD_SUBSTRATE_SERVER_CA_FILE`
+  name the projected pod identity certificate and service CA.
+- `GUILD_ACTOR_JWT_ISSUER`, `GUILD_ACTOR_JWT_JWKS_URL`,
+  `GUILD_ACTOR_JWT_CA_FILE`, and `GUILD_ACTOR_JWT_CONTROL_AUDIENCE` configure
+  Actor JWT verification.
+- `GUILD_HARNESS_GENERAL_IMAGE`, `GUILD_HARNESS_PRIME_IMAGE`, and
+  `GUILD_DEFAULT_MODEL_ROUTE` seed the built-in Harnesses and default model
+  route.
 
-Hosted memory recall and retention run through the shared Hindsight MCP service
-behind Agent Gateway using harness lifecycle hooks (`KAGENT_LIFECYCLE_MCP`) and
-canonical principal banks. Guild does not call Hindsight directly.
+Guild Server provisions each hosted Thread or subagent as an isolated Substrate
+Actor, persists its binding in PostgreSQL `actor_bindings`, and streams
+execution over `HarnessService`. Harnesses and Profiles live in PostgreSQL and
+are managed in Control Center. A Profile selects the Harness, model route (or
+inherits the organization's default Guild Gateway route), prompt, tool policy,
+egress profile, lifecycle hooks, subagent policy, and allowed roles. Control
+Center designates separate default Thread and Routine Profiles.
+
+Memory recall and retention use generic MCP lifecycle hooks configured on a
+Profile or inherited from the organization (`on_session_start`, `before_turn`,
+`after_turn`, `on_subagent_complete`, `on_session_end`). Guild invokes each hook
+directly as an MCP tool call with verified Org, Profile, and Member principal
+headers. Any compatible MCP endpoint works; Guild has no memory-vendor code.
 
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads through
 an OpenAI-compatible chat-completions endpoint and a gateway model alias. The
@@ -63,15 +74,17 @@ same endpoint and alias serve the hosted tool approval judge in `approve_for_me`
 mode. Leave both unset to derive titles from the first nonblank message and ask
 the Member when a tool decision needs a judge.
 
-## MCP gateway
+## Guild Gateway and internal routes
 
-Agent Gateway owns upstream LLM routing, spend tracking, quotas, and external
-MCP routing.
+Guild Gateway owns upstream LLM routing, spend tracking, quotas, credential
+vaulting, Integrations, and external MCP routing. Enable it with
+`gateway.enabled` and `gateway.image`, and configure its Secret as described in
+the [Helm guide](../deploy/kubernetes/README.md).
 
 Set `GUILD_CORPORATE_MCP_AUDIENCE` (and optional `GUILD_CORPORATE_MCP_SCOPE`)
 with the deployment's OIDC settings so Control Center can discover tools on
-organization MCP endpoints during Agent configuration. Actor tool calls
-authenticate through Substrate Actor JWTs resolved at Agent Gateway.
+organization MCP endpoints during Integration configuration. Actor tool calls
+authenticate through Substrate Actor JWTs resolved at Guild Gateway.
 
 For corporate Actor MCP exchange, set `GUILD_CORPORATE_MCP_AUDIENCE` and
 `GUILD_CORPORATE_MCP_GATEWAY_KEY` with the deployment's OIDC settings. Use a
@@ -82,22 +95,29 @@ the configured Guild OAuth client and issue MCP-only bearer tokens with at most
 five minutes remaining. Keep the key in the installation Secret and the private
 Actor ingress configuration.
 
-Set `GUILD_MCP_GATEWAY_URL` to the internal Agent Gateway origin used to route
-organization MCP discovery/calls and App data function calls.
+Set `GUILD_MCP_GATEWAY_URL` to the internal Guild Gateway origin used to route
+organization MCP discovery/calls and App data function calls. The chart sets
+`GUILD_GATEWAY_URL` and `GUILD_GATEWAY_INTERNAL_KEY` on the server when
+`gateway.enabled=true`.
 
-When `managedAgent.enabled` and `managedAgent.gateway.name` are configured in
-the Helm chart, the chart provisions internal `ExternalName` Services,
-`HTTPRoute`s, a `ReferenceGrant`, `RemoteMCPServer` registrations, and an
-`EgressPolicy` for all four Guild Actor capability routes:
+Guild Server exposes internal capability routes for hosted Actors:
 
-- `/api/v1/internal/machine-tools` (`guild-machine-tools` + `kagent-agent-info` audiences; paired-Machine `project_status`, `project_read`, `project_write`, `project_edit`, `project_exec` tools)
-- `/api/v1/internal/guild-tools` (`guild-tools` + `kagent-agent-info` audiences; `thread_history`, `thread_search`, App authoring/sharing/execution tools, and Skill tools)
-- `/api/v1/internal/personal-mcp` (`guild-personal-mcp` + `kagent-agent-info` audiences; member-filtered aggregation of the active Member's personal MCP connections)
-- `/api/v1/internal/hosted-files` (`guild-hosted-files` + `kagent-agent-info` audiences via `EgressPolicy`; Thread attachment listing, download, and Agent output staging)
+- `/api/v1/internal/machine-tools` and
+  `/api/v1/internal/machine-tools-write` serve paired-Machine
+  `project_status`, `project_read`, `project_write`, `project_edit`, and
+  `project_exec` tools. `project_exec` requires `GUILD_ALLOW_SHELL_TOOLS=1`.
+- `/api/v1/internal/guild-tools` serves `thread_history`, `thread_search`, App
+  authoring/sharing/execution tools, and Skill tools.
+- `/api/v1/internal/personal-mcp` serves the member-filtered aggregation of the
+  active Member's personal MCP connections.
+- `/api/v1/internal/hosted-files` serves Thread attachment listing, download,
+  and Agent output staging.
 
-Set `GUILD_HOSTED_FILES_ORIGIN` when serving hosted files for non-managed
-kagent Agents through a separate internal Agent Gateway origin. Guild verifies
-the Actor's current Thread and Turn on every internal capability call.
+Each route verifies the Substrate ES256 Actor JWT for the configured control
+audience (`guild-control` by default) and the active `actor_bindings` row.
+Guild verifies the Actor's current Thread and Turn on every internal capability
+call. Set `GUILD_HOSTED_FILES_ORIGIN` when Actors reach hosted files through a
+separate internal origin.
 
 ## OIDC sign-in (Keycloak SSO)
 
@@ -127,10 +147,11 @@ the Guild Service. OIDC callbacks and browser sign-in use the same origin.
 Register its callback with Keycloak.
 
 Each hosted installation uses its own PostgreSQL database, S3-compatible object
-storage, kagent namespace, and Hindsight store. When importing an installation,
-copy PostgreSQL records and referenced object data, carry over the source
-`GUILD_MASTER_KEY_HEX` for encrypted records, configure a new `GUILD_JWT_SECRET`,
-and point service URLs at the target installation.
+storage, Substrate atespace, and Guild Gateway encryption key. When importing an
+installation, copy PostgreSQL records and referenced object data, carry over the
+source `GUILD_MASTER_KEY_HEX` and Gateway encryption key for encrypted records,
+configure a new `GUILD_JWT_SECRET`, and point service URLs at the target
+installation.
 
 ## Remote images
 
@@ -227,7 +248,7 @@ Compare the served asset hash with the bundle in the new image.
 | Stage | Base | Does |
 | --- | --- | --- |
 | `webui` | `node:22-alpine` | `npm ci` + `npm run build --workspace client && npm run build:control` (uses `packages/{ui,wire}`, `client/`, `controlcenter/`) |
-| `gobuild` | `golang:1.24-alpine` | `go mod download` + static `CGO_ENABLED=0` Go build of `./cmd/guild-server` with embedded SQL migrations and `-X main.Version`/`-X main.Commit` ldflags |
+| `gobuild` | `golang:1.27-alpine` | `go mod download` + static `CGO_ENABLED=0` Go build of `./cmd/guild-server` with embedded SQL migrations and `-X main.Version`/`-X main.Commit` ldflags |
 | runtime | `gcr.io/distroless/static-debian12:nonroot` | `/app/guild-server`, `/app/assets/exec_policy_base.rules`, `/app/client/dist`, `/app/controlcenter/dist` running as `nonroot:nonroot` on port `8080` |
 
 Notes:
@@ -243,10 +264,11 @@ Notes:
 ## 4. Cluster specifics
 
 - The chart at `deploy/kubernetes/guild` installs Guild, its network policies,
-  and optional S3-compatible object storage (`guild-objects`). The
-  [Helm guide](../deploy/kubernetes/README.md) describes its dependencies.
-- kagent runs hosted Tasks and Sessions on Substrate. Hindsight stores scoped
-  memory. Agent Gateway owns model and MCP routing.
+  optional S3-compatible object storage (`guild-objects`), optional Guild
+  Gateway, and an optional Substrate `WorkerPool`. The
+  [Helm guide](../deploy/kubernetes/README.md) describes its values.
+- Substrate runs isolated Actors for hosted Turns. Guild Gateway owns model and
+  MCP routing. Memory runs through configured MCP lifecycle hooks.
 - Registry bundles and attachments live in the installation's S3 bucket.
 
 ---
@@ -257,10 +279,10 @@ Notes:
   `GUILD_ORG_NAME`. Any Keycloak user carrying the configured
   `GUILD_OIDC_ADMIN_ROLE` (`guild-admin` by default) receives Guild `admin`
   access immediately.
-- Configure hosted model routes, spend limits, and quotas in Agent Gateway, and
-  Agent definitions in kagent. Control Center manages workspace settings,
-  default Thread and Routine target Agents, Guild-managed kagent
-  `AgentTemplate`s, Skills, Apps, registry reviews, Usage, and Activity.
+- Configure hosted model providers, routes, spend limits, quotas, and
+  Integrations in Guild Gateway. Control Center manages workspace settings,
+  default Thread and Routine Profiles, Harnesses, lifecycle hooks, Skills, Apps,
+  registry reviews, Usage, and Activity.
 - Desktop pairing: generate a pairing code in the web app (Settings → Connect
   desktop app); the desktop client pairs against the public host.
 
@@ -288,9 +310,11 @@ before deploying the image.
 
 ## 8. Desktop clients (summary; full detail in `docs/clients.md`)
 
-- One binary (`guild-desktop` crate), three modes: GUI / `engine` (self-spawned
-  JSON-RPC over stdio) / headless CLI verbs (`login`, `chat`, `publish`,
-  `install`, `verify`).
+- One binary (`guild-desktop` crate): the GUI hosts the engine in-process;
+  `daemon` runs the same engine headless on the local socket (manual or a
+  systemd user unit); CLI verbs (`login`, `chat`, `publish`, `install`,
+  `verify`) use the local socket. The dev/test `guild-app-server` binary also
+  runs a JSON-RPC stdio loop when called with no arguments.
 - Auto-updater: Tauri updater, minisign keypair `~/.tauri/guild.key`
   (passwordless), pubkey baked into `client/src-tauri/tauri.conf.json`. The
   endpoint is the paired server's: `check_and_prepare_update`
@@ -369,6 +393,7 @@ The complete list of synchronized version files (`scripts/bump-version.sh`):
 | `client/package.json` | Work SPA build; release manifests use it |
 | `packages/ui/package.json` | Shared UI kit |
 | `package-lock.json` | Workspace member version entries (`client`, `packages/ui`) |
+| `client/Cargo.lock` | Workspace crate version entries for `protocol`, `guild-core`, `app-server`, and `guild-desktop`; refreshed by `cargo update -w` |
 
 The Go server (`server/`) receives its version and source commit at build time
 through `Dockerfile.server` build args (`GUILD_BUILD_VERSION`,
@@ -387,20 +412,3 @@ The desktop release paired with a deployment matches the version reported by
 the running server. Daily GitHub cleanup preserves the newest ten previews, all
 previews under fourteen days old, and installation pins; see `docs/clients.md`
 §4. Stable releases are retained.
-
-### Guild-managed Assistant on an existing platform
-
-Enable `managedAgent` in the hosted deployment chart. Select an existing kagent
-`Harness` and `ModelConfig`, and allow the Guild service account to reach the
-Kubernetes API. Set `managedAgent.organizationMcpUrl` to the existing company
-MCP endpoint. The chart creates the kagent registration and forwards delegated
-caller tokens. Use `managedAgent.organizationMcpServer` to bind an existing
-registration with platform-managed settings.
-
-Set `managedAgent.gateway.name`, `namespace`, `listener`, and `port` to attach
-the release's internal capability routes to an existing Agent Gateway. The chart
-owns the four internal routes (`machine-tools`, `hosted-files`, `guild-tools`,
-`personal-mcp`), their DNS aliases, the `machine-tools`, `machine-tools-write`,
-`guild-tools`, and `personal-mcp` `RemoteMCPServer` registrations, and the
-`hosted-files` `EgressPolicy`. Guild verifies Actor identity and Thread
-authority on each call. Publish only company routes on external MCP ingress.

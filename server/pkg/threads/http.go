@@ -84,7 +84,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 	mux.Handle("POST /api/v1/threads/{id}/compact", wrap(h.handleCompact))
 	mux.Handle("GET /api/v1/threads/{id}/compactions/{taskId}", wrap(h.handleCompactionStatus))
 
-	// Attachments & Hosted Files (G14)
+	// Attachments & Hosted Files
 	mux.Handle("POST /api/v1/threads/{id}/attachments", wrap(h.handleUploadAttachment))
 	mux.Handle("GET /api/v1/threads/{id}/attachments", wrap(h.handleListAttachments))
 	// Download allows either signed ?preview= token or authenticated member
@@ -689,7 +689,7 @@ func (h *Handler) handleSetThreadAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// Default 0.8.0 mode binds new Threads via Control Center settings (G05).
+	// Default 0.8.0 mode binds new Threads via Control Center settings.
 	writeErr(w, ErrConflict("thread_agent_locked", "Thread target Agent is configured in Control Center"))
 }
 

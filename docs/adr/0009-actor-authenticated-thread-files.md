@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Deliver Thread files through Actor-authenticated gateway links
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 Guild owns the Thread attachment record, object storage, and Member-facing access. The hosted Actor uses an internal Agent Gateway URL for downloads and output uploads, with identity supplied by the egress gateway. This keeps file bytes out of the model's tool-result text and lets the same authorization boundary cover an attachment supplied by a Member or produced during a Turn.
 
@@ -17,4 +19,4 @@ Guild owns the Thread attachment record, object storage, and Member-facing acces
 Substrate's stock egress policy replaces the `Authorization: actor` request
 placeholder with an Actor JWT. File responses include the non-secret header
 alongside their direct URLs. See the [execution contract](../domain/003-execution.md#memory-and-files)
-and [attachment routes](../../apps/server/src/platform/http/attachments.ts).
+and [attachment routes](../../server/pkg/threads/attachments.go).

@@ -2,7 +2,7 @@
 
 Server-side installation: the Go server (`server/`, `Dockerfile.server`) on
 Kubernetes, backed by PostgreSQL and S3-compatible object storage, with
-Keycloak OIDC SSO, kagent + Substrate hosted execution, and Agent Gateway
+Keycloak OIDC SSO, direct Substrate hosted execution, and Guild Gateway
 model and MCP routing.
 
 The chart and the install procedure live in
@@ -32,11 +32,11 @@ client credentials, admin role (`guild-admin` by default), and group claim
    carrying the configured admin role (`guild-admin`). The first sign-in
    initializes the organization (`GUILD_ORG_NAME`) and grants Control Center
    access at `https://guild.example.com/control`.
-2. Configure upstream LLM model routes, provider credentials, quotas, and
-   organization MCP routes in Agent Gateway, and Agent / `ModelConfig`
-   resources in kagent.
-3. In Control Center, verify the organization's default Thread target Agent
-   and Routine target Agent.
+2. Configure upstream LLM model providers, routes, quotas, and organization
+   Integrations in Guild Gateway, and configure Harnesses, Profiles, and
+   lifecycle hooks in Control Center.
+3. In Control Center, verify the organization's default Thread Profile and
+   default Routine Profile.
 
 ## Headless client smoke test
 
@@ -52,7 +52,7 @@ cargo run --manifest-path client/Cargo.toml -p guild-app-server -- \
   chat "hello"
 ```
 
-The configured kagent Agent selects the model.
+The Thread's Profile model route selects the model.
 
 ## Registry smoke test
 

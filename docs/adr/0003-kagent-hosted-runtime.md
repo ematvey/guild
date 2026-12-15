@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Delegate hosted execution to kagent
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 Use kagent for hosted Agent execution and Agent Substrate for Actor placement and isolation. Guild owns product admission, access, and delivery. kagent owns the model and tool loop, Session and Task state, and checkpoints within its runtime guarantees. Guild owns scheduling for Guild Routines. A second execution engine in Guild would create two recovery authorities for the same work.
 

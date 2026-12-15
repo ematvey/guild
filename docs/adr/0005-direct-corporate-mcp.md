@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Give the shared Agent Gateway ownership of MCP integrations
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 kagent Actors, Claude, Codex, and other MCP clients connect directly to MCP endpoints on one shared Agent Gateway deployment. The same deployment serves model traffic and has one private administrative interface. Use distinct listeners or routes when callers need different trust boundaries. The gateway owns the published Integration catalog, tool schemas and revisions, Member and team grants, discovery filtering, dispatch, and upstream credential delegation. This puts access and execution in one place for every client. Guild owns its Agent and Thread product behavior and projects tool activity into chat.
 
@@ -20,7 +22,7 @@ Agent Gateway supports MCP tool authorization and upstream token exchange. These
 
 ## Hosted gateway deployment and cutover
 
-The hosted installation uses one shared Agent Gateway Service with separate Actor, direct OAuth client, and Kubernetes workload listeners/routes into shared organization and Workspace connectors. Actor requests resolve their active Session and canonical `human|<issuer>|<sub>` principal via the standalone `actor-identity-resolver` service backed by kagent, with no Guild dependency in the MCP or admission path. [Deployed gateway configuration contract](../deploy-nuances.md#mcp-gateway)
+The hosted installation uses one shared Agent Gateway Service with separate Actor, direct OAuth client, and Kubernetes workload listeners/routes into shared organization and Workspace connectors. Actor requests resolve their active Session and canonical `human|<issuer>|<sub>` principal via the standalone `actor-identity-resolver` service backed by kagent, with no Guild dependency in the MCP or admission path. [Deployed gateway configuration contract](../deploy-nuances.md#guild-gateway-and-internal-routes)
 
 The isolated Codex CLI 0.174.0 fixture completed native OAuth login from Agent Gateway protected resource metadata using a pre-registered client and S256 PKCE. Codex discovered the catalog, ran a synthetic read, and received an approval link from a write call. The Member approved the exact call through the OAuth page, and Codex retried with the reference in MCP request metadata. The connector dispatched once and rejected replay at the gateway. This exercised the actual client without a model call. The authorization server used loopback HTTP because the CLI fixture could not establish trust in its disposable certificate. Public HTTPS onboarding remains open. [OpenAI MCP authentication](https://developers.openai.com/plugins/build/auth)
 

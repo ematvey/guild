@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Project kagent execution into Guild Threads
+
+> **Status: Superseded by the v0.9 architecture** ([docs/v0.9/00-architecture-overview.md](../v0.9/00-architecture-overview.md)). This record is historical.
 
 Keep the runtime transcript and context management with the kagent Session. Keep Guild's Member-facing Thread and Activity projections for access-controlled history, attachments, and continuity across the migration. This makes native execution durable while preserving the product transcript and its existing clients.
 
@@ -10,7 +12,7 @@ Keep the runtime transcript and context management with the kagent Session. Keep
 
 - Link Guild Thread, Turn command, and Run to kagent Session and Task IDs. Keep cloned history readable. The Guild Thread retains its transcript across Sessions.
 - When a Thread with existing history needs a new kagent Session for any reason, including an absent or cleaned-up Session, persist a Guild Thread event once for the replacement Session. Display “Session was restored from transcript” inline using the same presentation as a compaction event. Include the event in the durable history and normal Member WebSocket projection. A new Thread with no earlier history has no restoration event.
-- Provide the Agent with access-controlled Guild tools to read and search the full history of the current Thread. Reuse the pre-experiment `thread_history` and `thread_search` behavior in `apps/server/src/harness/thread-history.ts` at `2cd1be6f`. History retrieval happens through these tools and replaces bounded prior-message injection when opening a Session.
+- Provide the Agent with access-controlled Guild tools to read and search the full history of the current Thread. Reuse the `thread_history` and `thread_search` behavior now in `server/pkg/mcptools/handler.go` (pre-experiment source at `2cd1be6f`). History retrieval happens through these tools and replaces bounded prior-message injection when opening a Session.
 - Observe A2A Task updates and reconcile from authoritative Task snapshots, including after missed acknowledgements or interrupted streams. Assemble deltas by artifact ID and account for replacements as well as appends. Deduplicate live and stored tool activity and settle terminal Runs once. Push live changes and reconnect snapshots through the Member WebSocket.
 - Display tool actions when the harness emits them. Persist pre-tool commentary and thinking as separate durable step `assistant_message` events ordered before each tool round so only the post-tool text becomes the final visible answer outside the collapsed work summary. Project streamed thinking parts separately from visible answers when the Harness declares `guild.dev/thinking: "true"` and emits `https://guild.dev/extensions/thinking/v1` part metadata; non-emitting Harnesses suppress thinking projection. A reasoning token count remains usage telemetry.
 - Generate a title with one bounded LLM request through Guild's configured gateway alias, independent of the Agent model. Use the first nonblank message only when the title gateway is absent. A configured call that fails or returns an empty title leaves the Thread eligible for a later attempt. Keep manual titles authoritative and copy Guild's title to the linked kagent Session.

@@ -77,13 +77,13 @@ func (h *Handler) WithAgentThreads(chatCreator AgentThreadChatCreator, turnSubmi
 
 // RegisterRoutes attaches all usage, activity, runs, agents, and retired coordinator routes.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
-	// Usage (PostgreSQL-only, G17)
+	// Usage
 	mux.Handle("GET /api/v1/usage", h.requireUser(http.HandlerFunc(h.handleUsageBreakdown)))
 	mux.Handle("GET /api/v1/usage/summary", h.requireUser(http.HandlerFunc(h.handleUsageSummary)))
 	mux.Handle("GET /api/v1/usage/series", h.requireUser(http.HandlerFunc(h.handleUsageSeries)))
 	mux.Handle("GET /api/v1/me/usage", h.requireUser(http.HandlerFunc(h.handleMyUsageSummary)))
 
-	// Activity Conversations (PostgreSQL-only, G17)
+	// Activity Conversations
 	mux.Handle("GET /api/v1/activity/conversations", h.requireUser(http.HandlerFunc(h.handleListConversations)))
 	mux.Handle("GET /api/v1/activity/conversations/{id}", h.requireUser(http.HandlerFunc(h.handleGetConversation)))
 
@@ -95,7 +95,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/runs/{id}/children", h.requireUser(http.HandlerFunc(h.handleGetRunChildren)))
 	mux.Handle("GET /api/v1/activity", h.requireUser(http.HandlerFunc(h.handleActivityFeed)))
 
-	// Legacy Agents, Agent Threads & Read-Only Coordinator history (G10)
+	// Legacy Agents, Agent Threads & Read-Only Coordinator history
 	mux.Handle("GET /api/v1/agents", h.requireUser(http.HandlerFunc(h.handleListAgents)))
 	mux.Handle("POST /api/v1/agents", h.requireUser(http.HandlerFunc(h.handleCreateAgent)))
 	mux.Handle("GET /api/v1/agents/{id}", h.requireUser(http.HandlerFunc(h.handleGetAgent)))
@@ -105,7 +105,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/agents/{id}/coordination", h.requireUser(http.HandlerFunc(h.handleGetCoordination)))
 	mux.Handle("GET /api/v1/agents/{id}/coordination/outcomes", h.requireUser(http.HandlerFunc(h.handleGetCoordination)))
 
-	// Retired Coordinator & background worker write/start routes (410 Gone, G10)
+	// Coordinator & background worker write/start routes (410 Gone)
 	mux.Handle("POST /api/v1/agents/{id}/coordination/pause", h.requireUser(http.HandlerFunc(h.handleRetiredCoordinator)))
 	mux.Handle("PUT /api/v1/agents/{id}/coordination/pause", h.requireUser(http.HandlerFunc(h.handleRetiredCoordinator)))
 	mux.Handle("POST /api/v1/agents/{id}/coordination/start", h.requireUser(http.HandlerFunc(h.handleRetiredCoordinator)))

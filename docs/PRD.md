@@ -4,15 +4,16 @@
 
 Guild is a self-hosted replacement for commercial AI coding and coworking
 services at the organization level. An organization runs its own Guild server
-and backing infrastructure — PostgreSQL, S3-compatible object storage, Keycloak
-SSO, kagent + Substrate, and Agent Gateway — keeping chat history, skills,
+and backing infrastructure — PostgreSQL, S3-compatible object storage, an
+upstream identity provider (OIDC 1.0 or SAML 2.0, with optional SCIM 2.0
+provisioning), Substrate, and Guild Gateway — keeping chat history, skills,
 apps, credentials, provider keys, usage records, and cost control under
 organization control instead of with a vendor.
 
-Members chat with models through the org gateway. Agents run tools where the
-work lives: on a member's machine through the paired desktop app, or in a
-server-side sandbox for chats with no workspace. Long-running work is durable:
-a run survives a crash or restart and resumes from its recorded steps.
+Members chat with models through Guild Gateway. Agents run tools where the work
+lives: on a member's machine through the paired desktop app, or in a Substrate
+Actor sandbox on the server. Long-running work is durable: a run survives a
+crash or restart and resumes from its recorded steps.
 
 Product surfaces:
 
@@ -29,12 +30,12 @@ Product surfaces:
 
 ## 2. Actors
 
-- **Org admin** — granted the admin role via Keycloak OIDC (`guild-admin` by
-  default); configures workspace settings, target kagent Agents for Threads and
-  Routines, Guild-provisioned kagent AgentTemplates, registry review, org API
-  keys, read-only user/team directories, usage, and activity surfaces. Provider
-  keys, model routes, quotas, and organization MCP routes are managed in Agent
-  Gateway and kagent.
+- **Org admin** — granted the admin role by the upstream Identity Provider
+  (`guild-admin` by default); configures workspace settings, Harnesses and
+  Profiles (including default Thread and Routine Profiles), upstream identity
+  providers and SCIM tokens, registry review, org API keys, read-only user/team
+  directories, usage, and activity surfaces. Provider keys, model routes, spend
+  limits, and integrations are managed in Guild Gateway through Control Center.
 - **Org member** — chats, binds chats to projects, installs skills and
   registry items, creates routines, answers approvals.
 - **Desktop user** — a member on a paired machine. The desktop app is both a
@@ -42,8 +43,8 @@ Product surfaces:
   managed there.
 - **CLI / engine caller** — a script or tool that drives the local backend
   process (login, chat, publish, install) without the GUI.
-- **External callers** — script-API clients that hit org endpoints with org
-  credentials.
+- **External callers** — scripts and external MCP or LLM clients that call Guild
+  Gateway endpoints with an OIDC token or Guild API key.
 
 ## 3. Product requirements
 
@@ -52,9 +53,9 @@ sentence followed by acceptance criteria.
 
 ### 3.1 Chat
 
-**PRD-1 — Org-gateway chat.**
-Members chat with models only through the org gateway, and provider
-credentials never leave the server.
+**PRD-1 — Guild Gateway chat.**
+Members chat with models only through Guild Gateway, and provider credentials
+never leave the server.
 
 - A chat streams token-by-token in every client.
 - Model availability follows the org's model routing configuration.
@@ -196,60 +197,69 @@ invoke a skill explicitly.
 - Typing `/` at word start opens the skill autocomplete.
 - A `/name` mention injects the full SKILL.md body as context for that turn.
 
-**PRD-15 — Agent instructions.**
-An agent thread reads both its workspace and, on a desktop turn, the
-project it runs in.
+**PRD-15 — Profiles and per-turn instructions.**
+A Profile is a stateless execution configuration, and each turn receives its
+Profile prompt, dynamic instructions, and recalled hook context.
 
-- Agent threads read `AGENTS.md` and `MEMORY.md` from the agent workspace
-  on every turn, under a per-file and total byte budget. The name and
-  description come from the agent record.
-- A desktop turn also supplies the project's AGENTS.md chain (global config
-  file plus one file per directory from the repo root down).
-- The two sources stay distinguishable: workspace files render inside an
-  `<agent_workspace path="/workspace">` section, project files inside a
-  `<project_context>` section, and every file is a tagged block with its
-  full path.
-- Skills merge the same way: the desktop's local index and the org catalog
-  render as one section, and an org skill the local index already lists is
-  not repeated.
-- Editing a workspace file changes the next turn; no restart or re-pair is
-  needed.
+- A Profile binds a Harness, model route, system prompt, tool policy, egress
+  profile, lifecycle hooks, subagent policy, and role restrictions. A change
+  takes effect on the next turn or new Thread.
+- The Profile `system_prompt` carries the `{{GUILD_INSTRUCTIONS}}` placeholder.
+  The server fills it with Generated UI guidance, Skill discovery, paired-Machine
+  Project `AGENTS.md` for a Project-bound Thread, and context recalled from
+  configured MCP lifecycle hooks.
+- A Profile has no persistent workspace, `AGENTS.md`, or `MEMORY.md`.
+  Cross-Thread knowledge comes only from configured MCP lifecycle hooks.
+- A desktop turn on a Project-bound Thread reads the Project's `AGENTS.md` from
+  the paired Machine.
+- Editing a Profile changes the next turn; no restart or re-pair is needed.
 
 ### 3.6 Integrations
 
 **PRD-16 — Org-wide connectors.**
-An admin connects an integration once; every member's agent gets its tools.
+An admin connects an Integration once in Guild Gateway; every member's agent
+gets its tools subject to role authorization.
 
-- Supported connector kinds include built-in vendor connectors and MCP
-  servers; both expose their tools the same way to the agent.
-- Credentials are stored encrypted on the server, rendered masked, and never
-  returned by any API.
-- A save is verified with a live connection test before it persists.
+- An Integration holds one or more priority-ordered Shared Connections and
+  optional Member Auth. Built-in connector kinds and MCP servers expose their
+  tools the same way to the agent.
+- Shared Connection credentials are stored encrypted in Guild Gateway, rendered
+  masked, and never returned by any API.
+- A connection probe tests the configured endpoint and refreshes the discovered tool list.
 
 **PRD-17 — Per-tool curation.**
-The admin sees every tool an integration declares and controls each tool's
+The admin sees every tool an Integration declares and controls each tool's
 exposure and approval.
 
-- Each tool has an enabled flag and an approval setting.
+- Each tool has an enabled flag, a class (`read`, `write`, or `admin`), and an
+  approval setting; a Shared Connection has a tool ceiling and optional
+  per-tool overrides.
 - A tool the admin has not enabled is invisible to the model and to scripts.
 - An admin can force an approval prompt on every call of a tool, overriding
   the user's own policy.
-- Newly appearing tools of a live MCP server land disabled.
+- A newly discovered tool uses its discovered class and stays enabled until the
+  admin disables it.
 
-**PRD-18 — Tool script API.**
-Scripts call the same integration tools over HTTPS that the chat loop calls.
+**PRD-18 — Direct MCP API.**
+Scripts and external MCP clients call the same Integration tools over HTTPS that
+the chat loop calls.
 
-- Authentication is a member session or an org API key.
-- The script API applies the same policy filtering and curation as chat.
+- Authentication is an upstream OIDC bearer token or a Guild API key.
+- Direct MCP calls apply the same role authorization, policy filtering, curation,
+  and connection priority as chat.
 - Every call is audited.
 
-**PRD-19 — Identity and impersonation.**
-Every integration call carries an acting identity resolved from the caller.
+**PRD-19 — Caller identity and audit.**
+Every Integration call carries an acting identity resolved from the verified
+credential.
 
-- The acting identity joins on the member's email by default.
-- Only an admin may act as another member's identity.
-- Every call appends an audit event recording caller, acting identity, tool,
-  and outcome.
+- The caller identity comes from a verified upstream OIDC token bound by issuer
+  and subject, a Guild API key, or a Substrate Actor JWT mapped to
+  `actor_bindings`.
+- Non-human callers receive only Shared Connections with autonomous access
+  enabled and never Member Auth personal connections.
+- Every call appends an Integration audit event recording caller, connection,
+  tool, and outcome.
 
 ### 3.7 Registry
 
@@ -297,7 +307,7 @@ Thread.
 
 - Schedules use cron expressions with an explicit timezone and are claimed
   durably in PostgreSQL.
-- Routine runs execute via the organization's configured Routine kagent Agent
+- Routine runs execute via the organization's configured Routine Profile
   acting for the Routine owner, auto-deny approval-required tool calls, and
   expose full run history.
 - Three consecutive failed scheduled runs automatically pause the routine and
@@ -310,22 +320,24 @@ A browser tab is a full chat client.
 
 - Web chats support projects, approvals, tools, attachments, and artifacts.
 - The work app includes Skills, Apps, Machines, personal routines, and
-  personal preferences. Members choose and follow agents in conversations.
+  personal preferences. Members choose a Profile in conversations.
 - A project-bound web chat dispatches tools to the project's machine, and
   the workspace instructions are fetched machine-mediated.
 - A web chat with no project runs tools in the server sandbox.
 
 **PRD-26 — Admin surfaces.**
-Only Guild admins (members holding the configured Keycloak OIDC admin role,
-default `guild-admin`) may open the web Control Center at `/control`. Non-admin
-members are denied access (`403 Forbidden` on Control Center API and WebSocket
-routes, and an access-denied screen in the Control Center SPA) and stay in the
-Work client, which hides Control Center navigation from non-admins.
+Only Guild admins (members holding the configured upstream Identity Provider
+admin role, default `guild-admin`) may open the web Control Center at
+`/control`. Non-admin members are denied access (`403 Forbidden` on Control
+Center API and WebSocket routes, and an access-denied screen in the Control
+Center SPA) and stay in the Work client, which hides Control Center navigation
+from non-admins.
 
-- Workspace settings (name, logo, remote-image policy), Thread and Routine
-  target kagent Agents, Guild-managed AgentTemplates, registry review, Skills,
-  Apps, org API keys, and read-only Keycloak-synced users and teams are
-  surfaced in Control Center.
+- Workspace settings (name, logo, remote-image policy), Harnesses and Profiles
+  (including default Thread and Routine Profiles), upstream identity providers
+  and SCIM tokens, integrations, registry review, Skills, Apps, org API keys,
+  and read-only Identity-Provider-synced users and teams are surfaced in
+  Control Center.
 - Desktop releases are not managed here; they are published from the release
   workflow and matched to the deployed server version and commit.
 - Control Center shows org events, Activity conversation transcripts, and
@@ -335,20 +347,28 @@ Work client, which hides Control Center navigation from non-admins.
 
 **PRD-27 — Usage and cost dashboards.**
 Admins see token usage per user, team, model, and day from PostgreSQL usage
-records; Agent Gateway remains authoritative for upstream spend accounting.
+records; Guild Gateway records authoritative per-request spend and cost
+accounting.
 
 - Token usage is persisted once per completed execution in PostgreSQL, keeping
   unknown readings distinct from zero.
+- Guild Gateway records per-request usage with model, provider, and cost. Guild
+  Runtime records a turn-level fallback row only when Guild Gateway recorded
+  none.
 - Dashboards answer roll-ups directly from PostgreSQL usage records.
 - Members see their own usage.
 
-**PRD-28 — Quotas.**
-Organizations cap spend and request rates in Agent Gateway.
+**PRD-28 — Spend limits.**
+Organizations cap monthly spend per model route in Guild Gateway.
 
-- A turn that exceeds configured gateway quotas is rejected with an explicit
-  error before reaching an upstream model provider.
-- Quota state reflects gateway-recorded usage.
+- A request that would exceed a model route's monthly spend limit is rejected
+  with an explicit error before reaching an upstream model provider.
+- Quota state reflects Guild Gateway-recorded usage.
 
-## Assistant
+## Non-goals
 
-The dedicated personal Assistant inbox is disabled pending improvements and a rethink of how the Assistant delivers work. Existing personal inbox conversations are regular Threads with their history. An enabled shared Agent offers an Assistant inbox for each Member. One private coordinator per Agent retains shared context, delegates work to background worker Threads, receives their results and sends explicit short replies to the intended Members. Members can follow links to their worker Threads, continue the conversation there and find recent work under the Agent’s Threads tab. Reporting follows their instructions, including silence unless a problem is found. Personal email screening is configured as a responsibility and Routine, rather than built into the harness.
+**Assistant inbox and Agent coordinator.** A dedicated personal Assistant inbox,
+a private coordinator per Agent, and background worker Threads are not part of
+the product. The coordinator write and worker routes return `410 Gone`.
+Historical coordinator records are read-only. Personal email screening is a
+Member responsibility and Routine, not a built-in harness feature.

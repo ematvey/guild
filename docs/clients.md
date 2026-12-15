@@ -4,13 +4,14 @@ How the Guild client is built, packaged, published, and verified. Everything
 below runs on a Linux build host — no Windows or macOS machine is required
 (with documented caveats for Apple signing).
 
-## 1. Architecture: one binary, one process
+## 1. Architecture: one binary, one engine
 
 The client is a **single executable** (`guild-desktop` crate → shipped as
-`Guild`/`Guild.exe`/`guild`) running the **single-process design**: the GUI process hosts the
-engine itself. There is no headless daemon in the product flow and no
-automatic daemon spawn — a CLI verb without a running app fails with
-"Guild app is not running" instead of forking a headless engine.
+`Guild`/`Guild.exe`/`guild`). The GUI process hosts the engine in-process by
+default. Nothing spawns a headless daemon automatically — a CLI verb without a
+running app or installed daemon unit fails with "Guild app is not running". The
+same binary also runs the engine headless as `Guild daemon`, either manually or
+as a systemd user unit on Linux.
 
 | Invocation | Behaviour |
 |---|---|
@@ -19,7 +20,7 @@ automatic daemon spawn — a CLI verb without a running app fails with
 | `Guild daemon install [--linger]` | Linux: install/upgrade the daemon as a systemd **user unit** (`guild-daemon.service`, `Restart=always` + `RestartSec=5s`, enabled at login); works while a Guild app is running — the app's in-process socket host is retired via `daemon.shutdown` (the handshake verifies the owner is a Guild daemon) and defers to the unit, reclaiming the socket when the unit stops; verifies the retired host's socket actually released before `enable --now` and that the unit's daemon is reachable after; `--linger` best-effort enables `loginctl enable-linger` |
 | `Guild daemon status` / `uninstall` | unit state / stop + remove the unit |
 | `Guild login --code CODE` (or `--token CODE`) | CLI verb via the running app's local socket (the GUI, or the unit daemon on headless hosts — no spawn fallback); pairs with a web-issued pairing code (`g1\|<url>\|<secret>`) and persists the session to `~/.config/guild/token.json` |
-| `Guild chat "text"` | CLI verb via the running app's local socket (streams the reply through it; the configured kagent Agent owns the model) |
+| `Guild chat "text"` | CLI verb via the running app's local socket (streams the reply through it; the Thread's Profile model route selects the model) |
 | `Guild publish --kind K --dir D --version V` | CLI verb via the running app's local socket |
 | `Guild install --slug S [--project P]` | CLI verb via the running app's local socket (`--project` defaults to `.`) |
 | `Guild verify --file F --sig SIG --key KEY` | offline ed25519 verification of a downloaded release artifact (no socket, no network) |
@@ -37,9 +38,9 @@ no session token travels from the GUI (the documented exception to the
 one-cloud-route rule). The session token lives only in the process
 (`~/.config/guild/token.json`), never in the webview.
 
-Daemon lifecycle: the GUI hosts the daemon in-process (single-process
-model — no spawn fallback); on Linux a host can instead run it as the
-`guild-daemon.service` user unit (`Guild daemon install`). The two
+Daemon lifecycle: the GUI hosts the engine in-process by default (no spawn
+fallback); on Linux a host can instead run it as the `guild-daemon.service`
+user unit (`Guild daemon install`). The two
 coexist: the process hosting the CLI socket runs the machine link, the
 unit owns the executor while it is active, the GUI defers (its host task
 parks, no second link) and reclaims the socket when the unit stops;
@@ -79,8 +80,8 @@ sizes, never request or response payloads.
 The Work frontend (`client/`) runs in two hosts, alongside the separate Control Center SPA (`controlcenter/`):
 
 - **Desktop (Tauri)**: pairs via pairing code → full Work interface plus paired-Machine local tool execution (`client/src-tauri` + `client/crates/app-server`).
-- **Work web app** (served by the Go server at `/`): the same `client/` frontend — it detects the browser (no `__TAURI_INTERNALS__`), uses same-origin HTTP plus the member WebSocket instead of the local engine, and can still work with bound paired-Machine projects remotely while hosted tools run in kagent/Substrate.
-- **Control Center** (served by the Go server at `/control`): a separate role-scoped web SPA (`controlcenter/`) for workspace settings, target Agent configuration, Skills and Apps management, registry reviews, Usage, and Activity.
+- **Work web app** (served by the Go server at `/`): the same `client/` frontend — it detects the browser (no `__TAURI_INTERNALS__`), uses same-origin HTTP plus the member WebSocket instead of the local engine, and can still work with bound paired-Machine projects remotely while hosted tools run in Substrate Actors through Guild Gateway.
+- **Control Center** (served by the Go server at `/control`): a separate role-scoped web SPA (`controlcenter/`) for workspace settings, Harnesses, Profiles, and Integrations configuration, Skills and Apps management, registry reviews, Usage, and Activity.
 
 Serving: the Go server (`server/`, built with `Dockerfile.server`) embeds both
 web bundles (`/` from `client/dist`, `/control` from `controlcenter/dist`,

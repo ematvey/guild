@@ -144,7 +144,10 @@ only what the repo cannot tell you.
 - **PostgreSQL is Guild's only database.** Usage token aggregates, Activity
   conversation totals, Skill `read_stats`, Routines, and Thread history all live
   in PostgreSQL.
-- **kagent and Substrate own hosted execution.** The Go server observes
-  kagent Tasks and checks access for Guild tool calls. Paired-Machine shell
-  calls (`project_exec`) require `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static
-  policy in `server/assets/exec_policy_base.rules`, and claim an exact approval.
+- **Substrate owns hosted execution; Guild Gateway owns model and MCP
+  routing.** The Go server provisions Substrate Actors directly over gRPC and
+  streams hosted Turns through `HarnessService`. Guild Gateway routes hosted
+  model traffic and curated MCP tools through its Actor MCP endpoint.
+  Paired-Machine shell calls (`project_exec`) require
+  `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static policy in
+  `server/assets/exec_policy_base.rules`, and claim an exact approval.
