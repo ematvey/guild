@@ -14868,3 +14868,185 @@ func TestAnswerQuestionDeliversAuthoritativePersistedAnswer(t *testing.T) {
 
 	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
 }
+
+func TestRoutineRunChatTurnEndedNotificationIsLeftToScheduler(t *testing.T) {
+	events := make(chan struct{}, 1)
+	f := setupRuntimeTest(t, runtime.WithTurnEndedHook(func(_ context.Context, _, _, _, _ string, _ bool) {
+		events <- struct{}{}
+	}))
+	ctx := context.Background()
+
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "done"}},
+		})
+	}
+
+	deliveryTitle := "Morning digest"
+	delivery, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &deliveryTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(delivery): %v", err)
+	}
+	runTitle := "Morning digest — 2026-12-15T09:00:00Z"
+	runChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &runTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(run): %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE chats SET type = 'routine', internal = true, parent_chat_id = $1::uuid, title = $2 WHERE id = $3::uuid`, delivery.ID, runTitle, runChat.ID); err != nil {
+		t.Fatalf("mark run chat routine: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, runChat.ID, f.profile.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+
+	cmd, _, err := f.rt.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, runChat.ID, "assistant", "run routine", nil, true, nil, nil)
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, runChat.ID, "completed")
+
+	select {
+	case <-events:
+		t.Fatal("runtime must not emit a completion notification for a routine run chat; the scheduler emits it after delivery commits")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestRecoveredRoutineTurnReusesSurvivingActor(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	spy := &substrateSpyManager{Manager: f.mockSub}
+	var specsMu sync.Mutex
+	var capturedSpec substrate.ActorSpec
+	var provisions atomic.Int32
+	spy.onProvisionActor = func(pctx context.Context, spec substrate.ActorSpec, next func(context.Context, substrate.ActorSpec) (*substrate.ActorHandle, error)) (*substrate.ActorHandle, error) {
+		specsMu.Lock()
+		capturedSpec = spec
+		specsMu.Unlock()
+		provisions.Add(1)
+		return next(pctx, spec)
+	}
+	newRuntime := func() *runtime.Runtime {
+		return runtime.NewRuntime(
+			runtime.RuntimeConfig{
+				Atespace:                   "guild",
+				GatewayBaseURL:             "http://guild-gateway.guild.svc/v1",
+				GatewayMCPURL:              "http://guild-gateway.guild.svc/mcp",
+				SelfBaseURL:                "http://guild-server.guild.svc:8080",
+				CancelGracePeriod:          2 * time.Second,
+				StreamReconnectMaxAttempts: 3,
+				StreamReconnectBaseBackoff: 20 * time.Millisecond,
+			},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			spy,
+			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+	}
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "done"}},
+		})
+	}
+
+	deliveryTitle := "Recover routine"
+	delivery, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &deliveryTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(delivery): %v", err)
+	}
+	createRunChat := func(title string) *threads.ChatRow {
+		t.Helper()
+		chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &title, nil)
+		if err != nil {
+			t.Fatalf("CreateChat(run): %v", err)
+		}
+		if _, err := f.pool.Exec(ctx, `UPDATE chats SET type = 'routine', internal = true, parent_chat_id = $1::uuid WHERE id = $2::uuid`, delivery.ID, chat.ID); err != nil {
+			t.Fatalf("mark run chat routine: %v", err)
+		}
+		if err := f.store.SetChatProfile(ctx, chat.ID, f.profile.ID); err != nil {
+			t.Fatalf("SetChatProfile: %v", err)
+		}
+		return chat
+	}
+
+	// Warm-up routine turn captures the exact template/egress policy the runtime provisions.
+	run1 := createRunChat("Recover routine — warmup")
+	rtWarm := newRuntime()
+	cmd1, _, err := rtWarm.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, run1.ID, "assistant", "warmup", nil, true, nil, nil)
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun(warmup): %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd1.ID, run1.ID, "completed")
+	if provisions.Load() != 1 {
+		t.Fatalf("warmup provisions = %d, want 1", provisions.Load())
+	}
+	_ = rtWarm.Close()
+	specsMu.Lock()
+	spec := capturedSpec
+	specsMu.Unlock()
+
+	run2 := createRunChat("Recover routine — interrupted")
+	handle, err := spy.Manager.ProvisionActor(ctx, substrate.ActorSpec{
+		Atespace:     spec.Atespace,
+		NamePrefix:   "routine",
+		TemplateName: spec.TemplateName,
+		EgressPolicy: spec.EgressPolicy,
+	})
+	if err != nil {
+		t.Fatalf("ProvisionActor(surviving routine): %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO actor_bindings (
+			actor_uid, atespace, actor_name, org_id, user_id,
+			principal_kind, email, role, oidc_roles,
+			chat_id, subagent_run_id, profile_id, tool_allowlist, tool_denylist, egress_policy_hash
+		)
+		SELECT $1, atespace, $2, org_id, user_id,
+		       principal_kind, email, role, oidc_roles,
+		       $3::uuid, subagent_run_id, profile_id, tool_allowlist, tool_denylist, egress_policy_hash
+		FROM actor_bindings
+		WHERE chat_id = $4::uuid
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, handle.UID, handle.Name, run2.ID, run1.ID); err != nil {
+		t.Fatalf("seed active routine actor binding: %v", err)
+	}
+	cmdID := crypto.UUIDv7()
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id, kind, profile_id, last_harness_seq)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{"text":"recover routine"}'::jsonb,
+		        '{"user_message":"recover routine","unattended":true}'::jsonb,
+		        'running', $5, $1, 'headless_run', $6::uuid, 0)
+	`, cmdID, f.orgID, f.alice.ID, run2.ID, "runtime:"+cmdID, f.profile.ID); err != nil {
+		t.Fatalf("seed interrupted routine turn: %v", err)
+	}
+
+	provisions.Store(0)
+	rtRecover := newRuntime()
+	t.Cleanup(func() { _ = rtRecover.Close() })
+	if err := rtRecover.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmdID, run2.ID, "completed")
+	if provisions.Load() != 0 {
+		t.Fatalf("recovery provisioned %d new routine actors, want 0", provisions.Load())
+	}
+	if _, gerr := spy.Manager.GetActor(ctx, "guild", handle.Name); gerr == nil {
+		t.Fatalf("expected recovered routine actor %q to be deleted after settlement", handle.Name)
+	}
+	var activeBindings int
+	if err := f.pool.QueryRow(ctx, `SELECT COUNT(*) FROM actor_bindings WHERE chat_id = $1::uuid AND revoked_at IS NULL`, run2.ID).Scan(&activeBindings); err != nil {
+		t.Fatalf("count active bindings: %v", err)
+	}
+	if activeBindings != 0 {
+		t.Fatalf("active routine actor bindings after settlement = %d, want 0", activeBindings)
+	}
+}

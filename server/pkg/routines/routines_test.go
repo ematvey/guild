@@ -29,14 +29,19 @@ type callerKey struct{}
 type recordingRunner struct {
 	mu       sync.Mutex
 	requests []routines.TaskRequest
+	onRun    func(ctx context.Context, req routines.TaskRequest)
 	failNext atomic.Bool
 	failErr  error
 }
 
-func (r *recordingRunner) RunRoutineTask(_ context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
+func (r *recordingRunner) RunRoutineTask(ctx context.Context, req routines.TaskRequest) (routines.TaskResult, error) {
 	r.mu.Lock()
 	r.requests = append(r.requests, req)
+	onRun := r.onRun
 	r.mu.Unlock()
+	if onRun != nil {
+		onRun(ctx, req)
+	}
 	if r.failNext.Load() {
 		err := r.failErr
 		if err == nil {
@@ -2958,5 +2963,75 @@ func TestRoutineRunResultPostsTerminalAttachmentsOnly(t *testing.T) {
 	}
 	if commentary != 0 {
 		t.Fatalf("delivery must not receive intermediate commentary, got %d", commentary)
+	}
+}
+
+func TestSchedulerNotifiesRoutineCompletionAfterDeliveryCommit(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+	store := routines.NewStore(pool)
+
+	runner := &recordingRunner{}
+	runner.onRun = func(ctx context.Context, req routines.TaskRequest) {
+		if req.RunChatID == "" {
+			t.Errorf("expected run chat id")
+			return
+		}
+		err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+			_, _, err := threads.AppendEventTx(ctx, tx, req.RunChatID, crypto.UUIDv7(), "assistant_message", []byte(`{"type":"assistant_message","blocks":[{"type":"text","text":"digest result"}]}`))
+			return err
+		})
+		if err != nil {
+			t.Errorf("append run result: %v", err)
+		}
+	}
+	type notification struct {
+		chatID      string
+		title       string
+		failed      bool
+		postedCount int
+	}
+	notifications := make(chan notification, 1)
+	sched := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner,
+		DefaultKagentAgent: "kagent/routine-runner",
+		OnTurnEnded: func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
+			var posted int
+			_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'assistant_message' AND payload->>'posted' = 'true'`, chatID).Scan(&posted)
+			notifications <- notification{chatID: chatID, title: title, failed: failed, postedCount: posted}
+		},
+	})
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Delivery Commit Digest",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize updates",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	if _, err := sched.RunNow(ctx, orgID, userID, created.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	sched.Wait()
+
+	select {
+	case n := <-notifications:
+		if n.chatID != *created.DeliveryChatID {
+			t.Fatalf("notification chatID = %q, want delivery chat %q", n.chatID, *created.DeliveryChatID)
+		}
+		if n.title != "Delivery Commit Digest" {
+			t.Fatalf("notification title = %q", n.title)
+		}
+		if n.failed {
+			t.Fatal("unexpected failed notification")
+		}
+		if n.postedCount != 1 {
+			t.Fatalf("delivery posted events at notification time = %d, want 1", n.postedCount)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for routine completion notification")
 	}
 }

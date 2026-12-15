@@ -72,6 +72,7 @@ type SchedulerConfig struct {
 	RunTimeout         time.Duration
 	Logger             *slog.Logger
 	Now                func() time.Time
+	OnTurnEnded        func(ctx context.Context, orgID, userID, chatID, title string, failed bool)
 }
 
 // Scheduler durably claims due recurring Routine occurrences and executes them
@@ -88,6 +89,7 @@ type Scheduler struct {
 	runTimeout         time.Duration
 	logger             *slog.Logger
 	now                func() time.Time
+	onTurnEnded        func(ctx context.Context, orgID, userID, chatID, title string, failed bool)
 
 	sem chan struct{}
 	wg  sync.WaitGroup
@@ -148,6 +150,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 		runTimeout:         runTimeout,
 		logger:             logger,
 		now:                nowFn,
+		onTurnEnded:        cfg.OnTurnEnded,
 		sem:                make(chan struct{}, maxConc),
 		watching:           make(map[string]struct{}),
 		lifeCtx:            lifeCtx,
@@ -1341,6 +1344,26 @@ func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChat
 	return err
 }
 
+// notifyRoutineTurnEnded emits the completion notification after the occurrence
+// settlement transaction (including delivery output) commits.
+func (sc *Scheduler) notifyRoutineTurnEnded(ctx context.Context, r Routine, deliveryChatID string, failed bool) {
+	if sc.onTurnEnded == nil || strings.TrimSpace(deliveryChatID) == "" {
+		return
+	}
+	title := r.Name
+	var storedTitle *string
+	if err := sc.pool.QueryRow(ctx, `SELECT title FROM chats WHERE id = $1::uuid`, deliveryChatID).Scan(&storedTitle); err == nil && storedTitle != nil && strings.TrimSpace(*storedTitle) != "" {
+		title = *storedTitle
+	}
+	cb := sc.onTurnEnded
+	orgID, userID := r.OrgID, r.OwnerUserID
+	go func() {
+		cbCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cb(cbCtx, orgID, userID, deliveryChatID, title, failed)
+	}()
+}
+
 func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrence, deliveryChatID string, scheduled bool, res TaskResult) *Occurrence {
 	var taskID *string
 	if res.TaskID != "" {
@@ -1357,7 +1380,7 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 		v := strings.TrimSpace(*occ.RunChatID)
 		occRunChatID = &v
 	}
-	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+	txErr := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'succeeded',
@@ -1423,6 +1446,9 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 			settled = existing
 		}
 	}
+	if !alreadySettled && txErr == nil {
+		sc.notifyRoutineTurnEnded(ctx, r, deliveryChatID, false)
+	}
 	if settled != nil {
 		if deliveryChatID != "" {
 			settled.DeliveryChatID = &deliveryChatID
@@ -1452,7 +1478,7 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 		v := strings.TrimSpace(*occ.RunChatID)
 		occRunChatID = &v
 	}
-	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
+	txErr := db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
 			   status = 'failed',
@@ -1552,6 +1578,9 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 		)); err == nil && existing != nil {
 			settled = existing
 		}
+	}
+	if !alreadySettled && txErr == nil {
+		sc.notifyRoutineTurnEnded(ctx, r, deliveryChatID, true)
 	}
 	if settled != nil {
 		if deliveryChatID != "" {
