@@ -994,12 +994,19 @@ func (sc *Scheduler) ensureRunChat(ctx context.Context, r Routine, occ Occurrenc
 			runChatID = strings.TrimSpace(*existing)
 			return nil
 		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO chats (id, org_id, user_id, title, internal, type, parent_chat_id, profile_id)
-			 VALUES ($1, $2, $3, $4, true, 'routine', $5, $6)`,
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, internal, type, parent_chat_id, profile_id, project_id, machine_id, machine_label)
+			 SELECT $1::uuid, $2::uuid, $3::uuid, $4, true, 'routine', dc.id,
+			        COALESCE($6::uuid, dc.profile_id), dc.project_id, dc.machine_id, dc.machine_label
+			   FROM chats dc
+			  WHERE dc.id = $5::uuid AND dc.org_id = $2::uuid AND dc.user_id = $3::uuid`,
 			newID, r.OrgID, r.OwnerUserID, title, deliveryChatID, r.ProfileID,
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("create routine run thread: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return errors.New("routine delivery thread is missing")
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE routine_occurrences SET run_chat_id = $2 WHERE id = $1::uuid`,
@@ -1288,7 +1295,6 @@ func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChat
 	err := tx.QueryRow(ctx,
 		`SELECT payload FROM thread_events
 		 WHERE chat_id = $1::uuid AND type = 'assistant_message'
-		   AND payload->'blocks' @> '[{"type":"text"}]'::jsonb
 		 ORDER BY seq DESC LIMIT 1`,
 		runChatID,
 	).Scan(&raw)
@@ -1316,7 +1322,7 @@ func postRoutineOutputTx(ctx context.Context, tx pgx.Tx, runChatID, deliveryChat
 		}
 		blocks = append(blocks, block)
 	}
-	if len(blocks) == 0 {
+	if len(blocks) == 0 && len(source.Attachments) == 0 {
 		return nil
 	}
 	payload := map[string]any{
