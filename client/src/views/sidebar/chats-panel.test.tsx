@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ChatsPanel } from "./chats-panel";
-import { sidebarGrouping } from "../projects/projects";
+import { RECENT_PAGE_INITIAL, RECENT_PAGE_STEP, sidebarGrouping } from "../projects/projects";
 import type { ChatSummary } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 
@@ -157,4 +157,31 @@ it("opens a project destination from its list row", () => {
   rerender(<ChatsPanel {...props} projectId={folder.id} />);
   expect(screen.getByRole("heading", { name: folder.name })).toBeDefined();
   expect(screen.getByText("No chats yet.")).toBeDefined();
+});
+
+describe("ChatsPanel history pagination", () => {
+  const manyChats = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      ...chat(`c-${index + 1}`, `Chat ${index + 1}`, null),
+      archived: false,
+    }));
+
+  it("opens history on a page and reveals the rest on Show more", () => {
+    const chats = manyChats(RECENT_PAGE_INITIAL + 3);
+    render(<ChatsPanel grouping={sidebarGrouping(chats)} loadingChats={false} chatId={null} onOpenChat={() => {}} />);
+    expect(screen.getByText(`Chat ${RECENT_PAGE_INITIAL}`)).toBeDefined();
+    expect(screen.queryByText(`Chat ${RECENT_PAGE_INITIAL + 1}`)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(screen.getByText(`Chat ${RECENT_PAGE_INITIAL + 1}`)).toBeDefined();
+  });
+
+  it("reveals the open chat even when it sits beyond the first page", () => {
+    const chats = manyChats(RECENT_PAGE_INITIAL + RECENT_PAGE_STEP);
+    const active = chats[chats.length - 1]!;
+    render(
+      <ChatsPanel grouping={sidebarGrouping(chats)} loadingChats={false} chatId={active.id} onOpenChat={() => {}} />,
+    );
+    expect(screen.getByText(active.title!)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
 });
