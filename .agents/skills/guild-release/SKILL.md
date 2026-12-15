@@ -111,17 +111,19 @@ curl -fsS "<origin>/api/v1/health" \
     '.status == "ok" and .version == $version and .commit == $commit'
 ```
 
-Verify the desktop update manifest:
+Verify the desktop update manifest. It has no `commit` field; check the commit
+through `/api/v1/health` and the published `release.json`:
 
 ```bash
 curl -fsS "<origin>/api/v1/updates/latest.json" \
-  | jq -e --arg version "X.Y.Z" --arg commit "<release-commit>" \
-    '.version == $version and .commit == $commit and
-     (.platforms | length) == 4'
+  | jq -e --arg version "X.Y.Z" \
+    '.version == $version and .server_version == $version and
+     (.platforms | length) == 4 and
+     ([.platforms[] | (.url | length > 0) and (.signature | length > 0)] | all)'
 ```
 
-Check that all four platform download URLs are signed and returned. Then
-submit one test turn and verify that the actor starts.
+Check that all four platform download URLs are signed and returned with `200`.
+Then submit one test turn and verify that the actor starts.
 
 Report the version, commit, release URL, workflow result, Helm revision,
 health result, updater manifest result, and test turn result.

@@ -78,10 +78,13 @@ Record the merge commit. Verify that the PR state is `MERGED`.
 
 After merge, update local `develop` from `origin/develop`.
 
-Before a hard reset, inspect local commits that are not on origin. Preserve
-them on a named branch so another session can recover them.
+Enter the worktree that checks out local `develop`. Check its branch and
+working tree before a hard reset. Inspect local commits that are not on origin.
+Preserve them on a named branch so another session can recover them.
 
 ```bash
+cd <develop-worktree>
+git status --short --branch
 git fetch origin
 git branch -f preserve/local-develop-<shortsha> <sha>
 git reset --hard origin/develop

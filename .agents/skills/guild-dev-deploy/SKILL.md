@@ -47,10 +47,12 @@ release for the installation before rolling the server:
 node scripts/release.mjs pin "<installation>" "client-v<version>" --pending
 ```
 
-The local builder can also stamp a preview build:
+The local builder can also calculate a preview version. Pass a positive build
+number such as the current millisecond timestamp:
 
 ```bash
-node scripts/release.mjs preview-version
+build="$(date +%s%3N)"
+version="$(node scripts/release.mjs preview-version "$build")"
 ```
 
 ## 3. Build the image
@@ -105,8 +107,10 @@ curl -fsS "<origin>/thread/x" | grep -oE 'index-[A-Za-z0-9_-]+\.js'
 ```
 
 When the installation has a desktop preview release, verify
-`/api/v1/updates/latest.json` returns that version, commit, and signed download
-URLs for all four platforms. Then finish the pin change:
+`/api/v1/updates/latest.json` returns `200` with that version in `version` and
+`server_version`, plus signed download URLs for all four platform keys in
+`platforms`. Verify the commit through `/api/v1/health` and the published
+`release.json`. Then finish the pin change:
 
 ```bash
 node scripts/release.mjs pin "<installation>" "client-v<version>" \
