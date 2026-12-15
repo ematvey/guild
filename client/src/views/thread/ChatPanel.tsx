@@ -617,6 +617,7 @@ export const ChatPanel = memo(function ChatPanel({
                     stopping={stopping}
                     subagentNodes={subagentNodes}
                     originLink={childTree?.origin ?? null}
+                    originAsThreadLink={childTree?.type === "user"}
                     onOpenChat={onOpenChat}
                     onOpenChildChat={openChildChat}
                     scroll={{

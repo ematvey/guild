@@ -2767,7 +2767,7 @@ func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T
 					t.Fatalf("insert project: %v", err)
 				}
 				if _, err := pool.Exec(ctx,
-					`UPDATE chats SET project_id = $2, machine_id = $3, machine_label = 'WORKSTATION-A' WHERE id = $1::uuid`,
+					`UPDATE chats SET project_id = $2, machine_id = $3, machine_label = 'WORKSTATION-A', approval = '{"default":"ask"}'::jsonb WHERE id = $1::uuid`,
 					*created.DeliveryChatID, projectID, machineID,
 				); err != nil {
 					t.Fatalf("bind delivery chat: %v", err)
@@ -2812,15 +2812,15 @@ func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T
 				t.Fatalf("run chat relation: type=%q internal=%v parent=%v want parent=%q", chatType, internal, parentID, req.DeliveryChatID)
 			}
 			if delivery == "thread" {
-				var gotProject, gotMachine, gotLabel *string
+				var gotProject, gotMachine, gotLabel, gotApproval *string
 				if err := pool.QueryRow(ctx,
-					`SELECT project_id::text, machine_id, machine_label FROM chats WHERE id = $1::uuid`,
+					`SELECT project_id::text, machine_id, machine_label, approval->>'default' FROM chats WHERE id = $1::uuid`,
 					req.RunChatID,
-				).Scan(&gotProject, &gotMachine, &gotLabel); err != nil {
+				).Scan(&gotProject, &gotMachine, &gotLabel, &gotApproval); err != nil {
 					t.Fatalf("read run chat binding: %v", err)
 				}
-				if gotProject == nil || *gotProject != projectID || gotMachine == nil || *gotMachine != machineID || gotLabel == nil || *gotLabel != "WORKSTATION-A" {
-					t.Fatalf("run chat binding project=%v machine=%v label=%v, want %q/%q/WORKSTATION-A", gotProject, gotMachine, gotLabel, projectID, machineID)
+				if gotProject == nil || *gotProject != projectID || gotMachine == nil || *gotMachine != machineID || gotLabel == nil || *gotLabel != "WORKSTATION-A" || gotApproval == nil || *gotApproval != "ask" {
+					t.Fatalf("run chat binding project=%v machine=%v label=%v approval=%v, want %q/%q/WORKSTATION-A/ask", gotProject, gotMachine, gotLabel, gotApproval, projectID, machineID)
 				}
 			}
 
