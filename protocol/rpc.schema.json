@@ -12,7 +12,6 @@
     "Event": { "$ref": "#/$defs/Event" },
     "NoParams": { "$ref": "#/$defs/NoParams" },
     "OkResult": { "$ref": "#/$defs/OkResult" },
-    "LoginParams": { "$ref": "#/$defs/LoginParams" },
     "PairParams": { "$ref": "#/$defs/PairParams" },
     "LoginResult": { "$ref": "#/$defs/LoginResult" },
     "SessionResult": { "$ref": "#/$defs/SessionResult" },
@@ -37,8 +36,7 @@
   },
   "additionalProperties": false,
   "methods": {
-    "$comment": "Every method the engine dispatches (crates/app-server/src/jsonrpc_loop.rs METHODS, tested equal), each with its params and result definitions. `webview: true` marks the methods the desktop webview may call (apps/desktop/src-tauri/src/lib.rs WEBVIEW_RPC_METHODS, tested equal); the rest are CLI-socket only. protocol/check.mjs resolves every reference.",
-    "login": { "webview": true, "params": { "$ref": "#/$defs/LoginParams" }, "result": { "$ref": "#/$defs/LoginResult" } },
+    "$comment": "Every method the engine dispatches (crates/app-server/src/jsonrpc_loop.rs METHODS, tested equal), each with its params and result definitions. `webview: true` marks the methods the desktop webview may call (client/src-tauri/src/lib.rs WEBVIEW_RPC_METHODS, tested equal); the rest are CLI-socket only. protocol/check.mjs resolves every reference.",
     "pair": { "webview": true, "params": { "$ref": "#/$defs/PairParams" }, "result": { "$ref": "#/$defs/LoginResult" } },
     "session.info": { "webview": true, "params": { "$ref": "#/$defs/NoParams" }, "result": { "$ref": "#/$defs/SessionResult" } },
     "session.clear": { "webview": true, "params": { "$ref": "#/$defs/SessionClearParams" }, "result": { "$ref": "#/$defs/OkResult" } },
@@ -143,16 +141,6 @@
       "type": "object",
       "required": ["ok"],
       "properties": { "ok": { "const": true } }
-    },
-    "LoginParams": {
-      "type": "object",
-      "required": ["base_url", "email", "password"],
-      "properties": {
-        "base_url": { "type": "string" },
-        "email": { "type": "string" },
-        "password": { "type": "string" },
-        "machine_id": { "type": "string", "description": "The webview's per-install machine id; omitted, the stored one or a fresh one applies." }
-      }
     },
     "PairParams": {
       "type": "object",

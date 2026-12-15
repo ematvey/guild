@@ -1,0 +1,490 @@
+//! WorkspaceSection — Org Admin settings for workspace branding (name & logo),
+//! default v0.9 execution profiles summary (linking to Profiles), and remote-image policy.
+//! Telemetry is always enabled and has no toggle.
+
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, ArrowUpRight, Bot, Building2, ImagePlus, Loader2, ShieldCheck, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@guild/ui/components/badge";
+import { Button } from "@guild/ui/components/button";
+import { Input } from "@guild/ui/components/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
+import { SkeletonForm } from "@guild/ui/components/skeleton";
+import { Textarea } from "@guild/ui/components/textarea";
+import { PageHeader } from "../../../client/src/components/page-header";
+import { Field } from "../../../client/src/views/settings/components/field";
+import { request } from "../../../client/src/lib/api/request";
+import {
+  deleteOrgLogo,
+  getOrgSettings,
+  putOrgName,
+  putOrgSettings,
+  uploadOrgLogo,
+  type OrgSettings,
+} from "../../../client/src/lib/api/settings";
+import { apiUrl } from "../../../client/src/lib/session";
+import { useAdminProfiles } from "../runtime/profiles-store";
+import type { ProfileRow } from "../runtime/runtime-api";
+
+const LOGO_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
+const LOGO_MAX_BYTES = 2 * 1024 * 1024;
+
+function DefaultProfileRow({
+  label,
+  hint,
+  profile,
+  onManage,
+}: {
+  label: string;
+  hint: string;
+  profile: ProfileRow | undefined;
+  onManage?: (profileId: string | null) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3.5 py-3">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-xs font-medium text-muted-foreground">{label}</p>
+        {profile ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-semibold text-foreground">{profile.label || profile.slug}</span>
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+              {profile.slug}
+            </code>
+            {profile.model_route && (
+              <Badge variant="outline" className="font-mono text-2xs">
+                {profile.model_route}
+              </Badge>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">No default profile selected</p>
+        )}
+        <p className="text-xs text-muted-foreground">{hint}</p>
+      </div>
+      {onManage && (
+        <Button type="button" variant="outline" size="sm" onClick={() => onManage(profile?.id ?? null)}>
+          {profile ? "Edit profile" : "Configure"} <ArrowUpRight className="size-3.5" />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: (profileId?: string | null) => void }) {
+  const [settings, setSettings] = useState<OrgSettings | null>(null);
+  const { profiles } = useAdminProfiles();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [logoCacheBust, setLogoCacheBust] = useState(0);
+  const [remoteImages, setRemoteImages] = useState<"auto" | "click" | "never">("auto");
+
+  const [savingBrand, setSavingBrand] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [removingLogo, setRemovingLogo] = useState(false);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [approvalPrompt, setApprovalPrompt] = useState("");
+  const [savedApprovalPrompt, setSavedApprovalPrompt] = useState("");
+  const [savingApproval, setSavingApproval] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setLoadError(null);
+    Promise.all([
+      getOrgSettings(),
+      request<{ prompt: string }>("GET", "/api/v1/admin/approval-policy-prompt").catch(() => ({ prompt: "" })),
+    ])
+      .then(([org, approvalRes]) => {
+        if (!live) return;
+        setSettings(org);
+        setWorkspaceName(org.workspace_name ?? "");
+        setLogoUrl(org.logo_url ?? null);
+        setRemoteImages(org.remote_images ?? "auto");
+        const prompt = approvalRes.prompt ?? "";
+        setApprovalPrompt(prompt);
+        setSavedApprovalPrompt(prompt);
+      })
+      .catch((cause: unknown) => {
+        if (!live) return;
+        setLoadError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const saveBranding = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = workspaceName.trim();
+    if (!trimmed || savingBrand) return;
+    setSavingBrand(true);
+    setBrandError(null);
+    try {
+      await putOrgName(trimmed);
+      setSettings((prev) => (prev ? { ...prev, workspace_name: trimmed } : prev));
+      toast.success("Workspace name saved");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setBrandError(msg);
+      toast.error("Could not save workspace name", { description: msg });
+    } finally {
+      setSavingBrand(false);
+    }
+  };
+
+  const handleLogoSelected = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > LOGO_MAX_BYTES) {
+      toast.error("Logo is too large", { description: "Choose an image up to 2 MiB." });
+      return;
+    }
+    setUploadingLogo(true);
+    setBrandError(null);
+    try {
+      const uploaded = await uploadOrgLogo(file);
+      setLogoUrl(uploaded.logo_url);
+      setLogoCacheBust((n) => n + 1);
+      toast.success("Workspace logo updated");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setBrandError(msg);
+      toast.error("Logo upload failed", { description: msg });
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleDeleteLogo = async () => {
+    setRemovingLogo(true);
+    setBrandError(null);
+    try {
+      await deleteOrgLogo();
+      setLogoUrl(null);
+      toast.success("Workspace logo removed");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setBrandError(msg);
+      toast.error("Could not remove logo", { description: msg });
+    } finally {
+      setRemovingLogo(false);
+    }
+  };
+
+  const savePolicy = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (savingPolicy) return;
+    setSavingPolicy(true);
+    setPolicyError(null);
+    try {
+      const updated = await putOrgSettings({ remote_images: remoteImages });
+      setSettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              remote_images: updated.remote_images ?? remoteImages,
+            }
+          : prev,
+      );
+      toast.success("Workspace settings saved");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setPolicyError(msg);
+      toast.error("Could not save settings", { description: msg });
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  const saveApprovalPrompt = async (nextPrompt: string) => {
+    if (savingApproval) return;
+    setSavingApproval(true);
+    setApprovalError(null);
+    try {
+      const trimmed = nextPrompt.trim();
+      const updated = await request<{ ok: boolean; prompt: string }>("PUT", "/api/v1/admin/approval-policy-prompt", {
+        prompt: trimmed,
+      });
+      const resolved = updated.prompt ?? trimmed;
+      setApprovalPrompt(resolved);
+      setSavedApprovalPrompt(resolved);
+      toast.success(resolved ? "Auto-approval policy saved" : "Auto-approval policy reset to default");
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      setApprovalError(msg);
+      toast.error("Could not save auto-approval policy", { description: msg });
+    } finally {
+      setSavingApproval(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <section>
+        <PageHeader
+          title="Workspace"
+          description="Organization branding, default execution profiles, and Work message display policy."
+        />
+        <div className="console-panel max-w-3xl p-5">
+          <SkeletonForm />
+        </div>
+      </section>
+    );
+  }
+
+  if (loadError && !settings) {
+    return (
+      <section>
+        <PageHeader
+          title="Workspace"
+          description="Organization branding, default execution profiles, and Work message display policy."
+        />
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+        >
+          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      </section>
+    );
+  }
+
+  const brandDirty = workspaceName.trim() !== (settings?.workspace_name ?? "").trim();
+  const policyDirty = remoteImages !== (settings?.remote_images ?? "auto");
+  const approvalDirty = approvalPrompt.trim() !== savedApprovalPrompt.trim();
+  const defaultThreadProfile = profiles.find((p) => p.is_default_thread) ?? profiles[0];
+  const defaultRoutineProfile = profiles.find((p) => p.is_default_routine) ?? defaultThreadProfile;
+  const resolvedLogoSrc = logoUrl ? `${apiUrl(logoUrl)}${logoCacheBust > 0 ? `?v=${logoCacheBust}` : ""}` : null;
+
+  return (
+    <section className="space-y-6">
+      <PageHeader
+        title="Workspace"
+        description="Organization branding, default execution profiles, and Work message display policy."
+      />
+
+      <div className="max-w-3xl space-y-6">
+        <form onSubmit={(e) => void saveBranding(e)} className="console-panel space-y-5 p-5">
+          <div>
+            <h2 className="text-base font-semibold">Workspace identity</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Shown in Work and Control Center headers across the organization.
+            </p>
+          </div>
+
+          <Field label="Workspace name" hint="Organization display name shown to members.">
+            <Input
+              value={workspaceName}
+              maxLength={120}
+              placeholder="Acme Corp"
+              className="max-w-md"
+              onChange={(e) => setWorkspaceName(e.target.value)}
+            />
+          </Field>
+
+          <Field label="Workspace logo" hint="PNG, JPEG, WebP, GIF, or SVG up to 2 MiB.">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="grid size-14 place-items-center overflow-hidden rounded-lg border border-border bg-muted">
+                {resolvedLogoSrc ? (
+                  <img src={resolvedLogoSrc} alt="Workspace logo" className="size-full object-contain p-1" />
+                ) : (
+                  <Building2 className="size-6 text-muted-foreground" />
+                )}
+              </div>
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept={LOGO_ACCEPT}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  void handleLogoSelected(file);
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={uploadingLogo}
+                  onClick={() => logoInputRef.current?.click()}
+                >
+                  {uploadingLogo ? <Loader2 className="animate-spin" /> : <ImagePlus className="size-4" />}
+                  {logoUrl ? "Replace logo" : "Upload logo"}
+                </Button>
+                {logoUrl && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={removingLogo}
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => void handleDeleteLogo()}
+                  >
+                    {removingLogo ? <Loader2 className="animate-spin" /> : <Trash2 className="size-4" />}
+                    Remove logo
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Field>
+
+          {brandError && (
+            <p role="alert" className="text-sm text-destructive">
+              {brandError}
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={savingBrand || !brandDirty || !workspaceName.trim()}>
+              {savingBrand && <Loader2 className="animate-spin" />}
+              Save identity
+            </Button>
+          </div>
+        </form>
+
+        <div className="console-panel space-y-4 p-5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold">
+                <Bot className="size-4 text-muted-foreground" /> Default execution profiles
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Threads and Routines inherit their Harness, model route, prompt, and MCP hooks from the profiles marked
+                as default.
+              </p>
+            </div>
+            {onOpenProfiles && (
+              <Button type="button" variant="outline" size="sm" onClick={() => onOpenProfiles(null)}>
+                Manage profiles <ArrowUpRight className="size-3.5" />
+              </Button>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <DefaultProfileRow
+              label="Default Thread profile"
+              hint="Applied automatically when members start a new Thread in Work."
+              profile={defaultThreadProfile}
+              onManage={onOpenProfiles}
+            />
+            <DefaultProfileRow
+              label="Default Routine profile"
+              hint="Applied to scheduled member routines and manual Run now invocations."
+              profile={defaultRoutineProfile}
+              onManage={onOpenProfiles}
+            />
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void savePolicy(e)} className="console-panel space-y-5 p-5">
+          <div>
+            <h2 className="text-base font-semibold">Work content policy</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Controls how external media renders inside member Threads.
+            </p>
+          </div>
+
+          <Field
+            label="Remote images in messages"
+            hint="Controls how Work loads external image URLs embedded in replies."
+          >
+            <Select
+              value={remoteImages}
+              onValueChange={(value) => setRemoteImages(value === "click" || value === "never" ? value : "auto")}
+            >
+              <SelectTrigger id="remote-images-policy" className="w-full max-w-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">Auto (load automatically)</SelectItem>
+                <SelectItem value="click">Click to load</SelectItem>
+                <SelectItem value="never">Never load</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+
+          {policyError && (
+            <p role="alert" className="text-sm text-destructive">
+              {policyError}
+            </p>
+          )}
+
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
+              {savingPolicy && <Loader2 className="animate-spin" />}
+              Save policy
+            </Button>
+          </div>
+        </form>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveApprovalPrompt(approvalPrompt);
+          }}
+          className="console-panel space-y-5 p-5"
+        >
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-semibold">
+              <ShieldCheck className="size-4 text-muted-foreground" /> Auto-approval policy
+            </h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Natural-language rules evaluated when members select &ldquo;Approve for me&rdquo; for tool calls. Leave
+              blank to use Guild&rsquo;s built-in default safety policy.
+            </p>
+          </div>
+
+          <Field
+            label="Policy prompt"
+            hint="Applied by the approval judge alongside tool name and arguments before auto-approving a call."
+          >
+            <Textarea
+              rows={4}
+              maxLength={16000}
+              value={approvalPrompt}
+              placeholder="Approve routine read-only lookups and workspace edits; ask the member about external communications, financial actions, destructive operations, or privilege changes."
+              className="text-sm"
+              onChange={(e) => setApprovalPrompt(e.target.value)}
+            />
+          </Field>
+
+          {approvalError && (
+            <p role="alert" className="text-sm text-destructive">
+              {approvalError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {(savedApprovalPrompt !== "" || approvalPrompt.trim() !== "") && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingApproval}
+                onClick={() => void saveApprovalPrompt("")}
+              >
+                Reset to default
+              </Button>
+            )}
+            <Button type="submit" size="sm" disabled={savingApproval || !approvalDirty}>
+              {savingApproval && <Loader2 className="animate-spin" />}
+              Save policy
+            </Button>
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+}

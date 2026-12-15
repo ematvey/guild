@@ -1,0 +1,5 @@
+apiVersion: v2
+name: guild
+description: Guild server with Substrate hosted execution and Guild Gateway
+type: application
+version: 0.1.0

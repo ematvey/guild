@@ -18,11 +18,10 @@ import {
 } from "./release.mjs";
 
 const files = [
-  "Cargo.toml",
-  "Cargo.lock",
-  "apps/desktop/src-tauri/tauri.conf.json",
-  "apps/desktop/package.json",
-  "apps/server/package.json",
+  "client/Cargo.toml",
+  "client/Cargo.lock",
+  "client/src-tauri/tauri.conf.json",
+  "client/package.json",
   "packages/ui/package.json",
   "package-lock.json",
 ];
@@ -45,7 +44,7 @@ test("branch policy rejects bumps, preview stamps and inconsistent version files
   assert.throws(() => checkPolicy(policy), /only the master release/);
   assert.throws(() => checkPolicy({ ...policy, after: snapshot("1.2.4-dev.42") }), /never be committed/);
   assert.throws(
-    () => checkPolicy({ ...policy, after: (f) => (f === "Cargo.toml" ? after(f) : before(f)) }),
+    () => checkPolicy({ ...policy, after: (f) => (f === "client/Cargo.toml" ? after(f) : before(f)) }),
     /out of sync/,
   );
   checkPolicy({ ...policy, after: before });
@@ -94,17 +93,18 @@ test("master version commits require the release key's signature and change only
     command("git", ["init", "-q"]);
     command("git", ["config", "user.name", "alice"]);
     command("git", ["config", "user.email", "alice@example.test"]);
-    writeFileSync(path.join(directory, "Cargo.toml"), "baseline");
-    command("git", ["add", "Cargo.toml"]);
+    mkdirSync(path.join(directory, "client"), { recursive: true });
+    writeFileSync(path.join(directory, "client/Cargo.toml"), "baseline");
+    command("git", ["add", "client/Cargo.toml"]);
     command("git", ["-c", "commit.gpgsign=false", "commit", "-qm", "baseline"]);
     command("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "release-test", "-f", "key"]);
     const publicKey = readFileSync(path.join(directory, "key.pub"), "utf8");
-    writeFileSync(path.join(directory, "Cargo.toml"), "new version");
-    command("git", ["add", "Cargo.toml"]);
+    writeFileSync(path.join(directory, "client/Cargo.toml"), "new version");
+    command("git", ["add", "client/Cargo.toml"]);
     command("git", ["-c", "commit.gpgsign=false", "commit", "-qm", "unsigned version"]);
     assert.equal(verifyReleaseCommit("HEAD", publicKey, directory), false);
-    writeFileSync(path.join(directory, "Cargo.toml"), "signed version");
-    command("git", ["add", "Cargo.toml"]);
+    writeFileSync(path.join(directory, "client/Cargo.toml"), "signed version");
+    command("git", ["add", "client/Cargo.toml"]);
     const signedCommit = [
       "-c",
       "gpg.format=ssh",
@@ -227,7 +227,7 @@ test("manual stable releases default to the next patch and validation trusts onl
 test("master push uses the matching release PR title and validates a stable increase", () => {
   const workflow = readFileSync(new URL("../.github/workflows/release-clients.yml", import.meta.url), "utf8");
   const start = workflow.indexOf('            if [ "$GITHUB_EVENT_NAME" = push ]; then');
-  const end = workflow.indexOf('            git config user.name', start);
+  const end = workflow.indexOf("            git config user.name", start);
   assert(start >= 0 && end > start);
   const selection = workflow.slice(start, end);
   const commit = "a".repeat(40);
@@ -238,27 +238,36 @@ test("master push uses the matching release PR title and validates a stable incr
   };
   const target = `${Number(baseline.split(".")[0]) + 1}.0.0`;
   const select = (prs, head = commit) =>
-    execFileSync("bash", ["-euo", "pipefail", "-c", [
-      'git() { printf "%s\\n" "$MASTER_HEAD"; }',
-      'gh() { printf "%s\\n" "$ASSOCIATED_PRS"; }',
-      selection,
-      'printf "%s\\n" "$RELEASE_VERSION"',
-    ].join("\n")], {
-      cwd: new URL("..", import.meta.url),
-      env: {
-        ...process.env,
-        GITHUB_WORKFLOW: "Release clients",
-        GITHUB_REF: "refs/heads/master",
-        GITHUB_EVENT_NAME: "push",
-        GITHUB_SHA: commit,
-        GITHUB_REPOSITORY: "alice/guild",
-        MASTER_HEAD: head,
-        ASSOCIATED_PRS: JSON.stringify(prs),
-        RELEASE_VERSION: "",
+    execFileSync(
+      "bash",
+      [
+        "-euo",
+        "pipefail",
+        "-c",
+        [
+          'git() { printf "%s\\n" "$MASTER_HEAD"; }',
+          'gh() { printf "%s\\n" "$ASSOCIATED_PRS"; }',
+          selection,
+          'printf "%s\\n" "$RELEASE_VERSION"',
+        ].join("\n"),
+      ],
+      {
+        cwd: new URL("..", import.meta.url),
+        env: {
+          ...process.env,
+          GITHUB_WORKFLOW: "Release clients",
+          GITHUB_REF: "refs/heads/master",
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_SHA: commit,
+          GITHUB_REPOSITORY: "alice/guild",
+          MASTER_HEAD: head,
+          ASSOCIATED_PRS: JSON.stringify(prs),
+          RELEASE_VERSION: "",
+        },
+        encoding: "utf8",
+        stdio: "pipe",
       },
-      encoding: "utf8",
-      stdio: "pipe",
-    }).trim();
+    ).trim();
 
   const valid = { ...matching, title: `Release ${target}` };
   assert.equal(select([[{ ...valid, merged_at: null }], [valid]]), target);
@@ -270,7 +279,6 @@ test("master push uses the matching release PR title and validates a stable incr
   assert.throws(() => select([[{ ...matching, title: `Release ${baseline}` }]]), /must be greater/);
   assert.throws(() => select([[{ ...matching, title: "Release 0.0.0" }]]), /must not decrease/);
 });
-
 
 test("develop cleanup keeps newest ten, anything under fourteen days, and installation pins", () => {
   const now = Date.UTC(2026, 10, 20);
@@ -462,7 +470,7 @@ const lock=fs.readFileSync('Cargo.lock','utf8').replace(/(name = "(?:protocol|gu
         GITHUB_REF: "refs/heads/master",
       },
     });
-    const updated = JSON.parse(git("--git-dir", remote, "show", "develop:apps/server/package.json"));
+    const updated = JSON.parse(git("--git-dir", remote, "show", "develop:client/package.json"));
     assert.equal(updated.version, "1.2.4");
     const signed = git("--git-dir", remote, "rev-parse", "refs/heads/sync/client-version-1.2.4").trim();
     assert.equal(verifyReleaseCommit(signed, readFileSync(`${key}.pub`, "utf8"), runner), true);

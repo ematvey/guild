@@ -1,0 +1,31 @@
+# Multi-stage build for guild-gateway: semi-independent Go pod set owning
+# Integrations, per-user OAuth 2.1, Tool Gateway MCP listeners, and Hosted LLM Gateway.
+
+FROM golang:1.27-alpine AS gobuild
+WORKDIR /src/server
+
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+
+COPY server/ ./
+
+ARG GUILD_BUILD_VERSION=dev
+ARG GUILD_BUILD_COMMIT=unknown
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w -X main.Version=${GUILD_BUILD_VERSION} -X main.Commit=${GUILD_BUILD_COMMIT}" \
+    -o /out/guild-gateway \
+    ./cmd/guild-gateway
+
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+
+COPY --from=gobuild /out/guild-gateway /app/guild-gateway
+
+ENV GUILD_GATEWAY_BIND_ADDR=0.0.0.0:8081
+
+USER 65532:65532
+EXPOSE 8081
+
+ENTRYPOINT ["/app/guild-gateway"]

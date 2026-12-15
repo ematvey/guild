@@ -1,0 +1,763 @@
+package gateway
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/mcp"
+)
+
+const (
+	oauthStateVersion       = "v1."
+	oauthStateTTL           = 10 * time.Minute
+	oauthStateClockSkew     = 10 * time.Second
+	OAuthBrowserNonceCookie = "guild_oauth_nonce"
+	oauthCallbackPath       = "/oauth/mcp/callback"
+)
+
+// MemberOAuthBundle is stored AES-256-GCM encrypted in member_integration_connections.oauth_enc.
+type MemberOAuthBundle struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret,omitempty"`
+	TokenURL     string `json:"token_url"`
+	Resource     string `json:"resource,omitempty"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	TokenType    string `json:"token_type,omitempty"`
+	Scope        string `json:"scope,omitempty"`
+	ExpiresAt    int64  `json:"expires_at,omitempty"`
+}
+
+// pendingOAuthState is serialized and AES-256-GCM encrypted into the OAuth state parameter.
+// Static OAuth client secrets are never stored in pendingOAuthState; they are loaded from
+// the gateway Store during CompleteOAuth.
+type pendingOAuthState struct {
+	OrgID           string `json:"org_id"`
+	UserID          string `json:"user_id"`
+	IntegrationName string `json:"integration_name"`
+	CodeVerifier    string `json:"code_verifier"`
+	ClientID        string `json:"client_id"`
+	StaticClient    bool   `json:"static_client,omitempty"`
+	DCRClientSecret string `json:"dcr_client_secret,omitempty"`
+	TokenURL        string `json:"token_url"`
+	Resource        string `json:"resource,omitempty"`
+	RedirectURI      string `json:"redirect_uri"`
+	ReturnTo         string `json:"return_to,omitempty"`
+	BrowserNonceHash string `json:"browser_nonce_hash,omitempty"`
+	Exp              int64  `json:"exp"`
+}
+
+// OAuthManager coordinates per-user OAuth 2.1 (PKCE + DCR or Static OAuth) and token refresh.
+type OAuthManager struct {
+	store       *Store
+	mcpClient   *mcp.Client
+	httpClient  *http.Client
+	policy      mcp.URLPolicy
+	stateSecret string
+	publicBase  string
+	now         func() time.Time
+
+	refreshMu sync.Mutex
+	inFlight  map[string]*sync.Mutex
+}
+
+// NewOAuthManager creates an OAuthManager backed by the Gateway's isolated Store.
+func NewOAuthManager(store *Store, mcpClient *mcp.Client, policy mcp.URLPolicy, stateSecret, publicBase string) *OAuthManager {
+	if mcpClient == nil {
+		mcpClient = mcp.NewClient(policy)
+	}
+	return &OAuthManager{
+		store:       store,
+		mcpClient:   mcpClient,
+		httpClient:  mcp.SafeHTTPClient(policy, 20*time.Second),
+		policy:      policy,
+		stateSecret: stateSecret,
+		publicBase:  strings.TrimRight(publicBase, "/"),
+		now:         time.Now,
+		inFlight:    make(map[string]*sync.Mutex),
+	}
+}
+
+func (m *OAuthManager) nowTime() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+func (m *OAuthManager) stateEncryptionKey() ([]byte, error) {
+	var ikm []byte
+	if m.store != nil && len(m.store.masterKey) == crypto.MasterKeyLen {
+		ikm = append(ikm, m.store.masterKey...)
+	}
+	if m.stateSecret != "" {
+		ikm = append(ikm, 0x00)
+		ikm = append(ikm, []byte(m.stateSecret)...)
+	}
+	if len(ikm) == 0 {
+		return nil, errors.New("OAuth state encryption key is not configured")
+	}
+	return crypto.HMACSHA256(ikm, []byte("guild-gateway-oauth-state-v1")), nil
+}
+
+func (m *OAuthManager) encryptState(st pendingOAuthState) (string, error) {
+	key, err := m.stateEncryptionKey()
+	if err != nil {
+		return "", err
+	}
+	rawJSON, err := json.Marshal(st)
+	if err != nil {
+		return "", err
+	}
+	hexCT, err := crypto.EncryptSecret(key, string(rawJSON))
+	if err != nil {
+		return "", err
+	}
+	ctBytes, err := hex.DecodeString(hexCT)
+	if err != nil {
+		return "", err
+	}
+	return oauthStateVersion + crypto.Base64URLEncode(ctBytes), nil
+}
+
+func (m *OAuthManager) decryptState(stateToken string) (*pendingOAuthState, error) {
+	if !strings.HasPrefix(stateToken, oauthStateVersion) {
+		return nil, errors.New("invalid OAuth state format")
+	}
+	key, err := m.stateEncryptionKey()
+	if err != nil {
+		return nil, err
+	}
+	ctBytes, err := crypto.Base64URLDecode(strings.TrimPrefix(stateToken, oauthStateVersion))
+	if err != nil {
+		return nil, errors.New("invalid OAuth state encoding")
+	}
+	plain, err := crypto.DecryptSecret(key, hex.EncodeToString(ctBytes))
+	if err != nil {
+		return nil, errors.New("invalid OAuth state")
+	}
+	var st pendingOAuthState
+	if err := json.Unmarshal([]byte(plain), &st); err != nil {
+		return nil, errors.New("invalid OAuth state payload")
+	}
+	if st.Exp <= 0 || m.nowTime().After(time.Unix(st.Exp, 0).Add(oauthStateClockSkew)) {
+		return nil, errors.New("expired OAuth state")
+	}
+	return &st, nil
+}
+
+func (m *OAuthManager) callbackURL(reqOrigin string) string {
+	base := m.publicBase
+	if base == "" {
+		base = strings.TrimRight(reqOrigin, "/")
+	}
+	return base + "/oauth/mcp/callback"
+}
+
+func randomURLToken(nBytes int) string {
+	buf := make([]byte, nBytes)
+	_, _ = rand.Read(buf)
+	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+func pkceChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func hashOAuthNonce(nonce string) string {
+	sum := sha256.Sum256([]byte(nonce))
+	return hex.EncodeToString(sum[:])
+}
+
+// StartOAuth begins an OAuth 2.1 PKCE authorization flow (Static OAuth or Dynamic Client Registration)
+// for a Member connecting their personal account to an Integration.
+// It returns the provider authorizeURL and a cryptographically random browserNonce whose SHA-256
+// hash is bound inside the encrypted state parameter so callbacks can only be completed by the
+// browser that initiated the flow.
+func (m *OAuthManager) StartOAuth(
+	ctx context.Context,
+	orgID, userID, integrationName, reqOrigin, returnTo string,
+) (authorizeURL string, browserNonce string, err error) {
+	it, err := m.store.CachedIntegration(ctx, orgID, integrationName)
+	if err != nil {
+		return "", "", err
+	}
+	if it == nil || !it.Enabled {
+		return "", "", errors.New("integration is not enabled")
+	}
+	if !integrationAllowsMemberAuth(it) {
+		return "", "", errors.New("This integration only supports shared organization connections")
+	}
+	if !it.MemberAuth.Enabled {
+		return "", "", errors.New("integration does not have personal authentication enabled")
+	}
+	if it.MemberAuth.Method == "personal_token" {
+		return "", "", errors.New("integration uses personal access tokens rather than OAuth")
+	}
+	targetURL := firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
+	oauthCfg := it.MemberAuth.OAuthConfig
+	if oauthCfg.ClientID == "" && oauthCfg.AuthorizationURL == "" && oauthCfg.TokenURL == "" && len(oauthCfg.Scopes) == 0 {
+		oauthCfg = it.OAuthConfig
+	}
+	if targetURL == "" && oauthCfg.AuthorizationURL == "" {
+		return "", "", errors.New("integration has no upstream URL or OAuth authorization endpoint configured")
+	}
+
+	redirectURI := m.callbackURL(reqOrigin)
+	authEndpoint := strings.TrimSpace(oauthCfg.AuthorizationURL)
+	tokenEndpoint := strings.TrimSpace(oauthCfg.TokenURL)
+	resource := ""
+	scope := strings.Join(oauthCfg.Scopes, " ")
+	var regEndpoint string
+
+	if authEndpoint == "" || tokenEndpoint == "" {
+		meta, derr := mcp.DiscoverOAuth(ctx, targetURL, m.mcpClient, m.policy)
+		if derr != nil {
+			return "", "", fmt.Errorf("discover OAuth metadata: %w", derr)
+		}
+		if meta == nil {
+			return "", "", errors.New("MCP server does not require OAuth; use shared mode instead")
+		}
+		if authEndpoint == "" {
+			authEndpoint = meta.AuthorizationEndpoint
+		}
+		if tokenEndpoint == "" {
+			tokenEndpoint = meta.TokenEndpoint
+		}
+		resource = meta.Resource
+		if scope == "" {
+			scope = meta.Scope
+		}
+		regEndpoint = meta.RegistrationEndpoint
+	}
+
+	clientID := strings.TrimSpace(oauthCfg.ClientID)
+	staticClient := clientID != ""
+	dcrClientSecret := ""
+	if !staticClient {
+		if it.MemberAuth.Method == "oauth_static" || oauthCfg.StaticOAuthRequired {
+			return "", "", errors.New("administrator must configure static OAuth client credentials before connecting")
+		}
+		if regEndpoint == "" {
+			return "", "", errors.New("OAuth server does not advertise dynamic client registration; configure static client_id")
+		}
+		regResp, err := mcp.OAuthPostJSON(ctx, regEndpoint, map[string]any{
+			"client_name":                "Guild Gateway (" + it.Label + ")",
+			"redirect_uris":              []string{redirectURI},
+			"grant_types":                []string{"authorization_code", "refresh_token"},
+			"response_types":             []string{"code"},
+			"token_endpoint_auth_method": "none",
+		}, m.httpClient, m.policy)
+		if err != nil {
+			return "", "", fmt.Errorf("OAuth dynamic client registration failed: %w", err)
+		}
+		clientID, _ = regResp["client_id"].(string)
+		dcrClientSecret, _ = regResp["client_secret"].(string)
+		if clientID == "" {
+			return "", "", errors.New("OAuth registration response missing client_id")
+		}
+	}
+
+	verifier := randomURLToken(32)
+	browserNonce = randomURLToken(32)
+	statePayload := pendingOAuthState{
+		OrgID:            orgID,
+		UserID:           userID,
+		IntegrationName:  it.Name,
+		CodeVerifier:     verifier,
+		ClientID:         clientID,
+		StaticClient:     staticClient,
+		DCRClientSecret:  dcrClientSecret,
+		TokenURL:         tokenEndpoint,
+		Resource:         resource,
+		RedirectURI:      redirectURI,
+		ReturnTo:         returnTo,
+		BrowserNonceHash: hashOAuthNonce(browserNonce),
+		Exp:              m.nowTime().Add(oauthStateTTL).Unix(),
+	}
+	stateToken, err := m.encryptState(statePayload)
+	if err != nil {
+		return "", "", fmt.Errorf("encrypt OAuth state: %w", err)
+	}
+
+	u, err := url.Parse(authEndpoint)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid authorization endpoint: %w", err)
+	}
+	q := u.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", clientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("code_challenge", pkceChallenge(verifier))
+	q.Set("code_challenge_method", "S256")
+	q.Set("state", stateToken)
+	if scope != "" {
+		q.Set("scope", scope)
+	}
+	if resource != "" {
+		q.Set("resource", resource)
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), browserNonce, nil
+}
+
+// CompleteOAuth decrypts and verifies the encrypted OAuth state and initiating browser nonce,
+// exchanges the authorization code for tokens, stores the encrypted bundle in
+// member_integration_connections, and returns the redirect path, integration slug, orgID, and userID.
+func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oauthErr, browserNonce string) (returnTo string, integrationName string, orgID string, userID string, err error) {
+	if stateToken == "" {
+		return "", "", "", "", errors.New("missing OAuth state")
+	}
+	st, err := m.decryptState(stateToken)
+	if err != nil {
+		return "", "", "", "", errors.New("invalid or expired OAuth state")
+	}
+	returnTo = st.ReturnTo
+	if returnTo == "" || !strings.HasPrefix(returnTo, "/") || (len(returnTo) > 1 && (returnTo[1] == '/' || returnTo[1] == '\\')) {
+		returnTo = "/connections"
+	}
+	browserNonce = strings.TrimSpace(browserNonce)
+	if st.BrowserNonceHash == "" || browserNonce == "" ||
+		subtle.ConstantTimeCompare([]byte(hashOAuthNonce(browserNonce)), []byte(st.BrowserNonceHash)) != 1 {
+		return returnTo, st.IntegrationName, "", "", errors.New("session_mismatch")
+	}
+	if oauthErr != "" {
+		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", oauthErr, nil, nil)
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, fmt.Errorf("OAuth provider rejected authorization: %s", oauthErr)
+	}
+	if code == "" {
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("missing OAuth authorization code")
+	}
+
+	clientID := st.ClientID
+	clientSecret := ""
+	if st.StaticClient {
+		it, ierr := m.store.CachedIntegration(ctx, st.OrgID, st.IntegrationName)
+		if ierr != nil {
+			return returnTo, st.IntegrationName, st.OrgID, st.UserID, ierr
+		}
+		if it == nil || !it.Enabled || !integrationAllowsMemberAuth(it) || !it.MemberAuth.Enabled {
+			return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("integration is not enabled")
+		}
+		oauthCfg := it.MemberAuth.OAuthConfig
+		if oauthCfg.ClientID == "" && oauthCfg.AuthorizationURL == "" && oauthCfg.TokenURL == "" && len(oauthCfg.Scopes) == 0 {
+			oauthCfg = it.OAuthConfig
+		}
+		if cfgClientID := strings.TrimSpace(oauthCfg.ClientID); cfgClientID != "" {
+			clientID = cfgClientID
+		}
+		var serr error
+		clientSecret, serr = m.store.CachedMemberOAuthSecret(ctx, st.OrgID, st.IntegrationName)
+		if serr != nil {
+			return returnTo, st.IntegrationName, st.OrgID, st.UserID, serr
+		}
+	} else {
+		clientSecret = st.DCRClientSecret
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("redirect_uri", st.RedirectURI)
+	form.Set("client_id", clientID)
+	form.Set("code_verifier", st.CodeVerifier)
+	if clientSecret != "" {
+		form.Set("client_secret", clientSecret)
+	}
+	if st.Resource != "" {
+		form.Set("resource", st.Resource)
+	}
+
+	tokResp, err := mcp.OAuthPostForm(ctx, st.TokenURL, form, m.httpClient, m.policy)
+	if err != nil {
+		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", err.Error(), nil, nil)
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, fmt.Errorf("OAuth token exchange failed: %w", err)
+	}
+	accessToken, _ := tokResp["access_token"].(string)
+	if accessToken == "" {
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("OAuth token response missing access_token")
+	}
+	refreshToken, _ := tokResp["refresh_token"].(string)
+	tokenType, _ := tokResp["token_type"].(string)
+	if tokenType == "" {
+		tokenType = "Bearer"
+	}
+	scope, _ := tokResp["scope"].(string)
+	var expiresAt int64
+	if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
+		expiresAt = m.nowTime().Unix() + int64(expIn)
+	}
+
+	bundle := MemberOAuthBundle{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		TokenURL:     st.TokenURL,
+		Resource:     st.Resource,
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		TokenType:    tokenType,
+		Scope:        scope,
+		ExpiresAt:    expiresAt,
+	}
+	rawBundle, _ := json.Marshal(bundle)
+	if err := m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "connected", "", "", rawBundle, nil); err != nil {
+		return returnTo, st.IntegrationName, st.OrgID, st.UserID, err
+	}
+	return returnTo, st.IntegrationName, st.OrgID, st.UserID, nil
+}
+
+// ResolveMemberHeaders returns decrypted Authorization / custom headers for one Member's personal connection,
+// automatically refreshing expired OAuth access tokens under a per-(org, user, integration) lock
+// (in-process mutex plus PostgreSQL advisory lock when a DB pool is available).
+func (m *OAuthManager) ResolveMemberHeaders(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	forceRefresh bool,
+) (map[string]string, error) {
+	return m.resolveMemberHeaders(ctx, orgID, userID, integrationName, forceRefresh, "")
+}
+
+// ResolveMemberHeadersIfStale refreshes a Member's OAuth token after an upstream 401 ONLY if
+// the persisted access token still matches failedAuthHeader. When another concurrent caller or
+// replica has already rotated the token before this caller acquires the lock (or even before it
+// reads PostgreSQL), it returns the newly persisted credentials without re-sending a single-use
+// refresh token.
+func (m *OAuthManager) ResolveMemberHeadersIfStale(
+	ctx context.Context,
+	orgID, userID, integrationName, failedAuthHeader string,
+) (map[string]string, error) {
+	failedToken := extractAuthHeaderToken(failedAuthHeader)
+	return m.resolveMemberHeaders(ctx, orgID, userID, integrationName, true, failedToken)
+}
+
+func extractAuthHeaderToken(authHeader string) string {
+	authHeader = strings.TrimSpace(authHeader)
+	if authHeader == "" {
+		return ""
+	}
+	if _, token, ok := strings.Cut(authHeader, " "); ok {
+		return strings.TrimSpace(token)
+	}
+	return authHeader
+}
+
+func (m *OAuthManager) resolveMemberHeaders(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	forceRefresh bool,
+	failedAccessToken string,
+) (map[string]string, error) {
+	var (
+		conn *MemberConnectionRow
+		err  error
+	)
+	if forceRefresh {
+		conn, err = m.store.GetMemberConnection(ctx, orgID, userID, integrationName)
+	} else {
+		conn, err = m.store.GetCachedMemberConnection(ctx, orgID, userID, integrationName)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil || conn.Status == "disconnected" {
+		return nil, fmt.Errorf("personal connection required for %s", integrationName)
+	}
+	if conn.Status == "expired" || conn.Status == "error" {
+		if len(conn.OAuthEnc) == 0 {
+			return nil, fmt.Errorf("reconnect personal %s", integrationName)
+		}
+	}
+
+	headers, err := m.decodeMemberHeaders(conn)
+	if err != nil {
+		return nil, err
+	}
+	if len(conn.OAuthEnc) == 0 {
+		if len(headers) == 0 {
+			return nil, fmt.Errorf("no credentials stored for %q", integrationName)
+		}
+		return headers, nil
+	}
+
+	bundle, err := m.decodeMemberOAuthBundle(conn)
+	if err != nil {
+		return nil, err
+	}
+	origAccessToken := bundle.AccessToken
+	origRefreshToken := bundle.RefreshToken
+	if failedAccessToken != "" {
+		// If a concurrent caller already rotated the token before our initial read,
+		// reuse the fresh persisted token immediately without acquiring a refresh lock.
+		if conn.Status == "connected" && bundle.AccessToken != "" && bundle.AccessToken != failedAccessToken && !m.bundleExpiring(bundle) {
+			origAccessToken = failedAccessToken
+			forceRefresh = false
+		} else {
+			origAccessToken = failedAccessToken
+		}
+	}
+	needsRefresh := forceRefresh || m.bundleExpiring(bundle)
+	if needsRefresh && bundle.RefreshToken != "" && bundle.TokenURL != "" {
+		refreshedHeaders, refreshedBundle, err := m.refreshMemberBundle(
+			ctx,
+			orgID,
+			userID,
+			integrationName,
+			forceRefresh,
+			origAccessToken,
+			origRefreshToken,
+		)
+		if err != nil {
+			return nil, err
+		}
+		headers = refreshedHeaders
+		bundle = refreshedBundle
+	}
+	if bundle == nil {
+		if len(headers) == 0 {
+			return nil, fmt.Errorf("no credentials stored for %q", integrationName)
+		}
+		return headers, nil
+	}
+	if bundle.AccessToken == "" {
+		return nil, fmt.Errorf("personal connection for %q needs re-authorization", integrationName)
+	}
+	tt := bundle.TokenType
+	if tt == "" {
+		tt = "Bearer"
+	}
+	headers["Authorization"] = tt + " " + bundle.AccessToken
+	return headers, nil
+}
+
+func (m *OAuthManager) bundleExpiring(bundle *MemberOAuthBundle) bool {
+	return bundle != nil && bundle.ExpiresAt > 0 && m.nowTime().Unix() >= bundle.ExpiresAt-60
+}
+
+func (m *OAuthManager) decodeMemberHeaders(conn *MemberConnectionRow) (map[string]string, error) {
+	headers := map[string]string{}
+	if conn == nil || len(conn.HeadersEnc) == 0 {
+		return headers, nil
+	}
+	plain, err := m.store.DecryptMemberSecret(conn.HeadersEnc)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(plain), &headers)
+	return headers, nil
+}
+
+func (m *OAuthManager) decodeMemberOAuthBundle(conn *MemberConnectionRow) (*MemberOAuthBundle, error) {
+	if conn == nil || len(conn.OAuthEnc) == 0 {
+		return nil, nil
+	}
+	plain, err := m.store.DecryptMemberSecret(conn.OAuthEnc)
+	if err != nil {
+		return nil, err
+	}
+	var bundle MemberOAuthBundle
+	if err := json.Unmarshal([]byte(plain), &bundle); err != nil {
+		return nil, err
+	}
+	return &bundle, nil
+}
+
+func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key string) (*pgxpool.Conn, func(), error) {
+	if m.store == nil || m.store.Pool() == nil {
+		return nil, func() {}, nil
+	}
+	pgConn, err := m.store.Pool().Acquire(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	lockKey := "guild-gateway-oauth-refresh:" + key
+	if _, err := pgConn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", lockKey); err != nil {
+		pgConn.Release()
+		return nil, nil, err
+	}
+	return pgConn, func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, uerr := pgConn.Exec(unlockCtx, "SELECT pg_advisory_unlock(hashtextextended($1, 0))", lockKey); uerr != nil {
+			_ = pgConn.Conn().Close(unlockCtx)
+		}
+		pgConn.Release()
+	}, nil
+}
+
+func (m *OAuthManager) refreshMemberBundle(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	forceRefresh bool,
+	origAccessToken, origRefreshToken string,
+) (map[string]string, *MemberOAuthBundle, error) {
+	key := orgID + ":" + userID + ":" + integrationName
+	mu := m.lockFor(key)
+	mu.Lock()
+	defer mu.Unlock()
+
+	pgConn, unlockAdvisory, err := m.acquireRefreshAdvisoryLock(ctx, key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("acquire OAuth refresh lock: %w", err)
+	}
+	defer unlockAdvisory()
+
+	// Re-read the latest persisted credentials from PostgreSQL on the SAME advisory-lock
+	// connection so concurrent callers or replicas reuse a newly refreshed token instead of
+	// replaying an already-rotated single-use refresh token, and without borrowing a second
+	// pool connection.
+	conn, err := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if conn == nil || conn.Status == "disconnected" {
+		return nil, nil, fmt.Errorf("personal connection required for %s", integrationName)
+	}
+	if (conn.Status == "expired" || conn.Status == "error") && len(conn.OAuthEnc) == 0 {
+		return nil, nil, fmt.Errorf("reconnect personal %s", integrationName)
+	}
+
+	headers, err := m.decodeMemberHeaders(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(conn.OAuthEnc) == 0 {
+		return headers, nil, nil
+	}
+	observedOAuthEnc := append([]byte(nil), conn.OAuthEnc...)
+
+	bundle, err := m.decodeMemberOAuthBundle(conn)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	latestExpiring := m.bundleExpiring(bundle)
+	alreadyRefreshed := conn.Status == "connected" &&
+		bundle.AccessToken != "" &&
+		!latestExpiring &&
+		(bundle.AccessToken != origAccessToken ||
+			(origRefreshToken != "" && bundle.RefreshToken != origRefreshToken))
+
+	stillNeedsRefresh := latestExpiring || (forceRefresh && !alreadyRefreshed)
+	if !stillNeedsRefresh || bundle.RefreshToken == "" || bundle.TokenURL == "" {
+		if !stillNeedsRefresh {
+			m.store.InvalidateMemberConnections(orgID, userID)
+		}
+		return headers, bundle, nil
+	}
+
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", bundle.RefreshToken)
+	form.Set("client_id", bundle.ClientID)
+	if bundle.ClientSecret != "" {
+		form.Set("client_secret", bundle.ClientSecret)
+	}
+	tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
+	if rerr != nil {
+		if isTerminalOAuthRefreshError(rerr) {
+			_, _ = m.store.UpdateMemberConnectionIfUnchangedOnConn(
+				ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+				"expired", conn.AccountLabel, rerr.Error(), nil, nil,
+			)
+			return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
+		}
+		// Keep status='connected' on transient provider/network errors (429, 5xx, timeouts)
+		// so subsequent tool calls retry token refresh automatically once the provider recovers.
+		return nil, nil, fmt.Errorf("OAuth token refresh temporarily failed for %q: %w", integrationName, rerr)
+	}
+	if newAT, _ := tokResp["access_token"].(string); newAT != "" {
+		bundle.AccessToken = newAT
+		if newRT, _ := tokResp["refresh_token"].(string); newRT != "" {
+			bundle.RefreshToken = newRT
+		}
+		if newTT, _ := tokResp["token_type"].(string); newTT != "" {
+			bundle.TokenType = newTT
+		}
+		if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
+			bundle.ExpiresAt = m.nowTime().Unix() + int64(expIn)
+		} else {
+			bundle.ExpiresAt = 0
+		}
+		raw, _ := json.Marshal(bundle)
+		updated, uerr := m.store.UpdateMemberConnectionIfUnchangedOnConn(
+			ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+			"connected", conn.AccountLabel, "", raw, nil,
+		)
+		if uerr != nil {
+			return nil, nil, uerr
+		}
+		if !updated {
+			latest, lerr := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
+			if lerr != nil {
+				return nil, nil, lerr
+			}
+			if latest == nil || latest.Status == "disconnected" {
+				return nil, nil, fmt.Errorf("personal connection required for %s", integrationName)
+			}
+			latestHeaders, herr := m.decodeMemberHeaders(latest)
+			if herr != nil {
+				return nil, nil, herr
+			}
+			latestBundle, berr := m.decodeMemberOAuthBundle(latest)
+			if berr != nil {
+				return nil, nil, berr
+			}
+			return latestHeaders, latestBundle, nil
+		}
+	}
+	return headers, bundle, nil
+}
+
+func (m *OAuthManager) lockFor(key string) *sync.Mutex {
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+	if m.inFlight[key] == nil {
+		m.inFlight[key] = &sync.Mutex{}
+	}
+	return m.inFlight[key]
+}
+
+// isTerminalOAuthRefreshError returns true ONLY when the OAuth token endpoint
+// explicitly rejected the stored credentials (e.g. HTTP 400/401/403 with
+// invalid_grant / invalid_client / unauthorized_client / invalid_token).
+// Transient network errors, timeouts, HTTP 408/429/5xx, and RFC 6749 transient
+// error codes (temporarily_unavailable, server_error, slow_down) return false so
+// the connection remains status='connected' and retries automatically.
+func isTerminalOAuthRefreshError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *mcp.OAuthHTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	if httpErr.StatusCode == http.StatusRequestTimeout ||
+		httpErr.StatusCode == http.StatusTooManyRequests ||
+		httpErr.StatusCode >= 500 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(httpErr.OAuthError)) {
+	case "temporarily_unavailable", "server_error", "slow_down":
+		return false
+	case "invalid_grant", "invalid_client", "unauthorized_client", "invalid_token", "access_denied", "revoked":
+		return true
+	}
+	return httpErr.StatusCode == http.StatusBadRequest ||
+		httpErr.StatusCode == http.StatusUnauthorized ||
+		httpErr.StatusCode == http.StatusForbidden
+}

@@ -10,8 +10,8 @@
 #   scripts/check.sh --fast          # skip cargo test and the server suite
 #   scripts/check.sh --only <name>   # one check
 #
-# Check names: cargo-test server-test desktop-test clippy fmt biome windows
-#              protocol coherence identifiers typecheck release
+# Check names: cargo-test server-test integration-test desktop-test clippy fmt
+#              biome windows protocol coherence identifiers typecheck release
 set -u
 
 cd "$(dirname "$0")/.."
@@ -38,14 +38,29 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-ALL_CHECKS="cargo-test server-test desktop-test clippy fmt biome windows protocol coherence identifiers typecheck release"
+ALL_CHECKS="cargo-test server-test integration-test desktop-test clippy fmt biome windows protocol coherence identifiers typecheck release"
 
 # 2 means SKIP: the check could not run on this host, which is not a failure.
-check_cargo_test() { cargo nextest run --workspace; }
-check_server_test() { npm test --workspace apps/server; }
-check_desktop_test() { cd apps/desktop && npm test; }
-check_clippy() { cargo clippy --workspace --all-targets -- -D warnings; }
-check_fmt() { cargo fmt --all -- --check; }
+check_cargo_test() { (cd client && cargo nextest run --workspace); }
+check_server_test() {
+  if [ -f server/go.mod ]; then
+    (cd server && go test ./...)
+  else
+    echo "SKIP: server/go.mod not present"
+    return 2
+  fi
+}
+check_integration_test() {
+  if [ -f tests/go.mod ]; then
+    (cd tests && go test ./integration/...)
+  else
+    echo "SKIP: tests/go.mod not present"
+    return 2
+  fi
+}
+check_desktop_test() { cd client && npm test; }
+check_clippy() { (cd client && cargo clippy --workspace --all-targets -- -D warnings); }
+check_fmt() { (cd client && cargo fmt --all -- --check); }
 # Format and lint for the TypeScript and JavaScript trees (biome.json).
 check_biome() { ./node_modules/.bin/biome ci . --colors=off; }
 check_windows() { ./scripts/check-windows.sh; }
@@ -58,7 +73,7 @@ check_identifiers() { python3 scripts/check-identifiers.py; }
 # sees the TypeScript trees.
 check_typecheck() {
   rc=0
-  for project in apps/server apps/desktop packages/wire packages/ui packages/genui; do
+  for project in client controlcenter packages/wire packages/ui; do
     echo "== tsc $project"
     npx tsc -p "$project/tsconfig.json" --noEmit || rc=1
   done
@@ -121,13 +136,14 @@ else
     case "$name" in
       cargo-test) [ "$FAST" -eq 1 ] && continue ;;
       server-test) [ "$FAST" -eq 1 ] && continue ;;
+      integration-test) [ "$FAST" -eq 1 ] && continue ;;
     esac
     start_job "$name"
   done
 
   for name in $ALL_CHECKS; do
     case "$name" in
-      cargo-test|server-test) [ "$FAST" -eq 1 ] && continue ;;
+      cargo-test|server-test|integration-test) [ "$FAST" -eq 1 ] && continue ;;
     esac
     wait_job "$name"
   done

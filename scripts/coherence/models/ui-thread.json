@@ -4,7 +4,7 @@
     {
       "id": "settings-section",
       "definition": "One addressable pane of the settings surface, with its group and admin flag.",
-      "canonical": "apps/desktop/src/views/settings/settings-sections.tsx",
+      "canonical": "client/src/views/settings/settings-sections.tsx",
       "types": [
         "SectionDef",
         "SectionId"
@@ -14,15 +14,15 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/settings/settings-sections.tsx",
+          "where": "client/src/views/settings/settings-sections.tsx",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/sidebar/settings-panel.tsx",
+          "where": "client/src/views/sidebar/settings-panel.tsx",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/thread/Thread.tsx",
+          "where": "client/src/views/thread/Thread.tsx",
           "role": "ui"
         }
       ],
@@ -31,7 +31,7 @@
     {
       "id": "sidebar-tab",
       "definition": "An addressable destination in the sidebar menu. The active destination is a projection of ChatRoute.",
-      "canonical": "apps/desktop/src/views/sidebar-rail.tsx",
+      "canonical": "client/src/views/sidebar-rail.tsx",
       "types": [
         "SidebarTab"
       ],
@@ -40,15 +40,15 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/sidebar-rail.tsx",
+          "where": "client/src/views/sidebar-rail.tsx",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/thread/status.ts",
+          "where": "client/src/views/thread/status.ts",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/thread/Thread.tsx",
+          "where": "client/src/views/thread/Thread.tsx",
           "role": "ui"
         }
       ],
@@ -57,7 +57,7 @@
     {
       "id": "outgoing-command",
       "definition": "A send the composer accepted, with its delivery state, uploads and recovery draft.",
-      "canonical": "apps/desktop/src/lib/outgoing-command.ts",
+      "canonical": "client/src/lib/outgoing-command.ts",
       "types": [
         "OutgoingCommand",
         "DraftAttachment"
@@ -67,15 +67,15 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/outgoing-command.ts",
+          "where": "client/src/lib/outgoing-command.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-outgoing.ts",
+          "where": "client/src/views/thread/hooks/use-outgoing.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/Thread.tsx",
+          "where": "client/src/views/thread/Thread.tsx",
           "role": "ui"
         }
       ],
@@ -83,14 +83,14 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/Thread.tsx"
+          "at": "client/src/views/thread/Thread.tsx"
         }
       ]
     },
     {
       "id": "thread-navigation",
       "definition": "The thread URL: a chat inside a project carries the project, and a bare chat URL is rewritten to it once the chat list names the project.",
-      "canonical": "apps/desktop/src/views/thread/navigation.ts",
+      "canonical": "client/src/views/thread/navigation.ts",
       "types": [
         "NavigationState",
         "NavigationPhase",
@@ -102,15 +102,15 @@
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/views/thread/navigation.ts",
+          "where": "client/src/views/thread/navigation.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/thread/hooks/use-thread-store.ts",
+          "where": "client/src/views/thread/hooks/use-thread-store.ts",
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/views/thread/thread-view-store.ts",
+          "where": "client/src/views/thread/thread-view-store.ts",
           "role": "ui"
         }
       ],
@@ -118,25 +118,25 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/views/thread/hooks/use-thread-store.ts"
+          "at": "client/src/views/thread/hooks/use-thread-store.ts"
         }
       ]
     },
     {
       "id": "telemetry",
       "definition": "The opt-in switch and sender for anonymous app diagnostics.",
-      "canonical": "apps/desktop/src/lib/telemetry.ts",
+      "canonical": "client/src/lib/telemetry.ts",
       "types": [],
       "aliases": [
         "diagnostics"
       ],
       "representations": [
         {
-          "where": "apps/desktop/src/lib/telemetry.ts",
+          "where": "client/src/lib/telemetry.ts",
           "role": "domain"
         },
         {
-          "where": "apps/desktop/src/views/settings/sections/AboutSection.tsx",
+          "where": "client/src/views/settings/sections/AboutSection.tsx",
           "role": "ui"
         }
       ],
@@ -144,219 +144,174 @@
         {
           "from": "domain",
           "to": "ui",
-          "at": "apps/desktop/src/lib/telemetry.ts"
+          "at": "client/src/lib/telemetry.ts"
         }
       ]
     }
   ],
   "attaches": [
     {
-      "where": "apps/desktop/src/views/projects/CreateProjectDialog.tsx",
+      "where": "client/src/views/projects/CreateProjectDialog.tsx",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/projects/PathSpecifier.tsx",
+      "where": "client/src/views/projects/PathSpecifier.tsx",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/settings/resolve-project-dir.ts",
+      "where": "client/src/views/settings/resolve-project-dir.ts",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/ThreadOverlays.tsx",
+      "where": "client/src/views/thread/ThreadOverlays.tsx",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/sidebar/chats-panel.tsx",
+      "where": "client/src/views/sidebar/chats-panel.tsx",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/hooks/use-chat-actions.ts",
+      "where": "client/src/views/thread/hooks/use-chat-actions.ts",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "project",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/settings/AssistantSection.tsx",
-      "concept": "approval",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/AssistantSection.tsx",
+      "where": "client/src/lib/api/approvals.ts",
       "concept": "admin-prompt",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/lib/api/approvals.ts",
-      "concept": "admin-prompt",
-      "role": "ui"
-    },
-    {
-      "where": "apps/desktop/src/views/thread/approval.ts",
+      "where": "client/src/views/thread/approval.ts",
       "concept": "approval",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "approval",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/settings/sections/GatewaySection.tsx",
-      "concept": "api-key",
-      "role": "ui"
-    },
-    {
-      "where": "apps/desktop/src/views/settings/sections/GatewaySection.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/ModelsSection.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/model-providers.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/model-routes.tsx",
-      "concept": "gateway-route",
-      "role": "ui"
-    },
-    {
-      "where": "apps/desktop/src/views/settings/sections/MachineSection.tsx",
+      "where": "client/src/views/settings/sections/MachineSection.tsx",
       "concept": "machine",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "machine",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/ThreadOverlays.tsx",
+      "where": "client/src/views/thread/ThreadOverlays.tsx",
       "concept": "machine",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/sidebar/chats-panel.tsx",
+      "where": "client/src/views/sidebar/chats-panel.tsx",
       "concept": "machine",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/settings/sections/McpSection.tsx",
+      "where": "client/src/views/settings/sections/McpSection.tsx",
       "concept": "user-mcp-server",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/settings/RegistrySection.tsx",
-      "concept": "registry-item",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/SsoSection.tsx",
-      "concept": "oidc-config",
-      "role": "ui"
-    },
-    {
-      "where": "apps/control-center/src/settings/TeamsSection.tsx",
+      "where": "controlcenter/src/settings/TeamsSection.tsx",
       "concept": "team",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/settings/UsageSection.tsx",
+      "where": "controlcenter/src/settings/UsageSection.tsx",
       "concept": "usage-event",
       "role": "ui"
     },
     {
-      "where": "apps/control-center/src/settings/UsersSection.tsx",
+      "where": "controlcenter/src/settings/UsersSection.tsx",
       "concept": "user",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/settings/sections/AboutSection.tsx",
+      "where": "client/src/views/settings/sections/AboutSection.tsx",
       "concept": "release",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/settings/sections/AboutSection.tsx",
+      "where": "client/src/views/settings/sections/AboutSection.tsx",
       "concept": "daemon",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/sidebar/chats-panel.tsx",
+      "where": "client/src/views/sidebar/chats-panel.tsx",
       "concept": "chat-list",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/hooks/use-chat-actions.ts",
+      "where": "client/src/views/thread/hooks/use-chat-actions.ts",
       "concept": "chat-list",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/status.ts",
+      "where": "client/src/views/thread/status.ts",
       "concept": "chat-list",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "chat-list",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/attachments.tsx",
+      "where": "client/src/views/thread/attachments.tsx",
       "concept": "attachment",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/blocks.tsx",
+      "where": "client/src/views/thread/blocks.tsx",
       "concept": "thread-state",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "thread-state",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/ThreadOverlays.tsx",
+      "where": "client/src/views/thread/ThreadOverlays.tsx",
       "concept": "chat-route",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "chat-route",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/Thread.tsx",
+      "where": "client/src/views/thread/Thread.tsx",
       "concept": "agent",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/mentions.ts",
+      "where": "client/src/views/thread/mentions.ts",
       "concept": "skill",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/tool-blocks.tsx",
+      "where": "client/src/views/thread/tool-blocks.tsx",
       "concept": "tool-call",
       "role": "ui"
     },
     {
-      "where": "apps/desktop/src/views/thread/tool-text.ts",
+      "where": "client/src/views/thread/tool-text.ts",
       "concept": "tool-call",
       "role": "ui"
     }
@@ -367,39 +322,35 @@
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/settings/components/fact-card.tsx",
+      "where": "client/src/views/settings/components/fact-card.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/settings/components/field.tsx",
+      "where": "client/src/views/settings/components/field.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/settings/components/page-header.tsx",
-      "reason": "presentational"
-    },
-    {
-      "where": "apps/desktop/src/views/settings/section-nav.ts",
+      "where": "client/src/views/settings/section-nav.ts",
       "reason": "types-only"
     },
     {
-      "where": "apps/desktop/src/views/settings/use-cached-api.ts",
+      "where": "client/src/views/settings/use-cached-api.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/views/sidebar/chrome.tsx",
+      "where": "client/src/views/sidebar/chrome.tsx",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/thread/use-visual-viewport-pin.ts",
+      "where": "client/src/views/thread/use-visual-viewport-pin.ts",
       "reason": "infrastructure"
     },
     {
-      "where": "apps/desktop/src/views/thread/hooks/use-mobile-gestures.ts",
+      "where": "client/src/views/thread/hooks/use-mobile-gestures.ts",
       "reason": "presentational"
     },
     {
-      "where": "apps/desktop/src/views/thread/hooks/use-scroll-pin.ts",
+      "where": "client/src/views/thread/hooks/use-scroll-pin.ts",
       "reason": "presentational"
     }
   ]

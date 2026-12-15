@@ -19,7 +19,7 @@
           "role": "ui"
         },
         {
-          "where": "apps/desktop/src/theme.tsx",
+          "where": "client/src/theme.tsx",
           "role": "ui"
         }
       ],

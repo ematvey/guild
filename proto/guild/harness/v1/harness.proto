@@ -1,0 +1,548 @@
+syntax = "proto3";
+
+package guild.harness.v1;
+
+option go_package = "guild.dev/server/pkg/harnesspb;harnesspb";
+
+import "google/protobuf/timestamp.proto";
+
+// HarnessService is served over HTTP/2 cleartext (h2c) on port 80 inside
+// every Substrate Actor managed by Guild Runtime.
+service HarnessService {
+  // GetCapabilities returns static and runtime capabilities advertised by this
+  // harness image. Guild Runtime caches this response on the Harness record and
+  // re-verifies it on session bootstrap when image digests change.
+  rpc GetCapabilities(GetCapabilitiesRequest) returns (CapabilitiesResponse);
+
+  // ConfigureSession initializes or refreshes the Actor's runtime configuration
+  // (system prompt template, model route, gateway endpoints, MCP bindings, and
+  // policy hints). MUST be idempotent and MUST preserve persisted /data session
+  // state when re-applied after Actor restart, snapshot restore, or profile edit.
+  rpc ConfigureSession(ConfigureSessionRequest) returns (ConfigureSessionResponse);
+
+  // RunTurn executes a single Turn over a bidirectional stream.
+  // The first ClientFrame MUST be either StartTurn or CompactSession.
+  // Reconnecting to an in-flight or recently completed Turn uses StartTurn with
+  // the same turn_id and resume_after_seq > 0.
+  rpc RunTurn(stream ClientFrame) returns (stream ServerFrame);
+
+  // ResumeStream replays all ServerFrames with seq > after_seq for an active or
+  // settled Turn and tails live frames until TurnCompleted. Use this for
+  // read-only recovery or inspection when no bidirectional control frames are
+  // required; use RunTurn(StartTurn{resume_after_seq}) when full control
+  // (approvals, steering, cancellation, subagent updates) is needed.
+  rpc ResumeStream(ResumeStreamRequest) returns (stream ServerFrame);
+}
+
+// ============================================================================
+// 1. Capabilities
+// ============================================================================
+
+message GetCapabilitiesRequest {}
+
+message CapabilitiesResponse {
+  // Stable harness identifier (e.g., "guild-general", "guild-prime-v2", "claude-code").
+  string harness_id = 1;
+  // Semantic version or build revision of the harness binary.
+  string harness_version = 2;
+
+  // True when the harness streams native model thinking via ThinkingDelta.
+  bool supports_thinking = 3;
+  // True when the harness executes real, persisted session context compaction.
+  bool supports_compaction = 4;
+  // Verified headless compaction command shown in Work UI (e.g., "/compact").
+  // Empty when supports_compaction is false.
+  string compaction_command = 5;
+  // True when the harness honors SteerTurn frames mid-turn.
+  bool supports_steering = 6;
+  // True when the harness pauses on ApprovalRequest and resumes on ApprovalDecision.
+  bool supports_approvals = 7;
+  // True when the harness pauses on AskUserRequest and resumes on AskUserResponse.
+  bool supports_ask_user = 8;
+  // True when the harness can emit SpawnSubagentRequest and consume SubagentUpdate.
+  bool supports_subagents = 9;
+
+  // Default model context window in tokens reported by the harness if known,
+  // or 0 when supplied dynamically by Guild Runtime via ConfigureSession.
+  int32 context_window_tokens = 10;
+
+  // Supported gateway LLM protocols (e.g., "openai_chat", "openai_responses",
+  // "anthropic_messages").
+  repeated string supported_protocols = 11;
+}
+
+// ============================================================================
+// 2. Session Configuration
+// ============================================================================
+
+enum ModelProtocol {
+  MODEL_PROTOCOL_UNSPECIFIED = 0;
+  MODEL_PROTOCOL_OPENAI_CHAT = 1;
+  MODEL_PROTOCOL_OPENAI_RESPONSES = 2;
+  MODEL_PROTOCOL_ANTHROPIC_MESSAGES = 3;
+}
+
+message McpServerConfig {
+  // Stable server name shown in ToolCallStarted.server_name (e.g., "guild-gateway",
+  // "guild-thread", "guild-machine", "guild-apps").
+  string name = 1;
+  // Streamable HTTP MCP endpoint URL reachable via Substrate egress.
+  string url = 2;
+  // Non-secret headers to include on every MCP request (e.g., "Authorization": "actor").
+  map<string, string> headers = 3;
+  // Optional list of canonical tool names that MUST trigger ApprovalRequest before
+  // invocation even if the upstream server does not gate them.
+  repeated string approval_required_tools = 4;
+  // Optional client-side allowlist hint (gateway remains the authoritative enforcer).
+  repeated string allowed_tools = 5;
+}
+
+message SubagentPolicyHint {
+  bool enabled = 1;
+  // Maximum nesting depth permitted by the Profile (e.g., 2).
+  int32 max_depth = 2;
+  // Current Actor's depth (0 for top-level Thread, 1 for direct child, etc.).
+  int32 current_depth = 3;
+  // Maximum concurrent child subagents allowed at once.
+  int32 max_concurrent = 4;
+  // Profile slugs that this Actor may pass in SpawnSubagentRequest.profile_override.
+  repeated string allowed_profiles = 5;
+}
+
+message ConfigureSessionRequest {
+  // Public Guild runtime session identifier (stored on chats.runtime_session_id).
+  string session_id = 1;
+  // Owning Thread (chat) UUID.
+  string thread_id = 2;
+  // Owning Organization UUID.
+  string org_id = 3;
+  // Profile slug bound to this Actor (for observability and prompt metadata).
+  string profile_slug = 4;
+
+  // Base system prompt template. May contain the {{GUILD_INSTRUCTIONS}} placeholder.
+  // MUST NOT be mutated across turns.
+  string base_system_prompt = 5;
+
+  // Public model alias configured in guild-gateway (e.g., "claude-sonnet-4", "gpt-5").
+  string model_route = 6;
+  // Base URL for guild-gateway LLM endpoints (e.g., "http://guild-gateway.guild.svc/v1").
+  string gateway_base_url = 7;
+  // Preferred LLM wire protocol for this model route.
+  ModelProtocol model_protocol = 8;
+
+  // Authoritative context window limit from guild-gateway's model_routes.context_window.
+  // 0 means unknown (Guild hides the context meter when 0).
+  int32 max_context_tokens = 9;
+
+  // MCP servers available to this session (typically guild-gateway /mcp plus
+  // optional Guild internal MCPs for thread history, machine tools, or apps).
+  repeated McpServerConfig mcp_servers = 10;
+
+  // Base URL for Actor-authenticated Thread file downloads and output uploads
+  // (e.g., "http://guild-gateway.guild.svc/internal/hosted-files").
+  string hosted_files_base_url = 11;
+
+  // Advisory subagent limits so the harness exposes or hides subagent tools
+  // appropriately. Guild Runtime enforces all limits authoritatively.
+  SubagentPolicyHint subagent_policy = 12;
+
+  // Non-secret runtime metadata and configuration flags (e.g., timezone, locale).
+  map<string, string> metadata = 13;
+}
+
+message ConfigureSessionResponse {
+  bool ok = 1;
+  // True if existing persisted session history was found under /data for session_id.
+  bool resumed_existing_state = 2;
+  // Effective capabilities after applying session configuration.
+  CapabilitiesResponse capabilities = 3;
+}
+
+// ============================================================================
+// 3. Turn Execution (Client -> Harness)
+// ============================================================================
+
+enum AttachmentModality {
+  ATTACHMENT_MODALITY_UNSPECIFIED = 0;
+  ATTACHMENT_MODALITY_TEXT = 1;
+  ATTACHMENT_MODALITY_IMAGE = 2;
+  ATTACHMENT_MODALITY_AUDIO = 3;
+  ATTACHMENT_MODALITY_PDF = 4;
+  ATTACHMENT_MODALITY_BINARY = 5;
+}
+
+message Attachment {
+  string attachment_id = 1;
+  string filename = 2;
+  string content_type = 3;
+  int64 size_bytes = 4;
+  AttachmentModality modality = 5;
+  // Optional bounded inline bytes (used for small images or text excerpts).
+  bytes inline_data = 6;
+  // Actor-authenticated download URL served via guild-gateway / hosted-files.
+  // Send Authorization: actor when fetching.
+  string download_url = 7;
+  // Optional bounded text excerpt pre-extracted by Guild for model context.
+  string text_excerpt = 8;
+}
+
+message StartTurn {
+  // Globally unique idempotency key (= turn_commands.id in Guild Postgres).
+  string turn_id = 1;
+  // Client/Member message UUID persisted in thread_events.
+  string message_id = 2;
+  // Member's prompt text.
+  string user_text = 3;
+  // Attachments supplied on this Turn.
+  repeated Attachment attachments = 4;
+
+  // Dynamic per-turn system instructions replacing {{GUILD_INSTRUCTIONS}} for
+  // this Turn only. Contains active Skills, OpenUI guidance, paired Project
+  // AGENTS.md, and recalled memory blocks from Guild's MCP lifecycle hooks.
+  string turn_instructions = 5;
+
+  // When > 0, indicates a reconnect to an already-started turn_id. The harness
+  // MUST NOT start a duplicate execution; it replays all ServerFrames with
+  // seq > resume_after_seq and then continues streaming live frames.
+  uint64 resume_after_seq = 6;
+
+  // True for unattended Routines, async background subagents, and headless
+  // client_credentials runs where interactive human approval/questions cannot
+  // block indefinitely.
+  bool unattended = 7;
+
+  // Upload URL for this Turn's agent-generated output files (Actor-authenticated).
+  string upload_url = 8;
+
+  // Additional per-turn non-secret metadata (e.g., project name, routine id).
+  map<string, string> metadata = 9;
+}
+
+message SteerTurn {
+  // Idempotency key for this steering directive.
+  string steer_id = 1;
+  // Guidance injected at the next safe step boundary.
+  string text = 2;
+  // Optional attachments accompanying the steer message.
+  repeated Attachment attachments = 3;
+}
+
+message CancelTurn {
+  string reason = 1;
+  // Cooperative shutdown budget in milliseconds before Guild Runtime falls back
+  // to Substrate Actor termination. Default: 5000.
+  int32 grace_period_ms = 2;
+}
+
+message ApprovalDecision {
+  string approval_id = 1;
+  bool approved = 2;
+  // Human-readable reason (e.g., static policy denial, judge verdict, or member note).
+  string reason = 3;
+  // Optional replacement JSON arguments object if the approver edited parameters.
+  // Empty string means execute with the original requested arguments unchanged.
+  string modified_args_json = 4;
+}
+
+message AnswerList {
+  repeated string values = 1;
+}
+
+message AskUserResponse {
+  string question_id = 1;
+  // Map of question key/index to selected or entered answer strings.
+  map<string, AnswerList> answers = 2;
+  // True if the Member dismissed or cancelled the question prompt.
+  bool dismissed = 3;
+}
+
+message SubagentSpawned {
+  // Correlates to SpawnSubagentRequest.request_id.
+  string request_id = 1;
+  // True if Guild Runtime accepted and scheduled the child subagent.
+  bool accepted = 2;
+  // Assigned subagent_runs.id when accepted == true.
+  string subagent_run_id = 3;
+  // Linked child Thread UUID for transcript inspection when accepted == true.
+  string child_chat_id = 4;
+  // Populated when accepted == false (e.g., max_depth exceeded, profile forbidden).
+  string error_message = 5;
+}
+
+enum SubagentStatus {
+  SUBAGENT_STATUS_UNSPECIFIED = 0;
+  SUBAGENT_STATUS_RUNNING = 1;
+  SUBAGENT_STATUS_WAITING_APPROVAL = 2;
+  SUBAGENT_STATUS_COMPLETED = 3;
+  SUBAGENT_STATUS_FAILED = 4;
+  SUBAGENT_STATUS_CANCELLED = 5;
+  SUBAGENT_STATUS_TIMED_OUT = 6;
+}
+
+message SubagentUpdate {
+  string subagent_run_id = 1;
+  string role = 2;
+  SubagentStatus status = 3;
+  // True when this update is the final terminal outcome for subagent_run_id.
+  bool terminal = 4;
+  // Short progress note (non-terminal) or structured summary (terminal).
+  string summary = 5;
+  // Full final assistant reply text when status == COMPLETED.
+  string final_output = 6;
+  // Error description when status is FAILED, CANCELLED, or TIMED_OUT.
+  string error_message = 7;
+  // Output artifacts produced by the child subagent (accessible to the parent Thread).
+  repeated ArtifactRef artifacts = 8;
+  // Aggregated token usage of the child subagent run.
+  UsageReport usage = 9;
+}
+
+message CompactSession {
+  // Globally unique turn/command idempotency key.
+  string turn_id = 1;
+  // Optional instruction hint (e.g., focus areas to preserve in summary).
+  string instructions = 2;
+  // Exact compaction command string when forwarding to a CLI harness (e.g., "/compact").
+  string command = 3;
+  // When > 0, reconnect and replay compaction frames after this sequence number.
+  uint64 resume_after_seq = 4;
+}
+
+message ClientFrame {
+  oneof frame {
+    StartTurn start_turn = 1;
+    SteerTurn steer_turn = 2;
+    CancelTurn cancel_turn = 3;
+    ApprovalDecision approval_decision = 4;
+    AskUserResponse ask_user_response = 5;
+    SubagentSpawned subagent_spawned = 6;
+    SubagentUpdate subagent_update = 7;
+    CompactSession compact_session = 8;
+  }
+}
+
+// ============================================================================
+// 4. Turn Execution (Harness -> Client)
+// ============================================================================
+
+enum TurnPhase {
+  TURN_PHASE_UNSPECIFIED = 0;
+  TURN_PHASE_STARTING = 1;
+  TURN_PHASE_RECALLING_MEMORY = 2;
+  TURN_PHASE_WORKING = 3;
+  TURN_PHASE_WAITING_APPROVAL = 4;
+  TURN_PHASE_WAITING_USER = 5;
+  TURN_PHASE_WAITING_SUBAGENTS = 6;
+  TURN_PHASE_COMPACTING = 7;
+}
+
+message PhaseChanged {
+  TurnPhase phase = 1;
+  // Optional human-readable status detail for UI display.
+  string detail = 2;
+}
+
+message TextDelta {
+  // Stable part identifier within the current Turn (resets or increments after StepCommit).
+  string part_id = 1;
+  string delta = 2;
+}
+
+message ThinkingDelta {
+  string part_id = 1;
+  string delta = 2;
+}
+
+// StepCommit closes the current pre-tool commentary/thinking step so Guild
+// Runtime persists it as a collapsible work-step assistant_message event before
+// tool calls execute, keeping only post-tool text as the final visible answer.
+message StepCommit {
+  string step_id = 1;
+  // Optional reason: "before_tools", "after_steer", "checkpoint".
+  string reason = 2;
+}
+
+message ToolCallStarted {
+  string call_id = 1;
+  string tool_name = 2;
+  string server_name = 3;
+  // Canonical JSON arguments string.
+  string arguments_json = 4;
+}
+
+message ArtifactRef {
+  string artifact_id = 1;
+  string filename = 2;
+  string content_type = 3;
+  int64 size_bytes = 4;
+  // Hosted file / attachment ID returned by Guild's upload endpoint, if staged.
+  string attachment_id = 5;
+  string download_url = 6;
+}
+
+message ToolCallCompleted {
+  string call_id = 1;
+  bool is_error = 2;
+  // Bounded human/model-readable summary of the tool result.
+  string result_summary = 3;
+  repeated ArtifactRef artifacts = 4;
+  int64 duration_ms = 5;
+}
+
+message ApprovalRequest {
+  string approval_id = 1;
+  string call_id = 2;
+  string tool_name = 3;
+  string server_name = 4;
+  // Exact canonical JSON arguments that will be dispatched if approved.
+  string arguments_json = 5;
+  // Why approval is requested (e.g., "write_tool", "shell_exec", "always_ask").
+  string reason = 6;
+}
+
+message QuestionOption {
+  string label = 1;
+  string description = 2;
+}
+
+message QuestionItem {
+  // Key returned in AskUserResponse.answers.
+  string key = 1;
+  string header = 2;
+  string prompt = 3;
+  bool multi_select = 4;
+  repeated QuestionOption options = 5;
+}
+
+message AskUserRequest {
+  string question_id = 1;
+  repeated QuestionItem questions = 2;
+}
+
+enum SubagentMode {
+  SUBAGENT_MODE_UNSPECIFIED = 0;
+  // Parent harness blocks waiting for SubagentUpdate(terminal=true).
+  SUBAGENT_MODE_SYNC = 1;
+  // Parent harness continues immediately; updates arrive asynchronously.
+  SUBAGENT_MODE_ASYNC = 2;
+}
+
+message SpawnSubagentRequest {
+  // Harness-generated idempotency key unique within this Turn.
+  string request_id = 1;
+  // Short descriptive role shown in the Work subagent tree (e.g., "Codebase Researcher").
+  string role = 2;
+  // Task prompt for the child subagent's initial Turn.
+  string prompt = 3;
+  SubagentMode mode = 4;
+  // Optional Profile slug override (must be permitted by parent subagent_policy).
+  string profile_override = 5;
+  // Optional model alias override (must exist in guild-gateway).
+  string model_override = 6;
+  // Optional tool allowlist narrowing (strictly intersected with parent policy).
+  repeated string tool_allowlist = 7;
+  // Optional execution timeout in seconds (capped by Profile policy).
+  int32 timeout_seconds = 8;
+}
+
+message SteerSubagentRequest {
+  string subagent_run_id = 1;
+  string steer_id = 2;
+  string text = 3;
+}
+
+message CancelSubagentRequest {
+  string subagent_run_id = 1;
+  string reason = 2;
+}
+
+// ContextOccupancy reports the LAST completed LLM request's context occupancy
+// (never cumulative turn totals).
+message ContextOccupancy {
+  // Public session_id from ConfigureSessionRequest.
+  string session_id = 1;
+  // Last LLM request input_tokens + output_tokens (including reasoning output).
+  int32 occupied_tokens = 2;
+  // Active model context window limit (> 0 to display the meter).
+  int32 context_limit = 3;
+  string model = 4;
+}
+
+// UsageReport carries per-LLM-call or turn-delta token usage for usage_events.
+message UsageReport {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 cached_tokens = 3;
+  int64 reasoning_tokens = 4;
+  string model = 5;
+  // Optional estimated cost in micro-USD (1 USD = 1_000_000 micros).
+  int64 cost_micros = 6;
+}
+
+message ArtifactEmitted {
+  ArtifactRef artifact = 1;
+}
+
+message CompactionCompleted {
+  // True ONLY after context compaction actually succeeded and persisted under /data.
+  bool compacted = 1;
+  string summary = 2;
+  int32 tokens_before = 3;
+  int32 tokens_after = 4;
+  // Populated when compacted == false (e.g., "no conversation history to compact").
+  string reason = 5;
+}
+
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_COMPLETED = 1;
+  TURN_STATUS_CANCELLED = 2;
+  TURN_STATUS_FAILED = 3;
+}
+
+message TurnCompleted {
+  TurnStatus status = 1;
+  // Final visible assistant text (post-last-StepCommit).
+  string final_text = 2;
+  // Machine-readable error code when status == FAILED (e.g., "model_error", "context_exceeded").
+  string error_code = 3;
+  string error_message = 4;
+}
+
+message ServerFrame {
+  // Strictly monotonic per-turn sequence number starting at 1.
+  // Used for exact-once deduplication and cursor-based replay on reconnect.
+  uint64 seq = 1;
+  string turn_id = 2;
+  google.protobuf.Timestamp emitted_at = 3;
+
+  oneof event {
+    PhaseChanged phase_changed = 10;
+    TextDelta text_delta = 11;
+    ThinkingDelta thinking_delta = 12;
+    StepCommit step_commit = 13;
+    ToolCallStarted tool_call_started = 14;
+    ToolCallCompleted tool_call_completed = 15;
+    ApprovalRequest approval_request = 16;
+    AskUserRequest ask_user_request = 17;
+    SpawnSubagentRequest spawn_subagent_request = 18;
+    SteerSubagentRequest steer_subagent_request = 19;
+    CancelSubagentRequest cancel_subagent_request = 20;
+    ContextOccupancy context_occupancy = 21;
+    UsageReport usage_report = 22;
+    ArtifactEmitted artifact_emitted = 23;
+    CompactionCompleted compaction_completed = 24;
+    TurnCompleted turn_completed = 25;
+  }
+}
+
+// ============================================================================
+// 5. Read-Only Stream Recovery
+// ============================================================================
+
+message ResumeStreamRequest {
+  string session_id = 1;
+  string turn_id = 2;
+  // Replay every ServerFrame with seq > after_seq. Pass 0 to replay from start.
+  uint64 after_seq = 3;
+}

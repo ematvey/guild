@@ -31,5 +31,127 @@
       "deprecated_in": "0.7.14",
       "remove_after": "2027-03-15"
     }
+  ],
+  "cutover": [
+    {
+      "target": "server->client socket.QueuedInput.mode",
+      "kind": "enum",
+      "release": "0.8.0",
+      "reason": "stop_and_send replaces steer"
+    },
+    {
+      "target": "client->server rest.LoginRequest",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "password login retired in favor of OIDC SSO and pairing codes"
+    },
+    {
+      "target": "server->client rest.LoginResponse",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "password login retired in favor of OIDC SSO and pairing codes"
+    },
+    {
+      "target": "server->client rest.AttachableIntegration",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client socket.IntegrationAccess",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "legacy integration_access frame retired"
+    },
+    {
+      "target": "server->client socket.ServerFrame.integration_access",
+      "kind": "variant",
+      "release": "0.8.0",
+      "reason": "legacy integration_access frame retired"
+    },
+    {
+      "target": "server->client socket.AgentCoordination",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.CoordinationSnapshot",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.CoordinationOutcome",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.ServerFrame.agent_coordination",
+      "kind": "variant",
+      "release": "0.8.0",
+      "reason": "agent coordinator retired"
+    },
+    {
+      "target": "server->client socket.ModelList",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "kagent AgentTemplates own model selection; context_usage carries context_limit directly"
+    },
+    {
+      "target": "server->client socket.ModelOption",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "kagent AgentTemplates own model selection; context_usage carries context_limit directly"
+    },
+    {
+      "target": "server->client socket.ServerFrame.model_list",
+      "kind": "variant",
+      "release": "0.8.0",
+      "reason": "kagent AgentTemplates own model selection; context_usage carries context_limit directly"
+    },
+    {
+      "target": "server->client rest.AgentIntegration",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client rest.IntegrationWarning",
+      "kind": "definition",
+      "release": "0.8.0",
+      "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client rest.Agent.integrations",
+      "kind": "property",
+      "release": "0.8.0",
+      "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client rest.Agent.integration_warnings",
+      "kind": "property",
+      "release": "0.8.0",
+      "reason": "legacy Guild integration catalog and ceiling projection retired"
+    },
+    {
+      "target": "server->client rest.AgentRun.agent_id",
+      "kind": "type",
+      "release": "0.8.0",
+      "reason": "hosted kagent runs are no longer coupled to legacy PostgreSQL agents rows"
+    },
+    {
+      "target": "server->client rest.ConversationAgent.id",
+      "kind": "type",
+      "release": "0.8.0",
+      "reason": "conversation agent identity can be a kagent target (namespace/name) or legacy UUID"
+    },
+    {
+      "target": "server->client rest.ConversationRunRow.agent_id",
+      "kind": "type",
+      "release": "0.8.0",
+      "reason": "hosted kagent runs are no longer coupled to legacy PostgreSQL agents rows"
+    }
   ]
 }

@@ -57,14 +57,6 @@ export interface OkResult {
   ok: true;
 }
 
-export interface LoginParams {
-  base_url: string;
-  email: string;
-  password: string;
-  /** The webview's per-install machine id. */
-  machine_id?: string;
-}
-
 export interface PairParams {
   /** `g1|<server_url>|<secret>`. */
   code: string;
@@ -183,7 +175,6 @@ export interface FsExistsResult {
  * mapped to the `result` of its success reply.
  */
 export interface WebviewRpcResults {
-  login: LoginResult;
   pair: LoginResult;
   "session.info": SessionResult;
   "session.clear": OkResult;

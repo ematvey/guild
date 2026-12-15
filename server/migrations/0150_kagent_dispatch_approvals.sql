@@ -1,0 +1,1 @@
+ALTER TABLE machine_dispatch_approvals RENAME TO kagent_dispatch_approvals;
