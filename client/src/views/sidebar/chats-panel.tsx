@@ -12,6 +12,8 @@ import {
   byRecentActivity,
   PROJECT_PAGE_INITIAL,
   PROJECT_PAGE_STEP,
+  RECENT_PAGE_INITIAL,
+  RECENT_PAGE_STEP,
   type PickedProject,
   type SidebarGrouping,
 } from "../projects/projects";
@@ -433,6 +435,8 @@ export const ChatsPanel = memo(function ChatsPanel({
   const history = recent.filter(
     (chat) => !historyFilter || (chat.type === "routine" || Boolean(chat.routine)) === (historyFilter === "tasks"),
   );
+  const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
+  const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col text-base">
       <div className="pl-1.5 pr-0.5">
@@ -511,7 +515,16 @@ export const ChatsPanel = memo(function ChatsPanel({
           }
         >
           {loadingChats && <SkeletonRows rows={5} className="[&>div]:h-8 [&>div]:px-2" />}
-          {!loadingChats && history.map((chat) => renderChat(chat))}
+          {!loadingChats && history.slice(0, recentLimit).map((chat) => renderChat(chat))}
+          {!loadingChats && history.length > recentLimit && (
+            <button
+              type="button"
+              onClick={() => setLimits((current) => ({ ...current, recent: recentLimit + RECENT_PAGE_STEP }))}
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-base text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              Show more
+            </button>
+          )}
           {!loadingChats && history.length === 0 && (
             <p className="px-2 py-1.5 text-muted-foreground">No conversations yet.</p>
           )}

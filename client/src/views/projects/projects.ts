@@ -58,6 +58,13 @@ export const PROJECT_PAGE_INITIAL = 5;
 /** Each "Show more" click reveals this many additional chats. */
 export const PROJECT_PAGE_STEP = 20;
 
+/** The history section opens showing this many chats. A large account keeps
+ *  thousands of chats; rendering all rows on every sidebar update stalls the
+ *  composer and the rest of the thread view. */
+export const RECENT_PAGE_INITIAL = 30;
+/** Each "Show more" click in history reveals this many additional chats. */
+export const RECENT_PAGE_STEP = 50;
+
 // ---- composer chip ----
 
 export interface PickedProject {

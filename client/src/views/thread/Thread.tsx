@@ -31,7 +31,7 @@ import {
   threadAccess,
   threadFacts,
 } from "./status";
-import { CHAT_ROOT, SURFACE_BASE, isControlRoute } from "./route";
+import { CHAT_ROOT, SURFACE_BASE, isControlRoute, type ChatRoute } from "./route";
 import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
 import { ThreadPane } from "./thread-pane";
 import { GenuiHostContext, type GenuiHost } from "../genui/actions";
@@ -660,6 +660,15 @@ function ThreadView(props: ThreadProps) {
   );
 
   const sidebarClose = useCallback(() => setOpen(false), []);
+  const selectHistoryFilter = useCallback(
+    (historyFilter: ChatRoute["historyFilter"] | null) => pushRoute({ historyFilter }),
+    [pushRoute],
+  );
+  const openProject = useCallback(
+    (projectId: string) => pushRoute({ ...CHAT_ROOT, tab: "chats", projectId }),
+    [pushRoute],
+  );
+  const backToProjects = useCallback(() => pushRoute({ ...CHAT_ROOT, tab: "chats", projectsPage: true }), [pushRoute]);
   // The mobile drawer carries the rail too, so every panel tab renders there;
   // its header X closes the sheet (the built-in corner close is suppressed:
   // it would sit on top of the header's new-thread plus).
@@ -667,14 +676,14 @@ function ThreadView(props: ThreadProps) {
     <SidebarSurface
       mode={mode}
       historyFilter={route.historyFilter}
-      onHistoryFilter={(historyFilter) => pushRoute({ historyFilter })}
+      onHistoryFilter={selectHistoryFilter}
       chatId={chatId}
       projectId={route.projectId}
       onOpenChat={openChat}
       onNewChatInProject={newChatInProject}
       onNewProject={openCreateProject}
-      onOpenProject={(projectId) => pushRoute({ ...CHAT_ROOT, tab: "chats", projectId })}
-      onBackToProjects={() => pushRoute({ ...CHAT_ROOT, tab: "chats", projectsPage: true })}
+      onOpenProject={openProject}
+      onBackToProjects={backToProjects}
       onOpenChatDeleted={leaveDeletedChat}
     />
   );
