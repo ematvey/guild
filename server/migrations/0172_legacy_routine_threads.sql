@@ -68,7 +68,7 @@ BEGIN
        AND (
          c.title = r.name
          OR c.title IN (
-           SELECT substring(ec.title from '^(.*) — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$')
+           SELECT substring(ec.title from '^(.*) — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$')
              FROM chats ec
              JOIN agent_runs ar ON ar.chat_id = ec.id
             WHERE ar.routine_id = r.id
@@ -93,13 +93,26 @@ BEGIN
              parent_chat_id = feed_chat
        WHERE c.org_id = r.org_id
          AND c.user_id = r.owner_user_id
-         AND c.internal = false
          AND c.parent_chat_id IS NULL
          AND c.id <> feed_chat
-         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$'
-         AND EXISTS (
-           SELECT 1 FROM agent_runs ar
-            WHERE ar.routine_id = r.id AND ar.chat_id = c.id
+         AND (c.type = 'routine' OR c.internal = false)
+         AND (
+           EXISTS (
+             SELECT 1 FROM agent_runs ar
+              WHERE ar.routine_id = r.id AND ar.chat_id = c.id
+           )
+           OR EXISTS (
+             SELECT 1 FROM agent_threads at
+              WHERE at.routine_id = r.id AND at.chat_id = c.id
+           )
+         )
+         AND (
+           c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$'
+           OR c.type = 'routine'
+           OR EXISTS (
+             SELECT 1 FROM agent_threads at
+              WHERE at.routine_id = r.id AND at.chat_id = c.id AND at.type = 'routine'
+           )
          );
 
       IF r.delivery_chat_id IS NULL THEN
@@ -114,11 +127,18 @@ BEGIN
              internal = true
        WHERE c.org_id = r.org_id
          AND c.user_id = r.owner_user_id
-         AND c.internal = false
-         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$'
-         AND EXISTS (
-           SELECT 1 FROM agent_runs ar
-            WHERE ar.routine_id = r.id AND ar.chat_id = c.id
+         AND (c.type = 'routine' OR c.internal = false)
+         AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$'
+         AND (
+           c.type = 'routine'
+           OR EXISTS (
+             SELECT 1 FROM agent_runs ar
+              WHERE ar.routine_id = r.id AND ar.chat_id = c.id
+           )
+           OR EXISTS (
+             SELECT 1 FROM agent_threads at
+              WHERE at.routine_id = r.id AND at.chat_id = c.id
+           )
          );
     END IF;
   END LOOP;
@@ -132,4 +152,4 @@ UPDATE chats
  WHERE type = 'user'
    AND internal = false
    AND deleted_at IS NULL
-   AND title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,6}Z$';
+   AND title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$';

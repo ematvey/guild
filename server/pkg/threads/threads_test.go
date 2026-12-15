@@ -2467,6 +2467,24 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 	if err != nil || childRow.Type != "subagent" {
 		t.Fatalf("expected child1 ChatRow.Type='subagent', got %+v err=%v", childRow, err)
 	}
+	routineChatID := crypto.UUIDv7()
+	archivedRoutineChatID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, parent_chat_id, generating, type, internal)
+		 VALUES
+		   ($1, $3, $4, 'Morning digest — 2026-11-01T09:00:00.000000Z', $5, false, 'routine', true),
+		   ($2, $3, $4, 'Morning digest — 2026-11-02T09:00:00.000000Z', $5, false, 'routine', true)`,
+		routineChatID, archivedRoutineChatID, f.orgID, f.alice.ID, rootChat.ID,
+	); err != nil {
+		t.Fatalf("insert routine run chats: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE chats SET archived_at = now() WHERE id = $1`, archivedRoutineChatID); err != nil {
+		t.Fatalf("archive routine run chat: %v", err)
+	}
+	routineRow, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, routineChatID)
+	if err != nil || routineRow.Type != "routine" {
+		t.Fatalf("expected routine ChatRow.Type='routine', got %+v err=%v", routineRow, err)
+	}
 
 	activeList, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, false)
 	if err != nil {
@@ -2479,9 +2497,9 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 	if !activeIDs[rootChat.ID] || !activeIDs[siblingChat.ID] {
 		t.Fatalf("expected root and sibling in active ListChats, got %+v", activeIDs)
 	}
-	for _, excluded := range []string{child1ID, child2ID, archivedChildID} {
+	for _, excluded := range []string{child1ID, child2ID, archivedChildID, routineChatID, archivedRoutineChatID} {
 		if activeIDs[excluded] {
-			t.Fatalf("v0.9 child chat %s leaked into active ListChats", excluded)
+			t.Fatalf("internal child chat %s leaked into active ListChats", excluded)
 		}
 	}
 	archivedList, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, true)
@@ -2489,8 +2507,8 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("ListChats(archived): %v", err)
 	}
 	for _, r := range archivedList {
-		if r.ID == archivedChildID {
-			t.Fatalf("archived v0.9 child chat %s leaked into archived ListChats", archivedChildID)
+		if r.ID == archivedChildID || r.ID == archivedRoutineChatID {
+			t.Fatalf("archived internal child chat %s leaked into archived ListChats", r.ID)
 		}
 	}
 

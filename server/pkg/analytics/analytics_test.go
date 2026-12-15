@@ -1006,3 +1006,62 @@ func TestActivityProfileAttributionAndV09RelatedThreads(t *testing.T) {
 		t.Fatalf("expected child1 related_threads=[child2], got %+v", child1Detail.RelatedThreads)
 	}
 }
+
+func TestActivityConversationsIncludeTypedRoutineRunThreadsWhenBackgroundRequested(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	deliveryChatID := crypto.UUIDv7()
+	runChatID := crypto.UUIDv7()
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Routine Activity Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, display_name, role)
+		VALUES ($1, $2, 'alice@example.com', '', 'Alice', 'member')`, userID, orgID)
+	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES
+		($1, $3, $4, 'Morning digest', false),
+		($2, $3, $4, 'Morning digest — 2026-11-01T09:00:00.000000Z', true)`,
+		deliveryChatID, runChatID, orgID, userID)
+	mustExec(`UPDATE chats SET type = 'routine', parent_chat_id = $2 WHERE id = $1`, runChatID, deliveryChatID)
+
+	store := analytics.NewStore(pool)
+	visible, visibleCount, _, err := store.ListConversations(ctx, analytics.ConversationFilters{
+		OrgID: orgID, Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("ListConversations(visible): %v", err)
+	}
+	if visibleCount != 1 || len(visible) != 1 || visible[0].ID != deliveryChatID {
+		t.Fatalf("expected only delivery chat without background, got count=%d rows=%+v", visibleCount, visible)
+	}
+
+	all, allCount, _, err := store.ListConversations(ctx, analytics.ConversationFilters{
+		OrgID: orgID, IncludeBackground: true, Limit: 50,
+	})
+	if err != nil {
+		t.Fatalf("ListConversations(background): %v", err)
+	}
+	if allCount != 2 || len(all) != 2 {
+		t.Fatalf("expected delivery and run chats with background, got count=%d len=%d", allCount, len(all))
+	}
+	byID := make(map[string]analytics.ActivityConversationRow, len(all))
+	for _, row := range all {
+		byID[row.ID] = row
+	}
+	run := byID[runChatID]
+	if run.Thread == nil || run.Thread.Type != "routine" || run.Thread.ParentChatID == nil || *run.Thread.ParentChatID != deliveryChatID {
+		t.Fatalf("expected routine run thread linked to delivery chat, got %+v", run.Thread)
+	}
+	if delivery := byID[deliveryChatID]; delivery.Title == nil || *delivery.Title != "Morning digest" {
+		t.Fatalf("expected delivery chat row, got %+v", delivery)
+	}
+}

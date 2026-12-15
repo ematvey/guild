@@ -1983,7 +1983,7 @@ func buildSnapshotProviders(
 				 LEFT JOIN chats oc ON oc.id = COALESCE(sr.parent_chat_id, c.parent_chat_id)
 				 WHERE c.id = $1::uuid
 				   AND (c.subagent_run_id IS NOT NULL OR sr.id IS NOT NULL
-				        OR (c.parent_chat_id IS NOT NULL AND NOT c.internal))
+				        OR (c.type = 'user' AND c.parent_chat_id IS NOT NULL AND NOT c.internal))
 				 LIMIT 1`,
 				chatID,
 			).Scan(

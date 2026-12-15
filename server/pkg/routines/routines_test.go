@@ -1345,11 +1345,26 @@ func TestRoutineSchedulerRecoversAndReconcilesRunningOccurrences(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert running occurrence: %v", err)
 		}
+		runChatID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, type, internal, parent_chat_id)
+			 VALUES ($1, $2, $3, 'Post-Dispatch Completed — 2026-11-02T09:00:00.000000Z', 'routine', true, $4)`,
+			runChatID, orgID, userID, *created.DeliveryChatID,
+		); err != nil {
+			t.Fatalf("insert run chat: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload)
+			 VALUES ($1, $2::uuid, 'assistant_message', '{"blocks":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"Recovered result"}]}'::jsonb)`,
+			crypto.UUIDv7(), runChatID,
+		); err != nil {
+			t.Fatalf("insert run event: %v", err)
+		}
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO turn_commands
 			   (id, org_id, user_id, chat_id, request, payload, status, kagent_task_id, finished_at)
 			 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'completed', 'task-recovered', now())`,
-			occID, orgID, userID, *created.DeliveryChatID,
+			occID, orgID, userID, runChatID,
 		); err != nil {
 			t.Fatalf("insert completed turn_command: %v", err)
 		}
@@ -1387,6 +1402,27 @@ func TestRoutineSchedulerRecoversAndReconcilesRunningOccurrences(t *testing.T) {
 		if status != "succeeded" || taskID == nil || *taskID != "task-recovered" || leaseUntil != nil || settledAt == nil {
 			t.Fatalf("unexpected reconciled state: status=%q task_id=%v lease=%v settled=%v", status, taskID, leaseUntil, settledAt)
 		}
+		var storedRunChatID *string
+		if err := pool.QueryRow(ctx,
+			`SELECT run_chat_id::text FROM routine_occurrences WHERE id = $1::uuid`, occID,
+		).Scan(&storedRunChatID); err != nil {
+			t.Fatalf("query occurrence run_chat_id: %v", err)
+		}
+		if storedRunChatID == nil || *storedRunChatID != runChatID {
+			t.Fatalf("occurrence run_chat_id=%v want %q", storedRunChatID, runChatID)
+		}
+		var userMessages, postedMessages int
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FILTER (WHERE type = 'user_message'),
+			        COUNT(*) FILTER (WHERE type = 'assistant_message' AND payload->>'posted' = 'true')
+			 FROM thread_events WHERE chat_id = $1::uuid`,
+			*created.DeliveryChatID,
+		).Scan(&userMessages, &postedMessages); err != nil {
+			t.Fatalf("count delivery events: %v", err)
+		}
+		if userMessages != 0 || postedMessages != 1 {
+			t.Fatalf("delivery chat recovery: user_messages=%d posted=%d, want 0 and 1", userMessages, postedMessages)
+		}
 	})
 
 	t.Run("crash after dispatch with failed turn settles failed without re-dispatch", func(t *testing.T) {
@@ -1423,11 +1459,26 @@ func TestRoutineSchedulerRecoversAndReconcilesRunningOccurrences(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert running occurrence: %v", err)
 		}
+		runChatID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, type, internal, parent_chat_id)
+			 VALUES ($1, $2, $3, 'Post-Dispatch Failed — 2026-11-03T09:00:00.000000Z', 'routine', true, $4)`,
+			runChatID, orgID, userID, *created.DeliveryChatID,
+		); err != nil {
+			t.Fatalf("insert run chat: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload)
+			 VALUES ($1, $2::uuid, 'assistant_message', '{"blocks":[{"type":"text","text":"Incomplete output"}]}'::jsonb)`,
+			crypto.UUIDv7(), runChatID,
+		); err != nil {
+			t.Fatalf("insert run event: %v", err)
+		}
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO turn_commands
 			   (id, org_id, user_id, chat_id, request, payload, status, kagent_task_id, finished_at)
 			 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'failed', 'task-failed-1', now())`,
-			occID, orgID, userID, *created.DeliveryChatID,
+			occID, orgID, userID, runChatID,
 		); err != nil {
 			t.Fatalf("insert failed turn_command: %v", err)
 		}
@@ -1464,6 +1515,27 @@ func TestRoutineSchedulerRecoversAndReconcilesRunningOccurrences(t *testing.T) {
 		}
 		if status != "failed" || taskID == nil || *taskID != "task-failed-1" || errText == nil || !strings.Contains(*errText, "failed") || leaseUntil != nil {
 			t.Fatalf("unexpected failed reconciled state: status=%q task=%v err=%v lease=%v", status, taskID, errText, leaseUntil)
+		}
+		var storedRunChatID *string
+		if err := pool.QueryRow(ctx,
+			`SELECT run_chat_id::text FROM routine_occurrences WHERE id = $1::uuid`, occID,
+		).Scan(&storedRunChatID); err != nil {
+			t.Fatalf("query occurrence run_chat_id: %v", err)
+		}
+		if storedRunChatID == nil || *storedRunChatID != runChatID {
+			t.Fatalf("occurrence run_chat_id=%v want %q", storedRunChatID, runChatID)
+		}
+		var postedMessages, failureNotices int
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FILTER (WHERE type = 'assistant_message' AND payload->>'posted' = 'true'),
+			        COUNT(*) FILTER (WHERE type = 'system_message' AND payload->>'routine_id' = $2)
+			 FROM thread_events WHERE chat_id = $1::uuid`,
+			*created.DeliveryChatID, created.ID,
+		).Scan(&postedMessages, &failureNotices); err != nil {
+			t.Fatalf("count delivery events: %v", err)
+		}
+		if postedMessages != 0 || failureNotices != 1 {
+			t.Fatalf("failed recovery delivery: posted=%d notices=%d, want 0 and 1", postedMessages, failureNotices)
 		}
 		updatedRoutine, err := store.GetByID(ctx, created.ID)
 		if err != nil || updatedRoutine.ConsecutiveFailures != 1 {
@@ -2426,7 +2498,7 @@ func (w *watchingTestRunner) WatchRoutineTask(ctx context.Context, req routines.
 
 func TestRoutineSchedulerRestoresExecutionDeadlinesOnRecovery(t *testing.T) {
 	seedDispatched := func(t *testing.T, deadlineOffset time.Duration) (
-		*pgxpool.Pool, *routines.Store, string, string, string, string,
+		*pgxpool.Pool, *routines.Store, string, string, string, string, string,
 	) {
 		t.Helper()
 		pool, _, orgID, userID := setupRoutineEnv(t)
@@ -2474,24 +2546,35 @@ func TestRoutineSchedulerRestoresExecutionDeadlinesOnRecovery(t *testing.T) {
 		); err != nil {
 			t.Fatalf("insert occurrence: %v", err)
 		}
+		runChatID := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO chats (id, org_id, user_id, title, type, internal, parent_chat_id)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Recovered Deadline Routine — 2026-11-01T09:00:00.000000Z', 'routine', true, $4::uuid)`,
+			runChatID, orgID, userID, chatID,
+		); err != nil {
+			t.Fatalf("insert run chat: %v", err)
+		}
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, kind)
 			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, '{"content":"Check status"}'::jsonb, '{}'::jsonb, 'running', $5, 'user_message')`,
-			occID, orgID, userID, chatID, crypto.UUIDv7(),
+			occID, orgID, userID, runChatID, crypto.UUIDv7(),
 		); err != nil {
 			t.Fatalf("insert running turn_command: %v", err)
 		}
-		return pool, store, orgID, userID, created.ID, occID
+		return pool, store, orgID, userID, created.ID, occID, runChatID
 	}
 
 	t.Run("remaining_deadline_elapses_cancels_without_resubmit_and_deduplicates", func(t *testing.T) {
-		pool, store, _, _, routineID, occID := seedDispatched(t, 150*time.Millisecond)
+		pool, store, _, _, routineID, occID, runChatID := seedDispatched(t, 150*time.Millisecond)
 		ctx := context.Background()
 
 		watchStarted := make(chan struct{})
 		var startOnce sync.Once
 		runner := &watchingTestRunner{
-			watchFn: func(wCtx context.Context, _ routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+			watchFn: func(wCtx context.Context, req routines.TaskRequest, commandID string) (routines.TaskResult, error) {
+				if req.RunChatID != runChatID {
+					t.Errorf("watch RunChatID=%q, want %q", req.RunChatID, runChatID)
+				}
 				startOnce.Do(func() { close(watchStarted) })
 				<-wCtx.Done()
 				return routines.TaskResult{RunID: commandID}, fmt.Errorf("routine turn cancelled after %w", wCtx.Err())
@@ -2533,10 +2616,13 @@ func TestRoutineSchedulerRestoresExecutionDeadlinesOnRecovery(t *testing.T) {
 		if err != nil || len(occs) != 1 || occs[0].Status != "failed" {
 			t.Fatalf("expected occurrence settled as failed after deadline elapsed, got err=%v occs=%+v", err, occs)
 		}
+		if occs[0].RunChatID == nil || *occs[0].RunChatID != runChatID {
+			t.Fatalf("expected recovered occurrence run_chat_id=%q, got %v", runChatID, occs[0].RunChatID)
+		}
 	})
 
 	t.Run("already_past_deadline_cancels_immediately", func(t *testing.T) {
-		pool, store, _, _, routineID, _ := seedDispatched(t, -2*time.Minute)
+		pool, store, _, _, routineID, _, _ := seedDispatched(t, -2*time.Minute)
 		ctx := context.Background()
 
 		var sawImmediateExpired atomic.Bool
@@ -2581,7 +2667,7 @@ func TestRoutineSchedulerRestoresExecutionDeadlinesOnRecovery(t *testing.T) {
 	})
 
 	t.Run("finishes_before_deadline_settles_succeeded_and_cleans_up", func(t *testing.T) {
-		pool, store, _, _, routineID, _ := seedDispatched(t, 5*time.Second)
+		pool, store, _, _, routineID, _, _ := seedDispatched(t, 5*time.Second)
 		ctx := context.Background()
 
 		runner := &watchingTestRunner{
@@ -2706,6 +2792,13 @@ func TestRoutineRunsUseInternalRunThreadAndPostResultToDeliveryChat(t *testing.T
 			}
 			if storedRunChatID == nil || *storedRunChatID != req.RunChatID {
 				t.Fatalf("occurrence run_chat_id=%v want %q", storedRunChatID, req.RunChatID)
+			}
+			runs, err := store.ListRuns(ctx, created.ID, 10, nil)
+			if err != nil || len(runs) != 1 {
+				t.Fatalf("ListRuns: len=%d err=%v", len(runs), err)
+			}
+			if runs[0].ChatID == nil || *runs[0].ChatID != req.RunChatID {
+				t.Fatalf("run history chat_id=%v, want run thread %q", runs[0].ChatID, req.RunChatID)
 			}
 
 			var userMessages, postedMessages int

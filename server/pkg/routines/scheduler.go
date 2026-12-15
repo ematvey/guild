@@ -435,15 +435,20 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 					runID = &tc.id
 				}
 				deadline := sc.effectiveExecutionDeadline(occ, now)
+				var runChatIDPtr *string
+				if runChatID != "" {
+					runChatIDPtr = &runChatID
+				}
 				if _, err := sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET runtime_run_id = COALESCE($2, runtime_run_id),
 					     kagent_task_id = COALESCE($2, kagent_task_id),
 					     run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
 					     lease_until = $4,
-					     execution_deadline_at = COALESCE(execution_deadline_at, $6)
+					     execution_deadline_at = COALESCE(execution_deadline_at, $6),
+					     run_chat_id = COALESCE(run_chat_id, $7)
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $5`,
-					occ.ID, taskID, runID, newLease, sc.workerID, deadline,
+					occ.ID, taskID, runID, newLease, sc.workerID, deadline, runChatIDPtr,
 				); err != nil {
 					sc.logger.Warn("failed to refresh active running occurrence lease",
 						"occurrence_id", occ.ID, "err", err)
@@ -493,24 +498,34 @@ func (sc *Scheduler) reconcileRunningOccurrences(ctx context.Context, now time.T
 				}
 				sc.settleFailure(ctx, *r, occ, deliveryChatID, scheduled, res, errMsg)
 			case "skipped":
+				var runChatIDPtr *string
+				if runChatID != "" {
+					runChatIDPtr = &runChatID
+				}
 				_, _ = sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET status = 'skipped',
 					     run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $2::uuid), run_id),
 					     lease_until = NULL,
+					     run_chat_id = COALESCE(run_chat_id, $4),
 					     settled_at = now()
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $3`,
-					occ.ID, runID, sc.workerID,
+					occ.ID, runID, sc.workerID, runChatIDPtr,
 				)
 			default:
 				deadline := sc.effectiveExecutionDeadline(occ, now)
+				var runChatIDPtr *string
+				if runChatID != "" {
+					runChatIDPtr = &runChatID
+				}
 				_, _ = sc.pool.Exec(ctx,
 					`UPDATE routine_occurrences
 					 SET run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $2::uuid), run_id),
 					     lease_until = $3,
-					     execution_deadline_at = COALESCE(execution_deadline_at, $5)
+					     execution_deadline_at = COALESCE(execution_deadline_at, $5),
+					     run_chat_id = COALESCE(run_chat_id, $6)
 					 WHERE id = $1::uuid AND status = 'running' AND claimed_by = $4`,
-					occ.ID, runID, newLease, sc.workerID, deadline,
+					occ.ID, runID, newLease, sc.workerID, deadline, runChatIDPtr,
 				)
 				sc.superviseRecoveredOccurrence(*r, occ, deliveryChatID, runChatID, runID, scheduled, deadline)
 			}
@@ -1331,6 +1346,11 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 	}
 	var settled *Occurrence
 	var alreadySettled bool
+	var occRunChatID *string
+	if occ.RunChatID != nil && strings.TrimSpace(*occ.RunChatID) != "" {
+		v := strings.TrimSpace(*occ.RunChatID)
+		occRunChatID = &v
+	}
 	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
@@ -1338,12 +1358,13 @@ func (sc *Scheduler) settleSuccess(ctx context.Context, r Routine, occ Occurrenc
 			   runtime_run_id = COALESCE($2, runtime_run_id),
 			   kagent_task_id = COALESCE($2, kagent_task_id),
 			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
+			   run_chat_id = COALESCE(run_chat_id, $4),
 			   lease_until = NULL,
 			   error_text = NULL,
 			   settled_at = now()
 			 WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'skipped')
 			 RETURNING %s`, occurrenceSelectColumns),
-			occ.ID, taskID, runID,
+			occ.ID, taskID, runID, occRunChatID,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			alreadySettled = true
@@ -1420,6 +1441,11 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 	}
 	var settled *Occurrence
 	var alreadySettled bool
+	var occRunChatID *string
+	if occ.RunChatID != nil && strings.TrimSpace(*occ.RunChatID) != "" {
+		v := strings.TrimSpace(*occ.RunChatID)
+		occRunChatID = &v
+	}
 	_ = db.WithTx(ctx, sc.pool, func(tx pgx.Tx) error {
 		o, err := scanOccurrence(tx.QueryRow(ctx,
 			fmt.Sprintf(`UPDATE routine_occurrences SET
@@ -1427,12 +1453,13 @@ func (sc *Scheduler) settleFailure(ctx context.Context, r Routine, occ Occurrenc
 			   runtime_run_id = COALESCE($2, runtime_run_id),
 			   kagent_task_id = COALESCE($2, kagent_task_id),
 			   run_id = COALESCE((SELECT id FROM agent_runs WHERE id = $3::uuid), run_id),
+			   run_chat_id = COALESCE(run_chat_id, $5),
 			   lease_until = NULL,
 			   error_text = $4,
 			   settled_at = now()
 			 WHERE id = $1::uuid AND status NOT IN ('succeeded', 'failed', 'skipped')
 			 RETURNING %s`, occurrenceSelectColumns),
-			occ.ID, taskID, runID, errMsg,
+			occ.ID, taskID, runID, errMsg, occRunChatID,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			alreadySettled = true
