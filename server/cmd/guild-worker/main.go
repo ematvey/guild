@@ -19,6 +19,7 @@ import (
 
 	"guild.dev/server/assets"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
@@ -84,6 +85,9 @@ func run(ctx context.Context) error {
 		MCP: agentloop.NewMCPBridge(gatewayURL, nil, 0), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
 		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
 		Live: &restateexec.HTTPLivePublisher{URL: serverURL, InternalKey: internalKey}}
+	if url, model := strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL_URL")), strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL")); url != "" && model != "" {
+		deps.TitleModel = &config.TitleModelConfig{URL: url, Model: model}
+	}
 	if os.Getenv("GUILD_ALLOW_SHELL_TOOLS") == "1" {
 		deps.AllowMachineShell = true
 		if path := os.Getenv("GUILD_EXEC_POLICY_RULES"); path != "" {

@@ -85,6 +85,8 @@ export type ThreadEvent =
       call_id: string;
       name: string;
       arguments: string;
+      subagent_run_id?: string;
+      child_chat_id?: string;
       judge?: JudgeVerdict;
       asked_by?: string;
     }

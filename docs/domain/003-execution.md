@@ -19,7 +19,8 @@ The worker calls Guild Gateway directly on `/v1/*` and `/mcp` with signed HMAC
 caller headers and `X-Guild-Run-Id`. Gateway resolves model routes and eligible
 connections under the caller's identity and attributes usage to the issuing
 Run. The agent loop evaluates Profile tool selection and approval
-requirements, and Gateway authorizes connection and tool access. Sandbox
+requirements, and Gateway authorizes connection and tool access. The approval
+judge uses the Org’s saved policy prompt when configured. Sandbox
 Actors execute file and shell operations outside this MCP policy path.
 
 ## Turn admission and durable execution
@@ -48,6 +49,8 @@ events. A cold session hydrates model context from the transcript and its
 compaction anchor. Idle Thread state evicts after 24 hours by default,
 guarded by the session activity sequence. Workflow completion, idempotency,
 and journal retention are one hour for the corresponding runtime services.
+A successful user Turn can name an untitled Thread from its first message.
+A manually set title takes precedence.
 
 ## Steering, Stop, and human decisions
 
@@ -76,7 +79,8 @@ call. Model-only turns need no Actor. `guild-sandboxd` serves
 `SandboxService` gRPC over `atenet-router` using the worker's projected
 Substrate identity. Sandbox egress is denied by default. Profile egress
 policy can allow approved destinations through HTTPS inspection or TLS
-passthrough. A changed egress policy gets a new Actor.
+passthrough. HTTPS inspection mounts the trust bundle in the Actor.
+A changed egress policy gets a new Actor.
 
 Sandbox files and the `Exec` idempotency records live on the Actor's
 `/data` volume. Repeated calls with the same idempotency key reuse recorded
@@ -93,9 +97,12 @@ in its own Thread with inherited authority narrowed by the parent policy,
 and gets its own sandbox if it needs one.
 
 A synchronous child returns its result to the suspended parent workflow.
-An asynchronous child can finish after the parent settles and can enqueue a
-result Turn for that parent Thread. Child Runs and their status appear in
-the subagent tree.
+When the Profile allows a synchronous child to ask for approval, the request
+appears in the interactive ancestor Thread and the Member’s decision resumes
+the child Turn. Asynchronous children run unattended and can finish after
+the parent settles, then enqueue a result Turn for that parent Thread.
+Restate enforces the Profile’s execution deadline for both modes. Child Runs
+and their status appear in the subagent tree.
 
 ## Routines
 
@@ -114,9 +121,10 @@ survive process restarts.
 ## Memory and files
 
 The agent loop assembles per-Turn instructions and invokes configured or
-inherited MCP lifecycle hooks for recall and retention. Thread attachments
-and uploaded artifacts live in S3-compatible storage under Thread
-authorization. The worker copies Thread attachments into the sandbox workspace
+inherited MCP lifecycle hooks for recall and retention. A Turn records the
+user message before recall. Restate delivers retention hooks after settlement
+and retries failed deliveries. Thread attachments and uploaded artifacts live
+in S3-compatible storage under Thread authorization. The worker copies Thread attachments into the sandbox workspace
 with `stage_attachment` and exports generated workspace files as downloadable
 Thread attachments with `upload_file`. Each attachment may contain up to 64 MiB.
 A paired Project's working files stay on its Machine.

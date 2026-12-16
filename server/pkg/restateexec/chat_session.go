@@ -3,6 +3,7 @@ package restateexec
 import (
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/restatedev/sdk-go"
 	"guild.dev/server/pkg/threads"
@@ -111,6 +112,10 @@ func (s *ChatSession) dispatch(ctx restate.ObjectContext, state *ChatState, inpu
 	req := TurnInput{Number: state.TurnNumber, SubmitRequest: input, Messages: state.Messages, Occupancy: state.Occupancy, Sandbox: state.Sandbox, StartSession: len(state.Messages) == 0}
 	invocation := restate.WorkflowSend(ctx, workflow, input.MessageID, "Run").Send(req)
 	state.ActiveInvocationID = invocation.GetInvocationId()
+	if !compact && input.TimeoutSeconds > 0 {
+		restate.ObjectSend(ctx, chatService, input.ChatID, "TimeoutTurn").Send(input.MessageID,
+			restate.WithDelay(time.Duration(input.TimeoutSeconds)*time.Second))
+	}
 
 	return runWrite(ctx, "mark-turn-running", func(rc restate.RunContext) error {
 		return s.deps.Store.SetRunning(rc, input, state.ActiveInvocationID)
@@ -249,6 +254,10 @@ func (s *ChatSession) stop(ctx restate.ObjectContext, state *ChatState, target s
 		restate.WorkflowSend(ctx, turnService, target, "SignalStop").Send(restate.Void{})
 	}
 	restate.ObjectSend(ctx, chatService, chat, "ForceCancelTurn").Send(target, restate.WithDelay(s.cfg.StopGrace))
+	return s.abortLiveTurn(ctx, target)
+}
+
+func (s *ChatSession) abortLiveTurn(ctx restate.ObjectContext, target string) error {
 	return restate.RunVoid(ctx, func(rc restate.RunContext) error {
 		if s.deps.Stops != nil {
 			_ = s.deps.Stops.Stop(rc, target)
@@ -265,14 +274,31 @@ func (s *ChatSession) ForceCancelTurn(ctx restate.ObjectContext, target string) 
 	if err != nil || state.ActiveTurnID != target {
 		return err
 	}
+	s.cancelInvocation(ctx, state)
+	restate.ObjectSend(ctx, chatService, restate.Key(ctx), "FinalizeCancelledTurn").Send(target, restate.WithDelay(s.cfg.StopGrace))
+	return nil
+}
+
+func (s *ChatSession) cancelInvocation(ctx restate.ObjectContext, state ChatState) {
 	for _, child := range state.Children {
 		restate.ObjectSend(ctx, chatService, child.ChatID, "RequestStop").Send(child.MessageID)
 	}
 	if state.ActiveInvocationID != "" {
 		restate.CancelInvocation(ctx, state.ActiveInvocationID)
 	}
-	restate.ObjectSend(ctx, chatService, restate.Key(ctx), "FinalizeCancelledTurn").Send(target, restate.WithDelay(s.cfg.StopGrace))
-	return nil
+}
+
+func (s *ChatSession) TimeoutTurn(ctx restate.ObjectContext, target string) error {
+	state, err := s.GetState(ctx)
+	if err != nil || state.ActiveTurnID != target {
+		return err
+	}
+	if state.StoppingTurnID == target {
+		return nil
+	}
+	_ = s.abortLiveTurn(ctx, target)
+	s.cancelInvocation(ctx, state)
+	return s.finalizeInterrupted(ctx, &state, target, "timed_out", "subagent execution timed out")
 }
 
 func (s *ChatSession) FinalizeCancelledTurn(ctx restate.ObjectContext, target string) error {
@@ -280,12 +306,16 @@ func (s *ChatSession) FinalizeCancelledTurn(ctx restate.ObjectContext, target st
 	if err != nil || state.ActiveTurnID != target {
 		return err
 	}
+	return s.finalizeInterrupted(ctx, &state, target, "cancelled", "")
+}
+
+func (s *ChatSession) finalizeInterrupted(ctx restate.ObjectContext, state *ChatState, target, status, message string) error {
 	if state.Sandbox.Ephemeral && state.Sandbox.ActorName != "" {
 		restate.WorkflowSend(ctx, turnService, target, "CleanupSandbox").Send(state.Sandbox)
 		state.Sandbox = SandboxRef{}
 	}
 	state.Hydrated = false
-	_, err = s.settle(ctx, &state, TurnResult{TurnID: target, Status: "cancelled", Sandbox: state.Sandbox})
+	_, err := s.settle(ctx, state, TurnResult{TurnID: target, Status: status, Error: message, Sandbox: state.Sandbox})
 	return err
 }
 
@@ -315,7 +345,23 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	}); err != nil {
 		return CommitResult{}, err
 	}
-	ephemeral := state.Active.Ephemeral
+	in := state.Active
+	delivery := result
+	delivery.Messages = nil
+	if in.ParentChatID != "" && in.SubagentID != "" && in.Kind == "async_subagent" {
+		parent := SubmitRequest{ChatID: in.ParentChatID, OrgID: in.OrgID, UserID: in.UserID,
+			ProfileID: in.ProfileID, Principal: in.Principal, Depth: in.Depth - 1,
+			Ephemeral: in.Depth > 1, Unattended: in.ParentUnattended}
+		restate.ObjectSend(ctx, chatService, in.ParentChatID, "DeliverSubagentResult").Send(SubagentDelivery{ID: in.SubagentID, Result: delivery, Parent: parent})
+	}
+	if s.deps.Hooks != nil && !state.Compacting {
+		post := PostTurnInput{Turn: in, Result: delivery}
+		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "after_turn"})
+		if in.SubagentID != "" {
+			restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "on_subagent_complete"})
+		}
+	}
+	ephemeral := in.Ephemeral
 	if result.Messages != nil {
 		state.Messages = result.Messages
 	}

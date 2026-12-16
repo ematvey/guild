@@ -19,6 +19,7 @@ import (
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
@@ -197,6 +198,10 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile, Principal: in.Principal,
 		Policy: agentloop.ToolPolicy{Mode: policy.Mode, Integrations: policy.Integrations, ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
 			ApprovalRequiredTools: policy.ApprovalRequiredTools}}
+	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
+	if err != nil {
+		return TurnSettings{}, err
+	}
 	if route != nil {
 		out.ContextLimit = int64(route.ContextWindow)
 		if route.MaxOutputTokens != nil {
@@ -207,7 +212,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		}
 	}
 	if profile.SubagentPolicy.Enabled {
-		out.Tools = append(out.Tools, toolDefinition("spawn_subagent", "Delegate a task to a child agent.", `{"type":"object","properties":{"prompt":{"type":"string"},"mode":{"enum":["sync","async"]}},"required":["prompt"]}`))
+		out.Tools = append(out.Tools, toolDefinition("spawn_subagent", "Delegate a task to a child agent.", `{"type":"object","properties":{"prompt":{"type":"string"},"mode":{"enum":["sync","async"]},"timeout_seconds":{"type":"integer","minimum":30}},"required":["prompt"]}`))
 	}
 	if !in.Unattended {
 		out.Tools = append(out.Tools, askUserTool)
@@ -231,6 +236,21 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	}
 	out.Policy.ApprovalRequiredTools = append(out.Policy.ApprovalRequiredTools, alwaysAsk...)
 	return out, nil
+}
+
+func (s *PGStore) NameThread(ctx context.Context, in SubmitRequest, generate func(context.Context, string) string) error {
+	var eligible bool
+	err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chats WHERE id=$1 AND org_id=$2
+		AND type='user' AND NOT internal AND deleted_at IS NULL AND COALESCE(btrim(title),'')='')`, in.ChatID, in.OrgID).Scan(&eligible)
+	if err != nil || !eligible {
+		return err
+	}
+	first, err := s.Threads.FirstMessageForTitle(ctx, in.OrgID, in.ChatID)
+	if err != nil || first == "" {
+		return err
+	}
+	_, err = s.Threads.SetGeneratedTitle(ctx, in.OrgID, in.ChatID, generate(ctx, first))
+	return err
 }
 
 func toolDefinition(name, description, schema string) agentloop.ToolDef {
@@ -356,6 +376,19 @@ func (s *PGStore) SetStopping(ctx context.Context, chat, id string) error {
 
 func appendEvents(ctx context.Context, tx pgx.Tx, chat string, events []Event) error {
 	for _, event := range events {
+		if event.Type == "approval_request" && event.ApprovalSubagentID != "" {
+			if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id=$1 FOR UPDATE`, chat); err != nil {
+				return err
+			}
+			var running bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM subagent_runs WHERE id=$1 AND status IN ('running','waiting_approval'))`,
+				event.ApprovalSubagentID).Scan(&running); err != nil {
+				return err
+			}
+			if !running {
+				return badRequest("subagent is no longer running", 409)
+			}
+		}
 		var ids []string
 		if refs, ok := event.Payload["attachments"].([]agentloop.AttachmentRef); ok {
 			for _, ref := range refs {
@@ -384,7 +417,8 @@ func appendEvents(ctx context.Context, tx pgx.Tx, chat string, events []Event) e
 		if err != nil {
 			return err
 		}
-		if _, _, err := threads.AppendEventTx(ctx, tx, chat, event.ID, event.Type, raw); err != nil {
+		_, inserted, err := threads.AppendEventTx(ctx, tx, chat, event.ID, event.Type, raw)
+		if err != nil {
 			return err
 		}
 		if len(ids) > 0 && (event.Type == "user_message" || event.Type == "tool_result") {
@@ -403,15 +437,28 @@ func appendEvents(ctx context.Context, tx pgx.Tx, chat string, events []Event) e
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO dispatch_approvals(request_event_id,org_id,chat_id,runtime_run_id,tool_name,arguments_hash)
-    SELECT $1,org_id,id,$3,$4,$5 FROM chats WHERE id=$2 ON CONFLICT(request_event_id) DO NOTHING`,
-				event.ID, chat, event.RunID, event.Payload["name"], hash); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO dispatch_approvals(request_event_id,org_id,chat_id,runtime_run_id,tool_name,arguments_hash,subagent_run_id)
+    SELECT $1,org_id,id,$3,$4,$5,NULLIF($6,'')::uuid FROM chats WHERE id=$2 ON CONFLICT(request_event_id) DO NOTHING`,
+				event.ID, chat, event.RunID, event.Payload["name"], hash, event.ApprovalSubagentID); err != nil {
 				return err
 			}
+			if inserted && event.ApprovalSubagentID != "" {
+				if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status='waiting_approval',updated_at=now()
+					WHERE id=$1 AND status='running'`, event.ApprovalSubagentID); err != nil {
+					return err
+				}
+			}
 		case "approval_decision":
-			if _, err := tx.Exec(ctx, `UPDATE dispatch_approvals SET approved=$2 WHERE request_event_id=$1 AND consumed_at IS NULL`,
-				event.RequestEventID, event.Payload["approved"]); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE dispatch_approvals SET approved=(decision.payload->>'approved')::boolean
+				FROM thread_events decision WHERE decision.id=$2 AND request_event_id=$1 AND consumed_at IS NULL`,
+				event.RequestEventID, event.ID); err != nil {
 				return err
+			}
+			if event.ApprovalSubagentID != "" {
+				if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status='running',updated_at=now()
+					WHERE id=$1 AND status='waiting_approval'`, event.ApprovalSubagentID); err != nil {
+					return err
+				}
 			}
 		case "compaction":
 			if event.RunID != "" {
@@ -434,6 +481,20 @@ func appendEvents(ctx context.Context, tx pgx.Tx, chat string, events []Event) e
 func (s *PGStore) Events(ctx context.Context, chat string, events []Event) error {
 	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error { return appendEvents(ctx, tx, chat, events) })
 }
+
+// approvalTurn finds the Turn that issued a request displayed on this Thread.
+func (s *PGStore) approvalTurn(ctx context.Context, chat, call string) (string, error) {
+	var turn string
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(da.runtime_run_id,'')
+		FROM thread_events req JOIN dispatch_approvals da ON da.request_event_id=req.id
+		WHERE req.chat_id=$1 AND req.type='approval_request' AND req.payload->>'call_id'=$2
+		ORDER BY req.seq DESC LIMIT 1`, chat, call).Scan(&turn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return turn, err
+}
+
 func notifyJSON(ctx context.Context, tx pgx.Tx, channel string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -444,6 +505,11 @@ func notifyJSON(ctx context.Context, tx pgx.Tx, channel string, payload any) err
 
 func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) error {
 	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if in.ApprovalChatID != "" {
+			if _, err := tx.Exec(ctx, `SELECT id FROM chats WHERE id=$1 FOR UPDATE`, in.ApprovalChatID); err != nil {
+				return err
+			}
+		}
 		var invocation string
 		err := tx.QueryRow(ctx, `SELECT invocation_id FROM turn_commands WHERE id=$1 AND chat_id=$2 AND finished_at IS NULL`, in.MessageID, in.ChatID).Scan(&invocation)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -452,11 +518,15 @@ func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) 
 		if err != nil {
 			return err
 		}
-		changed, err := threads.FinishCommandTx(ctx, tx, in.ChatID, in.OrgID, in.UserID, in.MessageID, invocation, out.Status)
+		commandStatus := out.Status
+		if commandStatus == "timed_out" {
+			commandStatus = "cancelled"
+		}
+		changed, err := threads.FinishCommandTx(ctx, tx, in.ChatID, in.OrgID, in.UserID, in.MessageID, invocation, commandStatus)
 		if err != nil || !changed {
 			return err
 		}
-		status := out.Status
+		status := commandStatus
 		if status == "completed" {
 			status = "succeeded"
 		}
@@ -467,6 +537,11 @@ func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) 
 		if in.SubagentID != "" {
 			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status=$2,result_text=NULLIF($3,''),error_text=NULLIF($4,''),usage_json=$5,completed_at=now(),updated_at=now() WHERE id=$1`,
 				in.SubagentID, out.Status, out.Text, out.Error, out.Usage); err != nil {
+				return err
+			}
+		}
+		if in.SubagentID != "" && in.ApprovalChatID != "" {
+			if err := expireChildApprovals(ctx, tx, in); err != nil {
 				return err
 			}
 		}
@@ -492,6 +567,30 @@ func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) 
 		}
 		return db.Notify(ctx, tx, "guild_compaction", in.ChatID)
 	})
+}
+
+func expireChildApprovals(ctx context.Context, tx pgx.Tx, in SubmitRequest) error {
+	rows, err := tx.Query(ctx, `SELECT req.id::text,req.payload->>'call_id'
+		FROM dispatch_approvals da JOIN thread_events req ON req.id=da.request_event_id
+		WHERE da.subagent_run_id=$1 AND da.runtime_run_id=$2 AND req.chat_id=$3
+		AND NOT EXISTS(SELECT 1 FROM thread_events d WHERE d.chat_id=req.chat_id AND d.type='approval_decision'
+			AND d.seq>req.seq AND d.payload->>'call_id'=req.payload->>'call_id')`, in.SubagentID, in.MessageID, in.ApprovalChatID)
+	if err != nil {
+		return err
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Event, error) {
+		var req, call string
+		if err := row.Scan(&req, &call); err != nil {
+			return Event{}, err
+		}
+		return Event{ID: threads.KagentEventID("approval-decision:" + in.ApprovalChatID + ":" + call),
+			Type: "approval_decision", RequestEventID: req,
+			Payload: map[string]any{"type": "approval_decision", "call_id": call, "approved": false, "expired": true}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	return appendEvents(ctx, tx, in.ApprovalChatID, events)
 }
 
 func recordUsage(ctx context.Context, tx pgx.Tx, in SubmitRequest, u agentloop.Usage) error {
@@ -541,8 +640,9 @@ func (s *PGStore) SaveSandbox(ctx context.Context, chat string, ref SandboxRef) 
 
 func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agentloop.ToolCall, id string) (SubmitRequest, bool, error) {
 	var args struct {
-		Prompt string
-		Mode   string
+		Prompt         string
+		Mode           string
+		TimeoutSeconds int `json:"timeout_seconds"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Prompt == "" {
 		return SubmitRequest{}, false, badRequest("subagent prompt is required", 400)
@@ -637,12 +737,25 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	}
 	turn := eventID(id, "child-turn")
 
-	kind := "user_message"
+	kind, approvalMode := "user_message", policy.SyncApprovalMode
 	if mode == "async" {
-		kind = "async_subagent"
+		kind, approvalMode = "async_subagent", policy.AsyncApprovalMode
 	}
+	unattended := parent.Unattended || mode == "async" || approvalMode != "bubble_to_parent"
+	approvalChat := ""
+	if !unattended {
+		approvalChat = parent.ApprovalChatID
+		if approvalChat == "" {
+			approvalChat = parent.ChatID
+		}
+	}
+	timeout := args.TimeoutSeconds
+	if timeout <= 0 {
+		timeout = policy.DefaultTimeoutSeconds
+	}
+	timeout = min(max(timeout, 30), max(policy.MaxTimeoutSeconds, 30))
 	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt, Principal: parent.Principal,
-		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ParentChatID: parent.ChatID, Ephemeral: true, Unattended: parent.Unattended, Depth: parent.Depth + 1}, mode == "async", nil
+		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ParentChatID: parent.ChatID, Ephemeral: true, Unattended: unattended, ParentUnattended: parent.Unattended, ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, TimeoutSeconds: timeout, Depth: parent.Depth + 1}, mode == "async", nil
 }
 
 func (s *PGStore) DeliverChild(ctx context.Context, id string) error {

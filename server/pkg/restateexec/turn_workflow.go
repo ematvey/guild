@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/restatedev/sdk-go"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -50,7 +52,12 @@ func (d Deps) auth(ctx context.Context, in SubmitRequest, settings TurnSettings)
 }
 
 func (w *TurnWorkflow) ResolveApproval(ctx restate.WorkflowSharedContext, in ApprovalDecision) error {
-	return restate.Promise[ApprovalDecision](ctx, "approval:"+in.CallID).Resolve(in)
+	promise := restate.Promise[ApprovalDecision](ctx, "approval:"+in.CallID)
+	existing, err := promise.Peek()
+	if err != nil || existing.CallID != "" {
+		return err
+	}
+	return promise.Resolve(in)
 }
 func (w *TurnWorkflow) AnswerQuestion(ctx restate.WorkflowSharedContext, in QuestionAnswer) error {
 	return restate.Promise[QuestionAnswer](ctx, "question:"+in.QuestionID).Resolve(in)
@@ -116,31 +123,18 @@ func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase st
 func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResult, error) {
 	in.MessageID = restate.Key(ctx)
 	result := TurnResult{TurnID: in.MessageID, Status: "completed", Messages: in.Messages, Occupancy: in.Occupancy, Sandbox: in.Sandbox}
+	var settings TurnSettings
+	var err error
+	if in.Text != "" || len(in.AttachmentIDs) > 0 {
+		err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
+		if err == nil {
+			result.Messages = append(result.Messages, userMessage(in.Text, in.AttachmentIDs))
+		}
+	}
 	w.phase(ctx, in, "starting")
-	settings, runErr := restate.Run(ctx, func(rc restate.RunContext) (TurnSettings, error) {
-		settings, err := w.deps.Store.Settings(rc, in.SubmitRequest)
-		if err != nil {
-			return settings, err
-		}
-		if w.deps.Prompt != nil {
-			sections, err := w.deps.Prompt.Sections(rc, in.SubmitRequest)
-			if err != nil {
-				return settings, err
-			}
-			settings.Sections = sections
-		}
-		for _, executor := range []any{w.deps.GuildTools, w.deps.Machine} {
-			if provider, ok := executor.(ToolDefinitionProvider); ok {
-				tools, err := provider.ToolDefinitions(rc, in.SubmitRequest)
-				if err != nil {
-					return settings, err
-				}
-				settings.Tools = append(settings.Tools, tools...)
-			}
-		}
-		return settings, nil
-	}, restate.WithName("resolve-turn-settings"), restate.WithMaxRetryAttempts(3))
-	var err error = runErr
+	if err == nil {
+		settings, err = w.settings(ctx, in)
+	}
 	var children []childInvocation
 	var settled bool
 	if err == nil {
@@ -177,20 +171,63 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		}
 	}
 	w.phase(ctx, in, result.Status)
-	if in.ParentChatID != "" && in.SubagentID != "" && in.Kind == "async_subagent" {
-		parent := in.SubmitRequest
-		parent.ChatID, parent.ParentChatID, parent.SubagentID = in.ParentChatID, "", ""
-		parent.Depth--
-		parent.Ephemeral = parent.Depth > 0
-		delivery := result
-		delivery.Messages = nil
-		restate.ObjectSend(ctx, chatService, in.ParentChatID, "DeliverSubagentResult").Send(SubagentDelivery{ID: in.SubagentID, Result: delivery, Parent: parent})
+	if result.Status == "completed" && in.SubagentID == "" && (in.Kind == "" || in.Kind == "user_message") {
+		if store, ok := w.deps.Store.(ThreadTitleStore); ok {
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
+				return store.NameThread(rc, in.SubmitRequest, func(ctx context.Context, first string) string {
+					return w.generateTitle(ctx, in.SubmitRequest, settings, first)
+				})
+			}, restate.WithName("name-thread"), restate.WithMaxRetryAttempts(3))
+		}
 	}
 	result.Messages = nil
-	if w.deps.Hooks != nil || w.deps.Telemetry != nil || w.deps.Push != nil {
+	if w.deps.Telemetry != nil || w.deps.Push != nil {
 		restate.WorkflowSend(ctx, turnService, in.MessageID, "RunPostTurnHooks").Send(PostTurnInput{Turn: in.SubmitRequest, Result: result})
 	}
 	return result, nil
+}
+
+func (w *TurnWorkflow) generateTitle(ctx context.Context, in SubmitRequest, settings TurnSettings, first string) string {
+	var client *http.Client
+	if w.deps.TitleModel != nil && w.deps.LLM != nil {
+		auth, err := w.deps.auth(ctx, in, settings)
+		if err != nil {
+			return runtime.DeriveTitleFromMessage(first)
+		}
+		client = runtime.NewGatewayAuthHTTPClient(w.deps.LLM.HTTPClient, w.deps.TitleModel.URL,
+			12*time.Second, false, auth.InternalKey, []string{w.deps.LLM.BaseURL}, auth.CallerIdentity)
+	}
+	title, err := runtime.GenerateThreadTitle(ctx, first, w.deps.TitleModel, client)
+	if err != nil || title == "" {
+		return runtime.DeriveTitleFromMessage(first)
+	}
+	return title
+}
+
+func (w *TurnWorkflow) settings(ctx restate.WorkflowContext, in TurnInput) (TurnSettings, error) {
+	return restate.Run(ctx, func(rc restate.RunContext) (TurnSettings, error) {
+		settings, err := w.deps.Store.Settings(rc, in.SubmitRequest)
+		if err != nil {
+			return settings, err
+		}
+		if w.deps.Prompt != nil {
+			sections, err := w.deps.Prompt.Sections(rc, in.SubmitRequest)
+			if err != nil {
+				return settings, err
+			}
+			settings.Sections = sections
+		}
+		for _, executor := range []any{w.deps.GuildTools, w.deps.Machine} {
+			if provider, ok := executor.(ToolDefinitionProvider); ok {
+				tools, err := provider.ToolDefinitions(rc, in.SubmitRequest)
+				if err != nil {
+					return settings, err
+				}
+				settings.Tools = append(settings.Tools, tools...)
+			}
+		}
+		return settings, nil
+	}, restate.WithName("resolve-turn-settings"), restate.WithMaxRetryAttempts(3))
 }
 
 func (w *TurnWorkflow) CleanupSandbox(ctx restate.WorkflowSharedContext, ref SandboxRef) error {
@@ -209,18 +246,6 @@ func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post 
 		}
 		if w.deps.Push != nil && !in.Ephemeral {
 			w.deps.Push.OnTurnEnded(rc, in.SubmitRequest, result)
-		}
-		if w.deps.Hooks != nil {
-			hooks, err := w.deps.loadHooks(rc, in.SubmitRequest)
-			if err != nil {
-				return nil
-			}
-			hook := hookInput(TurnInput{SubmitRequest: in.SubmitRequest})
-			hook.Status, hook.FinalText, hook.ErrorMessage = result.Status, result.Text, result.Error
-			_ = w.deps.Hooks.RunRetainHooksSync(rc, &hooks, agentloop.HookEvent("after_turn"), hook)
-			if in.SubagentID != "" {
-				_ = w.deps.Hooks.RunRetainHooksSync(rc, &hooks, agentloop.HookEvent("on_subagent_complete"), hook)
-			}
 		}
 		return nil
 	}, restate.WithName("post-turn-hooks"), restate.WithMaxRetryAttempts(1))
@@ -272,12 +297,6 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return false, err
 		}
 		catalog = found
-	}
-	if in.Text != "" || len(in.AttachmentIDs) > 0 {
-		if err := w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs)); err != nil {
-			return false, err
-		}
-		result.Messages = append(result.Messages, userMessage(in.Text, in.AttachmentIDs))
 	}
 	result.Occupancy.ContextLimit = settings.ContextLimit
 	result.Occupancy.Model = settings.Model

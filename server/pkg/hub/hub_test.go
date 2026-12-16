@@ -861,27 +861,38 @@ func TestFinding4_SessionRevalidationRevocationAndDemotion(t *testing.T) {
 		t.Fatal("expected socket to close immediately after auth_required")
 	}
 
-	// Subtest B: Sync frame revalidates before executing and closes revoked socket immediately.
+	// Subtest B: Both frame handlers flush revocation before closing the socket.
 	srvSlow := buildServer(10 * time.Second)
 	wsSlow := "ws" + strings.TrimPrefix(srvSlow.URL, "http") + "/api/v1/ws"
-	connB, _, err := websocket.DefaultDialer.Dial(wsSlow+"?ticket="+mint(srvSlow.URL, tokSync), nil)
-	if err != nil {
-		t.Fatalf("dial sync check: %v", err)
-	}
-	defer connB.Close()
-	if f, err := readFrame(connB); err != nil || f.Type != "hello" {
-		t.Fatalf("expected hello, got %+v err=%v", f, err)
-	}
-	validator.mu.Lock()
-	entryB := validator.sessions[crypto.SHA256HexString(tokSync)]
-	entryB.revoked = true
-	validator.sessions[crypto.SHA256HexString(tokSync)] = entryB
-	validator.mu.Unlock()
+	for _, frameType := range []string{"sync", "read"} {
+		t.Run(frameType, func(t *testing.T) {
+			session := crypto.SHA256HexString(tokSync)
+			validator.mu.Lock()
+			entry := validator.sessions[session]
+			entry.revoked = false
+			validator.sessions[session] = entry
+			validator.mu.Unlock()
 
-	_ = connB.WriteJSON(map[string]any{"type": "sync"})
-	fB, err := readFrame(connB)
-	if err != nil || fB.Type != "auth_required" || fB.Reason != "session_revoked" {
-		t.Fatalf("expected auth_required session_revoked on sync, got %+v err=%v", fB, err)
+			conn, _, err := websocket.DefaultDialer.Dial(wsSlow+"?ticket="+mint(srvSlow.URL, tokSync), nil)
+			if err != nil {
+				t.Fatalf("dial %s check: %v", frameType, err)
+			}
+			defer conn.Close()
+			if f, err := readFrame(conn); err != nil || f.Type != "hello" {
+				t.Fatalf("expected hello, got %+v err=%v", f, err)
+			}
+			validator.mu.Lock()
+			entry.revoked = true
+			validator.sessions[session] = entry
+			validator.mu.Unlock()
+
+			if err := conn.WriteJSON(map[string]any{"type": frameType, "chat_id": foreignChatID}); err != nil {
+				t.Fatalf("send %s: %v", frameType, err)
+			}
+			if f, err := readFrame(conn); err != nil || f.Type != "auth_required" || f.Reason != "session_revoked" {
+				t.Fatalf("expected auth_required session_revoked on %s, got %+v err=%v", frameType, f, err)
+			}
+		})
 	}
 
 	// Subtest C: Admin demotion clears Activity subscriptions and emits unavailable frames.
@@ -1724,12 +1735,12 @@ func TestSyncViewInstalledBeforeCapture(t *testing.T) {
 	liveHub.RegisterMember(bobMember)
 
 	var (
-		compHookCalls              atomic.Int32
-		viewMatchedBeforeCapture   atomic.Bool
-		concurrentCommitInjected   atomic.Bool
-		cancelOnCapture            atomic.Bool
-		cancelSyncFn               context.CancelFunc
-		cancelSyncMu               sync.Mutex
+		compHookCalls            atomic.Int32
+		viewMatchedBeforeCapture atomic.Bool
+		concurrentCommitInjected atomic.Bool
+		cancelOnCapture          atomic.Bool
+		cancelSyncFn             context.CancelFunc
+		cancelSyncMu             sync.Mutex
 	)
 	cmdID := crypto.UUIDv7()
 

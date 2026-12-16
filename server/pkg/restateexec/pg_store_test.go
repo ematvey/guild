@@ -1,27 +1,35 @@
 package restateexec
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	restatetest "github.com/restatedev/sdk-go/testing"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
@@ -44,34 +52,38 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	require.NoError(t, db.ApplyAllMigrations(ctx, pool, slog.New(slog.NewTextHandler(io.Discard, nil))))
-	org, user, chat, turn := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
-	_, err = pool.Exec(ctx, `INSERT INTO orgs(id,name) VALUES($1,'Example Org')`, org)
+	orgID, user, chat, turn := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO orgs(id,name) VALUES($1,'Example Org')`, orgID)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'alice@example.com','fixture','member')`, user, org)
+	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'alice@example.com','fixture','member')`, user, orgID)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, chat, org, user)
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, chat, orgID, user)
 	require.NoError(t, err)
 	store := NewPGStore(pool)
 	store.Objects = s3.NewMemoryStore()
-	harnesses, err := store.Runtime.EnsureBuiltinHarnesses(ctx, &org, []runtime.HarnessRow{{
+	harnesses, err := store.Runtime.EnsureBuiltinHarnesses(ctx, &orgID, []runtime.HarnessRow{{
 		Slug: "general", Label: "General", ImageRef: "example.test/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		DefaultCPUMillicores: 500, DefaultMemoryBytes: 512 << 20, WakeupProbePort: 8081, WakeupProbePath: "/healthz", SnapshotFidelity: "volumes",
 	}})
 	require.NoError(t, err)
-	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: org, Slug: "general", Label: "General", HarnessID: harnesses[0].ID, ModelRoute: "fixture-model",
+	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "general", Label: "General", HarnessID: harnesses[0].ID, ModelRoute: "fixture-model",
 		EgressProfile:   runtime.EgressProfileConfig{HTTPSAllowlist: []string{"api.example.test"}, TLSAllowlist: []string{"tls.example.test"}},
+		MCPPolicy:       runtime.MCPPolicy{ApprovalRequiredTools: []string{"check"}},
 		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true, SubagentPolicy: runtime.SubagentPolicy{Enabled: true}})
 	require.NoError(t, err)
-	input := SubmitRequest{MessageID: turn, OrgID: org, UserID: user, ChatID: chat, Kind: "user_message", Text: "hello", ProfileID: &profile.ID}
+	input := SubmitRequest{MessageID: turn, OrgID: orgID, UserID: user, ChatID: chat, Kind: "user_message", Text: "hello", ProfileID: &profile.ID}
 	cmd, err := store.Admit(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, "pending", cmd.Status)
 	require.NoError(t, store.SetRunning(ctx, input, "invocation-example"))
 	ref := SandboxRef{ActorName: "sandbox-fixture", ActorUID: "fixture-actor-uid", TemplateHash: "fixture-template", EgressHash: "fixture-egress"}
 	require.NoError(t, store.SaveSandbox(ctx, chat, ref))
+	const policyPrompt = "Approve calls that inspect a fixture."
+	require.NoError(t, org.NewStore(pool, nil).SetKV(ctx, orgID, "assistant_approval_policy_prompt", policyPrompt))
 	settings, err := store.Settings(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-model", settings.Model)
+	require.Equal(t, policyPrompt, settings.ApprovalPolicyPrompt)
 	require.Equal(t, profile.EgressProfile, settings.EgressProfile)
 	askIndex := slices.IndexFunc(settings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" })
 	require.GreaterOrEqual(t, askIndex, 0)
@@ -90,6 +102,19 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, async)
 	require.NotEmpty(t, child.ChatID)
+	require.True(t, child.Unattended)
+	require.Equal(t, "judge_or_deny", child.SubagentApprovalMode)
+	require.Equal(t, 300, child.TimeoutSeconds)
+	childSettings, err := store.Settings(ctx, child)
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(childSettings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" }))
+	_, err = store.Admit(ctx, child)
+	require.NoError(t, err)
+	require.NoError(t, store.SetRunning(ctx, child, "child-invocation"))
+	require.NoError(t, store.Finish(ctx, child, TurnResult{TurnID: child.MessageID, Status: "timed_out"}))
+	var childStatus string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM subagent_runs WHERE id=$1`, child.SubagentID).Scan(&childStatus))
+	require.Equal(t, "timed_out", childStatus)
 	result := TurnResult{TurnID: turn, Status: "completed", Text: "hi", Occupancy: agentloop.ContextOccupancy{Tokens: 20, ContextLimit: 1000},
 		Usage: agentloop.Usage{Model: "fixture-model", TotalTokens: 4, InputTokens: 3, OutputTokens: 1}}
 	require.NoError(t, store.Finish(ctx, input, result))
@@ -106,7 +131,7 @@ func TestPGStoreExistingSchema(t *testing.T) {
 
 	routineID := crypto.UUIDv7()
 	_, err = pool.Exec(ctx, `INSERT INTO agent_routines(id,org_id,owner_user_id,created_by_user_id,delivery_chat_id,profile_id,name,kind,schedule,timezone,prompt,delivery)
- VALUES($1,$2,$3,$3,$4,$5,'Fixture','cron','0 0 * * *','UTC','run','thread')`, routineID, org, user, chat, profile.ID)
+ VALUES($1,$2,$3,$3,$4,$5,'Fixture','cron','0 0 * * *','UTC','run','thread')`, routineID, orgID, user, chat, profile.ID)
 	require.NoError(t, err)
 	occurrence := RoutineInput{RoutineID: routineID, OccurrenceID: crypto.UUIDv7(), ScheduledFor: time.Now().UTC()}
 	routineTurn, err := store.BeginRoutine(ctx, occurrence, crypto.UUIDv7())
@@ -125,15 +150,39 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, store.FinishRoutine(ctx, occurrence, result))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='assistant_message'`, chat).Scan(&count))
 	require.Equal(t, 1, count)
-	delivered, err := store.Threads.GetAttachment(ctx, org, attachment.ID)
+	delivered, err := store.Threads.GetAttachment(ctx, orgID, attachment.ID)
 	require.NoError(t, err)
 	require.Equal(t, chat, delivered.ChatID)
 	require.NotNil(t, delivered.EventID)
 
-	deliveredExport, err := store.Threads.GetAttachment(ctx, org, exported.ID)
+	deliveredExport, err := store.Threads.GetAttachment(ctx, orgID, exported.ID)
 	require.NoError(t, err)
 	require.Equal(t, chat, deliveredExport.ChatID)
 	require.NotNil(t, deliveredExport.EventID)
+
+	t.Run("hosted approvals and thread naming", func(t *testing.T) {
+		testHostedApprovalsAndTitles(t, store, input, policyPrompt)
+	})
+
+	t.Run("sync approval modes and timeout limits", func(t *testing.T) {
+		profile.SubagentPolicy.SyncApprovalMode = "auto_deny"
+		profile.SubagentPolicy.DefaultTimeoutSeconds = 60
+		profile.SubagentPolicy.MaxTimeoutSeconds = 120
+		_, err := store.Runtime.UpsertProfile(ctx, *profile)
+		require.NoError(t, err)
+		for index, test := range []struct{ request, want int }{{1, 30}, {999, 120}, {0, 60}} {
+			args := fmt.Sprintf(`{"prompt":"child","mode":"sync","timeout_seconds":%d}`, test.request)
+			child, async, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: input},
+				agentloop.ToolCall{ID: fmt.Sprintf("limits-%d", index), Arguments: args}, crypto.UUIDv7())
+			require.NoError(t, err)
+			require.False(t, async)
+			require.True(t, child.Unattended)
+			require.Equal(t, "auto_deny", child.SubagentApprovalMode)
+			require.Equal(t, test.want, child.TimeoutSeconds)
+			_, err = pool.Exec(ctx, `UPDATE subagent_runs SET status='completed' WHERE id=$1`, child.SubagentID)
+			require.NoError(t, err)
+		}
+	})
 
 	t.Run("headless workload keeps verified roles", func(t *testing.T) {
 		profile.AllowedRoles = []string{"mcp:crm:readonly"}
@@ -144,7 +193,7 @@ func TestPGStoreExistingSchema(t *testing.T) {
 		workload.Kind, workload.Unattended = "headless_run", true
 		_, err = store.Admit(ctx, workload)
 		require.ErrorContains(t, err, "profile access denied")
-		workload.Principal = &runtime.PrincipalInfo{OrgID: org, UserID: user, PrincipalKind: "workload",
+		workload.Principal = &runtime.PrincipalInfo{OrgID: orgID, UserID: user, PrincipalKind: "workload",
 			Role: "bot", IsBot: true, Email: "bot@example.com", OIDCRoles: []string{"mcp:crm:readonly"},
 			Teams: []string{"automation"}, CanonicalID: "workload|https://identity.example.test|automation",
 		}
@@ -169,6 +218,138 @@ func TestPGStoreExistingSchema(t *testing.T) {
 		require.Equal(t, persisted.CanonicalID, hook.Principal.CanonicalID)
 		require.Equal(t, persisted.PrincipalKind, hook.Principal.PrincipalKind)
 	})
+}
+
+type approvalTestTools struct{ testGuildTools }
+
+func (approvalTestTools) RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (bool, error) {
+	return true, nil
+}
+
+func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequest, policyPrompt string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var titleCalls, judgeCalls atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/title" {
+			titleCalls.Add(1)
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"Fixture Thread Title"}}]}`)
+			return
+		}
+		var req struct {
+			Model    string
+			Messages []struct{ Role, Content string }
+		}
+		if !assert.NoError(t, json.Unmarshal(body, &req)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		delta := map[string]any{"content": "answer"}
+		tool := func(name, args string) {
+			delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "shared-call-id", "type": "function",
+				"function": map[string]string{"name": name, "arguments": args}}}}
+		}
+		switch {
+		case req.Model == "fixture-judge":
+			judgeCalls.Add(1)
+			if assert.NotEmpty(t, req.Messages) {
+				assert.Equal(t, policyPrompt, req.Messages[0].Content)
+			}
+			delta["content"] = `{"approve":true,"reason":"fixture policy"}`
+		case strings.Contains(string(body), "tool succeeded"),
+			strings.Contains(string(body), `"role":"tool"`):
+		case strings.Contains(string(body), "async child work"):
+			assert.NotContains(t, string(body), `"name":"ask_user"`)
+			tool("check", "{}")
+		case strings.Contains(string(body), "child work"):
+			tool("check", "{}")
+		case strings.Contains(string(body), "delegate asynchronously"):
+			tool("spawn_subagent", `{"prompt":"async child work","mode":"async"}`)
+		case strings.Contains(string(body), "delegate work"):
+			tool("spawn_subagent", `{"prompt":"child work"}`)
+		case strings.Contains(string(body), "judge work"):
+			tool("app_call_function", "{}")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		raw, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": delta}}})
+		fmt.Fprintf(w, "data: %s\n\n", raw)
+		fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(model.Close)
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Subagents: store, GuildTools: approvalTestTools{},
+		LLM: agentloop.NewLLMClient(model.URL), ApprovalJudgeModel: "fixture-judge",
+		TitleModel: &config.TitleModelConfig{URL: model.URL + "/title", Model: "fixture-title"}}, Config{InteractionTimeout: 10 * time.Second}),
+		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
+		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
+	client := &IngressClient{client: env.Ingress()}
+	adapter := &TurnRuntimeAdapter{Ingress: client, Store: store}
+
+	input.ChatID, input.MessageID, input.Text = crypto.UUIDv7(), crypto.UUIDv7(), "delegate work"
+	_, err := store.Pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, input.ChatID, input.OrgID, input.UserID)
+	require.NoError(t, err)
+	_, err = client.Submit(ctx, input.ChatID, input)
+	require.NoError(t, err)
+	var call, child, childChat, childRun string
+	require.Eventually(t, func() bool {
+		return store.Pool.QueryRow(ctx, `SELECT e.payload->>'call_id',da.runtime_run_id,s.child_chat_id::text,s.id::text
+			FROM thread_events e JOIN dispatch_approvals da ON da.request_event_id=e.id
+			JOIN subagent_runs s ON s.id=da.subagent_run_id
+			WHERE e.chat_id=$1 AND e.type='approval_request' AND s.status='waiting_approval'
+			AND e.payload->>'child_chat_id'=s.child_chat_id::text AND e.payload->>'subagent_run_id'=s.id::text`, input.ChatID).
+			Scan(&call, &child, &childChat, &childRun) == nil
+	}, 8*time.Second, 20*time.Millisecond)
+	require.NotEqual(t, "shared-call-id", call)
+	var childRequests int
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='approval_request'`, childChat).Scan(&childRequests))
+	require.Zero(t, childRequests)
+	require.NoError(t, adapter.RecordApproval(ctx, input.ChatID, call, true))
+	require.NoError(t, adapter.ResolveApproval(ctx, input.ChatID, call))
+	got, err := client.TurnResult(ctx, child)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Status)
+	require.Equal(t, "answer", got.Text)
+	got, err = client.TurnResult(ctx, input.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Status)
+	var approved bool
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT approved FROM dispatch_approvals WHERE subagent_run_id=$1`, childRun).Scan(&approved))
+	require.True(t, approved)
+	var title string
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title FROM chats WHERE id=$1`, input.ChatID).Scan(&title))
+	require.Equal(t, "Fixture Thread Title", title)
+	require.EqualValues(t, 1, titleCalls.Load())
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title IS NULL FROM chats WHERE id=$1`, childChat).Scan(&approved))
+	require.True(t, approved)
+
+	input.ChatID, input.MessageID, input.Text = crypto.UUIDv7(), crypto.UUIDv7(), "judge work"
+	_, err = store.Pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Manual title')`, input.ChatID, input.OrgID, input.UserID)
+	require.NoError(t, err)
+	_, err = client.Submit(ctx, input.ChatID, input)
+	require.NoError(t, err)
+	got, err = client.TurnResult(ctx, input.MessageID)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Status)
+	require.EqualValues(t, 1, judgeCalls.Load())
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title FROM chats WHERE id=$1`, input.ChatID).Scan(&title))
+	require.Equal(t, "Manual title", title)
+	require.EqualValues(t, 1, titleCalls.Load())
+
+	input.ChatID, input.MessageID, input.Text = crypto.UUIDv7(), crypto.UUIDv7(), "delegate asynchronously"
+	_, err = store.Pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title) VALUES($1,$2,$3,'Another title')`, input.ChatID, input.OrgID, input.UserID)
+	require.NoError(t, err)
+	_, err = client.Submit(ctx, input.ChatID, input)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		var denied bool
+		err := store.Pool.QueryRow(ctx, `SELECT e.payload->>'content'='tool approval denied'
+			FROM subagent_runs s JOIN thread_events e ON e.chat_id=s.child_chat_id
+			WHERE s.parent_turn_id=$1 AND s.mode='async' AND s.status='completed' AND e.type='tool_result'`, input.MessageID).Scan(&denied)
+		return err == nil && denied
+	}, 5*time.Second, 20*time.Millisecond)
+	var asyncParentRequests int
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='approval_request'`, input.ChatID).Scan(&asyncParentRequests))
+	require.Zero(t, asyncParentRequests)
 }
 
 func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitRequest) agentloop.AttachmentRef {

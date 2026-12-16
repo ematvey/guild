@@ -137,17 +137,31 @@ func (a *TurnRuntimeAdapter) ResolveApproval(ctx context.Context, chat, call str
 	if decision == nil {
 		return threads.ErrNotFound("approval decision is unavailable")
 	}
+	if decision.Expired {
+		return nil
+	}
 	return a.resolve(ctx, chat, ApprovalDecision{call, decision.Approved})
 }
 func (a *TurnRuntimeAdapter) resolve(ctx context.Context, chat string, decision ApprovalDecision) error {
-	state, err := a.Ingress.State(ctx, chat)
-	if err != nil {
-		return apiError(err)
+	var turn string
+	var err error
+	if a.Store != nil {
+		turn, err = a.Store.approvalTurn(ctx, chat, decision.CallID)
+		if err != nil {
+			return err
+		}
 	}
-	if state.ActiveTurnID == "" {
+	if turn == "" {
+		state, err := a.Ingress.State(ctx, chat)
+		if err != nil {
+			return apiError(err)
+		}
+		turn = state.ActiveTurnID
+	}
+	if turn == "" {
 		return threads.ErrConflict("turn_unavailable", "turn is no longer running")
 	}
-	_, err = ingress.Workflow[ApprovalDecision, restate.Void](a.Ingress.client, turnService, state.ActiveTurnID, "ResolveApproval").Request(ctx, decision)
+	_, err = ingress.Workflow[ApprovalDecision, restate.Void](a.Ingress.client, turnService, turn, "ResolveApproval").Request(ctx, decision)
 	return apiError(err)
 }
 func (a *TurnRuntimeAdapter) AnswerQuestion(ctx context.Context, chat, id string, answers [][]string) error {

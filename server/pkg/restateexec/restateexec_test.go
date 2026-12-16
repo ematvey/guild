@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/substrate"
@@ -35,6 +37,7 @@ type testStore struct {
 	reads    map[string]int
 	commands map[string]threads.TurnCommand
 	results  map[string]TurnResult
+	hookURL  string
 }
 
 func newTestStore() *testStore {
@@ -46,6 +49,20 @@ func (s *testStore) Hydrate(_ context.Context, chat string) ([]agentloop.ModelMe
 	s.reads[chat]++
 	return agentloop.BuildColdHydrationMessages(s.history[chat])
 }
+func (s *testStore) Hooks(_ context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
+	var hook agentloop.LifecycleHook
+	switch in.MessageID {
+	case "retention":
+		hook = agentloop.LifecycleHook{Event: agentloop.HookEventAfterTurn, MCPURL: s.hookURL, ToolName: "retain"}
+	case "recall-failure":
+		failOpen := false
+		hook = agentloop.LifecycleHook{Event: agentloop.HookEventBeforeTurn, MCPURL: s.hookURL, ToolName: "recall", FailOpen: &failOpen}
+	default:
+		return agentloop.HooksConfig{}, nil
+	}
+	return agentloop.HooksConfig{Hooks: []agentloop.LifecycleHook{hook}}, nil
+}
+
 func (s *testStore) Settings(context.Context, SubmitRequest) (TurnSettings, error) {
 	return TurnSettings{Model: "example-model", ContextLimit: 4096, Protocol: agentloop.OpenAIChat,
 		Policy: agentloop.ToolPolicy{ApprovalRequiredTools: []string{"check"}}}, nil
@@ -150,7 +167,12 @@ func (testChildren) ReserveChild(_ context.Context, parent TurnInput, call agent
 	if async {
 		kind = "async_subagent"
 	}
-	return SubmitRequest{MessageID: id, ChatID: id, SubagentID: "run-" + id, Text: "child", Ephemeral: true, Depth: parent.Depth + 1, ParentChatID: parent.ChatID, Kind: kind}, async, nil
+	child := SubmitRequest{MessageID: id, ChatID: id, SubagentID: "run-" + id, Text: "child", Ephemeral: true,
+		Depth: parent.Depth + 1, ParentChatID: parent.ChatID, Kind: kind, Unattended: async || parent.Unattended}
+	if strings.HasPrefix(parent.MessageID, "deadline-") {
+		child.TimeoutSeconds = 1
+	}
+	return child, async, nil
 }
 func (testChildren) DeliverChild(context.Context, string) error { return nil }
 
@@ -162,6 +184,33 @@ func (testGuildTools) Execute(_ context.Context, _ SubmitRequest, _ agentloop.To
 
 func TestAlwaysReplay(t *testing.T) {
 	store := newTestStore()
+	var retentionAttempts atomic.Int32
+	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+			Params struct{ Name string }
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/call":
+			failed := req.Params.Name == "recall" || retentionAttempts.Add(1) == 1
+			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: "fixture"}}, "isError": failed}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(hookServer.Close)
+	store.hookURL = hookServer.URL
 	stops := NewStopRegistry()
 	mock := subtest.NewMockManager()
 	t.Cleanup(func() { require.NoError(t, mock.Close()) })
@@ -201,6 +250,16 @@ func TestAlwaysReplay(t *testing.T) {
 			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]string{"name": name, "arguments": args}}}})
 		}
 		switch {
+		case id == "deadline-sync" && attempt == 1:
+			tool("child", "spawn_subagent", `{"prompt":"slow child"}`)
+		case id == "deadline-async" && attempt == 1:
+			tool("child", "spawn_subagent", `{"prompt":"slow child","mode":"async"}`)
+		case id == "deadline-sync-child" || id == "deadline-async-child":
+			select {
+			case <-r.Context().Done():
+			case <-finishGateway:
+			}
+			return
 		case id == "sandbox" && attempt == 1:
 			tool("shell-call", "bash", `{"command":"printf fixture > fixture.txt; cat fixture.txt"}`)
 		case id == "parallel" && attempt == 1:
@@ -287,7 +346,7 @@ func TestAlwaysReplay(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(func() { close(finishGateway); gateway.Close() })
-	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore},
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
 		Config{StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
@@ -315,6 +374,37 @@ func TestAlwaysReplay(t *testing.T) {
 			t.Fatal("gateway was not entered")
 		}
 	}
+	t.Run("message survives failed recall", func(t *testing.T) {
+		_, err := client.Submit(t.Context(), "recall", SubmitRequest{MessageID: "recall-failure", Text: "keep this prompt", AttachmentIDs: []string{"example-attachment"}})
+		require.NoError(t, err)
+		require.Equal(t, "failed", waitTurn(t, "recall-failure").Status)
+		store.mu.Lock()
+		events := slices.Clone(store.history["recall"])
+		store.mu.Unlock()
+		require.Len(t, events, 1)
+		require.JSONEq(t, `{"type":"user_message","content":"keep this prompt","attachments":[{"id":"example-attachment"}],"run_id":"recall-failure"}`, string(events[0].Event))
+	})
+	t.Run("retention retries after settlement", func(t *testing.T) {
+		submit(t, "retention-chat", "retention", "", false)
+		require.Equal(t, "completed", waitTurn(t, "retention").Status)
+		require.Eventually(t, func() bool { return retentionAttempts.Load() == 2 }, 10*time.Second, 20*time.Millisecond)
+	})
+	t.Run("child execution deadlines", func(t *testing.T) {
+		for _, id := range []string{"deadline-sync", "deadline-async"} {
+			submit(t, id, id, "", false)
+			require.Equal(t, "completed", waitTurn(t, id).Status)
+			require.Eventually(t, func() bool {
+				store.mu.Lock()
+				defer store.mu.Unlock()
+				return store.results[id+"-child"].Status == "timed_out"
+			}, 5*time.Second, 20*time.Millisecond)
+			require.Eventually(t, func() bool {
+				state, err := client.State(t.Context(), id+"-child")
+				return err == nil && state.ActiveTurnID == ""
+			}, 5*time.Second, 20*time.Millisecond)
+		}
+	})
+
 	t.Run("multi-step hot state and cold hydration", func(t *testing.T) {
 		submit(t, "hot", "multi", "", false)
 		require.Equal(t, "completed", waitTurn(t, "multi").Status)
@@ -632,9 +722,19 @@ func TestLiveSnapshot(t *testing.T) {
 	}
 }
 
+type templateRecorder struct {
+	*subtest.MockManager
+	spec substrate.TemplateSpec
+}
+
+func (m *templateRecorder) EnsureActorTemplate(ctx context.Context, spec substrate.TemplateSpec) (string, error) {
+	m.spec = spec
+	return m.MockManager.EnsureActorTemplate(ctx, spec)
+}
+
 func TestSandboxProfileEgress(t *testing.T) {
 	ctx := t.Context()
-	mock := subtest.NewMockManager()
+	mock := &templateRecorder{MockManager: subtest.NewMockManager()}
 	t.Cleanup(func() { require.NoError(t, mock.Close()) })
 	const space = "sandbox-test"
 	require.NoError(t, mock.EnsureAtespace(ctx, space))
@@ -646,6 +746,7 @@ func TestSandboxProfileEgress(t *testing.T) {
 	airGapped, err := manager.Ensure(ctx, in, SandboxRef{})
 	require.NoError(t, err)
 	require.Empty(t, mock.EgressPolicy(space, airGapped.ActorName).Rules)
+	require.False(t, mock.spec.IncludeMITMTrustBundle)
 
 	in.EgressProfile = runtime.EgressProfileConfig{
 		HTTPSAllowlist: []string{"api.example.test", "*.examples.test"},
@@ -653,6 +754,7 @@ func TestSandboxProfileEgress(t *testing.T) {
 	}
 	allowed, err := manager.Ensure(ctx, in, airGapped)
 	require.NoError(t, err)
+	require.True(t, mock.spec.IncludeMITMTrustBundle)
 	require.NotEqual(t, airGapped.ActorUID, allowed.ActorUID)
 	require.NotEqual(t, airGapped.EgressHash, allowed.EgressHash)
 	rules := mock.EgressPolicy(space, allowed.ActorName).Rules
@@ -665,4 +767,8 @@ func TestSandboxProfileEgress(t *testing.T) {
 	same, err := manager.Ensure(ctx, in, allowed)
 	require.NoError(t, err)
 	require.Equal(t, allowed, same)
+
+	_, err = manager.Ensure(ctx, TurnInput{EgressProfile: runtime.EgressProfileConfig{IncludeMITMCert: true}}, SandboxRef{})
+	require.NoError(t, err)
+	require.True(t, mock.spec.IncludeMITMTrustBundle)
 }

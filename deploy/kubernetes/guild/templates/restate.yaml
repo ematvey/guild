@@ -111,6 +111,12 @@ spec:
                   optional: true
                   {{- end }}
             {{- end }}
+            {{- with .Values.titleModel }}
+            - name: GUILD_TITLE_MODEL_URL
+              value: {{ required "titleModel.url is required" .url | quote }}
+            - name: GUILD_TITLE_MODEL
+              value: {{ required "titleModel.model is required" .model | quote }}
+            {{- end }}
             - name: GUILD_GATEWAY_URL
               {{- if .Values.gateway.enabled }}
               value: {{ printf "http://guild-gateway.%s.svc.cluster.local:8081" .Release.Namespace | quote }}

@@ -134,6 +134,8 @@
     "call_id": "call-4",
     "name": "execute",
     "arguments": "{\"command\":\"rm -rf build\"}",
+    "subagent_run_id": "00000000-0000-4000-8000-000000000001",
+    "child_chat_id": "00000000-0000-4000-8000-000000000002",
     "judge": {
       "approve": false,
       "reason": "destructive command",

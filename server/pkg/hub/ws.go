@@ -427,6 +427,7 @@ func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, sink *So
 				return
 			}
 		case <-ctx.Done():
+			flush()
 			return
 		}
 	}

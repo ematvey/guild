@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
@@ -46,24 +47,28 @@ func (c Config) defaults() Config {
 }
 
 type SubmitRequest struct {
-	MessageID      string                 `json:"message_id"`
-	OrgID          string                 `json:"org_id"`
-	UserID         string                 `json:"user_id"`
-	ChatID         string                 `json:"chat_id"`
-	Text           string                 `json:"text"`
-	Metadata       map[string]string      `json:"metadata,omitempty"`
-	AttachmentIDs  []string               `json:"attachment_ids,omitempty"`
-	Mode           string                 `json:"mode,omitempty"`
-	ProfileID      *string                `json:"profile_id,omitempty"`
-	ProjectID      *string                `json:"project_id,omitempty"`
-	Unattended     bool                   `json:"unattended,omitempty"`
-	Ephemeral      bool                   `json:"ephemeral,omitempty"`
-	Kind           string                 `json:"kind,omitempty"`
-	DeliveryChatID string                 `json:"delivery_chat_id,omitempty"`
-	ParentChatID   string                 `json:"parent_chat_id,omitempty"`
-	SubagentID     string                 `json:"subagent_id,omitempty"`
-	Principal      *runtime.PrincipalInfo `json:"principal,omitempty"`
-	Depth          int                    `json:"depth,omitempty"`
+	MessageID            string                 `json:"message_id"`
+	OrgID                string                 `json:"org_id"`
+	UserID               string                 `json:"user_id"`
+	ChatID               string                 `json:"chat_id"`
+	Text                 string                 `json:"text"`
+	Metadata             map[string]string      `json:"metadata,omitempty"`
+	AttachmentIDs        []string               `json:"attachment_ids,omitempty"`
+	Mode                 string                 `json:"mode,omitempty"`
+	ProfileID            *string                `json:"profile_id,omitempty"`
+	ProjectID            *string                `json:"project_id,omitempty"`
+	Unattended           bool                   `json:"unattended,omitempty"`
+	Ephemeral            bool                   `json:"ephemeral,omitempty"`
+	Kind                 string                 `json:"kind,omitempty"`
+	DeliveryChatID       string                 `json:"delivery_chat_id,omitempty"`
+	ParentChatID         string                 `json:"parent_chat_id,omitempty"`
+	SubagentID           string                 `json:"subagent_id,omitempty"`
+	Principal            *runtime.PrincipalInfo `json:"principal,omitempty"`
+	ParentUnattended     bool                   `json:"parent_unattended,omitempty"`
+	ApprovalChatID       string                 `json:"approval_chat_id,omitempty"`
+	SubagentApprovalMode string                 `json:"subagent_approval_mode,omitempty"`
+	TimeoutSeconds       int                    `json:"timeout_seconds,omitempty"`
+	Depth                int                    `json:"depth,omitempty"`
 }
 
 type TurnInput struct {
@@ -155,26 +160,32 @@ type SubagentDelivery struct {
 	Parent SubmitRequest `json:"parent"`
 }
 type TurnSettings struct {
-	EgressProfile   runtime.EgressProfileConfig
-	Principal       *runtime.PrincipalInfo
-	MaxOutputTokens int
-	Model           string
-	Protocol        agentloop.LLMProtocol
-	ContextLimit    int64
-	SystemPrompt    string
-	Sections        agentloop.PromptSections
-	Tools           []agentloop.ToolDef
-	Policy          agentloop.ToolPolicy
-	Approval        agentloop.ApprovalModes
+	ApprovalPolicyPrompt string
+	EgressProfile        runtime.EgressProfileConfig
+	Principal            *runtime.PrincipalInfo
+	MaxOutputTokens      int
+	Model                string
+	Protocol             agentloop.LLMProtocol
+	ContextLimit         int64
+	SystemPrompt         string
+	Sections             agentloop.PromptSections
+	Tools                []agentloop.ToolDef
+	Policy               agentloop.ToolPolicy
+	Approval             agentloop.ApprovalModes
 }
 
 type Event struct {
-	RunID          string
-	RequestEventID string
-	CompactionTail []agentloop.ModelMessage
-	ID             string
-	Type           string
-	Payload        map[string]any
+	ApprovalSubagentID string
+	RunID              string
+	RequestEventID     string
+	CompactionTail     []agentloop.ModelMessage
+	ID                 string
+	Type               string
+	Payload            map[string]any
+}
+
+type ThreadTitleStore interface {
+	NameThread(context.Context, SubmitRequest, func(context.Context, string) string) error
 }
 
 type Store interface {
@@ -292,6 +303,7 @@ type Deps struct {
 	Hooks              *agentloop.HookRunner
 	GatewayKey         string
 	ApprovalJudgeModel string
+	TitleModel         *config.TitleModelConfig
 	Telemetry          Telemetry
 	Push               PushNotifier
 }

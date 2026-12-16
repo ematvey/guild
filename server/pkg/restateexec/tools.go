@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/restatedev/sdk-go"
 
@@ -14,7 +15,10 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-type childInvocation struct{ chat, turn string }
+type childInvocation struct {
+	chat, turn string
+	timeout    time.Duration
+}
 type invocationFuture interface {
 	restate.Future
 	Response() (TurnResult, restate.TerminalError)
@@ -24,6 +28,11 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 	outcomes := make([]agentloop.ToolResult, len(calls))
 	pending := make(map[restate.Future]int)
 	var futures []restate.Future
+	type childDeadline struct {
+		future invocationFuture
+		child  childInvocation
+	}
+	deadlines := make(map[restate.Future]childDeadline)
 	for i, call := range calls {
 		stopped, stopErr := stop.Peek()
 		if stopErr != nil || stopped {
@@ -40,13 +49,19 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		if future != nil {
 			pending[future] = i
 			futures = append(futures, future)
+			child := (*children)[len(*children)-1]
+			timeout := child.timeout
+			if timeout <= 0 {
+				timeout = w.cfg.InteractionTimeout
+			}
+			timer := restate.After(ctx, timeout)
+			deadlines[timer] = childDeadline{future, child}
+			futures = append(futures, timer)
 		}
 	}
-	if len(futures) > 0 {
-		timer := restate.After(ctx, w.cfg.InteractionTimeout)
-		remaining := len(futures)
-		for future, err := range restate.Wait(ctx, append(futures, stop, timer)...) {
-			if err != nil || future == stop || future == timer {
+	if len(pending) > 0 {
+		for future, err := range restate.Wait(ctx, append(futures, stop)...) {
+			if err != nil || future == stop {
 				for _, f := range futures {
 					if index, ok := pending[f]; ok {
 						outcomes[index] = toolError("subagent wait interrupted")
@@ -57,17 +72,27 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 				}
 				break
 			}
-			index := pending[future]
-			child, err := future.(invocationFuture).Response()
-			outcomes[index] = agentloop.ToolResult{Content: child.Text, IsError: child.Status != "completed"}
-			if err != nil {
-				outcomes[index] = toolError(err.Error())
-			} else if child.Error != "" {
-				outcomes[index] = toolError(child.Error)
+			if deadline, ok := deadlines[future]; ok {
+				if index, waiting := pending[deadline.future]; waiting {
+					outcomes[index] = toolError("subagent execution timed out")
+					restate.ObjectSend(ctx, chatService, deadline.child.chat, "TimeoutTurn").Send(deadline.child.turn)
+					delete(pending, deadline.future)
+				}
+			} else {
+				index := pending[future]
+				if _, waiting := pending[future]; !waiting {
+					continue
+				}
+				child, err := future.(invocationFuture).Response()
+				outcomes[index] = agentloop.ToolResult{Content: child.Text, IsError: child.Status != "completed"}
+				if err != nil {
+					outcomes[index] = toolError(err.Error())
+				} else if child.Error != "" {
+					outcomes[index] = toolError(child.Error)
+				}
+				delete(pending, future)
 			}
-			delete(pending, future)
-			remaining--
-			if remaining == 0 {
+			if len(pending) == 0 {
 				break
 			}
 		}
@@ -189,7 +214,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		if err != nil {
 			return empty, nil, err
 		}
-		*children = append(*children, childInvocation{child.ChatID, child.MessageID})
+		*children = append(*children, childInvocation{child.ChatID, child.MessageID, time.Duration(child.TimeoutSeconds) * time.Second})
 		if _, err := restate.Object[restate.Void](ctx, chatService, in.ChatID, "TrackChild").Request(child); err != nil {
 			return empty, nil, err
 		}
@@ -281,12 +306,19 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	if err != nil {
 		return false, err
 	}
-	if err := w.deps.events(ctx, in.ChatID, "persist-approval-request", Event{ID: id, Type: "approval_request", RunID: in.MessageID,
-		Payload: map[string]any{"type": "approval_request", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments, "args_hash": argsHash}}); err != nil {
-		return false, err
-	}
-	decision := ApprovalDecision{CallID: call.ID}
 	mode := settings.Approval.EffectiveMode(call.Name)
+	if in.Unattended {
+		switch in.SubagentApprovalMode {
+		case "auto_deny":
+			mode = "deny"
+		case "judge_or_deny":
+			mode = "approve_for_me"
+		}
+	}
+	waitForMember := !in.Unattended && mode != "deny" && mode != "never" &&
+		(forceHuman || (mode != "full_access" && mode != "allow"))
+
+	var decision ApprovalDecision
 	if !forceHuman && (mode == "full_access" || mode == "allow") {
 		decision.Approved = true
 	}
@@ -299,19 +331,31 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 			req := agentloop.LLMStepRequest{Model: w.deps.ApprovalJudgeModel, Protocol: agentloop.OpenAIChat, ChatID: in.ChatID, TurnID: in.MessageID}
 			outcome, err := agentloop.JudgeToolApproval(rc, func(ctx context.Context, step agentloop.LLMStepRequest) (agentloop.LLMStepResult, error) {
 				return w.deps.llm(in.SubmitRequest).Step(ctx, step, auth, nil, nil)
-			}, req, call.Name, call.Arguments, "")
+			}, req, call.Name, call.Arguments, settings.ApprovalPolicyPrompt)
 			return outcome, terminal(err)
 		}, restate.WithName("judge-tool-approval"), restate.WithMaxRetryAttempts(3))
 		if verdict != nil {
 			decision.Approved = verdict.Approve
 		}
 	}
-	if !decision.Approved && !in.Unattended && mode != "deny" && mode != "never" {
-		future := restate.Promise[ApprovalDecision](ctx, "approval:"+call.ID)
+	chat, callID, subagentID := in.ChatID, call.ID, ""
+	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments, "args_hash": argsHash}
+	if !decision.Approved && waitForMember && in.SubagentID != "" && in.ApprovalChatID != "" {
+		chat, callID, subagentID = in.ApprovalChatID, id, in.SubagentID
+		payload["subagent_run_id"], payload["child_chat_id"] = in.SubagentID, in.ChatID
+	}
+	payload["call_id"] = callID
+	if err := w.deps.events(ctx, chat, "persist-approval-request", Event{ID: id, Type: "approval_request", RunID: in.MessageID,
+		ApprovalSubagentID: subagentID, Payload: payload}); err != nil {
+		return false, err
+	}
+	decision.CallID = callID
+	if !decision.Approved && waitForMember {
+		future := restate.Promise[ApprovalDecision](ctx, "approval:"+callID)
 		decision, _ = waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
 	}
-	return decision.Approved, w.deps.events(ctx, in.ChatID, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + in.ChatID + ":" + call.ID), Type: "approval_decision", RequestEventID: id,
-		Payload: map[string]any{"type": "approval_decision", "call_id": call.ID, "approved": decision.Approved}})
+	return decision.Approved, w.deps.events(ctx, chat, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
+		ApprovalSubagentID: subagentID, Payload: map[string]any{"type": "approval_decision", "call_id": callID, "approved": decision.Approved}})
 }
 
 var askUserTool = toolDefinition("ask_user", "Ask the member for input.", `{

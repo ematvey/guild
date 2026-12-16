@@ -44,8 +44,10 @@ type SubstrateSandboxManager struct {
 }
 
 func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, current SandboxRef) (SandboxRef, error) {
-	space := m.Template.Atespace
-	template, err := m.Manager.EnsureActorTemplate(ctx, m.Template)
+	spec := m.Template
+	spec.IncludeMITMTrustBundle = in.EgressProfile.IncludeMITMCert || len(in.EgressProfile.HTTPSAllowlist) > 0
+	space := spec.Atespace
+	template, err := m.Manager.EnsureActorTemplate(ctx, spec)
 	if err != nil {
 		return SandboxRef{}, err
 	}

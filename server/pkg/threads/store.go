@@ -343,7 +343,10 @@ func (s *Store) SetGeneratedTitle(ctx context.Context, orgID, chatID, title stri
 		}
 		updated = true
 		_, _ = tx.Exec(ctx, `UPDATE agent_threads SET title = $2 WHERE chat_id = $1 AND NOT title_locked`, chatID, title)
-		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"})
+		if err := notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"}); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_chats", chatID)
 	})
 	return updated, err
 }
@@ -1816,6 +1819,13 @@ func (s *Store) SettleApproval(ctx context.Context, chatID, callID string, build
 		if err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE dispatch_approvals da SET approved=$3
+			WHERE da.consumed_at IS NULL AND da.request_event_id=(SELECT id FROM thread_events
+				WHERE chat_id=$1 AND type='approval_request'
+				AND payload->>'call_id'=$2 ORDER BY seq DESC LIMIT 1)`, chatID, callID, dec.Approved && !dec.Expired); err != nil {
+			return err
+		}
+
 		result = dec
 		appended = ins
 		return nil
