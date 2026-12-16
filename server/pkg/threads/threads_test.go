@@ -1120,6 +1120,119 @@ func TestCompactionAckContractAndStatusLookup(t *testing.T) {
 	}
 }
 
+// TestChatResponsesReturnPinnedAt verifies that pinning a chat returns pinned_at
+// as an RFC3339 timestamp on PATCH and GET list responses, and that unpinning
+// removes pinned_at. The legacy boolean "pinned" field must not appear.
+func TestChatResponsesReturnPinnedAt(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, nil, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	do := func(method, path, body string) (int, []byte) {
+		t.Helper()
+		var reader *bytes.Reader
+		if body == "" {
+			reader = bytes.NewReader(nil)
+		} else {
+			reader = bytes.NewReader([]byte(body))
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(method, path, reader))
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	patchPinned := func(pinned bool) map[string]any {
+		t.Helper()
+		body := `{"pinned":` + map[bool]string{true: "true", false: "false"}[pinned] + `}`
+		code, raw := do(http.MethodPatch, "/api/v1/threads/"+chat.ID, body)
+		if code != http.StatusOK {
+			t.Fatalf("PATCH pinned=%v: status=%d body=%s", pinned, code, raw)
+		}
+		var row map[string]any
+		if err := json.Unmarshal(raw, &row); err != nil {
+			t.Fatalf("decode PATCH response: %v", err)
+		}
+		if _, has := row["pinned"]; has {
+			t.Fatalf("PATCH response must not contain legacy pinned field: %s", raw)
+		}
+		return row
+	}
+
+	row := patchPinned(true)
+	pinnedAt, ok := row["pinned_at"].(string)
+	if !ok || pinnedAt == "" {
+		t.Fatalf("PATCH pinned=true must return pinned_at string, got %s", row["pinned_at"])
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, pinnedAt)
+	if err != nil {
+		t.Fatalf("pinned_at is not RFC3339: %q: %v", pinnedAt, err)
+	}
+	if parsed.IsZero() {
+		t.Fatalf("pinned_at must be non-zero")
+	}
+
+	code, raw := do(http.MethodGet, "/api/v1/threads", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET threads: status=%d body=%s", code, raw)
+	}
+	var listBody struct {
+		Chats []map[string]any `json:"chats"`
+	}
+	if err := json.Unmarshal(raw, &listBody); err != nil {
+		t.Fatalf("decode GET threads: %v", err)
+	}
+	found := false
+	for _, item := range listBody.Chats {
+		if item["id"] != chat.ID {
+			continue
+		}
+		found = true
+		if item["pinned_at"] != pinnedAt {
+			t.Fatalf("list pinned_at=%v, want %q", item["pinned_at"], pinnedAt)
+		}
+		if _, has := item["pinned"]; has {
+			t.Fatalf("list row must not contain legacy pinned field: %s", raw)
+		}
+	}
+	if !found {
+		t.Fatalf("pinned chat missing from GET /api/v1/threads: %s", raw)
+	}
+
+	row = patchPinned(false)
+	if v, has := row["pinned_at"]; has && v != nil {
+		t.Fatalf("PATCH pinned=false must omit or null pinned_at, got %v", v)
+	}
+
+	code, raw = do(http.MethodGet, "/api/v1/threads", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET threads after unpin: status=%d body=%s", code, raw)
+	}
+	listBody.Chats = nil
+	if err := json.Unmarshal(raw, &listBody); err != nil {
+		t.Fatalf("decode GET threads after unpin: %v", err)
+	}
+	for _, item := range listBody.Chats {
+		if item["id"] == chat.ID {
+			if v, has := item["pinned_at"]; has && v != nil {
+				t.Fatalf("list after unpin must omit or null pinned_at, got %v", v)
+			}
+		}
+	}
+}
+
 // TestUnifiedSidebarPinOrderIncludesProjects verifies that ReorderPin orders pinned
 // chats and pinned projects in one shared pin_rank space, updates both tables atomically,
 // and emits guild_workspace with parts ["chats", "projects"].
