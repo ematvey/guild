@@ -23,10 +23,12 @@ import (
 
 const (
 	oauthStateVersion       = "v1."
+	oauthStartVersion       = "h1."
 	oauthStateTTL           = 10 * time.Minute
 	oauthStateClockSkew     = 10 * time.Second
 	OAuthBrowserNonceCookie = "guild_oauth_nonce"
 	oauthCallbackPath       = "/oauth/mcp/callback"
+	oauthStartPath          = "/oauth/mcp/start"
 )
 
 // MemberOAuthBundle is stored AES-256-GCM encrypted in member_integration_connections.oauth_enc.
@@ -46,19 +48,31 @@ type MemberOAuthBundle struct {
 // Static OAuth client secrets are never stored in pendingOAuthState; they are loaded from
 // the gateway Store during CompleteOAuth.
 type pendingOAuthState struct {
-	OrgID           string `json:"org_id"`
-	UserID          string `json:"user_id"`
-	IntegrationName string `json:"integration_name"`
-	CodeVerifier    string `json:"code_verifier"`
-	ClientID        string `json:"client_id"`
-	StaticClient    bool   `json:"static_client,omitempty"`
-	DCRClientSecret string `json:"dcr_client_secret,omitempty"`
-	TokenURL        string `json:"token_url"`
-	Resource        string `json:"resource,omitempty"`
+	OrgID            string `json:"org_id"`
+	UserID           string `json:"user_id"`
+	IntegrationName  string `json:"integration_name"`
+	CodeVerifier     string `json:"code_verifier"`
+	ClientID         string `json:"client_id"`
+	StaticClient     bool   `json:"static_client,omitempty"`
+	DCRClientSecret  string `json:"dcr_client_secret,omitempty"`
+	TokenURL         string `json:"token_url"`
+	Resource         string `json:"resource,omitempty"`
 	RedirectURI      string `json:"redirect_uri"`
 	ReturnTo         string `json:"return_to,omitempty"`
 	BrowserNonceHash string `json:"browser_nonce_hash,omitempty"`
 	Exp              int64  `json:"exp"`
+}
+
+// browserStartState is encrypted into the handoff URL opened in the external browser.
+// The browser must enter the user code shown in Guild before it receives the nonce cookie
+// and continues to the provider authorization URL.
+type browserStartState struct {
+	AuthorizeURL    string `json:"authorize_url"`
+	BrowserNonce    string `json:"browser_nonce"`
+	UserCodeHash    string `json:"user_code_hash"`
+	IntegrationName string `json:"integration_name,omitempty"`
+	UserEmail       string `json:"user_email,omitempty"`
+	Exp             int64  `json:"exp"`
 }
 
 // OAuthManager coordinates per-user OAuth 2.1 (PKCE + DCR or Static OAuth) and token refresh.
@@ -168,6 +182,77 @@ func (m *OAuthManager) callbackURL(reqOrigin string) string {
 	return base + "/oauth/mcp/callback"
 }
 
+func (m *OAuthManager) encryptBrowserStart(st browserStartState) (string, error) {
+	key, err := m.stateEncryptionKey()
+	if err != nil {
+		return "", err
+	}
+	rawJSON, err := json.Marshal(st)
+	if err != nil {
+		return "", err
+	}
+	hexCT, err := crypto.EncryptSecret(key, string(rawJSON))
+	if err != nil {
+		return "", err
+	}
+	ctBytes, err := hex.DecodeString(hexCT)
+	if err != nil {
+		return "", err
+	}
+	return oauthStartVersion + crypto.Base64URLEncode(ctBytes), nil
+}
+
+// BrowserStartURL returns a public URL for the external browser. The browser shows a user-code
+// confirmation page and only then sets the browser-bound nonce cookie and redirects to authorizeURL.
+func (m *OAuthManager) BrowserStartURL(reqOrigin, authorizeURL, browserNonce, userCodeHash, integrationName, userEmail string) (string, error) {
+	base := m.publicBase
+	if base == "" {
+		base = strings.TrimRight(reqOrigin, "/")
+	}
+	token, err := m.encryptBrowserStart(browserStartState{
+		AuthorizeURL:    authorizeURL,
+		BrowserNonce:    browserNonce,
+		UserCodeHash:    userCodeHash,
+		IntegrationName: integrationName,
+		UserEmail:       userEmail,
+		Exp:             m.nowTime().Add(oauthStateTTL).Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	return base + oauthStartPath + "?token=" + url.QueryEscape(token), nil
+}
+
+// decryptBrowserStart decrypts a browser start token.
+func (m *OAuthManager) decryptBrowserStart(token string) (*browserStartState, error) {
+	if !strings.HasPrefix(token, oauthStartVersion) {
+		return nil, errors.New("invalid OAuth start token format")
+	}
+	key, err := m.stateEncryptionKey()
+	if err != nil {
+		return nil, err
+	}
+	ctBytes, err := crypto.Base64URLDecode(strings.TrimPrefix(token, oauthStartVersion))
+	if err != nil {
+		return nil, errors.New("invalid OAuth start token encoding")
+	}
+	plain, err := crypto.DecryptSecret(key, hex.EncodeToString(ctBytes))
+	if err != nil {
+		return nil, errors.New("invalid OAuth start token")
+	}
+	var st browserStartState
+	if err := json.Unmarshal([]byte(plain), &st); err != nil {
+		return nil, errors.New("invalid OAuth start token payload")
+	}
+	if st.Exp <= 0 || m.nowTime().After(time.Unix(st.Exp, 0).Add(oauthStateClockSkew)) {
+		return nil, errors.New("expired OAuth start token")
+	}
+	if st.AuthorizeURL == "" || st.BrowserNonce == "" || st.UserCodeHash == "" {
+		return nil, errors.New("incomplete OAuth start token")
+	}
+	return &st, nil
+}
+
 func randomURLToken(nBytes int) string {
 	buf := make([]byte, nBytes)
 	_, _ = rand.Read(buf)
@@ -182,6 +267,30 @@ func pkceChallenge(verifier string) string {
 func hashOAuthNonce(nonce string) string {
 	sum := sha256.Sum256([]byte(nonce))
 	return hex.EncodeToString(sum[:])
+}
+
+const oauthUserCodeAlphabet = "ABCDEFGH" + "JKLMNPQR" + "STUVWXYZ" + "23456789"
+
+func normalizeOAuthUserCode(code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	code = strings.NewReplacer("-", "", " ", "", "_", "").Replace(code)
+	return code
+}
+
+func newOAuthUserCode() (code, hash string, err error) {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	var b strings.Builder
+	for i, v := range buf {
+		if i == 4 {
+			b.WriteByte('-')
+		}
+		b.WriteByte(oauthUserCodeAlphabet[int(v)%len(oauthUserCodeAlphabet)])
+	}
+	code = b.String()
+	return code, hashOAuthNonce(normalizeOAuthUserCode(code)), nil
 }
 
 // StartOAuth begins an OAuth 2.1 PKCE authorization flow (Static OAuth or Dynamic Client Registration)

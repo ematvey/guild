@@ -167,12 +167,21 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   const [showManual, setShowManual] = useState(false);
   const [token, setToken] = useState("");
   const [accountLabel, setAccountLabel] = useState("");
+  const [handoff, setHandoff] = useState<{ code: string; browserUrl: string } | null>(null);
 
   const startSignIn = async () => {
     setBusy(true);
     try {
-      const { authorize_url } = await startConnectionOAuth(conn.integration, "/connections");
-      window.location.assign(authorize_url);
+      const { authorize_url, browser_start_url, user_code } = await startConnectionOAuth(
+        conn.integration,
+        "/connections",
+      );
+      const browserUrl = browser_start_url ?? authorize_url;
+      openExternal(browserUrl, { link: true });
+      if (user_code) {
+        setHandoff({ code: user_code, browserUrl });
+      }
+      setBusy(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -223,85 +232,110 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   ].filter(Boolean);
 
   return (
-    <li className="py-3.5">
-      <div className="flex items-start gap-3">
-        <IntegrationIcon conn={conn} />
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-medium text-foreground">{conn.label}</span>
-              <StatusIndicator conn={conn} />
-            </div>
-            {personalCapable && (
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                {isPersonalTokenOnly ? (
-                  <Button
-                    size="sm"
-                    variant={conn.status === "connected" ? "outline" : "default"}
-                    className="h-7 px-2.5 text-xs"
-                    disabled={busy}
-                    onClick={() => setShowManual((v) => !v)}
-                  >
-                    <KeyRound className="size-3" />
-                    {conn.status === "connected" ? "Update token" : "Add token"}
-                  </Button>
-                ) : conn.oauth_configured ? (
-                  <Button
-                    size="sm"
-                    variant={conn.status === "connected" ? "outline" : "default"}
-                    className="h-7 px-2.5 text-xs"
-                    disabled={busy}
-                    onClick={() => void startSignIn()}
-                  >
-                    <ExternalLink className="size-3" />
-                    {conn.status === "connected" ? "Reconnect" : "Connect"}
-                  </Button>
-                ) : (
-                  <span className="text-xs text-muted-foreground">Waiting for admin setup</span>
-                )}
-                {conn.status === "connected" && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                    disabled={busy}
-                    onClick={() => void disconnect()}
-                  >
-                    <Unplug className="size-3" /> Disconnect
-                  </Button>
-                )}
+    <>
+      <li className="py-3.5">
+        <div className="flex items-start gap-3">
+          <IntegrationIcon conn={conn} />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="truncate font-medium text-foreground">{conn.label}</span>
+                <StatusIndicator conn={conn} />
               </div>
+              {personalCapable && (
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  {isPersonalTokenOnly ? (
+                    <Button
+                      size="sm"
+                      variant={conn.status === "connected" ? "outline" : "default"}
+                      className="h-7 px-2.5 text-xs"
+                      disabled={busy}
+                      onClick={() => setShowManual((v) => !v)}
+                    >
+                      <KeyRound className="size-3" />
+                      {conn.status === "connected" ? "Update token" : "Add token"}
+                    </Button>
+                  ) : conn.oauth_configured ? (
+                    <Button
+                      size="sm"
+                      variant={conn.status === "connected" ? "outline" : "default"}
+                      className="h-7 px-2.5 text-xs"
+                      disabled={busy}
+                      onClick={() => void startSignIn()}
+                    >
+                      <ExternalLink className="size-3" />
+                      {conn.status === "connected" ? "Reconnect" : "Connect"}
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Waiting for admin setup</span>
+                  )}
+                  {conn.status === "connected" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                      disabled={busy}
+                      onClick={() => void disconnect()}
+                    >
+                      <Unplug className="size-3" /> Disconnect
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+            {conn.description && <p className="text-sm text-muted-foreground">{conn.description}</p>}
+            <p className="text-xs text-muted-foreground/80">{metaParts.join(" · ")}</p>
+            {conn.last_error && (
+              <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+                <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
+              </p>
             )}
           </div>
-          {conn.description && <p className="text-sm text-muted-foreground">{conn.description}</p>}
-          <p className="text-xs text-muted-foreground/80">{metaParts.join(" · ")}</p>
-          {conn.last_error && (
-            <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
-            </p>
-          )}
         </div>
-      </div>
 
-      {showManual && (
-        <div className="mt-3 ml-11 grid gap-2 sm:grid-cols-3">
-          <Input
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="Personal access token"
-          />
-          <Input
-            value={accountLabel}
-            onChange={(e) => setAccountLabel(e.target.value)}
-            placeholder="Account label (optional)"
-          />
-          <Button size="sm" disabled={busy} onClick={() => void saveToken()}>
-            Save token
-          </Button>
-        </div>
-      )}
-    </li>
+        {showManual && (
+          <div className="mt-3 ml-11 grid gap-2 sm:grid-cols-3">
+            <Input
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="Personal access token"
+            />
+            <Input
+              value={accountLabel}
+              onChange={(e) => setAccountLabel(e.target.value)}
+              placeholder="Account label (optional)"
+            />
+            <Button size="sm" disabled={busy} onClick={() => void saveToken()}>
+              Save token
+            </Button>
+          </div>
+        )}
+      </li>
+      <Dialog open={handoff !== null} onOpenChange={(open) => !open && setHandoff(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Finish connecting {conn.label}</DialogTitle>
+            <DialogDescription>
+              Enter this code in the browser window to connect {conn.label} to your account.
+            </DialogDescription>
+          </DialogHeader>
+          {handoff && (
+            <div className="flex justify-center rounded-md border border-border bg-muted/40 px-4 py-5">
+              <span className="font-mono text-2xl font-semibold tracking-[0.2em]">{handoff.code}</span>
+            </div>
+          )}
+          <DialogFooter>
+            {handoff && (
+              <Button variant="outline" onClick={() => openExternal(handoff.browserUrl, { link: true })}>
+                Open browser again
+              </Button>
+            )}
+            <Button onClick={() => setHandoff(null)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

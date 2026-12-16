@@ -408,7 +408,9 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("oauth start: %v", err)
 	}
 	var startOut struct {
-		AuthorizeURL string `json:"authorize_url"`
+		AuthorizeURL    string `json:"authorize_url"`
+		BrowserStartURL string `json:"browser_start_url"`
+		UserCode        string `json:"user_code"`
 	}
 	if err := json.NewDecoder(startResp.Body).Decode(&startOut); err != nil {
 		t.Fatalf("decode start: %v", err)
@@ -432,8 +434,85 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("missing PKCE/state in %s", startOut.AuthorizeURL)
 	}
 
-	// Callback without the browser nonce cookie MUST be rejected with session_mismatch.
+	// Opening the handoff URL in a fresh external browser sets that browser's nonce cookie
+	// and redirects it to the provider authorization URL.
 	noRedirectClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if startOut.BrowserStartURL == "" {
+		t.Fatal("expected non-empty browser_start_url from oauth/start")
+	}
+	startURL, err := url.Parse(startOut.BrowserStartURL)
+	if err != nil {
+		t.Fatalf("parse browser_start_url: %v", err)
+	}
+	if startURL.Path != "/oauth/mcp/start" || startURL.Query().Get("token") == "" {
+		t.Fatalf("unexpected browser_start_url %q", startOut.BrowserStartURL)
+	}
+	if startOut.UserCode == "" || !strings.Contains(startOut.UserCode, "-") {
+		t.Fatalf("expected user_code from oauth/start, got %q", startOut.UserCode)
+	}
+	startPageResp, err := noRedirectClient.Get(gwSrv.URL + startURL.RequestURI())
+	if err != nil {
+		t.Fatalf("oauth browser start page: %v", err)
+	}
+	startPageBody, _ := io.ReadAll(startPageResp.Body)
+	startPageResp.Body.Close()
+	if startPageResp.StatusCode != http.StatusOK || !strings.Contains(string(startPageBody), `name="code"`) {
+		t.Fatalf("expected browser start code page, got status=%d body=%q", startPageResp.StatusCode, string(startPageBody))
+	}
+	for _, c := range startPageResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			t.Fatalf("browser start page must not set nonce cookie before code confirmation: %+v", c)
+		}
+	}
+
+	token := startURL.Query().Get("token")
+	postStart := func(code string) *http.Response {
+		t.Helper()
+		form := url.Values{"token": {token}, "code": {code}}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/oauth/mcp/start", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := noRedirectClient.Do(req)
+		if err != nil {
+			t.Fatalf("oauth browser start submit: %v", err)
+		}
+		return resp
+	}
+	wrongCodeResp := postStart("AAAA-AAAA")
+	wrongCodeResp.Body.Close()
+	if wrongCodeResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for wrong user code, got %d", wrongCodeResp.StatusCode)
+	}
+	for _, c := range wrongCodeResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			t.Fatalf("wrong user code must not set nonce cookie: %+v", c)
+		}
+	}
+
+	startBrowserResp := postStart(startOut.UserCode)
+	var browserNonceCookie *http.Cookie
+	for _, c := range startBrowserResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			browserNonceCookie = c
+		}
+	}
+	startBrowserResp.Body.Close()
+	if startBrowserResp.StatusCode != http.StatusFound || startBrowserResp.Header.Get("Location") != startOut.AuthorizeURL {
+		t.Fatalf("expected browser start redirect to authorize URL, got status=%d Location=%q", startBrowserResp.StatusCode, startBrowserResp.Header.Get("Location"))
+	}
+	if browserNonceCookie == nil || browserNonceCookie.Value == "" || !browserNonceCookie.HttpOnly || browserNonceCookie.Path != "/oauth/mcp/callback" {
+		t.Fatalf("expected external browser nonce cookie from oauth/start handoff, got %+v", browserNonceCookie)
+	}
+
+	badStartResp, err := noRedirectClient.Get(gwSrv.URL + "/oauth/mcp/start?token=invalid")
+	if err != nil {
+		t.Fatalf("invalid oauth browser start: %v", err)
+	}
+	badStartResp.Body.Close()
+	if !strings.Contains(badStartResp.Header.Get("Location"), "oauth_error=invalid_or_expired_start") {
+		t.Fatalf("expected invalid_or_expired_start redirect for bad handoff token, got Location=%q", badStartResp.Header.Get("Location"))
+	}
+
+	// Callback without the browser nonce cookie MUST be rejected with session_mismatch.
 	badCbResp, err := noRedirectClient.Get(gwSrv.URL + "/oauth/mcp/callback?code=auth-code-xyz&state=" + url.QueryEscape(state))
 	if err != nil {
 		t.Fatalf("oauth callback without cookie: %v", err)
@@ -445,7 +524,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 
 	// Callback WITH the initiating browser's nonce cookie succeeds and clears the cookie.
 	cbReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, gwSrv.URL+"/oauth/mcp/callback?code=auth-code-xyz&state="+url.QueryEscape(state), nil)
-	cbReq.AddCookie(oauthNonceCookie)
+	cbReq.AddCookie(browserNonceCookie)
 	cbResp, err := noRedirectClient.Do(cbReq)
 	if err != nil {
 		t.Fatalf("oauth callback: %v", err)
@@ -2757,10 +2836,10 @@ func TestLLMGatewayCrossProtocolRouteFieldsAndTokenMetrics(t *testing.T) {
 				{"type": "tool_use", "id": "toolu_a2", "name": "fetch", "input": map[string]any{"url": "https://b.test"}},
 			},
 			"usage": map[string]any{
-				"input_tokens":               150,
-				"cache_read_input_tokens":    30,
+				"input_tokens":                150,
+				"cache_read_input_tokens":     30,
 				"cache_creation_input_tokens": 10,
-				"output_tokens":              40,
+				"output_tokens":               40,
 			},
 		})
 	}))
