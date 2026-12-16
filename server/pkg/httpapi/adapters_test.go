@@ -556,6 +556,95 @@ func TestAppApprovalReceiptBoundToActiveTask(t *testing.T) {
 	}
 }
 
+func TestRoutineTaskRunnerSchedulerShutdownLeavesTurnRunning(t *testing.T) {
+	t.Parallel()
+
+	const cmdID = "01960000-0000-7000-8000-000000000099"
+	taskID := "task-routine-shutdown-1"
+
+	firstErrSeen := make(chan struct{})
+	var stopCalls atomic.Int32
+	var withdrawCalls atomic.Int32
+	var firstCall atomic.Bool
+
+	runner := &routineTaskRunner{
+		pollInterval:    2 * time.Second,
+		maxErrorBackoff: 5 * time.Second,
+		stopGrace:       2 * time.Second,
+		submitFn: func(_ context.Context, _, _, chatID string, _ threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
+			return &threads.TurnCommand{
+				ID:           cmdID,
+				ChatID:       chatID,
+				Status:       "running",
+				KagentTaskID: &taskID,
+			}, nil
+		},
+		getCommandFn: func(_ context.Context, commandID, chatID string) (*threads.TurnCommand, error) {
+			if firstCall.CompareAndSwap(false, true) {
+				close(firstErrSeen)
+				return nil, errors.New("pg: transient outage")
+			}
+			return &threads.TurnCommand{
+				ID:           commandID,
+				ChatID:       chatID,
+				Status:       "running",
+				KagentTaskID: &taskID,
+			}, nil
+		},
+		withdrawFn: func(_ context.Context, _, _ string) error {
+			withdrawCalls.Add(1)
+			return nil
+		},
+		stopFn: func(_ context.Context, _, _, _ string) error {
+			stopCalls.Add(1)
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	type outcome struct {
+		res routines.TaskResult
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := runner.RunRoutineTask(ctx, routines.TaskRequest{
+			OrgID:          "org-1",
+			UserID:         "user-1",
+			RoutineID:      "routine-1",
+			OccurrenceID:   cmdID,
+			DeliveryChatID: "chat-1",
+			Prompt:         "Long running routine",
+		})
+		done <- outcome{res: res, err: err}
+	}()
+
+	select {
+	case <-firstErrSeen:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for first status read")
+	}
+
+	cancel(routines.ErrSchedulerShutdown)
+
+	select {
+	case out := <-done:
+		if !errors.Is(out.err, routines.ErrSchedulerShutdown) {
+			t.Fatalf("expected scheduler shutdown error, got %v", out.err)
+		}
+		if out.res.RunID != cmdID || out.res.TaskID != taskID {
+			t.Fatalf("unexpected task result: %+v", out.res)
+		}
+		if stopCalls.Load() != 0 || withdrawCalls.Load() != 0 {
+			t.Fatalf("expected no stop/withdraw on scheduler shutdown, got stop=%d withdraw=%d", stopCalls.Load(), withdrawCalls.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("RunRoutineTask did not exit promptly on scheduler shutdown")
+	}
+}
+
 func TestRoutineTaskRunnerWatchRoutineTaskNeverResubmitsAndStopsOnDeadline(t *testing.T) {
 	t.Parallel()
 

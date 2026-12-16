@@ -784,6 +784,12 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 		}
 	}
 
+	// Scheduler shutdown is a handoff, not a failed Routine run. Stop watching
+	// without stopping the Turn; the next server resumes it from the journal.
+	if errors.Is(context.Cause(ctx), routines.ErrSchedulerShutdown) {
+		return routines.TaskResult{TaskID: lastTaskID, RunID: cmd.ID}, routines.ErrSchedulerShutdown
+	}
+
 	// Execution context expired or was cancelled: stop the submitted Turn and await
 	// terminal settlement before returning so it never continues running unattended.
 	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), stopGrace)

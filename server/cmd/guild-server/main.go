@@ -113,10 +113,14 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	srvDone := make(chan error, 1)
+	go func() {
+		srvDone <- srv.Shutdown(shutdownCtx)
+	}()
+	app.Shutdown(shutdownCtx)
+	if err := <-srvDone; err != nil {
 		logger.Warn("graceful http shutdown failed", "err", err)
 	}
-	app.Close(shutdownCtx)
 	logger.Info("guild-server stopped")
 }
 
