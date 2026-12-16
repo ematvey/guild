@@ -148,6 +148,14 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	var role string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT role FROM subagent_runs WHERE id=$1`, narrowed.SubagentID).Scan(&role))
 	require.Equal(t, "reviewer", role)
+	// Bubbled child approvals must read the ancestor thread's chat approval mode override.
+	_, err = pool.Exec(ctx, `UPDATE chats SET approval='{"default":"ask"}'::jsonb WHERE id=$1`, chat)
+	require.NoError(t, err)
+	bubbledSettings, err := store.Settings(ctx, narrowed)
+	require.NoError(t, err)
+	require.Equal(t, "ask", bubbledSettings.Approval.ChatMode)
+	_, err = pool.Exec(ctx, `UPDATE chats SET approval='{}'::jsonb WHERE id=$1`, chat)
+	require.NoError(t, err)
 	narrowedSettings, err := store.Settings(ctx, narrowed)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-override", narrowedSettings.Model)
@@ -206,10 +214,18 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	var childStatus string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM subagent_runs WHERE id=$1`, child.SubagentID).Scan(&childStatus))
 	require.Equal(t, "timed_out", childStatus)
+	// Legacy context_session_id must be cleared when Restate saves fresh context occupancy.
+	_, err = pool.Exec(ctx, `UPDATE chats SET context_session_id='legacy-actor-uid' WHERE id=$1`, chat)
+	require.NoError(t, err)
 	result := TurnResult{TurnID: turn, Status: "completed", Text: "hi", Occupancy: agentloop.ContextOccupancy{Tokens: 20, ContextLimit: 1000},
 		Usage: agentloop.Usage{Model: "fixture-model", TotalTokens: 4, InputTokens: 3, OutputTokens: 1}}
 	require.NoError(t, store.Finish(ctx, input, result))
 	require.NoError(t, store.Finish(ctx, input, result))
+	occ, err := store.Threads.GetContextOccupancy(ctx, orgID, chat)
+	require.NoError(t, err)
+	require.NotNil(t, occ.Tokens)
+	require.Equal(t, 20, *occ.Tokens)
+	require.Nil(t, occ.SessionID)
 	state, err := store.ColdState(ctx, chat)
 	require.NoError(t, err)
 	require.EqualValues(t, 20, state.Occupancy.Tokens)
@@ -231,6 +247,9 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	_, err = store.Admit(ctx, routineTurn)
 	require.NoError(t, err)
 	require.NoError(t, store.SetRunning(ctx, routineTurn, "routine-invocation"))
+	var runningRoutineID string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(routine_id::text,'') FROM agent_runs WHERE id=$1`, routineTurn.MessageID).Scan(&runningRoutineID))
+	require.Equal(t, routineID, runningRoutineID)
 	attachment, err := store.StageMCPAttachment(ctx, routineTurn, mcp.ContentBlock{Type: "image", Data: "AQID", Mime: "image/png"})
 	require.NoError(t, err)
 	exported := testSandboxAttachmentRoundTrip(t, store, routineTurn)

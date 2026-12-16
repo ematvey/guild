@@ -697,6 +697,7 @@ func NewApp(
 		rtStore,
 		gwClient,
 	)
+	providers.ServerVersion = build.Version
 	if adapter != nil {
 		providers.LiveBuffers = liveHub.LiveBuffers
 		providers.CompactionOpen = adapter.CompactionAvailable

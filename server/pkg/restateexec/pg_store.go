@@ -237,7 +237,11 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if !in.Unattended {
 		out.Tools = append(out.Tools, askUserTool)
 	}
-	if approval, err := s.Threads.ApprovalPolicyOf(ctx, in.ChatID); err != nil {
+	approvalChat := in.ChatID
+	if in.ApprovalChatID != "" {
+		approvalChat = in.ApprovalChatID
+	}
+	if approval, err := s.Threads.ApprovalPolicyOf(ctx, approvalChat); err != nil {
 		return TurnSettings{}, err
 	} else if approval != nil {
 		if approval.ChatMode != nil {
@@ -365,12 +369,12 @@ func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation s
 		case in.Kind == "compaction":
 			trigger = "manual"
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,trigger,status,started_at,agent_id,thread_id)
-  SELECT $1,$2,$3,$4,COALESCE($5::uuid,(SELECT profile_id FROM turn_commands WHERE id=$1)),NULLIF($6,'')::uuid,$7,'running',now(),at.agent_id,at.id
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,routine_id,trigger,status,started_at,agent_id,thread_id)
+  SELECT $1,$2,$3,$4,COALESCE($5::uuid,(SELECT profile_id FROM turn_commands WHERE id=$1)),NULLIF($6,'')::uuid,NULLIF($7,'')::uuid,$8,'running',now(),at.agent_id,at.id
   FROM (SELECT $3::uuid AS chat_id) AS target
   LEFT JOIN agent_threads at ON at.chat_id=target.chat_id
   ON CONFLICT(id) DO NOTHING`,
-			in.MessageID, in.OrgID, in.ChatID, in.UserID, in.ProfileID, in.SubagentID, trigger); err != nil {
+			in.MessageID, in.OrgID, in.ChatID, in.UserID, in.ProfileID, in.SubagentID, in.RoutineID, trigger); err != nil {
 			return err
 		}
 		if in.SubagentID != "" {
@@ -583,7 +587,7 @@ func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) 
 		if o.ContextLimit <= 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE chats SET context_occupied_tokens=$2,context_limit_tokens=$3,context_updated_at=now() WHERE id=$1`, in.ChatID, o.Tokens, o.ContextLimit); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE chats SET context_occupied_tokens=$2,context_limit_tokens=$3,context_session_id=NULL,context_updated_at=now() WHERE id=$1`, in.ChatID, o.Tokens, o.ContextLimit); err != nil {
 			return err
 		}
 		if err := notifyJSON(ctx, tx, "guild_context_usage", map[string]any{"org_id": in.OrgID, "user_id": in.UserID, "chat_id": in.ChatID, "tokens": o.Tokens, "context_limit": o.ContextLimit, "model": o.Model}); err != nil {
@@ -1107,7 +1111,7 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 	}
 	chat := eventID(in.OccurrenceID, "routine-thread")
 	input := SubmitRequest{MessageID: turnID, ChatID: chat, OrgID: r.OrgID, UserID: r.OwnerUserID, ProfileID: profileID, Kind: "routine",
-		Text: r.Prompt, Unattended: true, Ephemeral: true}
+		RoutineID: r.ID, Text: r.Prompt, Unattended: true, Ephemeral: true}
 	key := routines.ManualOccurrenceKey(in.OccurrenceID)
 	if in.Scheduled {
 		key = routines.ScheduledOccurrenceKey(in.RoutineID, in.ScheduledFor)

@@ -678,7 +678,9 @@ func TestAlwaysReplay(t *testing.T) {
 		}
 		submit(t, "approvals", "approval", "", false)
 		waitEvent("approvals", "approval_request")
-		_, err := ingress.Workflow[ApprovalDecision, restate.Void](env.Ingress(), turnService, "approval", "ResolveApproval").Request(t.Context(), ApprovalDecision{"call-1", true})
+		scopedCallID := eventID("approval", 1, "call-1", "approval")
+		require.NotEqual(t, "call-1", scopedCallID)
+		_, err := ingress.Workflow[ApprovalDecision, restate.Void](env.Ingress(), turnService, "approval", "ResolveApproval").Request(t.Context(), ApprovalDecision{scopedCallID, true})
 		require.NoError(t, err)
 		require.Equal(t, "completed", waitTurn(t, "approval").Status)
 		submit(t, "questions", "question", "", false)

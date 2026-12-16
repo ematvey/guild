@@ -408,10 +408,10 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 			decision.Approved = verdict.Approve
 		}
 	}
-	chat, callID, subagentID := in.ChatID, call.ID, ""
-	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments, "args_hash": argsHash}
+	chat, callID, subagentID := in.ChatID, id, ""
+	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments, "args_hash": argsHash, "tool_call_id": call.ID}
 	if !decision.Approved && waitForMember && in.SubagentID != "" && in.ApprovalChatID != "" {
-		chat, callID, subagentID = in.ApprovalChatID, id, in.SubagentID
+		chat, subagentID = in.ApprovalChatID, in.SubagentID
 		payload["subagent_run_id"], payload["child_chat_id"] = in.SubagentID, in.ChatID
 	}
 	payload["call_id"] = callID

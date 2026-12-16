@@ -57,6 +57,7 @@ type SubmitRequest struct {
 	Unattended           bool                   `json:"unattended,omitempty"`
 	Ephemeral            bool                   `json:"ephemeral,omitempty"`
 	Kind                 string                 `json:"kind,omitempty"`
+	RoutineID            string                 `json:"routine_id,omitempty"`
 	DeliveryChatID       string                 `json:"delivery_chat_id,omitempty"`
 	ParentChatID         string                 `json:"parent_chat_id,omitempty"`
 	SubagentID           string                 `json:"subagent_id,omitempty"`
