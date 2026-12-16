@@ -2,7 +2,8 @@
 
 The chart in `guild` deploys the Go Guild server (`server/`), its network
 policies, optional S3-compatible object storage (`guild-objects` via RustFS),
-an optional Guild Gateway pod set, and an optional Substrate `WorkerPool`.
+an optional Guild Gateway pod set, Restate hosted execution, and a Substrate
+`WorkerPool` for sandboxes.
 Provision PostgreSQL (Guild's sole database), Keycloak OIDC, and optional
 Substrate services (`ate-system`) in the installation before deploying Guild.
 Use separate databases and buckets for each installation.
@@ -46,10 +47,57 @@ Set `remoteImages` (`auto`, `click`, or `never`), `titleModel` (`url` and
 `telemetry.collector` to the OpenTelemetry Collector service name and
 `telemetry.captureContent` to control payload capture.
 
+### Restate hosted execution
+
+Install the [Restate Kubernetes Operator](https://github.com/restatedev/restate-operator)
+before enabling hosted execution.
+
+```sh
+helm install restate-operator oci://ghcr.io/restatedev/restate-operator-helm \
+  --namespace restate-operator --create-namespace
+```
+
+Set `restate.enabled=true` and supply published worker and Gateway image
+references. The chart defines a persistent `RestateCluster` and a
+`RestateDeployment` for `guild-worker`. The operator creates the Restate
+Service in a namespace named by `restate.clusterName`. Use a distinct cluster
+name per installation.
+
+| Value | Default | Purpose |
+| --- | --- | --- |
+| `restate.clusterName` | `guild-restate` | Cluster resource name and operator-managed namespace |
+| `restate.image`, `restate.replicas` | `docker.io/restatedev/restate:1.8.0`, `1` | Restate server image and node count |
+| `restate.storageSize`, `restate.storageClassName` | `10Gi`, empty | Persistent volume size and StorageClass. Empty uses the cluster default. |
+| `restate.retention.{journal,idempotency,workflow}` | `1h` each | Restate defaults for journal, idempotency, and workflow completion retention |
+| `restate.worker.image`, `restate.worker.replicas` | empty, `1` | Worker image and replicas per active revision |
+| `restate.worker.port`, `restate.worker.internalPort` | `9080`, `9081` | SDK and private stop ports |
+| `restate.worker.resources` | requests `250m/256Mi`, limits `2000m/2Gi` | Worker CPU and memory per Pod |
+| `restate.worker.extraEgress` | empty | NetworkPolicy rules for installation-specific services |
+
+Update the worker image to an immutable tag or digest. The operator registers
+an immutable Service per revision, routes new invocations to the new
+revision, and drains in-flight invocations on the revision that started them.
+The Guild HTTP and WebSocket Deployment rolls independently. Restate
+retention applies to completed invocations. `ChatSession` evicts idle
+working state after 24 hours by default.
+
+The worker reads the database and S3 keys from `secretName`. Set
+`GUILD_INTERNAL_KEY` there to configure the worker/server key separately
+from `GUILD_GATEWAY_INTERNAL_KEY`. Both components otherwise use the Gateway
+internal key for worker/server traffic. With an externally managed Gateway,
+set `GUILD_GATEWAY_URL` and `GUILD_GATEWAY_INTERNAL_KEY` in `secretName`
+and allow worker egress to that service. Add PostgreSQL and S3 destination
+rules to `restate.worker.extraEgress` when they run outside the chart's
+default pod selectors.
+
+See [image builds](../../docs/deploy-nuances.md#hosted-execution-images) for
+worker and sandbox build commands.
+
 ### Substrate
 
 Set `substrate.enabled=true` to connect Guild to Agent Substrate. The chart
-sets these values on the server and permits egress to the Substrate services:
+projects Substrate credentials into the worker and permits egress to the
+Substrate API and router.
 
 | Value | Default | Purpose |
 | --- | --- | --- |
@@ -64,13 +112,12 @@ sets these values on the server and permits egress to the Substrate services:
 | `substrate.workerPool.enabled` | `true` | Create the Substrate `WorkerPool` |
 | `substrate.workerPool.name` | `guild-default` | WorkerPool name |
 | `substrate.workerPool.namespace` | release namespace | WorkerPool namespace |
-| `substrate.harnesses.generalImage` | empty | Built-in general Harness image |
-| `substrate.harnesses.primeImage` | empty | Built-in Prime Harness image |
+| `substrate.sandboxImage` | empty | Built-in sandbox image, passed as `GUILD_SANDBOX_IMAGE` |
 | `substrate.defaultModelRoute` | empty | Default Guild Gateway model route |
 
-The chart projects the Substrate pod identity certificate and service CA into
-the server and gateway pods. It also sets the internal server and gateway host
-and port values used by Actors.
+The worker uses the projected pod identity certificate and service CA to
+reach `ate-api-server` and `atenet-router`. The WorkerPool pulls the image
+selected by `substrate.sandboxImage`.
 
 ### Guild Gateway
 
@@ -101,31 +148,25 @@ curl -fsS "$BASE/api/v1/health"
 
 Verify the returned commit and version, load Work (`/`) and Control Center
 (`/control`), complete a Keycloak sign-in through the external origin, and
-confirm a hosted Turn reaches the configured Profile and Harness. When
+confirm a hosted Turn uses the configured Profile. Check that
+`RestateCluster` and `RestateDeployment` report readiness and that the worker
+revision registers before exercising a hosted Turn. When
 `gateway.enabled=true`, also check `deploy/guild-gateway`. When
 `substrate.enabled=true`, check that the configured `WorkerPool` is ready.
 
 ## Recover an interrupted hosted Turn
 
-Guild Runtime owns Turn recovery. On server restart, it reattaches running
-Turns with `resume_after_seq`, fails orphaned subagents, restores queued Turns,
-and restores idle-suspension timers. A Harness Actor that crashes mid-turn
-fails closed with `turn_interrupted_by_restart` and does not replay
-side-effecting tool calls. Send another Turn in the same Thread to continue.
-Thread history remains in PostgreSQL.
+Restate resumes durable invocations from their journals after a worker
+restart. A cold `ChatSession` hydrates active model context from PostgreSQL
+`thread_events`, including the latest compaction anchor. During streaming,
+the worker rebuilds the hub's volatile text prefix on reconnect.
+
+Sandbox `Exec` records live on the Actor volume under `/data/.idem/`.
+Replaying an operation with the same key returns the recorded result when it
+is complete. If the stored outcome is indeterminate, execution fails closed.
 
 ## Hosted attachment files
 
-Hosted Actors reach Thread attachments through
-`/api/v1/internal/hosted-files` with an Actor JWT for the configured control
-audience (`guild-control` by default). Guild verifies the active
-`actor_bindings` row and Thread/Turn ownership on every call.
-
-- `GET /api/v1/internal/hosted-files` lists Thread attachments with download
-  URLs and the current Turn's upload URL.
-- `GET /api/v1/internal/hosted-files/{id}` downloads one attachment.
-- `POST /api/v1/internal/hosted-files/{commandId}` stages an output file for
-  the active Turn.
-
-Set `hostedFilesOrigin` when Actors reach this route through a separate
-internal origin. Otherwise Guild uses its self base URL.
+The worker hydrates authorized Thread attachments from S3-compatible storage
+and stages them into the sandbox when a Turn needs them. Sandbox file and
+artifact operations use `SandboxService` over `atenet-router`.

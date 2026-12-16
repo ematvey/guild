@@ -31,10 +31,32 @@ substrate:
     enabled: true
     name: guild-default
     namespace: ""
-  harnesses:
-    generalImage: ""
-    primeImage: ""
+  sandboxImage: ""
   defaultModelRoute: ""
+restate:
+  enabled: false
+  clusterName: guild-restate
+  image: docker.io/restatedev/restate:1.8.0
+  replicas: 1
+  storageSize: 10Gi
+  storageClassName: ""
+  retention:
+    journal: "1h"
+    idempotency: "1h"
+    workflow: "1h"
+  worker:
+    image: ""
+    replicas: 1
+    port: 9080
+    internalPort: 9081
+    resources:
+      requests:
+        cpu: "250m"
+        memory: "256Mi"
+      limits:
+        cpu: "2000m"
+        memory: "2Gi"
+    extraEgress: []
 data:
   enabled: true
   # Defaults to top-level secretName when empty.

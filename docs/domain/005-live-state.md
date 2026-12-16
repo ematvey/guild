@@ -6,7 +6,7 @@ This document explains how what the server knows reaches what a person sees. It 
 
 **The server pushes every fact a person sees change; the client applies it and never re-fetches.**
 
-That covers messages, Turn progress, Run status, the Thread list, the subagent tree, unread state, context occupancy, compaction availability, Machine presence, the Agent list, Profiles, Harnesses, Member Routines, the Skill catalog, the App list, workspace identity, and the Member's profile. An HTTP read may seed the first paint. After that the socket is the only live source: no timers, no interval refetch, no refresh on focus. A new display fact is not done until it has a frame, a push site in the server, and a handler in the client.
+That covers messages, Turn progress, Run status, the Thread list, the subagent tree, unread state, context occupancy, compaction availability, Machine presence, the Agent list, Profiles, Member Routines, the Skill catalog, the App list, workspace identity, and the Member's profile. An HTTP read may seed the first paint. After that the socket is the only live source: no timers, no interval refetch, no refresh on focus. A new display fact is not done until it has a frame, a push site in the server, and a handler in the client.
 
 Two kinds of data stay as HTTP reads because they are not live state:
 
@@ -31,7 +31,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list`, `routine_list` |
 | The Member's member sockets | `machine_status`, `member_profile`, `member_connections` (required and available Team Integrations, personal OAuth connection status, and the live unconnected/expired badge count for onboarding and the Connections nav item) |
-| Members who may see the Agent, Profile, Harness, App, or Skill | `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list` (including each App's per-viewer readiness/missing-connection status); `agent_threads` carries visible Threads and `agent_run` reaches the requesting Member |
+| Members who may see the Agent, Profile, App, or Skill | `agent_list`, `profiles`, `skill_catalog`, `app_list` (including each App's per-viewer readiness/missing-connection status); `agent_threads` carries visible Threads and `agent_run` reaches the requesting Member |
 | Admin sockets (Control Center) | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin |
 | Sockets subscribed to the Activity list | `activity_list` carries the authorized list backed by PostgreSQL totals; `activity_list_unavailable` reports a query failure for retry |
@@ -44,14 +44,14 @@ A client sends `sync` (carrying `chat_id`, `run_id`, `activity_chat_id`, or `act
 
 ### The first view, `thread_state`, and `context_usage`
 
-On connect the server sends `hello`, then the Member's workspace (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`, `routine_list`, `workspace_identity`, `member_profile`, `member_connections` required-account badge state), followed by `agent_list`, `profiles`, `harnesses`, `skill_catalog`, and `app_list` (with per-viewer readiness). Admin sockets also receive `admin_profiles`, `admin_integrations`, `admin_llm_config`, and `admin_identity`.
+On connect the server sends `hello`, then the Member's workspace (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`, `routine_list`, `workspace_identity`, `member_profile`, `member_connections` required-account badge state), followed by `agent_list`, `profiles`, `skill_catalog`, and `app_list` (with per-viewer readiness). Admin sockets also receive `admin_profiles`, `admin_integrations`, `admin_llm_config`, and `admin_identity`.
 
 - **`workspace_identity`** carries the workspace name, logo URL, `server_version`, active `remote_images` policy (default `auto`), and `telemetry: true`. Telemetry is always enabled; browser telemetry proxies through `POST /faro/collect` and server Run traces export over OTLP whenever configured.
 - To show a Thread, the client sends `sync`. Inside `sync_begin` … `sync_done` the server:
   1. Checks read access.
   2. Sends `chat_tree`, `subagent_tree`, and `context_usage`.
-  3. Sends `thread_state`: the newest durable events, `has_more`, unsaved text and thinking of a running Turn, `generating`, `phase` (`starting`, `recalling_memory`, or `working` while generating), `compacting`, `compaction_available` (boolean, `true` when the active Profile's Harness declares `supports_compaction`), the bound `project`, and the atomic FIFO `queue` (queued inputs with `mode: "queue" | "stop_and_send"`).
-- **`context_usage`** carries `tokens` (the active Session's occupied tokens), `context_limit`, `session_id`, and the usage model from the Harness `ContextOccupancy` frame. Both values are `null` when unreported, and clear immediately on confirmed compaction or Session replacement. The client renders the context meter only when `tokens >= 0` and `context_limit > 0`.
+  3. Sends `thread_state`: the newest durable events, `has_more`, unsaved text and thinking of a running Turn, `generating`, `phase` (`starting`, `recalling_memory`, or `working` while generating), `compacting`, `compaction_available` (boolean, `true` when hosted compaction is available), the bound `project`, and the atomic FIFO `queue` (queued inputs with `mode: "queue" | "stop_and_send"`).
+- **`context_usage`** carries `tokens` (the active Session's occupied tokens), `context_limit`, `session_id`, and the model reported by the hosted agent loop. Both values are `null` when unreported, and clear immediately on confirmed compaction or Session replacement. The client renders the context meter only when `tokens >= 0` and `context_limit > 0`.
 
 Frames that would race the view are held by the socket sync gate (`DEFERRED_UNTIL_SYNC`) until `sync_done`: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree`, and `context_usage`. Every other frame goes out immediately.
 
@@ -61,18 +61,25 @@ Two streams reach a shown Thread:
 
 - `thread_events` carries durable PostgreSQL rows past the client's sequence number (including session restoration notices and confirmed compaction events).
 - `live_frame` carries a running Turn's streaming `StreamEvent` deltas (`delta`, `thinking_delta`, `phase`, `idle`, `done`, `error`, `tool_call_delta`, `tool_call_done`, `tool_started`, `tool_completed`, `approval_requested`, `approval_resolved`). It is never stored and is stamped with the current sequence number.
-- Hosted tool calls and results are durable Thread events persisted from the `HarnessService.RunTurn` stream and replayed across reconnects and server restarts.
+- The worker commits completed steps and tool calls and results as durable Thread events.
 
 Both go through the Thread's ordered chain so a durable row never overtakes its own live frames. A client drops any `thread_state` older than the one it holds.
 
 ### From a write to a frame
 
-A write that changes display state notifies a PostgreSQL `LISTEN`/`NOTIFY` channel in the same statement or transaction (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_context_usage`, `guild_projects`, `guild_machines`, `guild_machine_status`, `guild_chats`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_subagent_runs`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`, `guild_member_connections`, `guild_execution_profiles`, `guild_harnesses`, `guild_admin_integrations`, `guild_admin_llm_config`, `guild_admin_identity`). Usage and Run commits in PostgreSQL raise `guild_activity_list` directly. One dedicated `pgx` listener (`NotifyHub`) receives notifications and fans them out into authorized frames.
+A write that changes display state notifies a PostgreSQL `LISTEN`/`NOTIFY` channel in the same statement or transaction (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_context_usage`, `guild_projects`, `guild_machines`, `guild_machine_status`, `guild_chats`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_subagent_runs`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`, `guild_member_connections`, `guild_execution_profiles`, `guild_admin_integrations`, `guild_admin_llm_config`, `guild_admin_identity`). Usage and Run commits in PostgreSQL raise `guild_activity_list` directly. One dedicated `pgx` listener (`NotifyHub`) receives notifications and fans them out into authorized frames.
 
 Two facts do not travel through PostgreSQL:
 
 - **Machine presence** lives in the server's socket registry and raises `machine_status` directly.
-- **Live frames** stream directly from the running Turn.
+- **Live frames** travel from `guild-worker` through `LivePublisher` to
+  `guild-server` at `POST /internal/live-frame`. The server's `pkg/hub`
+  owns in-memory `liveBuffers` and fans out frames to authorized sockets.
+  On stream reconnect, the publisher sends a `snapshot` with the full
+  accumulated text and thinking prefix before continuing with deltas. The
+  hub also requests a snapshot if it sees a sequence gap. A snapshot
+  replaces the displayed prefix, and a committed event or live reset
+  clears the corresponding volatile buffer.
 
 Bursts are shaped:
 
