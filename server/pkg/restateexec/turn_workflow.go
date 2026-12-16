@@ -123,10 +123,19 @@ func (w *TurnWorkflow) resolveUserMessage(ctx restate.WorkflowContext, chat, tex
 	}
 	return userMessageWithRefs(text, refs), nil
 }
+func systemEvent(id, content string) Event {
+	return Event{
+		ID:      threads.RuntimeEventID("system:" + id),
+		Type:    "system_message",
+		Payload: map[string]any{"type": "system_message", "content": content},
+	}
+}
 func (w *TurnWorkflow) appendResolvedSteers(ctx restate.WorkflowContext, chat string, messages []agentloop.ModelMessage, steers []SteerInput) ([]agentloop.ModelMessage, error) {
 	var events []Event
 	for _, steer := range steers {
-		if !steer.Internal {
+		if steer.Internal {
+			events = append(events, systemEvent(steer.ID, steer.Text))
+		} else {
 			events = append(events, userEvent(steer.ID, steer.Text, steer.AttachmentIDs))
 		}
 	}
@@ -185,7 +194,9 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 	var settings TurnSettings
 	var err error
 	if in.Text != "" || len(in.AttachmentIDs) > 0 {
-		if in.Kind != "subagent_result" {
+		if in.Kind == "subagent_result" {
+			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
+		} else {
 			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
 		}
 		if err == nil {

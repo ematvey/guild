@@ -374,7 +374,9 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	chat := restate.Key(ctx)
 	var undrained []Event
 	for _, steer := range state.Steers {
-		if !steer.Internal {
+		if steer.Internal {
+			undrained = append(undrained, systemEvent(steer.ID, steer.Text))
+		} else {
 			undrained = append(undrained, userEvent(steer.ID, steer.Text, steer.AttachmentIDs))
 		}
 	}

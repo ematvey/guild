@@ -1547,16 +1547,26 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	}))
 	store.testStore.mu.Unlock()
 
-	// 5. subagent_result wakeup does NOT persist user_message in thread_events (P1 #9).
+	// 5. subagent_result wakeup persists an idempotent system_message (not user_message) so cold hydration preserves it.
 	_, err = client.Submit(t.Context(), "wakeup-chat", SubmitRequest{MessageID: "wakeup-turn", Kind: "subagent_result", Text: "Subagent finished"})
 	require.NoError(t, err)
 	require.Equal(t, "completed", waitTurn("wakeup-turn").Status)
 	store.testStore.mu.Lock()
-	hasUserMsg := slices.ContainsFunc(store.history["wakeup-chat"], func(e agentloop.ThreadEvent) bool {
+	wakeupHistory := slices.Clone(store.history["wakeup-chat"])
+	store.testStore.mu.Unlock()
+	hasUserMsg := slices.ContainsFunc(wakeupHistory, func(e agentloop.ThreadEvent) bool {
 		return strings.Contains(string(e.Event), `"user_message"`)
 	})
-	store.testStore.mu.Unlock()
+	hasSystemMsg := slices.ContainsFunc(wakeupHistory, func(e agentloop.ThreadEvent) bool {
+		return strings.Contains(string(e.Event), `"system_message"`) && strings.Contains(string(e.Event), `"Subagent finished"`)
+	})
 	require.False(t, hasUserMsg, "subagent_result must not persist user_message")
+	require.True(t, hasSystemMsg, "subagent_result must persist a hydratable system_message")
+	hydratedWakeup, err := agentloop.BuildColdHydrationMessages(wakeupHistory)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(hydratedWakeup, func(m agentloop.ModelMessage) bool {
+		return m.Role == "system" && strings.Contains(m.Text, "Subagent finished")
+	}), "cold hydration must preserve async subagent result")
 
 	// 6. BootstrapSchedule preserves overdue NextRunAt and does not reset an existing live generation (P1 #20).
 	overdue := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
