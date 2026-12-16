@@ -31,7 +31,11 @@ export function routePath(resolved: ChatRoute): string {
   const path = resolved.projectsPage
     ? "/projects"
     : resolved.connectionsPage
-      ? "/connections"
+      ? resolved.connectionDetail?.kind === "custom"
+        ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
+        : resolved.connectionDetail?.kind === "integration"
+          ? `/connections/${encodeURIComponent(resolved.connectionDetail.id)}`
+          : "/connections"
       : chatRoutePath(
           resolved.chatId,
           resolved.projectId,

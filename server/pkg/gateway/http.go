@@ -998,6 +998,28 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request, c *Cal
 	writeJSON(w, http.StatusOK, map[string]any{"disconnected": true})
 }
 
+func classifyOAuthCallbackError(oauthErr string, err error) string {
+	if oauthErr != "" {
+		return "provider_error"
+	}
+	if err == nil {
+		return "ok"
+	}
+	msg := err.Error()
+	switch {
+	case msg == "session_mismatch":
+		return "session_mismatch"
+	case strings.Contains(msg, "expired"):
+		return "expired_state"
+	case strings.Contains(msg, "state"):
+		return "invalid_state"
+	case strings.Contains(msg, "token"):
+		return "token_exchange_failed"
+	default:
+		return "callback_failed"
+	}
+}
+
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
@@ -1037,7 +1059,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		sep = "&"
 	}
 	if err != nil {
-		slog.Warn("oauth callback failed", "integration", slug, "err", err)
+		slog.Warn("oauth callback failed", "reason", classifyOAuthCallbackError(oauthErr, err))
 		http.Redirect(w, r, returnTo+sep+"oauth_error="+url.QueryEscape(err.Error())+"&integration="+url.QueryEscape(slug), http.StatusFound)
 		return
 	}

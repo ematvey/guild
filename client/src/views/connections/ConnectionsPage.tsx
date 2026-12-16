@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ExternalLink,
@@ -57,6 +57,7 @@ import {
   type PersonalMcpProbeResult,
   type PersonalMcpServer,
 } from "./connections-api";
+import type { ConnectionDetailRef } from "../thread/route";
 import { applyMemberConnections, useMemberConnections } from "./connections-store";
 
 type MemberConnectionWithPolicy = MemberConnection & { allow_member_auth?: boolean };
@@ -335,35 +336,59 @@ function ConnectionRow({
   );
 }
 
-function ConnectionDetailsDialog({ conn, onClose }: { conn: MemberConnectionWithPolicy | null; onClose: () => void }) {
+function ConnectionDetailsDialog({
+  slug,
+  conn,
+  revision,
+  onClose,
+}: {
+  slug: string | null;
+  conn: MemberConnectionWithPolicy | null;
+  revision: number;
+  onClose: () => void;
+}) {
   const [detail, setDetail] = useState<MemberConnectionDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const reqSeqRef = useRef(0);
 
-  const loadDetail = useCallback(async (slug: string) => {
-    setLoading(true);
+  const loadDetail = useCallback(async (targetSlug: string, opts?: { silent?: boolean }) => {
+    const seq = ++reqSeqRef.current;
+    if (!opts?.silent) setLoading(true);
     setError(null);
     try {
-      const res = await getMemberConnectionDetail(slug);
+      const res = await getMemberConnectionDetail(targetSlug);
+      if (reqSeqRef.current !== seq) return;
       setDetail(res);
     } catch (e) {
+      if (reqSeqRef.current !== seq) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === seq) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    reqSeqRef.current += 1;
     setDetail(null);
     setError(null);
     setQuery("");
-    if (conn) {
-      void loadDetail(conn.integration);
+    if (slug) {
+      void loadDetail(slug);
     }
-  }, [conn, loadDetail]);
+  }, [slug, loadDetail]);
 
-  const active = detail ?? conn;
+  const prevRevisionRef = useRef(revision);
+  useEffect(() => {
+    if (prevRevisionRef.current === revision) return;
+    prevRevisionRef.current = revision;
+    if (slug) {
+      void loadDetail(slug, { silent: true });
+    }
+  }, [revision, slug, loadDetail]);
+
+  const active = detail && conn ? { ...detail, ...conn } : (detail ?? conn);
   const tools = detail?.tools ?? [];
   const filteredTools = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -379,9 +404,9 @@ function ConnectionDetailsDialog({ conn, onClose }: { conn: MemberConnectionWith
     : null;
 
   return (
-    <Dialog open={conn !== null} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={slug !== null} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-lg flex-col overflow-hidden">
-        {active && (
+        {active ? (
           <>
             <DialogHeader>
               <div className="flex items-start gap-3">
@@ -484,11 +509,11 @@ function ConnectionDetailsDialog({ conn, onClose }: { conn: MemberConnectionWith
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <code className="text-xs font-medium text-foreground">{tool.name}</code>
                           <div className="flex items-center gap-1.5">
-                            <Badge variant="secondary" className="text-[10px] font-normal">
+                            <Badge variant="secondary" className="font-normal">
                               {tool.class}
                             </Badge>
                             {tool.always_ask && (
-                              <Badge variant="outline" className="text-[10px] font-normal">
+                              <Badge variant="outline" className="font-normal">
                                 Approval required
                               </Badge>
                             )}
@@ -503,6 +528,17 @@ function ConnectionDetailsDialog({ conn, onClose }: { conn: MemberConnectionWith
                 )}
               </div>
             </div>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>{slug ?? "Connection"}</DialogTitle>
+            </DialogHeader>
+            {loading ? (
+              <SkeletonRows rows={4} />
+            ) : (
+              <p className="py-2 text-xs text-muted-foreground">{error ?? "Connection not found."}</p>
+            )}
           </>
         )}
       </DialogContent>
@@ -1172,18 +1208,47 @@ function ReconnectSignInDialog({
 }
 
 function CustomIntegrationDetailsDialog({
-  target,
+  serverId,
+  server,
+  probe,
+  loaded,
+  onProbeResult,
   onClose,
 }: {
-  target: { server: PersonalMcpServer; probe: PersonalMcpProbeResult } | null;
+  serverId: string | null;
+  server: PersonalMcpServer | null;
+  probe?: PersonalMcpProbeResult;
+  loaded: boolean;
+  onProbeResult: (serverId: string, result: PersonalMcpProbeResult) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [probing, setProbing] = useState(false);
+
   useEffect(() => {
     setQuery("");
-  }, [target]);
+  }, [serverId]);
 
-  const tools = target?.probe.tools ?? [];
+  useEffect(() => {
+    if (!server || !server.enabled || probe !== undefined) return;
+    let cancelled = false;
+    setProbing(true);
+    void probePersonalMcpServer(server.id)
+      .then((res) => {
+        if (!cancelled) onProbeResult(server.id, res);
+      })
+      .catch((e) => {
+        if (!cancelled) onProbeResult(server.id, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      })
+      .finally(() => {
+        if (!cancelled) setProbing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [server, probe, onProbeResult]);
+
+  const tools = probe?.tools ?? [];
   const filteredTools = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return tools;
@@ -1191,21 +1256,26 @@ function CustomIntegrationDetailsDialog({
   }, [tools, query]);
 
   return (
-    <Dialog open={target !== null} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={serverId !== null} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-lg flex-col overflow-hidden">
-        {target && (
+        {server ? (
           <>
             <DialogHeader>
               <div className="flex flex-wrap items-center gap-2">
-                <DialogTitle>{target.server.name}</DialogTitle>
-                <CustomServerStatus server={target.server} probe={target.probe} />
+                <DialogTitle>{server.name}</DialogTitle>
+                <CustomServerStatus server={server} probe={probe} />
               </div>
-              <DialogDescription className="truncate font-mono text-xs">{target.server.url}</DialogDescription>
+              <DialogDescription className="truncate font-mono text-xs">{server.url}</DialogDescription>
             </DialogHeader>
             <div
               data-scrollable
               className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 py-1"
             >
+              {probe && !probe.ok && probe.error && (
+                <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+                  <AlertCircle className="size-3.5 shrink-0" /> {probe.error}
+                </p>
+              )}
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   Tools ({tools.length})
@@ -1219,7 +1289,9 @@ function CustomIntegrationDetailsDialog({
                     className="h-8 text-xs"
                   />
                 )}
-                {filteredTools.length === 0 ? (
+                {probing ? (
+                  <SkeletonRows rows={4} />
+                ) : filteredTools.length === 0 ? (
                   <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
                     {tools.length > 0 ? "No tools match your filter." : "No tools discovered."}
                   </p>
@@ -1238,27 +1310,60 @@ function CustomIntegrationDetailsDialog({
               </div>
             </div>
           </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Custom integration</DialogTitle>
+            </DialogHeader>
+            {!loaded ? (
+              <SkeletonRows rows={3} />
+            ) : (
+              <p className="py-2 text-xs text-muted-foreground">Integration not found.</p>
+            )}
+          </>
         )}
       </DialogContent>
     </Dialog>
   );
 }
 
-export function ConnectionsPage() {
-  const { requiredMissingCount, connections, loaded } = useMemberConnections();
+export function ConnectionsPage({
+  selectedDetail,
+  onSelectDetail,
+}: {
+  selectedDetail?: ConnectionDetailRef | null;
+  onSelectDetail?: (detail: ConnectionDetailRef | null) => void;
+} = {}) {
+  const { requiredMissingCount, connections, loaded, revision } = useMemberConnections();
   const [refreshing, setRefreshing] = useState(false);
   const [customServers, setCustomServers] = useState<PersonalMcpServer[]>([]);
   const [customLoaded, setCustomLoaded] = useState(false);
   const [customError, setCustomError] = useState<string | null>(null);
   const [probes, setProbes] = useState<Record<string, PersonalMcpProbeResult>>({});
   const [addOpen, setAddOpen] = useState(false);
-  const [inspectTarget, setInspectTarget] = useState<MemberConnectionWithPolicy | null>(null);
-  const [inspectCustomTarget, setInspectCustomTarget] = useState<{
-    server: PersonalMcpServer;
-    probe: PersonalMcpProbeResult;
-  } | null>(null);
+  const [localDetail, setLocalDetail] = useState<ConnectionDetailRef | null>(null);
   const [signInTarget, setSignInTarget] = useState<{ authorizationUrl: string; server: PersonalMcpServer } | null>(
     null,
+  );
+
+  const activeDetail = onSelectDetail ? (selectedDetail ?? null) : localDetail;
+  const selectDetail = useCallback(
+    (next: ConnectionDetailRef | null) => {
+      if (onSelectDetail) onSelectDetail(next);
+      else setLocalDetail(next);
+    },
+    [onSelectDetail],
+  );
+  const selectedIntegrationSlug = activeDetail?.kind === "integration" ? activeDetail.id : null;
+  const selectedIntegrationConn = useMemo(
+    () =>
+      selectedIntegrationSlug ? (connections.find((c) => c.integration === selectedIntegrationSlug) ?? null) : null,
+    [connections, selectedIntegrationSlug],
+  );
+  const selectedCustomId = activeDetail?.kind === "custom" ? activeDetail.id : null;
+  const selectedCustomServer = useMemo(
+    () => (selectedCustomId ? (customServers.find((s) => s.id === selectedCustomId) ?? null) : null),
+    [customServers, selectedCustomId],
   );
 
   const loadCustomServers = useCallback(async () => {
@@ -1411,7 +1516,7 @@ export function ConnectionsPage() {
                       key={conn.integration}
                       conn={conn}
                       onChanged={refresh}
-                      onInspect={setInspectTarget}
+                      onInspect={(target) => selectDetail({ kind: "integration", id: target.integration })}
                     />
                   ))}
                 </ul>
@@ -1448,7 +1553,7 @@ export function ConnectionsPage() {
                     probe={probes[server.id]}
                     onProbeResult={(id, res) => setProbes((prev) => ({ ...prev, [id]: res }))}
                     onStartSignIn={handleStartRowSignIn}
-                    onInspect={(srv, pr) => setInspectCustomTarget({ server: srv, probe: pr })}
+                    onInspect={(srv) => selectDetail({ kind: "custom", id: srv.id })}
                     onUpdated={(updated) =>
                       setCustomServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
                     }
@@ -1459,6 +1564,9 @@ export function ConnectionsPage() {
                         delete next[id];
                         return next;
                       });
+                      if (selectedCustomId === id) {
+                        selectDetail(null);
+                      }
                     }}
                   />
                 ))}
@@ -1469,8 +1577,20 @@ export function ConnectionsPage() {
       </div>
 
       <AddCustomIntegrationDialog open={addOpen} onOpenChange={setAddOpen} onCreated={handleCustomCreated} />
-      <ConnectionDetailsDialog conn={inspectTarget} onClose={() => setInspectTarget(null)} />
-      <CustomIntegrationDetailsDialog target={inspectCustomTarget} onClose={() => setInspectCustomTarget(null)} />
+      <ConnectionDetailsDialog
+        slug={selectedIntegrationSlug}
+        conn={selectedIntegrationConn}
+        revision={revision}
+        onClose={() => selectDetail(null)}
+      />
+      <CustomIntegrationDetailsDialog
+        serverId={selectedCustomId}
+        server={selectedCustomServer}
+        probe={selectedCustomId ? probes[selectedCustomId] : undefined}
+        loaded={customLoaded}
+        onProbeResult={(id, res) => setProbes((prev) => ({ ...prev, [id]: res }))}
+        onClose={() => selectDetail(null)}
+      />
       <ReconnectSignInDialog
         target={signInTarget}
         onClose={() => setSignInTarget(null)}
