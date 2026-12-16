@@ -581,6 +581,8 @@ func TestMigration0172ChatTypesAndLegacyRoutineThreads(t *testing.T) {
 	runNewChat := crypto.UUIDv7()
 	subagentChat := crypto.UUIDv7()
 	normalChat := crypto.UUIDv7()
+	ordinarySuffix := crypto.UUIDv7()
+	ordinaryRunSuffix := crypto.UUIDv7()
 
 	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES
 		($1, $2, $3, 'Morning digest', false),
@@ -591,8 +593,10 @@ func TestMigration0172ChatTypesAndLegacyRoutineThreads(t *testing.T) {
 		($8, $2, $3, 'Agent thread routine run', false),
 		($9, $2, $3, 'Evening digest — 2026-11-03T13:05:47.139Z', false),
 		($10, $2, $3, 'Subagent child', false),
-		($11, $2, $3, 'Normal chat', false)`,
-		feedChat, orgID, userID, runSixDigit, runThreeDigit, runOrphan, runInternal, runAgentThread, runNewChat, subagentChat, normalChat)
+		($11, $2, $3, 'Normal chat', false),
+		($12, $2, $3, 'Launch plan — 2026-10-25T11:25:00Z', false),
+		($13, $2, $3, 'Budget review — 2026-10-25T11:30:00Z', false)`,
+		feedChat, orgID, userID, runSixDigit, runThreeDigit, runOrphan, runInternal, runAgentThread, runNewChat, subagentChat, normalChat, ordinarySuffix, ordinaryRunSuffix)
 	mustExec(`UPDATE chats SET parent_chat_id = $2 WHERE id = $1`, subagentChat, feedChat)
 
 	mustExec(`INSERT INTO agent_runs (id, user_id, thread_id, routine_id, trigger, status, tokens, chat_id, org_id) VALUES
@@ -604,6 +608,10 @@ func TestMigration0172ChatTypesAndLegacyRoutineThreads(t *testing.T) {
 		crypto.UUIDv7(), runThreeDigit,
 		crypto.UUIDv7(), runInternal,
 		crypto.UUIDv7(), routineB, runNewChat)
+	mustExec(`INSERT INTO agent_runs (id, user_id, thread_id, routine_id, trigger, status, tokens, chat_id, org_id) VALUES
+		($1, $2, NULL, NULL, 'routine', 'succeeded', 1, $3, $4),
+		($5, $2, NULL, NULL, 'message', 'succeeded', 1, $6, $4)`,
+		crypto.UUIDv7(), userID, runOrphan, orgID, crypto.UUIDv7(), ordinaryRunSuffix)
 
 	agentThreadID := crypto.UUIDv7()
 	mustExec(`INSERT INTO agent_threads (id, agent_id, chat_id, title, user_id, type, routine_id)
@@ -649,6 +657,8 @@ func TestMigration0172ChatTypesAndLegacyRoutineThreads(t *testing.T) {
 	assertChat(runNewChat, "routine", "Evening digest — 2026-11-03T13:05:47.139Z", true, nil)
 	assertChat(subagentChat, "subagent", "Subagent child", false, &feedChat)
 	assertChat(normalChat, "user", "Normal chat", false, nil)
+	assertChat(ordinarySuffix, "user", "Launch plan — 2026-10-25T11:25:00Z", false, nil)
+	assertChat(ordinaryRunSuffix, "user", "Budget review — 2026-10-25T11:30:00Z", false, nil)
 
 	var deliveryA, deliveryB *string
 	if err := pool.QueryRow(ctx, `SELECT delivery_chat_id::text FROM agent_routines WHERE id = $1::uuid`, routineA).Scan(&deliveryA); err != nil {
@@ -985,19 +995,24 @@ func TestMigration0174RepairsLegacyRoutineThreadsMissedByEarlier0172(t *testing.
 	routineID := crypto.UUIDv7()
 	feedChat := crypto.UUIDv7()
 	wholeSecondRun := crypto.UUIDv7()
+	ordinarySuffix := crypto.UUIDv7()
+	ordinaryRunSuffix := crypto.UUIDv7()
 	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Routine Repair Org')`, orgID)
 	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, identity_type)
 		VALUES ($1, $2, 'dave@example.com', 'hash', 'member', 'oidc')`, userID, orgID)
 	mustExec(`INSERT INTO chats (id, org_id, user_id, title, internal) VALUES
 		($1, $2, $3, 'Morning digest', false),
-		($4, $2, $3, 'Morning digest — 2026-10-25T11:20:00Z', false)`,
-		feedChat, orgID, userID, wholeSecondRun)
+		($4, $2, $3, 'Morning digest — 2026-10-25T11:20:00Z', false),
+		($5, $2, $3, 'Launch plan — 2026-10-25T11:25:00Z', false),
+		($6, $2, $3, 'Budget review — 2026-10-25T11:30:00Z', false)`,
+		feedChat, orgID, userID, wholeSecondRun, ordinarySuffix, ordinaryRunSuffix)
 	mustExec(`INSERT INTO agent_routines (id, org_id, owner_user_id, created_by_user_id, name, kind, schedule, timezone, prompt, delivery)
 		VALUES ($1, $2, $3, $3, 'Morning digest', 'cron', '0 9 * * *', 'UTC', 'Morning prompt', 'thread')`,
 		routineID, orgID, userID)
-	mustExec(`INSERT INTO agent_runs (id, user_id, thread_id, routine_id, trigger, status, tokens, chat_id, org_id)
-		VALUES ($1, $2, NULL, $3, 'routine', 'succeeded', 1, $4, $5)`,
-		crypto.UUIDv7(), userID, routineID, wholeSecondRun, orgID)
+	mustExec(`INSERT INTO agent_runs (id, user_id, thread_id, routine_id, trigger, status, tokens, chat_id, org_id) VALUES
+		($1, $2, NULL, $3, 'routine', 'succeeded', 1, $4, $5),
+		($6, $2, NULL, NULL, 'message', 'succeeded', 1, $7, $5)`,
+		crypto.UUIDv7(), userID, routineID, wholeSecondRun, orgID, crypto.UUIDv7(), ordinaryRunSuffix)
 
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("ApplyAllMigrations: %v", err)
@@ -1021,5 +1036,16 @@ func TestMigration0174RepairsLegacyRoutineThreadsMissedByEarlier0172(t *testing.
 	}
 	if delivery == nil || *delivery != feedChat {
 		t.Fatalf("routine delivery_chat_id=%v, want %s", delivery, feedChat)
+	}
+	for _, id := range []string{ordinarySuffix, ordinaryRunSuffix} {
+		var ordinaryType string
+		var ordinaryInternal bool
+		var ordinaryParent *string
+		if err := pool.QueryRow(ctx, `SELECT type, internal, parent_chat_id::text FROM chats WHERE id = $1`, id).Scan(&ordinaryType, &ordinaryInternal, &ordinaryParent); err != nil {
+			t.Fatalf("read ordinary suffix chat %s: %v", id, err)
+		}
+		if ordinaryType != "user" || ordinaryInternal || ordinaryParent != nil {
+			t.Fatalf("ordinary suffix chat %s: type=%q internal=%v parent=%v, want user/false/nil", id, ordinaryType, ordinaryInternal, ordinaryParent)
+		}
 	}
 }

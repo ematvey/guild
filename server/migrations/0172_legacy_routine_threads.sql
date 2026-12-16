@@ -145,11 +145,23 @@ BEGIN
 END $$;
 
 -- Hide remaining agent-runtime run chats whose Routine was already deleted or
--- whose run row lost routine_id. The generated title suffix identifies them.
-UPDATE chats
+-- whose run row lost routine_id. The generated title suffix alone is not
+-- enough: the chat must carry a routine run or a routine thread.
+UPDATE chats c
    SET type = 'routine',
        internal = true
- WHERE type = 'user'
-   AND internal = false
-   AND deleted_at IS NULL
-   AND title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$';
+ WHERE c.type = 'user'
+   AND c.internal = false
+   AND c.deleted_at IS NULL
+   AND c.title ~ ' — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$'
+   AND (
+     EXISTS (
+       SELECT 1 FROM agent_runs ar
+        WHERE ar.chat_id = c.id
+          AND (ar.trigger = 'routine' OR ar.routine_id IS NOT NULL)
+     )
+     OR EXISTS (
+       SELECT 1 FROM agent_threads at
+        WHERE at.chat_id = c.id AND at.type = 'routine'
+     )
+   );
