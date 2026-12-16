@@ -162,6 +162,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /internal/actor-mcp", s.handleActorMCP)
 
 	// --- OAuth 2.1 browser callback ---
+	s.mux.HandleFunc("GET /oauth/mcp/start", s.handleOAuthBrowserStart)
 	s.mux.HandleFunc("GET /oauth/mcp/callback", s.handleOAuthCallback)
 
 	// --- Member Connections & Onboarding API ---
@@ -691,16 +692,38 @@ func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request, c *Cal
 		writeJSONError(w, http.StatusBadRequest, "oauth_start_failed", err.Error())
 		return
 	}
+	browserStartURL, err := s.oauth.BrowserStartURL(origin, authURL, browserNonce)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "oauth_start_failed", err.Error())
+		return
+	}
+	s.setOAuthBrowserNonceCookie(w, r, browserNonce, origin)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authorize_url":     authURL,
+		"browser_start_url": browserStartURL,
+	})
+}
+
+func (s *Server) setOAuthBrowserNonceCookie(w http.ResponseWriter, r *http.Request, nonce, origin string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     OAuthBrowserNonceCookie,
-		Value:    browserNonce,
+		Value:    nonce,
 		Path:     oauthCallbackPath,
 		MaxAge:   int(oauthStateTTL.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecureOAuthCookie(r, origin, s.cfg.PublicOrigin),
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"authorize_url": authURL})
+}
+
+func (s *Server) handleOAuthBrowserStart(w http.ResponseWriter, r *http.Request) {
+	authURL, browserNonce, err := s.oauth.ResolveBrowserStart(r.URL.Query().Get("token"))
+	if err != nil {
+		http.Redirect(w, r, "/connections?oauth_error=invalid_or_expired_start", http.StatusFound)
+		return
+	}
+	s.setOAuthBrowserNonceCookie(w, r, browserNonce, r.Header.Get("X-Guild-Public-Origin"))
+	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func isSecureOAuthCookie(r *http.Request, origin, publicOrigin string) bool {

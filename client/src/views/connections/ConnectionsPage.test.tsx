@@ -321,6 +321,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
       oauth_configured: true,
     } as MemberConnection;
     const authorizeUrl = "https://auth.example.com/authorize?state=abc";
+    const browserStartUrl = "https://guild.example.com/oauth/mcp/start?token=handoff";
 
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === "/api/v1/connections") {
@@ -330,7 +331,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
         return Response.json({ servers: [] });
       }
       if (url === "/api/v1/connections/stripe/oauth/start" && init?.method === "POST") {
-        return Response.json({ authorize_url: authorizeUrl });
+        return Response.json({ authorize_url: authorizeUrl, browser_start_url: browserStartUrl });
       }
       throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
     });
@@ -340,7 +341,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     const button = await screen.findByRole("button", { name: "Connect" });
     fireEvent.click(button);
 
-    await waitFor(() => expect(openExternalMock).toHaveBeenCalledWith(authorizeUrl, { link: true }));
+    await waitFor(() => expect(openExternalMock).toHaveBeenCalledWith(browserStartUrl, { link: true }));
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 

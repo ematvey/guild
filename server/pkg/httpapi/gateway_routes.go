@@ -307,7 +307,7 @@ func normalizePublicGatewayPath(path string) string {
 }
 
 func isPublicGatewayPath(path string) bool {
-	if path == "/oauth/mcp/callback" || path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
+	if path == "/oauth/mcp/start" || path == "/oauth/mcp/callback" || path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
 		return true
 	}
 	return isPublicLLMGatewayPath(path)
