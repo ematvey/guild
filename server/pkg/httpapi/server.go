@@ -860,7 +860,7 @@ func NewApp(
 		if cfg != nil && cfg.ClientToolTimeoutMs > 0 {
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 		}
-		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg, clientToolTimeout, dispatchWG)
+		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg, clientToolTimeout, dispatchWG, opt.bus)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if adapter != nil && strings.HasPrefix(r.URL.Path, "/internal/") {

@@ -257,7 +257,7 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 		mux, key, restateexec.NewIngressClient(restateIngress.URL), pool,
 		authStore, rtStore, machineTools, guildTools,
 		push.NewNotifier(nil, nil, nil), logger, skillsSvc, projectsStore, spyReader, mcpAgg,
-		2*time.Second, dispatchWG,
+		2*time.Second, dispatchWG, nil,
 	)
 
 	insertTurn := func(admitted restateexec.SubmitRequest, withProject bool) restateexec.SubmitRequest {

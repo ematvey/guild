@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
@@ -108,7 +110,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
 	notifier *push.Notifier, logger *slog.Logger, skillsSvc *skills.Service, projectsStore *projects.Store,
 	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator,
-	clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup) {
+	clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup, natsBus *bus.Bus) {
 	if clientToolTimeout <= 0 {
 		clientToolTimeout = defaultClientToolTimeout
 	}
@@ -393,6 +395,18 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientToolTimeout)
+		var stopSub *nats.Subscription
+		if natsBus != nil && turn.MessageID != "" {
+			if sub, subErr := natsBus.Subscribe(bus.TurnStopSubject(turn.MessageID), func(_ *nats.Msg) {
+				cancel()
+			}); subErr == nil {
+				stopSub = sub
+				flushCtx, flushCancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+				_ = natsBus.Flush(flushCtx)
+				flushCancel()
+			}
+		}
 		if dispatchWG != nil {
 			dispatchWG.Add(1)
 		}
@@ -400,10 +414,14 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			if dispatchWG != nil {
 				defer dispatchWG.Done()
 			}
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientToolTimeout)
+			defer func() {
+				if stopSub != nil {
+					_ = stopSub.Unsubscribe()
+				}
+				cancel()
+			}()
 			content, failed := machineTools.ExecuteRestateTool(ctx, binding, req.Call.Name, req.Call.Arguments, req.ApprovalEventID, actor.ToolAllowlist, actor.ToolDenylist)
 			result := agentloop.ToolResult{Content: content, IsError: failed}
-			cancel()
 			resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer resolveCancel()
 			if err := ingress.ResolveMachineResult(resolveCtx, req.AwakeableID, result); err != nil {

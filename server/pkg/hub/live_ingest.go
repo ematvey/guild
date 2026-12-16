@@ -250,7 +250,7 @@ func (h *LiveHub) applyLiveChunk(chunk agentloop.LiveChunk, emitCallbacks bool) 
 	streamReady := matches && buffer.synced
 	kind := chunk.Kind
 	if kind == agentloop.LiveDelta || kind == agentloop.LiveThinkingDelta {
-		if chunk.Seq > 1 && !streamReady {
+		if chunk.Seq > 1 && (!streamReady || (buffer.lastSeq > 0 && chunk.Seq > buffer.lastSeq+1)) {
 			h.mu.Unlock()
 			return true
 		}
@@ -560,6 +560,21 @@ func (h *LiveHub) syncMemberView(connID string, sink *SocketSink) {
 	}
 	if needSub {
 		h.ensureChatLiveSub(curChatID)
+	}
+}
+
+func (h *LiveHub) invalidateLiveBuffersOnReconnect() {
+	h.mu.Lock()
+	clear(h.liveBuffers)
+	var watched []string
+	for chatID, entry := range h.chatLiveSubs {
+		if entry != nil && entry.viewers > 0 {
+			watched = append(watched, chatID)
+		}
+	}
+	h.mu.Unlock()
+	for _, chatID := range watched {
+		h.requestLiveSnapshot(chatID)
 	}
 }
 

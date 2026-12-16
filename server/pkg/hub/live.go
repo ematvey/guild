@@ -313,6 +313,7 @@ func (h *LiveHub) AttachBus(b *bus.Bus) {
 	unsubReconn := b.OnReconnect(func() {
 		h.publishLocalMachinePresence(b)
 		_ = b.Publish(bus.MachinePresenceSyncSubject, nil)
+		h.invalidateLiveBuffersOnReconnect()
 	})
 
 	h.mu.Lock()

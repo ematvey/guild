@@ -272,3 +272,26 @@ func TestClearedWatermarksBounded(t *testing.T) {
 	h.mu.RUnlock()
 	require.LessOrEqual(t, n, maxClearedWatermarks)
 }
+
+func TestLiveSequenceGapRequestsSnapshotAndReconnectInvalidatesBuffer(t *testing.T) {
+	h := NewLiveHub()
+	chatID := crypto.UUIDv7()
+	turnID := crypto.UUIDv7()
+
+	require.False(t, h.ApplyLiveChunk(agentloop.LiveChunk{ChatID: chatID, TurnID: turnID, Step: 1, Seq: 1, Kind: agentloop.LiveReset}))
+	require.False(t, h.ApplyLiveChunk(agentloop.LiveChunk{ChatID: chatID, TurnID: turnID, Step: 1, Seq: 2, Kind: agentloop.LiveDelta, Content: "part1 "}))
+	require.Equal(t, "part1 ", h.LiveBuffers(chatID).Text)
+
+	// Missing Seq: 3 -> Seq: 4 must trigger needSnapshot without mutating the partial buffer.
+	require.True(t, h.ApplyLiveChunk(agentloop.LiveChunk{ChatID: chatID, TurnID: turnID, Step: 1, Seq: 4, Kind: agentloop.LiveDelta, Content: "part3"}))
+	require.Equal(t, "part1 ", h.LiveBuffers(chatID).Text)
+
+	// Applying a recovered snapshot restores the complete text and allows Seq: 5.
+	require.False(t, h.ApplyLiveChunk(agentloop.LiveChunk{ChatID: chatID, TurnID: turnID, Step: 1, Seq: 4, Kind: agentloop.LiveSnapshot, Content: "part1 part2 part3"}))
+	require.False(t, h.ApplyLiveChunk(agentloop.LiveChunk{ChatID: chatID, TurnID: turnID, Step: 1, Seq: 5, Kind: agentloop.LiveDelta, Content: "!"}))
+	require.Equal(t, "part1 part2 part3!", h.LiveBuffers(chatID).Text)
+
+	// Reconnect invalidation clears cached live buffers so stale partial text is not reused.
+	h.invalidateLiveBuffersOnReconnect()
+	require.Empty(t, h.LiveBuffers(chatID))
+}
