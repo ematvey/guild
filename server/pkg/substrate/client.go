@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/pkg/sandboxpb"
 )
 
 const roundRobinServiceConfig = `{"loadBalancingConfig":[{"round_robin":{}}]}`
@@ -469,6 +470,37 @@ func (c *Client) DialHarness(ctx context.Context, atespace, actorName string) (h
 		return nil, nil, errors.New("atenet-router connection is not initialized")
 	}
 	return harnesspb.NewHarnessServiceClient(c.routerConn), WithTargetActor(ctx, atespace, actorName), nil
+}
+
+// DialSandbox binds SandboxService calls to an Actor on the shared atenet-router connection.
+func (c *Client) DialSandbox(ctx context.Context, atespace, actorName string) (sandboxpb.SandboxServiceClient, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := ValidateDNSLabel(atespace); err != nil {
+		return nil, fmt.Errorf("atespace: %w", err)
+	}
+	if err := ValidateDNSLabel(actorName); err != nil {
+		return nil, fmt.Errorf("actor name: %w", err)
+	}
+	if c.routerConn == nil {
+		return nil, errors.New("atenet-router connection is not initialized")
+	}
+	return sandboxpb.NewSandboxServiceClient(sandboxRouterConn{c.routerConn, atespace, actorName}), nil
+}
+
+type sandboxRouterConn struct {
+	*grpc.ClientConn
+	atespace  string
+	actorName string
+}
+
+func (c sandboxRouterConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	limits := []grpc.CallOption{
+		grpc.MaxCallRecvMsgSize(sandboxpb.MaxMessageBytes),
+		grpc.MaxCallSendMsgSize(sandboxpb.MaxMessageBytes),
+	}
+	return c.ClientConn.Invoke(WithTargetActor(ctx, c.atespace, c.actorName), method, args, reply, append(limits, opts...)...)
 }
 
 // Close closes any gRPC ClientConns owned by this Client.

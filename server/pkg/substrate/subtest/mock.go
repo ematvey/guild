@@ -28,6 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
 )
 
@@ -60,6 +61,8 @@ type MockManager struct {
 	everUsedActors  map[string]bool                    // enforces Substrate #2208: never reuse actor names
 	calls           []CallRecord
 	observedHeaders []string
+	sandboxes       map[string]sandboxpb.SandboxServiceServer
+	sandboxRouter   *substrate.Client
 
 	// Failure injection knobs for testing error & rollback paths.
 	FailNextEgressPolicy error
@@ -85,11 +88,13 @@ func NewMockManager() *MockManager {
 		templates:      make(map[string]*ateapipb.ActorTemplate),
 		actors:         make(map[string]*mockActor),
 		everUsedActors: make(map[string]bool),
+		sandboxes:      make(map[string]sandboxpb.SandboxServiceServer),
 		harnesses:      make(map[string]harnesspb.HarnessServiceServer),
 		lis:            bufconn.Listen(bufconnSize),
 	}
 
-	m.grpcServer = grpc.NewServer()
+	m.grpcServer = grpc.NewServer(grpc.MaxRecvMsgSize(sandboxpb.MaxMessageBytes), grpc.MaxSendMsgSize(sandboxpb.MaxMessageBytes))
+	sandboxpb.RegisterSandboxServiceServer(m.grpcServer, &routerSandboxProxy{mock: m})
 	harnesspb.RegisterHarnessServiceServer(m.grpcServer, &routerHarnessProxy{mock: m})
 	go func() {
 		_ = m.grpcServer.Serve(m.lis)
@@ -106,6 +111,10 @@ func NewMockManager() *MockManager {
 		panic(fmt.Sprintf("subtest: dial bufconn router: %v", err))
 	}
 	m.routerConn = conn
+	m.sandboxRouter, err = substrate.NewClient(substrate.ClientConfig{APIConn: conn, RouterConn: conn})
+	if err != nil {
+		panic(fmt.Sprintf("subtest: configure sandbox router: %v", err))
+	}
 	return m
 }
 
@@ -470,6 +479,7 @@ func (m *MockManager) DeleteActor(_ context.Context, atespace, name string) erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.actors, atespace+"/"+name)
+	delete(m.sandboxes, atespace+"/"+name)
 	m.recordLocked(CallRecord{Method: "DeleteActor", Atespace: atespace, Name: name})
 	return nil
 }
@@ -601,11 +611,11 @@ type signingKey struct {
 type FakeIDP struct {
 	server *httptest.Server
 
-	mu         sync.RWMutex
-	active     signingKey
-	keys       []signingKey
-	jwksHits   int
-	customIss  string
+	mu        sync.RWMutex
+	active    signingKey
+	keys      []signingKey
+	jwksHits  int
+	customIss string
 }
 
 // NewFakeIDP starts an embedded HTTP fake ate-idp-server.

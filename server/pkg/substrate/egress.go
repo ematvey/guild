@@ -3,6 +3,7 @@ package substrate
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
@@ -134,4 +135,61 @@ func normalizeHostnames(hs []string) []string {
 		}
 	}
 	return out
+}
+
+// BuildSandboxEgressPolicy permits only explicitly allowlisted external HTTPS or TLS destinations.
+func BuildSandboxEgressPolicy(atespace string, extraRules []*ateapipb.EgressRule) (*ateapipb.EgressPolicy, error) {
+	if err := ValidateDNSLabel(atespace); err != nil {
+		return nil, fmt.Errorf("atespace: %w", err)
+	}
+	policy := &ateapipb.EgressPolicy{
+		Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: DefaultEgressPolicyName},
+	}
+	for i, rule := range extraRules {
+		if rule == nil {
+			continue
+		}
+		var hosts []string
+		switch {
+		case rule.Http != nil:
+			return nil, fmt.Errorf("sandbox egress rule %d allows cleartext HTTP", i)
+		case rule.Https != nil && rule.TlsPassthrough == nil && rule.Https.Effects == nil:
+			hosts = rule.Https.Hostnames
+		case rule.TlsPassthrough != nil && rule.Https == nil:
+			hosts = rule.TlsPassthrough.Hostnames
+		default:
+			return nil, fmt.Errorf("sandbox egress rule %d requires HTTPS without effects or TLS passthrough", i)
+		}
+		if len(hosts) == 0 {
+			return nil, fmt.Errorf("sandbox egress rule %d requires external hostnames", i)
+		}
+		for _, host := range hosts {
+			if err := validateSandboxEgressHostname(host); err != nil {
+				return nil, fmt.Errorf("sandbox egress rule %d: %w", i, err)
+			}
+		}
+		cloned := proto.Clone(rule).(*ateapipb.EgressRule)
+		if cloned.Https != nil {
+			cloned.Https.Hostnames = normalizeHostnames(hosts)
+		} else {
+			cloned.TlsPassthrough.Hostnames = normalizeHostnames(hosts)
+		}
+		policy.Rules = append(policy.Rules, cloned)
+	}
+	return policy, nil
+}
+
+func validateSandboxEgressHostname(host string) error {
+	domain := strings.TrimPrefix(normalizeHostname(host), "*.")
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 || net.ParseIP(domain) != nil ||
+		strings.HasSuffix(domain, ".localhost") || strings.Contains("."+domain+".", ".svc.") {
+		return fmt.Errorf("expected an external hostname, got %q", host)
+	}
+	for _, label := range labels {
+		if label == "guild-gateway" || label == "guild-server" || ValidateDNSLabel(label) != nil {
+			return fmt.Errorf("invalid sandbox egress hostname %q", host)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+package guild.sandbox.v1;
+
+option go_package = "guild.dev/server/pkg/sandboxpb;sandboxpb";
+
+// File operations address paths inside the Actor workspace.
+service SandboxService {
+  rpc Exec(ExecRequest) returns (ExecResponse);
+  rpc CancelExec(CancelExecRequest) returns (CancelExecResponse);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  rpc WriteFile(WriteFileRequest) returns (WriteFileResponse);
+  rpc EditFile(EditFileRequest) returns (EditFileResponse);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+  rpc SearchFiles(SearchFilesRequest) returns (SearchFilesResponse);
+  rpc StageFile(StageFileRequest) returns (StageFileResponse);
+  rpc ReadArtifact(ReadArtifactRequest) returns (ReadArtifactResponse);
+}
+
+message ExecRequest {
+  // Required. Reusing a key returns the original execution result.
+  string idempotency_key = 1;
+  string command = 2;
+  // Defaults to the workspace root.
+  string workdir = 3;
+  int32 timeout_seconds = 4;
+  map<string, string> env = 5;
+}
+message ExecResponse {
+  int32 exit_code = 1;
+  string stdout = 2;
+  string stderr = 3;
+  bool timed_out = 4;
+  bool interrupted = 5;
+  bool truncated = 6;
+  string error_message = 7;
+  int64 duration_ms = 8;
+}
+message CancelExecRequest {
+  string idempotency_key = 1;
+}
+message CancelExecResponse {
+  bool cancelled = 1;
+}
+
+message ReadFileRequest {
+  string path = 1;
+  // One-based inclusive range. Omitted bounds select up to 400 lines from the start.
+  int32 start_line = 2;
+  int32 end_line = 3;
+}
+message ReadFileResponse {
+  string content = 1;
+  int64 total_lines = 2;
+  bool truncated = 3;
+}
+message WriteFileRequest {
+  string path = 1;
+  string content = 2;
+  bool append = 3;
+}
+message WriteFileResponse {
+  int64 bytes_written = 1;
+  string resolved_path = 2;
+}
+message EditFileRequest {
+  string path = 1;
+  string old_text = 2;
+  string new_text = 3;
+  bool replace_all = 4;
+}
+message EditFileResponse {
+  int64 replacements = 1;
+  string resolved_path = 2;
+}
+message ListFilesRequest {
+  string path = 1;
+  int32 max_depth = 2;
+  int32 limit = 3;
+}
+message ListFilesResponse {
+  repeated FileEntry entries = 1;
+  bool truncated = 2;
+}
+message FileEntry {
+  string path = 1;
+  bool is_dir = 2;
+  int64 size_bytes = 3;
+}
+message SearchFilesRequest {
+  string pattern = 1;
+  string path = 2;
+  string include_glob = 3;
+  int32 limit = 4;
+}
+message SearchFilesResponse {
+  repeated SearchMatch matches = 1;
+  bool truncated = 2;
+}
+message SearchMatch {
+  string path = 1;
+  int64 line_number = 2;
+  string line = 3;
+}
+message StageFileRequest {
+  // Path relative to the workspace root.
+  string relative_path = 1;
+  bytes data = 2;
+  string content_type = 3;
+}
+message StageFileResponse {
+  string resolved_path = 1;
+  int64 bytes_written = 2;
+}
+message ReadArtifactRequest {
+  string path = 1;
+  // An artifact exceeding this limit returns ResourceExhausted.
+  int64 max_bytes = 2;
+}
+message ReadArtifactResponse {
+  bytes data = 1;
+  string content_type = 2;
+  string filename = 3;
+  int64 size_bytes = 4;
+}

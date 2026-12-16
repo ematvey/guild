@@ -314,10 +314,16 @@ The entire Restate + Substrate Sandbox cutover runs with **zero database migrati
    - Deploy Restate with the **Restate Kubernetes Operator** (`RestateCluster` + `RestateDeployment` for `guild-worker`), which creates immutable per-revision Services so in-flight `TurnWorkflow`s finish draining on their starting binary while new turns land on the latest revision.
    - Keep `guild-server` (HTTP/WebSocket Hub, paired Machines) as a normal Deployment decoupled from `guild-worker`'s versioned drain lifecycle.
    - Document the Restate Kubernetes Operator installation, `RestateCluster`/`RestateDeployment` configuration, and upgrade/draining behavior in `docs/deploy-nuances.md` and `deploy/kubernetes/README.md`.
-2. **Restate K/V & Journal Hygiene:**
+2. **Restate K/V, Journal Hygiene & Cleanup Policy:**
    - Never journal secrets (LLM keys, OAuth tokens, gateway HMAC keys) in `restate.Run` inputs/outputs—re-resolve credentials inside `restate.Run`.
    - Never store raw attachment/image bytes in `ChatSession` K/V—store S3 IDs + bounded text excerpts only.
-   - Set Restate `inactivity_timeout` appropriately for long LLM/tool steps (e.g., 5–10m) and `journal_retention` / `workflow_retention` (24h).
+   - Set Restate `inactivity_timeout` appropriately for long LLM/tool steps (e.g., 5–10m).
+   - **Aggressive retention & VO eviction (PG is the permanent store):**
+     - `TurnWorkflow`, `CompactWorkflow`, `RoutineRunWorkflow`: `WithWorkflowRetention(1 * time.Hour)` and `WithJournalRetention(1 * time.Hour)`.
+     - `ChatSession`, `RoutineScheduler`: `WithIdempotencyRetention(1 * time.Hour)` and `WithJournalRetention(1 * time.Hour)`.
+     - `ChatSession` K/V eviction: ephemeral subagent & routine-run sessions call `restate.ClearAll(ctx)` immediately upon settlement; user threads schedule a delayed `EvictColdState(expected_activity_seq)` after **24 hours** idle (`restate.ClearAll(ctx)` when idle, transparently re-hydrating from Postgres `thread_events` on next message).
+     - `RoutineScheduler` K/V clears via `restate.ClearAll(ctx)` when a routine is deleted.
+     - Mirror retention defaults in `RestateCluster` (M4).
 3. **Bounded Retries & Flow Control:**
    - Explicit `restate.WithMaxRetryAttempts(3)` on LLM `restate.Run` calls (transient 429/5xx only); 4xx, policy denials, and permanent tool errors return `restate.ToTerminalError(...)`.
    - Write-class MCP tools default to `WithMaxRetryAttempts(1)` (fail closed rather than double-mutate).
