@@ -105,3 +105,11 @@ func TestSurfaceAllowlistsIncludeConnectionsAndGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicGatewayPathIncludesOAuthBrowserStart(t *testing.T) {
+	for _, path := range []string{"/oauth/mcp/start", "/oauth/mcp/callback"} {
+		if !isPublicGatewayPath(path) {
+			t.Errorf("isPublicGatewayPath(%q) = false, want true", path)
+		}
+	}
+}
