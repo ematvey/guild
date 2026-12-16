@@ -1,0 +1,509 @@
+package agentloop
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/mcp"
+)
+
+type testPublisher func(context.Context, LiveChunk) error
+
+func (f testPublisher) Publish(ctx context.Context, c LiveChunk) error { return f(ctx, c) }
+
+func streamEvents(w http.ResponseWriter, events ...string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	for _, event := range events {
+		fmt.Fprintf(w, "data: %s\r\n\r\n", event)
+	}
+}
+
+func TestProviderStreamsAndAttachmentHydration(t *testing.T) {
+	const trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	cases := []struct {
+		protocol LLMProtocol
+		part     string
+		pdf      string
+		events   []string
+	}{
+		{OpenAIChat, `"type":"image_url"`, `"type":"file"`, []string{
+			`{"model":"upstream","choices":[{"delta":{"reasoning_content":"think","content":"hello","tool_calls":[{"index":0,"id":"call-1","function":{"name":"lookup","arguments":"{"}}]}}]}`,
+			`{"choices":[{"delta":{"content":" world","tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"length"}],"usage":{"prompt_tokens":13,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}}`,
+			`[DONE]`,
+		}},
+		{OpenAIResponses, `"type":"input_image"`, `"type":"input_file"`, []string{
+			`{"type":"response.created","response":{"model":"upstream"}}`,
+			`{"type":"response.reasoning_summary_text.delta","delta":"think"}`,
+			`{"type":"response.output_text.delta","delta":"hello"}`,
+			`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc-1","call_id":"call-1","name":"lookup","arguments":""}}`,
+			`{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{}"}`,
+			`{"type":"response.output_text.delta","delta":" world"}`,
+			`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":13,"output_tokens":5,"input_tokens_details":{"cached_tokens":3}}}}`,
+		}},
+		{AnthropicMessages, `"type":"image"`, `"type":"document"`, []string{
+			`{"type":"message_start","message":{"model":"upstream","usage":{"input_tokens":9,"cache_read_input_tokens":3,"cache_creation_input_tokens":1}}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"think"}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"hello"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" world"}}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call-1","name":"lookup","input":{}}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{}"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":5}}`,
+			`{"type":"message_stop"}`,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.protocol), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/"+string(tc.protocol) || r.Header.Get("Traceparent") != trace ||
+					r.Header.Get("X-Guild-Is-Bot") != "true" || r.Header.Get("X-Guild-Gateway-Sig") == "" ||
+					r.Header.Get("X-Guild-Run-Id") != "run-1" || r.Header.Get("Authorization") != "" {
+					t.Error("incorrect endpoint or hosted request headers")
+				}
+				payload, err := io.ReadAll(r.Body)
+				if err != nil || !strings.Contains(string(payload), tc.part) || !strings.Contains(string(payload), tc.pdf) ||
+					!strings.Contains(string(payload), "AQID") || !strings.Contains(string(payload), "BAUG") {
+					t.Errorf("request attachments missing: %s (%v)", payload, err)
+				}
+				streamEvents(w, tc.events...)
+			}))
+			defer srv.Close()
+			client := NewLLMClient(srv.URL)
+			var hydrated []string
+			client.Hydrate = func(_ context.Context, id string) ([]byte, string, error) {
+				hydrated = append(hydrated, id)
+				if id == "pdf" {
+					return []byte{4, 5, 6}, "application/pdf", nil
+				}
+				return []byte{1, 2, 3}, "image/png", nil
+			}
+			var frames []LiveChunk
+			live := NewBatchingLivePublisher(testPublisher(func(_ context.Context, c LiveChunk) error {
+				frames = append(frames, c)
+				return nil
+			}), time.Hour)
+			req := LLMStepRequest{Step: 3, ChatID: "chat-1", TurnID: "turn-1", Model: "alias", Protocol: tc.protocol, Traceparent: trace, Messages: []ModelMessage{
+				{Role: "system", Text: "system instructions"},
+				{Role: "user", Text: "review", Parts: []ContentPart{
+					{Type: "attachment", Attachment: &AttachmentRef{ID: "img", ContentType: "image/png"}},
+					{Type: "attachment", Attachment: &AttachmentRef{ID: "pdf", Filename: "sample.pdf", ContentType: "application/pdf"}},
+				}},
+			}}
+			auth := CallerAuth{InternalKey: "test-key", RunID: "run-1", CallerIdentity: gateway.CallerIdentity{OrgID: "org", UserID: "alice", Role: "member", IsBot: true}}
+			got, err := client.Step(context.Background(), req, auth, live, nil)
+			if err != nil || got.Text != "hello world" || got.Thinking != "think" || got.Model != "upstream" ||
+				got.ContextTokens != 18 || got.Usage.InputTokens != 13 || got.Usage.OutputTokens != 5 || got.Usage.CachedTokens != 3 || !got.Truncated {
+				t.Fatalf("unexpected result: %+v, %v", got, err)
+			}
+			if !slices.Equal(got.ToolCalls, []ToolCall{{ID: "call-1", Name: "lookup", Arguments: "{}"}}) {
+				t.Fatalf("tool assembly: %+v", got.ToolCalls)
+			}
+			if !slices.Equal(hydrated, []string{"img", "pdf"}) {
+				t.Fatalf("hydration calls: %v", hydrated)
+			}
+			persisted, _ := json.Marshal(req.Messages)
+			if strings.Contains(string(persisted), "base64") || strings.Contains(string(persisted), "AQID") {
+				t.Fatal("attachment bytes leaked into model history")
+			}
+			if err := live.Snapshot(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(frames) != 4 || frames[0].Kind != LiveReset || frames[1].Kind != LiveThinkingDelta ||
+				frames[2].Kind != LiveDelta || frames[3].Kind != LiveSnapshot ||
+				frames[3].Content != got.Text || frames[3].Thinking != got.Thinking {
+				t.Fatalf("unexpected live frames: %+v", frames)
+			}
+			for i, c := range frames {
+				if c.Seq != uint64(i+1) || c.Step != 3 || c.TurnID != "turn-1" {
+					t.Fatalf("bad live sequence: %+v", frames)
+				}
+			}
+		})
+	}
+}
+
+func TestBatchingPublisherTimerAndRetryReset(t *testing.T) {
+	frames := make(chan LiveChunk, 10)
+	live := NewBatchingLivePublisher(testPublisher(func(_ context.Context, chunk LiveChunk) error {
+		frames <- chunk
+		return nil
+	}), 5*time.Millisecond)
+	ctx := context.Background()
+	_ = live.Publish(ctx, LiveChunk{Kind: LiveReset, Step: 1})
+	_ = live.Publish(ctx, LiveChunk{Kind: LiveDelta, Step: 1, Content: "first"})
+	if reset := <-frames; reset.Kind != LiveReset || reset.Seq != 1 {
+		t.Fatal(reset)
+	}
+	select {
+	case delta := <-frames:
+		if delta.Kind != LiveDelta || delta.Content != "first" || delta.Seq != 2 {
+			t.Fatal(delta)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("batch timer did not publish delta")
+	}
+	_ = live.Publish(ctx, LiveChunk{Kind: LiveReset, Step: 1})
+	_ = live.Snapshot(ctx)
+	if reset, snapshot := <-frames, <-frames; reset.Seq != 1 || snapshot.Seq != 2 || snapshot.Content != "" {
+		t.Fatalf("retry did not clear prefix: %+v %+v", reset, snapshot)
+	}
+}
+
+func TestCooperativeStopPreservesPartial(t *testing.T) {
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		streamEvents(w, `{"choices":[{"delta":{"content":"partial","reasoning":"thinking","tool_calls":[{"id":"unsafe","function":{"name":"unfinished","arguments":"{"}}]}}]}`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	client := NewLLMClient(srv.URL)
+	var once sync.Once
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := client.Step(ctx, LLMStepRequest{Model: "test"}, CallerAuth{}, testPublisher(func(_ context.Context, c LiveChunk) error {
+		if c.Kind == LiveDelta {
+			once.Do(func() { close(stop) })
+		}
+		return nil
+	}), stop)
+	if err != nil || !out.Interrupted || out.Text != "partial" || out.Thinking != "thinking" || len(out.ToolCalls) != 0 {
+		t.Fatalf("stop result: %+v, %v", out, err)
+	}
+}
+
+func TestStopDropsBufferedTail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		streamEvents(w,
+			`{"choices":[{"delta":{"content":"keep"}}]}`,
+			`{"choices":[{"delta":{"content":"discard"},"finish_reason":"stop"}]}`,
+			`[DONE]`,
+		)
+	}))
+	defer srv.Close()
+	stop := make(chan struct{})
+	result, err := NewLLMClient(srv.URL).Step(context.Background(), LLMStepRequest{Model: "test"}, CallerAuth{},
+		testPublisher(func(_ context.Context, chunk LiveChunk) error {
+			if chunk.Kind == LiveDelta && chunk.Content == "keep" {
+				close(stop)
+			}
+			return nil
+		}), stop)
+	if err != nil || !result.Interrupted || result.Text != "keep" {
+		t.Fatalf("stop consumed a buffered tail: %+v %v", result, err)
+	}
+}
+
+func TestModelErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		status              int
+		body                string
+		overflow, permanent bool
+	}{
+		{"chat overflow", 400, `{"error":{"code":"context_length_exceeded","message":"limit"}}`, true, false},
+		{"anthropic overflow", 400, `{"error":{"type":"invalid_request_error","message":"prompt is too long"}}`, true, false},
+		{"stream overflow", 200, `{"type":"error","error":{"code":"context_window_exceeded","message":"limit"}}`, true, false},
+		{"oversized", 413, "Payload Too Large", true, false},
+		{"rate limit", 429, "retry later", false, false},
+		{"spend limit", 429, `{"error":{"code":"spend_limit_exceeded","message":"quota"}}`, false, true},
+		{"unavailable", 503, "retry later", false, false},
+		{"bad request", 400, "bad parameters", false, true},
+		{"unauthorized", 401, "unauthorized", false, true},
+		{"premature EOF", 200, `{"choices":[{"delta":{"content":"partial"}}]}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == 200 {
+					streamEvents(w, tc.body)
+				} else {
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+				}
+			}))
+			defer srv.Close()
+			out, err := NewLLMClient(srv.URL).Step(context.Background(), LLMStepRequest{Model: "test"}, CallerAuth{}, nil, nil)
+			var permanent *PermanentError
+			if out.Overflow != tc.overflow || errors.As(err, &permanent) != tc.permanent || (err == nil) != tc.overflow {
+				t.Fatalf("classification: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestCompactionAndColdHydration(t *testing.T) {
+	row := func(seq int64, raw string) ThreadEvent { return ThreadEvent{Seq: seq, Event: json.RawMessage(raw)} }
+	history, err := BuildColdHydrationMessages([]ThreadEvent{
+		row(8, `{"type":"user_message","content":"continue","attachments":[{"id":"attachment","filename":"paper.pdf","content_type":"application/pdf"}]}`),
+		row(1, `{"type":"user_message","content":"replaced by summary"}`),
+		row(2, `{"type":"compaction","summary":"retained facts"}`),
+		row(3, `{"type":"user_message","content":"look up both"}`),
+		row(4, `{"type":"assistant_message","turn":1,"step":1,"blocks":[{"type":"text","text":"looking"},{"type":"reasoning","text":"thinking"}]}`),
+		row(5, `{"type":"assistant_message","turn":1,"step":1,"blocks":[{"type":"tool_call","id":"call-a","name":"lookup","arguments":"{}"}]}`),
+		row(6, `{"type":"assistant_message","turn":1,"step":1,"blocks":[{"type":"tool_call","id":"call-b","name":"lookup","arguments":{"value":1}}]}`),
+		row(7, `{"type":"tool_result","call_id":"call-b","content":"found"}`),
+		row(9, `{"type":"tool_result","call_id":"orphan","content":"ignored"}`),
+	})
+	if err != nil || len(history) != 7 {
+		t.Fatalf("hydrate: %+v, %v", history, err)
+	}
+	if !strings.Contains(history[0].Text, "retained facts") || history[3].Thinking != "thinking" ||
+		len(history[3].ToolCalls) != 2 || history[4].ToolCallID != "call-a" || !history[4].IsError ||
+		history[5].ToolCallID != "call-b" || history[6].Parts[0].Attachment.ID != "attachment" {
+		t.Fatalf("incorrect hydrated history: %+v", history)
+	}
+	prefix, tail := SplitHistoryForCompaction(history, 80, true, false)
+	if len(prefix) != 2 || tail[0].Role != "user" {
+		t.Fatalf("split crossed tool group: %+v %+v", prefix, tail)
+	}
+	prefix, tail = SplitHistoryForCompaction(history, 1, true, true)
+	if len(prefix) != 6 || len(tail) != 1 || tail[0].Text != "continue" {
+		t.Fatalf("overflow split: %+v %+v", prefix, tail)
+	}
+	req := CompactionRequest{History: history, Mode: CompactOverflow, Occupancy: ContextOccupancy{ContextLimit: 1000},
+		Step: LLMStepRequest{Model: "route"}}
+	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		if !strings.Contains(step.Messages[1].Text, "looking") {
+			t.Fatal(step.Messages)
+		}
+		return LLMStepResult{Text: "updated summary", Model: "upstream", Usage: Usage{InputTokens: 32}}, nil
+	})
+	if err != nil || !out.Compacted || out.Summary != "updated summary" || len(out.Messages) != 3 || len(out.Usage) != 1 {
+		t.Fatalf("compaction: %+v, %v", out, err)
+	}
+	for _, bad := range []struct {
+		result LLMStepResult
+		want   error
+	}{
+		{LLMStepResult{Text: "partial", Truncated: true}, ErrTruncatedCompactionSummary},
+		{LLMStepResult{Text: " "}, ErrEmptyCompactionSummary},
+	} {
+		out, err = Compact(context.Background(), req, func(context.Context, LLMStepRequest) (LLMStepResult, error) { return bad.result, nil })
+		if !errors.Is(err, bad.want) || out.Compacted || len(out.Messages) > 0 {
+			t.Fatalf("bad summary was committed: %+v, %v", out, err)
+		}
+	}
+	req.Mode = CompactManual
+	req.History = []ModelMessage{{Role: "user", Text: strings.Repeat("abc ", 1200)}, {Role: "assistant", Text: strings.Repeat("def ", 1200)}}
+	calls := 0
+	_, err = Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		calls++
+		if calls > 1 && !strings.Contains(step.Messages[1].Text, "running summary") {
+			t.Fatal("previous summary not carried")
+		}
+		return LLMStepResult{Text: "running summary"}, nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("rolling summary calls: %d, %v", calls, err)
+	}
+	req.Mode = CompactProactive
+	req.Occupancy.Tokens = 100
+	req.Occupancy.ContextLimit = 5000
+	out, err = Compact(context.Background(), req, nil)
+	if err != nil || out.Compacted || len(out.Messages) != 2 || !ShouldCompact(ContextOccupancy{Tokens: 850, ContextLimit: 1000}) {
+		t.Fatalf("proactive threshold: %+v %v", out, err)
+	}
+}
+
+func TestDeferredMCPPolicyAndValidation(t *testing.T) {
+	var calls atomic.Int32
+	schema := json.RawMessage(`{"type":"object","properties":{"key":{"$ref":"#/$defs/key"}},"required":["key"],"additionalProperties":false,"$defs":{"key":{"type":"string","minLength":2}}}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Guild-Gateway-Sig") == "" || r.Header.Get("X-Guild-Run-Id") != "run" || r.Header.Get("Authorization") != "" {
+			t.Error("missing internal MCP auth")
+		}
+		var rpc struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				Name      string
+				Arguments map[string]any
+			}
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		var result any
+		switch rpc.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+			w.Header().Set("Mcp-Session-Id", "session-1")
+		case "notifications/initialized":
+			w.WriteHeader(202)
+			return
+		case "tools/list":
+			if r.URL.Path != "/mcp" || r.Header.Get("Mcp-Session-Id") != "session-1" {
+				t.Error("MCP list session was lost")
+			}
+			result = map[string]any{"tools": []mcp.Tool{
+				{Name: "docs__lookup", Description: "Look up a document", InputSchema: schema, Annotations: map[string]any{"guildIntegration": "docs", "guildTool": "lookup"}},
+				{Name: "docs__list", Description: "List documents"},
+				{Name: "docs__delete", Description: "Delete a document"},
+				{Name: "private__lookup", Description: "Private lookup"},
+			}}
+		case "tools/call":
+			if r.URL.Path != "/mcp/docs" || rpc.Params.Name != "lookup" || rpc.Params.Arguments["key"] != "valid" {
+				t.Errorf("wrong dispatch: %s %+v", r.URL.Path, rpc.Params)
+			}
+			calls.Add(1)
+			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: "found"}, {Type: "image", Data: "AQID", Mime: "image/png"}}}
+		default:
+			t.Errorf("unexpected method: %s", rpc.Method)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		encoded, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+		fmt.Fprintf(w, "data: %s\n\n", encoded)
+	}))
+	defer srv.Close()
+	bridge := NewMCPBridge(srv.URL, srv.Client(), 1)
+	policy := ToolPolicy{Mode: "selected", Integrations: []string{"docs"}, ToolAllowlist: []string{"docs__lookup", "docs/list", "delete"},
+		ToolDenylist: []string{"docs__delete"}, ApprovalRequiredTools: []string{"docs/lookup"}}
+	auth := CallerAuth{InternalKey: "key", RunID: "run"}
+	ctx := context.Background()
+	catalog, err := bridge.Discover(ctx, auth, policy, "")
+	if err != nil || len(catalog.Routes) != 2 || !catalog.Deferred || len(catalog.ToolDefs()) != 2 {
+		t.Fatalf("catalog: %+v, %v", catalog, err)
+	}
+	search, err := catalog.Prepare(ToolCall{Name: "search_tools", Arguments: `{"query":"lookup","limit":1}`})
+	if err != nil || search.Immediate == nil || !strings.Contains(search.Immediate.Content, `"name":"docs__lookup"`) ||
+		!strings.Contains(search.Immediate.Content, `"input_schema"`) {
+		t.Fatalf("search: %+v %v", search, err)
+	}
+	for _, call := range []ToolCall{
+		{Name: "docs__lookup", Arguments: `{"key":"valid"}`},
+		{Name: "call_tool", Arguments: `{"tool":"docs__lookup","arguments":{"key":"a"}}`},
+		{Name: "call_tool", Arguments: `{"tool":"docs__delete","arguments":{}}`},
+		{Name: "call_tool", Arguments: `{"tool":"private__lookup","arguments":{}}`},
+	} {
+		if _, err := catalog.Prepare(call); err == nil {
+			t.Fatalf("accepted invalid call %+v", call)
+		}
+	}
+	prepared, err := catalog.Prepare(ToolCall{Name: "call_tool", Arguments: `{"tool":"docs__lookup","arguments":{"key":"valid"}}`})
+	if err != nil || !prepared.Route.RequiresApproval {
+		t.Fatalf("prepare: %+v, %v", prepared, err)
+	}
+	if _, err := bridge.Execute(ctx, prepared, auth, ToolExecutionOptions{}); err == nil || calls.Load() != 0 {
+		t.Fatal("unapproved tool reached upstream")
+	}
+	out, err := bridge.Execute(ctx, prepared, auth, ToolExecutionOptions{Approved: true, StageAttachment: func(_ context.Context, b mcp.ContentBlock) (AttachmentRef, error) {
+		if b.Data != "AQID" {
+			t.Fatal(b)
+		}
+		return AttachmentRef{ID: "stored-image", ContentType: b.Mime}, nil
+	}})
+	if err != nil || out.IsError || !strings.Contains(out.Content, "found") || len(out.Attachments) != 1 ||
+		out.Attachments[0].ID != "stored-image" || strings.Contains(out.Content, "AQID") || calls.Load() != 1 {
+		t.Fatalf("execute: %+v, %v", out, err)
+	}
+}
+
+func TestPromptAndFailClosedHookPastRecallBudget(t *testing.T) {
+	sections := PromptSections{SkillsCatalog: "skills", OpenUIGuidance: "openui", MachineInstructions: "machine", RecalledMemory: "memory"}
+	if got := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", sections); got != "before\n\nskills\n\nopenui\n\nmachine\n\nmemory\n\nafter" {
+		t.Fatal(got)
+	}
+	if got := AssembleSystemPrompt("before", sections); !strings.HasSuffix(got, "\n\nmemory") {
+		t.Fatal(got)
+	}
+	if got := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n \n\nafter", PromptSections{}); got != "before\n\nafter" {
+		t.Fatal(got)
+	}
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				Name      string
+				Arguments map[string]any
+			}
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		var result any
+		switch request.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+		case "notifications/initialized":
+			w.WriteHeader(202)
+			return
+		case "tools/call":
+			count.Add(1)
+			if r.Header.Get("X-Verified-Principal") != "human|org|alice" {
+				t.Error("forged principal header accepted")
+			}
+			if request.Params.Name == "slow" {
+				<-r.Context().Done()
+				return
+			}
+			if request.Params.Name == "recall" && request.Params.Arguments["query"] != "{{turn.status}}" {
+				t.Error("template recursively substituted user input")
+			}
+			failed := request.Params.Name == "deny"
+			content := strings.Repeat("é", 10000)
+			if failed {
+				content = "denied"
+			}
+			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: content}}, "isError": failed}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+	}))
+	defer srv.Close()
+	runner := NewHookRunner(nil, nil)
+	input := HookInput{OrgID: "org", Principal: HookPrincipal{UserID: "alice"}, UserText: "{{turn.status}}", Status: "working"}
+	closed := false
+	cfg := HooksConfig{Hooks: []LifecycleHook{
+		{Event: HookEventSessionStart, ToolName: "recall", MCPURL: srv.URL, Headers: map[string]string{"x-verified-principal": "forged"},
+			ArgumentsTemplate: map[string]any{"query": "{{turn.user_text}}"}},
+		{Event: HookEventBeforeTurn, ToolName: "recall", MCPURL: srv.URL},
+		{Event: HookEventBeforeTurn, ToolName: "recall", MCPURL: srv.URL},
+	}}
+	recall, err := runner.RunRecallHooks(context.Background(), &cfg, input, HookEventSessionStart, HookEventBeforeTurn)
+	if err != nil || len(recall) > 32<<10 || len(recall) < 31<<10 || !utf8.ValidString(recall) || count.Load() != 3 {
+		t.Fatalf("recall size %d, calls %d, error %v", len(recall), count.Load(), err)
+	}
+	cfg.Hooks = append(cfg.Hooks, LifecycleHook{Event: HookEventBeforeTurn, ToolName: "deny", MCPURL: srv.URL, FailOpen: &closed})
+	_, err = runner.RunRecallHooks(context.Background(), &cfg, input, HookEventSessionStart, HookEventBeforeTurn)
+	if err == nil || !strings.Contains(err.Error(), "denied") || count.Load() != 7 {
+		t.Fatalf("post-budget gate: %v", err)
+	}
+	cfg.Hooks = []LifecycleHook{{Event: HookEventBeforeTurn, ToolName: "slow", MCPURL: srv.URL, TimeoutMs: 15, FailOpen: &closed}}
+	_, err = runner.RunRecallHooks(context.Background(), &cfg, input, HookEventBeforeTurn)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("hook timeout: %v", err)
+	}
+}
+
+func TestApprovalJudgeRejectsIncompleteVerdict(t *testing.T) {
+	req := LLMStepRequest{Model: "test"}
+	for _, tc := range []struct {
+		result LLMStepResult
+		want   bool
+	}{
+		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true,"reason":"Routine read"}`}, true},
+		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true,"reason":"Routine read"}`, Truncated: true}, false},
+		{LLMStepResult{FinishReason: "stop", Text: `{"approve":true}`}, false},
+		{LLMStepResult{FinishReason: "content_filter", Text: `{"approve":true,"reason":"Routine read"}`}, false},
+	} {
+		got, err := JudgeToolApproval(context.Background(), func(_ context.Context, llmReq LLMStepRequest) (LLMStepResult, error) {
+			if llmReq.MaxOutputTokens != 384 || len(llmReq.Tools) != 0 || len(llmReq.Messages) != 2 {
+				t.Fatalf("judge received unexpected controls: %+v", llmReq)
+			}
+			return tc.result, nil
+		}, req, "lookup", `{"key":"value"}`, "")
+		if err != nil || (got != nil && got.Approve) != tc.want {
+			t.Fatalf("unexpected verdict: %+v, %v", got, err)
+		}
+	}
+}

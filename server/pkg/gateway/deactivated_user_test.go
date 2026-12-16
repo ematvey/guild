@@ -88,6 +88,15 @@ func TestGatewayRejectsDeactivatedUsers(t *testing.T) {
 		return resp.StatusCode
 	}
 
+	internalHeaders := make(http.Header)
+	gateway.StampCallerHeaders(internalHeaders, internalKey, gateway.CallerIdentity{
+		OrgID: org.orgID, UserID: org.aliceID, Email: "alice@example.com", Role: "member",
+	})
+	signedHeaders := make(map[string]string, len(internalHeaders))
+	for key := range internalHeaders {
+		signedHeaders[key] = internalHeaders.Get(key)
+	}
+
 	// While Alice is active, all auth mechanisms succeed (HTTP 200).
 	for _, key := range []string{gkKey, gwKey, gldKey} {
 		if st := callModels(map[string]string{"Authorization": "Bearer " + key}); st != http.StatusOK {
@@ -97,13 +106,7 @@ func TestGatewayRejectsDeactivatedUsers(t *testing.T) {
 	if st := callModels(map[string]string{"Authorization": "Bearer " + aliceJWT}); st != http.StatusOK {
 		t.Fatalf("expected active OIDC JWT to succeed (200), got %d", st)
 	}
-	if st := callModels(map[string]string{
-		"X-Guild-Gateway-Key": internalKey,
-		"X-Guild-Org-ID":      org.orgID,
-		"X-Guild-User-ID":     org.aliceID,
-		"X-Guild-User-Email":  "alice@example.com",
-		"X-Guild-User-Role":   "member",
-	}); st != http.StatusOK {
+	if st := callModels(signedHeaders); st != http.StatusOK {
 		t.Fatalf("expected active internal impersonation to succeed (200), got %d", st)
 	}
 	// Populate the in-RAM actor binding cache while Alice is active.
@@ -131,13 +134,7 @@ func TestGatewayRejectsDeactivatedUsers(t *testing.T) {
 	}
 
 	// 3. Internal user-impersonation requests must be rejected with 401/403.
-	if st := callModels(map[string]string{
-		"X-Guild-Gateway-Key": internalKey,
-		"X-Guild-Org-ID":      org.orgID,
-		"X-Guild-User-ID":     org.aliceID,
-		"X-Guild-User-Email":  "alice@example.com",
-		"X-Guild-User-Role":   "member",
-	}); st != http.StatusUnauthorized && st != http.StatusForbidden {
+	if st := callModels(signedHeaders); st != http.StatusUnauthorized && st != http.StatusForbidden {
 		t.Fatalf("expected deactivated internal impersonation rejected (401/403), got %d", st)
 	}
 

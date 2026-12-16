@@ -3440,7 +3440,8 @@ func (s *Store) RevokeActorBinding(ctx context.Context, actorUID string) error {
 }
 
 // ClaimActorToolApproval atomically consumes one unused, approved dispatch_approvals row
-// matching the caller's exact actor/chat scope, tool name, and canonical arguments hash.
+// matching the caller's actor/chat scope, tool name, and canonical arguments hash.
+// Internally signed worker calls also match the run that issued the approval.
 // Returns true iff a fresh single-use approval receipt was claimed.
 func (s *Store) ClaimActorToolApproval(
 	ctx context.Context,
@@ -3508,12 +3509,13 @@ func (s *Store) ClaimActorToolApproval(
 			    OR da.subagent_run_id IS NULL
 			    OR da.subagent_run_id = $6::uuid
 			  )
+			  AND ($7 = '' OR da.runtime_run_id = $7)
 			ORDER BY da.created_at DESC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
 		)
 		RETURNING request_event_id::text
-	`, caller.OrgID, argsHash, candidates, actorUID, chatID, subRunID).Scan(&claimedID)
+	`, caller.OrgID, argsHash, candidates, actorUID, chatID, subRunID, caller.internalRunID).Scan(&claimedID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

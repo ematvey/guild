@@ -548,8 +548,10 @@ func (r *MCPRouter) advertisedToolsForCaller(
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
 			}
 			annotations := map[string]any{
-				"guildClass":      res.ToolClass,
-				"guildConnection": res.ConnectionLabel,
+				"guildClass":       res.ToolClass,
+				"guildConnection":  res.ConnectionLabel,
+				"guildIntegration": it.Name,
+				"guildTool":        dt.Name,
 			}
 			if res.AlwaysAsk {
 				annotations["guildAlwaysAsk"] = true
@@ -845,9 +847,9 @@ func (r *MCPRouter) callToolForCaller(
 		return nil, -32602, "apps may only use safe read-only tools without confirmations"
 	}
 
-	// Enforce admin-curated always_ask server-side for hosted Substrate Actor calls:
+	// Enforce admin-curated always_ask server-side for hosted calls:
 	// require an unused, exact-argument approved dispatch_approvals receipt.
-	if resolution.AlwaysAsk && (caller.ActorUID != "" || via == "actor_mcp") {
+	if resolution.AlwaysAsk && (caller.ActorUID != "" || via == "actor_mcp" || caller.internalRunID != "") {
 		argsForHash := args
 		if argsForHash == nil {
 			argsForHash = map[string]any{}
