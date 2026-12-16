@@ -215,6 +215,7 @@ type Runtime struct {
 	pendingMemWake     chan struct{}
 
 	atespaceEnsured atomic.Bool
+	shuttingDown    atomic.Bool
 }
 
 func (r *Runtime) ensureAtespace(ctx context.Context) error {
@@ -443,6 +444,19 @@ func (r *Runtime) IsCompacting(chatID string) bool {
 
 // Close cancels background goroutines, stops idle timers, and waits for active turns and async retain hooks to settle.
 func (r *Runtime) Close() error {
+	r.cancelAllIdleTimers()
+	r.cancel()
+	r.wg.Wait()
+	if r.hookRunner != nil {
+		r.hookRunner.Wait()
+	}
+	return nil
+}
+
+// Shutdown stops local runtime work without settling active Turns. Running
+// turn_commands stay recoverable by Recover on the next server.
+func (r *Runtime) Shutdown() error {
+	r.shuttingDown.Store(true)
 	r.cancelAllIdleTimers()
 	r.cancel()
 	r.wg.Wait()
@@ -2530,6 +2544,7 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	// with post-turn hooks or active-turn cleanup.
 	var idleSuspendActor string
 	var idleSuspendDelay time.Duration
+	abandonedForShutdown := false
 	defer func() {
 		turnCancel()
 		turn.waitersWG.Wait()
@@ -2543,11 +2558,23 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		r.activeMu.Unlock()
 		close(turn.doneCh)
 		r.finishRunStream(cmd.ID)
-		r.flushUnconsumedAsyncWakeups(turn)
+		if !abandonedForShutdown {
+			r.flushUnconsumedAsyncWakeups(turn)
+		}
 		if idleSuspendActor != "" && idleSuspendDelay > 0 {
 			r.scheduleIdleSuspend(cmd.ChatID, idleSuspendActor, idleSuspendDelay)
 		}
 	}()
+	abandonOnShutdown := func() bool {
+		if r.shuttingDown.Load() && !turn.cancelRequested.Load() {
+			abandonedForShutdown = true
+			return true
+		}
+		return false
+	}
+	if abandonOnShutdown() {
+		return
+	}
 
 	// 1. Check whether this is the first turn on the thread (before journaling user_message).
 	hadHistory, _ := r.store.HasConversationHistory(turnCtx, cmd.ChatID)
@@ -2577,11 +2604,17 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 		return turn.cancelRequested.Load() || turnCtx.Err() != nil
 	}
 	settlePreStreamCancelled := func(profile *ProfileRow, actorUID string) {
+		if abandonOnShutdown() {
+			return
+		}
 		r.settleTurnWithStart(r.ctx, cmd, profile, actorUID, turnNum, turnStartedAt, turnOutcome{
 			Status: "cancelled", RunStatus: "cancelled", Interrupted: true,
 		}, usageAccumulator{}, nil)
 	}
 	settlePreStreamErr := func(profile *ProfileRow, actorUID, errMsg string) {
+		if abandonOnShutdown() {
+			return
+		}
 		if preStreamCancelled() {
 			settlePreStreamCancelled(profile, actorUID)
 			return
@@ -2657,6 +2690,9 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 	}
 	if ephemeralRoutineActor {
 		defer func(uid, name string) {
+			if abandonedForShutdown {
+				return
+			}
 			_ = r.store.RevokeActorBinding(r.ctx, uid)
 			_ = r.subMgr.DeleteActor(r.ctx, r.cfg.Atespace, name)
 		}(actorUID, actorName)
@@ -2782,6 +2818,9 @@ func (r *Runtime) executeTurn(cmd *AdmittedTurn, isRecovery bool) {
 
 	// 7. Execute bidirectional RunTurn stream (with automatic reconnect on transient drops).
 	outcome, usage := r.runTurnStream(turn, turnNum, isRecovery, client, dialCtx, cfgReq, startFrame)
+	if abandonOnShutdown() {
+		return
+	}
 
 	// 8. If cancelled or failed, cascade cancellation to any active subagents before settling.
 	if outcome.Failed || outcome.Interrupted {

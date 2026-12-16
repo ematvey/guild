@@ -13159,7 +13159,7 @@ func TestSubagentInheritsParentApprovalRequiredToolsRecursively(t *testing.T) {
 		Label:      "Child Open",
 		HarnessID:  f.harness.ID,
 		ModelRoute: "gpt-5",
-		MCPPolicy: runtime.MCPPolicy{
+		MCPPolicy:  runtime.MCPPolicy{
 			// Intentionally NO approval_required_tools of its own.
 		},
 		SubagentPolicy: runtime.SubagentPolicy{
@@ -13198,11 +13198,11 @@ func TestSubagentInheritsParentApprovalRequiredToolsRecursively(t *testing.T) {
 				TurnId: st.GetTurnId(),
 				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
 					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
-						RequestId:   "req-child",
-						Role:        "Child",
-						Prompt:      "delegate to grandchild",
+						RequestId:       "req-child",
+						Role:            "Child",
+						Prompt:          "delegate to grandchild",
 						ProfileOverride: childProf.Slug,
-						Mode:        harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+						Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
 					},
 				},
 			}); err != nil {
@@ -13230,11 +13230,11 @@ func TestSubagentInheritsParentApprovalRequiredToolsRecursively(t *testing.T) {
 				TurnId: st.GetTurnId(),
 				Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
 					SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
-						RequestId:   "req-grandchild",
-						Role:        "Grandchild",
-						Prompt:      "leaf task",
+						RequestId:       "req-grandchild",
+						Role:            "Grandchild",
+						Prompt:          "leaf task",
 						ProfileOverride: grandchildProf.Slug,
-						Mode:        harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
+						Mode:            harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
 					},
 				},
 			}); err != nil {
@@ -13321,9 +13321,9 @@ func TestDurablePendingMemoryPersistedAndRetriedUntilRetainHookSucceeds(t *testi
 	ctx := context.Background()
 
 	var (
-		failRetain   atomic.Bool
-		retainCalls  atomic.Int32
-		mu           sync.Mutex
+		failRetain    atomic.Bool
+		retainCalls   atomic.Int32
+		mu            sync.Mutex
 		lastRetainDoc string
 	)
 	failRetain.Store(true)
@@ -14912,6 +14912,142 @@ func TestRoutineRunChatTurnEndedNotificationIsLeftToScheduler(t *testing.T) {
 	case <-events:
 		t.Fatal("runtime must not emit a completion notification for a routine run chat; the scheduler emits it after delivery commits")
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestShutdownLeavesRoutineTurnRecoverable(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	spy := &substrateSpyManager{Manager: f.mockSub}
+	var provisions atomic.Int32
+	spy.onProvisionActor = func(pctx context.Context, spec substrate.ActorSpec, next func(context.Context, substrate.ActorSpec) (*substrate.ActorHandle, error)) (*substrate.ActorHandle, error) {
+		provisions.Add(1)
+		return next(pctx, spec)
+	}
+	newRuntime := func() *runtime.Runtime {
+		return runtime.NewRuntime(
+			runtime.RuntimeConfig{
+				Atespace:                   "guild",
+				GatewayBaseURL:             "http://guild-gateway.guild.svc/v1",
+				GatewayMCPURL:              "http://guild-gateway.guild.svc/mcp",
+				SelfBaseURL:                "http://guild-server.guild.svc:8080",
+				CancelGracePeriod:          2 * time.Second,
+				StreamReconnectMaxAttempts: 3,
+				StreamReconnectBaseBackoff: 20 * time.Millisecond,
+			},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			spy,
+			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+	}
+
+	started := make(chan struct{})
+	firstEnded := make(chan struct{})
+	var calls atomic.Int32
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if calls.Add(1) == 1 {
+			close(started)
+			<-stream.Context().Done()
+			close(firstEnded)
+			return stream.Context().Err()
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "resumed after shutdown"}},
+		})
+	}
+
+	deliveryTitle := "Shutdown routine"
+	delivery, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &deliveryTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(delivery): %v", err)
+	}
+	runTitle := "Shutdown routine — 2026-12-16T09:00:00Z"
+	runChat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, &runTitle, nil)
+	if err != nil {
+		t.Fatalf("CreateChat(run): %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `UPDATE chats SET type = 'routine', internal = true, parent_chat_id = $1::uuid, title = $2 WHERE id = $3::uuid`, delivery.ID, runTitle, runChat.ID); err != nil {
+		t.Fatalf("mark run chat routine: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, runChat.ID, f.profile.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+
+	rt1 := newRuntime()
+	cmd, _, err := rt1.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, runChat.ID, "assistant", "run routine", nil, true, nil, nil)
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for routine turn to start")
+	}
+
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- rt1.Shutdown() }()
+	select {
+	case err := <-shutdownDone:
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not return promptly")
+	}
+	select {
+	case <-firstEnded:
+	case <-time.After(time.Second):
+		t.Fatal("first harness stream did not end after Shutdown")
+	}
+
+	var status string
+	if err := f.pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&status); err != nil {
+		t.Fatalf("load turn command status: %v", err)
+	}
+	if status != "running" {
+		t.Fatalf("expected turn command to stay running after Shutdown, got %q", status)
+	}
+	var actorName string
+	var activeBindings int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*), COALESCE(max(actor_name), '') FROM actor_bindings WHERE chat_id = $1::uuid AND revoked_at IS NULL`,
+		runChat.ID,
+	).Scan(&activeBindings, &actorName); err != nil {
+		t.Fatalf("load routine actor binding: %v", err)
+	}
+	if activeBindings != 1 || actorName == "" {
+		t.Fatalf("expected surviving routine actor binding after Shutdown, got count=%d name=%q", activeBindings, actorName)
+	}
+	if _, err := spy.Manager.GetActor(ctx, "guild", actorName); err != nil {
+		t.Fatalf("expected routine actor %q to survive Shutdown: %v", actorName, err)
+	}
+	if got := provisions.Load(); got != 1 {
+		t.Fatalf("provisions before recovery = %d, want 1", got)
+	}
+
+	rtRecover := newRuntime()
+	t.Cleanup(func() { _ = rtRecover.Close() })
+	if err := rtRecover.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, runChat.ID, "completed")
+	if got := provisions.Load(); got != 1 {
+		t.Fatalf("recovery provisioned new routine actor, provisions=%d want 1", got)
+	}
+	if _, err := spy.Manager.GetActor(ctx, "guild", actorName); err == nil {
+		t.Fatalf("expected recovered routine actor %q to be deleted after settlement", actorName)
+	}
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM actor_bindings WHERE chat_id = $1::uuid AND revoked_at IS NULL`, runChat.ID).Scan(&activeBindings); err != nil {
+		t.Fatalf("count active bindings: %v", err)
+	}
+	if activeBindings != 0 {
+		t.Fatalf("active routine actor bindings after settlement = %d, want 0", activeBindings)
 	}
 }
 

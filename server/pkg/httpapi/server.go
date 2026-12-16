@@ -209,9 +209,9 @@ type App struct {
 	ownsNotify    bool
 	ownsSubstrate bool
 	bgMu          sync.Mutex
-	bgStarted  bool
-	bgCancel   context.CancelFunc
-	bgWG       sync.WaitGroup
+	bgStarted     bool
+	bgCancel      context.CancelFunc
+	bgWG          sync.WaitGroup
 }
 
 // NewApp wires all 22 Guild packages into one complete HTTP handler and service graph.
@@ -1187,6 +1187,16 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 // Close gracefully stops background loops, unsubscribes live feeds, waits for runtime observers,
 // closes owned Substrate gRPC connections, and drains telemetry.
 func (a *App) Close(ctx context.Context) {
+	a.close(ctx, false)
+}
+
+// Shutdown stops background services for a server rollout. Active Turns stay
+// running and recoverable by the next server instead of settling cancelled.
+func (a *App) Shutdown(ctx context.Context) {
+	a.close(ctx, true)
+}
+
+func (a *App) close(ctx context.Context, forShutdown bool) {
 	a.bgMu.Lock()
 	cancel := a.bgCancel
 	a.bgCancel = nil
@@ -1200,7 +1210,11 @@ func (a *App) Close(ctx context.Context) {
 		a.Feed.Close()
 	}
 	if a.Runtime != nil {
-		_ = a.Runtime.Close()
+		if forShutdown {
+			_ = a.Runtime.Shutdown()
+		} else {
+			_ = a.Runtime.Close()
+		}
 	}
 	a.bgWG.Wait()
 	if a.ownsSubstrate && a.SubstrateManager != nil {
