@@ -376,7 +376,13 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 		kind = "user_message"
 	}
 	var child *string
-	if in.SubagentID != "" {
+	if kind == "subagent_result" {
+		// Deduplicate parent wakeups by the delivering child's ID rather than the
+		// resumed parent's own SubagentID so multiple async children do not collide.
+		if in.DeliveringSubagentID != "" {
+			child = &in.DeliveringSubagentID
+		}
+	} else if in.SubagentID != "" {
 		child = &in.SubagentID
 	}
 	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, runtime.RuntimeTurnInput{
@@ -1587,4 +1593,22 @@ func (s *PGStore) ActiveRoutines(ctx context.Context) ([]routines.Routine, error
 	return result, nil
 }
 
-var _ RoutineStore = (*PGStore)(nil)
+func (s *PGStore) GetRoutine(ctx context.Context, id string) (*routines.Routine, error) {
+	if s.RoutineStore == nil {
+		return nil, nil
+	}
+	r, err := s.RoutineStore.GetByID(ctx, id)
+	if err != nil {
+		var apiErr *routines.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 404 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return r, nil
+}
+
+var (
+	_ RoutineStore       = (*PGStore)(nil)
+	_ RoutineStateReader = (*PGStore)(nil)
+)

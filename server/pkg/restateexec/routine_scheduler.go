@@ -184,10 +184,39 @@ func (s *RoutineScheduler) RecordOutcome(ctx restate.ObjectContext, out RoutineO
 	if state.Generation == "" || slices.Contains(state.Outcomes, out.Input.OccurrenceID) {
 		return nil
 	}
-	if out.Input.Generation != state.Generation {
+	if !out.Input.Scheduled && out.Result.Status != "completed" {
 		return nil
 	}
-	if !out.Input.Scheduled && out.Result.Status != "completed" {
+	if reader, ok := s.deps.Routines.(RoutineStateReader); ok {
+		current, err := restate.Run(ctx, func(rc restate.RunContext) (*routines.Routine, error) {
+			r, err := reader.GetRoutine(rc, state.Routine.ID)
+			return r, pgTerminal(err)
+		}, restate.WithName("read-routine-state"), restate.WithMaxRetryAttempts(3))
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return nil
+		}
+		state.Outcomes = append(state.Outcomes, out.Input.OccurrenceID)
+		if len(state.Outcomes) > 64 {
+			state.Outcomes = slices.Clone(state.Outcomes[len(state.Outcomes)-64:])
+		}
+		state.Routine.ConsecutiveFailures = current.ConsecutiveFailures
+		if current.ConsecutiveFailures >= routines.AutoPauseFailureThreshold && (!state.Routine.Paused || current.Enabled) {
+			state.Routine.Paused = true
+			state.Routine.Enabled = false
+			state.Generation = restate.UUID(ctx).String()
+			now, err := routineNow(ctx)
+			if err != nil {
+				return err
+			}
+			return s.schedule(ctx, state, now, now)
+		}
+		restate.Set(ctx, "routine", state)
+		return nil
+	}
+	if out.Input.Generation != state.Generation {
 		return nil
 	}
 	state.Outcomes = append(state.Outcomes, out.Input.OccurrenceID)

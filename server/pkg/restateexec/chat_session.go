@@ -539,7 +539,7 @@ func (s *ChatSession) DeliverSubagentResult(ctx restate.ObjectContext, delivery 
 		}
 	} else {
 		input := delivery.Parent
-		input.MessageID, input.Kind, input.Text = delivery.ID, "subagent_result", text
+		input.MessageID, input.Kind, input.Text, input.DeliveringSubagentID = delivery.ID, "subagent_result", text, delivery.ID
 		if _, err := s.Submit(ctx, input); err != nil {
 			return err
 		}

@@ -66,6 +66,7 @@ type SubmitRequest struct {
 	DeliveryChatID       string                 `json:"delivery_chat_id,omitempty"`
 	ParentChatID         string                 `json:"parent_chat_id,omitempty"`
 	SubagentID           string                 `json:"subagent_id,omitempty"`
+	DeliveringSubagentID string                 `json:"delivering_subagent_id,omitempty"`
 	SubagentRole         string                 `json:"subagent_role,omitempty"`
 	Principal            *runtime.PrincipalInfo `json:"principal,omitempty"`
 	ParentResume         *SubmitRequest         `json:"parent_resume,omitempty"`
@@ -310,6 +311,12 @@ type RoutineStore interface {
 	BeginRoutine(context.Context, RoutineInput, string) (SubmitRequest, error)
 	FinishRoutine(context.Context, RoutineInput, TurnResult) (string, error)
 	ActiveRoutines(context.Context) ([]routines.Routine, error)
+}
+
+// RoutineStateReader optionally loads the persisted Routine row so RecordOutcome
+// can reconcile failure accounting across schedule generations.
+type RoutineStateReader interface {
+	GetRoutine(context.Context, string) (*routines.Routine, error)
 }
 
 type SandboxManager interface {

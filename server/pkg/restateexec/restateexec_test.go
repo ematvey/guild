@@ -949,6 +949,134 @@ func TestAlwaysReplay(t *testing.T) {
 		require.True(t, paused)
 	})
 
+	t.Run("routine record outcome reconciles persisted failures across ordinary edits and resume", func(t *testing.T) {
+		pStore := &persistedTestRoutines{
+			rows: map[string]routines.Routine{
+				"r-reconcile": {
+					ID:                  "r-reconcile",
+					Name:                "Before Rename",
+					Enabled:             true,
+					Schedule:            "0 0 * * *",
+					Timezone:            "UTC",
+					ConsecutiveFailures: 2,
+				},
+			},
+		}
+		pEnv := restatetest.StartWithOptions(t, NewRestateServer(Deps{
+			Store:    newTestStore(),
+			Routines: pStore,
+		}, Config{InteractionTimeout: 5 * time.Second, RoutineTimeout: 5 * time.Second}),
+			restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
+			restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}),
+			restatetest.DisableRestateLogs)
+		pClient := &IngressClient{client: pEnv.Ingress()}
+		pAdapter := TurnRuntimeAdapter{Ingress: pClient}
+
+		cfg := pStore.get("r-reconcile")
+		require.NoError(t, pAdapter.SyncRoutine(t.Context(), cfg))
+		genBeforeRename, err := ingress.Object[restate.Void, RoutineScheduleState](pEnv.Ingress(), schedulerService, cfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
+		require.NoError(t, err)
+
+		// Member renames the routine while the 3rd scheduled occurrence is still running.
+		// Ordinary edits keep consecutive_failures=2 in PostgreSQL, while SyncSchedule rotates Generation.
+		cfg.Name = "After Rename"
+		pStore.set(cfg)
+		require.NoError(t, pAdapter.SyncRoutine(t.Context(), cfg))
+		genAfterRename, err := ingress.Object[restate.Void, RoutineScheduleState](pEnv.Ingress(), schedulerService, cfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
+		require.NoError(t, err)
+		require.NotEqual(t, genBeforeRename.Generation, genAfterRename.Generation)
+
+		// The 3rd scheduled occurrence finishes in PG (consecutive_failures reaches 3) and reports
+		// its outcome carrying the pre-rename Generation. Scheduler must reconcile and auto-pause.
+		cfg.ConsecutiveFailures = 3
+		pStore.set(cfg)
+		require.NoError(t, objectCommand(t.Context(), pClient, schedulerService, cfg.ID, "RecordOutcome", RoutineOutcome{
+			Input:  RoutineInput{RoutineID: cfg.ID, OccurrenceID: "occ-3", Scheduled: true, Generation: genBeforeRename.Generation},
+			Result: TurnResult{Status: "failed", Error: "boom"},
+		}))
+		afterAutoPause, err := ingress.Object[restate.Void, RoutineScheduleState](pEnv.Ingress(), schedulerService, cfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
+		require.NoError(t, err)
+		require.True(t, afterAutoPause.Paused, "scheduler must auto-pause when PG failure count reaches threshold across a rename")
+		require.True(t, pStore.isPaused(cfg.ID))
+
+		// Now simulate user resuming the routine (PG resets consecutive_failures=0, enabled=true)
+		// BEFORE a stale failed RecordOutcome arrives. Scheduler must NOT re-pause.
+		cfg.ConsecutiveFailures = 0
+		cfg.Enabled = true
+		cfg.Paused = false
+		pStore.set(cfg)
+		require.NoError(t, pAdapter.SyncRoutine(t.Context(), cfg))
+		require.NoError(t, objectCommand(t.Context(), pClient, schedulerService, cfg.ID, "RecordOutcome", RoutineOutcome{
+			Input:  RoutineInput{RoutineID: cfg.ID, OccurrenceID: "occ-stale-after-resume", Scheduled: true, Generation: genBeforeRename.Generation},
+			Result: TurnResult{Status: "failed", Error: "late failure"},
+		}))
+		afterResume, err := ingress.Object[restate.Void, RoutineScheduleState](pEnv.Ingress(), schedulerService, cfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
+		require.NoError(t, err)
+		require.False(t, afterResume.Paused, "stale failure arriving after user Resume must not re-pause")
+	})
+
+}
+
+type persistedTestRoutines struct {
+	mu     sync.Mutex
+	rows   map[string]routines.Routine
+	paused map[string]bool
+}
+
+func (s *persistedTestRoutines) get(id string) routines.Routine {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rows[id]
+}
+
+func (s *persistedTestRoutines) set(r routines.Routine) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rows[r.ID] = r
+}
+
+func (s *persistedTestRoutines) isPaused(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.paused[id]
+}
+
+func (s *persistedTestRoutines) GetRoutine(_ context.Context, id string) (*routines.Routine, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.rows[id]
+	if !ok {
+		return nil, nil
+	}
+	copyRow := r
+	return &copyRow, nil
+}
+
+func (s *persistedTestRoutines) UpdateSchedule(_ context.Context, id string, _ time.Time, paused bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.paused == nil {
+		s.paused = map[string]bool{}
+	}
+	s.paused[id] = paused
+	if r, ok := s.rows[id]; ok {
+		r.Enabled = !paused
+		r.Paused = paused
+		s.rows[id] = r
+	}
+	return nil
+}
+
+func (s *persistedTestRoutines) BeginRoutine(_ context.Context, in RoutineInput, id string) (SubmitRequest, error) {
+	return SubmitRequest{ChatID: "run-" + in.OccurrenceID, MessageID: id, Text: "routine", Unattended: true, Ephemeral: true}, nil
+}
+
+func (s *persistedTestRoutines) FinishRoutine(_ context.Context, _ RoutineInput, _ TurnResult) (string, error) {
+	return "", nil
+}
+
+func (s *persistedTestRoutines) ActiveRoutines(context.Context) ([]routines.Routine, error) {
+	return nil, nil
 }
 
 func TestLiveSnapshot(t *testing.T) {

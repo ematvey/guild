@@ -1078,4 +1078,73 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.Equal(t, delivered, retryDelivered)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='assistant_message'`, delivered).Scan(&eventCount))
 	require.Equal(t, 1, eventCount)
+
+	// GetRoutine returns the persisted Routine row and (nil, nil) for missing IDs.
+	gotRoutine, err := store.GetRoutine(ctx, threadRoutineID)
+	require.NoError(t, err)
+	require.NotNil(t, gotRoutine)
+	require.Equal(t, threadRoutineID, gotRoutine.ID)
+	missingRoutine, err := store.GetRoutine(ctx, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.Nil(t, missingRoutine)
+
+	// 5. Subagent parent receiving two separate async child deliveries while idle:
+	// PGStore.Admit deduplicates by DeliveringSubagentID, not the resumed parent's
+	// own SubagentID, so both children wake the parent cleanly.
+	parentSubID := child1.SubagentID
+	parentSubagentChat := child1.ChatID
+	_, err = store.Admit(ctx, child1)
+	require.NoError(t, err)
+	require.NoError(t, store.SetRunning(ctx, child1, "runtime:"+child1.MessageID))
+
+	grandchildCall1 := agentloop.ToolCall{ID: "gc_1", Arguments: `{"prompt":"gc1","mode":"async"}`}
+	grandchildCall2 := agentloop.ToolCall{ID: "gc_2", Arguments: `{"prompt":"gc2","mode":"async"}`}
+	gc1, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: child1, Step: 1}, grandchildCall1, crypto.UUIDv7())
+	require.NoError(t, err)
+	gc2, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: child1, Step: 1}, grandchildCall2, crypto.UUIDv7())
+	require.NoError(t, err)
+
+	req1 := SubmitRequest{
+		ChatID:               parentSubagentChat,
+		OrgID:                orgID,
+		UserID:               user,
+		ProfileID:            &profile.ID,
+		MessageID:            gc1.SubagentID,
+		Kind:                 "subagent_result",
+		SubagentID:           parentSubID,
+		DeliveringSubagentID: gc1.SubagentID,
+		Text:                 "Subagent gc1 completed: alpha",
+	}
+	cmd1, err := store.Admit(ctx, req1)
+	require.NoError(t, err)
+	require.Equal(t, gc1.SubagentID, cmd1.ID)
+
+	req2 := SubmitRequest{
+		ChatID:               parentSubagentChat,
+		OrgID:                orgID,
+		UserID:               user,
+		ProfileID:            &profile.ID,
+		MessageID:            gc2.SubagentID,
+		Kind:                 "subagent_result",
+		SubagentID:           parentSubID,
+		DeliveringSubagentID: gc2.SubagentID,
+		Text:                 "Subagent gc2 completed: beta",
+	}
+	cmd2, err := store.Admit(ctx, req2)
+	require.NoError(t, err)
+	require.Equal(t, gc2.SubagentID, cmd2.ID)
+	require.NotEqual(t, cmd1.ID, cmd2.ID, "second async child delivery must not collide with first")
+
+	// Re-admitting gc1 with a fresh MessageID still deduplicates by (chat_id, gc1.SubagentID).
+	req1Dup := req1
+	req1Dup.MessageID = crypto.UUIDv7()
+	cmd1Dup, err := store.Admit(ctx, req1Dup)
+	require.NoError(t, err)
+	require.Equal(t, cmd1.ID, cmd1Dup.ID)
+
+	var subagentRunID1, subagentRunID2 string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT subagent_run_id::text FROM turn_commands WHERE id=$1`, cmd1.ID).Scan(&subagentRunID1))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT subagent_run_id::text FROM turn_commands WHERE id=$1`, cmd2.ID).Scan(&subagentRunID2))
+	require.Equal(t, gc1.SubagentID, subagentRunID1)
+	require.Equal(t, gc2.SubagentID, subagentRunID2)
 }
