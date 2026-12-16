@@ -118,8 +118,6 @@ func TestLoadSubstrateConfig(t *testing.T) {
 	env["GUILD_SUBSTRATE_ROUTER_ADDR"] = "atenet-router.ate-system.svc:443"
 	env["GUILD_SUBSTRATE_CLIENT_CERT_FILE"] = "/run/podidentity.podcert.ate.dev/credential-bundle.pem"
 	env["GUILD_SUBSTRATE_SERVER_CA_FILE"] = "/run/servicedns.podcert.ate.dev/trust-bundle.pem"
-	env["GUILD_HARNESS_GENERAL_IMAGE"] = "ghcr.io/guild/harness-general@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	env["GUILD_HARNESS_PRIME_IMAGE"] = "ghcr.io/guild/harness-prime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	env["GUILD_DEFAULT_MODEL_ROUTE"] = "claude-sonnet-4-5"
 	cfg2, err := LoadFrom(mapLookup(env))
 	if err != nil {
@@ -137,7 +135,6 @@ func TestRestateRuntimeConfig(t *testing.T) {
 	env["GUILD_RESTATE_INGRESS_URL"] = "http://restate.example.test/"
 	env["GUILD_WORKER_INTERNAL_URL"] = "http://worker.example.test/"
 	env["GUILD_GATEWAY_INTERNAL_KEY"] = "gateway-fixture"
-	env["GUILD_HARNESS_GENERAL_IMAGE"] = "registry.example.test/general"
 
 	cfg, err := LoadFrom(mapLookup(env))
 	if err != nil {
@@ -146,7 +143,7 @@ func TestRestateRuntimeConfig(t *testing.T) {
 	if cfg.RestateIngressURL != "http://restate.example.test" || cfg.WorkerInternalURL != "http://worker.example.test" {
 		t.Fatalf("unexpected Restate endpoints: %q, %q", cfg.RestateIngressURL, cfg.WorkerInternalURL)
 	}
-	if cfg.InternalKey != env["GUILD_GATEWAY_INTERNAL_KEY"] || cfg.SandboxImage != env["GUILD_HARNESS_GENERAL_IMAGE"] {
+	if cfg.InternalKey != env["GUILD_GATEWAY_INTERNAL_KEY"] || cfg.SandboxImage != "" {
 		t.Fatal("missing Restate compatibility defaults")
 	}
 

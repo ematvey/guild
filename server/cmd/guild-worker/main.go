@@ -28,10 +28,35 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx); err != nil {
+	runMode := run
+	if len(os.Args) == 2 && os.Args[1] == "--healthcheck" {
+		runMode = healthcheck
+	}
+	if err := runMode(ctx); err != nil {
 		slog.Error("Guild worker exited", "error", err)
 		os.Exit(1)
 	}
+}
+
+func healthcheck(ctx context.Context) error {
+	_, port, err := net.SplitHostPort(env("GUILD_WORKER_INTERNAL_ADDR", ":9081"))
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort("127.0.0.1", port)+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("worker health check returned %s", resp.Status)
+	}
+	return nil
 }
 
 func run(ctx context.Context) error {
@@ -92,7 +117,7 @@ func run(ctx context.Context) error {
 			return data, row.ContentType, err
 		}
 	}
-	if image := env("GUILD_SANDBOX_IMAGE", os.Getenv("GUILD_HARNESS_GENERAL_IMAGE")); image != "" {
+	if image := baseURL("GUILD_SANDBOX_IMAGE"); image != "" {
 		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
 		if space == "" {
 			return errors.New("GUILD_SUBSTRATE_ATESPACE is required for sandbox execution")
@@ -110,7 +135,7 @@ func run(ctx context.Context) error {
 		defer manager.Close()
 		deps.Sandbox = &restateexec.SubstrateSandboxManager{Manager: manager, Stops: stops, Hydrate: deps.HydrateAttachment,
 			Template: substrate.TemplateSpec{Atespace: space, HarnessName: "sandbox", ContainerName: "sandbox", Image: image,
-				DataMountPath: "/data", CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true, WakeupProbePort: 8081, WakeupProbePath: "/healthz"}}
+				DataMountPath: "/data", CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true, WakeupProbePort: 8081, WakeupProbePath: "/readyz"}}
 	}
 	cfg := restateexec.Config{}
 	if raw := os.Getenv("GUILD_RESTATE_COLD_STATE_TTL"); raw != "" {

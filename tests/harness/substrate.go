@@ -4,530 +4,36 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-
-	"guild.dev/server/pkg/harnesspb"
+	"github.com/jackc/pgx/v5/pgxpool"
+	restatetest "github.com/restatedev/sdk-go/testing"
+	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/httpapi"
+	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
 )
 
-// RecordedTurnCall captures a StartTurn or CompactSession frame dispatched to MockHarness.
-type RecordedTurnCall struct {
-	TurnID           string
-	TargetActor      string
-	SessionID        string
-	UserText         string
-	TurnInstructions string
-	Unattended       bool
-	IsCompaction     bool
-	Metadata         map[string]string
-}
-
-// MockHarness implements harnesspb.HarnessServiceServer for integration and E2E tests.
-type MockHarness struct {
-	harnesspb.UnimplementedHarnessServiceServer
-
-	Mu             sync.Mutex
-	Calls          []RecordedTurnCall
-	CanceledTurns  map[string]bool
-	UnattendedDeny bool
-	HoldBlock      chan struct{}
-	HoldStarted    chan struct{}
-	sessionsByActor map[string]string
-
-	// PauseUnattendedForApproval forces unattended turns to emit an ApprovalRequest
-	// before completing so tests can assert automatic unattended denial.
-	PauseUnattendedForApproval bool
-
-	// OnTurn overrides default StartTurn handling when non-nil.
-	OnTurn func(targetActor string, start *harnesspb.StartTurn, stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error
-}
-
-// NewMockHarness creates an initialized MockHarness.
-func NewMockHarness() *MockHarness {
-	return &MockHarness{
-		CanceledTurns:   make(map[string]bool),
-		sessionsByActor: make(map[string]string),
-	}
-}
-
-func (h *MockHarness) GetCapabilities(_ context.Context, _ *harnesspb.GetCapabilitiesRequest) (*harnesspb.CapabilitiesResponse, error) {
-	return &harnesspb.CapabilitiesResponse{
-		HarnessId:           "general",
-		HarnessVersion:      "0.9.0-test",
-		SupportsThinking:    true,
-		SupportsCompaction:  true,
-		CompactionCommand:   "/compact",
-		SupportsSteering:    true,
-		SupportsApprovals:   true,
-		SupportsAskUser:     true,
-		SupportsSubagents:   true,
-		ContextWindowTokens: 200000,
-		SupportedProtocols:  []string{"openai_chat", "openai_responses", "anthropic_messages"},
-	}, nil
-}
-
-func (h *MockHarness) ConfigureSession(ctx context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
-	target := targetActorFromContext(ctx)
-	if target != "" && req.GetSessionId() != "" {
-		h.Mu.Lock()
-		h.sessionsByActor[target] = req.GetSessionId()
-		h.Mu.Unlock()
-	}
-	caps, err := h.GetCapabilities(ctx, &harnesspb.GetCapabilitiesRequest{})
-	if err != nil {
-		return nil, err
-	}
-	return &harnesspb.ConfigureSessionResponse{
-		Ok:                   true,
-		ResumedExistingState: true,
-		Capabilities:         caps,
-	}, nil
-}
-
-func (h *MockHarness) RunTurn(stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
-	first, err := stream.Recv()
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-
-	target := targetActorFromContext(stream.Context())
-	h.Mu.Lock()
-	sessID := h.sessionsByActor[target]
-	h.Mu.Unlock()
-
-	if comp := first.GetCompactSession(); comp != nil {
-		h.Mu.Lock()
-		h.Calls = append(h.Calls, RecordedTurnCall{
-			TurnID:       comp.GetTurnId(),
-			TargetActor:  target,
-			SessionID:    sessID,
-			IsCompaction: true,
-		})
-		h.Mu.Unlock()
-
-		turnID := comp.GetTurnId()
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_ContextOccupancy{
-				ContextOccupancy: &harnesspb.ContextOccupancy{
-					SessionId:      sessID,
-					OccupiedTokens: 120,
-					ContextLimit:   200000,
-					Model:          "claude-sonnet-4",
-				},
-			},
-		}); err != nil {
-			return err
-		}
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    2,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_CompactionCompleted{
-				CompactionCompleted: &harnesspb.CompactionCompleted{
-					Compacted:    true,
-					Summary:      "Compacted conversation cleanly",
-					TokensBefore: 14500,
-					TokensAfter:  120,
-				},
-			},
-		}); err != nil {
-			return err
-		}
-		return stream.Send(&harnesspb.ServerFrame{
-			Seq:    3,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_TurnCompleted{
-				TurnCompleted: &harnesspb.TurnCompleted{
-					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
-					FinalText: "Compacted session history.",
-				},
-			},
-		})
-	}
-
-	start := first.GetStartTurn()
-	if start == nil {
-		return status.Error(codes.InvalidArgument, "expected StartTurn or CompactSession as first ClientFrame")
-	}
-
-	metaCopy := make(map[string]string, len(start.GetMetadata()))
-	for k, v := range start.GetMetadata() {
-		metaCopy[k] = v
-	}
-	h.Mu.Lock()
-	h.Calls = append(h.Calls, RecordedTurnCall{
-		TurnID:           start.GetTurnId(),
-		TargetActor:      target,
-		SessionID:        sessID,
-		UserText:         start.GetUserText(),
-		TurnInstructions: start.GetTurnInstructions(),
-		Unattended:       start.GetUnattended(),
-		Metadata:         metaCopy,
-	})
-	onTurn := h.OnTurn
-	pauseUnattended := h.PauseUnattendedForApproval
-	h.Mu.Unlock()
-
-	if onTurn != nil {
-		return onTurn(target, start, stream)
-	}
-
-	turnID := start.GetTurnId()
-	text := start.GetUserText()
-
-	// Child subagent execution spawned by TRIGGER_BROWSER_SUBAGENT.
-	if strings.Contains(text, "SUBAGENT_CHILD_TASK") {
-		return finishTextTurn(stream, turnID, sessID, 1, "Subagent analysis complete: 42 items verified.", 40, 20)
-	}
-
-	// Interactive browser E2E native subagent delegation.
-	if strings.Contains(text, "TRIGGER_BROWSER_SUBAGENT") {
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_SpawnSubagentRequest{
-				SpawnSubagentRequest: &harnesspb.SpawnSubagentRequest{
-					RequestId: "browser-sub-" + turnID,
-					Role:      "Codebase Researcher",
-					Prompt:    "SUBAGENT_CHILD_TASK: Verify repository structure",
-					Mode:      harnesspb.SubagentMode_SUBAGENT_MODE_SYNC,
-				},
-			},
-		}); err != nil {
-			return err
-		}
-		finalOut := ""
-		for {
-			cf, rerr := stream.Recv()
-			if rerr != nil {
-				return rerr
-			}
-			if sp := cf.GetSubagentSpawned(); sp != nil && !sp.GetAccepted() {
-				return finishTextTurn(stream, turnID, sessID, 2, "Subagent rejected: "+sp.GetErrorMessage(), 50, 25)
-			}
-			if upd := cf.GetSubagentUpdate(); upd != nil && upd.GetTerminal() {
-				finalOut = upd.GetFinalOutput()
-				break
-			}
-		}
-		return finishTextTurn(stream, turnID, sessID, 2, "Delegation complete: "+finalOut, 80, 40)
-	}
-
-	// Interactive browser E2E HITL approval pause.
-	if strings.Contains(text, "TRIGGER_BROWSER_APPROVAL") {
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_ApprovalRequest{
-				ApprovalRequest: &harnesspb.ApprovalRequest{
-					ApprovalId:    "browser-approve-" + turnID,
-					CallId:        "call-browser-approve-1",
-					ToolName:      "update_ticket",
-					ServerName:    "org-mcp",
-					ArgumentsJson: `{"ticket_id":"ENG-42","status":"closed"}`,
-					Reason:        "write_tool",
-				},
-			},
-		}); err != nil {
-			return err
-		}
-		dec, err := waitApprovalDecision(stream)
-		if err != nil {
-			return err
-		}
-		reply := "Browser approval denied."
-		if dec.GetApproved() {
-			reply = "Browser approval granted: ticket ENG-42 updated."
-		}
-		return finishTextTurn(stream, turnID, sessID, 2, reply, 50, 25)
-	}
-
-	// Interactive browser E2E HITL ask_user question pause.
-	if strings.Contains(text, "TRIGGER_BROWSER_QUESTION") {
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_AskUserRequest{
-				AskUserRequest: &harnesspb.AskUserRequest{
-					QuestionId: "q-browser-1",
-					Questions: []*harnesspb.QuestionItem{{
-						Key:    "env",
-						Header: "Environment",
-						Prompt: "Which environment should I deploy?",
-						Options: []*harnesspb.QuestionOption{
-							{Label: "Staging"},
-							{Label: "Sandbox"},
-						},
-					}},
-				},
-			},
-		}); err != nil {
-			return err
-		}
-		ans, err := waitAskUserResponse(stream)
-		if err != nil {
-			return err
-		}
-		chosen := "unknown"
-		for _, v := range ans.GetAnswers() {
-			if len(v.GetValues()) > 0 {
-				chosen = v.GetValues()[0]
-				break
-			}
-		}
-		return finishTextTurn(stream, turnID, sessID, 2, "Browser question answered: "+chosen, 50, 25)
-	}
-
-	// Long-running turn that blocks until CancelTurn arrives (or HoldBlock closes).
-	if strings.Contains(text, "HOLD_FOR_STOP_AND_SEND") || strings.Contains(text, "TRIGGER_BROWSER_HOLD") {
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_TextDelta{
-				TextDelta: &harnesspb.TextDelta{PartId: "hold-1", Delta: "Working on long task..."},
-			},
-		}); err != nil {
-			return err
-		}
-
-		h.Mu.Lock()
-		holdCh := h.HoldBlock
-		startedCh := h.HoldStarted
-		h.Mu.Unlock()
-
-		if startedCh != nil {
-			select {
-			case <-startedCh:
-			default:
-				close(startedCh)
-			}
-		}
-
-		cancelCh := make(chan bool, 1)
-		go func() {
-			for {
-				cf, rerr := stream.Recv()
-				if rerr != nil {
-					cancelCh <- false
-					return
-				}
-				if cf.GetCancelTurn() != nil {
-					cancelCh <- true
-					return
-				}
-			}
-		}()
-
-		canceled := false
-		if holdCh != nil {
-			select {
-			case gotCancel := <-cancelCh:
-				canceled = gotCancel
-			case <-holdCh:
-			case <-stream.Context().Done():
-				canceled = true
-			}
-		} else {
-			select {
-			case gotCancel := <-cancelCh:
-				canceled = gotCancel
-			case <-stream.Context().Done():
-				canceled = true
-			case <-time.After(15 * time.Second):
-			}
-		}
-
-		st := harnesspb.TurnStatus_TURN_STATUS_COMPLETED
-		if canceled {
-			st = harnesspb.TurnStatus_TURN_STATUS_CANCELLED
-			h.Mu.Lock()
-			h.CanceledTurns[turnID] = true
-			h.Mu.Unlock()
-		}
-		return stream.Send(&harnesspb.ServerFrame{
-			Seq:    2,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_TurnCompleted{
-				TurnCompleted: &harnesspb.TurnCompleted{
-					Status: st,
-				},
-			},
-		})
-	}
-
-	// Unattended Routine approval probe (verifies unattended auto-deny!).
-	if start.GetUnattended() && (pauseUnattended || strings.Contains(text, "Clean staging tables")) {
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: turnID,
-			Event: &harnesspb.ServerFrame_ApprovalRequest{
-				ApprovalRequest: &harnesspb.ApprovalRequest{
-					ApprovalId:    "routine-approve-" + turnID,
-					CallId:        "call-approve-1",
-					ToolName:      "delete_records",
-					ServerName:    "org-mcp",
-					ArgumentsJson: `{"table":"staging"}`,
-					Reason:        "write_tool",
-				},
-			},
-		}); err != nil {
-			return err
-		}
-		dec, err := waitApprovalDecision(stream)
-		if err != nil {
-			return err
-		}
-		if !dec.GetApproved() {
-			h.Mu.Lock()
-			h.UnattendedDeny = true
-			h.Mu.Unlock()
-		}
-		return finishTextTurn(stream, turnID, sessID, 2, "Routine completed after unattended denial.", 50, 25)
-	}
-
-	// Standard interactive turn: stream live deltas + usage + context occupancy + completion.
-	if err := stream.Send(&harnesspb.ServerFrame{
-		Seq:    1,
-		TurnId: turnID,
-		Event: &harnesspb.ServerFrame_PhaseChanged{
-			PhaseChanged: &harnesspb.PhaseChanged{Phase: harnesspb.TurnPhase_TURN_PHASE_WORKING},
-		},
-	}); err != nil {
-		return err
-	}
-	if err := stream.Send(&harnesspb.ServerFrame{
-		Seq:    2,
-		TurnId: turnID,
-		Event: &harnesspb.ServerFrame_TextDelta{
-			TextDelta: &harnesspb.TextDelta{PartId: "stream-1", Delta: "Hello "},
-		},
-	}); err != nil {
-		return err
-	}
-	if err := stream.Send(&harnesspb.ServerFrame{
-		Seq:    3,
-		TurnId: turnID,
-		Event: &harnesspb.ServerFrame_TextDelta{
-			TextDelta: &harnesspb.TextDelta{PartId: "stream-1", Delta: "from guild!"},
-		},
-	}); err != nil {
-		return err
-	}
-	return finishTextTurn(stream, turnID, sessID, 4, "Hello from guild!", 320, 180)
-}
-
-func finishTextTurn(
-	stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame],
-	turnID, sessID string,
-	startSeq uint64,
-	finalText string,
-	inTok, outTok int64,
-) error {
-	if err := stream.Send(&harnesspb.ServerFrame{
-		Seq:    startSeq,
-		TurnId: turnID,
-		Event: &harnesspb.ServerFrame_UsageReport{
-			UsageReport: &harnesspb.UsageReport{
-				InputTokens:  inTok,
-				OutputTokens: outTok,
-				Model:        "claude-sonnet-4",
-			},
-		},
-	}); err != nil {
-		return err
-	}
-	if err := stream.Send(&harnesspb.ServerFrame{
-		Seq:    startSeq + 1,
-		TurnId: turnID,
-		Event: &harnesspb.ServerFrame_ContextOccupancy{
-			ContextOccupancy: &harnesspb.ContextOccupancy{
-				SessionId:      sessID,
-				OccupiedTokens: 14500,
-				ContextLimit:   200000,
-				Model:          "claude-sonnet-4",
-			},
-		},
-	}); err != nil {
-		return err
-	}
-	return stream.Send(&harnesspb.ServerFrame{
-		Seq:    startSeq + 2,
-		TurnId: turnID,
-		Event: &harnesspb.ServerFrame_TurnCompleted{
-			TurnCompleted: &harnesspb.TurnCompleted{
-				Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
-				FinalText: finalText,
-			},
-		},
-	})
-}
-
-func waitApprovalDecision(stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) (*harnesspb.ApprovalDecision, error) {
-	for {
-		cf, err := stream.Recv()
-		if err != nil {
-			return nil, err
-		}
-		if dec := cf.GetApprovalDecision(); dec != nil {
-			return dec, nil
-		}
-	}
-}
-
-func waitAskUserResponse(stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) (*harnesspb.AskUserResponse, error) {
-	for {
-		cf, err := stream.Recv()
-		if err != nil {
-			return nil, err
-		}
-		if resp := cf.GetAskUserResponse(); resp != nil {
-			return resp, nil
-		}
-	}
-}
-
-func targetActorFromContext(ctx context.Context) string {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return ""
-	}
-	vals := md.Get(substrate.TargetActorHeader)
-	if len(vals) == 0 {
-		return ""
-	}
-	return vals[0]
-}
-
 // MockSubstrateEnv bundles an in-process subtest.MockManager, subtest.FakeIDP,
-// ES256 ActorJWTVerifier, and MockHarness for Direct-Substrate tests.
+// and an ActorJWT verifier.
 type MockSubstrateEnv struct {
 	Manager         *subtest.MockManager
 	IDP             *subtest.FakeIDP
 	Verifier        *substrate.ActorJWTVerifier
-	Harness         *MockHarness
 	ControlAudience string
 }
 
-// NewMockSubstrateEnv starts an in-process Substrate MockManager + FakeIDP + MockHarness.
+// NewMockSubstrateEnv starts an in-process Substrate MockManager + FakeIDP.
 func NewMockSubstrateEnv(t testing.TB) *MockSubstrateEnv {
 	t.Helper()
 	mgr := subtest.NewMockManager()
@@ -539,13 +45,10 @@ func NewMockSubstrateEnv(t testing.TB) *MockSubstrateEnv {
 		idp.Close()
 		t.Fatalf("FakeIDP.NewVerifier: %v", err)
 	}
-	h := NewMockHarness()
-	mgr.SetDefaultHarness(h)
 	return &MockSubstrateEnv{
 		Manager:         mgr,
 		IDP:             idp,
 		Verifier:        verifier,
-		Harness:         h,
 		ControlAudience: aud,
 	}
 }
@@ -747,3 +250,80 @@ func WaitForCondition(t *testing.T, timeout time.Duration, desc string, cond fun
 
 // Unused helper guard for fmt.
 var _ = fmt.Sprintf
+
+// StartRestate runs the worker against the test database and routes sandbox
+// calls through the in-process Substrate router.
+func (e *MockSubstrateEnv) StartRestate(t *testing.T, cfg *config.Config, pool *pgxpool.Pool, listener net.Listener, model http.Handler, settings restateexec.Config) {
+	t.Helper()
+	if model == nil {
+		model = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			WriteModelReply(w, "Hello from guild!")
+		})
+	}
+	gateway := httptest.NewServer(model)
+	t.Cleanup(gateway.Close)
+	daemon, err := sandboxd.New(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.InternalKey = "test-worker-key"
+	callbacks := restateexec.WorkerCallbacks{URL: "http://" + listener.Addr().String(), InternalKey: cfg.InternalKey}
+	store := restateexec.NewPGStore(pool)
+	stops := restateexec.NewStopRegistry()
+	worker := restateexec.NewRestateServer(restateexec.Deps{
+		Store: store, Routines: store, Subagents: store, Stops: stops,
+		LLM:        agentloop.NewLLMClient(gateway.URL),
+		GuildTools: callbacks, Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, Push: callbacks,
+		Live: &restateexec.HTTPLivePublisher{URL: callbacks.URL, InternalKey: callbacks.InternalKey},
+		Sandbox: &restateexec.SubstrateSandboxManager{
+			Manager: sandboxManager{e.Manager, daemon}, Stops: stops,
+			Template: substrate.TemplateSpec{Atespace: cfg.Substrate.Atespace, HarnessName: "sandbox", ContainerName: "sandbox", Image: cfg.SandboxImage, CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true},
+		},
+	}, settings)
+	env := restatetest.StartWithOptions(t, worker, restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"), restatetest.DisableRestateLogs)
+	cfg.RestateIngressURL = fmt.Sprintf("http://127.0.0.1:%d", env.IngressPort())
+}
+
+type sandboxManager struct {
+	*subtest.MockManager
+	daemon *sandboxd.Server
+}
+
+func (m sandboxManager) ProvisionActor(ctx context.Context, spec substrate.ActorSpec) (*substrate.ActorHandle, error) {
+	previous := spec.OnCreated
+	spec.OnCreated = func(ctx context.Context, actor *substrate.ActorHandle) error {
+		m.RegisterSandboxServer(actor.Atespace, actor.Name, m.daemon)
+		if previous != nil {
+			return previous(ctx, actor)
+		}
+		return nil
+	}
+	return m.MockManager.ProvisionActor(ctx, spec)
+}
+
+func writeModelEvent(w http.ResponseWriter, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Fprintf(w, "data: %s\n\n", raw)
+}
+
+func WriteModelReply(w http.ResponseWriter, reply string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	writeModelEvent(w, map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": reply}, "finish_reason": "stop"}},
+		"usage": map[string]int{"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}})
+	fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+// WriteModelToolCall emits a single OpenAI tool call in a streamed response.
+func WriteModelToolCall(w http.ResponseWriter, id, name string, args json.RawMessage) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	writeModelEvent(w, map[string]any{"choices": []any{map[string]any{
+		"delta": map[string]any{"tool_calls": []any{map[string]any{
+			"index": 0, "id": id, "type": "function",
+			"function": map[string]string{"name": name, "arguments": string(args)},
+		}}}, "finish_reason": "tool_calls",
+	}}})
+	fmt.Fprint(w, "data: [DONE]\n\n")
+}

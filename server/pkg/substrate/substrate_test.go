@@ -34,7 +34,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
-	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
@@ -421,7 +420,7 @@ func TestRealClientControlAndRouterMetadataPropagation(t *testing.T) {
 		}
 		return handler(ctx, req)
 	}))
-	harnesspb.RegisterHarnessServiceServer(routerGRPC, &subtest.StubHarness{HarnessID: "real-client-test"})
+	sandboxpb.RegisterSandboxServiceServer(routerGRPC, echoSandbox{})
 	go func() { _ = routerGRPC.Serve(routerLis) }()
 	defer routerGRPC.Stop()
 	defer routerLis.Close()
@@ -512,18 +511,14 @@ func TestRealClientControlAndRouterMetadataPropagation(t *testing.T) {
 		t.Fatalf("unexpected provisioning + recovery order:\n got: %v\nwant: %v", order, wantOrder)
 	}
 
-	// Test DialHarness metadata propagation (ate-target-actor + preserved traceparent).
+	// Verify sandbox routing preserves the target actor and trace metadata.
 	tracedCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
-	hClient, hCtx, err := client.DialHarness(tracedCtx, "guild", handle.Name)
+	sandbox, err := client.DialSandbox(tracedCtx, "guild", handle.Name)
 	if err != nil {
-		t.Fatalf("DialHarness: %v", err)
+		t.Fatal(err)
 	}
-	caps, err := hClient.GetCapabilities(hCtx, &harnesspb.GetCapabilitiesRequest{})
-	if err != nil {
-		t.Fatalf("GetCapabilities over router: %v", err)
-	}
-	if caps.GetHarnessId() != "real-client-test" {
-		t.Fatalf("unexpected harness id: %q", caps.GetHarnessId())
+	if _, err := sandbox.Exec(tracedCtx, &sandboxpb.ExecRequest{}); err != nil {
+		t.Fatal(err)
 	}
 
 	routerMu.Lock()
@@ -624,59 +619,6 @@ func TestSubtestMockLifecycleAndBufconnHarness(t *testing.T) {
 	}
 	if !strings.HasPrefix(handle.Name, "thread-") {
 		t.Fatalf("expected thread-<uuid> actor name, got %q", handle.Name)
-	}
-
-	// Register a StubHarness for this specific actor and run a real bidi RunTurn RPC over bufconn.
-	mock.RegisterHarness("guild", handle.Name, &subtest.StubHarness{HarnessID: "guild-general"})
-
-	hClient, hCtx, err := mock.DialHarness(ctx, "guild", handle.Name)
-	if err != nil {
-		t.Fatalf("DialHarness: %v", err)
-	}
-	cfgResp, err := hClient.ConfigureSession(hCtx, &harnesspb.ConfigureSessionRequest{
-		SessionId:  "sess-1",
-		ThreadId:   "thread-1",
-		ModelRoute: "claude-sonnet-4",
-	})
-	if err != nil || !cfgResp.GetOk() {
-		t.Fatalf("ConfigureSession failed: resp=%+v err=%v", cfgResp, err)
-	}
-
-	stream, err := hClient.RunTurn(hCtx)
-	if err != nil {
-		t.Fatalf("RunTurn: %v", err)
-	}
-	if err := stream.Send(&harnesspb.ClientFrame{
-		Frame: &harnesspb.ClientFrame_StartTurn{
-			StartTurn: &harnesspb.StartTurn{
-				TurnId:   "turn-1",
-				UserText: "hello substrate",
-			},
-		},
-	}); err != nil {
-		t.Fatalf("stream.Send: %v", err)
-	}
-	_ = stream.CloseSend()
-
-	var frames []*harnesspb.ServerFrame
-	for {
-		f, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("stream.Recv: %v", err)
-		}
-		frames = append(frames, f)
-	}
-	if len(frames) != 2 || frames[1].GetTurnCompleted().GetFinalText() != "echo: hello substrate" {
-		t.Fatalf("unexpected RunTurn frames: %+v", frames)
-	}
-
-	// Verify observed ate-target-actor headers on mock router.
-	headers := mock.ObservedTargetActorHeaders()
-	if len(headers) != 2 || headers[0] != "guild/"+handle.Name || headers[1] != "guild/"+handle.Name {
-		t.Fatalf("expected ate-target-actor header on both RPCs, got %v", headers)
 	}
 
 	// Simulate crash and confirm ResumeActor auto-reverts and recovers.
@@ -1203,4 +1145,12 @@ func TestSandboxClientRoutesToDaemonAfterResume(t *testing.T) {
 			}
 		}
 	}
+}
+
+type echoSandbox struct {
+	sandboxpb.UnimplementedSandboxServiceServer
+}
+
+func (echoSandbox) Exec(context.Context, *sandboxpb.ExecRequest) (*sandboxpb.ExecResponse, error) {
+	return &sandboxpb.ExecResponse{}, nil
 }

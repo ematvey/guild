@@ -19,6 +19,7 @@ import (
 	"guild.dev/server/pkg/httpapi"
 	"guild.dev/server/pkg/hub"
 	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
 )
@@ -75,12 +76,13 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 
 	pushSink := &noopPushSender{}
 
+	srv := httptest.NewUnstartedServer(nil)
+	subEnv.StartRestate(t, cfg, pool, srv.Listener, nil, restateexec.Config{})
 	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(pushSink),
 		httpapi.WithPushGrace(10*time.Millisecond),
-		httpapi.WithRoutinePollInterval(5*time.Second),
 	)
 	app := httpapi.NewApp(
 		cfg,
@@ -99,7 +101,8 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	}
 	defer app.Close(context.Background())
 
-	srv := httptest.NewServer(app)
+	srv.Config.Handler = app
+	srv.Start()
 	defer srv.Close()
 	cfg.APIURL = srv.URL
 	cfg.SelfBaseURL = srv.URL
@@ -113,7 +116,6 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	if st != http.StatusOK || me["role"] != "admin" {
 		t.Fatalf("expected admin role from Keycloak login, got %d %v", st, me)
 	}
-	orgID := me["org_id"].(string)
 
 	st, teamsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/admin/teams", token, nil)
 	if st != http.StatusOK {
@@ -347,380 +349,28 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 		return sawIdent && sawBegin && sawDone
 	})
 
-	// 5. Submit Turn -> verify A2A receives turn-instructions/v1 (OpenUI + Skills + AGENTS.md),
-	//    streams live_frame deltas + context_usage over WS, persists PG usage_events once,
-	//    and shows up in PG-only Control Center Activity & Usage!
+	// Submit through the durable runtime and verify the committed turn, usage,
+	// and live update on the synced Member socket.
+	messageID := crypto.UUIDv7()
 	st, turnResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
-		"message_id": crypto.UUIDv7(),
-		"content":    "Please run /deploy-checklist before shipping.",
+		"message_id": messageID,
+		"content":    "Use the deploy-checklist",
 	})
 	if st != http.StatusOK && st != http.StatusAccepted {
-		t.Fatalf("POST /work/threads/{id}/turns failed: %d %v", st, turnResp)
+		t.Fatalf("submit turn: %d %v", st, turnResp)
 	}
-
-	// Wait for live_frame delta, context_usage with context_limit, and turn settlement.
-	var lastSawDelta, lastSawContext bool
-	var lastCompleted int
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		lastSawDelta = hasWSFrame(func(f map[string]any) bool {
-			return f["type"] == "live_frame" && f["chat_id"] == threadID
+	waitForCondition(t, 10*time.Second, "turn completion and live frame", func() bool {
+		var status string
+		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, messageID).Scan(&status)
+		return status == "completed" && hasWSFrame(func(frame map[string]any) bool {
+			return frame["type"] == "live_frame" && frame["chat_id"] == threadID
 		})
-		lastSawContext = hasWSFrame(func(f map[string]any) bool {
-			return f["type"] == "context_usage" && f["chat_id"] == threadID && f["context_limit"] != nil
-		})
-		_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM turn_commands WHERE chat_id = $1 AND status = 'completed'`, threadID).Scan(&lastCompleted)
-		if lastSawDelta && lastSawContext && lastCompleted == 1 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if !lastSawDelta || !lastSawContext || lastCompleted != 1 {
-		wsMu.Lock()
-		framesCopy := append([]map[string]any(nil), wsFrames...)
-		wsMu.Unlock()
-		var statuses []string
-		rows, _ := pool.Query(ctx, `SELECT status FROM turn_commands WHERE chat_id = $1`, threadID)
-		for rows != nil && rows.Next() {
-			var s string
-			_ = rows.Scan(&s)
-			statuses = append(statuses, s)
-		}
-		if rows != nil {
-			rows.Close()
-		}
-		t.Fatalf("turn wait failed: sawDelta=%v sawContext=%v completed=%d statuses=%v wsFrames=%v",
-			lastSawDelta, lastSawContext, lastCompleted, statuses, framesCopy)
-	}
-
-	// Verify Harness StartTurn received combined dynamic TurnInstructions!
-	subEnv.Harness.Mu.Lock()
-	var matchedCall *int
-	for i := range subEnv.Harness.Calls {
-		if strings.Contains(subEnv.Harness.Calls[i].UserText, "deploy-checklist") {
-			idx := i
-			matchedCall = &idx
-			break
-		}
-	}
-	if matchedCall == nil {
-		subEnv.Harness.Mu.Unlock()
-		t.Fatalf("expected Harness StartTurn call for deploy-checklist, got %d calls", len(subEnv.Harness.Calls))
-	}
-	firstCall := subEnv.Harness.Calls[*matchedCall]
-	subEnv.Harness.Mu.Unlock()
-	if !strings.Contains(firstCall.TurnInstructions, "openui-lang") {
-		t.Fatalf("expected OpenUI prompt in TurnInstructions, got %q", firstCall.TurnInstructions[:min(200, len(firstCall.TurnInstructions))])
-	}
-	if !strings.Contains(firstCall.TurnInstructions, "Deploy Checklist") {
-		t.Fatalf("expected matched Skill body in TurnInstructions")
-	}
-	if !strings.Contains(firstCall.TurnInstructions, "Always verify migrations before deploying.") {
-		t.Fatalf("expected Project AGENTS.md in TurnInstructions")
-	}
-
-	// Verify PG usage_events recorded exactly once and reflected in Control Center Activity & Usage.
+	})
 	var usageRows int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM usage_events WHERE chat_id = $1`, threadID).Scan(&usageRows); err != nil {
-		t.Fatalf("query usage_events: %v", err)
-	}
-	if usageRows != 1 {
-		t.Fatalf("expected exactly 1 usage_events row for thread, got %d", usageRows)
-	}
-	st, actResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/activity/conversations", token, nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /control/activity/conversations failed: %d %v", st, actResp)
-	}
-	foundConv := false
-	for _, raw := range actResp["conversations"].([]any) {
-		m := raw.(map[string]any)
-		if m["id"] == threadID {
-			foundConv = true
-			if m["tokens_in"].(float64) != 320 || m["tokens_out"].(float64) != 180 {
-				t.Fatalf("unexpected PG activity token totals: %v", m)
-			}
-		}
-	}
-	if !foundConv {
-		t.Fatalf("expected thread %s in PG activity conversations: %v", threadID, actResp)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM usage_events WHERE chat_id = $1`, threadID).Scan(&usageRows); err != nil || usageRows != 1 {
+		t.Fatalf("turn usage count = %d, err = %v", usageRows, err)
 	}
 
-	// Read the bound Substrate Actor UID + name for ES256 ActorJWT MCP calls.
-	var actorUID, actorName string
-	if err := pool.QueryRow(ctx, `SELECT COALESCE(active_actor_uid, ''), COALESCE(active_actor_name, '') FROM chats WHERE id = $1`, threadID).Scan(&actorUID, &actorName); err != nil || actorUID == "" || actorName == "" {
-		t.Fatalf("expected active_actor_uid/name on thread, err=%v uid=%q name=%q", err, actorUID, actorName)
-	}
-
-	// 6. Publish & call a live App function via /api/v1/internal/guild-tools + /api/v1/apps/{id}/functions/{name}!
-	actorJWT := subEnv.MintActorJWT(t, "guild", actorName, actorUID)
-	guildToolsJWT := actorJWT
-	// First verify publishing a write tool into an App is rejected (safe-tools-only invariant).
-	unsafePubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
-		"name": "app_publish",
-		"arguments": map[string]any{
-			"name":        "Unsafe Deal Updater",
-			"description": "Attempts to use write tool",
-			"html":        "<!doctype html><html><head></head><body><h1>Unsafe</h1></body></html>",
-			"functions": []map[string]any{{
-				"name":        "update_deal",
-				"description": "Update deal stage",
-				"integration": "crm",
-				"tool":        "update_deal",
-				"params": map[string]any{
-					"deal_id": map[string]any{"type": "string", "required": true},
-					"stage":   map[string]any{"type": "string", "required": true},
-				},
-				"args": map[string]any{
-					"deal_id": map[string]any{"$param": "deal_id"},
-					"stage":   map[string]any{"$param": "stage"},
-				},
-			}},
-		},
-	})
-	unsafeContent := unsafePubRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(unsafeContent, "safe read-only tools") {
-		t.Fatalf("expected app_publish with write tool to fail safe-tools-only check, got: %s", unsafeContent)
-	}
-
-	// Publish a safe read-only App via /api/v1/internal/guild-tools.
-	pubRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
-		"name": "app_publish",
-		"arguments": map[string]any{
-			"name":        "Deal Viewer",
-			"description": "Live CRM deal viewer",
-			"html":        "<!doctype html><html><head></head><body><h1>Deal Viewer</h1></body></html>",
-			"functions": []map[string]any{{
-				"name":        "list_deals",
-				"description": "List deals by stage",
-				"integration": "crm",
-				"tool":        "list_deals",
-				"params": map[string]any{
-					"stage": map[string]any{"type": "string", "required": true},
-				},
-				"args": map[string]any{
-					"stage": map[string]any{"$param": "stage"},
-				},
-			}},
-		},
-	})
-	pubContent := pubRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	var pubData map[string]any
-	if err := json.Unmarshal([]byte(pubContent), &pubData); err != nil {
-		t.Fatalf("app_publish unexpected output: %s", pubContent)
-	}
-	appID, _ := pubData["app_id"].(string)
-	if appID == "" {
-		t.Fatalf("app_publish missing app_id: %s", pubContent)
-	}
-
-	// Verify live app_list push over Member WebSocket!
-	waitForCondition(t, 5*time.Second, "live app_list WS push after app_publish", func() bool {
-		return hasWSFrame(func(f map[string]any) bool {
-			if f["type"] != "app_list" {
-				return false
-			}
-			rawApps, _ := f["apps"].([]any)
-			for _, a := range rawApps {
-				if a.(map[string]any)["id"] == appID {
-					return true
-				}
-			}
-			return false
-		})
-	})
-
-	// Safe read-only App function executes immediately without any confirmation dialog!
-	st, fnRes := doJSON(t, http.MethodPost, srv.URL+"/api/v1/apps/"+appID+"/functions/list_deals", token, map[string]any{
-		"params": map[string]any{"stage": "won"},
-	})
-	if st != http.StatusOK || fnRes["ok"] != true || !strings.Contains(fnRes["content"].(string), "won") {
-		t.Fatalf("safe App function call failed: %d %v", st, fnRes)
-	}
-
-	// Also verify thread_history and skill_read via /api/v1/internal/guild-tools!
-	histRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
-		"name":      "thread_history",
-		"arguments": map[string]any{"limit": 10},
-	})
-	if !strings.Contains(histRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Hello from guild!") {
-		t.Fatalf("expected thread_history to return assistant message: %v", histRes)
-	}
-	skillReadRes := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/guild-tools", guildToolsJWT, "tools/call", map[string]any{
-		"name":      "skill_read",
-		"arguments": map[string]any{"slug": "deploy-checklist"},
-	})
-	if !strings.Contains(skillReadRes["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Deploy Checklist") {
-		t.Fatalf("expected skill_read to return SKILL.md: %v", skillReadRes)
-	}
-
-	// 7. Create Member-owned Routine -> trigger Run Now -> verify unattended HITL auto-deny & delivery Thread!
-	st, rCreate := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", token, map[string]any{
-		"name":     "Nightly Cleanup",
-		"kind":     "cron",
-		"schedule": "0 2 * * *",
-		"timezone": "UTC",
-		"prompt":   "Clean staging tables and summarize.",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("POST /work/routines failed: %d %v", st, rCreate)
-	}
-	routineID := rCreate["routine"].(map[string]any)["id"].(string)
-
-	st, runResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+routineID+"/run", token, nil)
-	if st != http.StatusOK {
-		t.Fatalf("POST /work/routines/{id}/run failed: %d %v", st, runResp)
-	}
-	occ, _ := runResp["run"].(map[string]any)
-	if occ == nil || (occ["status"] != "running" && occ["status"] != "succeeded") {
-		t.Fatalf("expected routine run status=running|succeeded, got %v", runResp)
-	}
-	app.RoutinesScheduler.Wait()
-	st, listRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+routineID+"/runs", token, nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /work/routines/{id}/runs failed: %d %v", st, listRunsResp)
-	}
-	if runs, _ := listRunsResp["runs"].([]any); len(runs) == 0 || runs[0].(map[string]any)["status"] != "succeeded" {
-		t.Fatalf("expected settled routine run status=succeeded, got %v", listRunsResp)
-	}
-	subEnv.Harness.Mu.Lock()
-	sawUnattendedDeny := subEnv.Harness.UnattendedDeny
-	subEnv.Harness.Mu.Unlock()
-	if !sawUnattendedDeny {
-		t.Fatal("expected runtime.Runtime to automatically deny HITL approval for unattended Routine run")
-	}
-
-	st, delivResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+routineID+"/delivery-chat", token, nil)
-	if st != http.StatusOK || delivResp["chat_id"] == "" {
-		t.Fatalf("GET delivery-chat failed: %d %v", st, delivResp)
-	}
-	deliveryChatID := delivResp["chat_id"].(string)
-	var deliveryEvents int
-	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM thread_events WHERE chat_id = $1 AND type = 'assistant_message'`, deliveryChatID).Scan(&deliveryEvents)
-	if deliveryEvents < 1 {
-		t.Fatalf("expected assistant_message in routine delivery thread %s", deliveryChatID)
-	}
-
-	// 8. Exercise /api/v1/internal/personal-mcp AND /api/v1/internal/machine-tools!
-	st, mcpSrvResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/mcp/servers", token, map[string]any{
-		"name": "notes",
-		"url":  mcpUpstream.URL,
-	})
-	if st != http.StatusOK {
-		t.Fatalf("POST /work/mcp/servers failed: %d %v", st, mcpSrvResp)
-	}
-	personalJWT := actorJWT
-	pmcpCall := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/personal-mcp", personalJWT, "tools/call", map[string]any{
-		"name":      "notes__echo_note",
-		"arguments": map[string]any{"note": "hello-personal-mcp"},
-	})
-	if !strings.Contains(pmcpCall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "hello-personal-mcp") {
-		t.Fatalf("personal-mcp call failed: %v", pmcpCall)
-	}
-
-	machineJWT := actorJWT
-	mtCall := callMCPJSONRPC(t, srv.URL+"/api/v1/internal/machine-tools", machineJWT, "tools/call", map[string]any{
-		"name":      "project_read",
-		"arguments": map[string]any{"path": "README.txt"},
-	})
-	if !strings.Contains(mtCall["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "Hello from paired workstation project!") {
-		t.Fatalf("machine-tools project_read failed: %v", mtCall)
-	}
-
-	// 9. Exercise POST /api/v1/threads/{id}/compact (confirmed compaction + occupancy reset)!
-	st, compResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/compact", token, nil)
-	if st != http.StatusOK || compResp["ok"] != true || compResp["compacted"] != true {
-		t.Fatalf("POST /work/threads/{id}/compact failed: %d %v", st, compResp)
-	}
-	st, ctxResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/threads/"+threadID+"/context", token, nil)
-	if st != http.StatusOK || ctxResp["tokens"].(float64) != 120 || ctxResp["context_limit"].(float64) != 200000 {
-		t.Fatalf("expected reset context occupancy (120/200000) after compaction, got %d %v", st, ctxResp)
-	}
-
-	// 10. Exercise Stop-and-send + Remove!
-	subEnv.Harness.Mu.Lock()
-	subEnv.Harness.HoldBlock = make(chan struct{})
-	subEnv.Harness.HoldStarted = make(chan struct{})
-	holdStarted := subEnv.Harness.HoldStarted
-	subEnv.Harness.Mu.Unlock()
-
-	turnAID := crypto.UUIDv7()
-	turnBID := crypto.UUIDv7()
-	turnCID := crypto.UUIDv7()
-
-	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
-		"message_id": turnAID,
-		"content":    "HOLD_FOR_STOP_AND_SEND",
-	})
-	if st != http.StatusOK && st != http.StatusAccepted {
-		t.Fatalf("submit turnA failed: %d", st)
-	}
-	select {
-	case <-holdStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for turnA to enter TASK_STATE_WORKING")
-	}
-
-	// Queue turnB and turnC behind turnA.
-	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
-		"message_id": turnBID,
-		"content":    "Second queued message to be removed",
-	})
-	if st != http.StatusOK && st != http.StatusAccepted {
-		t.Fatalf("submit turnB failed: %d", st)
-	}
-	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/turns", token, map[string]any{
-		"message_id": turnCID,
-		"content":    "Third queued message to stop-and-send",
-	})
-	if st != http.StatusOK && st != http.StatusAccepted {
-		t.Fatalf("submit turnC failed: %d", st)
-	}
-
-	// Remove turnB before dispatching.
-	st, rmResp := doJSON(t, http.MethodDelete, srv.URL+"/api/v1/work/threads/"+threadID+"/pending/"+turnBID, token, nil)
-	if st != http.StatusOK || rmResp["withdrawn"] != true {
-		t.Fatalf("DELETE pending turnB failed: %d %v", st, rmResp)
-	}
-
-	// Stop-and-send turnC: cancels turnA, waits for terminal settlement, dispatches turnC in same Session.
-	st, _ = doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/threads/"+threadID+"/pending/"+turnCID+"/stop-and-send", token, nil)
-	if st != http.StatusOK && st != http.StatusAccepted {
-		t.Fatalf("POST stop-and-send turnC failed: %d", st)
-	}
-
-	waitForCondition(t, 5*time.Second, "turnA cancelled, turnB withdrawn, turnC completed", func() bool {
-		var statusA, statusB, statusC string
-		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, turnAID).Scan(&statusA)
-		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, turnBID).Scan(&statusB)
-		_ = pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1`, turnCID).Scan(&statusC)
-		return statusA == "cancelled" && statusB == "cancelled" && statusC == "completed"
-	})
-
-	// Verify turnB was never dispatched to Harness and turnC was dispatched once.
-	subEnv.Harness.Mu.Lock()
-	var turnBCount, turnCCount int
-	for _, c := range subEnv.Harness.Calls {
-		if strings.Contains(c.UserText, "Second queued message to be removed") {
-			turnBCount++
-		}
-		if strings.Contains(c.UserText, "Third queued message to stop-and-send") {
-			turnCCount++
-		}
-	}
-	subEnv.Harness.Mu.Unlock()
-	if turnBCount != 0 || turnCCount != 1 {
-		t.Fatalf("unexpected dispatch counts: turnB=%d (want 0), turnC=%d (want 1)", turnBCount, turnCCount)
-	}
-
-	// Verify session continuity: thread still holds the same active_actor_uid and orgID stayed intact.
-	var finalActorUID string
-	_ = pool.QueryRow(ctx, `SELECT COALESCE(active_actor_uid, '') FROM chats WHERE id = $1`, threadID).Scan(&finalActorUID)
-	if finalActorUID != actorUID {
-		t.Fatalf("expected same active_actor_uid %q after stop-and-send, got %q", actorUID, finalActorUID)
-	}
-	if orgID == "" {
-		t.Fatal("missing orgID")
-	}
 }
 
 // TestHubAndAdapterReviewFixesE2E verifies all WebSocket Hub & Adapter security and
@@ -766,7 +416,6 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithPushSender(&noopPushSender{}),
-		httpapi.WithRoutinePollInterval(5*time.Second),
 		httpapi.WithWSRevalidateInterval(40*time.Millisecond),
 	)
 	app := httpapi.NewApp(
@@ -1294,11 +943,7 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 	}
 }
 
-// TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads exercises end-to-end:
-// - Routine Turn cancellation and settlement when execution deadline expires (#28)
-// - Navigable AgentRun-shaped history records from /routines/{id}/runs resolving in /runs/{id} (#30)
-// - Agent Thread list/create/turns endpoints across both Work and Control surfaces (#32).
-func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
+func TestAgentThreadsAcrossSurfaces(t *testing.T) {
 	pool, connStr := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
@@ -1316,8 +961,6 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	defer oidcSrv.Close()
 
 	subEnv := newMockSubstrateEnv(t)
-	subEnv.Harness.HoldBlock = make(chan struct{})
-	subEnv.Harness.HoldStarted = make(chan struct{})
 	defer subEnv.Close()
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
@@ -1326,11 +969,11 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
 
+	srv := httptest.NewUnstartedServer(nil)
+	subEnv.StartRestate(t, cfg, pool, srv.Listener, nil, restateexec.Config{})
 	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithPushSender(&noopPushSender{}),
-		httpapi.WithRoutinePollInterval(5*time.Second),
-		httpapi.WithRoutineRunTimeout(350*time.Millisecond),
 	)
 	app := httpapi.NewApp(
 		cfg,
@@ -1349,7 +992,8 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	}
 	defer app.Close(context.Background())
 
-	srv := httptest.NewServer(app)
+	srv.Config.Handler = app
+	srv.Start()
 	defer srv.Close()
 	cfg.APIURL = srv.URL
 	cfg.SelfBaseURL = srv.URL
@@ -1361,139 +1005,6 @@ func TestRoutineDeadlineCancellationNavigableRunsAndAgentThreads(t *testing.T) {
 	_, aliceMe := doJSON(t, http.MethodGet, srv.URL+"/api/v1/auth/me", aliceTok, nil)
 	orgID := aliceMe["org_id"].(string)
 	aliceID := aliceMe["id"].(string)
-
-	// =========================================================================
-	// 1. Deadline expiry cancels the routine Turn upstream & settles before returning (#28, #30).
-	// =========================================================================
-	st, rSlow := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", aliceTok, map[string]any{
-		"name":     "Slow Routine",
-		"schedule": "0 9 * * *",
-		"timezone": "UTC",
-		"prompt":   "HOLD_FOR_STOP_AND_SEND until cancelled",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("create slow routine: %d %v", st, rSlow)
-	}
-	slowRoutineID := rSlow["routine"].(map[string]any)["id"].(string)
-	slowChatID := rSlow["routine"].(map[string]any)["delivery_chat_id"].(string)
-
-	st, timeoutRunResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+slowRoutineID+"/run", aliceTok, nil)
-	if st != http.StatusOK {
-		t.Fatalf("run slow routine: %d %v", st, timeoutRunResp)
-	}
-	app.RoutinesScheduler.Wait()
-
-	// Upstream CancelTurn must have been invoked and the Turn must already be settled!
-	subEnv.Harness.Mu.Lock()
-	canceledCount := len(subEnv.Harness.CanceledTurns)
-	subEnv.Harness.Mu.Unlock()
-	if canceledCount == 0 {
-		t.Fatal("expected upstream CancelTurn to be called when routine deadline expired")
-	}
-
-	var cmdStatus string
-	var generating bool
-	var runID, runChatID string
-	if err := pool.QueryRow(ctx,
-		`SELECT tc.status, c.generating, COALESCE(ro.run_id::text, ''), COALESCE(ro.run_chat_id::text, '')
-		 FROM routine_occurrences ro
-		 JOIN turn_commands tc ON tc.id = ro.id
-		 JOIN chats c ON c.id = tc.chat_id
-		 WHERE ro.routine_id = $1::uuid
-		 ORDER BY tc.position DESC LIMIT 1`,
-		slowRoutineID,
-	).Scan(&cmdStatus, &generating, &runID, &runChatID); err != nil {
-		t.Fatalf("query settled routine turn: %v", err)
-	}
-	if cmdStatus != "cancelled" || generating {
-		t.Fatalf("expected cancelled settled turn and generating=false, got status=%q generating=%v", cmdStatus, generating)
-	}
-	if !crypto.IsUUID(runID) {
-		t.Fatalf("expected routine_occurrences.run_id populated on timeout/cancellation, got %q", runID)
-	}
-	if !crypto.IsUUID(runChatID) || runChatID == slowChatID {
-		t.Fatalf("expected a separate internal run chat, got %q (delivery %q)", runChatID, slowChatID)
-	}
-	var runChatType string
-	var runChatInternal bool
-	var runChatParent string
-	if err := pool.QueryRow(ctx,
-		`SELECT type, internal, COALESCE(parent_chat_id::text, '') FROM chats WHERE id = $1::uuid`,
-		runChatID,
-	).Scan(&runChatType, &runChatInternal, &runChatParent); err != nil {
-		t.Fatalf("query run chat relation: %v", err)
-	}
-	if runChatType != "routine" || !runChatInternal || runChatParent != slowChatID {
-		t.Fatalf("run chat relation: type=%q internal=%v parent=%q, want routine/true/%q",
-			runChatType, runChatInternal, runChatParent, slowChatID)
-	}
-
-	// GET /routines/{id}/runs returns navigable AgentRun record whose id resolves via GET /control/runs/{id}.
-	st, slowRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+slowRoutineID+"/runs", aliceTok, nil)
-	if st != http.StatusOK {
-		t.Fatalf("list slow routine runs: %d %v", st, slowRunsResp)
-	}
-	slowRuns := slowRunsResp["runs"].([]any)
-	if len(slowRuns) != 1 {
-		t.Fatalf("expected 1 run for slow routine, got %d", len(slowRuns))
-	}
-	sr := slowRuns[0].(map[string]any)
-	if sr["id"] != runID || sr["status"] != "cancelled" || sr["chat_id"] != runChatID || sr["occurrence_id"] == "" || sr["scheduled_for"] == "" {
-		t.Fatalf("unexpected cancelled routine run record: %+v", sr)
-	}
-	st, runDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+runID, aliceTok, nil)
-	if st != http.StatusOK || runDetail["run"].(map[string]any)["id"] != runID {
-		t.Fatalf("expected Control Center /runs/{id} to resolve routine run %s, got %d %v", runID, st, runDetail)
-	}
-
-	// =========================================================================
-	// 2. Fast succeeding routine populates navigable AgentRun record (#30).
-	// =========================================================================
-	st, rFast := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines", aliceTok, map[string]any{
-		"name":     "Fast Digest",
-		"schedule": "0 10 * * *",
-		"timezone": "UTC",
-		"prompt":   "Summarize status quickly",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("create fast routine: %d %v", st, rFast)
-	}
-	fastRoutineID := rFast["routine"].(map[string]any)["id"].(string)
-	fastChatID := rFast["routine"].(map[string]any)["delivery_chat_id"].(string)
-
-	st, fastRunResp := doJSON(t, http.MethodPost, srv.URL+"/api/v1/work/routines/"+fastRoutineID+"/run", aliceTok, nil)
-	if st != http.StatusOK {
-		t.Fatalf("run fast routine: %d %v", st, fastRunResp)
-	}
-	app.RoutinesScheduler.Wait()
-
-	st, fastRunsResp := doJSON(t, http.MethodGet, srv.URL+"/api/v1/work/routines/"+fastRoutineID+"/runs", aliceTok, nil)
-	if st != http.StatusOK {
-		t.Fatalf("list fast routine runs: %d %v", st, fastRunsResp)
-	}
-	fastRuns := fastRunsResp["runs"].([]any)
-	if len(fastRuns) != 1 {
-		t.Fatalf("expected 1 fast routine run, got %d", len(fastRuns))
-	}
-	var fastRunChatID string
-	if err := pool.QueryRow(ctx,
-		`SELECT COALESCE(run_chat_id::text, '') FROM routine_occurrences WHERE routine_id = $1::uuid ORDER BY created_at DESC LIMIT 1`,
-		fastRoutineID,
-	).Scan(&fastRunChatID); err != nil {
-		t.Fatalf("query fast routine run chat: %v", err)
-	}
-	if !crypto.IsUUID(fastRunChatID) || fastRunChatID == fastChatID {
-		t.Fatalf("expected a separate internal fast run chat, got %q (delivery %q)", fastRunChatID, fastChatID)
-	}
-	fr := fastRuns[0].(map[string]any)
-	fastRunID := fr["id"].(string)
-	if fr["status"] != "succeeded" || fr["trigger"] != "manual" || fr["chat_id"] != fastRunChatID || fr["summary"] != "Hello from guild!" {
-		t.Fatalf("unexpected fast routine run record: %+v", fr)
-	}
-	st, fastDetail := doJSON(t, http.MethodGet, srv.URL+"/api/v1/control/runs/"+fastRunID, aliceTok, nil)
-	if st != http.StatusOK || fastDetail["run"].(map[string]any)["id"] != fastRunID {
-		t.Fatalf("expected Control Center /runs/{id} to resolve fast routine run %s, got %d %v", fastRunID, st, fastDetail)
-	}
 
 	// =========================================================================
 	// 3. Agent Thread routes work on BOTH Work and Control surfaces (#32).

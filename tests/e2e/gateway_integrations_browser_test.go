@@ -363,7 +363,6 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(&harness.NoopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
 	)
 	app := httpapi.NewApp(
 		cfg,

@@ -32,7 +32,6 @@ type RoutineOrchestrator interface {
 // Handler exposes /api/v1/routines* endpoints and read-only /api/v1/agents/{agentId}/routines aliases.
 type Handler struct {
 	store        *Store
-	scheduler    *Scheduler
 	orchestrator RoutineOrchestrator
 	requireUser  func(http.Handler) http.Handler
 	caller       CallerLookup
@@ -41,21 +40,16 @@ type Handler struct {
 // NewHandler creates a routines Handler.
 func NewHandler(
 	store *Store,
-	scheduler *Scheduler,
+	orchestrator RoutineOrchestrator,
 	requireUser func(http.Handler) http.Handler,
 	caller CallerLookup,
 ) *Handler {
 	return &Handler{
-		store:       store,
-		scheduler:   scheduler,
-		requireUser: requireUser,
-		caller:      caller,
+		store:        store,
+		orchestrator: orchestrator,
+		requireUser:  requireUser,
+		caller:       caller,
 	}
-}
-
-func (h *Handler) WithOrchestrator(orchestrator RoutineOrchestrator) *Handler {
-	h.orchestrator = orchestrator
-	return h
 }
 
 func (h *Handler) syncRoutine(w http.ResponseWriter, r *http.Request, routine *Routine) {
@@ -297,50 +291,23 @@ func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errBadRequest("invalid routine id"))
 		return
 	}
-	if h.orchestrator != nil {
-		routine, err := h.store.Get(r.Context(), c.OrgID, c.UserID, id)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		occurrenceID, err := h.orchestrator.RunRoutineNow(r.Context(), id, crypto.UUIDv7())
-		if err != nil {
-			writeError(w, errUnavailable("routine execution could not be scheduled"))
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"run":     &RoutineRun{ID: occurrenceID, RoutineID: &id, OccurrenceID: occurrenceID, Status: "queued", ChatID: routine.DeliveryChatID},
-			"chat_id": routine.DeliveryChatID,
-		})
+	if h.orchestrator == nil {
+		writeError(w, errUnavailable("routine execution is not configured"))
 		return
 	}
-	if h.scheduler == nil {
-		writeError(w, errInternal("routine scheduler is not configured"))
-		return
-	}
-	occ, err := h.scheduler.RunNow(r.Context(), c.OrgID, c.UserID, id)
+	routine, err := h.store.Get(r.Context(), c.OrgID, c.UserID, id)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	var chatID *string
-	if occ != nil && occ.DeliveryChatID != nil && *occ.DeliveryChatID != "" {
-		chatID = occ.DeliveryChatID
-	} else if routine, _ := h.store.Get(r.Context(), c.OrgID, c.UserID, id); routine != nil {
-		chatID = routine.DeliveryChatID
-	}
-	var runResp any = occ
-	if occ != nil {
-		if rr, err := h.store.GetRunByOccurrence(r.Context(), occ.ID); err == nil && rr != nil {
-			if chatID != nil && *chatID != "" {
-				rr.ChatID = chatID
-			}
-			runResp = rr
-		}
+	occurrenceID, err := h.orchestrator.RunRoutineNow(r.Context(), id, crypto.UUIDv7())
+	if err != nil {
+		writeError(w, errUnavailable("routine execution could not be scheduled"))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"run":     runResp,
-		"chat_id": chatID,
+		"run":     &RoutineRun{ID: occurrenceID, RoutineID: &id, OccurrenceID: occurrenceID, Status: "queued", ChatID: routine.DeliveryChatID},
+		"chat_id": routine.DeliveryChatID,
 	})
 }
 

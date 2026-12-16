@@ -16,12 +16,7 @@ for plugin in protoc-gen-go protoc-gen-go-grpc; do
   fi
 done
 
-protos=(guild/sandbox/v1/sandbox.proto)
-if [[ -f "${PROTO_DIR}/guild/harness/v1/harness.proto" ]]; then
-  protos+=(guild/harness/v1/harness.proto)
-fi
-
 protoc -I "${PROTO_DIR}" \
   --go_out="${ROOT_DIR}/server" --go_opt=module=guild.dev/server \
   --go-grpc_out="${ROOT_DIR}/server" --go-grpc_opt=module=guild.dev/server \
-  "${protos[@]}"
+  "${PROTO_DIR}/guild/sandbox/v1/sandbox.proto"

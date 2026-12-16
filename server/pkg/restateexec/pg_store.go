@@ -315,8 +315,11 @@ func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation s
 		case in.Kind == "compaction":
 			trigger = "manual"
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,trigger,status,started_at)
-  VALUES($1,$2,$3,$4,COALESCE($5::uuid,(SELECT profile_id FROM turn_commands WHERE id=$1)),NULLIF($6,'')::uuid,$7,'running',now()) ON CONFLICT(id) DO NOTHING`,
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,trigger,status,started_at,agent_id,thread_id)
+  SELECT $1,$2,$3,$4,COALESCE($5::uuid,(SELECT profile_id FROM turn_commands WHERE id=$1)),NULLIF($6,'')::uuid,$7,'running',now(),at.agent_id,at.id
+  FROM (SELECT $3::uuid AS chat_id) AS target
+  LEFT JOIN agent_threads at ON at.chat_id=target.chat_id
+  ON CONFLICT(id) DO NOTHING`,
 			in.MessageID, in.OrgID, in.ChatID, in.UserID, in.ProfileID, in.SubagentID, trigger); err != nil {
 			return err
 		}
@@ -702,7 +705,7 @@ func (s *PGStore) UpdateSchedule(ctx context.Context, id string, next time.Time,
 	}
 	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		var org, user string
-		err := tx.QueryRow(ctx, `UPDATE agent_routines SET next_run_at=$2,paused=$3,
+		err := tx.QueryRow(ctx, `UPDATE agent_routines SET next_run_at=$2,enabled=NOT $3,
   auto_paused_at=CASE WHEN $3 AND consecutive_failures>=3 THEN COALESCE(auto_paused_at,now()) ELSE auto_paused_at END,
   updated_at=now() WHERE id=$1 RETURNING org_id::text,owner_user_id::text`, id, nextAt, paused).Scan(&org, &user)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -724,7 +727,7 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 	if err != nil {
 		return SubmitRequest{}, err
 	}
-	if r == nil || r.DeliveryChatID == nil {
+	if r == nil {
 		return SubmitRequest{}, badRequest("routine delivery thread is unavailable", 422)
 	}
 	profileID := r.ProfileID
@@ -739,7 +742,7 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 	}
 	chat := eventID(in.OccurrenceID, "routine-thread")
 	input := SubmitRequest{MessageID: turnID, ChatID: chat, OrgID: r.OrgID, UserID: r.OwnerUserID, ProfileID: profileID, Kind: "routine",
-		Text: r.Prompt, Unattended: true, Ephemeral: true, DeliveryChatID: *r.DeliveryChatID}
+		Text: r.Prompt, Unattended: true, Ephemeral: true}
 	key := routines.ManualOccurrenceKey(in.OccurrenceID)
 	if in.Scheduled {
 		key = routines.ScheduledOccurrenceKey(in.RoutineID, in.ScheduledFor)
@@ -748,11 +751,48 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 		return input, err
 	}
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,type,internal,title)
-   VALUES($1,$2,$3,$4,$5,'routine',true,$6) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, *r.DeliveryChatID, r.Name); err != nil {
+		// An existing run chat records the selected destination across worker retries.
+		err := tx.QueryRow(ctx, `SELECT parent_chat_id::text FROM chats WHERE id=$1`, chat).Scan(&input.DeliveryChatID)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,run_chat_id)
+		var delivery string
+		var activeChat *string
+		err = tx.QueryRow(ctx, `SELECT r.delivery,c.id::text FROM agent_routines r
+ LEFT JOIN chats c ON c.id=r.delivery_chat_id AND c.org_id=r.org_id AND c.user_id=r.owner_user_id
+ AND c.archived_at IS NULL AND c.deleted_at IS NULL
+ WHERE r.id=$1 FOR UPDATE OF r`, r.ID).Scan(&delivery, &activeChat)
+		if err != nil {
+			return err
+		}
+		if delivery == "new_chat" || activeChat == nil {
+			input.DeliveryChatID = eventID(in.OccurrenceID, "routine-delivery-chat")
+			if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title,profile_id) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(id) DO NOTHING`, input.DeliveryChatID, r.OrgID, r.OwnerUserID, r.Name, profileID); err != nil {
+				return err
+			}
+			if delivery == "thread" {
+				if _, err := tx.Exec(ctx, `UPDATE agent_routines SET delivery_chat_id=$2,updated_at=now() WHERE id=$1`, r.ID, input.DeliveryChatID); err != nil {
+					return err
+				}
+				if err := routineNotify(ctx, tx, r.ID, r.OrgID, r.OwnerUserID); err != nil {
+					return err
+				}
+			}
+			if err := notifyJSON(ctx, tx, routines.NotifyChannelWorkspace, map[string]any{"org_id": r.OrgID, "user_id": r.OwnerUserID, "parts": []string{"chats"}}); err != nil {
+				return err
+			}
+		} else {
+			input.DeliveryChatID = *activeChat
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,type,internal,title)
+   VALUES($1,$2,$3,$4,$5,'routine',true,$6) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, input.DeliveryChatID, r.Name); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,run_chat_id)
    VALUES($1,$2,$3,$4,'running',$5) ON CONFLICT(id) DO NOTHING`, in.OccurrenceID, r.ID, key, in.ScheduledFor, chat)
 		return err
 	})
@@ -763,7 +803,9 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
 	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		var org, user string
 		var delivery *string
-		err := tx.QueryRow(ctx, `SELECT org_id::text,owner_user_id::text,delivery_chat_id::text FROM agent_routines WHERE id=$1 FOR UPDATE`, in.RoutineID).Scan(&org, &user, &delivery)
+		err := tx.QueryRow(ctx, `SELECT r.org_id::text,r.owner_user_id::text,COALESCE(c.parent_chat_id,r.delivery_chat_id)::text
+ FROM agent_routines r LEFT JOIN routine_occurrences o ON o.routine_id=r.id AND o.id=$2
+ LEFT JOIN chats c ON c.id=o.run_chat_id WHERE r.id=$1 FOR UPDATE OF r`, in.RoutineID, in.OccurrenceID).Scan(&org, &user, &delivery)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -836,7 +878,7 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
 }
 
 func (s *PGStore) ActiveRoutines(ctx context.Context) ([]routines.Routine, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT id::text FROM agent_routines WHERE enabled AND NOT paused AND kind='cron' ORDER BY id`)
+	rows, err := s.Pool.Query(ctx, `SELECT id::text FROM agent_routines WHERE enabled AND kind='cron' AND kagent_schedule_id IS NULL ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

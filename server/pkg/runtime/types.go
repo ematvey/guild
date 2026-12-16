@@ -1,17 +1,17 @@
 package runtime
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
-	"guild.dev/server/pkg/harnesspb"
-	"guild.dev/server/pkg/org"
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -34,8 +34,6 @@ const (
 	DefaultSubagentTimeoutSeconds = 300
 	// DefaultMaxSubagentTimeoutSeconds is the maximum allowed child subagent execution timeout.
 	DefaultMaxSubagentTimeoutSeconds = 900
-	// DefaultHookTimeoutMs is the default MCP lifecycle hook invocation timeout.
-	DefaultHookTimeoutMs = 4000
 	// DefaultHooksKVKey is the org_kv key storing org-level default MCP lifecycle hooks JSON.
 	DefaultHooksKVKey = "default_hooks_config"
 )
@@ -84,26 +82,6 @@ type HarnessCapabilities struct {
 	SupportsSubagents   bool     `json:"supports_subagents"`
 	ContextWindowTokens int32    `json:"context_window_tokens,omitempty"`
 	SupportedProtocols  []string `json:"supported_protocols,omitempty"`
-}
-
-// CapabilitiesFromProto converts a gRPC CapabilitiesResponse to HarnessCapabilities.
-func CapabilitiesFromProto(pb *harnesspb.CapabilitiesResponse) HarnessCapabilities {
-	if pb == nil {
-		return HarnessCapabilities{}
-	}
-	return HarnessCapabilities{
-		HarnessID:           pb.GetHarnessId(),
-		HarnessVersion:      pb.GetHarnessVersion(),
-		SupportsThinking:    pb.GetSupportsThinking(),
-		SupportsCompaction:  pb.GetSupportsCompaction(),
-		CompactionCommand:   pb.GetCompactionCommand(),
-		SupportsSteering:    pb.GetSupportsSteering(),
-		SupportsApprovals:   pb.GetSupportsApprovals(),
-		SupportsAskUser:     pb.GetSupportsAskUser(),
-		SupportsSubagents:   pb.GetSupportsSubagents(),
-		ContextWindowTokens: pb.GetContextWindowTokens(),
-		SupportedProtocols:  append([]string(nil), pb.GetSupportedProtocols()...),
-	}
 }
 
 // HarnessRow maps directly to the PostgreSQL harnesses table (migration 0164).
@@ -181,10 +159,10 @@ func effectiveMCPToolPolicy(p MCPPolicy) (allowlist []string, denylist []string)
 
 	switch mode {
 	case "none":
-		return []string{DenyAllToolAllowlistSentinel}, denylist
+		return []string{mcp.DenyAllToolAllowlistSentinel}, denylist
 	case "allowlist", "selected":
 		if len(intPatterns) == 0 {
-			return []string{DenyAllToolAllowlistSentinel}, denylist
+			return []string{mcp.DenyAllToolAllowlistSentinel}, denylist
 		}
 		return narrowToolAllowlist(intPatterns, p.ToolAllowlist), denylist
 	case "denylist":
@@ -281,25 +259,25 @@ func (p SubagentPolicy) Normalized() SubagentPolicy {
 
 // ProfileRow maps directly to the PostgreSQL profiles table (migration 0164).
 type ProfileRow struct {
-	ID               string              `json:"id"`
-	OrgID            string              `json:"org_id"`
-	Slug             string              `json:"slug"`
-	Label            string              `json:"label"`
-	Description      string              `json:"description"`
-	HarnessID        string              `json:"harness_id"`
-	ModelRoute       string              `json:"model_route"`
-	SystemPrompt     string              `json:"system_prompt"`
-	MCPPolicy        MCPPolicy           `json:"mcp_policy"`
-	EgressProfile    EgressProfileConfig `json:"egress_profile"`
-	HooksConfig      *HooksConfig        `json:"hooks_config,omitempty"`
-	SubagentPolicy   SubagentPolicy      `json:"subagent_policy"`
-	AllowedRoles     []string            `json:"allowed_roles"`
-	AvailableInWork  bool                `json:"available_in_work"`
-	IsDefaultThread  bool                `json:"is_default_thread"`
-	IsDefaultRoutine bool                `json:"is_default_routine"`
-	Revision         int                 `json:"revision"`
-	CreatedAt        time.Time           `json:"created_at"`
-	UpdatedAt        time.Time           `json:"updated_at"`
+	ID               string                 `json:"id"`
+	OrgID            string                 `json:"org_id"`
+	Slug             string                 `json:"slug"`
+	Label            string                 `json:"label"`
+	Description      string                 `json:"description"`
+	HarnessID        string                 `json:"harness_id"`
+	ModelRoute       string                 `json:"model_route"`
+	SystemPrompt     string                 `json:"system_prompt"`
+	MCPPolicy        MCPPolicy              `json:"mcp_policy"`
+	EgressProfile    EgressProfileConfig    `json:"egress_profile"`
+	HooksConfig      *agentloop.HooksConfig `json:"hooks_config,omitempty"`
+	SubagentPolicy   SubagentPolicy         `json:"subagent_policy"`
+	AllowedRoles     []string               `json:"allowed_roles"`
+	AvailableInWork  bool                   `json:"available_in_work"`
+	IsDefaultThread  bool                   `json:"is_default_thread"`
+	IsDefaultRoutine bool                   `json:"is_default_routine"`
+	Revision         int                    `json:"revision"`
+	CreatedAt        time.Time              `json:"created_at"`
+	UpdatedAt        time.Time              `json:"updated_at"`
 }
 
 // MemberProfileView is the redacted member-facing projection of ProfileRow
@@ -481,14 +459,14 @@ type UsageCheckpoint struct {
 // turn_commands.payload.pending_memory (indexed by turn_commands_pending_memory) until
 // retain hooks succeed, ensuring crashes or transient hook outages never drop memory retention.
 type PendingMemoryRecord struct {
-	CommandID   string    `json:"command_id,omitempty"`
-	DocumentID  string    `json:"document_id"`
-	Event       HookEvent `json:"event"`
-	ProfileID   string    `json:"profile_id,omitempty"`
-	ProfileSlug string    `json:"profile_slug,omitempty"`
-	Input       HookInput `json:"input"`
-	Attempts    int       `json:"attempts,omitempty"`
-	LastError   string    `json:"last_error,omitempty"`
+	CommandID   string              `json:"command_id,omitempty"`
+	DocumentID  string              `json:"document_id"`
+	Event       agentloop.HookEvent `json:"event"`
+	ProfileID   string              `json:"profile_id,omitempty"`
+	ProfileSlug string              `json:"profile_slug,omitempty"`
+	Input       agentloop.HookInput `json:"input"`
+	Attempts    int                 `json:"attempts,omitempty"`
+	LastError   string              `json:"last_error,omitempty"`
 }
 
 // AdmittedTurn represents one claimed running Turn command from turn_commands.
@@ -524,33 +502,6 @@ type AdmittedTurn struct {
 	Usage          *UsageCheckpoint
 }
 
-// TurnInstructionInput carries per-Turn context for dynamic system instruction assembly.
-type TurnInstructionInput struct {
-	OrgID          string
-	UserID         string
-	ChatID         string
-	CommandID      string
-	UserText       string
-	ProjectContext *threads.ProjectContext
-	Unattended     bool
-}
-
-// InstructionAssembler builds per-Turn dynamic system instructions (OpenUI + Skills + Project AGENTS.md).
-type InstructionAssembler interface {
-	AssembleTurnInstructions(ctx context.Context, in TurnInstructionInput) (string, error)
-}
-
-// StreamSink receives live streaming deltas, phase updates, tool activity, buffer resets, and completion.
-// Directly satisfied by *hub.LiveHub.
-type StreamSink interface {
-	OnLiveDelta(chatID, commandID, kind, content string)
-	OnLivePhase(chatID, commandID, phase string)
-	OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string)
-	OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool)
-	OnLiveReset(chatID, commandID string)
-	OnLiveDone(chatID, commandID, messageID string)
-}
-
 // SubagentEvent carries structured Thread-scoped subagent lifecycle updates for Hub/UI projection.
 type SubagentEvent struct {
 	Type             string         `json:"type"` // subagent_started | subagent_progress | subagent_delta | subagent_completed
@@ -570,40 +521,6 @@ type SubagentEvent struct {
 	ErrorMessage     string         `json:"error_message,omitempty"`
 	Usage            map[string]any `json:"usage,omitempty"`
 }
-
-// SubagentSink optionally receives subagent lifecycle events (e.g. for WebSocket fan-out).
-type SubagentSink interface {
-	OnSubagentEvent(ev SubagentEvent)
-}
-
-// TurnEndedHook is invoked asynchronously when a Turn settles terminally (e.g., Web Push).
-type TurnEndedHook func(ctx context.Context, orgID, userID, chatID, title string, failed bool)
-
-// OrgSettingsReader reads workspace settings and optional org_kv entries (satisfied by *org.Store).
-type OrgSettingsReader interface {
-	GetIdentity(ctx context.Context, orgID string) (*org.Identity, error)
-}
-
-// AppFunctionApprovalInfo describes the approval classification of an app_call_function invocation.
-type AppFunctionApprovalInfo struct {
-	ReadOnlyAutoAllow bool
-	AlwaysAsk         bool
-}
-
-// AppApprovalClassifier resolves approval classification for app_call_function calls.
-type AppApprovalClassifier func(ctx context.Context, orgID, userID, appID, fnName string) (AppFunctionApprovalInfo, error)
-
-// ModelRouteInfo describes a guild-gateway model route's wire protocol and context limit.
-type ModelRouteInfo struct {
-	Protocol      harnesspb.ModelProtocol
-	ContextWindow int32
-}
-
-// ModelRouteLookup resolves model_route metadata from guild-gateway or PostgreSQL.
-type ModelRouteLookup func(ctx context.Context, orgID, modelRoute string) (*ModelRouteInfo, error)
-
-// PrincipalResolver resolves the verified PrincipalInfo for a user/caller.
-type PrincipalResolver func(ctx context.Context, orgID, userID string) (*PrincipalInfo, error)
 
 // RunStreamEvent represents one Server-Sent Event emitted for a Headless Run stream.
 type RunStreamEvent struct {
@@ -627,24 +544,196 @@ type HeadlessRunView struct {
 	FinishedAt   *time.Time       `json:"finished_at,omitempty"`
 }
 
-// TurnPhaseString maps harnesspb.TurnPhase to the canonical Guild UI phase string.
-func TurnPhaseString(p harnesspb.TurnPhase) string {
-	switch p {
-	case harnesspb.TurnPhase_TURN_PHASE_STARTING:
-		return "starting"
-	case harnesspb.TurnPhase_TURN_PHASE_RECALLING_MEMORY:
-		return "recalling_memory"
-	case harnesspb.TurnPhase_TURN_PHASE_WORKING:
-		return "working"
-	case harnesspb.TurnPhase_TURN_PHASE_WAITING_APPROVAL:
-		return "waiting_approval"
-	case harnesspb.TurnPhase_TURN_PHASE_WAITING_USER:
-		return "waiting_user"
-	case harnesspb.TurnPhase_TURN_PHASE_WAITING_SUBAGENTS:
-		return "waiting_subagents"
-	case harnesspb.TurnPhase_TURN_PHASE_COMPACTING:
-		return "compacting"
-	default:
-		return ""
+func dedupeSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
 	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func mergeToolDenylist(layers ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, layer := range layers {
+		for _, raw := range layer {
+			s := strings.TrimSpace(raw)
+			if s == "" {
+				continue
+			}
+			if _, dup := seen[s]; dup {
+				continue
+			}
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return out
+}
+
+func narrowToolAllowlist(layers ...[]string) []string {
+	var result []string
+	initialized := false
+	for _, layer := range layers {
+		clean := cleanNonEmpty(layer)
+		if len(clean) == 0 {
+			continue
+		}
+		if slices.Contains(clean, mcp.DenyAllToolAllowlistSentinel) {
+			return []string{mcp.DenyAllToolAllowlistSentinel}
+		}
+		if !initialized {
+			result = dedupeSorted(clean)
+			initialized = true
+			continue
+		}
+		var next []string
+		for _, a := range result {
+			for _, b := range clean {
+				if inter, ok := intersectToolPatterns(a, b); ok {
+					next = append(next, inter)
+				}
+			}
+		}
+		result = dedupeSorted(next)
+	}
+	if !initialized {
+		return nil
+	}
+	if len(result) == 0 {
+		return []string{mcp.DenyAllToolAllowlistSentinel}
+	}
+	return result
+}
+
+func cleanNonEmpty(in []string) []string {
+	var out []string
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func parseSlugWildcardPattern(p string) (string, bool) {
+	for _, suffix := range []string{":*", "__*", ".*", "_*", "/*"} {
+		if strings.HasSuffix(p, suffix) {
+			slug := strings.TrimSuffix(p, suffix)
+			if slug != "" {
+				return slug, true
+			}
+		}
+	}
+	return "", false
+}
+
+func parseExplicitQualifiedPattern(p string) (string, string, bool) {
+	for _, sep := range []string{"__", ".", ":", "/"} {
+		if idx := strings.Index(p, sep); idx > 0 {
+			slug := p[:idx]
+			tool := p[idx+len(sep):]
+			if slug != "" && tool != "" && tool != "*" {
+				return slug, tool, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func intersectToolPatterns(a, b string) (string, bool) {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return "", false
+	}
+	if a == "*" {
+		return b, true
+	}
+	if b == "*" {
+		return a, true
+	}
+	if a == b {
+		return a, true
+	}
+
+	wildA, isWildA := parseSlugWildcardPattern(a)
+	wildB, isWildB := parseSlugWildcardPattern(b)
+	if isWildA && isWildB {
+		if wildA == wildB {
+			return wildA + ":*", true
+		}
+		return "", false
+	}
+	if isWildA {
+		return intersectSlugWildcardWithConcrete(wildA, b)
+	}
+	if isWildB {
+		return intersectSlugWildcardWithConcrete(wildB, a)
+	}
+
+	slugA, toolA, isQualA := parseExplicitQualifiedPattern(a)
+	slugB, toolB, isQualB := parseExplicitQualifiedPattern(b)
+	if isQualA && isQualB {
+		if slugA == slugB && toolA == toolB {
+			return slugA + ":" + toolA, true
+		}
+		return "", false
+	}
+	if isQualA {
+		if b == slugA+"_"+toolA || b == toolA {
+			return slugA + ":" + toolA, true
+		}
+		return "", false
+	}
+	if isQualB {
+		if a == slugB+"_"+toolB || a == toolB {
+			return slugB + ":" + toolB, true
+		}
+		return "", false
+	}
+
+	// Both a and b have no explicit separator and no wildcard (e.g. "docs_list_items" vs "list_items").
+	// Qualify with ":" so the intersection matches ONLY (<slug>, <tool>) and never a literal raw tool
+	// named "<slug>_<tool>" on another integration (which the bare pattern did not authorize).
+	if strings.HasSuffix(a, "_"+b) && len(a) > len(b)+1 {
+		slug := strings.TrimSuffix(a, "_"+b)
+		if slug != "" && !strings.HasSuffix(slug, "_") {
+			return slug + ":" + b, true
+		}
+	}
+	if strings.HasSuffix(b, "_"+a) && len(b) > len(a)+1 {
+		slug := strings.TrimSuffix(b, "_"+a)
+		if slug != "" && !strings.HasSuffix(slug, "_") {
+			return slug + ":" + a, true
+		}
+	}
+	return "", false
+}
+
+func intersectSlugWildcardWithConcrete(slugW, concrete string) (string, bool) {
+	if slugQ, toolQ, isQual := parseExplicitQualifiedPattern(concrete); isQual {
+		if slugW == slugQ {
+			return slugQ + ":" + toolQ, true
+		}
+		return "", false
+	}
+	if strings.HasPrefix(concrete, slugW+"_") && len(concrete) > len(slugW)+1 {
+		return slugW + ":" + strings.TrimPrefix(concrete, slugW+"_"), true
+	}
+	// Raw un-namespaced tool name narrowed under slugW wildcard -> bind strictly to slugW:concrete.
+	return slugW + ":" + concrete, true
 }

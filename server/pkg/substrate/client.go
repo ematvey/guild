@@ -15,7 +15,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/sandboxpb"
 )
 
@@ -458,18 +457,6 @@ func (c *Client) DeleteActor(ctx context.Context, atespace, name string) error {
 		return fmt.Errorf("delete actor %s/%s: %w", atespace, name, err)
 	}
 	return nil
-}
-
-// DialHarness returns a HarnessServiceClient bound to the shared atenet-router
-// gRPC connection and an outgoing context carrying `ate-target-actor: <atespace>/<actorName>`.
-func (c *Client) DialHarness(ctx context.Context, atespace, actorName string) (harnesspb.HarnessServiceClient, context.Context, error) {
-	if atespace == "" || actorName == "" {
-		return nil, nil, errors.New("atespace and actorName are required to dial harness")
-	}
-	if c.routerConn == nil {
-		return nil, nil, errors.New("atenet-router connection is not initialized")
-	}
-	return harnesspb.NewHarnessServiceClient(c.routerConn), WithTargetActor(ctx, atespace, actorName), nil
 }
 
 // DialSandbox binds SandboxService calls to an Actor on the shared atenet-router connection.

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   go:
-    name: Go server, gateway, harness & integration tests
+    name: Go server, gateway, worker, sandbox & integration tests
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -44,7 +44,7 @@ jobs:
         run: |
           (cd server && go vet ./...)
           (cd tests && go vet ./...)
-      - name: Test server, gateway & harness (with -race)
+      - name: Test server, gateway, worker & sandbox (with -race)
         env:
           GUILD_TEST_PG_URL: postgres://guild:guild@localhost:5432/guild
         run: (cd server && go test -race -count=1 ./...)
@@ -57,7 +57,8 @@ jobs:
           cd server
           CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-server ./cmd/guild-server
           CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-gateway ./cmd/guild-gateway
-          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-harness-general ./cmd/guild-harness-general
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-worker ./cmd/guild-worker
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/guild-sandboxd ./cmd/guild-sandboxd
 
   web:
     name: Web UI, wire protocol, coherence & lint
@@ -144,8 +145,10 @@ jobs:
             dockerfile: Dockerfile.server
           - name: gateway
             dockerfile: Dockerfile.gateway
-          - name: harness-general
-            dockerfile: harnesses/general/Dockerfile
+          - name: worker
+            dockerfile: Dockerfile.worker
+          - name: sandbox
+            dockerfile: harnesses/sandbox/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

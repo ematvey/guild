@@ -1,24 +1,21 @@
 package integration_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"guild.dev/server/pkg/restateexec"
+	"guild.dev/tests/harness"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
-	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/httpapi"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
@@ -147,181 +144,25 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	subEnv := newMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	type turnPlan struct {
-		callID       string
-		toolArgs     map[string]any
-		verifyReplay bool
-	}
-	type taskState struct {
-		turnID       string
-		callID       string
-		toolArgs     map[string]any
-		verifyReplay bool
-		resumed      bool
-		approved     bool
-		guildResBody string
-		guildIsError bool
-		replayBody   string
-		replayIsErr  bool
-	}
-
-	var (
-		kMu         sync.Mutex
-		plansByText = map[string]turnPlan{}
-		taskByText  = map[string]*taskState{}
-		appBaseURL  string
-	)
-
-	callGuildTools := func(atespace, actorName, actorUID string, args map[string]any) (string, bool, error) {
-		jwt, err := subEnv.IDP.MintActorJWT(atespace, actorName, actorUID, []string{subEnv.ControlAudience}, 10*time.Minute)
-		if err != nil {
-			return "", true, err
+	var appTarget atomic.Value
+	model := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []struct {
+				Role string `json:"role"`
+			} `json:"messages"`
 		}
-		body, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "tools/call",
-			"params": map[string]any{
-				"name":      "app_call_function",
-				"arguments": args,
-			},
-		})
-		if err != nil {
-			return "", true, err
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, "invalid model request", 400)
+			return
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, appBaseURL+"/api/v1/internal/guild-tools", bytes.NewReader(body))
-		if err != nil {
-			return "", true, err
+		if len(request.Messages) != 0 && request.Messages[len(request.Messages)-1].Role == "tool" {
+			harness.WriteModelReply(w, "CRM lookup completed.")
+			return
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+jwt)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return "", true, err
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return "", true, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			return string(raw), true, fmt.Errorf("guild-tools HTTP %d: %s", resp.StatusCode, string(raw))
-		}
-		var rpcResp struct {
-			Result struct {
-				IsError bool `json:"isError"`
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"result"`
-		}
-		if err := json.Unmarshal(raw, &rpcResp); err != nil {
-			return string(raw), true, err
-		}
-		text := string(raw)
-		if len(rpcResp.Result.Content) > 0 {
-			text = rpcResp.Result.Content[0].Text
-		}
-		return text, rpcResp.Result.IsError, nil
-	}
-
-	subEnv.Harness.OnTurn = func(targetActor string, start *harnesspb.StartTurn, stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
-		promptText := start.GetUserText()
-		kMu.Lock()
-		var matchedPlan *turnPlan
-		var matchedKey string
-		for k, pl := range plansByText {
-			if strings.Contains(promptText, k) {
-				cp := pl
-				matchedPlan = &cp
-				matchedKey = k
-				break
-			}
-		}
-		kMu.Unlock()
-		if matchedPlan == nil {
-			return fmt.Errorf("unplanned prompt: %s", promptText)
-		}
-
-		argsRaw, _ := json.Marshal(matchedPlan.toolArgs)
-		if err := stream.Send(&harnesspb.ServerFrame{
-			Seq:    1,
-			TurnId: start.GetTurnId(),
-			Event: &harnesspb.ServerFrame_ApprovalRequest{
-				ApprovalRequest: &harnesspb.ApprovalRequest{
-					ApprovalId:    "appr-" + start.GetTurnId(),
-					CallId:        matchedPlan.callID,
-					ToolName:      "app_call_function",
-					ServerName:    "guild-tools",
-					ArgumentsJson: string(argsRaw),
-					Reason:        "app_function",
-				},
-			},
-		}); err != nil {
-			return err
-		}
-
-		var dec *harnesspb.ApprovalDecision
-		for {
-			cf, err := stream.Recv()
-			if err != nil {
-				return err
-			}
-			if d := cf.GetApprovalDecision(); d != nil {
-				dec = d
-				break
-			}
-		}
-
-		atespace, actorName, _ := strings.Cut(targetActor, "/")
-		var actorUID string
-		_ = pool.QueryRow(ctx,
-			`SELECT actor_uid FROM actor_bindings WHERE atespace = $1 AND actor_name = $2 AND revoked_at IS NULL LIMIT 1`,
-			atespace, actorName,
-		).Scan(&actorUID)
-
-		var guildBody, replayBody string
-		var guildErr, replayErr bool
-		approved := dec.GetApproved()
-		if approved {
-			var err error
-			guildBody, guildErr, err = callGuildTools(atespace, actorName, actorUID, matchedPlan.toolArgs)
-			if err != nil {
-				guildErr = true
-				guildBody = err.Error()
-			}
-			if matchedPlan.verifyReplay {
-				replayBody, replayErr, _ = callGuildTools(atespace, actorName, actorUID, matchedPlan.toolArgs)
-			}
-		}
-
-		ts := &taskState{
-			turnID:       start.GetTurnId(),
-			callID:       matchedPlan.callID,
-			toolArgs:     matchedPlan.toolArgs,
-			verifyReplay: matchedPlan.verifyReplay,
-			resumed:      true,
-			approved:     approved,
-			guildResBody: guildBody,
-			guildIsError: guildErr,
-			replayBody:   replayBody,
-			replayIsErr:  replayErr,
-		}
-		kMu.Lock()
-		taskByText[matchedKey] = ts
-		kMu.Unlock()
-
-		return stream.Send(&harnesspb.ServerFrame{
-			Seq:    2,
-			TurnId: start.GetTurnId(),
-			Event: &harnesspb.ServerFrame_TurnCompleted{
-				TurnCompleted: &harnesspb.TurnCompleted{
-					Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
-					FinalText: fmt.Sprintf("approved=%v err=%v body=%s", approved, guildErr, guildBody),
-				},
-			},
-		})
-	}
+		id, _ := appTarget.Load().(string)
+		args, _ := json.Marshal(map[string]string{"app_id": id, "function": "list_deals"})
+		harness.WriteModelToolCall(w, "call-read-1", "app_call_function", args)
+	})
 
 	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
 	defer notifyHub.Close()
@@ -334,6 +175,8 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	cfg.MCPGatewayURL = gatewayMCP.URL
 	cfg.MCPAllowPrivate = true
 
+	srv := httptest.NewUnstartedServer(nil)
+	subEnv.StartRestate(t, cfg, pool, srv.Listener, model, restateexec.Config{})
 	appOpts := append(subEnv.AppOptions(), httpapi.WithNotifyHub(notifyHub))
 	app := httpapi.NewApp(
 		cfg,
@@ -352,9 +195,9 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 	}
 	defer app.Close(context.Background())
 
-	srv := httptest.NewServer(app)
+	srv.Config.Handler = app
+	srv.Start()
 	defer srv.Close()
-	appBaseURL = srv.URL
 	cfg.APIURL = srv.URL
 	cfg.SelfBaseURL = srv.URL
 
@@ -485,23 +328,12 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 
 	// 1. ask Thread + read-only list_deals: auto-approved immediately without Member click.
 	chatAskRead := createThreadWithMode("Ask Read Deals", "ask")
-	kMu.Lock()
-	plansByText["SCENARIO_ASK_READ"] = turnPlan{
-		callID: "call-read-1",
-		toolArgs: map[string]any{
-			"app_id":   appID,
-			"function": "list_deals",
-		},
-	}
-	kMu.Unlock()
-	msgRead := submitTurn(chatAskRead, "SCENARIO_ASK_READ")
+	appTarget.Store(appID)
+	msgRead := submitTurn(chatAskRead, "List active deals")
 	waitCommandStatus(msgRead, "completed")
-
-	kMu.Lock()
-	tsRead := taskByText["SCENARIO_ASK_READ"]
-	kMu.Unlock()
-	if tsRead == nil || !tsRead.resumed || !tsRead.approved || tsRead.guildIsError {
-		t.Fatalf("expected ask + read-only list_deals to auto-approve and execute cleanly, got %+v", tsRead)
+	var toolSucceeded bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM thread_events WHERE chat_id=$1 AND type='tool_result' AND payload->>'call_id'='call-read-1' AND payload->>'is_error'='false')`, chatAskRead).Scan(&toolSucceeded); err != nil || !toolSucceeded {
+		t.Fatalf("expected the read-only app function to execute successfully: %v", err)
 	}
 	mcpMu.Lock()
 	if mcpCallCounts["crm_list_deals"] != 1 || mcpCallCounts["crm_move_deal"] != 0 || mcpCallCounts["crm_purge_deal"] != 0 {
@@ -509,5 +341,4 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		t.Fatalf("unexpected MCP call counts: %+v", mcpCallCounts)
 	}
 	mcpMu.Unlock()
-	_ = url.PathEscape
 }

@@ -11,11 +11,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/substrate"
@@ -530,7 +532,7 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 		_ = json.Unmarshal(egressRaw, &p.EgressProfile)
 	}
 	if len(hooksRaw) > 0 && string(hooksRaw) != "null" {
-		var hc HooksConfig
+		var hc agentloop.HooksConfig
 		if err := json.Unmarshal(hooksRaw, &hc); err == nil {
 			p.HooksConfig = &hc
 		}
@@ -2917,4 +2919,12 @@ func extractAssistantEventText(payload []byte) string {
 		}
 	}
 	return b.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }

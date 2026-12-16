@@ -380,7 +380,6 @@ func TestProtocolSchemaContracts(t *testing.T) {
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(&noopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
 	)
 	app := httpapi.NewApp(
 		cfg,

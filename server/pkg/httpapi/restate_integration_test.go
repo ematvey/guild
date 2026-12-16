@@ -91,7 +91,6 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	app := httpapi.NewApp(cfg, httpapi.BuildInfo{}, pool, s3.NewMemoryStore(), make([]byte, 32), logger, httpapi.WithNotifyHub(notify))
 	t.Cleanup(func() { app.Close(context.Background()) })
 	require.NoError(t, app.Start(ctx))
-	require.Nil(t, app.RoutinesScheduler)
 	server.Config.Handler = app
 	server.Start()
 	t.Cleanup(server.Close)

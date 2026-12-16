@@ -21,5 +21,5 @@ usage.
 
 | Script | What it does |
 | --- | --- |
-| `gen-proto.sh` | Regenerates the Go harness protobuf bindings in `server/pkg/harnesspb` from `proto/`. |
+| `gen-proto.sh` | Regenerates the Go sandbox protobuf bindings in `server/pkg/sandboxpb` from `proto/`. |
 | `e2e-browser.sh` | Runs the Chromium browser E2E suite against the Work client, Control Center, Go server, embedded PostgreSQL, and mock backends. |

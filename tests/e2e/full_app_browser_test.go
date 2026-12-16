@@ -21,6 +21,7 @@ import (
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
 	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/testutil"
 	"guild.dev/tests/harness"
@@ -249,6 +250,55 @@ func (s *browserE2ESession) signInOIDC(profile testutil.MockOIDCProfile, startRo
 // TestFullAppBrowserSmoke runs the full automated Chromium E2E browser test suite
 // across Work (/) and Control Center (/control/). Trigger with GUILD_BROWSER_E2E=1
 // or GUILD_BROWSER_SMOKE=1 (or run ./scripts/e2e-browser.sh).
+func browserModel(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid model request", http.StatusBadRequest)
+		return
+	}
+	var prompt string
+	for _, message := range request.Messages {
+		if message.Role == "user" {
+			prompt = string(message.Content)
+		}
+	}
+	toolResult := len(request.Messages) > 0 && request.Messages[len(request.Messages)-1].Role == "tool"
+	switch {
+	case strings.Contains(prompt, "TRIGGER_BROWSER_HOLD"):
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Working on long task...\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	case strings.Contains(prompt, "TRIGGER_BROWSER_APPROVAL"):
+		if toolResult {
+			harness.WriteModelReply(w, "Browser approval granted: ticket ENG-42 updated.")
+		} else {
+			harness.WriteModelToolCall(w, "browser-approval", "bash", json.RawMessage(`{"command":"printf approved"}`))
+		}
+	case strings.Contains(prompt, "TRIGGER_BROWSER_QUESTION"):
+		if toolResult {
+			harness.WriteModelReply(w, "Browser question answered: Staging")
+		} else {
+			harness.WriteModelToolCall(w, "browser-question", "ask_user", json.RawMessage(`{"questions":[{"id":"environment","header":"Environment","question":"Which environment should I deploy?","options":[{"label":"Staging","description":"Deploy to staging"},{"label":"Production","description":"Deploy to production"}]}]}`))
+		}
+	case strings.Contains(prompt, "SUBAGENT_CHILD_TASK"):
+		harness.WriteModelReply(w, "Subagent analysis complete: 42 items verified.")
+	case strings.Contains(prompt, "TRIGGER_BROWSER_SUBAGENT"):
+		if toolResult {
+			harness.WriteModelReply(w, "Delegation complete: Subagent analysis complete: 42 items verified.")
+		} else {
+			harness.WriteModelToolCall(w, "browser-subagent", "spawn_subagent", json.RawMessage(`{"prompt":"SUBAGENT_CHILD_TASK","role":"Codebase Researcher","mode":"sync"}`))
+		}
+	default:
+		harness.WriteModelReply(w, "Hello from guild!")
+	}
+}
+
 func TestFullAppBrowserSmoke(t *testing.T) {
 	if os.Getenv("GUILD_BROWSER_SMOKE") != "1" && os.Getenv("GUILD_BROWSER_E2E") != "1" {
 		t.Skip("set GUILD_BROWSER_E2E=1 (or GUILD_BROWSER_SMOKE=1) to run the full Chromium E2E browser suite")
@@ -367,11 +417,11 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	cfg.WebDistDir = filepath.Join(repoRoot, "client", "dist")
 	cfg.ControlDistDir = filepath.Join(repoRoot, "controlcenter", "dist")
 
+	subEnv.StartRestate(t, cfg, pool, ln, http.HandlerFunc(browserModel), restateexec.Config{})
 	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(&harness.NoopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
 	)
 	app := httpapi.NewApp(
 		cfg,
@@ -388,6 +438,13 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	if err := app.Start(ctx); err != nil {
 		t.Fatalf("app.Start: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE profiles SET
+  mcp_policy = COALESCE(mcp_policy, '{}'::jsonb) || '{"approval_required_tools":["bash"]}',
+  subagent_policy = COALESCE(subagent_policy, '{}'::jsonb) || '{"enabled":true}'
+  WHERE is_default_thread`); err != nil {
+		t.Fatal(err)
+	}
+
 	defer func() {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer shutCancel()
@@ -835,26 +892,11 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 6: Control Center Runtime — Harnesses & Profiles CRUD (MCP Hooks + Subagent Policy)
+	// Suite 6: Control Center Runtime — Profiles CRUD (MCP Hooks + Subagent Policy)
 	// -------------------------------------------------------------------------
-	t.Run("06_ControlCenterRuntimeProfilesAndHarnesses", func(t *testing.T) {
+	t.Run("06_ControlCenterRuntimeProfiles", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-runtime", baseURL, oidcSrv, &httpMu, &badResponses)
 		s.signInOIDC(adminProfile, "/control/settings/profiles", onboardAll)
-
-		// 6a. Inspect Harnesses directory (/control/settings/harnesses) and built-in harness detail.
-		s.resetAudit()
-		s.open("/control/settings/harnesses")
-		harnessText := s.waitForText("Guild General", 8*time.Second)
-		if !strings.Contains(harnessText, "general") || !strings.Contains(harnessText, "Built-in") {
-			t.Fatalf("harnesses page missing expected built-in harness details: %s", harnessText)
-		}
-		s.ab("find", "role", "button", "click", "--name", "Configure")
-		s.waitForURLContains("/control/settings/harnesses/", 8*time.Second)
-		s.waitForText("Resources & Substrate lifecycle", 8*time.Second)
-		s.waitForText("Capabilities", 8*time.Second)
-		s.ab("find", "role", "button", "click", "--name", "Back to harnesses")
-		s.waitForText("Guild General", 8*time.Second)
-		s.assertClean("cc harnesses directory and detail")
 
 		// 6b. Profiles directory + create new Profile with swappable MCP lifecycle hook & subagent policy.
 		s.resetAudit()
@@ -1035,15 +1077,10 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.waitForURLContains("/skills", 8*time.Second)
 		s.assertClean("work url history back/forward")
 
-		// Control Center SPA navigation + history back/forward across Profiles, Harnesses, Activity & Workspace.
+		// Control Center SPA navigation + history back/forward across Profiles, Activity & Workspace.
 		s.resetAudit()
 		s.open("/control/agents")
 		s.waitForURLContains("/control/settings/profiles", 5*time.Second)
-		s.evalString(`(() => {
-			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Harnesses');
-			if (el) el.click();
-		})()`)
-		s.waitForURLContains("/control/settings/harnesses", 8*time.Second)
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Activity');
 			if (el) el.click();
@@ -1057,15 +1094,15 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.ab("back")
 		s.waitForURLContains("/control/activity", 8*time.Second)
 		s.ab("back")
-		s.waitForURLContains("/control/settings/harnesses", 8*time.Second)
+		s.waitForURLContains("/control/settings/profiles", 8*time.Second)
 		s.ab("forward")
 		s.waitForURLContains("/control/activity", 8*time.Second)
 		s.ab("forward")
 		s.waitForURLContains("/control/settings/workspace", 8*time.Second)
 		s.assertClean("cc url history back/forward")
 
-		// Direct deep-link reload checks for Runtime Profiles & Harnesses.
-		for _, deepLink := range []string{"/control/settings/profiles", "/control/settings/profiles/new", "/control/settings/harnesses"} {
+		// Direct deep-link reload checks for Runtime Profiles.
+		for _, deepLink := range []string{"/control/settings/profiles", "/control/settings/profiles/new"} {
 			s.resetAudit()
 			s.open(deepLink)
 			s.waitForURLContains(deepLink, 8*time.Second)
@@ -1095,7 +1132,6 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			"/control/skills/new",
 			"/control/apps",
 			"/control/apps/" + fx.AppID,
-			"/control/settings/harnesses",
 			"/control/settings/profiles",
 			"/control/settings/workspace",
 			"/control/settings/users",

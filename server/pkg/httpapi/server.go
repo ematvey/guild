@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"log/slog"
-	"net"
+
 	"net/http"
-	"net/url"
+
 	"runtime/debug"
-	"strconv"
+
 	"strings"
 	"sync"
 	"time"
@@ -70,7 +70,6 @@ type appOptions struct {
 	actorJWTVerifier     *substrate.ActorJWTVerifier
 	oidcVerifier         *gateway.JWKSVerifier
 	actorAuth            threads.ActorAuthenticator
-	modelRouteLookup     runtime.ModelRouteLookup
 	appInvoker           apps.ToolInvoker
 	gwClient             *gateway.Client
 	mcpPolicy            *mcp.URLPolicy
@@ -78,8 +77,6 @@ type appOptions struct {
 	pushGrace            *time.Duration
 	execPolicy           *machines.ExecPolicy
 	telemetry            *telemetry.Emitter
-	pollInterval         time.Duration
-	routineRunTimeout    time.Duration
 	wsRevalidateInterval time.Duration
 }
 
@@ -101,11 +98,6 @@ func WithActorJWTVerifier(v *substrate.ActorJWTVerifier) AppOption {
 // WithOIDCJWKSVerifier overrides the OIDC JWKS verifier used for direct OIDC/workload JWTs on headless routes.
 func WithOIDCJWKSVerifier(v *gateway.JWKSVerifier) AppOption {
 	return func(o *appOptions) { o.oidcVerifier = v }
-}
-
-// WithModelRouteLookup overrides the model_routes lookup used to resolve protocol/context limits.
-func WithModelRouteLookup(fn runtime.ModelRouteLookup) AppOption {
-	return func(o *appOptions) { o.modelRouteLookup = fn }
 }
 
 // WithActorAuthenticator overrides Actor JWT verification across internal MCP and hosted-files routes.
@@ -148,16 +140,6 @@ func WithTelemetryEmitter(e *telemetry.Emitter) AppOption {
 	return func(o *appOptions) { o.telemetry = e }
 }
 
-// WithRoutinePollInterval overrides the Routine scheduler poll interval.
-func WithRoutinePollInterval(d time.Duration) AppOption {
-	return func(o *appOptions) { o.pollInterval = d }
-}
-
-// WithRoutineRunTimeout overrides the per-occurrence Routine execution deadline.
-func WithRoutineRunTimeout(d time.Duration) AppOption {
-	return func(o *appOptions) { o.routineRunTimeout = d }
-}
-
 // WithWSRevalidateInterval overrides the WebSocket session revalidation interval.
 func WithWSRevalidateInterval(d time.Duration) AppOption {
 	return func(o *appOptions) { o.wsRevalidateInterval = d }
@@ -165,56 +147,54 @@ func WithWSRevalidateInterval(d time.Duration) AppOption {
 
 // App bundles the wired HTTP handler and all Guild domain services.
 type App struct {
-	Config            *config.Config
-	Build             BuildInfo
-	Pool              *pgxpool.Pool
-	Objects           s3.Store
-	NotifyHub         *db.NotifyHub
-	Telemetry         *telemetry.Emitter
-	Auth              *auth.Handler
-	SCIM              *scim.Handler
-	SCIMStore         *scim.Store
-	Org               *org.Handler
-	OrgStore          *org.Store
-	Access            *access.Handler
-	AccessStore       *access.Store
-	Projects          *projects.Handler
-	ProjectsStore     *projects.Store
-	Machines          *machines.Handler
-	MachinesStore     *machines.Store
-	MachinesMCP       *machines.MCPHandler
-	Dispatcher        *machines.Dispatcher
-	Approvals         *machines.ApprovalStore
-	Threads           *threads.Handler
-	ThreadsStore      *threads.Store
-	SubstrateManager  substrate.Manager
-	ActorJWTVerifier  *substrate.ActorJWTVerifier
-	ActorAuth         *runtime.ActorAuthenticator
-	RuntimeStore      *runtime.Store
-	Runtime           *runtime.Runtime
-	TurnRuntime       *restateexec.TurnRuntimeAdapter
-	RuntimeHandler    *runtime.Handler
-	LiveHub           *hub.LiveHub
-	Tickets           *hub.TicketStore
-	Feed              *hub.FeedForwarder
-	Hub               *hub.Handler
-	Apps              *apps.Handler
-	AppsService       *apps.Service
-	Skills            *skills.Handler
-	SkillsService     *skills.Service
-	MCP               *mcp.Handler
-	MCPAggregator     *mcp.Aggregator
-	MCPTools          *mcptools.Handler
-	GatewayClient     *gateway.Client
-	Routines          *routines.Handler
-	RoutinesStore     *routines.Store
-	RoutinesScheduler *routines.Scheduler
-	Analytics         *analytics.Handler
-	AnalyticsStore    *analytics.Store
-	Push              *push.Handler
-	PushNotifier      *push.Notifier
-	Releases          *releases.Handler
-	Mux               *http.ServeMux
+	Config           *config.Config
+	Build            BuildInfo
+	Pool             *pgxpool.Pool
+	Objects          s3.Store
+	NotifyHub        *db.NotifyHub
+	Telemetry        *telemetry.Emitter
+	Auth             *auth.Handler
+	SCIM             *scim.Handler
+	SCIMStore        *scim.Store
+	Org              *org.Handler
+	OrgStore         *org.Store
+	Access           *access.Handler
+	AccessStore      *access.Store
+	Projects         *projects.Handler
+	ProjectsStore    *projects.Store
+	Machines         *machines.Handler
+	MachinesStore    *machines.Store
+	MachinesMCP      *machines.MCPHandler
+	Dispatcher       *machines.Dispatcher
+	Approvals        *machines.ApprovalStore
+	Threads          *threads.Handler
+	ThreadsStore     *threads.Store
+	SubstrateManager substrate.Manager
+	ActorJWTVerifier *substrate.ActorJWTVerifier
+	ActorAuth        *runtime.ActorAuthenticator
+	RuntimeStore     *runtime.Store
+	TurnRuntime      *restateexec.TurnRuntimeAdapter
+	RuntimeHandler   *runtime.Handler
+	LiveHub          *hub.LiveHub
+	Tickets          *hub.TicketStore
+	Feed             *hub.FeedForwarder
+	Hub              *hub.Handler
+	Apps             *apps.Handler
+	AppsService      *apps.Service
+	Skills           *skills.Handler
+	SkillsService    *skills.Service
+	MCP              *mcp.Handler
+	MCPAggregator    *mcp.Aggregator
+	MCPTools         *mcptools.Handler
+	GatewayClient    *gateway.Client
+	Routines         *routines.Handler
+	RoutinesStore    *routines.Store
+	Analytics        *analytics.Handler
+	AnalyticsStore   *analytics.Store
+	Push             *push.Handler
+	PushNotifier     *push.Notifier
+	Releases         *releases.Handler
+	Mux              *http.ServeMux
 
 	handler       http.Handler
 	logger        *slog.Logger
@@ -460,7 +440,7 @@ func NewApp(
 	// 10. Threads store (atomic queue/transcript state, attachments, hosted-files, context occupancy).
 	threadsStore := threads.NewStore(pool, liveHub)
 
-	// 11. Web Push (VAPID, subscriptions, turn-end grace-period notifier hooked to kagent.Runtime).
+	// 11. Web Push (VAPID, subscriptions, turn-end grace-period notifier driven by worker callbacks).
 	pushStore := push.NewStore(pool)
 	pushSenderFn := func(ctx context.Context) (push.Sender, error) {
 		if opt.pushSender != nil {
@@ -529,153 +509,12 @@ func NewApp(
 	}
 
 	rtStore := runtime.NewStore(pool)
-	hookMCPClient := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
-	hookRunner := runtime.NewHookRunner(hookMCPClient, logger)
 	rtActorAuth := runtime.NewActorAuthenticator(actorVerifier, rtStore)
 	actorAuth := opt.actorAuth
 	if actorAuth == nil {
 		actorAuth = rtActorAuth
 	}
 
-	assembler := &turnInstructionAssembler{
-		skillsSvc:     skillsSvc,
-		projectsStore: projectsStore,
-		machineReader: dispatcher,
-		logger:        logger,
-	}
-
-	gwHost := strings.TrimSpace(cfg.Substrate.GuildGatewayHost)
-	if gwHost == "" {
-		gwHost = config.DefaultGuildGatewayHost
-	}
-	gwPort := cfg.Substrate.GuildGatewayPort
-	if gwPort <= 0 {
-		gwPort = config.DefaultGuildGatewayPort
-	}
-	srvHost := strings.TrimSpace(cfg.Substrate.GuildInternalHost)
-	if srvHost == "" {
-		srvHost = config.DefaultGuildInternalHost
-	}
-	srvPort := cfg.Substrate.GuildInternalPort
-	if srvPort <= 0 {
-		srvPort = config.DefaultGuildInternalPort
-	}
-
-	gwBaseURL := fmt.Sprintf("http://%s:%d/v1", gwHost, gwPort)
-	gwMCPURL := fmt.Sprintf("http://%s:%d/mcp", gwHost, gwPort)
-	inClusterSubstrate := strings.TrimSpace(cfg.Substrate.APIAddr) != ""
-	if !inClusterSubstrate {
-		if raw := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/"); raw != "" {
-			if u, err := url.Parse(raw); err == nil && isLoopbackHost(u.Hostname()) {
-				gwBaseURL = raw + "/v1"
-				gwMCPURL = raw + "/mcp"
-				gwHost = u.Hostname()
-				if p, err := strconv.ParseInt(u.Port(), 10, 32); err == nil && p > 0 && p <= 65535 {
-					gwPort = int(p)
-				}
-			}
-		}
-	}
-	selfBase := strings.TrimRight(strings.TrimSpace(cfg.SelfBaseURL), "/")
-	actorSelfBase := fmt.Sprintf("http://%s:%d", srvHost, srvPort)
-	if !inClusterSubstrate && selfBase != "" {
-		if u, err := url.Parse(selfBase); err == nil && isLoopbackHost(u.Hostname()) {
-			actorSelfBase = selfBase
-			srvHost = u.Hostname()
-			if p, err := strconv.ParseInt(u.Port(), 10, 32); err == nil && p > 0 && p <= 65535 {
-				srvPort = int(p)
-			}
-		}
-	}
-	hostedFilesBase := ""
-	if strings.TrimSpace(cfg.HostedFilesOrigin) != "" {
-		hostedFilesBase = strings.TrimRight(strings.TrimSpace(cfg.HostedFilesOrigin), "/") + threads.HostedFilesPath
-	} else if actorSelfBase != "" {
-		hostedFilesBase = actorSelfBase + threads.HostedFilesPath
-	}
-	personalMCPURL := ""
-	if actorSelfBase != "" {
-		personalMCPURL = actorSelfBase + "/api/v1/internal/personal-mcp"
-	}
-	guildToolsURL := ""
-	machineToolsURL := ""
-	machineWriteToolsURL := ""
-	if actorSelfBase != "" {
-		guildToolsURL = actorSelfBase + "/api/v1/internal/guild-tools"
-		machineToolsURL = actorSelfBase + "/api/v1/internal/machine-tools"
-		machineWriteToolsURL = actorSelfBase + "/api/v1/internal/machine-tools-write"
-	}
-
-	modelLookup := opt.modelRouteLookup
-	if modelLookup == nil {
-		modelLookup = buildModelRouteLookup(pool)
-	}
-
-	rtCfg := runtime.RuntimeConfig{
-		Atespace:                cfg.Substrate.Atespace,
-		DefaultModelRoute:       strings.TrimSpace(cfg.Substrate.DefaultModelRoute),
-		GatewayBaseURL:          gwBaseURL,
-		GatewayMCPURL:           gwMCPURL,
-		GatewayHost:             gwHost,
-		GatewayPort:             clampPortInt32(gwPort, config.DefaultGuildGatewayPort),
-		ServerHost:              srvHost,
-		ServerPort:              clampPortInt32(srvPort, config.DefaultGuildInternalPort),
-		SelfBaseURL:             cfg.SelfBaseURL,
-		HostedFilesBaseURL:      hostedFilesBase,
-		GuildToolsMCPURL:        guildToolsURL,
-		MachineToolsMCPURL:      machineToolsURL,
-		MachineWriteToolsMCPURL: machineWriteToolsURL,
-		PersonalMCPURL:          personalMCPURL,
-		GatewayInternalURL:      cfg.GatewayURL,
-		GatewayInternalKey:      cfg.GatewayInternalKey,
-		TitleModel:              cfg.TitleModel,
-		ApprovalJudgeModel:      cfg.TitleModel,
-	}
-	rt := runtime.NewRuntime(
-		rtCfg,
-		rtStore,
-		threadsStore,
-		objects,
-		subMgr,
-		runtime.WithStreamSink(liveHub),
-		runtime.WithHookRunner(hookRunner),
-		runtime.WithOrgSettings(orgStore),
-		runtime.WithInstructionAssembler(assembler),
-		runtime.WithExecPolicy(execPol),
-		runtime.WithAppApprovalClassifier(func(ctx context.Context, orgID, userID, appID, fnName string) (runtime.AppFunctionApprovalInfo, error) {
-			role := "member"
-			email := ""
-			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
-				role = u.Role
-				email = u.Email
-			}
-			pol, err := appsSvc.InspectActorFunctionApproval(ctx, apps.Viewer{
-				OrgID:  orgID,
-				UserID: userID,
-				Role:   role,
-				Email:  email,
-			}, appID, fnName)
-			if err != nil {
-				return runtime.AppFunctionApprovalInfo{}, err
-			}
-			return runtime.AppFunctionApprovalInfo{
-				ReadOnlyAutoAllow: pol.ReadOnlyAutoAllow,
-				AlwaysAsk:         pol.AlwaysAsk,
-			}, nil
-		}),
-		runtime.WithModelRouteLookup(modelLookup),
-		runtime.WithTelemetryEmitter(opt.telemetry),
-		runtime.WithTurnEndedHook(func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
-			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
-				OrgID:  orgID,
-				UserID: userID,
-				ChatID: chatID,
-				Title:  title,
-				Failed: failed,
-			})
-		}),
-		runtime.WithLogger(logger),
-	)
 	routinesStore := routines.NewStore(pool)
 	restateURL := cfg.RestateIngressURL
 	if opt.restateIngress != nil {
@@ -685,8 +524,8 @@ func NewApp(
 	if adapter == nil && restateURL != "" {
 		adapter = &restateexec.TurnRuntimeAdapter{}
 	}
-	var turnRuntime threads.TurnRuntime = rt
-	var execution runtime.ExecutionController = rt
+	var turnRuntime threads.TurnRuntime
+	var execution runtime.ExecutionController
 	if adapter != nil {
 		configured := *adapter
 		adapter = &configured
@@ -703,14 +542,11 @@ func NewApp(
 		if adapter.SubscribeLive == nil {
 			adapter.SubscribeLive = liveHub.SubscribeLive
 		}
-		if adapter.SyncChatTitle == nil {
-			adapter.SyncChatTitle = rt.SyncTitle
-		}
 		turnRuntime, execution = adapter, adapter
 	}
 	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
 
-	// 13. Threads HTTP handler wired to runtime.Runtime + Substrate Actor authenticator.
+	// 13. Threads HTTP handler wired to Restate and the Substrate Actor authenticator.
 	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, turnRuntime, actorAuth)
 
 	// 14. Paired-Machine Actor MCP endpoints (/api/v1/internal/machine-tools & -write).
@@ -777,32 +613,15 @@ func NewApp(
 		AppApprovals: &appApprovalAdapter{pool: pool},
 	})
 
-	// 17. Routines (Member-owned CRUD + durable Scheduler wired to runtime.Runtime with Unattended=true).
+	// 17. Routines (Member-owned CRUD and durable execution).
 	mcpToolsHandler.WithRoutines(routinesStore)
-	var routinesScheduler *routines.Scheduler
-	if adapter == nil {
-		routinesScheduler = routines.NewScheduler(routines.SchedulerConfig{
-			Pool:               pool,
-			Store:              routinesStore,
-			Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: rt, logger: logger},
-			DefaultKagentAgent: "default",
-			PollInterval:       opt.pollInterval,
-			RunTimeout:         opt.routineRunTimeout,
-			Logger:             logger,
-			OnTurnEnded: func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
-				pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
-					OrgID:  orgID,
-					UserID: userID,
-					ChatID: chatID,
-					Title:  title,
-					Failed: failed,
-				})
-			},
-		})
+	var orchestrator routines.RoutineOrchestrator
+	if adapter != nil {
+		orchestrator = adapter
 	}
 	routinesHandler := routines.NewHandler(
 		routinesStore,
-		routinesScheduler,
+		orchestrator,
 		authHandler.RequireUser,
 		func(ctx context.Context) (routines.Caller, bool) {
 			u := auth.UserFromContext(ctx)
@@ -816,10 +635,6 @@ func NewApp(
 			}, true
 		},
 	)
-
-	if adapter != nil {
-		routinesHandler.WithOrchestrator(adapter)
-	}
 
 	// 18. Analytics (PG-only Usage, PG-only Activity Conversations, Runs, Agent Threads, read-only legacy Agents & Coordinator).
 	analyticsStore := analytics.NewStore(pool)
@@ -879,7 +694,6 @@ func NewApp(
 		routinesStore,
 		analyticsStore,
 		liveHub,
-		rt,
 		rtStore,
 		gwClient,
 	)
@@ -889,7 +703,6 @@ func NewApp(
 		providers.Compacting = adapter.IsCompacting
 	}
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
-	rt.SetThreadStateNotifier(feed.PushThreadState)
 	hubOpts := []hub.HandlerOption{
 		hub.WithMachineRegistry(&hubMachineRegistryAdapter{store: machinesStore, liveHub: liveHub}),
 		hub.WithSessionValidator(&hubSessionValidatorAdapter{authStore: authStore, recheck: recheck}),
@@ -1031,59 +844,57 @@ func NewApp(
 	)
 
 	return &App{
-		Config:            cfg,
-		Build:             build,
-		Pool:              pool,
-		Objects:           objects,
-		NotifyHub:         opt.notifyHub,
-		Telemetry:         opt.telemetry,
-		Auth:              authHandler,
-		SCIM:              scimHandler,
-		SCIMStore:         scimStore,
-		Org:               orgHandler,
-		OrgStore:          orgStore,
-		Access:            accessHandler,
-		AccessStore:       accessStore,
-		Projects:          projectsHandler,
-		ProjectsStore:     projectsStore,
-		Machines:          machinesHandler,
-		MachinesStore:     machinesStore,
-		MachinesMCP:       machinesMCP,
-		Dispatcher:        dispatcher,
-		Approvals:         approvalsStore,
-		Threads:           threadsHandler,
-		ThreadsStore:      threadsStore,
-		SubstrateManager:  subMgr,
-		ActorJWTVerifier:  actorVerifier,
-		ActorAuth:         rtActorAuth,
-		RuntimeStore:      rtStore,
-		Runtime:           rt,
-		TurnRuntime:       adapter,
-		RuntimeHandler:    rtHandler,
-		LiveHub:           liveHub,
-		Tickets:           tickets,
-		Feed:              feed,
-		Hub:               hubHandler,
-		Apps:              appsHandler,
-		AppsService:       appsSvc,
-		Skills:            skillsHandler,
-		SkillsService:     skillsSvc,
-		MCP:               mcpHandler,
-		MCPAggregator:     mcpAgg,
-		MCPTools:          mcpToolsHandler,
-		GatewayClient:     gwClient,
-		Routines:          routinesHandler,
-		RoutinesStore:     routinesStore,
-		RoutinesScheduler: routinesScheduler,
-		Analytics:         analyticsHandler,
-		AnalyticsStore:    analyticsStore,
-		Push:              pushHandler,
-		PushNotifier:      pushNotifier,
-		Releases:          releasesHandler,
-		Mux:               apiMux,
-		handler:           chain,
-		logger:            logger,
-		ownsSubstrate:     ownsSubstrate,
+		Config:           cfg,
+		Build:            build,
+		Pool:             pool,
+		Objects:          objects,
+		NotifyHub:        opt.notifyHub,
+		Telemetry:        opt.telemetry,
+		Auth:             authHandler,
+		SCIM:             scimHandler,
+		SCIMStore:        scimStore,
+		Org:              orgHandler,
+		OrgStore:         orgStore,
+		Access:           accessHandler,
+		AccessStore:      accessStore,
+		Projects:         projectsHandler,
+		ProjectsStore:    projectsStore,
+		Machines:         machinesHandler,
+		MachinesStore:    machinesStore,
+		MachinesMCP:      machinesMCP,
+		Dispatcher:       dispatcher,
+		Approvals:        approvalsStore,
+		Threads:          threadsHandler,
+		ThreadsStore:     threadsStore,
+		SubstrateManager: subMgr,
+		ActorJWTVerifier: actorVerifier,
+		ActorAuth:        rtActorAuth,
+		RuntimeStore:     rtStore,
+		TurnRuntime:      adapter,
+		RuntimeHandler:   rtHandler,
+		LiveHub:          liveHub,
+		Tickets:          tickets,
+		Feed:             feed,
+		Hub:              hubHandler,
+		Apps:             appsHandler,
+		AppsService:      appsSvc,
+		Skills:           skillsHandler,
+		SkillsService:    skillsSvc,
+		MCP:              mcpHandler,
+		MCPAggregator:    mcpAgg,
+		MCPTools:         mcpToolsHandler,
+		GatewayClient:    gwClient,
+		Routines:         routinesHandler,
+		RoutinesStore:    routinesStore,
+		Analytics:        analyticsHandler,
+		AnalyticsStore:   analyticsStore,
+		Push:             pushHandler,
+		PushNotifier:     pushNotifier,
+		Releases:         releasesHandler,
+		Mux:              apiMux,
+		handler:          chain,
+		logger:           logger,
+		ownsSubstrate:    ownsSubstrate,
 	}
 }
 
@@ -1126,18 +937,6 @@ func (a *App) Start(ctx context.Context) error {
 
 	if a.TurnRuntime != nil {
 		a.bootstrapRestateRoutines(bgCtx)
-	} else if a.Runtime != nil {
-		if err := a.Runtime.Recover(ctx); err != nil {
-			a.logger.Warn("runtime startup recovery returned warning", "err", err)
-		}
-	}
-
-	if a.RoutinesScheduler != nil {
-		a.bgWG.Add(1)
-		go func() {
-			defer a.bgWG.Done()
-			a.RoutinesScheduler.Start(bgCtx)
-		}()
 	}
 
 	return nil
@@ -1177,19 +976,11 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 		poolName = runtime.DefaultWorkerPool
 	}
 	var builtinDefs []runtime.HarnessRow
-	generalImage := sub.DefaultGeneralImage
-	generalDescription := "Built-in general-purpose Guild Harness (v0.9 gRPC)"
-	if a.TurnRuntime != nil {
-		if a.Config.SandboxImage != "" {
-			generalImage = a.Config.SandboxImage
-		}
-		generalDescription = "Built-in Guild sandbox"
-	}
-	if img := strings.TrimSpace(generalImage); img != "" {
+	if img := strings.TrimSpace(a.Config.SandboxImage); img != "" {
 		builtinDefs = append(builtinDefs, runtime.HarnessRow{
 			Slug:        "general",
 			Label:       "Guild General",
-			Description: generalDescription,
+			Description: "Built-in Guild sandbox",
 			ImageRef:    img,
 			WorkerPool:  poolName,
 			Builtin:     true,
@@ -1204,28 +995,6 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 				SupportsAskUser:    true,
 				SupportsSubagents:  true,
 				SupportedProtocols: []string{"openai_chat", "openai_responses", "anthropic_messages"},
-			},
-		})
-	}
-	if img := strings.TrimSpace(sub.DefaultPrimeImage); img != "" {
-		builtinDefs = append(builtinDefs, runtime.HarnessRow{
-			Slug:        "prime-v2",
-			Label:       "Guild Prime v2",
-			Description: "Built-in Claude Agent SDK Guild Harness (v0.9 gRPC)",
-			ImageRef:    img,
-			WorkerPool:  poolName,
-			Builtin:     true,
-			Enabled:     true,
-			Capabilities: runtime.HarnessCapabilities{
-				HarnessID:          "prime-v2",
-				SupportsThinking:   true,
-				SupportsCompaction: true,
-				CompactionCommand:  "/compact",
-				SupportsSteering:   true,
-				SupportsApprovals:  true,
-				SupportsAskUser:    true,
-				SupportsSubagents:  true,
-				SupportedProtocols: []string{"anthropic_messages"},
 			},
 		})
 	}
@@ -1290,16 +1059,16 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 // Close gracefully stops background loops, unsubscribes live feeds, waits for runtime observers,
 // closes owned Substrate gRPC connections, and drains telemetry.
 func (a *App) Close(ctx context.Context) {
-	a.close(ctx, false)
+	a.close(ctx)
 }
 
 // Shutdown stops background services for a server rollout. Active Turns stay
 // running and recoverable by the next server instead of settling cancelled.
 func (a *App) Shutdown(ctx context.Context) {
-	a.close(ctx, true)
+	a.close(ctx)
 }
 
-func (a *App) close(ctx context.Context, forShutdown bool) {
+func (a *App) close(ctx context.Context) {
 	a.bgMu.Lock()
 	cancel := a.bgCancel
 	a.bgCancel = nil
@@ -1311,13 +1080,6 @@ func (a *App) close(ctx context.Context, forShutdown bool) {
 	}
 	if a.Feed != nil {
 		a.Feed.Close()
-	}
-	if a.Runtime != nil {
-		if forShutdown {
-			_ = a.Runtime.Shutdown()
-		} else {
-			_ = a.Runtime.Close()
-		}
 	}
 	a.bgWG.Wait()
 	if a.ownsSubstrate && a.SubstrateManager != nil {
@@ -1356,24 +1118,6 @@ func bodyLimitMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.TrimSpace(strings.ToLower(host))
-	if h == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
-}
-
-func clampPortInt32(port int, fallback int32) int32 {
-	if port <= 0 || port > 65535 {
-		return fallback
-	}
-	return int32(port)
 }
 
 // buildHeadlessAuthMiddleware authenticates headless /api/v1/runs* callers using:

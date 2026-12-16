@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,31 +14,6 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-// ExecutionController serves Thread and Headless Run operations.
-type ExecutionController interface {
-	SteerThread(context.Context, string, string) error
-	ListSubagents(context.Context, string) ([]SubagentRunRow, error)
-	SteerSubagent(context.Context, string, string) error
-	CancelSubagent(context.Context, string, string) error
-	CreateRun(context.Context, string, string, string, string, string, []string, bool, map[string]string, *PrincipalInfo) (*threads.TurnCommand, *ProfileRow, error)
-	GetRun(context.Context, string, string) (*HeadlessRunView, string, error)
-	StreamRunEvents(context.Context, string, string, string, uint64, bool) RunEventSubscription
-	SteerRun(context.Context, string, string, string, string, string) error
-	CancelRun(context.Context, string, string, string, string) error
-}
-
-type RunEventSubscription struct {
-	Backlog       []RunStreamEvent
-	Events        <-chan RunStreamEvent
-	Close         func()
-	Closed, Found bool
-	Generation    string
-	StaleCursor   bool
-	Evicted       func() bool
-}
-
-// Handler serves Control Center Harness/Profile CRUD, Thread steering & subagent controls,
-// and the Headless Run API (/api/v1/runs) with SSE streaming.
 type Handler struct {
 	runtime      ExecutionController
 	store        *Store
@@ -387,6 +361,11 @@ func (h *Handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 func (h *Handler) handleSteerThread(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -416,6 +395,11 @@ func (h *Handler) handleSteerThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -439,6 +423,11 @@ func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) handleSteerSubagent(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -477,6 +466,11 @@ func (h *Handler) handleSteerSubagent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCancelSubagent(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -531,6 +525,11 @@ type createRunBody struct {
 }
 
 func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -634,6 +633,11 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -657,6 +661,11 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -870,6 +879,11 @@ func (h *Handler) serveRunSSE(
 }
 
 func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -908,6 +922,11 @@ func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))

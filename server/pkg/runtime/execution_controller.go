@@ -6,25 +6,28 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-func (r *Runtime) SteerThread(ctx context.Context, chat, text string) error {
-	return r.Steer(ctx, chat, text)
+// ExecutionController serves Thread and Headless Run operations.
+type ExecutionController interface {
+	SteerThread(context.Context, string, string) error
+	ListSubagents(context.Context, string) ([]SubagentRunRow, error)
+	SteerSubagent(context.Context, string, string) error
+	CancelSubagent(context.Context, string, string) error
+	CreateRun(context.Context, string, string, string, string, string, []string, bool, map[string]string, *PrincipalInfo) (*threads.TurnCommand, *ProfileRow, error)
+	GetRun(context.Context, string, string) (*HeadlessRunView, string, error)
+	StreamRunEvents(context.Context, string, string, string, uint64, bool) RunEventSubscription
+	SteerRun(context.Context, string, string, string, string, string) error
+	CancelRun(context.Context, string, string, string, string) error
 }
 
-func (r *Runtime) ListSubagents(ctx context.Context, chat string) ([]SubagentRunRow, error) {
-	return r.store.ListSubagentRunsByParentChat(ctx, chat)
+type RunEventSubscription struct {
+	Backlog       []RunStreamEvent
+	Events        <-chan RunStreamEvent
+	Close         func()
+	Closed, Found bool
+	Generation    string
+	StaleCursor   bool
+	Evicted       func() bool
 }
 
-func (r *Runtime) CreateRun(ctx context.Context, org, user, chat, profile, text string, attachments []string, unattended bool, metadata map[string]string, principal *PrincipalInfo) (*threads.TurnCommand, *ProfileRow, error) {
-	return r.SubmitHeadlessRun(ctx, org, user, chat, profile, text, attachments, unattended, metadata, principal)
-}
-
-func (r *Runtime) GetRun(ctx context.Context, org, run string) (*HeadlessRunView, string, error) {
-	return r.store.GetRunSummary(ctx, org, run)
-}
-
-func (r *Runtime) StreamRunEvents(_ context.Context, _, run, generation string, after uint64, invalid bool) RunEventSubscription {
-	backlog, events, closeSub, closed, found, gen, stale, evicted := r.subscribeRunEventsWithStatus(run, generation, after, invalid)
-	return RunEventSubscription{Backlog: backlog, Events: events, Close: closeSub, Closed: closed, Found: found, Generation: gen, StaleCursor: stale, Evicted: evicted}
-}
-
-var _ ExecutionController = (*Runtime)(nil)
+// Handler serves Control Center Harness/Profile CRUD, Thread steering & subagent controls,
+// and the Headless Run API (/api/v1/runs) with SSE streaming.
