@@ -5,7 +5,18 @@ import type { TurnPhase } from "../lib/thread-events";
 import type { RenderBlock } from "../lib/thread-reducer";
 
 export type ViewEntry =
-  | { kind: "plain"; b: RenderBlock; i: number }
+  | {
+      kind: "plain";
+      b: RenderBlock;
+      i: number;
+      /// A turn message that is not the turn's final message. It renders
+      /// compact and carries no timestamp or copy button.
+      intermediate?: boolean;
+      /// The last message of the still-running turn: it may become
+      /// intermediate when the next step arrives, so its final-message
+      /// controls wait until the turn settles.
+      unsettled?: boolean;
+    }
   | { kind: "work"; run: RenderBlock[]; turnStart?: string };
 
 /// Transcript entries. Each CONTIGUOUS agent-work run — thinking, tool
@@ -69,7 +80,15 @@ export function viewEntries(blocks: RenderBlock[], busy = false): ViewEntry[] {
       return;
     }
     flush();
-    entries.push({ kind: "plain", b, i });
+    const isTurnText = b.kind === "text" && !b.posted;
+    const isFinalText = isTurnText && finalText.get(t) === i;
+    entries.push({
+      kind: "plain",
+      b,
+      i,
+      intermediate: isTurnText && !isFinalText,
+      unsettled: isFinalText && !settled,
+    });
   });
   flush();
   return entries;
