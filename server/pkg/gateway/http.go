@@ -730,20 +730,18 @@ func (s *Server) renderOAuthBrowserStartPage(w http.ResponseWriter, token string
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Frame-Options", "DENY")
-	policy := "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+	scriptNonce := randomURLToken(16)
+	policy := "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" + scriptNonce + "'; connect-src 'self'; form-action 'self'"
 	if u, err := url.Parse(st.AuthorizeURL); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
 		policy += " " + u.Scheme + "://" + u.Host
 	}
 	w.Header().Set("Content-Security-Policy", policy)
 	w.WriteHeader(status)
-	target := "your Guild account"
-	if st.UserEmail != "" {
-		target = "<strong>" + html.EscapeString(st.UserEmail) + "</strong>"
-	}
 	integration := "this connection"
 	if st.IntegrationName != "" {
 		integration = "<strong>" + html.EscapeString(st.IntegrationName) + "</strong>"
 	}
+	slugJSON, _ := json.Marshal(st.IntegrationName)
 	errHTML := ""
 	if errMsg != "" {
 		errHTML = `<p role="alert" style="color:#b91c1c">` + html.EscapeString(errMsg) + `</p>`
@@ -753,16 +751,101 @@ func (s *Server) renderOAuthBrowserStartPage(w http.ResponseWriter, token string
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect in Guild</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5">
 <h1>Connect %s</h1>
-<p>Enter the code shown in Guild to connect %s to %s.</p>
 %s
-<form method="post" action="/oauth/mcp/start">
-<input type="hidden" name="token" value="%s">
-<label for="code">Code</label>
-<input id="code" name="code" autocomplete="one-time-code" required autofocus style="display:block;width:100%%;padding:0.6rem;font-size:1.25rem;letter-spacing:0.1em;margin:0.5rem 0 1rem">
-<button type="submit" style="padding:0.6rem 1.2rem;font-size:1rem">Continue</button>
-</form>
+<p id="status" role="status">Connecting %s with your Guild account...</p>
+<script nonce="%s">
+(function () {
+  var slug = %s;
+  var nonceKey = 'guild.oidc.nonce';
+  var tokenKey = 'guild_token';
+  var statusEl = document.getElementById('status');
+  function show(text) {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    statusEl.hidden = false;
+  }
+  function readToken() {
+    try { return localStorage.getItem(tokenKey) || ''; } catch (e) { return ''; }
+  }
+  function writeToken(t) {
+    try { localStorage.setItem(tokenKey, t); } catch (e) {}
+  }
+  function removeToken() {
+    try { localStorage.removeItem(tokenKey); } catch (e) {}
+  }
+  function adoptFragment() {
+    if (!location.hash || location.hash.length < 2) return;
+    var p = new URLSearchParams(location.hash.slice(1));
+    var t = p.get('oidc_token') || '';
+    var n = p.get('nonce') || '';
+    var expected = '';
+    try {
+      expected = sessionStorage.getItem(nonceKey) || '';
+      sessionStorage.removeItem(nonceKey);
+    } catch (e) {}
+    if (t && n && expected && n === expected) writeToken(t);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  async function beginLogin() {
+    var bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    var nonce = Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+    try { sessionStorage.setItem(nonceKey, nonce); } catch (e) {}
+    var loginUrl = '/api/v1/auth/oidc/login';
+    var org = '';
+    try {
+      var st = await fetch('/api/v1/auth/oidc/status');
+      if (st.ok) { var sj = await st.json(); org = sj.org_id || ''; }
+      var pr = await fetch('/api/v1/auth/providers');
+      if (pr.ok) {
+        var pj = await pr.json();
+        var ps = Array.isArray(pj.providers) ? pj.providers : [];
+        var p = ps.find(function (x) { return x && x.is_default; }) || ps[0];
+        if (p && p.login_url) loginUrl = p.login_url;
+      }
+    } catch (e) {}
+    var u = new URL(loginUrl, location.origin);
+    if (org) u.searchParams.set('org_id', org);
+    u.searchParams.set('nonce', nonce);
+    u.searchParams.set('return_to', location.pathname + location.search);
+    location.replace(u.toString());
+  }
+  async function connect() {
+    var tok = readToken();
+    if (!tok) { await beginLogin(); return; }
+    var res;
+    try {
+      res = await fetch('/api/v1/connections/' + encodeURIComponent(slug) + '/oauth/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
+        body: JSON.stringify({ return_to: '/connections' })
+      });
+    } catch (e) {
+      show('Cannot reach Guild. Check your connection and try again.');
+      return;
+    }
+    if (res.status === 401 || res.status === 403) {
+      removeToken();
+      await beginLogin();
+      return;
+    }
+    if (!res.ok) {
+      var msg = 'Could not start the connection.';
+      try { var ej = await res.json(); if (ej && ej.error && ej.error.message) msg = ej.error.message; } catch (e) {}
+      show(msg);
+      return;
+    }
+    var data;
+    try { data = await res.json(); } catch (e) { show('Guild sent an invalid response.'); return; }
+    if (!data || !data.authorize_url) { show('Guild did not return an authorization URL.'); return; }
+    location.replace(data.authorize_url);
+  }
+  try { adoptFragment(); } catch (e) {}
+  connect();
+})();
+</script>
 </body>
-</html>`, integration, integration, target, errHTML, html.EscapeString(token))
+</html>`, integration, errHTML, integration, scriptNonce, string(slugJSON))
 }
 
 func (s *Server) handleOAuthBrowserStartPage(w http.ResponseWriter, r *http.Request) {
