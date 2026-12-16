@@ -63,9 +63,26 @@ func (s *testStore) Hooks(_ context.Context, in SubmitRequest) (agentloop.HooksC
 	return agentloop.HooksConfig{Hooks: []agentloop.LifecycleHook{hook}}, nil
 }
 
-func (s *testStore) Settings(context.Context, SubmitRequest) (TurnSettings, error) {
-	return TurnSettings{Model: "example-model", ContextLimit: 4096, Protocol: agentloop.OpenAIChat,
-		Policy: agentloop.ToolPolicy{ApprovalRequiredTools: []string{"check"}}}, nil
+func (s *testStore) Settings(_ context.Context, in SubmitRequest) (TurnSettings, error) {
+	settings := TurnSettings{Model: "example-model", ContextLimit: 4096, Protocol: agentloop.OpenAIChat,
+		Policy: agentloop.ToolPolicy{ApprovalRequiredTools: []string{"check"}}, Tools: slices.Clone(subagentTools)}
+	if !in.Unattended {
+		settings.Tools = append(settings.Tools, askUserTool)
+	}
+	switch in.MessageID {
+	case "sandbox", "question", "parallel":
+		settings.Policy.Mode = "none"
+	case "child-control":
+		settings.Policy.Mode, settings.Policy.Integrations = "selected", []string{"another-integration"}
+	}
+	return settings, nil
+}
+
+type testPromptSections struct{}
+
+func (testPromptSections) Sections(context.Context, SubmitRequest) (agentloop.PromptSections, error) {
+	return agentloop.PromptSections{SkillsCatalog: "Fixture Skills catalog", OpenUIGuidance: "Fixture OpenUI guidance",
+		MachineInstructions: "Fixture Project AGENTS.md"}, nil
 }
 func (s *testStore) Admit(_ context.Context, in SubmitRequest) (threads.TurnCommand, error) {
 	s.mu.Lock()
@@ -174,12 +191,35 @@ func (testChildren) ReserveChild(_ context.Context, parent TurnInput, call agent
 	}
 	return child, async, nil
 }
+func (testChildren) ChildTarget(_ context.Context, parent SubmitRequest, id string) (subagentTarget, error) {
+	child := strings.TrimPrefix(id, "run-")
+	if !strings.HasPrefix(child, parent.MessageID+"-") {
+		return subagentTarget{}, badRequest("subagent does not belong to this thread", 404)
+	}
+	return subagentTarget{ChatID: child, TurnID: child}, nil
+}
 func (testChildren) DeliverChild(context.Context, string) error { return nil }
 
 type testGuildTools struct{}
 
-func (testGuildTools) Execute(_ context.Context, _ SubmitRequest, _ agentloop.ToolCall) (agentloop.ToolResult, error) {
+func (testGuildTools) ToolDefinitions(context.Context, SubmitRequest) ([]agentloop.ToolDef, error) {
+	return []agentloop.ToolDef{
+		toolDefinition("fixture_tool", "Fixture", `{"type":"object"}`),
+		toolDefinition("check", "Check", `{"type":"object"}`),
+		toolDefinition("app_call_function", "Call an App function", `{"type":"object"}`),
+	}, nil
+}
+
+func (testGuildTools) Execute(_ context.Context, in SubmitRequest, _ agentloop.ToolCall) (agentloop.ToolResult, error) {
+	if in.MessageID == "large-tool-output" {
+		return agentloop.ToolResult{Content: strings.Repeat("fixture output ", 1600)}, nil
+	}
 	return agentloop.ToolResult{Content: "tool succeeded"}, nil
+}
+
+func TestMaxStepsDefault(t *testing.T) {
+	require.Zero(t, Config{}.defaults().MaxSteps)
+	require.Equal(t, 5, (Config{MaxSteps: 5}).defaults().MaxSteps)
 }
 
 func TestAlwaysReplay(t *testing.T) {
@@ -224,6 +264,7 @@ func TestAlwaysReplay(t *testing.T) {
 	seen := map[string]int{}
 	entered := make(chan string, 16)
 	gate := make(chan struct{})
+	controlChildStarted := make(chan struct{})
 	idleChildGate := make(chan struct{})
 	busyParentGate := make(chan struct{})
 	finishGateway := make(chan struct{})
@@ -249,7 +290,54 @@ func TestAlwaysReplay(t *testing.T) {
 		tool := func(id, name, args string) {
 			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]string{"name": name, "arguments": args}}}})
 		}
+		switch id {
+		case "sandbox", "parallel", "question", "child-control":
+			for _, name := range []string{"bash", "read_file", "ask_user", "spawn_subagent", "steer_subagent", "cancel_subagent"} {
+				assert.Contains(t, string(body), `"name":"`+name+`"`)
+			}
+			assert.NotContains(t, string(body), `"name":"fixture_tool"`)
+		case "dynamic-prompt":
+			var request struct {
+				Messages []struct{ Role, Content string }
+			}
+			if assert.NoError(t, json.Unmarshal(body, &request)) && assert.NotEmpty(t, request.Messages) {
+				assert.Equal(t, "system", request.Messages[0].Role)
+				for _, section := range []string{"Fixture Skills catalog", "Fixture OpenUI guidance", "Fixture Project AGENTS.md"} {
+					assert.Contains(t, request.Messages[0].Content, section)
+				}
+			}
+		}
 		switch {
+		case id == "large-tool-output" && attempt == 1:
+			send(map[string]any{"choices": []any{}, "usage": map[string]int{"prompt_tokens": 100, "completion_tokens": 10}})
+			tool("large", "fixture_tool", `{}`)
+		case id == "large-tool-output" && attempt == 2:
+			assert.True(t, summarizing, "second model request must summarize the large tool result")
+			delta(map[string]any{"content": "Compacted fixture conversation"})
+		case id == "large-tool-output":
+			assert.False(t, summarizing)
+			assert.Contains(t, string(body), "Compacted fixture conversation")
+			delta(map[string]any{"content": "answer after compaction"})
+		case id == "step-limit":
+			tool("repeat", "fixture_tool", `{}`)
+		case id == "child-control" && attempt == 1:
+			tool("child", "spawn_subagent", `{"prompt":"wait","mode":"async"}`)
+		case id == "child-control" && attempt == 2:
+			select {
+			case <-controlChildStarted:
+			case <-r.Context().Done():
+				return
+			}
+			tool("steer", "steer_subagent", `{"subagent_run_id":"run-child-control-child","text":"new instructions"}`)
+		case id == "child-control" && attempt == 3:
+			assert.Contains(t, string(body), "Steered subagent")
+			tool("cancel", "cancel_subagent", `{"subagent_run_id":"run-child-control-child","reason":"fixture complete"}`)
+		case id == "child-control-child":
+			close(controlChildStarted)
+			<-r.Context().Done()
+			return
+		case id == "sandbox" && attempt == 2:
+			tool("read-call", "read_file", `{"path":"fixture.txt"}`)
 		case id == "deadline-sync" && attempt == 1:
 			tool("child", "spawn_subagent", `{"prompt":"slow child"}`)
 		case id == "deadline-async" && attempt == 1:
@@ -346,8 +434,8 @@ func TestAlwaysReplay(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(func() { close(finishGateway); gateway.Close() })
-	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
-		Config{StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
+		Config{MaxSteps: 8, StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
 	client := &IngressClient{client: env.Ingress()}
@@ -374,6 +462,35 @@ func TestAlwaysReplay(t *testing.T) {
 			t.Fatal("gateway was not entered")
 		}
 	}
+	t.Run("dynamic prompt sections reach the model", func(t *testing.T) {
+		submit(t, "prompt-chat", "dynamic-prompt", "", false)
+		require.Equal(t, "completed", waitTurn(t, "dynamic-prompt").Status)
+	})
+	t.Run("large tool output compacts before the next model step", func(t *testing.T) {
+		submit(t, "large-tool-chat", "large-tool-output", "", false)
+		result := waitTurn(t, "large-tool-output")
+		require.Equal(t, "completed", result.Status)
+		require.Equal(t, "answer after compaction", result.Text)
+		require.NotNil(t, result.Compaction)
+	})
+	t.Run("explicit model step cap", func(t *testing.T) {
+		submit(t, "step-limit-chat", "step-limit", "", false)
+		require.Contains(t, waitTurn(t, "step-limit").Error, "model step limit")
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, 8, seen["step-limit"])
+	})
+	t.Run("model steers and cancels its child", func(t *testing.T) {
+		submit(t, "child-control-chat", "child-control", "", false)
+		require.Equal(t, "completed", waitTurn(t, "child-control").Status)
+		require.Equal(t, "cancelled", waitTurn(t, "child-control-child").Status)
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		require.Equal(t, "fixture complete", store.results["child-control-child"].Error)
+		require.True(t, slices.ContainsFunc(store.history["child-control-child"], func(event agentloop.ThreadEvent) bool {
+			return strings.Contains(string(event.Event), "new instructions")
+		}))
+	})
 	t.Run("message survives failed recall", func(t *testing.T) {
 		_, err := client.Submit(t.Context(), "recall", SubmitRequest{MessageID: "recall-failure", Text: "keep this prompt", AttachmentIDs: []string{"example-attachment"}})
 		require.NoError(t, err)

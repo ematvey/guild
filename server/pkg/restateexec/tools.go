@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,12 @@ import (
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/threads"
 )
+
+var subagentTools = []agentloop.ToolDef{
+	toolDefinition("spawn_subagent", "Delegate a task to a child agent.", `{"type":"object","properties":{"role":{"type":"string"},"prompt":{"type":"string"},"mode":{"type":"string","enum":["sync","async"]},"profile_override":{"type":"string"},"model_override":{"type":"string"},"tool_allowlist":{"type":"array","items":{"type":"string"}},"timeout_seconds":{"type":"integer"}},"required":["prompt"]}`),
+	toolDefinition("steer_subagent", "Send instructions to a running child agent.", `{"type":"object","properties":{"subagent_run_id":{"type":"string"},"text":{"type":"string"}},"required":["subagent_run_id","text"]}`),
+	toolDefinition("cancel_subagent", "Stop a child agent.", `{"type":"object","properties":{"subagent_run_id":{"type":"string"},"reason":{"type":"string"}},"required":["subagent_run_id"]}`),
+}
 
 type childInvocation struct {
 	chat, turn string
@@ -131,21 +138,29 @@ func toolError(reason string) agentloop.ToolResult {
 func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) (agentloop.ToolResult, invocationFuture, error) {
 	var empty agentloop.ToolResult
 	prepared, prepareErr := catalog.Prepare(call)
-	server, name := "", call.Name
-	if prepareErr == nil && prepared.Route.ServerName != "" {
+	server, name := localMCPServer(call.Name), call.Name
+	if prepareErr == nil {
 		server, name = prepared.Route.ServerName, prepared.Route.RawToolName
 	}
-	if !settings.Policy.Allows(server, name) {
+	if prepared.Immediate != nil && catalog.Deferred {
+		return *prepared.Immediate, nil, nil
+	}
+	builtin := isBuiltinTool(call.Name)
+	if (builtin && in.ChildToolPolicy != nil && !in.ChildToolPolicy.Allows("", name)) ||
+		(!builtin && !settings.Policy.Allows(server, name)) {
 		return toolError("tool denied by profile policy"), nil, nil
+	}
+	if prepareErr != nil && !builtin && !slices.ContainsFunc(settings.Tools, func(tool agentloop.ToolDef) bool { return tool.Name == call.Name }) {
+		return toolError(prepareErr.Error()), nil, nil
 	}
 	if !json.Valid([]byte(call.Arguments)) {
 		return toolError("invalid tool arguments"), nil, nil
 	}
-	machine := strings.HasPrefix(call.Name, "project_")
+	machine := prepareErr != nil && strings.HasPrefix(server, "guild-machine")
 	if machine && w.deps.Machine == nil {
 		return toolError("paired Machine is unavailable"), nil, nil
 	}
-	if call.Name == "project_exec" {
+	if machine && call.Name == "project_exec" {
 		if !w.deps.AllowMachineShell || w.deps.MachineExecPolicy == nil {
 			return toolError("paired Machine shell execution is disabled"), nil, nil
 		}
@@ -157,7 +172,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return toolError(decision.Reason), nil, nil
 		}
 	}
-	forceHuman := settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval
+	forceHuman := !builtin && (settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval)
 	required := forceHuman || machine
 	if call.Name == "app_call_function" && prepareErr != nil {
 		if classifier, ok := w.deps.GuildTools.(interface {
@@ -226,6 +241,10 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		}
 		return empty, restate.AttachInvocation[TurnResult](ctx, *cmd.InvocationID), nil
 	}
+	if call.Name == "steer_subagent" || call.Name == "cancel_subagent" {
+		out, err := w.controlChild(ctx, in, step, call)
+		return out, nil, err
+	}
 	if machine {
 		awake := restate.Awakeable[agentloop.ToolResult](ctx)
 		id := awake.Id()
@@ -286,6 +305,57 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		}
 	}, restate.WithName("execute-tool-"+call.Name), restate.WithMaxRetryAttempts(1))
 	return out, nil, err
+}
+
+func (w *TurnWorkflow) controlChild(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall) (agentloop.ToolResult, error) {
+	var args struct {
+		ID     string `json:"subagent_run_id"`
+		Text   string
+		Reason string
+	}
+	steer := call.Name == "steer_subagent"
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.ID == "" || (steer && strings.TrimSpace(args.Text) == "") {
+		return toolError("subagent_run_id and steering text (for steer_subagent) are required"), nil
+	}
+	if w.deps.Subagents == nil {
+		return toolError("subagents are unavailable"), nil
+	}
+	target, err := restate.Run(ctx, func(rc restate.RunContext) (subagentTarget, error) {
+		return w.deps.Subagents.ChildTarget(rc, in.SubmitRequest, args.ID)
+	}, restate.WithName("resolve-child-target"), restate.WithMaxRetryAttempts(3))
+	if err != nil {
+		return agentloop.ToolResult{}, err
+	}
+	if steer {
+		_, err = restate.Object[restate.Void](ctx, chatService, target.ChatID, "EnqueueSteer").Request(SteerInput{
+			ID: eventID(in.MessageID, step, call.ID, "child-steer"), TurnID: target.TurnID, Text: args.Text,
+		})
+		return agentloop.ToolResult{Content: "Steered subagent " + args.ID}, err
+	}
+	_, err = restate.Object[restate.Void](ctx, chatService, target.ChatID, "RequestStop").Request(stopRequest{
+		TurnID: target.TurnID, Reason: strings.TrimSpace(args.Reason),
+	})
+	return agentloop.ToolResult{Content: "Requested stop for subagent " + args.ID}, err
+}
+
+func isBuiltinTool(name string) bool {
+	switch name {
+	case "ask_user", "spawn_subagent", "steer_subagent", "cancel_subagent":
+		return true
+	default:
+		return isSandboxTool(name)
+	}
+}
+
+func localMCPServer(name string) string {
+	switch name {
+	case "project_status", "project_read":
+		return "guild-machine"
+	case "project_write", "project_edit", "project_exec":
+		return "guild-machine-write"
+	default:
+		return "guild-tools"
+	}
 }
 
 func isSandboxTool(name string) bool {

@@ -19,9 +19,12 @@ The worker calls Guild Gateway directly on `/v1/*` and `/mcp` with signed HMAC
 caller headers and `X-Guild-Run-Id`. Gateway resolves model routes and eligible
 connections under the caller's identity and attributes usage to the issuing
 Run. The agent loop evaluates Profile tool selection and approval
-requirements, and Gateway authorizes connection and tool access. The approval
-judge uses the Org’s saved policy prompt when configured. Sandbox
-Actors execute file and shell operations outside this MCP policy path.
+requirements for Gateway, personal, Guild, and paired-Machine MCP Tools.
+Gateway authorizes connection and tool access. The worker discovers and calls
+custom personal MCP servers through Guild Server for interactive human Turns.
+The approval judge uses the Org’s saved policy prompt when configured.
+Sandbox file and shell Tools, interactive questions, and subagent controls
+run outside the MCP policy.
 
 ## Turn admission and durable execution
 
@@ -39,8 +42,9 @@ exposes Run state and events through HTTP and SSE.
   process restarts. Model and tool operations run outside the Thread's
   exclusive Virtual Object handlers.
 - **`CompactWorkflow`** runs manual compaction. The agent loop also compacts
-  proactively near the context limit and retries after compaction on model
-  context overflow. Successful compaction records a durable anchor in
+  proactively before a model step when reported usage or the current
+  message estimate approaches the context limit. It also retries after
+  compaction on model context overflow. Successful compaction records a durable anchor in
   `thread_events` and updates the active model context.
 
 `ChatSession` keeps active model context in Restate K/V, including attachment
@@ -94,7 +98,9 @@ worker resumes a suspended Actor on demand.
 A Profile can enable synchronous and asynchronous child Turns. Guild reserves
 subagent slots against depth, concurrency, and per-Turn limits. A child runs
 in its own Thread with inherited authority narrowed by the parent policy,
-and gets its own sandbox if it needs one.
+and gets its own sandbox if it needs one. A Profile override requires the
+parent Profile’s permission and the caller’s current roles. A parent Turn
+can steer or stop children that belong to its Thread.
 
 A synchronous child returns its result to the suspended parent workflow.
 When the Profile allows a synchronous child to ask for approval, the request
@@ -120,9 +126,12 @@ survive process restarts.
 
 ## Memory and files
 
-The agent loop assembles per-Turn instructions and invokes configured or
-inherited MCP lifecycle hooks for recall and retention. A Turn records the
-user message before recall. Restate delivers retention hooks after settlement
+The agent loop adds the Member’s installed Skill catalog and matching Skill
+instructions, OpenUI guidance when App tools are enabled, and the bound
+Project’s `AGENTS.md` to the system prompt. Lifecycle hooks support recall and
+retention. A Profile inherits the Org’s default hooks when its hooks
+configuration is unset. An explicit empty list disables hooks. A Turn records
+the user message before recall. Restate delivers retention hooks after settlement
 and retries failed deliveries. Thread attachments and uploaded artifacts live
 in S3-compatible storage under Thread authorization. The worker copies Thread attachments into the sandbox workspace
 with `stage_attachment` and exports generated workspace files as downloadable

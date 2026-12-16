@@ -82,7 +82,7 @@ func run(ctx context.Context) error {
 	llm := agentloop.NewLLMClient(gatewayURL)
 	callbacks := restateexec.WorkerCallbacks{URL: serverURL, InternalKey: internalKey}
 	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, LLM: llm,
-		MCP: agentloop.NewMCPBridge(gatewayURL, nil, 0), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
+		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
 		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
 		Live: &restateexec.HTTPLivePublisher{URL: serverURL, InternalKey: internalKey}}
 	if url, model := strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL_URL")), strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL")); url != "" && model != "" {

@@ -381,7 +381,8 @@ type CompactionResult struct {
 
 type ModelStep func(context.Context, LLMStepRequest) (LLMStepResult, error)
 
-func ShouldCompact(occupancy ContextOccupancy) bool {
+func ShouldCompact(occupancy ContextOccupancy, messages []ModelMessage) bool {
+	occupancy.Tokens = max(occupancy.Tokens, EstimateHistoryTokens(messages))
 	return occupancy.ContextLimit > 0 && occupancy.Tokens >= occupancy.ContextLimit-autoCompactionReserveTokens(occupancy.ContextLimit)
 }
 
@@ -396,7 +397,7 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	case CompactProactive:
 		occupancy := req.Occupancy
 		occupancy.Tokens = before
-		if !ShouldCompact(occupancy) {
+		if !ShouldCompact(occupancy, nil) {
 			return CompactionResult{Messages: req.History, TokensBefore: before, TokensAfter: before}, nil
 		}
 	case CompactManual, CompactOverflow:

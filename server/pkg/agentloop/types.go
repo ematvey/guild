@@ -101,6 +101,7 @@ type CallerAuth struct {
 	gateway.CallerIdentity
 	InternalKey string `json:"-"`
 	RunID       string
+	Unattended  bool
 }
 
 func (a CallerAuth) stamp(h http.Header, traceparent string) {

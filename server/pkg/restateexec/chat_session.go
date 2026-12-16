@@ -1,6 +1,7 @@
 package restateexec
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -200,13 +201,31 @@ func (s *ChatSession) CancelRun(ctx restate.ObjectContext, target string) error 
 	return nil
 }
 
-func (s *ChatSession) RequestStop(ctx restate.ObjectContext, target string) error {
+type stopRequest struct {
+	TurnID string `json:"turn_id"`
+	Reason string `json:"reason"`
+}
+
+// UnmarshalJSON also accepts the Turn ID sent by existing RequestStop callers.
+func (request *stopRequest) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, &request.TurnID)
+	}
+	type fields stopRequest
+	return json.Unmarshal(raw, (*fields)(request))
+}
+
+func (s *ChatSession) RequestStop(ctx restate.ObjectContext, request stopRequest) error {
+	target := request.TurnID
 	state, err := s.GetState(ctx)
 	if err != nil {
 		return err
 	}
 	if target == "" {
 		target = state.ActiveTurnID
+	}
+	if target != "" && target == state.ActiveTurnID && state.StoppingTurnID == "" {
+		state.StopReason = request.Reason
 	}
 	if err := s.stop(ctx, &state, target); err != nil {
 		return err
@@ -340,6 +359,9 @@ func (s *ChatSession) CommitTurnResult(ctx restate.ObjectContext, result TurnRes
 }
 
 func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result TurnResult) (CommitResult, error) {
+	if result.Status == "cancelled" && state.StopReason != "" {
+		result.Error = state.StopReason
+	}
 	if err := runWrite(ctx, "finish-turn", func(rc restate.RunContext) error {
 		return s.deps.Store.Finish(rc, state.Active, result)
 	}); err != nil {
@@ -352,6 +374,9 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 		parent := SubmitRequest{ChatID: in.ParentChatID, OrgID: in.OrgID, UserID: in.UserID,
 			ProfileID: in.ProfileID, Principal: in.Principal, Depth: in.Depth - 1,
 			Ephemeral: in.Depth > 1, Unattended: in.ParentUnattended}
+		if in.ParentResume != nil {
+			parent = *in.ParentResume
+		}
 		restate.ObjectSend(ctx, chatService, in.ParentChatID, "DeliverSubagentResult").Send(SubagentDelivery{ID: in.SubagentID, Result: delivery, Parent: parent})
 	}
 	if s.deps.Hooks != nil && !state.Compacting {
@@ -370,7 +395,7 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 		state.Occupancy = result.Occupancy
 	}
 	state.Sandbox = result.Sandbox
-	state.ActiveTurnID, state.ActiveInvocationID, state.StoppingTurnID = "", "", ""
+	state.ActiveTurnID, state.ActiveInvocationID, state.StoppingTurnID, state.StopReason = "", "", "", ""
 	state.Active, state.Compacting, state.Steers, state.Children = SubmitRequest{}, false, nil, nil
 	if len(state.Queue) > 0 {
 		next := state.Queue[0]

@@ -797,7 +797,7 @@ func NewApp(
 			internalKey = cfg.GatewayInternalKey
 		}
 		internalMux.Handle("POST /internal/live-frame", liveHub.LiveIngestHandler(internalKey))
-		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger)
+		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if adapter != nil && strings.HasPrefix(r.URL.Path, "/internal/") {

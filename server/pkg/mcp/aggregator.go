@@ -190,6 +190,11 @@ func (a *Aggregator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	a.ServeMemberHTTP(w, r, actor)
+}
+
+// ServeMemberHTTP dispatches MCP for a Member authenticated by the caller.
+func (a *Aggregator) ServeMemberHTTP(w http.ResponseWriter, r *http.Request, actor *ActorIdentity) {
 	var req struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id,omitempty"`
@@ -367,11 +372,16 @@ func (a *Aggregator) listMemberTools(ctx context.Context, actor *ActorIdentity) 
 		} else {
 			desc = fmt.Sprintf("[%s] %s", e.srv.Name, desc)
 		}
+		annotations := make(map[string]any, len(e.upstream.Annotations)+2)
+		for key, value := range e.upstream.Annotations {
+			annotations[key] = value
+		}
+		annotations["guildIntegration"], annotations["guildTool"] = e.srv.Name, e.upstream.Name
 		out = append(out, Tool{
 			Name:        e.name,
 			Description: desc,
 			InputSchema: schema,
-			Annotations: e.upstream.Annotations,
+			Annotations: annotations,
 		})
 		routes[e.name] = toolRoute{
 			serverID:     e.srv.ID,

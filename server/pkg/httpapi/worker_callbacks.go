@@ -12,13 +12,17 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/mcptools"
+	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/push"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/skills"
 )
 
 func workerCallback[T any](mux *http.ServeMux, path, key string, fn func(http.ResponseWriter, *http.Request, T)) {
@@ -38,7 +42,8 @@ func workerCallback[T any](mux *http.ServeMux, path, key string, fn func(http.Re
 
 func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexec.IngressClient, pool *pgxpool.Pool,
 	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
-	notifier *push.Notifier, logger *slog.Logger) {
+	notifier *push.Notifier, logger *slog.Logger, skillsSvc *skills.Service, projectsStore *projects.Store,
+	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator) {
 	resolve := func(ctx context.Context, turn restateexec.SubmitRequest) (*mcptools.ActorIdentity, error) {
 		if !crypto.IsUUID(turn.MessageID) || !crypto.IsUUID(turn.ChatID) || !crypto.IsUUID(turn.OrgID) || !crypto.IsUUID(turn.UserID) {
 			return nil, errors.New("invalid Turn scope")
@@ -69,6 +74,63 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			DisableHistoryTools: policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
 			DisableAppTools:     policy.IncludeAppTools != nil && !*policy.IncludeAppTools}, nil
 	}
+	workerCallback(mux, restateexec.PromptSectionsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
+		ctx := r.Context()
+		actor, err := resolve(ctx, turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var sections agentloop.PromptSections
+		if !actor.DisableAppTools {
+			sections.OpenUIGuidance = apps.OpenUIPrompt()
+		}
+		if assembled, err := skillsSvc.AssembleTurnSkills(ctx, turn.OrgID, turn.UserID, turn.Text); err != nil {
+			logger.Warn("assemble turn skills failed", "error", err)
+		} else if assembled != nil {
+			sections.SkillsCatalog = assembled.Instructions
+		}
+		if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {
+			if instructions := projects.ReadProjectAgentsMD(ctx, projectsStore, binding.ProjectID, machineReader); instructions != "" {
+				header := "## Project Instructions (AGENTS.md)"
+				if project, err := projectsStore.Get(ctx, turn.OrgID, binding.ProjectID, turn.UserID); err == nil && project != nil && strings.TrimSpace(project.Name) != "" {
+					header = "## Project Instructions (AGENTS.md — " + strings.TrimSpace(project.Name) + ")"
+				}
+				sections.MachineInstructions = header + "\n\n" + instructions
+			}
+		}
+		WriteJSON(w, http.StatusOK, sections)
+	})
+	mux.HandleFunc("POST "+restateexec.PersonalMCPPath, func(w http.ResponseWriter, r *http.Request) {
+		if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(r.Header.Get("X-Guild-Internal-Key"))) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		turn := restateexec.SubmitRequest{
+			OrgID: r.Header.Get("X-Guild-Org-ID"), UserID: r.Header.Get("X-Guild-User-ID"),
+			ChatID: r.Header.Get("X-Guild-Chat-ID"), MessageID: r.Header.Get("X-Guild-Run-ID"),
+		}
+		actor, err := resolve(r.Context(), turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var unattended bool
+		var admitted *runtime.PrincipalInfo
+		err = pool.QueryRow(r.Context(), `SELECT COALESCE((payload->>'unattended')::boolean,false), payload->'principal'
+			FROM turn_commands WHERE id=$1 AND status='running' AND NOT stop_requested`, turn.MessageID).Scan(&unattended, &admitted)
+		if err != nil || unattended || (admitted != nil && !humanWorkerPrincipal(admitted)) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		principal, err := profiles.ResolvePrincipal(r.Context(), actor.OrgID, actor.UserID)
+		if err != nil || !humanWorkerPrincipal(principal) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		personalMCP.ServeMemberHTTP(w, r, &mcp.ActorIdentity{OrgID: actor.OrgID, UserID: actor.UserID,
+			ChatID: actor.ChatID, Role: actor.Role, ToolAllowlist: actor.ToolAllowlist, ToolDenylist: actor.ToolDenylist})
+	})
 	workerCallback(mux, restateexec.GuildToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
 		actor, err := resolve(r.Context(), turn)
 		if err != nil {
@@ -165,4 +227,8 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		})
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+func humanWorkerPrincipal(principal *runtime.PrincipalInfo) bool {
+	return !principal.IsBot && principal.Role != "bot" && (principal.PrincipalKind == "" || principal.PrincipalKind == "human")
 }

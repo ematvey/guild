@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -157,15 +158,23 @@ func (s *PGStore) profile(ctx context.Context, in SubmitRequest) (*runtime.Profi
 func (s *PGStore) Hooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
 	var config agentloop.HooksConfig
 	profile, err := s.profile(ctx, in)
-	if err != nil || profile == nil || profile.HooksConfig == nil {
-		return config, err
-	}
-	raw, err := json.Marshal(profile.HooksConfig)
 	if err != nil {
 		return config, err
 	}
-	err = json.Unmarshal(raw, &config)
-	return config, err
+	if profile != nil && profile.HooksConfig != nil {
+		return *profile.HooksConfig, nil
+	}
+	raw, found, err := org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, runtime.DefaultHooksKVKey)
+	if err != nil {
+		return config, err
+	}
+	if found {
+		var inherited agentloop.HooksConfig
+		if json.Unmarshal([]byte(raw), &inherited) == nil {
+			return inherited, nil
+		}
+	}
+	return config, nil
 }
 
 func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings, error) {
@@ -184,6 +193,9 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		return TurnSettings{}, badRequest("profile access denied", 403)
 	}
 	model := profile.ModelRoute
+	if in.SubagentID != "" && in.ModelOverride != "" {
+		model = in.ModelOverride
+	}
 	if model == "" || model == "default" {
 		model, err = s.Runtime.ResolveOrgDefaultModelRoute(ctx, in.OrgID)
 		if err != nil {
@@ -194,10 +206,8 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if err != nil {
 		return TurnSettings{}, err
 	}
-	policy := profile.MCPPolicy
 	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile, Principal: in.Principal,
-		Policy: agentloop.ToolPolicy{Mode: policy.Mode, Integrations: policy.Integrations, ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
-			ApprovalRequiredTools: policy.ApprovalRequiredTools}}
+		Policy: profileToolPolicy(profile.MCPPolicy, in)}
 	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
 	if err != nil {
 		return TurnSettings{}, err
@@ -212,7 +222,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		}
 	}
 	if profile.SubagentPolicy.Enabled {
-		out.Tools = append(out.Tools, toolDefinition("spawn_subagent", "Delegate a task to a child agent.", `{"type":"object","properties":{"prompt":{"type":"string"},"mode":{"enum":["sync","async"]},"timeout_seconds":{"type":"integer","minimum":30}},"required":["prompt"]}`))
+		out.Tools = append(out.Tools, subagentTools...)
 	}
 	if !in.Unattended {
 		out.Tools = append(out.Tools, askUserTool)
@@ -638,13 +648,52 @@ func (s *PGStore) SaveSandbox(ctx context.Context, chat string, ref SandboxRef) 
 	})
 }
 
+func profileToolPolicy(policy runtime.MCPPolicy, in SubmitRequest) agentloop.ToolPolicy {
+	out := agentloop.ToolPolicy{Mode: policy.Mode, Integrations: policy.Integrations, ToolAllowlist: policy.ToolAllowlist,
+		ToolDenylist: policy.ToolDenylist, ApprovalRequiredTools: policy.ApprovalRequiredTools}
+	if in.ParentToolPolicy != nil {
+		out.Inherited = append(out.Inherited, *in.ParentToolPolicy)
+	}
+	if in.ChildToolPolicy != nil {
+		out.Inherited = append(out.Inherited, *in.ChildToolPolicy)
+	}
+	return out
+}
+
+func (s *PGStore) ChildTarget(ctx context.Context, parent SubmitRequest, id string) (subagentTarget, error) {
+	if !crypto.IsUUID(id) {
+		return subagentTarget{}, badRequest("invalid subagent run ID", 400)
+	}
+	profile, err := s.profile(ctx, parent)
+	if err != nil {
+		return subagentTarget{}, err
+	}
+	if profile == nil || !profile.SubagentPolicy.Enabled {
+		return subagentTarget{}, badRequest("subagents are disabled", 403)
+	}
+	var chat string
+	err = s.Pool.QueryRow(ctx, `SELECT child_chat_id::text FROM subagent_runs
+		WHERE id=$1 AND org_id=$2 AND parent_chat_id=$3 AND child_chat_id IS NOT NULL`, id, parent.OrgID, parent.ChatID).Scan(&chat)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return subagentTarget{}, badRequest("subagent does not belong to this thread", 404)
+	}
+	if err != nil {
+		return subagentTarget{}, err
+	}
+	return subagentTarget{ChatID: chat, TurnID: eventID(id, "child-turn")}, nil
+}
+
 func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agentloop.ToolCall, id string) (SubmitRequest, bool, error) {
 	var args struct {
-		Prompt         string
-		Mode           string
-		TimeoutSeconds int `json:"timeout_seconds"`
+		Prompt          string
+		Mode            string
+		Role            string
+		ProfileOverride string   `json:"profile_override"`
+		ModelOverride   string   `json:"model_override"`
+		ToolAllowlist   []string `json:"tool_allowlist"`
+		TimeoutSeconds  int      `json:"timeout_seconds"`
 	}
-	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Prompt == "" {
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || strings.TrimSpace(args.Prompt) == "" {
 		return SubmitRequest{}, false, badRequest("subagent prompt is required", 400)
 	}
 	profile, err := s.profile(ctx, parent.SubmitRequest)
@@ -658,13 +707,78 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	if parent.Depth >= policy.MaxDepth {
 		return SubmitRequest{}, false, badRequest("subagent depth limit reached", 409)
 	}
+	parentPolicy := profileToolPolicy(profile.MCPPolicy, parent.SubmitRequest)
+	parentResume := SubmitRequest{ChatID: parent.ChatID, OrgID: parent.OrgID, UserID: parent.UserID, ProfileID: &profile.ID,
+		Principal: parent.Principal, Depth: parent.Depth, Ephemeral: parent.Ephemeral, Unattended: parent.Unattended,
+		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy}
+	childPolicy := parent.ChildToolPolicy
+	if args.ToolAllowlist != nil {
+		requested := agentloop.ToolPolicy{ToolAllowlist: slices.DeleteFunc(slices.Clone(args.ToolAllowlist), func(pattern string) bool {
+			return strings.TrimSpace(pattern) == ""
+		})}
+		if len(requested.ToolAllowlist) == 0 {
+			requested.Mode = "none"
+		}
+		if childPolicy != nil {
+			requested.Inherited = []agentloop.ToolPolicy{*childPolicy}
+		}
+		childPolicy = &requested
+	}
+	principal := parent.Principal
+	if override := strings.TrimSpace(args.ProfileOverride); override != "" && override != profile.Slug {
+		if len(policy.AllowedProfiles) > 0 && !slices.Contains(policy.AllowedProfiles, override) {
+			return SubmitRequest{}, false, badRequest("subagent profile override is not allowed", 403)
+		}
+		target, err := s.Runtime.GetProfileBySlug(ctx, parent.OrgID, override)
+		if err != nil {
+			return SubmitRequest{}, false, pgTerminal(err)
+		}
+		live := parent.SubmitRequest
+		live.Principal = nil
+		caller, err := s.GatewayCaller(ctx, live)
+		if err != nil {
+			return SubmitRequest{}, false, err
+		}
+		if !roleAllowed(target.AllowedRoles, caller) {
+			return SubmitRequest{}, false, badRequest("caller is not authorized for the subagent profile", 403)
+		}
+		if principal != nil && (principal.IsBot || principal.Role == "bot" || principal.PrincipalKind == "bot" || principal.PrincipalKind == "workload") {
+			verified, err := s.GatewayCaller(ctx, parent.SubmitRequest)
+			if err != nil {
+				return SubmitRequest{}, false, err
+			}
+			if !roleAllowed(target.AllowedRoles, verified) {
+				return SubmitRequest{}, false, badRequest("caller is not authorized for the subagent profile", 403)
+			}
+		} else {
+			// Resolve the Member's current roles again when admitting the child.
+			principal = nil
+		}
+		profile = target
+	}
+	role := strings.TrimSpace(args.Role)
+	if role == "" {
+		role = "assistant"
+	}
+	model := strings.TrimSpace(args.ModelOverride)
+	if model == "" {
+		model = strings.TrimSpace(policy.DefaultModelRoute)
+	}
+	storedModel := model
+	if storedModel == "" {
+		storedModel = profile.ModelRoute
+	}
 	var parentID *string
 	if parent.SubagentID != "" {
 		parentID = &parent.SubagentID
 	}
 	mode := "sync"
-	if args.Mode == "async" {
+	switch args.Mode {
+	case "", "sync":
+	case "async":
 		mode = "async"
+	default:
+		return SubmitRequest{}, false, badRequest("invalid subagent mode", 400)
 	}
 	var childChat string
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -718,9 +832,9 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 			if active >= policy.MaxConcurrent || total >= policy.MaxTotalPerTurn {
 				return badRequest("subagent quota reached", 409)
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO subagent_runs(id,org_id,parent_chat_id,parent_turn_id,parent_subagent_id,profile_id,request_id,role,prompt,mode,depth,status,model_route)
-    VALUES($1,$2,$3,$4,$5,$6,$7,'assistant',$8,$9,$10,'spawning',$11)`, id, parent.OrgID, parent.ChatID, parent.MessageID, parentID,
-				profile.ID, call.ID, args.Prompt, mode, parent.Depth+1, profile.ModelRoute); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO subagent_runs(id,org_id,parent_chat_id,parent_turn_id,parent_subagent_id,profile_id,request_id,role,prompt,mode,depth,status,model_route,tool_allowlist)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'spawning',$12,$13)`, id, parent.OrgID, parent.ChatID, parent.MessageID, parentID,
+				profile.ID, call.ID, role, args.Prompt, mode, parent.Depth+1, storedModel, args.ToolAllowlist); err != nil {
 				return err
 			}
 		}
@@ -754,8 +868,10 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		timeout = policy.DefaultTimeoutSeconds
 	}
 	timeout = min(max(timeout, 30), max(policy.MaxTimeoutSeconds, 30))
-	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt, Principal: parent.Principal,
-		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ParentChatID: parent.ChatID, Ephemeral: true, Unattended: unattended, ParentUnattended: parent.Unattended, ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, TimeoutSeconds: timeout, Depth: parent.Depth + 1}, mode == "async", nil
+	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt, Principal: principal,
+		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ModelOverride: model, ParentToolPolicy: &parentPolicy, ChildToolPolicy: childPolicy,
+		ParentChatID: parent.ChatID, ParentResume: &parentResume, Ephemeral: true, Unattended: unattended, ParentUnattended: parent.Unattended,
+		ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, TimeoutSeconds: timeout, Depth: parent.Depth + 1}, mode == "async", nil
 }
 
 func (s *PGStore) DeliverChild(ctx context.Context, id string) error {

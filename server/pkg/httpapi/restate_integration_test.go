@@ -11,18 +11,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	restatetest "github.com/restatedev/sdk-go/testing"
 	"github.com/stretchr/testify/require"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
+	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/restateexec"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/skills"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -38,10 +43,68 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'alice@example.com','fixture','member')`, user, org)
 	require.NoError(t, err)
 
+	var personalLists, personalCalls atomic.Int32
+	personal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     json.RawMessage
+			Method string
+			Params struct{ Name string }
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || r.Header.Get("Authorization") != "Bearer fixture-personal" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var result any
+		switch request.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			personalLists.Add(1)
+			result = map[string]any{"tools": []mcp.Tool{{Name: "lookup", Description: "Look up a fixture"}}}
+		case "tools/call":
+			if request.Params.Name != "lookup" {
+				t.Errorf("unexpected personal MCP tool %q", request.Params.Name)
+			}
+			personalCalls.Add(1)
+			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: "personal fixture result"}}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+	}))
+	t.Cleanup(personal.Close)
+	masterKey := make([]byte, 32)
+	_, err = mcp.NewStore(pool, masterKey).Create(ctx, org, user, "fixture-personal", personal.URL,
+		map[string]string{"Authorization": "Bearer fixture-personal"}, true, nil)
+	require.NoError(t, err)
+
 	finish := make(chan struct{})
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp" {
+			var rpc struct {
+				ID     json.RawMessage
+				Method string
+			}
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			var result any
+			switch rpc.Method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+				return
+			case "tools/list":
+				result = map[string]any{"tools": []mcp.Tool{}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+			return
+		}
 		var request struct {
-			Tools []struct {
+			Messages []struct{ Role, Content string }
+			Tools    []struct {
 				Function struct {
 					Name string `json:"name"`
 				} `json:"function"`
@@ -51,15 +114,37 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		foundHistory := false
+		foundHistory, foundPersonal := false, false
 		for _, tool := range request.Tools {
 			foundHistory = foundHistory || tool.Function.Name == "thread_history"
+			foundPersonal = foundPersonal || tool.Function.Name == "fixture-personal__lookup"
+		}
+		bot := r.Header.Get("X-Guild-Is-Bot") == "true"
+		if foundPersonal == bot {
+			t.Errorf("personal MCP exposure = %v for bot = %v", foundPersonal, bot)
+		}
+		var gotPersonalResult, hasOpenUI, hasSkills bool
+		for _, message := range request.Messages {
+			gotPersonalResult = gotPersonalResult || (message.Role == "tool" && strings.Contains(message.Content, "personal fixture result"))
+			hasSkills = hasSkills || (message.Role == "system" && strings.Contains(message.Content, "Installed Skills") &&
+				strings.Contains(message.Content, "Fixture Skill instructions"))
+			hasOpenUI = hasOpenUI || (message.Role == "system" && strings.Contains(message.Content, strings.TrimSpace(apps.OpenUIPrompt())))
+		}
+		if !bot && !hasSkills {
+			t.Error("installed and matched Skill missing from system prompt")
+		}
+		if !hasOpenUI {
+			t.Error("OpenUI instructions missing from system prompt")
 		}
 		if !foundHistory {
 			http.Error(w, "thread_history was not passed from the Guild callback", http.StatusBadRequest)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if !bot && !gotPersonalResult {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"personal-call","type":"function","function":{"name":"fixture-personal__lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"live answer\"}}]}\n\n")
 		w.(http.Flusher).Flush()
 		select {
@@ -77,23 +162,38 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	callbacks := restateexec.WorkerCallbacks{URL: publisher.URL, InternalKey: publisher.InternalKey}
 	worker := restateexec.NewRestateServer(restateexec.Deps{
 		Store: store, Routines: store, LLM: agentloop.NewLLMClient(gateway.URL), Live: publisher,
-		GuildTools: callbacks, Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, Push: callbacks,
+		MCP:    callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gateway.URL, nil, 0)),
+		Prompt: callbacks, GuildTools: callbacks, Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, Push: callbacks,
 	}, restateexec.Config{}).
 		WithLogger(slog.NewTextHandler(io.Discard, nil), true)
 	env := restatetest.StartWithOptions(t, worker, restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"), restatetest.DisableRestateLogs)
 
 	notify := db.NewNotifyHub(ctx, dsn, logger)
 	t.Cleanup(notify.Close)
-	cfg := &config.Config{DevMode: true, OrgName: "Example Org", InternalKey: publisher.InternalKey,
+	cfg := &config.Config{DevMode: true, OrgName: "Example Org", InternalKey: publisher.InternalKey, MCPAllowPrivate: true,
 		SandboxImage:      "registry.example.com/guild/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		Substrate:         config.SubstrateConfig{DefaultModelRoute: "fixture-model"},
 		RestateIngressURL: fmt.Sprintf("http://127.0.0.1:%d", env.IngressPort())}
-	app := httpapi.NewApp(cfg, httpapi.BuildInfo{}, pool, s3.NewMemoryStore(), make([]byte, 32), logger, httpapi.WithNotifyHub(notify))
+	app := httpapi.NewApp(cfg, httpapi.BuildInfo{}, pool, s3.NewMemoryStore(), masterKey, logger, httpapi.WithNotifyHub(notify))
 	t.Cleanup(func() { app.Close(context.Background()) })
 	require.NoError(t, app.Start(ctx))
 	server.Config.Handler = app
 	server.Start()
 	t.Cleanup(server.Close)
+
+	actor := skills.Actor{OrgID: org, UserID: user, Role: "member"}
+	_, err = app.SkillsService.PublishSkill(ctx, actor, "fixture-skill", "Match the fixture prompt",
+		"# Fixture Skill instructions", nil, nil)
+	require.NoError(t, err)
+	_, err = app.SkillsService.Install(ctx, actor, "fixture-skill", nil)
+	require.NoError(t, err)
+
+	for _, path := range []string{restateexec.PromptSectionsPath, restateexec.PersonalMCPPath} {
+		res, err := server.Client().Post(server.URL+path, "application/json", strings.NewReader("{}"))
+		require.NoError(t, err)
+		require.NoError(t, res.Body.Close())
+		require.Equal(t, http.StatusUnauthorized, res.StatusCode)
+	}
 
 	_, key, err := app.Auth.Store().CreateAPIKey(ctx, org, user, "fixture", &user, nil)
 	require.NoError(t, err)
@@ -111,7 +211,7 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 		return res
 	}
 
-	created := request(http.MethodPost, "/api/v1/runs", `{"text":"test the live feed"}`, "")
+	created := request(http.MethodPost, "/api/v1/runs", `{"text":"test the live feed with fixture-skill","unattended":false}`, "")
 	defer created.Body.Close()
 	require.Equal(t, http.StatusCreated, created.StatusCode)
 	var run struct {
@@ -155,4 +255,23 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	require.Contains(t, string(body), "event: assistant_message")
 	require.Contains(t, string(body), "event: completed")
 	require.NotContains(t, string(body), "event: user_message")
+	require.EqualValues(t, 1, personalLists.Load())
+	require.EqualValues(t, 1, personalCalls.Load())
+
+	botChat, botTurn := crypto.UUIDv7(), crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, botChat, org, user)
+	require.NoError(t, err)
+	ingress := restateexec.NewIngressClient(cfg.RestateIngressURL)
+	_, err = ingress.Submit(ctx, botChat, restateexec.SubmitRequest{
+		ChatID: botChat, MessageID: botTurn, OrgID: org, UserID: user, Text: "bot fixture",
+		Principal: &runtime.PrincipalInfo{OrgID: org, UserID: user, PrincipalKind: "workload", IsBot: true},
+	})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		var status string
+		err := pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id=$1`, botTurn).Scan(&status)
+		return err == nil && status == "completed"
+	}, 8*time.Second, 20*time.Millisecond)
+	require.EqualValues(t, 1, personalLists.Load())
+	require.EqualValues(t, 1, personalCalls.Load())
 }

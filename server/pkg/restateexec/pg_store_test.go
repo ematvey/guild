@@ -68,8 +68,8 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "general", Label: "General", HarnessID: harnesses[0].ID, ModelRoute: "fixture-model",
 		EgressProfile:   runtime.EgressProfileConfig{HTTPSAllowlist: []string{"api.example.test"}, TLSAllowlist: []string{"tls.example.test"}},
-		MCPPolicy:       runtime.MCPPolicy{ApprovalRequiredTools: []string{"check"}},
-		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true, SubagentPolicy: runtime.SubagentPolicy{Enabled: true}})
+		MCPPolicy:       runtime.MCPPolicy{ApprovalRequiredTools: []string{"check"}, ToolAllowlist: []string{"docs/*", "check", "app_call_function"}},
+		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true, SubagentPolicy: runtime.SubagentPolicy{Enabled: true, AllowedProfiles: []string{"specialist"}}})
 	require.NoError(t, err)
 	input := SubmitRequest{MessageID: turn, OrgID: orgID, UserID: user, ChatID: chat, Kind: "user_message", Text: "hello", ProfileID: &profile.ID}
 	cmd, err := store.Admit(ctx, input)
@@ -88,6 +88,51 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	askIndex := slices.IndexFunc(settings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" })
 	require.GreaterOrEqual(t, askIndex, 0)
 	require.JSONEq(t, `{"type":"object","properties":{"questions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"question":{"type":"string","minLength":1},"choices":{"type":"array","items":{"type":"string"}},"multiple":{"type":"boolean"}},"required":["question"]}}},"required":["questions"]}`, string(settings.Tools[askIndex].InputSchema))
+	require.NoError(t, org.NewStore(pool, nil).SetKV(ctx, orgID, runtime.DefaultHooksKVKey,
+		`[{"event":"before_turn","mcp_url":"https://hooks.example.test/mcp","tool_name":"recall"}]`))
+	inherited, err := store.Hooks(ctx, input)
+	require.NoError(t, err)
+	require.Len(t, inherited.Hooks, 1)
+	require.Equal(t, "recall", inherited.Hooks[0].ToolName)
+	_, err = pool.Exec(ctx, `UPDATE profiles SET hooks_config='[]'::jsonb WHERE id=$1`, profile.ID)
+	require.NoError(t, err)
+	disabled, err := store.Hooks(ctx, input)
+	require.NoError(t, err)
+	require.Empty(t, disabled.Hooks)
+	_, err = pool.Exec(ctx, `UPDATE profiles SET hooks_config=NULL WHERE id=$1`, profile.ID)
+	require.NoError(t, err)
+
+	specialist, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "specialist",
+		Label: "Specialist", HarnessID: harnesses[0].ID, ModelRoute: "specialist-model", AllowedRoles: []string{"specialist"}})
+	require.NoError(t, err)
+	spawn := agentloop.ToolCall{ID: "spawn-specialist", Arguments: `{"prompt":"check","role":"reviewer","profile_override":"specialist","model_override":"fixture-override","tool_allowlist":["docs/list","other/read"],"timeout_seconds":1}`}
+	_, _, err = store.ReserveChild(ctx, TurnInput{SubmitRequest: input}, spawn, crypto.UUIDv7())
+	require.ErrorContains(t, err, "caller is not authorized")
+	_, err = pool.Exec(ctx, `UPDATE users SET oidc_roles=ARRAY['specialist'] WHERE id=$1`, user)
+	require.NoError(t, err)
+	narrowed, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: input}, spawn, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.Equal(t, specialist.ID, *narrowed.ProfileID)
+	require.Equal(t, 30, narrowed.TimeoutSeconds)
+	var role string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT role FROM subagent_runs WHERE id=$1`, narrowed.SubagentID).Scan(&role))
+	require.Equal(t, "reviewer", role)
+	narrowedSettings, err := store.Settings(ctx, narrowed)
+	require.NoError(t, err)
+	require.Equal(t, "fixture-override", narrowedSettings.Model)
+	require.True(t, narrowedSettings.Policy.Allows("docs", "list"))
+	require.False(t, narrowedSettings.Policy.Allows("docs", "write"))
+	require.False(t, narrowedSettings.Policy.Allows("other", "read"))
+	target, err := store.ChildTarget(ctx, input, narrowed.SubagentID)
+	require.NoError(t, err)
+	require.Equal(t, subagentTarget{ChatID: narrowed.ChatID, TurnID: narrowed.MessageID}, target)
+	otherParent := input
+	otherParent.ChatID = crypto.UUIDv7()
+	_, err = store.ChildTarget(ctx, otherParent, narrowed.SubagentID)
+	require.ErrorContains(t, err, "does not belong")
+	_, err = pool.Exec(ctx, `UPDATE subagent_runs SET status='completed' WHERE id=$1`, narrowed.SubagentID)
+	require.NoError(t, err)
+
 	reqID := eventID(turn, "approval")
 	require.NoError(t, store.Events(ctx, chat, []Event{
 		userEvent(turn, "hello", nil),

@@ -23,14 +23,20 @@ const (
 )
 
 type ToolPolicy struct {
-	Mode                  string   `json:"mode,omitempty"`
-	Integrations          []string `json:"integrations,omitempty"`
-	ToolAllowlist         []string `json:"tool_allowlist,omitempty"`
-	ToolDenylist          []string `json:"tool_denylist,omitempty"`
-	ApprovalRequiredTools []string `json:"approval_required_tools,omitempty"`
+	Inherited             []ToolPolicy `json:"inherited,omitempty"`
+	Mode                  string       `json:"mode,omitempty"`
+	Integrations          []string     `json:"integrations,omitempty"`
+	ToolAllowlist         []string     `json:"tool_allowlist,omitempty"`
+	ToolDenylist          []string     `json:"tool_denylist,omitempty"`
+	ApprovalRequiredTools []string     `json:"approval_required_tools,omitempty"`
 }
 
 func (p ToolPolicy) Allows(server, tool string) bool {
+	for _, constraint := range p.Inherited {
+		if !constraint.Allows(server, tool) {
+			return false
+		}
+	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
 	if mode == "none" || gateway.ToolDeniedByDenylist(p.ToolDenylist, server, tool) {
 		return false
@@ -71,6 +77,11 @@ func (p ToolPolicy) Allows(server, tool string) bool {
 }
 
 func (p ToolPolicy) RequiresApproval(server, tool string) bool {
+	for _, constraint := range p.Inherited {
+		if constraint.RequiresApproval(server, tool) {
+			return true
+		}
+	}
 	for _, pattern := range p.ApprovalRequiredTools {
 		if matchesPolicy(pattern, server, tool) {
 			return true
@@ -85,6 +96,7 @@ func matchesPolicy(pattern, server, tool string) bool {
 }
 
 type MCPToolRoute struct {
+	Personal          bool    `json:"personal,omitempty"`
 	ExposedName       string  `json:"name"`
 	RawToolName       string  `json:"raw_name"`
 	ServerName        string  `json:"server"`
@@ -104,12 +116,18 @@ type ToolCatalog struct {
 }
 
 type MCPBridge struct {
-	endpoint       string
-	client         *mcp.Client
-	deferThreshold int
+	personalEndpoint string
+	personalKey      string
+	endpoint         string
+	client           *mcp.Client
+	deferThreshold   int
 }
 
 func NewMCPBridge(baseURL string, client *http.Client, deferThreshold int) *MCPBridge {
+	if deferThreshold == 0 {
+		deferThreshold = DefaultDeferToolsThreshold
+	}
+	deferThreshold = max(0, deferThreshold)
 	policy := mcp.URLPolicy{AllowPrivate: true}
 	mcpClient := mcp.NewClient(policy)
 	if client == nil {
@@ -123,6 +141,22 @@ func NewMCPBridge(baseURL string, client *http.Client, deferThreshold int) *MCPB
 	return &MCPBridge{endpoint: endpoint, client: mcpClient, deferThreshold: deferThreshold}
 }
 
+// WithPersonalMCP enables the Guild server's member-scoped MCP callback.
+func (b *MCPBridge) WithPersonalMCP(endpoint, key string) *MCPBridge {
+	b.personalEndpoint, b.personalKey = endpoint, key
+	return b
+}
+
+func (b *MCPBridge) personalHeaders(auth CallerAuth) map[string]string {
+	return map[string]string{
+		"X-Guild-Internal-Key": b.personalKey,
+		"X-Guild-Org-ID":       auth.OrgID,
+		"X-Guild-User-ID":      auth.UserID,
+		"X-Guild-Chat-ID":      auth.ChatID,
+		"X-Guild-Run-ID":       auth.RunID,
+	}
+}
+
 func mcpHeaders(auth CallerAuth, traceparent string) map[string]string {
 	h := make(http.Header)
 	auth.stamp(h, traceparent)
@@ -133,31 +167,59 @@ func mcpHeaders(auth CallerAuth, traceparent string) map[string]string {
 	return headers
 }
 
-func (b *MCPBridge) Discover(ctx context.Context, auth CallerAuth, policy ToolPolicy, traceparent string) (ToolCatalog, error) {
+func (b *MCPBridge) Discover(ctx context.Context, auth CallerAuth, policy ToolPolicy, traceparent string, reserved ...string) (ToolCatalog, error) {
+	if strings.EqualFold(strings.TrimSpace(policy.Mode), "none") {
+		return ToolCatalog{}, nil
+	}
 	_, tools, err := b.client.ListTools(ctx, b.endpoint, mcpHeaders(auth, traceparent))
 	if err != nil {
 		return ToolCatalog{}, classifyMCPError(err)
 	}
-	return buildToolCatalog(tools, policy, b.deferThreshold), nil
+	var personal []mcp.Tool
+	if b.personalEndpoint != "" && !auth.IsBot && !auth.Unattended {
+		_, personal, err = b.client.ListTools(ctx, b.personalEndpoint, b.personalHeaders(auth))
+		if err != nil {
+			return ToolCatalog{}, classifyMCPError(err)
+		}
+	}
+	return buildCombinedToolCatalog(tools, personal, policy, b.deferThreshold, reserved...), nil
 }
 
-func buildToolCatalog(tools []mcp.Tool, policy ToolPolicy, threshold int) ToolCatalog {
-	var catalog ToolCatalog
-	tools = append([]mcp.Tool(nil), tools...)
+func buildCombinedToolCatalog(gatewayTools, personalTools []mcp.Tool, policy ToolPolicy, threshold int, reserved ...string) ToolCatalog {
+	type sourcedTool struct {
+		mcp.Tool
+		personal bool
+	}
+	var tools []sourcedTool
+	for _, tool := range gatewayTools {
+		tools = append(tools, sourcedTool{Tool: tool})
+	}
+	for _, tool := range personalTools {
+		tools = append(tools, sourcedTool{Tool: tool, personal: true})
+	}
 	sort.SliceStable(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	var catalog ToolCatalog
 	used := map[string]bool{
 		"search_tools": true, "call_tool": true, "ask_user": true, "spawn_subagent": true,
 		"steer_subagent": true, "cancel_subagent": true, "bash": true, "read_file": true,
-		"write_file": true, "edit_file": true, "list_files": true, "search_files": true, "upload_file": true,
+		"write_file": true, "edit_file": true, "list_files": true, "search_files": true, "upload_file": true, "stage_attachment": true,
+	}
+	for _, name := range reserved {
+		used[name] = true
 	}
 	deferred := 0
-	seen := make(map[string]bool)
+	type toolKey struct {
+		name     string
+		personal bool
+	}
+	seen := make(map[toolKey]bool)
 	for _, tool := range tools {
-		if tool.Name == "" || seen[tool.Name] {
+		key := toolKey{tool.Name, tool.personal}
+		if tool.Name == "" || seen[key] {
 			continue
 		}
-		seen[tool.Name] = true
-		server, raw := gatewayToolParts(tool)
+		seen[key] = true
+		server, raw := gatewayToolParts(tool.Tool)
 		_, integrationScoped := tool.Annotations["guildIntegration"].(string)
 		_, rawAnnotated := tool.Annotations["guildTool"].(string)
 		if !policy.Allows(server, raw) {
@@ -165,7 +227,11 @@ func buildToolCatalog(tools []mcp.Tool, policy ToolPolicy, threshold int) ToolCa
 		}
 		name := sanitizeToolName(tool.Name)
 		if used[name] {
-			name = sanitizeToolName("guild-gateway__" + tool.Name)
+			source := "guild-gateway"
+			if tool.personal {
+				source = "personal"
+			}
+			name = sanitizeToolName(source + "__" + tool.Name)
 		}
 		base := name
 		for i := 2; used[name]; i++ {
@@ -173,12 +239,12 @@ func buildToolCatalog(tools []mcp.Tool, policy ToolPolicy, threshold int) ToolCa
 			name = base[:min(len(base), maxToolNameLen-len(suffix))] + suffix
 		}
 		used[name] = true
-		eager := server == "guild-tools" || server == "guild-machine"
+		eager := !tool.personal && (server == "guild-tools" || server == "guild-machine")
 		if !eager {
 			deferred++
 		}
 		requiresApproval := policy.RequiresApproval(server, raw)
-		for _, annotation := range []string{"guildAlwaysAsk", "requireApproval", "requires_approval", "require_approval"} {
+		for _, annotation := range []string{"guildAlwaysAsk", "always_ask", "requireApproval", "requires_approval", "require_approval"} {
 			value, _ := tool.Annotations[annotation].(bool)
 			requiresApproval = requiresApproval || value
 		}
@@ -190,8 +256,8 @@ func buildToolCatalog(tools []mcp.Tool, policy ToolPolicy, threshold int) ToolCa
 		catalog.Routes = append(catalog.Routes, MCPToolRoute{
 			ExposedName: name, RawToolName: raw, ServerName: server, GatewayName: tool.Name,
 			Eager: eager, RequiresApproval: requiresApproval, Class: class,
-			IntegrationScoped: integrationScoped && rawAnnotated,
-			Def:               ToolDef{Name: name, Description: tool.Description, InputSchema: schema},
+			Personal: tool.personal, IntegrationScoped: !tool.personal && integrationScoped && rawAnnotated,
+			Def: ToolDef{Name: name, Description: tool.Description, InputSchema: schema},
 		})
 	}
 	catalog.Deferred = threshold > 0 && deferred > threshold
@@ -404,11 +470,17 @@ func (b *MCPBridge) Execute(ctx context.Context, call PreparedToolCall, auth Cal
 		return ToolResult{}, &PermanentError{errors.New("MCP tool requires approval")}
 	}
 	endpoint, name := b.endpoint, route.GatewayName
-	if route.IntegrationScoped {
+	headers := mcpHeaders(auth, opts.Traceparent)
+	if route.Personal {
+		if auth.IsBot || auth.Unattended || b.personalEndpoint == "" {
+			return ToolResult{}, &PermanentError{errors.New("personal MCP is unavailable")}
+		}
+		endpoint, headers = b.personalEndpoint, b.personalHeaders(auth)
+	} else if route.IntegrationScoped {
 		// Pin the discovered integration even if the global advertised name changes.
 		endpoint, name = endpoint+"/"+url.PathEscape(route.ServerName), route.RawToolName
 	}
-	result, err := b.client.CallTool(ctx, endpoint, mcpHeaders(auth, opts.Traceparent), name, call.Arguments)
+	result, err := b.client.CallTool(ctx, endpoint, headers, name, call.Arguments)
 	if err != nil {
 		return ToolResult{}, classifyMCPError(err)
 	}

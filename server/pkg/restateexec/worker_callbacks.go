@@ -18,6 +18,8 @@ const (
 	GuildToolPath         = "/internal/guild-tool"
 	GuildToolApprovalPath = "/internal/guild-tool-approval"
 	GuildToolsPath        = "/internal/guild-tool-definitions"
+	PromptSectionsPath    = "/internal/worker/prompt-sections"
+	PersonalMCPPath       = "/internal/worker/personal-mcp"
 	TurnEndedPath         = "/internal/turn-ended"
 )
 
@@ -32,6 +34,16 @@ type TurnEndedRequest struct {
 }
 
 type WorkerCallbacks struct{ URL, InternalKey string }
+
+func (c WorkerCallbacks) Sections(ctx context.Context, turn SubmitRequest) (agentloop.PromptSections, error) {
+	var sections agentloop.PromptSections
+	err := postInternal(ctx, c.URL+PromptSectionsPath, c.InternalKey, turn, &sections)
+	return sections, err
+}
+
+func (c WorkerCallbacks) WithPersonalMCP(bridge *agentloop.MCPBridge) *agentloop.MCPBridge {
+	return bridge.WithPersonalMCP(c.URL+PersonalMCPPath, c.InternalKey)
+}
 
 type MachineCallbacks struct{ WorkerCallbacks }
 

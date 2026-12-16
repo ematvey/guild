@@ -43,12 +43,15 @@ func (d Deps) auth(ctx context.Context, in SubmitRequest, settings TurnSettings)
 			return agentloop.CallerAuth{}, err
 		}
 	}
+	if p := in.Principal; p != nil && (p.IsBot || p.Role == "bot" || p.PrincipalKind == "bot" || p.PrincipalKind == "workload") {
+		identity.IsBot = true
+	}
 	identity.ToolAllowlist = settings.Policy.ToolAllowlist
 	identity.ToolDenylist = settings.Policy.ToolDenylist
 	if in.ProfileID != nil {
 		identity.ProfileID = *in.ProfileID
 	}
-	return agentloop.CallerAuth{CallerIdentity: identity, InternalKey: d.GatewayKey, RunID: in.MessageID}, nil
+	return agentloop.CallerAuth{CallerIdentity: identity, InternalKey: d.GatewayKey, RunID: in.MessageID, Unattended: in.Unattended}, nil
 }
 
 func (w *TurnWorkflow) ResolveApproval(ctx restate.WorkflowSharedContext, in ApprovalDecision) error {
@@ -290,7 +293,11 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			if err != nil {
 				return agentloop.ToolCatalog{}, err
 			}
-			result, err := w.deps.MCP.Discover(rc, auth, settings.Policy, "")
+			reserved := make([]string, 0, len(settings.Tools))
+			for _, tool := range settings.Tools {
+				reserved = append(reserved, tool.Name)
+			}
+			result, err := w.deps.MCP.Discover(rc, auth, settings.Policy, "", reserved...)
 			return result, terminal(err)
 		}, restate.WithName("discover-mcp-tools"), restate.WithMaxRetryAttempts(3))
 		if err != nil {
@@ -301,7 +308,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 	result.Occupancy.ContextLimit = settings.ContextLimit
 	result.Occupancy.Model = settings.Model
 	stop := restate.Promise[bool](ctx, "stop")
-	for step := 1; step <= w.cfg.MaxSteps; step++ {
+	for step := 1; w.cfg.MaxSteps <= 0 || step <= w.cfg.MaxSteps; step++ {
 		drain, drainErr := restate.Object[DrainResult](ctx, chatService, in.ChatID, "DrainSteers").Request(in.MessageID)
 		if drainErr != nil {
 			return false, drainErr
@@ -311,7 +318,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return false, nil
 		}
 		result.Messages = appendSteers(result.Messages, drain.Steers)
-		if agentloop.ShouldCompact(result.Occupancy) {
+		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 			w.phase(ctx, in, "compacting")
 			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactProactive); err != nil {
 				return false, err
@@ -406,7 +413,12 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	if w.deps.Sandbox != nil {
 		tools = append(tools, sandboxTools...)
 	}
-	tools = slices.DeleteFunc(tools, func(tool agentloop.ToolDef) bool { return !settings.Policy.Allows("", tool.Name) })
+	tools = slices.DeleteFunc(tools, func(tool agentloop.ToolDef) bool {
+		if isBuiltinTool(tool.Name) {
+			return in.ChildToolPolicy != nil && !in.ChildToolPolicy.Allows("", tool.Name)
+		}
+		return !settings.Policy.Allows(localMCPServer(tool.Name), tool.Name)
+	})
 	tools = append(tools, catalog.ToolDefs()...)
 	req := agentloop.LLMStepRequest{ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Model: settings.Model, Protocol: settings.Protocol, Messages: messages, Tools: tools, MaxOutputTokens: settings.MaxOutputTokens}
 	return restate.Run(ctx, func(rc restate.RunContext) (modelStep, error) {

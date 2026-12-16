@@ -40,9 +40,6 @@ func (c Config) defaults() Config {
 	if c.RoutineTimeout <= 0 {
 		c.RoutineTimeout = 15 * time.Minute
 	}
-	if c.MaxSteps <= 0 {
-		c.MaxSteps = 64
-	}
 	return c
 }
 
@@ -64,10 +61,14 @@ type SubmitRequest struct {
 	ParentChatID         string                 `json:"parent_chat_id,omitempty"`
 	SubagentID           string                 `json:"subagent_id,omitempty"`
 	Principal            *runtime.PrincipalInfo `json:"principal,omitempty"`
+	ParentResume         *SubmitRequest         `json:"parent_resume,omitempty"`
 	ParentUnattended     bool                   `json:"parent_unattended,omitempty"`
 	ApprovalChatID       string                 `json:"approval_chat_id,omitempty"`
 	SubagentApprovalMode string                 `json:"subagent_approval_mode,omitempty"`
 	TimeoutSeconds       int                    `json:"timeout_seconds,omitempty"`
+	ModelOverride        string                 `json:"model_override,omitempty"`
+	ParentToolPolicy     *agentloop.ToolPolicy  `json:"parent_tool_policy,omitempty"`
+	ChildToolPolicy      *agentloop.ToolPolicy  `json:"child_tool_policy,omitempty"`
 	Depth                int                    `json:"depth,omitempty"`
 }
 
@@ -99,6 +100,7 @@ type ChatState struct {
 	ActiveTurnID       string                     `json:"active_turn_id"`
 	ActiveInvocationID string                     `json:"active_invocation_id"`
 	Active             SubmitRequest              `json:"active"`
+	StopReason         string                     `json:"stop_reason,omitempty"`
 	StoppingTurnID     string                     `json:"stopping_turn_id"`
 	Compacting         bool                       `json:"compacting"`
 	Queue              []SubmitRequest            `json:"queue"`
@@ -229,7 +231,13 @@ type HookStore interface {
 	Hooks(context.Context, SubmitRequest) (agentloop.HooksConfig, error)
 }
 
+type subagentTarget struct {
+	ChatID string
+	TurnID string
+}
+
 type SubagentStore interface {
+	ChildTarget(context.Context, SubmitRequest, string) (subagentTarget, error)
 	ReserveChild(context.Context, TurnInput, agentloop.ToolCall, string) (SubmitRequest, bool, error)
 	DeliverChild(context.Context, string) error
 }

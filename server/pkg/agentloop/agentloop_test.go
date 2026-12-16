@@ -312,7 +312,7 @@ func TestCompactionAndColdHydration(t *testing.T) {
 	req.Occupancy.Tokens = 100
 	req.Occupancy.ContextLimit = 5000
 	out, err = Compact(context.Background(), req, nil)
-	if err != nil || out.Compacted || len(out.Messages) != 2 || !ShouldCompact(ContextOccupancy{Tokens: 850, ContextLimit: 1000}) {
+	if err != nil || out.Compacted || len(out.Messages) != 2 || !ShouldCompact(ContextOccupancy{Tokens: 850, ContextLimit: 1000}, nil) {
 		t.Fatalf("proactive threshold: %+v %v", out, err)
 	}
 }
@@ -555,5 +555,79 @@ func TestValidateSchemaPrefixItemsWithItemsFalse(t *testing.T) {
 	}
 	if err := validateJSONSchema(schema, map[string]any{"point": []any{float64(1), float64(2), float64(3)}}); err == nil {
 		t.Fatal("expected extra element beyond prefixItems to be rejected when items=false")
+	}
+}
+
+func TestMCPBridgeDefaultDeferral(t *testing.T) {
+	var count atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/list":
+			var tools []mcp.Tool
+			for i := range count.Load() {
+				tools = append(tools, mcp.Tool{Name: fmt.Sprintf("fixture__tool_%d", i)})
+			}
+			result = map[string]any{"tools": tools}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		threshold, count, definitions int
+		deferred                      bool
+	}{
+		{0, 24, 24, false},
+		{0, 25, 2, true},
+		{-1, 25, 25, false},
+		{2, 3, 2, true},
+	} {
+		count.Store(int32(tc.count))
+		catalog, err := NewMCPBridge(server.URL, nil, tc.threshold).Discover(t.Context(), CallerAuth{}, ToolPolicy{}, "")
+		if err != nil || catalog.Deferred != tc.deferred || len(catalog.ToolDefs()) != tc.definitions {
+			t.Fatalf("threshold %d with %d tools: got %d definitions, deferred=%v, err=%v", tc.threshold, tc.count, len(catalog.ToolDefs()), catalog.Deferred, err)
+		}
+		if tc.deferred && (catalog.ToolDefs()[0].Name != "search_tools" || catalog.ToolDefs()[1].Name != "call_tool") {
+			t.Fatalf("unexpected deferred tool definitions: %v", catalog.ToolDefs())
+		}
+	}
+}
+
+func TestPersonalMCPCatalogPolicy(t *testing.T) {
+	tool := func(name string, alwaysAsk bool) mcp.Tool {
+		return mcp.Tool{
+			Name: "docs__private__" + name,
+			Annotations: map[string]any{
+				"guildIntegration": "docs__private", "guildTool": name, "always_ask": alwaysAsk,
+			},
+		}
+	}
+	policy := ToolPolicy{Mode: "selected", Integrations: []string{"docs__private"},
+		ToolAllowlist: []string{"docs__private/*"}, ToolDenylist: []string{"docs__private/delete"}}
+	catalog := buildCombinedToolCatalog(nil, []mcp.Tool{tool("read", true), tool("delete", false)}, policy, 24)
+	if len(catalog.Routes) != 1 {
+		t.Fatalf("unexpected personal routes: %+v", catalog.Routes)
+	}
+	call, err := catalog.Prepare(ToolCall{Name: "docs__private__read", Arguments: "{}"})
+	if err != nil || !call.Route.Personal || !call.Route.RequiresApproval || call.Route.IntegrationScoped {
+		t.Fatalf("unexpected personal route: %+v, %v", call, err)
+	}
+	bridge := NewMCPBridge("https://gateway.example.test", nil, 0).WithPersonalMCP("https://guild.example.test/internal/worker/personal-mcp", "fixture")
+	if _, err := bridge.Execute(t.Context(), call, CallerAuth{}, ToolExecutionOptions{}); err == nil || !strings.Contains(err.Error(), "requires approval") {
+		t.Fatalf("unapproved personal tool call returned %v", err)
 	}
 }
