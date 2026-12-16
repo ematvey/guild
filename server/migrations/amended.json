@@ -18,8 +18,15 @@
       "88998d23f20e32f899e3a533b69d226c964c700fe00e5328aa58c4a8e848c541",
       "d01ecdcd0f7733058a2520513fed386098f7655819b9781b64b5f331e6ef4f94",
       "2d0fcb5e069634c3fd3f9111ae4ecc504a71a7fb4235c3f055c2b7b9f9a3616e",
-      "f1873d99b75535615c7099ccc432613f32ede868d75068ee4bb9174e17bc8a12"
+      "f1873d99b75535615c7099ccc432613f32ede868d75068ee4bb9174e17bc8a12",
+      "4340ed210c7fc455f6af235bb4a617d9b48c8178f2d9ef57be1f6617f8dc7ed2"
     ],
-    "reason": "The title timestamp pattern accepts optional fractional seconds, and agent_threads routine links set the parent chat."
+    "reason": "The title timestamp pattern accepts optional fractional seconds, agent_threads routine links set the parent chat, and a title suffix alone does not hide a chat without a routine run or routine thread."
+  },
+  "0174_repair_legacy_routine_chat_links": {
+    "replaces": [
+      "2e6d0518976472460f6f7239b8c288ee406e86e045e561f28d057519bb1bf893"
+    ],
+    "reason": "A title suffix alone does not hide a chat without a routine run or routine thread."
   }
 }
