@@ -544,8 +544,8 @@ type MemberAuthInput struct {
 	Enabled       bool               `json:"enabled"`
 	Method        string             `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
 	URLOverride   string             `json:"url_override"`
-	Ceiling       string             `json:"ceiling"`        // "read" | "write" | "admin"
-	AudienceMode  string             `json:"audience_mode"`  // "org" | "roles" | "admins"
+	Ceiling       string             `json:"ceiling"`       // "read" | "write" | "admin"
+	AudienceMode  string             `json:"audience_mode"` // "org" | "roles" | "admins"
 	AllowedRoles  []string           `json:"allowed_roles"`
 	OAuthConfig   *OAuthClientConfig `json:"oauth_config,omitempty"`
 	TokenHeader   string             `json:"token_header,omitempty"`
@@ -561,8 +561,8 @@ type UpsertSharedConnectionInput struct {
 	Priority        *int              `json:"priority"`
 	Enabled         *bool             `json:"enabled"`
 	URLOverride     string            `json:"url_override"`
-	Ceiling         string            `json:"ceiling"`        // "read" | "write" | "admin"
-	AudienceMode    string            `json:"audience_mode"`  // "org" | "roles" | "admins"
+	Ceiling         string            `json:"ceiling"`       // "read" | "write" | "admin"
+	AudienceMode    string            `json:"audience_mode"` // "org" | "roles" | "admins"
 	AllowedRoles    []string          `json:"allowed_roles"`
 	AllowAutonomous bool              `json:"allow_autonomous"`
 	ToolOverrides   map[string]bool   `json:"tool_overrides"`
@@ -1599,31 +1599,138 @@ func (s *Store) BuildMemberConnectionsSummary(ctx context.Context, orgID, userID
 	})
 }
 
+func evaluateMemberConnectionView(
+	it *IntegrationRow,
+	evalCaller *CallerIdentity,
+	conns map[string]MemberConnectionRow,
+	prefix string,
+) (view MemberConnectionView, tools []MemberConnectionTool, connectionSource string, qualified bool) {
+	if it == nil || !it.Enabled {
+		return view, nil, "", false
+	}
+
+	mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, evalCaller, prefix)
+	sharedQual := false
+	bestSharedCeil := ""
+	for i := range it.SharedConnections {
+		sc := &it.SharedConnections[i]
+		if !sc.Enabled {
+			continue
+		}
+		sq, scCeil, _, sAdminOvr := EvaluateSharedConnection(it, sc, evalCaller, prefix)
+		if sq {
+			sharedQual = true
+			eff := scCeil
+			if sAdminOvr {
+				eff = "admin"
+			}
+			if bestSharedCeil == "" || classRank(eff) > classRank(bestSharedCeil) {
+				bestSharedCeil = eff
+			}
+		}
+	}
+
+	if !mQual && !sharedQual {
+		return view, nil, "", false
+	}
+
+	bestCeiling := bestSharedCeil
+	if mQual {
+		eff := mCeil
+		if mAdminOvr {
+			eff = "admin"
+		}
+		if bestCeiling == "" || classRank(eff) > classRank(bestCeiling) {
+			bestCeiling = eff
+		}
+	}
+	if bestCeiling == "" {
+		bestCeiling = "read"
+	}
+
+	// Evaluate enabled tools reachable on the member's single winning connection
+	// (or personal once connected if member qualifies for Member Auth).
+	var actualMC *MemberConnectionRow
+	if row, ok := conns[it.Name]; ok && row.Status != "disconnected" {
+		cp := row
+		actualMC = &cp
+	}
+	evalMC := actualMC
+	if mQual && (evalMC == nil || evalMC.Status != "connected") {
+		evalMC = &MemberConnectionRow{Status: "connected"}
+	}
+	win := SelectWinningConnection(it, evalCaller, evalMC, prefix)
+	evalTools := winningConnectionToolsForEval(it, win, evalMC)
+	tools = make([]MemberConnectionTool, 0, len(evalTools))
+	for _, dt := range evalTools {
+		res := ResolveToolForWinner(it, win, dt)
+		if res.Allowed {
+			tools = append(tools, MemberConnectionTool{
+				Name:        dt.Name,
+				Description: dt.Description,
+				Class:       res.ToolClass,
+				AlwaysAsk:   res.AlwaysAsk,
+			})
+		}
+	}
+	sort.Slice(tools, func(i, j int) bool {
+		return tools[i].Name < tools[j].Name
+	})
+
+	required, reqTeams := RequiredTeamsForMember(it, evalCaller.Teams)
+	catEntry, _ := LookupCatalog(it.Kind)
+
+	view = MemberConnectionView{
+		Integration:   it.Name,
+		Kind:          it.Kind,
+		Label:         it.Label,
+		IconURL:       catEntry.IconURL,
+		Description:   catEntry.ShortDescription,
+		Ceiling:       bestCeiling,
+		ToolCount:     len(tools),
+		RequiredTeams: reqTeams,
+	}
+
+	if mQual && integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
+		view.Mode = "per_user_oauth"
+		view.AuthMethod = normalizeMemberAuthMethod(it.MemberAuth.Method)
+		view.Required = required
+		staticReq := view.AuthMethod == "oauth_static" || it.MemberAuth.OAuthConfig.StaticOAuthRequired
+		view.StaticOAuthRequired = staticReq
+		view.OAuthConfigured = view.AuthMethod == "personal_token" || !staticReq || it.MemberAuth.OAuthConfig.ClientID != ""
+		connectionSource = "personal"
+		if mc, ok := conns[it.Name]; ok && mc.Status != "disconnected" {
+			view.Status = mc.Status
+			view.AccountLabel = mc.AccountLabel
+			view.LastError = mc.LastError
+			view.ConnectedAt = mc.ConnectedAt
+		} else {
+			view.Status = "not_connected"
+		}
+	} else {
+		view.Mode = "shared"
+		view.AuthMethod = "shared"
+		view.Required = false
+		view.RequiredTeams = nil
+		view.Status = "org_managed"
+		view.OAuthConfigured = true
+		connectionSource = win.ConnectionLabel
+		if connectionSource == "" {
+			connectionSource = "shared"
+		}
+	}
+
+	return view, tools, connectionSource, true
+}
+
 // BuildMemberConnectionsSummaryForCaller builds the live Onboarding & Connections summary for a verified CallerIdentity.
 func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, caller *CallerIdentity) (*MemberConnectionsSummary, error) {
 	if caller == nil || caller.OrgID == "" {
 		return &MemberConnectionsSummary{Connections: []MemberConnectionView{}}, nil
 	}
-	teams := caller.Teams
-	if teams == nil && caller.UserID != "" {
-		var err error
-		teams, err = s.MemberTeams(ctx, caller.OrgID, caller.UserID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	roles := caller.Roles
-	if roles == nil && caller.UserID != "" {
-		roles, _ = s.MemberOIDCRoles(ctx, caller.OrgID, caller.UserID)
-	}
-	evalCaller := &CallerIdentity{
-		OrgID:  caller.OrgID,
-		UserID: caller.UserID,
-		Email:  caller.Email,
-		Role:   caller.Role,
-		Teams:  teams,
-		Roles:  roles,
-		IsBot:  caller.IsBot,
+	evalCaller, err := s.enrichCallerForEval(ctx, caller)
+	if err != nil {
+		return nil, err
 	}
 
 	// Read committed integration & member connection state directly from Postgres
@@ -1649,115 +1756,13 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 		Connections: make([]MemberConnectionView, 0, len(integrationRows)),
 	}
 	for idx := range integrationRows {
-		it := &integrationRows[idx]
-		if !it.Enabled {
+		view, _, _, ok := evaluateMemberConnectionView(&integrationRows[idx], evalCaller, conns, prefix)
+		if !ok {
 			continue
 		}
-
-		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, evalCaller, prefix)
-		sharedQual := false
-		bestSharedCeil := ""
-		for i := range it.SharedConnections {
-			sc := &it.SharedConnections[i]
-			if !sc.Enabled {
-				continue
-			}
-			sq, scCeil, _, sAdminOvr := EvaluateSharedConnection(it, sc, evalCaller, prefix)
-			if sq {
-				sharedQual = true
-				eff := scCeil
-				if sAdminOvr {
-					eff = "admin"
-				}
-				if bestSharedCeil == "" || classRank(eff) > classRank(bestSharedCeil) {
-					bestSharedCeil = eff
-				}
-			}
+		if view.Required && view.Status != "connected" {
+			summary.RequiredMissingCount++
 		}
-
-		if !mQual && !sharedQual {
-			continue
-		}
-
-		bestCeiling := bestSharedCeil
-		if mQual {
-			eff := mCeil
-			if mAdminOvr {
-				eff = "admin"
-			}
-			if bestCeiling == "" || classRank(eff) > classRank(bestCeiling) {
-				bestCeiling = eff
-			}
-		}
-		if bestCeiling == "" {
-			bestCeiling = "read"
-		}
-
-		// Count enabled tools reachable on the member's single winning connection
-		// (or personal once connected if member qualifies for Member Auth).
-		var actualMC *MemberConnectionRow
-		if row, ok := conns[it.Name]; ok && row.Status != "disconnected" {
-			cp := row
-			actualMC = &cp
-		}
-		evalMC := actualMC
-		if mQual && (evalMC == nil || evalMC.Status != "connected") {
-			evalMC = &MemberConnectionRow{Status: "connected"}
-		}
-		win := SelectWinningConnection(it, evalCaller, evalMC, prefix)
-		evalTools := winningConnectionToolsForEval(it, win, evalMC)
-		toolCount := 0
-		for _, dt := range evalTools {
-			res := ResolveToolForWinner(it, win, dt)
-			if res.Allowed {
-				toolCount++
-			}
-		}
-
-		required, reqTeams := RequiredTeamsForMember(it, teams)
-		catEntry, _ := LookupCatalog(it.Kind)
-
-		view := MemberConnectionView{
-			Integration:   it.Name,
-			Kind:          it.Kind,
-			Label:         it.Label,
-			IconURL:       catEntry.IconURL,
-			Description:   catEntry.ShortDescription,
-			Ceiling:       bestCeiling,
-			ToolCount:     toolCount,
-			RequiredTeams: reqTeams,
-		}
-
-		if mQual && integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
-			view.Mode = "per_user_oauth"
-			view.AuthMethod = normalizeMemberAuthMethod(it.MemberAuth.Method)
-			view.Required = required
-			staticReq := view.AuthMethod == "oauth_static" || it.MemberAuth.OAuthConfig.StaticOAuthRequired
-			view.StaticOAuthRequired = staticReq
-			view.OAuthConfigured = view.AuthMethod == "personal_token" || !staticReq || it.MemberAuth.OAuthConfig.ClientID != ""
-			if mc, ok := conns[it.Name]; ok && mc.Status != "disconnected" {
-				view.Status = mc.Status
-				view.AccountLabel = mc.AccountLabel
-				view.LastError = mc.LastError
-				view.ConnectedAt = mc.ConnectedAt
-				if mc.Status == "connected" && len(mc.DiscoveredTools) > 0 {
-					view.ToolCount = len(mc.DiscoveredTools)
-				}
-			} else {
-				view.Status = "not_connected"
-			}
-			if required && view.Status != "connected" {
-				summary.RequiredMissingCount++
-			}
-		} else {
-			view.Mode = "shared"
-			view.AuthMethod = "shared"
-			view.Required = false
-			view.RequiredTeams = nil
-			view.Status = "org_managed"
-			view.OAuthConfigured = true
-		}
-
 		summary.Connections = append(summary.Connections, view)
 	}
 
@@ -1783,6 +1788,67 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 		return strings.ToLower(a.Label) < strings.ToLower(b.Label)
 	})
 	return summary, nil
+}
+
+// BuildMemberConnectionDetailForCaller returns one connection's metadata and resolved tool list for a Member.
+func (s *Store) BuildMemberConnectionDetailForCaller(ctx context.Context, caller *CallerIdentity, slug string) (*MemberConnectionDetail, error) {
+	if caller == nil || caller.OrgID == "" || strings.TrimSpace(slug) == "" {
+		return nil, nil
+	}
+	evalCaller, err := s.enrichCallerForEval(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	it, err := s.GetIntegration(ctx, caller.OrgID, slug)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil || !it.Enabled {
+		return nil, nil
+	}
+	conns := map[string]MemberConnectionRow{}
+	if caller.UserID != "" {
+		mc, err := s.GetMemberConnection(ctx, caller.OrgID, caller.UserID, slug)
+		if err != nil {
+			return nil, err
+		}
+		if mc != nil {
+			conns[it.Name] = *mc
+		}
+	}
+	view, tools, connectionSource, ok := evaluateMemberConnectionView(it, evalCaller, conns, s.RolePrefix())
+	if !ok {
+		return nil, nil
+	}
+	return &MemberConnectionDetail{
+		MemberConnectionView: view,
+		ConnectionSource:     connectionSource,
+		Tools:                tools,
+	}, nil
+}
+
+func (s *Store) enrichCallerForEval(ctx context.Context, caller *CallerIdentity) (*CallerIdentity, error) {
+	teams := caller.Teams
+	if teams == nil && caller.UserID != "" {
+		var err error
+		teams, err = s.MemberTeams(ctx, caller.OrgID, caller.UserID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	roles := caller.Roles
+	if roles == nil && caller.UserID != "" {
+		roles, _ = s.MemberOIDCRoles(ctx, caller.OrgID, caller.UserID)
+	}
+	return &CallerIdentity{
+		OrgID:  caller.OrgID,
+		UserID: caller.UserID,
+		Email:  caller.Email,
+		Role:   caller.Role,
+		Teams:  teams,
+		Roles:  roles,
+		IsBot:  caller.IsBot,
+	}, nil
 }
 
 // ComputeAccessMatrix returns the full Member -> Tools visibility matrix for Control Center.
@@ -3319,20 +3385,20 @@ func (s *Store) ResolveActorBinding(ctx context.Context, actorUID string) (*Call
 	}
 
 	var (
-		orgID          string
-		userID         string
-		principalKind  string
-		email          string
-		bindingRole    string
-		userRole       string
-		bindingRoles   []string
-		userRoles      []string
-		userActive     bool
-		chatID         string
-		subagentRunID  string
-		profileID      string
-		toolAllowlist  []string
-		toolDenylist   []string
+		orgID         string
+		userID        string
+		principalKind string
+		email         string
+		bindingRole   string
+		userRole      string
+		bindingRoles  []string
+		userRoles     []string
+		userActive    bool
+		chatID        string
+		subagentRunID string
+		profileID     string
+		toolAllowlist []string
+		toolDenylist  []string
 	)
 	err := s.pool.QueryRow(ctx, `
 		SELECT b.org_id::text,

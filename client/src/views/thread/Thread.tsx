@@ -192,7 +192,7 @@ function ThreadView(props: ThreadProps) {
   const backToProjects = useCallback(() => pushRoute({ ...CHAT_ROOT, tab: "chats", projectsPage: true }), [pushRoute]);
   const openConnections = useCallback(() => {
     if (isMobile) setOpen(false);
-    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true });
+    pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true, connectionDetail: null });
   }, [isMobile, pushRoute]);
   const openChat = useCallback(
     (id: string) => {
@@ -273,7 +273,10 @@ function ThreadView(props: ThreadProps) {
     </RoutePage>
   ) : route.connectionsPage ? (
     <RoutePage title="Connections" onOpenDrawer={openDrawerFromContent}>
-      <ConnectionsPage />
+      <ConnectionsPage
+        selectedDetail={route.connectionDetail ?? null}
+        onSelectDetail={(detail) => pushRoute({ connectionsPage: true, connectionDetail: detail })}
+      />
     </RoutePage>
   ) : projectsDestination ? (
     <RoutePage title="Projects" onOpenDrawer={openDrawerFromContent}>

@@ -592,6 +592,20 @@ export interface MemberConnection {
   oauth_configured: boolean;
 }
 
+/** One tool reachable by the signed-in Member on a connection. */
+export interface MemberConnectionTool {
+  name: string;
+  description?: string;
+  class: string;
+  always_ask?: boolean;
+}
+
+/** Detailed Member-facing connection view including its resolved tools. */
+export interface MemberConnectionDetail extends MemberConnection {
+  connection_source?: string;
+  tools: MemberConnectionTool[];
+}
+
 /** Redacted member-facing Execution Profile available in Work pickers. */
 export interface WorkProfile {
   id: string;
