@@ -152,7 +152,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       c.machine_id, c.machine_label, c.generating,
 		       c.project_id::text, p.name, pm.label,
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
-		       c.pinned_at IS NOT NULL, c.pin_rank,
+		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
 		       c.type,
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at),
@@ -170,12 +170,13 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 
 	var r ChatRow
 	var createdAt, lastActivity time.Time
+	var pinnedAt *time.Time
 	var unread bool
 	err := s.pool.QueryRow(ctx, query, chatID, orgID, viewerUserID).Scan(
 		&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
 		&r.MachineID, &r.MachineLabel, &r.Generating,
 		&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
-		&r.Archived, &r.Deleted, &r.Pinned, &r.PinRank,
+		&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
 		&r.KagentAgent, &r.KagentSessionID, &r.Type,
 		&lastActivity, &unread, &r.Blocked,
 	)
@@ -187,6 +188,10 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 	}
 	r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 	r.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
+	if pinnedAt != nil {
+		s := pinnedAt.UTC().Format(time.RFC3339Nano)
+		r.PinnedAt = &s
+	}
 	r.Unread = unread && !r.Generating
 	r.Working = r.Generating
 	if r.MachineID != nil && *r.MachineID != "" && s.online != nil {
@@ -206,7 +211,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       c.machine_id, c.machine_label, c.generating,
 		       c.project_id::text, p.name, pm.label,
 		       c.archived_at IS NOT NULL, c.deleted_at IS NOT NULL,
-		       c.pinned_at IS NOT NULL, c.pin_rank,
+		       c.pinned_at, c.pin_rank,
 		       c.kagent_agent, c.kagent_session_id,
 		       c.type,
 		       COALESCE((SELECT MAX(e.created_at) FROM thread_events e WHERE e.chat_id = c.id), c.created_at) AS last_activity,
@@ -237,12 +242,13 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 	for rows.Next() {
 		var r ChatRow
 		var createdAt, lastActivity time.Time
+		var pinnedAt *time.Time
 		var unread bool
 		if err := rows.Scan(
 			&r.ID, &r.OrgID, &r.UserID, &r.Title, &createdAt,
 			&r.MachineID, &r.MachineLabel, &r.Generating,
 			&r.ProjectID, &r.ProjectName, &r.ProjectMachineLabel,
-			&r.Archived, &r.Deleted, &r.Pinned, &r.PinRank,
+			&r.Archived, &r.Deleted, &pinnedAt, &r.PinRank,
 			&r.KagentAgent, &r.KagentSessionID, &r.Type,
 			&lastActivity, &unread, &r.Blocked,
 		); err != nil {
@@ -250,6 +256,10 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		}
 		r.CreatedAt = createdAt.UTC().Format(time.RFC3339Nano)
 		r.LastActivityAt = lastActivity.UTC().Format(time.RFC3339Nano)
+		if pinnedAt != nil {
+			s := pinnedAt.UTC().Format(time.RFC3339Nano)
+			r.PinnedAt = &s
+		}
 		r.Unread = unread && !r.Generating
 		r.Working = r.Generating
 		if r.MachineID != nil && *r.MachineID != "" && s.online != nil {
