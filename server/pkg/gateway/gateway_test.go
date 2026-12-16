@@ -417,13 +417,13 @@ func TestGatewayEndToEnd(t *testing.T) {
 	}
 	var oauthNonceCookie *http.Cookie
 	for _, c := range startResp.Cookies() {
-		if c.Name == gateway.OAuthBrowserNonceCookie {
+		if gateway.IsOAuthBrowserNonceCookie(c.Name) {
 			oauthNonceCookie = c
 		}
 	}
 	startResp.Body.Close()
-	if oauthNonceCookie == nil || oauthNonceCookie.Value == "" || !oauthNonceCookie.HttpOnly {
-		t.Fatalf("expected HttpOnly %s cookie from oauth/start, got %+v", gateway.OAuthBrowserNonceCookie, oauthNonceCookie)
+	if oauthNonceCookie == nil || oauthNonceCookie.Value == "" || !oauthNonceCookie.HttpOnly || oauthNonceCookie.Name != gateway.OAuthBrowserNonceCookieName(oauthNonceCookie.Value) {
+		t.Fatalf("expected HttpOnly flow-scoped %s* cookie from oauth/start, got %+v", gateway.OAuthBrowserNonceCookiePrefix, oauthNonceCookie)
 	}
 	parsedAuthURL, err := url.Parse(startOut.AuthorizeURL)
 	if err != nil {
@@ -460,7 +460,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("expected browser start page using the Guild session, got status=%d body=%q", startPageResp.StatusCode, string(startPageBody))
 	}
 	for _, c := range startPageResp.Cookies() {
-		if c.Name == gateway.OAuthBrowserNonceCookie {
+		if gateway.IsOAuthBrowserNonceCookie(c.Name) {
 			t.Fatalf("browser start page must not set nonce cookie before code confirmation: %+v", c)
 		}
 	}
@@ -483,7 +483,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("expected 400 for wrong user code, got %d", wrongCodeResp.StatusCode)
 	}
 	for _, c := range wrongCodeResp.Cookies() {
-		if c.Name == gateway.OAuthBrowserNonceCookie {
+		if gateway.IsOAuthBrowserNonceCookie(c.Name) {
 			t.Fatalf("wrong user code must not set nonce cookie: %+v", c)
 		}
 	}
@@ -491,7 +491,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 	startBrowserResp := postStart(startOut.UserCode)
 	var browserNonceCookie *http.Cookie
 	for _, c := range startBrowserResp.Cookies() {
-		if c.Name == gateway.OAuthBrowserNonceCookie {
+		if gateway.IsOAuthBrowserNonceCookie(c.Name) {
 			browserNonceCookie = c
 		}
 	}
@@ -539,12 +539,12 @@ func TestGatewayEndToEnd(t *testing.T) {
 	}
 	cleared := false
 	for _, c := range cbCookies {
-		if c.Name == gateway.OAuthBrowserNonceCookie && c.MaxAge < 0 {
+		if c.Name == browserNonceCookie.Name && c.MaxAge < 0 {
 			cleared = true
 		}
 	}
 	if !cleared {
-		t.Fatalf("expected %s cookie to be cleared on callback, got %+v", gateway.OAuthBrowserNonceCookie, cbCookies)
+		t.Fatalf("expected %s cookie to be cleared on callback, got %+v", browserNonceCookie.Name, cbCookies)
 	}
 
 	// Alice now has required_missing_count == 0.
@@ -3769,7 +3769,7 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 	}))
 	t.Cleanup(proxySrv.Close)
 
-	// 1. Attacker initiates OAuth through guild-server proxy -> receives Set-Cookie guild_oauth_nonce.
+	// 1. Attacker initiates OAuth through guild-server proxy -> receives Set-Cookie guild_oauth_nonce_<suffix>.
 	startResp, err := http.Post(proxySrv.URL+"/api/v1/connections/crm/oauth/start", "application/json", strings.NewReader(`{"return_to":"/connections"}`))
 	if err != nil {
 		t.Fatalf("POST oauth/start: %v", err)
@@ -3780,13 +3780,13 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 	}
 	var attackerCookie *http.Cookie
 	for _, c := range startResp.Cookies() {
-		if c.Name == gateway.OAuthBrowserNonceCookie {
+		if gateway.IsOAuthBrowserNonceCookie(c.Name) {
 			attackerCookie = c
 		}
 	}
 	startResp.Body.Close()
-	if attackerCookie == nil || attackerCookie.Value == "" || !attackerCookie.HttpOnly || attackerCookie.Path != "/oauth/mcp/callback" {
-		t.Fatalf("expected HttpOnly %s cookie with Path=/oauth/mcp/callback, got %+v", gateway.OAuthBrowserNonceCookie, attackerCookie)
+	if attackerCookie == nil || attackerCookie.Value == "" || !attackerCookie.HttpOnly || attackerCookie.Path != "/oauth/mcp/callback" || attackerCookie.Name != gateway.OAuthBrowserNonceCookieName(attackerCookie.Value) {
+		t.Fatalf("expected HttpOnly flow-scoped %s* cookie with Path=/oauth/mcp/callback, got %+v", gateway.OAuthBrowserNonceCookiePrefix, attackerCookie)
 	}
 	if _, leaked := startOut["browser_nonce"]; leaked {
 		t.Fatalf("browser_nonce must NOT be leaked in JSON response: %+v", startOut)
@@ -3801,9 +3801,11 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 	// 2. Victim browser with NO cookie or DIFFERENT cookie hits callback -> rejected BEFORE token exchange, no DB credentials written!
+	otherFlowCookie := &http.Cookie{Name: gateway.OAuthBrowserNonceCookiePrefix + "0000000000000000", Value: "other-flow-nonce"}
 	for _, cookie := range []*http.Cookie{
 		nil,
 		{Name: gateway.OAuthBrowserNonceCookie, Value: "victim-different-browser-nonce"},
+		otherFlowCookie,
 	} {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, proxySrv.URL+"/oauth/mcp/callback?code=victim-code&state="+url.QueryEscape(state), nil)
 		if cookie != nil {
@@ -3813,9 +3815,15 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("victim callback: %v", err)
 		}
+		respCookies := resp.Cookies()
 		resp.Body.Close()
 		if !strings.Contains(resp.Header.Get("Location"), "oauth_error=session_mismatch") {
 			t.Fatalf("expected session_mismatch redirect for victim cookie=%v, got Location=%q", cookie, resp.Header.Get("Location"))
+		}
+		for _, clearedCookie := range respCookies {
+			if clearedCookie.Name == otherFlowCookie.Name && clearedCookie.MaxAge < 0 {
+				t.Fatalf("rejected callback must not clear another flow's cookie %s", otherFlowCookie.Name)
+			}
 		}
 	}
 	if tokenCalls.Load() != 0 {
@@ -3846,12 +3854,12 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 	}
 	cleared := false
 	for _, c := range okCookies {
-		if c.Name == gateway.OAuthBrowserNonceCookie && c.MaxAge < 0 {
+		if c.Name == attackerCookie.Name && c.MaxAge < 0 {
 			cleared = true
 		}
 	}
 	if !cleared {
-		t.Fatalf("expected %s cookie cleared after callback, got %+v", gateway.OAuthBrowserNonceCookie, okCookies)
+		t.Fatalf("expected %s cookie cleared after callback, got %+v", attackerCookie.Name, okCookies)
 	}
 }
 
@@ -5502,4 +5510,260 @@ func TestAdminLLMConfigNotifyAndCommittedMultiReplicaRead(t *testing.T) {
 		t.Fatalf("DeleteProvider: %v", err)
 	}
 	expectNotify("openai", "delete_provider")
+}
+
+func TestParallelOAuthFlowsDoNotCollideOnBrowserNonceCookie(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	oauthProvider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "parallel-access-token",
+				"token_type":   "Bearer",
+				"expires_in":   3600,
+			})
+		case "/mcp":
+			var req struct {
+				JSONRPC string `json:"jsonrpc"`
+				ID      any    `json:"id"`
+				Method  string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			switch req.Method {
+			case "initialize":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"protocolVersion": "2025-03-26",
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]any{"name": "parallel-mock", "version": "1.0"},
+					},
+				})
+			case "tools/list":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "list_items", "description": "List items in workspace"},
+							{"name": "create_item", "description": "Create an item"},
+							{"name": "delete_workspace", "description": "Delete everything"},
+						},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(oauthProvider.Close)
+
+	slugs := []string{"mail", "drive", "calendar"}
+	disabled := false
+	for _, slug := range slugs {
+		if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+			OrgID:   org.orgID,
+			Name:    slug,
+			Kind:    "custom",
+			Label:   strings.ToUpper(slug),
+			Mode:    "per_user_oauth",
+			URL:     oauthProvider.URL + "/mcp",
+			Enabled: true,
+			ToolCuration: map[string]gateway.ToolCuration{
+				"create_item":      {Class: "write", AlwaysAsk: true},
+				"delete_workspace": {Enabled: &disabled, Class: "admin"},
+			},
+			MemberAuth: &gateway.MemberAuthInput{
+				Enabled:      true,
+				Method:       "oauth_static",
+				AudienceMode: "org",
+				Ceiling:      "write",
+				OAuthConfig: &gateway.OAuthClientConfig{
+					AuthorizationURL:    oauthProvider.URL + "/authorize",
+					TokenURL:            oauthProvider.URL + "/token",
+					ClientID:            slug + "-client-id",
+					Scopes:              []string{"read"},
+					StaticOAuthRequired: true,
+				},
+				Secrets: map[string]string{
+					"oauth_client_secret": slug + "-client-secret",
+				},
+			},
+		}); err != nil {
+			t.Fatalf("upsert %s: %v", slug, err)
+		}
+	}
+
+	const internalKey = "gw-parallel-oauth-key"
+	gwSrv := httptest.NewServer(gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		PublicOrigin: "http://localhost",
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	gwClient := gateway.NewClient(gwSrv.URL, internalKey, "http://localhost")
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/connections" || strings.HasPrefix(r.URL.Path, "/api/v1/connections/") {
+			suffix := strings.TrimPrefix(r.URL.Path, "/api/v1/connections")
+			gwClient.ProxyRequest(w, r, "/api/v1/gateway/connections"+suffix, &gateway.CallerIdentity{
+				OrgID:  org.orgID,
+				UserID: org.aliceID,
+				Email:  "alice@example.com",
+				Role:   "member",
+			})
+			return
+		}
+		if r.URL.Path == "/oauth/mcp/callback" {
+			gwClient.ProxyRequest(w, r, "/oauth/mcp/callback", nil)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	type startedFlow struct {
+		slug       string
+		state      string
+		cookieName string
+	}
+	jar := map[string]*http.Cookie{}
+	var flows []startedFlow
+
+	// Start all 3 OAuth flows in parallel in the same browser cookie jar before authorizing any of them.
+	for _, slug := range slugs {
+		resp, err := http.Post(proxySrv.URL+"/api/v1/connections/"+slug+"/oauth/start", "application/json", strings.NewReader(`{"return_to":"/connections"}`))
+		if err != nil {
+			t.Fatalf("start %s: %v", slug, err)
+		}
+		var out struct {
+			AuthorizeURL string `json:"authorize_url"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode start %s: %v", slug, err)
+		}
+		var flowCookie *http.Cookie
+		for _, c := range resp.Cookies() {
+			if gateway.IsOAuthBrowserNonceCookie(c.Name) {
+				flowCookie = c
+				jar[c.Name] = c
+			}
+		}
+		resp.Body.Close()
+		if flowCookie == nil {
+			t.Fatalf("missing browser nonce cookie for %s", slug)
+		}
+		u, err := url.Parse(out.AuthorizeURL)
+		if err != nil {
+			t.Fatalf("parse authorize_url for %s: %v", slug, err)
+		}
+		flows = append(flows, startedFlow{
+			slug:       slug,
+			state:      u.Query().Get("state"),
+			cookieName: flowCookie.Name,
+		})
+	}
+	if len(jar) != len(slugs) {
+		t.Fatalf("expected %d distinct flow cookies in jar, got %d: %+v", len(slugs), len(jar), jar)
+	}
+
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// A failed callback (tampered state) must not clear any in-flight flow cookies from the jar.
+	badReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, proxySrv.URL+"/oauth/mcp/callback?code=x&state=v1.tampered", nil)
+	for _, c := range jar {
+		badReq.AddCookie(c)
+	}
+	badResp, err := noRedirect.Do(badReq)
+	if err != nil {
+		t.Fatalf("tampered callback: %v", err)
+	}
+	for _, c := range badResp.Cookies() {
+		if c.MaxAge < 0 && jar[c.Name] != nil {
+			t.Fatalf("failed callback cleared active flow cookie %s", c.Name)
+		}
+	}
+	badResp.Body.Close()
+
+	// Complete the parallel flows out of order while sending all remaining cookies in the jar.
+	for _, idx := range []int{1, 2, 0} {
+		fl := flows[idx]
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, proxySrv.URL+"/oauth/mcp/callback?code=code-"+fl.slug+"&state="+url.QueryEscape(fl.state), nil)
+		for _, c := range jar {
+			req.AddCookie(c)
+		}
+		resp, err := noRedirect.Do(req)
+		if err != nil {
+			t.Fatalf("callback %s: %v", fl.slug, err)
+		}
+		respCookies := resp.Cookies()
+		resp.Body.Close()
+		if !strings.Contains(resp.Header.Get("Location"), "connected="+fl.slug) {
+			t.Fatalf("expected connected=%s, got Location=%q", fl.slug, resp.Header.Get("Location"))
+		}
+		clearedOwn := false
+		for _, c := range respCookies {
+			if c.MaxAge < 0 {
+				if c.Name == fl.cookieName {
+					clearedOwn = true
+					delete(jar, c.Name)
+				} else if jar[c.Name] != nil {
+					t.Fatalf("callback for %s cleared unrelated flow cookie %s", fl.slug, c.Name)
+				}
+			}
+		}
+		if !clearedOwn {
+			t.Fatalf("callback for %s did not clear its own cookie %s", fl.slug, fl.cookieName)
+		}
+	}
+	if len(jar) != 0 {
+		t.Fatalf("expected all flow cookies cleared after completion, remaining: %+v", jar)
+	}
+
+	// Verify GET /api/v1/connections/{slug} returns connection details and allowed tools only.
+	detailResp, err := http.Get(proxySrv.URL + "/api/v1/connections/mail")
+	if err != nil {
+		t.Fatalf("GET connection detail: %v", err)
+	}
+	defer detailResp.Body.Close()
+	if detailResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from connection detail, got %d", detailResp.StatusCode)
+	}
+	var detail gateway.MemberConnectionDetail
+	if err := json.NewDecoder(detailResp.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode connection detail: %v", err)
+	}
+	if detail.Integration != "mail" || detail.Status != "connected" || detail.ToolCount != 2 || len(detail.Tools) != 2 {
+		t.Fatalf("unexpected connection detail: %+v", detail)
+	}
+	if detail.Tools[0].Name != "create_item" || !detail.Tools[0].AlwaysAsk || detail.Tools[0].Class != "write" ||
+		detail.Tools[1].Name != "list_items" || detail.Tools[1].Class != "read" {
+		t.Fatalf("unexpected resolved tools in connection detail: %+v", detail.Tools)
+	}
+
+	missingResp, err := http.Get(proxySrv.URL + "/api/v1/connections/does-not-exist")
+	if err != nil {
+		t.Fatalf("GET missing connection detail: %v", err)
+	}
+	missingResp.Body.Close()
+	if missingResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown connection detail, got %d", missingResp.StatusCode)
+	}
 }

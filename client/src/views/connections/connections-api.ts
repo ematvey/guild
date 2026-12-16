@@ -1,4 +1,4 @@
-import type { MemberConnection } from "@guild/wire/rest";
+import type { MemberConnection, MemberConnectionDetail } from "@guild/wire/rest";
 import { request } from "../../lib/api/request";
 
 export interface MemberConnectionsSummary {
@@ -36,6 +36,9 @@ export interface PersonalMcpProbeResult {
 }
 
 export const getMemberConnections = () => request<MemberConnectionsSummary>("GET", "/api/v1/connections");
+
+export const getMemberConnectionDetail = (slug: string) =>
+  request<MemberConnectionDetail>("GET", `/api/v1/connections/${encodeURIComponent(slug)}`);
 
 export const startConnectionOAuth = (slug: string, returnTo = "/connections") =>
   request<{ authorize_url: string; browser_start_url?: string; user_code?: string }>(

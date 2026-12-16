@@ -35,12 +35,28 @@ describe("apps route", () => {
 });
 
 describe("connections route & store", () => {
-  it("round-trips /connections and clears when opening a chat", () => {
+  it("round-trips /connections and detail sub-routes and clears when opening a chat", () => {
     const route = parseChatRoute("/connections");
     expect(route.connectionsPage).toBe(true);
+    expect(route.connectionDetail).toBeUndefined();
     expect(routePath(route)).toBe("/connections");
-    const inChat = applyRoutePatch(route, { chatId: "c1" });
+
+    const integrationDetail = parseChatRoute("/connections/gmail");
+    expect(integrationDetail.connectionsPage).toBe(true);
+    expect(integrationDetail.connectionDetail).toEqual({ kind: "integration", id: "gmail" });
+    expect(routePath(integrationDetail)).toBe("/connections/gmail");
+
+    const customDetail = parseChatRoute("/connections/custom/srv-1");
+    expect(customDetail.connectionsPage).toBe(true);
+    expect(customDetail.connectionDetail).toEqual({ kind: "custom", id: "srv-1" });
+    expect(routePath(customDetail)).toBe("/connections/custom/srv-1");
+
+    const closed = applyRoutePatch(integrationDetail, { connectionsPage: true, connectionDetail: null });
+    expect(routePath(closed)).toBe("/connections");
+
+    const inChat = applyRoutePatch(integrationDetail, { chatId: "c1" });
     expect(inChat.connectionsPage).toBeUndefined();
+    expect(inChat.connectionDetail).toBeUndefined();
   });
 
   it("updates and resets member connections state", () => {
