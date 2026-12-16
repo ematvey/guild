@@ -415,34 +415,42 @@ func (a *Aggregator) listOneServer(ctx context.Context, srv *ServerRow) ([]Tool,
 	return tools, err
 }
 
-func (a *Aggregator) callMemberTool(
+// ResolveMemberToolRoute resolves an advertised personal MCP tool name for actor
+// to its registered (connectionName, upstreamToolName) pair without invoking it.
+func (a *Aggregator) ResolveMemberToolRoute(
 	ctx context.Context,
 	actor *ActorIdentity,
 	namespacedName string,
-	args map[string]any,
-) (map[string]any, *rpcError) {
-	if !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "", "", namespacedName) {
-		if slug, raw, ok := SplitNamespacedTool(namespacedName); !ok || !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, slug, raw, namespacedName) {
-			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("tool %q is not permitted by actor tool policy", namespacedName)}
+) (serverName, upstreamTool string, ok bool, err error) {
+	srv, tool, rpcErr := a.resolveMemberTool(ctx, actor, namespacedName)
+	if rpcErr != nil {
+		if rpcErr.Code == -32603 {
+			return "", "", false, errors.New(rpcErr.Message)
 		}
+		return "", "", false, nil
 	}
+	return srv.Name, tool, true, nil
+}
+
+func (a *Aggregator) resolveMemberTool(
+	ctx context.Context,
+	actor *ActorIdentity,
+	namespacedName string,
+) (*ServerRow, string, *rpcError) {
 	// Step 1: Resolve through the Member's cached route table when available.
 	if route, ok := a.lookupMemberRoute(actor, namespacedName); ok {
-		if !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, route.serverName, route.upstreamTool, namespacedName) {
-			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("tool %q is not permitted by actor tool policy", namespacedName)}
-		}
 		// Re-fetch strictly scoped to (actor.OrgID, actor.UserID); revoked or disabled
 		// connections immediately fail closed.
 		srv, err := a.store.Get(ctx, actor.OrgID, actor.UserID, route.serverID)
 		if err != nil {
-			return nil, &rpcError{Code: -32603, Message: "failed to look up personal MCP connection"}
+			return nil, "", &rpcError{Code: -32603, Message: "failed to look up personal MCP connection"}
 		}
 		if srv == nil || !srv.Enabled {
 			a.deleteMemberRoute(actor, namespacedName, route)
-			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", route.serverName)}
+			return nil, "", &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", route.serverName)}
 		}
 		if srv.Name == route.serverName {
-			return a.dispatchToolCall(ctx, srv, route.upstreamTool, args)
+			return srv, route.upstreamTool, nil
 		}
 		// The connection was renamed; discard the stale entry and re-resolve below.
 		a.deleteMemberRoute(actor, namespacedName, route)
@@ -451,7 +459,7 @@ func (a *Aggregator) callMemberTool(
 	// Step 2: Cache miss (cold Aggregator or direct tools/call without prior tools/list).
 	rows, err := a.store.ListEnabled(ctx, actor.OrgID, actor.UserID)
 	if err != nil {
-		return nil, &rpcError{Code: -32603, Message: "failed to look up personal MCP connections"}
+		return nil, "", &rpcError{Code: -32603, Message: "failed to look up personal MCP connections"}
 	}
 
 	type candidate struct {
@@ -484,7 +492,7 @@ func (a *Aggregator) callMemberTool(
 			}
 		}
 		if !ambiguousWithServerSlug {
-			return a.dispatchToolCall(ctx, dm.srv, dm.upstreamTool, args)
+			return dm.srv, dm.upstreamTool, nil
 		}
 	}
 
@@ -501,30 +509,46 @@ func (a *Aggregator) callMemberTool(
 		}
 	}
 	if len(matches) == 0 && len(disambigMatches) == 0 {
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown personal MCP tool %q", namespacedName)}
+		return nil, "", &rpcError{Code: -32602, Message: fmt.Sprintf("unknown personal MCP tool %q", namespacedName)}
 	}
 	if len(matches) == 1 && len(disambigMatches) == 0 {
-		return a.dispatchToolCall(ctx, matches[0].srv, matches[0].upstreamTool, args)
+		return matches[0].srv, matches[0].upstreamTool, nil
 	}
 
 	// Multiple enabled connections match as prefixes (e.g. both "team" and "team__github").
 	// Populate the exact route table from live upstream tool lists and re-lookup.
 	if _, err := a.listMemberTools(ctx, actor); err != nil {
-		return nil, &rpcError{Code: -32603, Message: "failed to resolve personal MCP tools"}
+		return nil, "", &rpcError{Code: -32603, Message: "failed to resolve personal MCP tools"}
 	}
 	route, ok := a.lookupMemberRoute(actor, namespacedName)
 	if !ok {
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown personal MCP tool %q", namespacedName)}
+		return nil, "", &rpcError{Code: -32602, Message: fmt.Sprintf("unknown personal MCP tool %q", namespacedName)}
 	}
 	srv, err := a.store.Get(ctx, actor.OrgID, actor.UserID, route.serverID)
 	if err != nil {
-		return nil, &rpcError{Code: -32603, Message: "failed to look up personal MCP connection"}
+		return nil, "", &rpcError{Code: -32603, Message: "failed to look up personal MCP connection"}
 	}
 	if srv == nil || !srv.Enabled || srv.Name != route.serverName {
 		a.deleteMemberRoute(actor, namespacedName, route)
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", route.serverName)}
+		return nil, "", &rpcError{Code: -32602, Message: fmt.Sprintf("personal MCP connection %q is unavailable or disabled", route.serverName)}
 	}
-	return a.dispatchToolCall(ctx, srv, route.upstreamTool, args)
+	return srv, route.upstreamTool, nil
+}
+
+func (a *Aggregator) callMemberTool(
+	ctx context.Context,
+	actor *ActorIdentity,
+	namespacedName string,
+	args map[string]any,
+) (map[string]any, *rpcError) {
+	srv, upstreamTool, rpcErr := a.resolveMemberTool(ctx, actor, namespacedName)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if !personalToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, srv.Name, upstreamTool, namespacedName) {
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("tool %q is not permitted by actor tool policy", namespacedName)}
+	}
+	return a.dispatchToolCall(ctx, srv, upstreamTool, args)
 }
 
 func (a *Aggregator) dispatchToolCall(

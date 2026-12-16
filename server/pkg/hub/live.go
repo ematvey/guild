@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/maphash"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -147,8 +148,9 @@ type LiveMember struct {
 	Label   string
 	Surface string
 
-	userMu sync.RWMutex
-	user   *auth.User
+	userMu          sync.RWMutex
+	user            *auth.User
+	workspaceSynced atomic.Bool
 }
 
 // SetUser updates the live authenticated user snapshot associated with this connection.
@@ -900,7 +902,6 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 	var notifyOnline bool
 	var b *bus.Bus
 	var cb func(machineID, userID, orgID string, online bool)
-	var onDisc func(machineID, connID string)
 
 	h.mu.Lock()
 	existing := h.machines[machineID]
@@ -927,15 +928,11 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 	notifyOnline = !replacing && !wasRemoteOnline
 	b = h.bus
 	cb = h.OnMachineStatus
-	onDisc = h.OnMachineDisconnected
 	h.mu.Unlock()
 
 	if oldSlot != nil {
 		failDroppedPending(dropped, droppedTools)
 		oldSlot.holder.Sink.Displace()
-		if onDisc != nil {
-			onDisc(machineID, oldSlot.holder.ConnID)
-		}
 		displaced = true
 	}
 	if b != nil {
@@ -1027,15 +1024,11 @@ func (h *LiveHub) displaceMachineLocal(machineID string) bool {
 	stillRemote := h.isRemoteOnlineLocked(machineID, time.Now())
 	b := h.bus
 	onStatus := h.OnMachineStatus
-	onDisc := h.OnMachineDisconnected
 	h.mu.Unlock()
 
 	drainSubscriptions(subs)
 	failDroppedPending(dropped, droppedTools)
 	slot.holder.Sink.Displace()
-	if onDisc != nil {
-		onDisc(machineID, slot.holder.ConnID)
-	}
 	if b != nil {
 		if raw, err := json.Marshal(machinePresenceMsg{
 			MachineID: machineID,

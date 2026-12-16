@@ -455,7 +455,11 @@ func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation s
 			return err
 		}
 		if in.SubagentID != "" {
-			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),updated_at=now() WHERE id=$1 AND status='spawning'`, in.SubagentID); err != nil {
+			query := `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),updated_at=now() WHERE id=$1 AND status='spawning'`
+			if in.Kind == "subagent_result" {
+				query = `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),completed_at=NULL,updated_at=now() WHERE id=$1 AND status IN ('spawning','completed','failed')`
+			}
+			if _, err := tx.Exec(ctx, query, in.SubagentID); err != nil {
 				return err
 			}
 			if err := notifySubagentChange(ctx, tx, in.OrgID, in.ParentChatID, in.ChatID); err != nil {
@@ -765,8 +769,8 @@ func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) 
 		if err := notifyAgentRun(ctx, tx, in.OrgID, in.UserID, in.MessageID); err != nil {
 			return err
 		}
-		if in.SubagentID != "" && in.Kind != "subagent_result" {
-			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status=$2,result_text=NULLIF($3,''),error_text=NULLIF($4,''),usage_json=$5,completed_at=now(),updated_at=now() WHERE id=$1`,
+		if in.SubagentID != "" {
+			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status=$2,result_text=COALESCE(NULLIF($3,''),result_text),error_text=NULLIF($4,''),usage_json=$5,completed_at=now(),updated_at=now() WHERE id=$1`,
 				in.SubagentID, out.Status, out.Text, out.Error, out.Usage); err != nil {
 				return err
 			}
@@ -981,11 +985,16 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		}
 	}
 	parentPolicy := profileToolPolicy(profile.MCPPolicy, parent.SubmitRequest)
+	resumeTimeout := parent.TimeoutSeconds
+	if parent.SubagentID != "" && resumeTimeout <= 0 {
+		resumeTimeout = policy.DefaultTimeoutSeconds
+	}
 	parentResume := SubmitRequest{ChatID: parent.ChatID, OrgID: parent.OrgID, UserID: parent.UserID, ProfileID: &profile.ID,
 		ProjectID: projectID, Principal: parent.Principal, Depth: parent.Depth, Ephemeral: parent.Ephemeral, Unattended: parent.Unattended,
 		SubagentID: parent.SubagentID, SubagentRole: parent.SubagentRole, ModelOverride: parent.ModelOverride, ParentChatID: parent.ParentChatID,
 		ApprovalChatID: parent.ApprovalChatID, SubagentApprovalMode: parent.SubagentApprovalMode,
 		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits,
+		TimeoutSeconds: resumeTimeout,
 		RootTraceID: RootTraceID(parent.SubmitRequest), ParentSpanID: parent.ParentSpanID}
 	childPolicy := parent.ChildToolPolicy
 	if args.ToolAllowlist != nil {

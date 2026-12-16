@@ -454,6 +454,11 @@ func TestAlwaysReplay(t *testing.T) {
 		case id == "question" && attempt == 2:
 			assert.Contains(t, string(body), "must contain non-empty text")
 			tool("call-1", "ask_user", `{"questions":[{"prompt":" Which option? ","options":[" first ","second"],"multi_select":true}]}`)
+		case id == "partial-cancel" && attempt == 1:
+			delta(map[string]any{"tool_calls": []any{
+				map[string]any{"index": 0, "id": "call-ok", "type": "function", "function": map[string]string{"name": "fixture_tool", "arguments": "{}"}},
+				map[string]any{"index": 1, "id": "call-ask", "type": "function", "function": map[string]string{"name": "ask_user", "arguments": `{"questions":[{"prompt":"Confirm?","options":["yes","no"]}]}`}},
+			}})
 		case id == "multi" && attempt == 1, id == "approval" && attempt == 1, id == "unattended" && attempt == 1:
 			name, args := "fixture_tool", "{}"
 			if id == "approval" || id == "unattended" {
@@ -727,6 +732,29 @@ func TestAlwaysReplay(t *testing.T) {
 		submit(t, "unattended", "unattended", "", true)
 		require.Equal(t, "completed", waitTurn(t, "unattended").Status)
 		waitEvent("unattended", "tool approval denied")
+
+		// Multi-call step where call #1 succeeds and call #2 (ask_user) is cancelled mid-wait:
+		// call #1's completed result must be persisted and retained in history, not overwritten as cancelled.
+		submit(t, "partial-cancel-chat", "partial-cancel", "", false)
+		waitEvent("partial-cancel-chat", `"question_request"`)
+		require.NoError(t, objectCommand(t.Context(), client, chatService, "partial-cancel-chat", "RequestStop", "partial-cancel"))
+		require.Equal(t, "cancelled", waitTurn(t, "partial-cancel").Status)
+		store.mu.Lock()
+		pcEvents := slices.Clone(store.history["partial-cancel-chat"])
+		store.mu.Unlock()
+		require.True(t, slices.ContainsFunc(pcEvents, func(row agentloop.ThreadEvent) bool {
+			return strings.Contains(string(row.Event), `"call_id":"call-ok"`) &&
+				strings.Contains(string(row.Event), `"content":"tool succeeded"`) &&
+				strings.Contains(string(row.Event), `"is_error":false`)
+		}), "completed tool outcome before cancellation must be persisted with its real result")
+		pcState, err := client.State(t.Context(), "partial-cancel-chat")
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(pcState.Messages, func(m agentloop.ModelMessage) bool {
+			return m.Role == "tool" && m.ToolCallID == "call-ok" && m.Text == "tool succeeded" && !m.IsError
+		}), "completed tool outcome must remain intact in session history")
+		require.True(t, slices.ContainsFunc(pcState.Messages, func(m agentloop.ModelMessage) bool {
+			return m.Role == "tool" && m.ToolCallID == "call-ask" && m.IsError
+		}), "cancelled ask_user call must be recorded as an error")
 	})
 	t.Run("force cancellation safety net", func(t *testing.T) {
 		submit(t, "force-chat", "force", "", false)

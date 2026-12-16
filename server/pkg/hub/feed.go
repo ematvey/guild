@@ -165,8 +165,14 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 		member.SetUser(user)
 	}
 
-	// Push workspace identity and member-scoped lists outside the per-chat sync bracket.
-	f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	// Push workspace identity and member-scoped catalogs on the connection's first
+	// sync (or when returning to a non-chat surface). Subsequent chat switches and
+	// new-thread opens on an already-synced socket already receive live NATS pushes
+	// for catalog changes, so skipping redundant catalog fetches keeps thread opens
+	// fast and isolated from external integration latency.
+	if !member.workspaceSynced.Swap(true) || req.ChatID == "" {
+		f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	}
 
 	// Update Activity subscriptions and emit initial snapshots.
 	member.Sink.SetActivityList(req.ActivityList)

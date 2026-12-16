@@ -244,12 +244,34 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			Params json.RawMessage `json:"params"`
 		}
 		_ = json.Unmarshal(rawBody, &rpcReq)
+		mcpActor := &mcp.ActorIdentity{
+			OrgID:         actor.OrgID,
+			UserID:        actor.UserID,
+			ChatID:        actor.ChatID,
+			Role:          actor.Role,
+			ToolAllowlist: actor.ToolAllowlist,
+			ToolDenylist:  actor.ToolDenylist,
+		}
 		if rpcReq.Method == "tools/call" {
 			var params struct {
 				Name string `json:"name"`
 			}
 			if len(rpcReq.Params) > 0 && json.Unmarshal(rpcReq.Params, &params) == nil && params.Name != "" {
-				server, rawTool := personalToolParts(params.Name, nil)
+				server, rawTool, resolved, resolveErr := personalMCP.ResolveMemberToolRoute(r.Context(), mcpActor, params.Name)
+				if resolveErr != nil {
+					WriteJSON(w, http.StatusOK, map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpcReq.ID,
+						"error": map[string]any{
+							"code":    -32603,
+							"message": resolveErr.Error(),
+						},
+					})
+					return
+				}
+				if !resolved {
+					server, rawTool = personalToolParts(params.Name, nil)
+				}
 				if !toolPolicy.Allows(server, rawTool) {
 					WriteJSON(w, http.StatusOK, map[string]any{
 						"jsonrpc": "2.0",
@@ -262,14 +284,6 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 					return
 				}
 			}
-		}
-		mcpActor := &mcp.ActorIdentity{
-			OrgID:         actor.OrgID,
-			UserID:        actor.UserID,
-			ChatID:        actor.ChatID,
-			Role:          actor.Role,
-			ToolAllowlist: actor.ToolAllowlist,
-			ToolDenylist:  actor.ToolDenylist,
 		}
 		if rpcReq.Method == "tools/list" {
 			rec := newBufferedResponseWriter()

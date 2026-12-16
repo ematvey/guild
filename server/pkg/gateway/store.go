@@ -1433,31 +1433,54 @@ func (s *Store) UpdateMemberConnectionIfUnchangedOnConn(
 		}
 		headersEnc = []byte(enc)
 	}
-	tag, err := s.memberConnExecer(conn).Exec(ctx, `
-		UPDATE member_integration_connections
-		SET status = $5,
-		    account_label = COALESCE(NULLIF($6, ''), account_label),
-		    oauth_enc = COALESCE($7, oauth_enc),
-		    headers_enc = COALESCE($8, headers_enc),
-		    last_error = $9,
-		    connected_at = CASE WHEN $5 = 'connected' THEN now() ELSE connected_at END,
-		    updated_at = now()
-		WHERE org_id = $1::uuid
-		  AND user_id = $2::uuid
-		  AND integration_name = $3
-		  AND status <> 'disconnected'
-		  AND oauth_enc IS NOT DISTINCT FROM $4
-	`, orgID, userID, integrationName, expectedOAuthEnc, status, accountLabel, oauthEnc, headersEnc, lastError)
-	if err == nil {
+	var (
+		prevStatus, prevLabel, prevErr string
+		statusChanged                  bool
+	)
+	err := s.memberConnExecer(conn).QueryRow(ctx, `
+		WITH prev AS (
+			SELECT status, COALESCE(account_label, '') AS account_label, COALESCE(last_error, '') AS last_error
+			FROM member_integration_connections
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND oauth_enc IS NOT DISTINCT FROM $4
+		),
+		upd AS (
+			UPDATE member_integration_connections
+			SET status = $5,
+			    account_label = COALESCE(NULLIF($6, ''), account_label),
+			    oauth_enc = COALESCE($7, oauth_enc),
+			    headers_enc = COALESCE($8, headers_enc),
+			    last_error = $9,
+			    connected_at = CASE WHEN $5 = 'connected' THEN now() ELSE connected_at END,
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND oauth_enc IS NOT DISTINCT FROM $4
+			RETURNING status, COALESCE(account_label, '') AS account_label, COALESCE(last_error, '') AS last_error
+		)
+		SELECT prev.status, prev.account_label, prev.last_error,
+		       (prev.status IS DISTINCT FROM upd.status
+		        OR prev.account_label IS DISTINCT FROM upd.account_label
+		        OR prev.last_error IS DISTINCT FROM upd.last_error)
+		FROM prev, upd
+	`, orgID, userID, integrationName, expectedOAuthEnc, status, accountLabel, oauthEnc, headersEnc, lastError).Scan(&prevStatus, &prevLabel, &prevErr, &statusChanged)
+	if errors.Is(err, pgx.ErrNoRows) {
 		s.InvalidateMemberConnections(orgID, userID)
-		if tag.RowsAffected() > 0 {
-			_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
-		}
+		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	s.InvalidateMemberConnections(orgID, userID)
+	if statusChanged {
+		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
+	}
+	return true, nil
 }
 
 // DeleteMemberConnection disconnects a Member's personal account for an Integration
@@ -1484,13 +1507,16 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE member_integration_connections
 		SET discovered_tools = $4::jsonb,
 		    updated_at = now()
-		WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = $3
+		WHERE org_id = $1::uuid
+		  AND user_id = $2::uuid
+		  AND integration_name = $3
+		  AND discovered_tools IS DISTINCT FROM $4::jsonb
 	`, orgID, userID, integrationName, toolsJSON)
-	if err == nil {
+	if err == nil && tag.RowsAffected() > 0 {
 		s.InvalidateMemberConnections(orgID, userID)
 		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
 	}

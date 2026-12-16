@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"guild.dev/server/pkg/machines"
@@ -17,11 +18,16 @@ import (
 // MCPRouter serves curated Org & Personal MCP tools for Direct OIDC clients (`/mcp`, `/mcp/{slug}`),
 // Substrate Actors (`/internal/actor-mcp`), and safe read-only App functions.
 // Hot-path tool listing, resolution, and secret lookup read from Store's atomic in-RAM RuntimeSnapshot.
+const memberEmptyProbeCooldown = 60 * time.Second
+
 type MCPRouter struct {
 	store     *Store
 	oauth     *OAuthManager
 	mcpClient *mcp.Client
 	policy    mcp.URLPolicy
+
+	probeMu         sync.Mutex
+	emptyProbeUntil map[string]time.Time
 }
 
 // NewMCPRouter constructs the unified Tool Gateway MCP router.
@@ -283,6 +289,10 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	if it == nil || caller == nil || caller.IsBot || caller.UserID == "" || !it.MemberAuth.Enabled {
 		return nil, errors.New("personal connection probe requires an enabled member_auth integration and human caller")
 	}
+	probeKey := it.OrgID + ":" + caller.UserID + ":" + it.Name
+	r.probeMu.Lock()
+	delete(r.emptyProbeUntil, probeKey)
+	r.probeMu.Unlock()
 	targetURL := firstNonEmpty(it.MemberAuth.URLOverride, it.URL)
 	if targetURL == "" {
 		return nil, errors.New("integration URL is empty")
@@ -390,8 +400,21 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 	if mQual, _, _, _ := EvaluateMemberAuth(it, caller, prefix); !mQual {
 		return mc
 	}
+	probeKey := it.OrgID + ":" + caller.UserID + ":" + it.Name
+	r.probeMu.Lock()
+	until := r.emptyProbeUntil[probeKey]
+	r.probeMu.Unlock()
+	if !until.IsZero() && time.Now().Before(until) {
+		return mc
+	}
 	probed, err := r.ProbeMemberConnection(ctx, it, caller)
 	if err != nil || len(probed) == 0 {
+		r.probeMu.Lock()
+		if r.emptyProbeUntil == nil {
+			r.emptyProbeUntil = make(map[string]time.Time)
+		}
+		r.emptyProbeUntil[probeKey] = time.Now().Add(memberEmptyProbeCooldown)
+		r.probeMu.Unlock()
 		return mc
 	}
 	cp := *mc

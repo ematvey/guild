@@ -118,6 +118,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		child  childInvocation
 	}
 	deadlines := make(map[restate.Future]childDeadline)
+	var cancelErr error
 	for i, call := range calls {
 		stopped, stopErr := stop.Peek()
 		if stopErr != nil || stopped {
@@ -156,7 +157,12 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			})
 			w.emitToolTrace(ctx, in, step, call, executors[i], output, startedTimes[i])
 			if isCancellationError(err) {
-				return err
+				outcomes[i] = output
+				for j := i + 1; j < len(calls); j++ {
+					outcomes[j] = toolError("turn cancelled")
+				}
+				cancelErr = err
+				break
 			}
 		}
 		outcomes[i] = output
@@ -185,7 +191,22 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			w.emitToolTrace(ctx, in, step, call, executors[i], output, startedTimes[i])
 		}
 	}
-	if len(pending) > 0 {
+	if len(pending) > 0 && cancelErr != nil {
+		for _, f := range futures {
+			if index, ok := pending[f]; ok {
+				outcomes[index] = toolError("subagent wait interrupted")
+				call := calls[index]
+				w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
+					ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
+					ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
+				})
+				w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
+			}
+		}
+		for _, child := range *children {
+			restate.ObjectSend(ctx, chatService, child.chat, "RequestStop").Send(child.turn)
+		}
+	} else if len(pending) > 0 {
 		for future, err := range restate.Wait(ctx, append(futures, stop)...) {
 			if err != nil || future == stop {
 				for _, f := range futures {
@@ -267,7 +288,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 
 		result.Messages = append(result.Messages, msg)
 	}
-	return nil
+	return cancelErr
 }
 
 func toolError(reason string) agentloop.ToolResult {

@@ -44,7 +44,7 @@ import (
 
 func TestPGStoreExistingSchema(t *testing.T) {
 	ctx := t.Context()
-	container, err := testcontainers.Run(ctx, "postgres:17-alpine",
+	container, err := testcontainers.Run(ctx, "public.ecr.aws/docker/library/postgres:17-alpine",
 		testcontainers.WithEnv(map[string]string{"POSTGRES_DB": "guild", "POSTGRES_USER": "guild", "POSTGRES_PASSWORD": "fixture"}),
 		testcontainers.WithExposedPorts("5432/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2)))
@@ -1101,8 +1101,16 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	grandchildCall2 := agentloop.ToolCall{ID: "gc_2", Arguments: `{"prompt":"gc2","mode":"async"}`}
 	gc1, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: child1, Step: 1}, grandchildCall1, crypto.UUIDv7())
 	require.NoError(t, err)
+	require.NotNil(t, gc1.ParentResume)
+	require.Greater(t, gc1.ParentResume.TimeoutSeconds, 0, "async parent resume must preserve a positive execution timeout")
 	gc2, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: child1, Step: 1}, grandchildCall2, crypto.UUIDv7())
 	require.NoError(t, err)
+
+	// Complete child1's initial turn so it transitions to 'completed' before waking on gc1.
+	require.NoError(t, store.Finish(ctx, child1, TurnResult{TurnID: child1.MessageID, Status: "completed", Text: "initial summary"}))
+	var parentSubStatus string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM subagent_runs WHERE id=$1`, parentSubID).Scan(&parentSubStatus))
+	require.Equal(t, "completed", parentSubStatus)
 
 	req1 := SubmitRequest{
 		ChatID:               parentSubagentChat,
@@ -1118,6 +1126,20 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	cmd1, err := store.Admit(ctx, req1)
 	require.NoError(t, err)
 	require.Equal(t, gc1.SubagentID, cmd1.ID)
+
+	// Starting the resumed continuation marks subagent_runs active ('running', completed_at NULL)
+	// until the continuation settles in Finish.
+	require.NoError(t, store.SetRunning(ctx, req1, "runtime:"+req1.MessageID))
+	var resumedCompletedAt *time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status, completed_at FROM subagent_runs WHERE id=$1`, parentSubID).Scan(&parentSubStatus, &resumedCompletedAt))
+	require.Equal(t, "running", parentSubStatus)
+	require.Nil(t, resumedCompletedAt)
+	require.NoError(t, store.Finish(ctx, req1, TurnResult{TurnID: req1.MessageID, Status: "completed", Text: "resumed summary"}))
+	var resumedResultText string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status, COALESCE(result_text,''), completed_at FROM subagent_runs WHERE id=$1`, parentSubID).Scan(&parentSubStatus, &resumedResultText, &resumedCompletedAt))
+	require.Equal(t, "completed", parentSubStatus)
+	require.Equal(t, "resumed summary", resumedResultText)
+	require.NotNil(t, resumedCompletedAt)
 
 	req2 := SubmitRequest{
 		ChatID:               parentSubagentChat,
