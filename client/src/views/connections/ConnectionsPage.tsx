@@ -172,7 +172,8 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
     setBusy(true);
     try {
       const { authorize_url } = await startConnectionOAuth(conn.integration, "/connections");
-      window.location.assign(authorize_url);
+      openExternal(authorize_url, { link: true });
+      setBusy(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
       setBusy(false);
