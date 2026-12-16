@@ -347,6 +347,42 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("falls back to authorize_url when an older server has no browser handoff", async () => {
+    const stripe = {
+      integration: "stripe",
+      kind: "stripe",
+      label: "Stripe",
+      mode: "per_user_oauth",
+      auth_method: "oauth_dcr",
+      required: false,
+      status: "not_connected",
+      ceiling: "write",
+      tool_count: 8,
+      oauth_configured: true,
+    } as MemberConnection;
+    const authorizeUrl = "https://auth.example.com/authorize?state=legacy";
+
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 0, connections: [stripe] });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [] });
+      }
+      if (url === "/api/v1/connections/stripe/oauth/start" && init?.method === "POST") {
+        return Response.json({ authorize_url: authorizeUrl });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method ?? "GET"} ${url}`);
+    });
+
+    render(<ConnectionsPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(openExternalMock).toHaveBeenCalledWith(authorizeUrl, { link: true }));
+    expect(screen.queryByText("Finish connecting Stripe")).toBeNull();
+  });
+
   it("shows OnboardingConnectionsDialog only once and only after onboarding suppression clears", () => {
     const requiredStripe: MemberConnection = {
       integration: "stripe",
