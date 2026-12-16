@@ -439,4 +439,55 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     );
     expect(screen.queryByText("Connect your team integrations")).toBeNull();
   });
+
+  it("hides Reconnect for connected OAuth integrations and opens details dialog on clicking tool count", async () => {
+    const gmailConnected: MemberConnection = {
+      integration: "gmail",
+      kind: "gmail",
+      label: "Gmail",
+      mode: "per_user_oauth",
+      auth_method: "oauth_static",
+      description: "Read and send email",
+      required: false,
+      status: "connected",
+      account_label: "alice@example.com",
+      ceiling: "write",
+      tool_count: 2,
+      oauth_configured: true,
+    };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 0, connections: [gmailConnected] });
+      }
+      if (url === "/api/v1/connections/gmail") {
+        return Response.json({
+          ...gmailConnected,
+          connection_source: "personal",
+          tools: [
+            { name: "list_messages", description: "List messages in inbox", class: "read" },
+            { name: "send_message", description: "Send an email", class: "write", always_ask: true },
+          ],
+        });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(<ConnectionsPage />);
+    expect(await screen.findByText("Gmail")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Disconnect/i })).toBeTruthy();
+
+    const toolsButton = screen.getByRole("button", { name: "2 tools" });
+    expect(toolsButton.className).toContain("hover:underline");
+    fireEvent.click(toolsButton);
+
+    expect(await screen.findByText("list_messages")).toBeTruthy();
+    expect(screen.getByText("List messages in inbox")).toBeTruthy();
+    expect(screen.getByText("send_message")).toBeTruthy();
+    expect(screen.getByText("Approval required")).toBeTruthy();
+  });
 });

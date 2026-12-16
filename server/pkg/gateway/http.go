@@ -170,6 +170,7 @@ func (s *Server) registerRoutes() {
 
 	// --- Member Connections & Onboarding API ---
 	s.mux.HandleFunc("GET /api/v1/gateway/connections", s.withCaller(s.handleListConnections))
+	s.mux.HandleFunc("GET /api/v1/gateway/connections/{slug}", s.withCaller(s.handleGetConnectionDetail))
 	s.mux.HandleFunc("POST /api/v1/gateway/connections/{slug}/oauth/start", s.withCaller(s.handleStartOAuth))
 	s.mux.HandleFunc("POST /api/v1/gateway/connections/{slug}/token", s.withCaller(s.handleSaveMemberToken))
 	s.mux.HandleFunc("DELETE /api/v1/gateway/connections/{slug}", s.withCaller(s.handleDisconnect))
@@ -671,6 +672,23 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request, c
 	writeJSON(w, http.StatusOK, sum)
 }
 
+func (s *Server) handleGetConnectionDetail(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	if c.UserID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "member identity required")
+		return
+	}
+	detail, err := s.store.BuildMemberConnectionDetailForCaller(r.Context(), c, r.PathValue("slug"))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if detail == nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", "connection not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
 func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 	if c.UserID == "" {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "member identity required")
@@ -715,13 +733,28 @@ func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request, c *Cal
 
 func (s *Server) setOAuthBrowserNonceCookie(w http.ResponseWriter, r *http.Request, nonce, origin string) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     OAuthBrowserNonceCookie,
+		Name:     OAuthBrowserNonceCookieName(nonce),
 		Value:    nonce,
 		Path:     oauthCallbackPath,
 		MaxAge:   int(oauthStateTTL.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecureOAuthCookie(r, origin, s.cfg.PublicOrigin),
+	})
+}
+
+func (s *Server) clearOAuthBrowserNonceCookie(w http.ResponseWriter, r *http.Request, cookieName string) {
+	if cookieName == "" {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    "",
+		Path:     oauthCallbackPath,
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isSecureOAuthCookie(r, r.Header.Get("X-Guild-Public-Origin"), s.cfg.PublicOrigin),
 	})
 }
 
@@ -969,24 +1002,33 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	oauthErr := r.URL.Query().Get("error")
+	flowCookieName := s.oauth.CallbackNonceCookieName(state)
 	var browserNonce string
-	if c, err := r.Cookie(OAuthBrowserNonceCookie); err == nil && c != nil {
-		browserNonce = c.Value
+	hasFlowCookie := false
+	usedBaseCookie := false
+	if flowCookieName != "" {
+		if c, err := r.Cookie(flowCookieName); err == nil && c != nil {
+			browserNonce = c.Value
+			hasFlowCookie = true
+		}
+	}
+	if browserNonce == "" {
+		if c, err := r.Cookie(OAuthBrowserNonceCookie); err == nil && c != nil {
+			browserNonce = c.Value
+			usedBaseCookie = true
+		}
 	}
 	if browserNonce == "" {
 		browserNonce = strings.TrimSpace(r.Header.Get("X-Guild-OAuth-Nonce"))
 	}
-	// Always clear the single-use browser binding cookie immediately on callback.
-	http.SetCookie(w, &http.Cookie{
-		Name:     OAuthBrowserNonceCookie,
-		Value:    "",
-		Path:     oauthCallbackPath,
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   isSecureOAuthCookie(r, r.Header.Get("X-Guild-Public-Origin"), s.cfg.PublicOrigin),
-	})
+	// Clear only this flow's single-use browser binding cookie so concurrent OAuth tabs stay intact.
+	if hasFlowCookie {
+		s.clearOAuthBrowserNonceCookie(w, r, flowCookieName)
+	}
 	returnTo, slug, orgID, userID, err := s.oauth.CompleteOAuth(r.Context(), state, code, oauthErr, browserNonce)
+	if usedBaseCookie && err == nil {
+		s.clearOAuthBrowserNonceCookie(w, r, OAuthBrowserNonceCookie)
+	}
 	if returnTo == "" {
 		returnTo = "/connections"
 	}
@@ -995,6 +1037,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		sep = "&"
 	}
 	if err != nil {
+		slog.Warn("oauth callback failed", "integration", slug, "err", err)
 		http.Redirect(w, r, returnTo+sep+"oauth_error="+url.QueryEscape(err.Error())+"&integration="+url.QueryEscape(slug), http.StatusFound)
 		return
 	}

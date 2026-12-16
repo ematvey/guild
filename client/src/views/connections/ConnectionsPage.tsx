@@ -23,6 +23,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -35,7 +36,7 @@ import {
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import type { MemberConnection } from "@guild/wire/rest";
+import type { MemberConnection, MemberConnectionDetail } from "@guild/wire/rest";
 import { PageHeader } from "../../components/page-header";
 import { openExternal } from "../../lib/open-external";
 import { HAS_SHELL } from "../../lib/session";
@@ -44,6 +45,7 @@ import {
   createPersonalMcpServer,
   deletePersonalMcpServer,
   disconnectConnection,
+  getMemberConnectionDetail,
   getMemberConnections,
   listPersonalMcpServers,
   probePersonalMcpDraft,
@@ -163,7 +165,21 @@ function StatusIndicator({ conn }: { conn: MemberConnectionWithPolicy }) {
   );
 }
 
-function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; onChanged: () => Promise<void> }) {
+function authMethodLabel(conn: MemberConnectionWithPolicy): string {
+  if (!isPersonalCapable(conn) || conn.auth_method === "shared") return "Organization shared";
+  if (conn.auth_method === "personal_token") return "Personal token";
+  return "Personal OAuth";
+}
+
+function ConnectionRow({
+  conn,
+  onChanged,
+  onInspect,
+}: {
+  conn: MemberConnectionWithPolicy;
+  onChanged: () => Promise<void>;
+  onInspect: (conn: MemberConnectionWithPolicy) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [showManual, setShowManual] = useState(false);
   const [token, setToken] = useState("");
@@ -221,95 +237,276 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   const personalCapable = isPersonalCapable(conn);
   const isPersonalTokenOnly = conn.auth_method === "personal_token";
 
-  const metaParts = [
-    `${conn.tool_count} ${conn.tool_count === 1 ? "tool" : "tools"}`,
+  const trailingMetaParts = [
     conn.ceiling,
     conn.account_label ? conn.account_label : null,
     personalCapable && conn.required && conn.required_teams?.length ? `for ${conn.required_teams.join(", ")}` : null,
   ].filter(Boolean);
 
   return (
-    <>
-      <li className="py-3.5">
-        <div className="flex items-start gap-3">
-          <IntegrationIcon conn={conn} />
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="truncate font-medium text-foreground">{conn.label}</span>
-                <StatusIndicator conn={conn} />
-              </div>
-              {personalCapable && (
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  {isPersonalTokenOnly ? (
-                    <Button
-                      size="sm"
-                      variant={conn.status === "connected" ? "outline" : "default"}
-                      className="h-7 px-2.5 text-xs"
-                      disabled={busy}
-                      onClick={() => setShowManual((v) => !v)}
-                    >
-                      <KeyRound className="size-3" />
-                      {conn.status === "connected" ? "Update token" : "Add token"}
-                    </Button>
-                  ) : conn.oauth_configured ? (
-                    <Button
-                      size="sm"
-                      variant={conn.status === "connected" ? "outline" : "default"}
-                      className="h-7 px-2.5 text-xs"
-                      disabled={busy}
-                      onClick={() => void startSignIn()}
-                    >
-                      <ExternalLink className="size-3" />
-                      {conn.status === "connected" ? "Reconnect" : "Connect"}
-                    </Button>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">Waiting for admin setup</span>
-                  )}
-                  {conn.status === "connected" && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-                      disabled={busy}
-                      onClick={() => void disconnect()}
-                    >
-                      <Unplug className="size-3" /> Disconnect
-                    </Button>
-                  )}
-                </div>
-              )}
+    <li className="py-3.5">
+      <div className="flex items-start gap-3">
+        <IntegrationIcon conn={conn} />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="truncate font-medium text-foreground">{conn.label}</span>
+              <StatusIndicator conn={conn} />
             </div>
-            {conn.description && <p className="text-sm text-muted-foreground">{conn.description}</p>}
-            <p className="text-xs text-muted-foreground/80">{metaParts.join(" · ")}</p>
-            {conn.last_error && (
-              <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-                <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
-              </p>
+            {personalCapable && (
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {isPersonalTokenOnly ? (
+                  <Button
+                    size="sm"
+                    variant={conn.status === "connected" ? "outline" : "default"}
+                    className="h-7 px-2.5 text-xs"
+                    disabled={busy}
+                    onClick={() => setShowManual((v) => !v)}
+                  >
+                    <KeyRound className="size-3" />
+                    {conn.status === "connected" ? "Update token" : "Add token"}
+                  </Button>
+                ) : conn.status === "connected" ? null : conn.oauth_configured ? (
+                  <Button
+                    size="sm"
+                    variant="default"
+                    className="h-7 px-2.5 text-xs"
+                    disabled={busy}
+                    onClick={() => void startSignIn()}
+                  >
+                    <ExternalLink className="size-3" />
+                    Connect
+                  </Button>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Waiting for admin setup</span>
+                )}
+                {conn.status === "connected" && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                    disabled={busy}
+                    onClick={() => void disconnect()}
+                  >
+                    <Unplug className="size-3" /> Disconnect
+                  </Button>
+                )}
+              </div>
             )}
           </div>
+          {conn.description && <p className="text-sm text-muted-foreground">{conn.description}</p>}
+          <p className="text-xs text-muted-foreground/80">
+            <button
+              type="button"
+              className="cursor-pointer underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+              onClick={() => onInspect(conn)}
+            >
+              {conn.tool_count} {conn.tool_count === 1 ? "tool" : "tools"}
+            </button>
+            {trailingMetaParts.length > 0 && ` · ${trailingMetaParts.join(" · ")}`}
+          </p>
+          {conn.last_error && (
+            <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+              <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
+            </p>
+          )}
         </div>
+      </div>
 
-        {showManual && (
-          <div className="mt-3 ml-11 grid gap-2 sm:grid-cols-3">
-            <Input
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="Personal access token"
-            />
-            <Input
-              value={accountLabel}
-              onChange={(e) => setAccountLabel(e.target.value)}
-              placeholder="Account label (optional)"
-            />
-            <Button size="sm" disabled={busy} onClick={() => void saveToken()}>
-              Save token
-            </Button>
-          </div>
+      {showManual && (
+        <div className="mt-3 ml-11 grid gap-2 sm:grid-cols-3">
+          <Input
+            type="password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="Personal access token"
+          />
+          <Input
+            value={accountLabel}
+            onChange={(e) => setAccountLabel(e.target.value)}
+            placeholder="Account label (optional)"
+          />
+          <Button size="sm" disabled={busy} onClick={() => void saveToken()}>
+            Save token
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ConnectionDetailsDialog({ conn, onClose }: { conn: MemberConnectionWithPolicy | null; onClose: () => void }) {
+  const [detail, setDetail] = useState<MemberConnectionDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+
+  const loadDetail = useCallback(async (slug: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getMemberConnectionDetail(slug);
+      setDetail(res);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setDetail(null);
+    setError(null);
+    setQuery("");
+    if (conn) {
+      void loadDetail(conn.integration);
+    }
+  }, [conn, loadDetail]);
+
+  const active = detail ?? conn;
+  const tools = detail?.tools ?? [];
+  const filteredTools = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter((t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q));
+  }, [tools, query]);
+
+  const connectedAtLabel = active?.connected_at
+    ? (() => {
+        const d = new Date(active.connected_at);
+        return Number.isNaN(d.getTime()) ? active.connected_at : d.toLocaleString();
+      })()
+    : null;
+
+  return (
+    <Dialog open={conn !== null} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-lg flex-col overflow-hidden">
+        {active && (
+          <>
+            <DialogHeader>
+              <div className="flex items-start gap-3">
+                <IntegrationIcon conn={active} />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DialogTitle>{active.label}</DialogTitle>
+                    <StatusIndicator conn={active} />
+                  </div>
+                  {active.description && <DialogDescription>{active.description}</DialogDescription>}
+                </div>
+              </div>
+            </DialogHeader>
+
+            <div
+              data-scrollable
+              className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-1"
+            >
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-xs">
+                <div>
+                  <dt className="text-muted-foreground">Authentication</dt>
+                  <dd className="font-medium text-foreground">{authMethodLabel(active)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Access level</dt>
+                  <dd className="font-medium text-foreground capitalize">{active.ceiling}</dd>
+                </div>
+                {active.account_label && (
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground">Account</dt>
+                    <dd className="truncate font-medium text-foreground">{active.account_label}</dd>
+                  </div>
+                )}
+                {connectedAtLabel && (
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground">Connected</dt>
+                    <dd className="font-medium text-foreground">{connectedAtLabel}</dd>
+                  </div>
+                )}
+                {isPersonalCapable(active) && active.required && active.required_teams?.length ? (
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground">Required for teams</dt>
+                    <dd className="font-medium text-foreground">{active.required_teams.join(", ")}</dd>
+                  </div>
+                ) : null}
+              </dl>
+
+              {active.last_error && (
+                <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+                  <AlertCircle className="size-3.5 shrink-0" /> {active.last_error}
+                </p>
+              )}
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Tools ({detail ? tools.length : active.tool_count})
+                  </h3>
+                </div>
+
+                {tools.length > 8 && (
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Filter tools…"
+                    aria-label="Filter tools"
+                    className="h-8 text-xs"
+                  />
+                )}
+
+                {loading ? (
+                  <SkeletonRows rows={4} />
+                ) : error ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                    <span className="flex items-center gap-1.5">
+                      <AlertCircle className="size-3.5 shrink-0" /> {error}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-xs"
+                      onClick={() => void loadDetail(active.integration)}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                ) : filteredTools.length === 0 ? (
+                  <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                    {tools.length > 0
+                      ? "No tools match your filter."
+                      : isPersonalCapable(active) && active.status !== "connected"
+                        ? "Connect your account to discover available tools."
+                        : "No tools discovered yet."}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-border rounded-md border border-border">
+                    {filteredTools.map((tool) => (
+                      <li key={tool.name} className="space-y-1 px-3 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <code className="text-xs font-medium text-foreground">{tool.name}</code>
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant="secondary" className="text-[10px] font-normal">
+                              {tool.class}
+                            </Badge>
+                            {tool.always_ask && (
+                              <Badge variant="outline" className="text-[10px] font-normal">
+                                Approval required
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                        {tool.description && (
+                          <p className="text-xs leading-relaxed text-muted-foreground">{tool.description}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </>
         )}
-      </li>
-    </>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -346,6 +543,7 @@ function CustomIntegrationRow({
   probe,
   onProbeResult,
   onStartSignIn,
+  onInspect,
   onUpdated,
   onDeleted,
 }: {
@@ -353,6 +551,7 @@ function CustomIntegrationRow({
   probe?: PersonalMcpProbeResult;
   onProbeResult: (serverId: string, result: PersonalMcpProbeResult) => void;
   onStartSignIn: (server: PersonalMcpServer) => Promise<void>;
+  onInspect: (server: PersonalMcpServer, probe: PersonalMcpProbeResult) => void;
   onUpdated: (server: PersonalMcpServer) => void;
   onDeleted: (serverId: string) => void;
 }) {
@@ -426,11 +625,6 @@ function CustomIntegrationRow({
   const showSignInButton = server.oauth || needsSignIn;
   const toolCount = probe?.ok ? probe.tools?.length : undefined;
 
-  const metaParts = [
-    customAuthSummary(server),
-    toolCount !== undefined ? `${toolCount} ${toolCount === 1 ? "tool" : "tools"}` : null,
-  ].filter(Boolean);
-
   return (
     <li className="py-3.5">
       <div className="flex items-start gap-3">
@@ -493,7 +687,21 @@ function CustomIntegrationRow({
           <p className="truncate font-mono text-xs text-muted-foreground" title={server.url}>
             {server.url}
           </p>
-          <p className="text-xs text-muted-foreground/80">{metaParts.join(" · ")}</p>
+          <p className="text-xs text-muted-foreground/80">
+            {customAuthSummary(server)}
+            {toolCount !== undefined && probe && (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  className="cursor-pointer underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                  onClick={() => onInspect(server, probe)}
+                >
+                  {toolCount} {toolCount === 1 ? "tool" : "tools"}
+                </button>
+              </>
+            )}
+          </p>
           {probe && !probe.ok && probe.error && (
             <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
               <AlertCircle className="size-3.5 shrink-0" /> {probe.error}
@@ -963,6 +1171,79 @@ function ReconnectSignInDialog({
   );
 }
 
+function CustomIntegrationDetailsDialog({
+  target,
+  onClose,
+}: {
+  target: { server: PersonalMcpServer; probe: PersonalMcpProbeResult } | null;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    setQuery("");
+  }, [target]);
+
+  const tools = target?.probe.tools ?? [];
+  const filteredTools = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter((t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q));
+  }, [tools, query]);
+
+  return (
+    <Dialog open={target !== null} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="flex max-h-[min(85dvh,42rem)] max-w-lg flex-col overflow-hidden">
+        {target && (
+          <>
+            <DialogHeader>
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle>{target.server.name}</DialogTitle>
+                <CustomServerStatus server={target.server} probe={target.probe} />
+              </div>
+              <DialogDescription className="truncate font-mono text-xs">{target.server.url}</DialogDescription>
+            </DialogHeader>
+            <div
+              data-scrollable
+              className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 py-1"
+            >
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Tools ({tools.length})
+                </h3>
+                {tools.length > 8 && (
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Filter tools…"
+                    aria-label="Filter tools"
+                    className="h-8 text-xs"
+                  />
+                )}
+                {filteredTools.length === 0 ? (
+                  <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                    {tools.length > 0 ? "No tools match your filter." : "No tools discovered."}
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-border rounded-md border border-border">
+                    {filteredTools.map((tool) => (
+                      <li key={tool.call_name || tool.name} className="space-y-1 px-3 py-2">
+                        <code className="text-xs font-medium text-foreground">{tool.name}</code>
+                        {tool.description && (
+                          <p className="text-xs leading-relaxed text-muted-foreground">{tool.description}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function ConnectionsPage() {
   const { requiredMissingCount, connections, loaded } = useMemberConnections();
   const [refreshing, setRefreshing] = useState(false);
@@ -971,6 +1252,11 @@ export function ConnectionsPage() {
   const [customError, setCustomError] = useState<string | null>(null);
   const [probes, setProbes] = useState<Record<string, PersonalMcpProbeResult>>({});
   const [addOpen, setAddOpen] = useState(false);
+  const [inspectTarget, setInspectTarget] = useState<MemberConnectionWithPolicy | null>(null);
+  const [inspectCustomTarget, setInspectCustomTarget] = useState<{
+    server: PersonalMcpServer;
+    probe: PersonalMcpProbeResult;
+  } | null>(null);
   const [signInTarget, setSignInTarget] = useState<{ authorizationUrl: string; server: PersonalMcpServer } | null>(
     null,
   );
@@ -1121,7 +1407,12 @@ export function ConnectionsPage() {
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</h2>
                 <ul className="divide-y divide-border border-y border-border">
                   {items.map((conn) => (
-                    <ConnectionRow key={conn.integration} conn={conn} onChanged={refresh} />
+                    <ConnectionRow
+                      key={conn.integration}
+                      conn={conn}
+                      onChanged={refresh}
+                      onInspect={setInspectTarget}
+                    />
                   ))}
                 </ul>
               </section>
@@ -1157,6 +1448,7 @@ export function ConnectionsPage() {
                     probe={probes[server.id]}
                     onProbeResult={(id, res) => setProbes((prev) => ({ ...prev, [id]: res }))}
                     onStartSignIn={handleStartRowSignIn}
+                    onInspect={(srv, pr) => setInspectCustomTarget({ server: srv, probe: pr })}
                     onUpdated={(updated) =>
                       setCustomServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
                     }
@@ -1177,6 +1469,8 @@ export function ConnectionsPage() {
       </div>
 
       <AddCustomIntegrationDialog open={addOpen} onOpenChange={setAddOpen} onCreated={handleCustomCreated} />
+      <ConnectionDetailsDialog conn={inspectTarget} onClose={() => setInspectTarget(null)} />
+      <CustomIntegrationDetailsDialog target={inspectCustomTarget} onClose={() => setInspectCustomTarget(null)} />
       <ReconnectSignInDialog
         target={signInTarget}
         onClose={() => setSignInTarget(null)}
