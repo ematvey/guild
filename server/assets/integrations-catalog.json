@@ -325,7 +325,7 @@
       "category": "Developer Tools",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
-      "fixed_url": "https://mcp.atlassian.com/v1/mcp",
+      "fixed_url": "https://mcp.atlassian.com/v2/mcp",
       "static_oauth_required": false,
       "headers": [],
       "tool_preview": [
