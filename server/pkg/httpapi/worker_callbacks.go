@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,6 +29,8 @@ import (
 	"guild.dev/server/pkg/skills"
 )
 
+const defaultClientToolTimeout = 300 * time.Second
+
 func workerCallback[T any](mux *http.ServeMux, path, key string, fn func(http.ResponseWriter, *http.Request, T)) {
 	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 		if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(r.Header.Get("X-Guild-Internal-Key"))) != 1 {
@@ -41,13 +46,75 @@ func workerCallback[T any](mux *http.ServeMux, path, key string, fn func(http.Re
 	})
 }
 
+func composeWorkerToolPolicy(policy runtime.MCPPolicy, admitted restateexec.SubmitRequest) agentloop.ToolPolicy {
+	out := agentloop.ToolPolicy{
+		Mode:                  policy.Mode,
+		Integrations:          policy.Integrations,
+		ToolAllowlist:         policy.ToolAllowlist,
+		ToolDenylist:          policy.ToolDenylist,
+		ApprovalRequiredTools: policy.ApprovalRequiredTools,
+		DisableMachineTools:   policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools,
+		DisableAppTools:       policy.IncludeAppTools != nil && !*policy.IncludeAppTools,
+		DisableHistoryTools:   policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
+	}
+	if admitted.ParentToolPolicy != nil {
+		out.Inherited = append(out.Inherited, *admitted.ParentToolPolicy)
+	}
+	if admitted.ChildToolPolicy != nil {
+		out.Inherited = append(out.Inherited, *admitted.ChildToolPolicy)
+	}
+	return out
+}
+
+func machineToolServerSlug(name string) string {
+	if name == "project_status" || name == "project_read" {
+		return "guild-machine"
+	}
+	return "guild-machine-write"
+}
+
+func personalToolParts(name string, annotations map[string]any) (string, string) {
+	if annotations != nil {
+		server, _ := annotations["guildIntegration"].(string)
+		raw, _ := annotations["guildTool"].(string)
+		if server != "" && raw != "" {
+			return server, raw
+		}
+	}
+	if slug, tail, ok := mcp.SplitNamespacedTool(name); ok {
+		if _, realRaw, disambig := mcp.SplitNamespacedTool(tail); disambig {
+			return slug, realRaw
+		}
+		return slug, tail
+	}
+	return "guild-personal", name
+}
+
+type bufferedResponseWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	status int
+}
+
+func newBufferedResponseWriter() *bufferedResponseWriter {
+	return &bufferedResponseWriter{header: make(http.Header), status: http.StatusOK}
+}
+
+func (b *bufferedResponseWriter) Header() http.Header         { return b.header }
+func (b *bufferedResponseWriter) WriteHeader(statusCode int)  { b.status = statusCode }
+func (b *bufferedResponseWriter) Write(p []byte) (int, error) { return b.body.Write(p) }
+
 func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexec.IngressClient, pool *pgxpool.Pool,
 	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
 	notifier *push.Notifier, logger *slog.Logger, skillsSvc *skills.Service, projectsStore *projects.Store,
-	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator) {
-	resolve := func(ctx context.Context, turn restateexec.SubmitRequest) (*mcptools.ActorIdentity, bool, error) {
+	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator,
+	clientToolTimeout time.Duration, dispatchWG *sync.WaitGroup) {
+	if clientToolTimeout <= 0 {
+		clientToolTimeout = defaultClientToolTimeout
+	}
+	resolve := func(ctx context.Context, turn restateexec.SubmitRequest) (*mcptools.ActorIdentity, bool, agentloop.ToolPolicy, error) {
 		if !crypto.IsUUID(turn.MessageID) || !crypto.IsUUID(turn.ChatID) || !crypto.IsUUID(turn.OrgID) || !crypto.IsUUID(turn.UserID) {
-			return nil, false, errors.New("invalid Turn scope")
+			return nil, false, agentloop.ToolPolicy{}, errors.New("invalid Turn scope")
 		}
 		var profileID string
 		var rawRequest []byte
@@ -57,7 +124,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
 			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID, &rawRequest)
 		if err != nil {
-			return nil, false, err
+			return nil, false, agentloop.ToolPolicy{}, err
 		}
 		var admitted restateexec.SubmitRequest
 		if len(rawRequest) > 0 {
@@ -65,32 +132,48 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		}
 		user, err := users.GetUser(ctx, turn.UserID)
 		if err != nil {
-			return nil, false, err
+			return nil, false, agentloop.ToolPolicy{}, err
 		}
 		if user == nil || user.OrgID != turn.OrgID || !user.Active {
-			return nil, false, errors.New("member is unavailable")
+			return nil, false, agentloop.ToolPolicy{}, errors.New("member is unavailable")
 		}
 		profile, err := profiles.GetProfile(ctx, turn.OrgID, profileID)
 		if err != nil {
-			return nil, false, err
+			return nil, false, agentloop.ToolPolicy{}, err
+		}
+		role := strings.TrimSpace(user.Role)
+		if admitted.Principal != nil {
+			kind := strings.ToLower(strings.TrimSpace(admitted.Principal.PrincipalKind))
+			if admitted.Principal.IsBot || kind == "bot" || kind == "workload" {
+				role = "bot"
+			} else if r := strings.TrimSpace(admitted.Principal.Role); r != "" {
+				role = r
+			}
+		}
+		label := strings.TrimSpace(user.Email)
+		if user.DisplayName != nil {
+			if dn := strings.TrimSpace(*user.DisplayName); dn != "" {
+				label = dn
+			}
 		}
 		policy := profile.MCPPolicy
-		disableHistory := policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools
-		disableApps := policy.IncludeAppTools != nil && !*policy.IncludeAppTools
-		disableMachine := policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools
-		if admitted.ParentToolPolicy != nil {
-			disableHistory = disableHistory || admitted.ParentToolPolicy.HistoryToolsDisabled()
-			disableApps = disableApps || admitted.ParentToolPolicy.AppToolsDisabled()
-			disableMachine = disableMachine || admitted.ParentToolPolicy.MachineToolsDisabled()
-		}
-		return &mcptools.ActorIdentity{OrgID: turn.OrgID, UserID: user.ID, ChatID: turn.ChatID, Email: user.Email, Role: user.Role,
-			ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
-			DisableHistoryTools: disableHistory,
-			DisableAppTools:     disableApps}, !disableMachine, nil
+		toolPolicy := composeWorkerToolPolicy(policy, admitted)
+		return &mcptools.ActorIdentity{
+			OrgID:               turn.OrgID,
+			UserID:              user.ID,
+			ChatID:              turn.ChatID,
+			Email:               user.Email,
+			Label:               label,
+			Role:                role,
+			ToolAllowlist:       policy.ToolAllowlist,
+			ToolDenylist:        policy.ToolDenylist,
+			DisableHistoryTools: toolPolicy.HistoryToolsDisabled(),
+			DisableAppTools:     toolPolicy.AppToolsDisabled(),
+		}, !toolPolicy.MachineToolsDisabled(), toolPolicy, nil
 	}
 	workerCallback(mux, restateexec.PromptSectionsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
 		ctx := r.Context()
-		actor, _, err := resolve(ctx, turn)
+		actor, includeMachine, _, err := resolve(ctx, turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -104,13 +187,15 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		} else if assembled != nil {
 			sections.SkillsCatalog = assembled.Instructions
 		}
-		if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {
-			if instructions := projects.ReadProjectAgentsMD(ctx, projectsStore, binding.ProjectID, machineReader); instructions != "" {
-				header := "## Project Instructions (AGENTS.md)"
-				if project, err := projectsStore.Get(ctx, turn.OrgID, binding.ProjectID, turn.UserID); err == nil && project != nil && strings.TrimSpace(project.Name) != "" {
-					header = "## Project Instructions (AGENTS.md — " + strings.TrimSpace(project.Name) + ")"
+		if includeMachine {
+			if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {
+				if instructions := projects.ReadProjectAgentsMD(ctx, projectsStore, binding.ProjectID, machineReader); instructions != "" {
+					header := "## Project Instructions (AGENTS.md)"
+					if project, err := projectsStore.Get(ctx, turn.OrgID, binding.ProjectID, turn.UserID); err == nil && project != nil && strings.TrimSpace(project.Name) != "" {
+						header = "## Project Instructions (AGENTS.md — " + strings.TrimSpace(project.Name) + ")"
+					}
+					sections.MachineInstructions = header + "\n\n" + instructions
 				}
-				sections.MachineInstructions = header + "\n\n" + instructions
 			}
 		}
 		WriteJSON(w, http.StatusOK, sections)
@@ -124,7 +209,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			OrgID: r.Header.Get("X-Guild-Org-ID"), UserID: r.Header.Get("X-Guild-User-ID"),
 			ChatID: r.Header.Get("X-Guild-Chat-ID"), MessageID: r.Header.Get("X-Guild-Run-ID"),
 		}
-		actor, _, err := resolve(r.Context(), turn)
+		actor, _, toolPolicy, err := resolve(r.Context(), turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -142,40 +227,128 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		personalMCP.ServeMemberHTTP(w, r, &mcp.ActorIdentity{OrgID: actor.OrgID, UserID: actor.UserID,
-			ChatID: actor.ChatID, Role: actor.Role, ToolAllowlist: actor.ToolAllowlist, ToolDenylist: actor.ToolDenylist})
+		var rawBody []byte
+		if r.Body != nil {
+			rawBody, err = io.ReadAll(io.LimitReader(r.Body, 2<<20))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(rawBody))
+		}
+		var rpcReq struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(rawBody, &rpcReq)
+		if rpcReq.Method == "tools/call" {
+			var params struct {
+				Name string `json:"name"`
+			}
+			if len(rpcReq.Params) > 0 && json.Unmarshal(rpcReq.Params, &params) == nil && params.Name != "" {
+				server, rawTool := personalToolParts(params.Name, nil)
+				if !toolPolicy.Allows(server, rawTool) {
+					WriteJSON(w, http.StatusOK, map[string]any{
+						"jsonrpc": "2.0",
+						"id":      rpcReq.ID,
+						"error": map[string]any{
+							"code":    -32602,
+							"message": "tool is not permitted by actor tool policy",
+						},
+					})
+					return
+				}
+			}
+		}
+		mcpActor := &mcp.ActorIdentity{
+			OrgID:         actor.OrgID,
+			UserID:        actor.UserID,
+			ChatID:        actor.ChatID,
+			Role:          actor.Role,
+			ToolAllowlist: actor.ToolAllowlist,
+			ToolDenylist:  actor.ToolDenylist,
+		}
+		if rpcReq.Method == "tools/list" {
+			rec := newBufferedResponseWriter()
+			personalMCP.ServeMemberHTTP(rec, r, mcpActor)
+			for k, vals := range rec.header {
+				for _, v := range vals {
+					w.Header().Add(k, v)
+				}
+			}
+			var rpcResp struct {
+				JSONRPC string          `json:"jsonrpc"`
+				ID      json.RawMessage `json:"id,omitempty"`
+				Result  *struct {
+					Tools []mcp.Tool `json:"tools"`
+				} `json:"result,omitempty"`
+				Error json.RawMessage `json:"error,omitempty"`
+			}
+			if rec.status == http.StatusOK && json.Unmarshal(rec.body.Bytes(), &rpcResp) == nil && rpcResp.Result != nil && len(rpcResp.Error) == 0 {
+				filtered := make([]mcp.Tool, 0, len(rpcResp.Result.Tools))
+				for _, t := range rpcResp.Result.Tools {
+					server, rawTool := personalToolParts(t.Name, t.Annotations)
+					if toolPolicy.Allows(server, rawTool) {
+						filtered = append(filtered, t)
+					}
+				}
+				rpcResp.Result.Tools = filtered
+				WriteJSON(w, http.StatusOK, rpcResp)
+				return
+			}
+			w.WriteHeader(rec.status)
+			_, _ = w.Write(rec.body.Bytes())
+			return
+		}
+		personalMCP.ServeMemberHTTP(w, r, mcpActor)
 	})
 	workerCallback(mux, restateexec.GuildToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
-		actor, _, err := resolve(r.Context(), turn)
+		actor, _, toolPolicy, err := resolve(r.Context(), turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		WriteJSON(w, http.StatusOK, guildTools.RestateToolDefinitions(actor))
+		defs := guildTools.RestateToolDefinitions(actor)
+		filtered := make([]agentloop.ToolDef, 0, len(defs))
+		for _, def := range defs {
+			if toolPolicy.Allows("guild-tools", def.Name) {
+				filtered = append(filtered, def)
+			}
+		}
+		WriteJSON(w, http.StatusOK, filtered)
 	})
 	workerCallback(mux, restateexec.GuildToolApprovalPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
-		actor, _, err := resolve(r.Context(), req.Turn)
+		actor, _, toolPolicy, err := resolve(r.Context(), req.Turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		required, err := guildTools.RestateToolRequiresApproval(r.Context(), actor, req.Call)
+		if !toolPolicy.Allows("guild-tools", req.Call.Name) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		required, alwaysAsk, err := guildTools.RestateToolRequiresApproval(r.Context(), actor, req.Call)
 		if err != nil {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
-		WriteJSON(w, http.StatusOK, required)
+		WriteJSON(w, http.StatusOK, map[string]bool{"required": required, "always_ask": alwaysAsk})
 	})
 	workerCallback(mux, restateexec.GuildToolPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
-		actor, _, err := resolve(r.Context(), req.Turn)
+		actor, _, toolPolicy, err := resolve(r.Context(), req.Turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if !toolPolicy.Allows("guild-tools", req.Call.Name) {
+			WriteJSON(w, http.StatusOK, agentloop.ToolResult{IsError: true, Content: "Tool is disabled by profile policy."})
 			return
 		}
 		WriteJSON(w, http.StatusOK, guildTools.ExecuteRestateTool(r.Context(), actor, req.Call))
 	})
 	workerCallback(mux, restateexec.MachineToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
-		actor, includeMachine, err := resolve(r.Context(), turn)
+		actor, includeMachine, toolPolicy, err := resolve(r.Context(), turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -188,9 +361,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
 			return
 		}
-		var tools []agentloop.ToolDef
+		tools := make([]agentloop.ToolDef, 0)
 		for _, def := range machineTools.RestateToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
 			name, _ := def["name"].(string)
+			if !toolPolicy.Allows(machineToolServerSlug(name), name) {
+				continue
+			}
 			description, _ := def["description"].(string)
 			schema, _ := json.Marshal(def["inputSchema"])
 			tools = append(tools, agentloop.ToolDef{Name: name, Description: description, InputSchema: schema})
@@ -199,13 +375,16 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 	})
 	workerCallback(mux, restateexec.MachineDispatchPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.MachineDispatch) {
 		turn := req.Turn
+		isReadMachineTool := req.Call.Name == "project_status" || req.Call.Name == "project_read"
 		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
-			strings.ContainsAny(req.AwakeableID, "/?#") || !crypto.IsUUID(req.ApprovalEventID) {
+			strings.ContainsAny(req.AwakeableID, "/?#") ||
+			(req.ApprovalEventID != "" && !crypto.IsUUID(req.ApprovalEventID)) ||
+			(!isReadMachineTool && req.ApprovalEventID == "") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		actor, includeMachine, err := resolve(r.Context(), turn)
-		if err != nil || !includeMachine {
+		actor, includeMachine, toolPolicy, err := resolve(r.Context(), turn)
+		if err != nil || !includeMachine || !toolPolicy.Allows(machineToolServerSlug(req.Call.Name), req.Call.Name) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -214,8 +393,14 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
+		if dispatchWG != nil {
+			dispatchWG.Add(1)
+		}
 		go func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 34*time.Second)
+			if dispatchWG != nil {
+				defer dispatchWG.Done()
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientToolTimeout)
 			content, failed := machineTools.ExecuteRestateTool(ctx, binding, req.Call.Name, req.Call.Arguments, req.ApprovalEventID, actor.ToolAllowlist, actor.ToolDenylist)
 			result := agentloop.ToolResult{Content: content, IsError: failed}
 			cancel()

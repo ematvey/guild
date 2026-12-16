@@ -63,7 +63,12 @@ func (w *TurnWorkflow) ResolveApproval(ctx restate.WorkflowSharedContext, in App
 	return promise.Resolve(in)
 }
 func (w *TurnWorkflow) AnswerQuestion(ctx restate.WorkflowSharedContext, in QuestionAnswer) error {
-	return restate.Promise[QuestionAnswer](ctx, "question:"+in.QuestionID).Resolve(in)
+	promise := restate.Promise[QuestionAnswer](ctx, "question:"+in.QuestionID)
+	existing, err := promise.Peek()
+	if err != nil || existing.QuestionID != "" {
+		return err
+	}
+	return promise.Resolve(in)
 }
 func (w *TurnWorkflow) SignalStop(ctx restate.WorkflowSharedContext) error {
 	stop := restate.Promise[bool](ctx, "stop")
@@ -119,6 +124,17 @@ func (w *TurnWorkflow) resolveUserMessage(ctx restate.WorkflowContext, chat, tex
 	return userMessageWithRefs(text, refs), nil
 }
 func (w *TurnWorkflow) appendResolvedSteers(ctx restate.WorkflowContext, chat string, messages []agentloop.ModelMessage, steers []SteerInput) ([]agentloop.ModelMessage, error) {
+	var events []Event
+	for _, steer := range steers {
+		if !steer.Internal {
+			events = append(events, userEvent(steer.ID, steer.Text, steer.AttachmentIDs))
+		}
+	}
+	if len(events) > 0 {
+		if err := w.deps.events(ctx, chat, "persist-steers", events...); err != nil {
+			return nil, err
+		}
+	}
 	for _, steer := range steers {
 		msg, err := w.resolveUserMessage(ctx, chat, steer.Text, steer.AttachmentIDs)
 		if err != nil {
@@ -139,18 +155,19 @@ func eventID(turn string, parts ...any) string {
 	return threads.RuntimeEventID(turn + ":" + string(raw))
 }
 func (d Deps) events(ctx restate.WorkflowContext, chat, name string, events ...Event) error {
-	for i := range events {
-		events[i].Payload["run_id"] = restate.Key(ctx)
-	}
 	return runWrite(ctx, name, func(rc restate.RunContext) error { return d.Store.Events(rc, chat, events) })
 }
 func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase string) {
+	w.phaseStep(ctx, in, 0, phase)
+}
+
+func (w *TurnWorkflow) phaseStep(ctx restate.WorkflowContext, in TurnInput, step int, phase string) {
 	restate.Set(ctx, "status", TurnStatus{ChatID: in.ChatID, Phase: phase})
 	if w.deps.Live == nil {
 		return
 	}
 	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-		chunk := agentloop.LiveChunk{ChatID: in.ChatID, TurnID: in.MessageID, Kind: agentloop.LivePhase, Phase: phase}
+		chunk := agentloop.LiveChunk{ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LivePhase, Phase: phase}
 		switch phase {
 		case "completed", "failed", "cancelled":
 			chunk.Kind = agentloop.LiveDone
@@ -162,11 +179,15 @@ func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase st
 
 func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResult, error) {
 	in.MessageID = restate.Key(ctx)
-	result := TurnResult{TurnID: in.MessageID, Status: "completed", Messages: in.Messages, Occupancy: in.Occupancy, Sandbox: in.Sandbox}
+	startedAt, _ := restate.Run(ctx, func(restate.RunContext) (time.Time, error) { return time.Now().UTC(), nil },
+		restate.WithName("turn-started-at"), restate.WithMaxRetryAttempts(1))
+	result := TurnResult{TurnID: in.MessageID, Status: "completed", Messages: in.Messages, Occupancy: in.Occupancy, Sandbox: in.Sandbox, StartedAt: startedAt}
 	var settings TurnSettings
 	var err error
 	if in.Text != "" || len(in.AttachmentIDs) > 0 {
-		err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
+		if in.Kind != "subagent_result" {
+			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
+		}
 		if err == nil {
 			var msg agentloop.ModelMessage
 			msg, err = w.resolveUserMessage(ctx, in.ChatID, in.Text, in.AttachmentIDs)
@@ -185,6 +206,12 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		in.EgressProfile = settings.EgressProfile
 		if settings.Principal != nil {
 			in.Principal = settings.Principal
+		}
+		if settings.ProfileSlug != "" {
+			in.ProfileSlug = settings.ProfileSlug
+		}
+		if settings.SubagentRole != "" {
+			in.SubagentRole = settings.SubagentRole
 		}
 		settled, err = w.loop(ctx, in, settings, &result, &children)
 	}
@@ -295,14 +322,25 @@ func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post 
 	}, restate.WithName("post-turn-hooks"), restate.WithMaxRetryAttempts(1))
 }
 
-func hookInput(in TurnInput) agentloop.HookInput {
-	principal := agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "user"}
+func hookInput(in TurnInput, profileSlug, subagentRole string) agentloop.HookInput {
+	principal := agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "human"}
 	if p := in.Principal; p != nil {
-		principal = agentloop.HookPrincipal{UserID: p.UserID, PrincipalKind: p.PrincipalKind, Email: p.Email,
+		kind := p.PrincipalKind
+		if kind == "" {
+			kind = "human"
+		}
+		principal = agentloop.HookPrincipal{UserID: p.UserID, PrincipalKind: kind, Email: p.Email,
 			Role: p.Role, Teams: p.Teams, CanonicalID: p.CanonicalID, Roles: p.OIDCRoles}
 	}
-	return agentloop.HookInput{OrgID: in.OrgID, ThreadID: in.ChatID, TurnID: in.MessageID, SubagentRunID: in.SubagentID, UserText: in.Text,
-		Principal: principal}
+	if profileSlug == "" {
+		profileSlug = in.ProfileSlug
+	}
+	if subagentRole == "" {
+		subagentRole = in.SubagentRole
+	}
+	return agentloop.HookInput{OrgID: in.OrgID, ThreadID: in.ChatID, TurnID: in.MessageID,
+		ProfileSlug: profileSlug, SubagentRunID: in.SubagentID, Role: subagentRole,
+		UserText: in.Text, Principal: principal}
 }
 
 func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, children *[]childInvocation) (bool, error) {
@@ -320,7 +358,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			if err != nil {
 				return "", err
 			}
-			return w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in), events...)
+			return w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in, settings.ProfileSlug, settings.SubagentRole), events...)
 		}, restate.WithName("recall-hooks"), restate.WithMaxRetryAttempts(1))
 		if err != nil {
 			return false, err
@@ -364,18 +402,18 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return false, steerErr
 		}
 		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
-			w.phase(ctx, in, "compacting")
+			w.phaseStep(ctx, in, step, "compacting")
 			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactProactive); err != nil {
 				return false, err
 			}
 		}
-		w.phase(ctx, in, "working")
+		w.phaseStep(ctx, in, step, "working")
 		llm, err := w.modelStep(ctx, in, settings, catalog, result.Messages, step, "")
 		if err != nil {
 			return false, err
 		}
 		if llm.Overflow {
-			w.phase(ctx, in, "compacting")
+			w.phaseStep(ctx, in, step, "compacting")
 			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactOverflow); err != nil {
 				return false, err
 			}
@@ -432,6 +470,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			continue
 		}
 		if err := w.runTools(ctx, in, settings, catalog, result, step, llm.ToolCalls, stop, children); err != nil {
+			fillMissingToolResults(result, llm.ToolCalls, err.Error())
 			return false, err
 		}
 	}
@@ -452,6 +491,9 @@ func addUsage(total *agentloop.Usage, u agentloop.Usage) {
 func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, step int, suffix string) (modelStep, error) {
 	sections := settings.Sections
 	sections.DeferredTools = catalog.DeferredCatalogPrompt()
+	if w.deps.Sandbox != nil {
+		sections.SandboxGuidance = "You have an isolated sandbox workspace at `/data/workspace`. Use the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `stage_attachment`, `upload_file`) to work with files there. Call `upload_file` with a workspace-relative path to attach a generated file to your reply."
+	}
 	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
@@ -500,9 +542,50 @@ func (w *TurnWorkflow) commitStep(ctx restate.WorkflowContext, in TurnInput, ste
 		blocks = append(blocks, map[string]any{"type": "tool_call", "id": call.ID, "name": call.Name, "arguments": call.Arguments})
 	}
 
-	msg := Event{ID: eventID(in.MessageID, step, "assistant"), Type: "assistant_message", Payload: map[string]any{
-		"type": "assistant_message", "step": step, "blocks": blocks, "turn": in.Number, "model": llm.Model, "usage": map[string]int64{"tokens_in": llm.Usage.InputTokens, "tokens_out": llm.Usage.OutputTokens}, "interrupted": llm.Interrupted}}
+	payload := map[string]any{
+		"type": "assistant_message", "step": step, "blocks": blocks, "turn": in.Number, "model": llm.Model,
+		"usage": map[string]int64{"tokens_in": llm.Usage.InputTokens, "tokens_out": llm.Usage.OutputTokens},
+	}
+	if llm.Interrupted {
+		payload["interrupted"] = true
+	}
+	msg := Event{
+		ID:           eventID(in.MessageID, step, "assistant"),
+		Type:         "assistant_message",
+		RunID:        in.MessageID,
+		AttachStaged: len(llm.ToolCalls) == 0 || llm.Interrupted || llm.Truncated,
+		Payload:      payload,
+	}
 	return w.deps.events(ctx, in.ChatID, fmt.Sprintf("pg-step-%d", step), msg)
+}
+
+func fillMissingToolResults(result *TurnResult, calls []agentloop.ToolCall, reason string) {
+	if result == nil || len(calls) == 0 {
+		return
+	}
+	recorded := make(map[string]bool, len(calls))
+	for i := len(result.Messages) - 1; i >= 0; i-- {
+		if result.Messages[i].Role != "tool" {
+			break
+		}
+		recorded[result.Messages[i].ToolCallID] = true
+	}
+	text := "Tool execution was interrupted before a result was recorded."
+	if reason != "" {
+		text = "Tool execution did not complete: " + reason
+	}
+	for _, call := range calls {
+		if recorded[call.ID] {
+			continue
+		}
+		result.Messages = append(result.Messages, agentloop.ModelMessage{
+			Role:       "tool",
+			ToolCallID: call.ID,
+			Name:       call.Name,
+			Text:       text,
+			IsError:    true,
+		})
+	}
 }
 
 func waitInteraction[T any](ctx restate.WorkflowContext, future restate.Future, result func() (T, restate.TerminalError), stop restate.DurablePromise[bool], timeout time.Duration) (T, error) {

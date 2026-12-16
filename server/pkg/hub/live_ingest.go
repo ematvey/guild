@@ -8,16 +8,31 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/threads"
 )
+
+const (
+	maxClearedWatermarks   = 1024
+	maxSettledTurnsPerChat = 8
+)
+
+type chatLiveWatermark struct {
+	turnID           string
+	clearedStep      int
+	toolsClearedStep int
+	settledTurns     []string
+	seq              uint64
+}
 
 type liveBuffer struct {
 	threads.LiveBuffers
 	turnID  string
 	step    int
 	lastSeq uint64
+	synced  bool
 }
 
 func (h *LiveHub) LiveBuffers(chatID string) threads.LiveBuffers {
@@ -26,9 +41,129 @@ func (h *LiveHub) LiveBuffers(chatID string) threads.LiveBuffers {
 	return h.liveBuffers[chatID].LiveBuffers
 }
 
+func (h *LiveHub) setWatermarkLocked(chatID string, wm chatLiveWatermark) {
+	if h.clearedWatermarks == nil {
+		h.clearedWatermarks = make(map[string]chatLiveWatermark)
+	}
+	h.clearedWatermarkSeq++
+	wm.seq = h.clearedWatermarkSeq
+	h.clearedWatermarks[chatID] = wm
+	if len(h.clearedWatermarks) > maxClearedWatermarks {
+		var oldestChat string
+		var oldestSeq uint64
+		for cid, entry := range h.clearedWatermarks {
+			if oldestChat == "" || entry.seq < oldestSeq {
+				oldestChat = cid
+				oldestSeq = entry.seq
+			}
+		}
+		if oldestChat != "" {
+			delete(h.clearedWatermarks, oldestChat)
+		}
+	}
+}
+
+func (h *LiveHub) markTurnSettledLocked(chatID, turnID string) {
+	wm := h.clearedWatermarks[chatID]
+	if !slices.Contains(wm.settledTurns, turnID) {
+		wm.settledTurns = append(wm.settledTurns, turnID)
+		if len(wm.settledTurns) > maxSettledTurnsPerChat {
+			wm.settledTurns = append([]string(nil), wm.settledTurns[len(wm.settledTurns)-maxSettledTurnsPerChat:]...)
+		}
+	}
+	if wm.turnID == turnID {
+		wm.turnID = ""
+		wm.clearedStep = 0
+		wm.toolsClearedStep = 0
+	}
+	h.setWatermarkLocked(chatID, wm)
+}
+
+func (h *LiveHub) isChunkStaleLocked(chat string, chunk agentloop.LiveChunk) bool {
+	if chunk.Kind == agentloop.LiveDone {
+		return false
+	}
+	wm, ok := h.clearedWatermarks[chat]
+	if !ok {
+		return false
+	}
+	if slices.Contains(wm.settledTurns, chunk.TurnID) {
+		return true
+	}
+	if wm.turnID == chunk.TurnID {
+		switch chunk.Kind {
+		case agentloop.LiveDelta, agentloop.LiveThinkingDelta, agentloop.LiveSnapshot, agentloop.LiveReset, agentloop.LivePhase:
+			if wm.clearedStep > 0 && chunk.Step <= wm.clearedStep {
+				return true
+			}
+		case agentloop.LiveToolStarted, agentloop.LiveToolCompleted:
+			if (wm.toolsClearedStep > 0 && chunk.Step <= wm.toolsClearedStep) ||
+				(wm.clearedStep > 0 && chunk.Step < wm.clearedStep) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *LiveHub) clearLiveBuffers(chatID string) {
 	h.mu.Lock()
 	delete(h.liveBuffers, chatID)
+	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	h.mu.Unlock()
+}
+
+func (h *LiveHub) clearLiveBuffersForStep(chatID, turnID string, step int, isToolResult bool) {
+	h.mu.Lock()
+	if turnID != "" && step > 0 {
+		wm := h.clearedWatermarks[chatID]
+		if wm.turnID != turnID {
+			wm.turnID = turnID
+			wm.clearedStep = 0
+			wm.toolsClearedStep = 0
+		}
+		if isToolResult {
+			if step > wm.toolsClearedStep {
+				wm.toolsClearedStep = step
+			}
+		} else {
+			if step > wm.clearedStep {
+				wm.clearedStep = step
+			}
+		}
+		h.setWatermarkLocked(chatID, wm)
+	}
+	if buf, exists := h.liveBuffers[chatID]; exists {
+		if turnID == "" || (buf.turnID == turnID && (step <= 0 || buf.step <= step)) {
+			delete(h.liveBuffers, chatID)
+		}
+	}
+	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	h.mu.Unlock()
+}
+
+func (h *LiveHub) clearLiveBuffersForTurn(chatID, turnID string) {
+	h.mu.Lock()
+	if turnID != "" {
+		h.markTurnSettledLocked(chatID, turnID)
+	}
+	if buf, exists := h.liveBuffers[chatID]; exists {
+		if turnID == "" || buf.turnID == "" || buf.turnID == turnID {
+			delete(h.liveBuffers, chatID)
+		}
+	}
+	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	h.mu.Unlock()
+}
+
+func (h *LiveHub) clearLiveBuffersIdle(chatID string) {
+	h.mu.Lock()
+	if buf, exists := h.liveBuffers[chatID]; exists {
+		if buf.turnID != "" {
+			h.markTurnSettledLocked(chatID, buf.turnID)
+		}
+		delete(h.liveBuffers, chatID)
+	}
 	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
 	h.mu.Unlock()
 }
@@ -40,29 +175,38 @@ func (h *LiveHub) ApplyLiveChunk(chunk agentloop.LiveChunk) (needSnapshot bool) 
 	order.Lock()
 	defer order.Unlock()
 	h.mu.Lock()
+	if h.isChunkStaleLocked(chat, chunk) {
+		h.mu.Unlock()
+		return false
+	}
 	buffer := h.liveBuffers[chat]
 	matches := buffer.turnID == turn && buffer.step == chunk.Step
+	streamReady := matches && buffer.synced
 	kind := chunk.Kind
 	if kind == agentloop.LiveDelta || kind == agentloop.LiveThinkingDelta {
-		if chunk.Seq > 1 && !matches {
+		if chunk.Seq > 1 && !streamReady {
 			h.mu.Unlock()
 			return true
 		}
 	}
-	if kind != agentloop.LiveReset && matches && chunk.Seq != 0 && chunk.Seq <= buffer.lastSeq {
+	if kind != agentloop.LiveReset && kind != agentloop.LiveDone && streamReady && chunk.Seq != 0 && chunk.Seq <= buffer.lastSeq {
 		h.mu.Unlock()
 		return false
 	}
 	switch kind {
 	case agentloop.LiveReset, agentloop.LiveSnapshot:
-		buffer = liveBuffer{turnID: turn, step: chunk.Step, lastSeq: chunk.Seq,
+		buffer = liveBuffer{turnID: turn, step: chunk.Step, lastSeq: chunk.Seq, synced: true,
 			LiveBuffers: threads.LiveBuffers{Text: chunk.Content, Thinking: chunk.Thinking, Phase: chunk.Phase}}
 		if kind == agentloop.LiveReset {
 			buffer.LiveBuffers = threads.LiveBuffers{}
 		}
 	case agentloop.LiveDelta, agentloop.LiveThinkingDelta:
-		if !matches {
-			buffer = liveBuffer{turnID: turn, step: chunk.Step}
+		if !streamReady {
+			phase := ""
+			if buffer.turnID == turn {
+				phase = buffer.Phase
+			}
+			buffer = liveBuffer{turnID: turn, step: chunk.Step, synced: true, LiveBuffers: threads.LiveBuffers{Phase: phase}}
 		}
 		if kind == agentloop.LiveDelta {
 			buffer.Text += chunk.Content
@@ -75,25 +219,26 @@ func (h *LiveHub) ApplyLiveChunk(chunk agentloop.LiveChunk) (needSnapshot bool) 
 			buffer = liveBuffer{turnID: turn, step: chunk.Step}
 		}
 		buffer.Phase = chunk.Phase
-		if matches && chunk.Seq != 0 {
+		if streamReady && chunk.Seq != 0 {
 			buffer.lastSeq = chunk.Seq
 		}
 	case agentloop.LiveToolStarted, agentloop.LiveToolCompleted:
-		if matches && chunk.Seq != 0 {
+		if streamReady && chunk.Seq != 0 {
 			buffer.lastSeq = chunk.Seq
 		}
 	case agentloop.LiveDone:
-		if buffer.turnID == turn {
-			buffer = liveBuffer{}
-		}
+		// Keep liveBuffers[chat] intact until durable PG commit clears it so clients
+		// syncing between LiveDone and PG NOTIFY never observe a blank/flickering message.
 	default:
 		h.mu.Unlock()
 		return false
 	}
-	if buffer.turnID == "" {
-		delete(h.liveBuffers, chat)
-	} else {
-		h.liveBuffers[chat] = buffer
+	if kind != agentloop.LiveDone {
+		if buffer.turnID == "" {
+			delete(h.liveBuffers, chat)
+		} else {
+			h.liveBuffers[chat] = buffer
+		}
 	}
 	h.publishLiveLocked(chat, chunk)
 	h.mu.Unlock()

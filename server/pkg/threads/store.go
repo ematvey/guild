@@ -994,6 +994,12 @@ func (s *Store) AppendEvent(ctx context.Context, chatID, eventID, eventType stri
 
 // AppendEventTx inserts an event inside an existing transaction and emits guild_thread_committed.
 func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType string, payload []byte) (*ThreadEventRow, bool, error) {
+	return AppendEventWithTurnTx(ctx, tx, chatID, eventID, eventType, "", payload)
+}
+
+// AppendEventWithTurnTx inserts an event inside an existing transaction and emits
+// guild_thread_committed with optional turn/step metadata for live-buffer clearing.
+func AppendEventWithTurnTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType, turnID string, payload []byte) (*ThreadEventRow, bool, error) {
 	if eventID == "" {
 		eventID = crypto.UUIDv7()
 	}
@@ -1028,11 +1034,29 @@ func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType st
 		); err != nil {
 			return nil, false, err
 		}
-		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
+		if err := notifyThreadCommittedTx(ctx, tx, chatID, turnID, eventType, payload); err != nil {
 			return nil, false, err
 		}
 	}
 	return &out, inserted, nil
+}
+
+func notifyThreadCommittedTx(ctx context.Context, tx pgx.Tx, chatID, turnID, eventType string, payload []byte) error {
+	if turnID != "" && (eventType == "assistant_message" || eventType == "tool_result") {
+		var meta struct {
+			Step int `json:"step"`
+		}
+		if json.Unmarshal(payload, &meta) == nil && meta.Step > 0 {
+			body, _ := json.Marshal(map[string]any{
+				"chat_id":    chatID,
+				"turn_id":    turnID,
+				"step":       meta.Step,
+				"event_type": eventType,
+			})
+			return db.Notify(ctx, tx, "guild_thread_committed", string(body))
+		}
+	}
+	return db.Notify(ctx, tx, "guild_thread_committed", chatID)
 }
 
 // bindMachineApprovalTargetTx stamps the active Turn's immutable machine_binding
@@ -1283,6 +1307,7 @@ func (s *Store) CaptureThreadState(
 		 WHERE tc.chat_id = $1 AND tc.org_id = $2
 		   AND tc.status IN ('pending', 'submitted', 'running')
 		   AND tc.finished_at IS NULL
+		   AND COALESCE(tc.kind, '') <> 'compaction'
 		   AND NOT EXISTS (
 		     SELECT 1 FROM thread_events te WHERE te.id = tc.id
 		   )
@@ -1929,12 +1954,20 @@ func notifyWorkspaceTx(ctx context.Context, tx pgx.Tx, orgID, userID string, par
 }
 
 func notifyChatStatusTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string, generating bool) error {
-	body, _ := json.Marshal(map[string]any{
+	return notifyChatStatusSettledTx(ctx, tx, orgID, userID, chatID, generating, "")
+}
+
+func notifyChatStatusSettledTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string, generating bool, settledTurnID string) error {
+	payload := map[string]any{
 		"org_id":     orgID,
 		"user_id":    userID,
 		"chat_id":    chatID,
 		"generating": generating,
-	})
+	}
+	if settledTurnID != "" {
+		payload["settled_turn_id"] = settledTurnID
+	}
+	body, _ := json.Marshal(payload)
 	return db.Notify(ctx, tx, "guild_chat_status", string(body))
 }
 

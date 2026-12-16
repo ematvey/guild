@@ -53,14 +53,17 @@ type SubmitRequest struct {
 	AttachmentIDs        []string               `json:"attachment_ids,omitempty"`
 	Mode                 string                 `json:"mode,omitempty"`
 	ProfileID            *string                `json:"profile_id,omitempty"`
+	ProfileSlug          string                 `json:"profile_slug,omitempty"`
 	ProjectID            *string                `json:"project_id,omitempty"`
 	Unattended           bool                   `json:"unattended,omitempty"`
 	Ephemeral            bool                   `json:"ephemeral,omitempty"`
 	Kind                 string                 `json:"kind,omitempty"`
+	ManualTrigger        bool                   `json:"manual_trigger,omitempty"`
 	RoutineID            string                 `json:"routine_id,omitempty"`
 	DeliveryChatID       string                 `json:"delivery_chat_id,omitempty"`
 	ParentChatID         string                 `json:"parent_chat_id,omitempty"`
 	SubagentID           string                 `json:"subagent_id,omitempty"`
+	SubagentRole         string                 `json:"subagent_role,omitempty"`
 	Principal            *runtime.PrincipalInfo `json:"principal,omitempty"`
 	ParentResume         *SubmitRequest         `json:"parent_resume,omitempty"`
 	ParentUnattended     bool                   `json:"parent_unattended,omitempty"`
@@ -120,6 +123,7 @@ type ChatState struct {
 	ActivitySeq        string                     `json:"activity_seq"`
 	SessionEnded       bool                       `json:"session_ended,omitempty"`
 	HistoryStale       bool                       `json:"history_stale,omitempty"`
+	Deleted            bool                       `json:"deleted,omitempty"`
 }
 
 type SessionEndRequest struct {
@@ -135,6 +139,7 @@ type SteerInput struct {
 	TurnID        string   `json:"turn_id"`
 	Text          string   `json:"text"`
 	AttachmentIDs []string `json:"attachment_ids"`
+	Internal      bool     `json:"internal,omitempty"`
 }
 
 type DrainResult struct {
@@ -152,6 +157,7 @@ type TurnResult struct {
 	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
 	Sandbox    SandboxRef                 `json:"sandbox"`
 	Usage      agentloop.Usage            `json:"usage"`
+	StartedAt  time.Time                  `json:"started_at,omitempty"`
 }
 
 type CommitResult struct {
@@ -185,6 +191,8 @@ type TurnSettings struct {
 	ApprovalPolicyPrompt string
 	EgressProfile        runtime.EgressProfileConfig
 	Principal            *runtime.PrincipalInfo
+	ProfileSlug          string
+	SubagentRole         string
 	MaxOutputTokens      int
 	Model                string
 	Protocol             agentloop.LLMProtocol
@@ -200,6 +208,7 @@ type Event struct {
 	ApprovalSubagentID string
 	RunID              string
 	RequestEventID     string
+	AttachStaged       bool
 	CompactionTail     []agentloop.ModelMessage
 	ID                 string
 	Type               string
@@ -253,6 +262,25 @@ type ToolArtifactStore interface {
 
 type HookStore interface {
 	Hooks(context.Context, SubmitRequest) (agentloop.HooksConfig, error)
+}
+
+type HookContext struct {
+	Principal    *runtime.PrincipalInfo
+	ProfileSlug  string
+	SubagentRole string
+}
+
+type HookContextStore interface {
+	HookContext(context.Context, SubmitRequest) (HookContext, error)
+}
+
+type SubagentFailureStore interface {
+	FailChild(ctx context.Context, id, reason string) error
+}
+
+type ToolApprovalRequirement struct {
+	Required  bool `json:"required"`
+	AlwaysAsk bool `json:"always_ask"`
 }
 
 type subagentTarget struct {

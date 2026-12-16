@@ -2,6 +2,7 @@ package restateexec
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/restatedev/sdk-go"
@@ -17,6 +18,7 @@ type RoutineInput struct {
 	OccurrenceID string    `json:"occurrence_id"`
 	Scheduled    bool      `json:"scheduled"`
 	ScheduledFor time.Time `json:"scheduled_for"`
+	Generation   string    `json:"generation,omitempty"`
 }
 
 type RoutineTick struct {
@@ -54,6 +56,28 @@ func (s *RoutineScheduler) GetSchedule(ctx restate.ObjectSharedContext) (Routine
 	return RoutineScheduleState{Generation: state.Generation, Next: state.Next, Paused: state.Routine.Paused}, err
 }
 
+func (s *RoutineScheduler) BootstrapSchedule(ctx restate.ObjectContext, cfg routines.Routine) error {
+	cfg.ID = restate.Key(ctx)
+	state, getErr := restate.Get[routineState](ctx, "routine")
+	if getErr != nil {
+		return getErr
+	}
+	if state.Generation != "" {
+		return nil
+	}
+	state.Routine, state.Generation = cfg, restate.UUID(ctx).String()
+	now, err := routineNow(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.Enabled && !cfg.Paused && cfg.NextRunAt != nil {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(*cfg.NextRunAt)); parseErr == nil && !parsed.IsZero() {
+			return s.scheduleAt(ctx, state, parsed.UTC(), now)
+		}
+	}
+	return s.schedule(ctx, state, now, now)
+}
+
 func (s *RoutineScheduler) SyncSchedule(ctx restate.ObjectContext, cfg routines.Routine) error {
 	cfg.ID = restate.Key(ctx)
 	state, getErr := restate.Get[routineState](ctx, "routine")
@@ -69,24 +93,31 @@ func (s *RoutineScheduler) SyncSchedule(ctx restate.ObjectContext, cfg routines.
 }
 
 func (s *RoutineScheduler) schedule(ctx restate.ObjectContext, state routineState, after, now time.Time) error {
-	state.Next = time.Time{}
+	var next time.Time
 	if state.Routine.Enabled && !state.Routine.Paused {
-		next, err := routines.NextFireTime(state.Routine.Schedule, state.Routine.Timezone, after)
+		var err error
+		next, err = routines.NextFireTime(state.Routine.Schedule, state.Routine.Timezone, after)
 		if err != nil {
 			return restate.ToTerminalError(err)
 		}
-		state.Next = next
-		restate.ObjectSend(ctx, schedulerService, state.Routine.ID, "Tick").Send(RoutineTick{state.Generation, next}, restate.WithDelay(max(0, next.Sub(now))))
 	}
+	return s.scheduleAt(ctx, state, next, now)
+}
+
+func (s *RoutineScheduler) scheduleAt(ctx restate.ObjectContext, state routineState, next, now time.Time) error {
 	if s.deps.Routines == nil {
 		return badRequest("routine store unavailable", 503)
 	}
-	if err := runWrite(ctx, "persist-routine-next-run", func(rc restate.RunContext) error {
-		return s.deps.Routines.UpdateSchedule(rc, state.Routine.ID, state.Next, state.Routine.Paused)
+	state.Next = next
+	if err := runDurableWrite(ctx, "persist-routine-next-run", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Routines.UpdateSchedule(rc, state.Routine.ID, state.Next, !state.Routine.Enabled || state.Routine.Paused))
 	}); err != nil {
 		return err
 	}
 	restate.Set(ctx, "routine", state)
+	if state.Routine.Enabled && !state.Routine.Paused && !state.Next.IsZero() {
+		restate.ObjectSend(ctx, schedulerService, state.Routine.ID, "Tick").Send(RoutineTick{state.Generation, state.Next}, restate.WithDelay(max(0, state.Next.Sub(now))))
+	}
 	return nil
 }
 
@@ -106,7 +137,13 @@ func (s *RoutineScheduler) Tick(ctx restate.ObjectContext, tick RoutineTick) err
 		return err
 	}
 	id := threads.RuntimeEventID(routines.ScheduledOccurrenceKey(state.Routine.ID, tick.ScheduledFor))
-	restate.WorkflowSend(ctx, routineService, id, "Run").Send(RoutineInput{state.Routine.ID, id, true, tick.ScheduledFor})
+	restate.WorkflowSend(ctx, routineService, id, "Run").Send(RoutineInput{
+		RoutineID:    state.Routine.ID,
+		OccurrenceID: id,
+		Scheduled:    true,
+		ScheduledFor: tick.ScheduledFor,
+		Generation:   state.Generation,
+	})
 	return nil
 }
 
@@ -121,23 +158,36 @@ func (s *RoutineScheduler) RunNow(ctx restate.ObjectContext, id string) (string,
 	if id == "" {
 		id = restate.UUID(ctx).String()
 	}
+	state, getErr := restate.Get[routineState](ctx, "routine")
+	if getErr != nil {
+		return "", getErr
+	}
 	now, err := routineNow(ctx)
 	if err != nil {
 		return "", err
 	}
-	restate.WorkflowSend(ctx, routineService, id, "Run").Send(RoutineInput{restate.Key(ctx), id, false, now})
+	restate.WorkflowSend(ctx, routineService, id, "Run").Send(RoutineInput{
+		RoutineID:    restate.Key(ctx),
+		OccurrenceID: id,
+		Scheduled:    false,
+		ScheduledFor: now,
+		Generation:   state.Generation,
+	})
 	return id, nil
 }
 
 func (s *RoutineScheduler) RecordOutcome(ctx restate.ObjectContext, out RoutineOutcome) error {
-	if !out.Input.Scheduled {
-		return nil
-	}
 	state, getErr := restate.Get[routineState](ctx, "routine")
 	if getErr != nil {
 		return getErr
 	}
 	if state.Generation == "" || slices.Contains(state.Outcomes, out.Input.OccurrenceID) {
+		return nil
+	}
+	if out.Input.Generation != state.Generation {
+		return nil
+	}
+	if !out.Input.Scheduled && out.Result.Status != "completed" {
 		return nil
 	}
 	state.Outcomes = append(state.Outcomes, out.Input.OccurrenceID)
@@ -149,7 +199,7 @@ func (s *RoutineScheduler) RecordOutcome(ctx restate.ObjectContext, out RoutineO
 	} else {
 		state.Routine.ConsecutiveFailures++
 	}
-	if state.Routine.ConsecutiveFailures >= 3 && !state.Routine.Paused {
+	if state.Routine.ConsecutiveFailures >= routines.AutoPauseFailureThreshold && !state.Routine.Paused {
 		state.Routine.Paused = true
 		state.Generation = restate.UUID(ctx).String()
 		now, err := routineNow(ctx)
@@ -204,8 +254,11 @@ func (w *RoutineRunWorkflow) Run(ctx restate.WorkflowContext, in RoutineInput) (
 		result.Error = err.Error()
 	}
 	deliveryChatID, err := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
-		return w.deps.Routines.FinishRoutine(rc, in, result)
-	}, restate.WithName("settle-routine-occurrence"), restate.WithMaxRetryAttempts(3))
+		chat, err := w.deps.Routines.FinishRoutine(rc, in, result)
+		return chat, pgTerminal(err)
+	}, restate.WithName("settle-routine-occurrence"),
+		restate.WithInitialRetryInterval(200*time.Millisecond),
+		restate.WithMaxRetryInterval(10*time.Second))
 	if err != nil {
 		return result, err
 	}

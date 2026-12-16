@@ -25,6 +25,14 @@ func runWrite(ctx restate.Context, name string, fn func(restate.RunContext) erro
 	return restate.RunVoid(ctx, fn, restate.WithName(name), restate.WithMaxRetryAttempts(3))
 }
 
+func runDurableWrite(ctx restate.Context, name string, fn func(restate.RunContext) error) error {
+	return restate.RunVoid(ctx, fn,
+		restate.WithName(name),
+		restate.WithInitialRetryInterval(200*time.Millisecond),
+		restate.WithMaxRetryInterval(10*time.Second),
+	)
+}
+
 func badRequest(message string, code restate.Code) error {
 	return restate.ToTerminalError(fmt.Errorf("%s", message), restate.WithErrorCode(code))
 }
@@ -79,7 +87,10 @@ func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (th
 	if runErr != nil {
 		return empty, runErr
 	}
-	if slices.Contains(state.Seen, input.MessageID) || cmd.Status != "pending" {
+	if slices.Contains(state.Seen, input.MessageID) ||
+		state.ActiveTurnID == input.MessageID ||
+		slices.ContainsFunc(state.Queue, func(q SubmitRequest) bool { return q.MessageID == input.MessageID }) ||
+		cmd.Status != "pending" {
 		return cmd, nil
 	}
 	if err := s.hydrate(ctx, &state); err != nil {
@@ -105,6 +116,11 @@ func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (th
 }
 
 func (s *ChatSession) dispatch(ctx restate.ObjectContext, state *ChatState, input SubmitRequest, compact bool) error {
+	if err := runDurableWrite(ctx, "mark-turn-running", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Store.SetRunning(rc, input, "runtime:"+input.MessageID))
+	}); err != nil {
+		return err
+	}
 	workflow := turnService
 	if compact {
 		workflow = compactService
@@ -113,16 +129,15 @@ func (s *ChatSession) dispatch(ctx restate.ObjectContext, state *ChatState, inpu
 	state.ActiveTurnID, state.Active, state.Compacting = input.MessageID, input, compact
 	state.TurnNumber++
 	req := TurnInput{Number: state.TurnNumber, SubmitRequest: input, Messages: state.Messages, Occupancy: state.Occupancy, Sandbox: state.Sandbox, StartSession: len(state.Messages) == 0}
+	restate.Set(ctx, chatStateKey, *state)
 	invocation := restate.WorkflowSend(ctx, workflow, input.MessageID, "Run").Send(req)
 	state.ActiveInvocationID = invocation.GetInvocationId()
+	restate.Set(ctx, chatStateKey, *state)
 	if !compact && input.TimeoutSeconds > 0 {
 		restate.ObjectSend(ctx, chatService, input.ChatID, "TimeoutTurn").Send(input.MessageID,
 			restate.WithDelay(time.Duration(input.TimeoutSeconds)*time.Second))
 	}
-
-	return runWrite(ctx, "mark-turn-running", func(rc restate.RunContext) error {
-		return s.deps.Store.SetRunning(rc, input, state.ActiveInvocationID)
-	})
+	return nil
 }
 
 func (s *ChatSession) WithdrawQueued(ctx restate.ObjectContext, id string) error {
@@ -154,14 +169,6 @@ func (s *ChatSession) EnqueueSteer(ctx restate.ObjectContext, steer SteerInput) 
 	}
 	if state.ActiveTurnID == "" || state.Compacting || state.StoppingTurnID != "" || (steer.TurnID != "" && steer.TurnID != state.ActiveTurnID) {
 		return badRequest("turn is unavailable for steering", 409)
-	}
-	chat := restate.Key(ctx)
-	if err := runWrite(ctx, "persist-steer", func(rc restate.RunContext) error {
-		event := userEvent(steer.ID, steer.Text, steer.AttachmentIDs)
-		event.Payload["run_id"] = state.ActiveTurnID
-		return s.deps.Store.Events(rc, chat, []Event{event})
-	}); err != nil {
-		return err
 	}
 	remember(&state, steer.ID)
 	state.Steers = append(state.Steers, steer)
@@ -364,8 +371,22 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	if result.Status == "cancelled" && state.StopReason != "" {
 		result.Error = state.StopReason
 	}
-	if err := runWrite(ctx, "finish-turn", func(rc restate.RunContext) error {
-		return s.deps.Store.Finish(rc, state.Active, result)
+	chat := restate.Key(ctx)
+	var undrained []Event
+	for _, steer := range state.Steers {
+		if !steer.Internal {
+			undrained = append(undrained, userEvent(steer.ID, steer.Text, steer.AttachmentIDs))
+		}
+	}
+	if len(undrained) > 0 {
+		if err := runDurableWrite(ctx, "persist-undrained-steers", func(rc restate.RunContext) error {
+			return pgTerminal(s.deps.Store.Events(rc, chat, undrained))
+		}); err != nil {
+			return CommitResult{}, err
+		}
+	}
+	if err := runDurableWrite(ctx, "finish-turn", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Store.Finish(rc, state.Active, result))
 	}); err != nil {
 		return CommitResult{}, err
 	}
@@ -402,31 +423,56 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	if result.Occupancy.ContextLimit > 0 {
 		state.Occupancy = result.Occupancy
 	}
-	if ephemeral {
+	if ephemeral || state.Deleted {
 		state.Sandbox = SandboxRef{}
 	} else {
 		state.Sandbox = result.Sandbox
 	}
 	state.ActiveTurnID, state.ActiveInvocationID, state.StoppingTurnID, state.StopReason = "", "", "", ""
 	state.Active, state.Compacting, state.Steers, state.Children = SubmitRequest{}, false, nil, nil
-	if len(state.Queue) > 0 {
+	// Persist cleared active state before dispatching any queued turn so a failure
+	// starting turn N+1 can never wedge turn N.
+	restate.Set(ctx, chatStateKey, *state)
+
+	if state.Deleted {
+		if result.Sandbox.ActorName != "" && s.deps.Sandbox != nil {
+			ref := result.Sandbox
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return s.deps.Sandbox.Delete(rc, ref) },
+				restate.WithName("delete-settled-deleted-thread-sandbox"), restate.WithMaxRetryAttempts(1))
+			if s.deps.Store != nil {
+				_ = runWrite(ctx, "clear-settled-deleted-thread-sandbox", func(rc restate.RunContext) error {
+					return s.deps.Store.SaveSandbox(rc, chat, SandboxRef{})
+				})
+			}
+		}
+		restate.ClearAll(ctx)
+		return CommitResult{Settled: true, Status: result.Status}, nil
+	}
+
+	for len(state.Queue) > 0 {
 		next := state.Queue[0]
 		state.Queue = state.Queue[1:]
+		restate.Set(ctx, chatStateKey, *state)
 		if err := s.hydrate(ctx, state); err != nil {
 			return CommitResult{}, err
 		}
 		if err := s.dispatch(ctx, state, next, false); err != nil {
+			if restate.IsTerminalError(err) {
+				continue
+			}
 			return CommitResult{}, err
 		}
-	} else if ephemeral {
-		restate.ClearAll(ctx)
-		return CommitResult{Settled: true, Status: result.Status}, nil
-	} else {
-		id := restate.Key(ctx)
-		if state.Sandbox.ActorName != "" && !state.Sandbox.Ephemeral {
-			restate.ObjectSend(ctx, chatService, id, "SuspendIdleSandbox").Send(state.Sandbox.ActivitySeq, restate.WithDelay(s.cfg.SandboxIdleTimeout))
+		break
+	}
+	if state.ActiveTurnID == "" {
+		if ephemeral {
+			restate.ClearAll(ctx)
+			return CommitResult{Settled: true, Status: result.Status}, nil
 		}
-		restate.ObjectSend(ctx, chatService, id, "EvictColdState").Send(state.ActivitySeq, restate.WithDelay(s.cfg.ColdStateTTL))
+		if state.Sandbox.ActorName != "" && !state.Sandbox.Ephemeral {
+			restate.ObjectSend(ctx, chatService, chat, "SuspendIdleSandbox").Send(state.Sandbox.ActivitySeq, restate.WithDelay(s.cfg.SandboxIdleTimeout))
+		}
+		restate.ObjectSend(ctx, chatService, chat, "EvictColdState").Send(state.ActivitySeq, restate.WithDelay(s.cfg.ColdStateTTL))
 	}
 	restate.Set(ctx, chatStateKey, *state)
 	return CommitResult{Settled: true, Status: result.Status}, nil
@@ -485,7 +531,7 @@ func (s *ChatSession) DeliverSubagentResult(ctx restate.ObjectContext, delivery 
 	}
 	text := fmt.Sprintf("Subagent %s %s: %s", delivery.ID, delivery.Result.Status, detail)
 	if state.ActiveTurnID != "" && !state.Compacting && state.StoppingTurnID == "" {
-		if err := s.EnqueueSteer(ctx, SteerInput{ID: delivery.ID, Text: text}); err != nil {
+		if err := s.EnqueueSteer(ctx, SteerInput{ID: delivery.ID, Text: text, Internal: true}); err != nil {
 			return err
 		}
 	} else {
@@ -598,6 +644,16 @@ func (s *ChatSession) EndSession(ctx restate.ObjectContext, req SessionEndReques
 			Metadata:      map[string]string{"reason": req.Reason, "actor_uid": sandbox.ActorUID},
 		})
 		state.SessionEnded = true
+		changed = true
+	}
+	if req.Reason == "thread_archived" || req.Reason == "thread_deleted" {
+		if len(state.Queue) > 0 {
+			state.Queue = nil
+			changed = true
+		}
+	}
+	if req.Reason == "thread_deleted" && !state.Deleted {
+		state.Deleted = true
 		changed = true
 	}
 	if req.Reason == "thread_deleted" && sandbox.ActorName != "" && s.deps.Sandbox != nil {

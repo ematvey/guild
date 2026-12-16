@@ -58,11 +58,35 @@ func (s *RetentionService) Deliver(ctx restate.Context, req RetentionRequest) er
 		if len(hooks.HooksForEvent(req.Event)) == 0 {
 			return nil
 		}
-		hook := hookInput(TurnInput{SubmitRequest: req.Turn})
-		if req.Turn.Principal == nil {
+		hook := hookInput(TurnInput{SubmitRequest: req.Turn}, req.Turn.ProfileSlug, req.Turn.SubagentRole)
+		if store, ok := s.deps.Store.(HookContextStore); ok {
+			if hctx, err := store.HookContext(rc, req.Turn); err == nil {
+				if hctx.Principal != nil {
+					kind := hctx.Principal.PrincipalKind
+					if kind == "" {
+						kind = "human"
+					}
+					hook.Principal = agentloop.HookPrincipal{
+						UserID:        hctx.Principal.UserID,
+						PrincipalKind: kind,
+						Email:         hctx.Principal.Email,
+						Role:          hctx.Principal.Role,
+						Teams:         hctx.Principal.Teams,
+						Roles:         hctx.Principal.OIDCRoles,
+						CanonicalID:   hctx.Principal.CanonicalID,
+					}
+				}
+				if hctx.ProfileSlug != "" {
+					hook.ProfileSlug = hctx.ProfileSlug
+				}
+				if hctx.SubagentRole != "" {
+					hook.Role = hctx.SubagentRole
+				}
+			}
+		} else if req.Turn.Principal == nil {
 			if store, ok := s.deps.Store.(GatewayCallerStore); ok {
 				if caller, err := store.GatewayCaller(rc, req.Turn); err == nil {
-					kind := "user"
+					kind := "human"
 					if caller.IsBot {
 						kind = "bot"
 					}
@@ -76,6 +100,9 @@ func (s *RetentionService) Deliver(ctx restate.Context, req RetentionRequest) er
 					}
 				}
 			}
+		}
+		if req.Event == agentloop.HookEventSubagentComplete && req.Turn.ParentChatID != "" {
+			hook.ThreadID = req.Turn.ParentChatID
 		}
 		hook.Status, hook.FinalText, hook.ErrorMessage = req.Result.Status, req.Result.Text, req.Result.Error
 		hook.Metadata = req.Metadata

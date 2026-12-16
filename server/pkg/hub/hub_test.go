@@ -1642,13 +1642,11 @@ func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
 		t.Fatalf("unexpected error tool_completed payload: %+v", errDoneEv)
 	}
 
-	// 2. Replace live buffers, advance state_seq, and trigger OnLiveReset -> advancing thread_state pushed.
+	// 2. Replace live buffers and trigger OnLiveReset (WITHOUT manually calling AdvanceStateSeq) ->
+	//    FeedForwarder must advance chats.state_seq itself so connected clients do not drop the recovery snapshot.
 	bufMu.Lock()
 	curBuf = threads.LiveBuffers{Text: "Hello ", Thinking: "Revised thought"}
 	bufMu.Unlock()
-	if err := store.AdvanceStateSeq(ctx, chat.ID); err != nil {
-		t.Fatalf("AdvanceStateSeq: %v", err)
-	}
 	liveHub.OnLiveReset(chat.ID, cmdID)
 
 	aliceReset, _, _, _, _, _ := aliceSink.Drain()
@@ -2527,7 +2525,7 @@ func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
 	liveHub := hub.NewLiveHub()
 	feed := hub.NewFeedForwarder(liveHub, store, nil, hub.SnapshotProviders{
 		CompactionOpen: func(context.Context, string) bool { return true },
-		Compacting:     func(cid string) bool { return cid == chat.ID && compacting.Load() },
+		Compacting:     func(_ context.Context, cid string) bool { return cid == chat.ID && compacting.Load() },
 	}, nil)
 
 	user := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}

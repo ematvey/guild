@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
@@ -17,13 +16,20 @@ import (
 )
 
 type IngressClient struct {
-	client *ingress.Client
-	url    string
+	client     *ingress.Client
+	url        string
+	HTTPClient *http.Client
+	Headers    http.Header
 }
 
 func NewIngressClient(url string, opts ...ingress.ClientOption) *IngressClient {
 	url = strings.TrimRight(url, "/")
-	return &IngressClient{client: ingress.NewClient(url, opts...), url: url}
+	shared := &http.Client{
+		Transport:     http.DefaultTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	allOpts := append([]ingress.ClientOption{ingress.WithHttpClient(shared)}, opts...)
+	return &IngressClient{client: ingress.NewClient(url, allOpts...), url: url, HTTPClient: shared, Headers: http.Header{}}
 }
 func (c *IngressClient) Submit(ctx context.Context, chat string, in SubmitRequest) (threads.TurnCommand, error) {
 	return ingress.Object[SubmitRequest, threads.TurnCommand](c.client, chatService, chat, "Submit").Request(ctx, in)
@@ -178,6 +184,15 @@ func (a *TurnRuntimeAdapter) resolve(ctx context.Context, chat string, decision 
 	return apiError(err)
 }
 func (a *TurnRuntimeAdapter) AnswerQuestion(ctx context.Context, chat, id string, answers [][]string) error {
+	if a.Store != nil {
+		exists, err := a.Store.hasQuestionRequest(ctx, chat, id)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return threads.ErrNotFound("question request is unavailable")
+		}
+	}
 	state, err := a.Ingress.State(ctx, chat)
 	if err != nil {
 		return apiError(err)
@@ -222,14 +237,16 @@ func (a *TurnRuntimeAdapter) CompactionStatus(ctx context.Context, chat, id stri
 	return &result, apiError(err)
 }
 func (a *TurnRuntimeAdapter) CompactionAvailable(ctx context.Context, chat string) bool {
-	state, err := a.Ingress.State(ctx, chat)
-	return err == nil && state.ActiveTurnID == ""
+	if a == nil || a.Store == nil {
+		return false
+	}
+	return a.Store.CompactionAvailable(ctx, chat)
 }
-func (a *TurnRuntimeAdapter) IsCompacting(chat string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	state, err := a.Ingress.State(ctx, chat)
-	return err == nil && state.Compacting
+func (a *TurnRuntimeAdapter) IsCompacting(ctx context.Context, chat string) bool {
+	if a == nil || a.Store == nil {
+		return false
+	}
+	return a.Store.IsCompacting(ctx, chat)
 }
 
 func (a *TurnRuntimeAdapter) WithdrawQueued(ctx context.Context, chat, message string) error {
@@ -288,7 +305,7 @@ func (a *TurnRuntimeAdapter) BootstrapRoutines(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(syncErr, err)
 		}
-		syncErr = errors.Join(syncErr, a.SyncRoutine(ctx, r))
+		syncErr = errors.Join(syncErr, objectCommand(ctx, a.Ingress, schedulerService, r.ID, "BootstrapSchedule", r))
 	}
 	return syncErr
 }

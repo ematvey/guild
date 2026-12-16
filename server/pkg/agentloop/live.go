@@ -18,6 +18,7 @@ type BatchingLivePublisher struct {
 	generation          uint64
 	frame               LiveChunk
 	seq                 uint64
+	phase               string
 	pending             []LiveChunk
 	accumulatedText     strings.Builder
 	accumulatedThinking strings.Builder
@@ -43,7 +44,20 @@ func (p *BatchingLivePublisher) Publish(ctx context.Context, chunk LiveChunk) er
 		p.accumulatedText.Reset()
 		p.accumulatedThinking.Reset()
 		p.seq = 0
+		p.phase = chunk.Phase
 		p.frame = LiveChunk{ChatID: chunk.ChatID, TurnID: chunk.TurnID, Step: chunk.Step}
+	case LivePhase:
+		p.phase = chunk.Phase
+		if p.frame.ChatID == "" {
+			p.frame.ChatID = chunk.ChatID
+		}
+		if p.frame.TurnID == "" {
+			p.frame.TurnID = chunk.TurnID
+		}
+		if chunk.Step > 0 {
+			p.frame.Step = chunk.Step
+		}
+		return errors.Join(p.flush(ctx), p.send(ctx, chunk))
 	case LiveDelta, LiveThinkingDelta:
 		p.accumulatedText.WriteString(chunk.Content)
 		p.accumulatedThinking.WriteString(chunk.Thinking)
@@ -85,6 +99,7 @@ func (p *BatchingLivePublisher) Snapshot(ctx context.Context) error {
 	frame.Kind = LiveSnapshot
 	frame.Content = p.accumulatedText.String()
 	frame.Thinking = p.accumulatedThinking.String()
+	frame.Phase = p.phase
 	return p.send(ctx, frame)
 }
 

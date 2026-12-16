@@ -292,6 +292,9 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 						size := base64.StdEncoding.EncodedLen(len(data))
 						if size <= *remaining {
 							*remaining -= size
+							if ref.ID != "" {
+								appendText(fmt.Sprintf("[Attachment: %s (attachment_id: %s)]", label, ref.ID))
+							}
 							blocks = append(blocks, binaryBlock(protocol, label, ct, data))
 							continue
 						}
@@ -303,13 +306,17 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 				}
 			}
 		}
+		idNote := ""
+		if ref.ID != "" {
+			idNote = fmt.Sprintf(" (attachment_id: %s)", ref.ID)
+		}
 		if excerpt != "" {
 			bounded, _ := truncateUTF8Bytes(excerpt, maxTextAttachmentBytes)
-			appendText(fmt.Sprintf("[Attachment: %s]\n%s", label, bounded))
+			appendText(fmt.Sprintf("[Attachment: %s%s]\n%s", label, idNote, bounded))
 		} else if omitted {
-			appendText(fmt.Sprintf("[Attachment: %s omitted from the model request to fit its media budget]", label))
+			appendText(fmt.Sprintf("[Attachment: %s%s omitted from the model request to fit its media budget]", label, idNote))
 		} else {
-			appendText(fmt.Sprintf("[Attachment: %s (%s, %d bytes)]", label, ct, ref.SizeBytes))
+			appendText(fmt.Sprintf("[Attachment: %s%s (%s, %d bytes)]", label, idNote, ct, ref.SizeBytes))
 		}
 	}
 	return blocks, nil

@@ -21,6 +21,7 @@ import (
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/hub"
@@ -204,6 +205,7 @@ type App struct {
 	bgStarted     bool
 	bgCancel      context.CancelFunc
 	bgWG          sync.WaitGroup
+	dispatchWG    *sync.WaitGroup
 }
 
 // NewApp wires all 22 Guild packages into one complete HTTP handler and service graph.
@@ -791,14 +793,19 @@ func NewApp(
 	faroHandler := telemetry.FaroHandler(cfg.FaroURL, nil)
 	spaHandler := web.NewHandler(cfg.WebDistDir, cfg.ControlDistDir)
 
+	dispatchWG := &sync.WaitGroup{}
 	internalMux := http.NewServeMux()
 	if adapter != nil {
 		internalKey := cfg.InternalKey
 		if internalKey == "" {
 			internalKey = cfg.GatewayInternalKey
 		}
+		clientToolTimeout := defaultClientToolTimeout
+		if cfg != nil && cfg.ClientToolTimeoutMs > 0 {
+			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
+		}
 		internalMux.Handle("POST /internal/live-frame", liveHub.LiveIngestHandler(internalKey))
-		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg)
+		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg, clientToolTimeout, dispatchWG)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if adapter != nil && strings.HasPrefix(r.URL.Path, "/internal/") {
@@ -896,6 +903,7 @@ func NewApp(
 		handler:          chain,
 		logger:           logger,
 		ownsSubstrate:    ownsSubstrate,
+		dispatchWG:       dispatchWG,
 	}
 }
 
@@ -976,50 +984,69 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 	if poolName == "" {
 		poolName = runtime.DefaultWorkerPool
 	}
-	var builtinDefs []runtime.HarnessRow
-	if img := strings.TrimSpace(a.Config.SandboxImage); img != "" {
-		builtinDefs = append(builtinDefs, runtime.HarnessRow{
-			Slug:        "general",
-			Label:       "Guild General",
-			Description: "Built-in Guild sandbox",
-			ImageRef:    img,
-			WorkerPool:  poolName,
-			Builtin:     true,
-			Enabled:     true,
-			Capabilities: runtime.HarnessCapabilities{
-				HarnessID:          "general",
-				SupportsThinking:   true,
-				SupportsCompaction: true,
-				CompactionCommand:  "/compact",
-				SupportsSteering:   true,
-				SupportsApprovals:  true,
-				SupportsAskUser:    true,
-				SupportsSubagents:  true,
-				SupportedProtocols: []string{"openai_chat", "openai_responses", "anthropic_messages"},
-			},
-		})
+	generalHarness := runtime.HarnessRow{
+		Slug:        "general",
+		Label:       "Guild General",
+		Description: "Built-in Guild sandbox",
+		ImageRef:    strings.TrimSpace(a.Config.SandboxImage),
+		WorkerPool:  poolName,
+		Builtin:     true,
+		Enabled:     true,
+		Capabilities: runtime.HarnessCapabilities{
+			HarnessID:          "general",
+			SupportsThinking:   true,
+			SupportsCompaction: true,
+			CompactionCommand:  "/compact",
+			SupportsSteering:   true,
+			SupportsApprovals:  true,
+			SupportsAskUser:    true,
+			SupportsSubagents:  true,
+			SupportedProtocols: []string{"openai_chat", "openai_responses", "anthropic_messages"},
+		},
 	}
 
-	var seededHarnesses []runtime.HarnessRow
-	if len(builtinDefs) > 0 {
-		var err error
-		seededHarnesses, err = a.RuntimeStore.EnsureBuiltinHarnesses(ctx, nil, builtinDefs)
+	var defaultHarnessID string
+	if generalHarness.ImageRef != "" {
+		seededHarnesses, err := a.RuntimeStore.EnsureBuiltinHarnesses(ctx, nil, []runtime.HarnessRow{generalHarness})
 		if err != nil {
 			a.logger.Warn("failed to seed built-in harnesses", "err", err)
 			return
 		}
-	}
-
-	// Choose the default Harness for seeding default Profiles (prefer "general", else first available).
-	var defaultHarnessID string
-	for _, h := range seededHarnesses {
-		if h.Slug == "general" {
-			defaultHarnessID = h.ID
-			break
+		for _, h := range seededHarnesses {
+			if h.Slug == "general" {
+				defaultHarnessID = h.ID
+				break
+			}
 		}
-	}
-	if defaultHarnessID == "" && len(seededHarnesses) > 0 {
-		defaultHarnessID = seededHarnesses[0].ID
+		if defaultHarnessID == "" && len(seededHarnesses) > 0 {
+			defaultHarnessID = seededHarnesses[0].ID
+		}
+	} else {
+		// Restate deployments without a sandbox image still require the built-in
+		// general harness row so Control Center Profile creation and default
+		// org Profile seeding succeed while preserving any existing image_ref.
+		capsBytes, err := json.Marshal(generalHarness.Capabilities)
+		if err != nil {
+			a.logger.Warn("failed to marshal general harness capabilities", "err", err)
+			return
+		}
+		newID := crypto.UUIDv7()
+		if _, err := a.Pool.Exec(ctx, `
+			INSERT INTO harnesses (
+				id, org_id, slug, label, description, image_ref, capabilities,
+				worker_pool, builtin, enabled
+			) VALUES ($1::uuid, NULL, $2, $3, $4, '', $5::jsonb, $6, true, true)
+			ON CONFLICT (slug) WHERE org_id IS NULL DO NOTHING
+		`, newID, generalHarness.Slug, generalHarness.Label, generalHarness.Description, capsBytes, generalHarness.WorkerPool); err != nil {
+			a.logger.Warn("failed to seed built-in general harness without sandbox image", "err", err)
+			return
+		}
+		if err := a.Pool.QueryRow(ctx, `
+			SELECT id::text FROM harnesses WHERE org_id IS NULL AND slug = 'general' LIMIT 1
+		`).Scan(&defaultHarnessID); err != nil {
+			a.logger.Warn("failed to resolve built-in general harness", "err", err)
+			return
+		}
 	}
 	if defaultHarnessID == "" {
 		return
@@ -1083,6 +1110,17 @@ func (a *App) close(ctx context.Context) {
 		a.Feed.Close()
 	}
 	a.bgWG.Wait()
+	if a.dispatchWG != nil {
+		done := make(chan struct{})
+		go func() {
+			a.dispatchWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
 	if a.ownsSubstrate && a.SubstrateManager != nil {
 		_ = a.SubstrateManager.Close()
 	}

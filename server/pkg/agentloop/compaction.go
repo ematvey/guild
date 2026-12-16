@@ -42,14 +42,26 @@ func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
 // within maxToolResultHistoryBytes on a valid UTF-8 boundary with a clear
 // omission notice.
 func BoundToolResultForHistory(content string) string {
+	return BoundToolResultWithArtifact(content, "")
+}
+
+// BoundToolResultWithArtifact bounds tool output to maxToolResultHistoryBytes
+// on a valid UTF-8 boundary and optionally references the spilled artifact ID
+// inside the truncation notice so the bounded result fits cleanly within the
+// limit.
+func BoundToolResultWithArtifact(content, artifactID string) string {
 	if len(content) <= maxToolResultHistoryBytes {
 		return content
 	}
-	const noticeReserve = 96
-	keepBytes := maxToolResultHistoryBytes - noticeReserve
+	noticeFmt := fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes]", len(content))
+	if artifactID != "" {
+		noticeFmt = fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes; full output stored as artifact %s]", len(content), artifactID)
+	}
+	reserve := len(fmt.Sprintf(noticeFmt, len(content)))
+	keepBytes := maxToolResultHistoryBytes - reserve
 	prefix, _ := truncateUTF8Bytes(content, keepBytes)
 	omitted := len(content) - len(prefix)
-	return fmt.Sprintf("%s\n...[tool output truncated: omitted %d bytes of %d total bytes]", prefix, omitted, len(content))
+	return prefix + fmt.Sprintf(noticeFmt, omitted)
 }
 
 func estimateTextTokens(text string) int64 {

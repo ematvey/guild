@@ -16,6 +16,9 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 	if d.LLM == nil {
 		return badRequest("model gateway is unavailable", 503)
 	}
+	if mode == agentloop.CompactManual && len(result.Messages) == 0 {
+		return nil
+	}
 	req := agentloop.CompactionRequest{History: result.Messages, Mode: mode, Occupancy: result.Occupancy, Step: agentloop.LLMStepRequest{
 		ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Model: settings.Model, Protocol: settings.Protocol}}
 	compacted, err := restate.Run(ctx, func(rc restate.RunContext) (agentloop.CompactionResult, error) {
@@ -40,8 +43,17 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 	if !compacted.Compacted {
 		return nil
 	}
+	payload := map[string]any{
+		"type":          "compaction",
+		"summary":       compacted.Summary,
+		"tokens_before": compacted.TokensBefore,
+		"reason":        string(mode),
+	}
+	if compacted.Model != "" {
+		payload["model"] = compacted.Model
+	}
 	if err := d.events(ctx, in.ChatID, "persist-compaction", Event{ID: eventID(in.MessageID, step, mode), Type: "compaction", RunID: in.MessageID, CompactionTail: compacted.Messages[min(2, len(compacted.Messages)):],
-		Payload: map[string]any{"type": "compaction", "task_id": in.MessageID, "summary": compacted.Summary, "before_tokens": compacted.TokensBefore, "after_tokens": compacted.TokensAfter}}); err != nil {
+		Payload: payload}); err != nil {
 		return err
 	}
 	result.Messages = compacted.Messages
@@ -67,6 +79,14 @@ func (w *CompactWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (thread
 	}
 	if err != nil {
 		result.Status, result.Error = "failed", err.Error()
+	} else if result.Compaction == nil {
+		result.Compaction = &threads.CompactionResult{
+			OK:        true,
+			Status:    "noop",
+			TaskID:    in.MessageID,
+			Compacted: false,
+			Reason:    "nothing to compact",
+		}
 	}
 	if _, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "ApplyCompaction").Request(result); err != nil {
 		return threads.CompactionResult{}, err

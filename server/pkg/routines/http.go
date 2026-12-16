@@ -305,9 +305,27 @@ func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnavailable("routine execution could not be scheduled"))
 		return
 	}
+	var chatID *string
+	if routine.Delivery != "new_chat" && routine.DeliveryChatID != nil && *routine.DeliveryChatID != "" {
+		if active, err := h.store.HasActiveDeliveryChat(r.Context(), c.OrgID, c.UserID, *routine.DeliveryChatID); err == nil && active {
+			chatID = routine.DeliveryChatID
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"run":     &RoutineRun{ID: occurrenceID, RoutineID: &id, OccurrenceID: occurrenceID, Status: "queued", ChatID: routine.DeliveryChatID},
-		"chat_id": routine.DeliveryChatID,
+		"run": &RoutineRun{
+			ID:           occurrenceID,
+			UserID:       &c.UserID,
+			RoutineID:    &id,
+			RoutineName:  &routine.Name,
+			Trigger:      "manual",
+			OccurrenceID: occurrenceID,
+			ScheduledFor: now,
+			CreatedAt:    now,
+			Status:       "queued",
+			ChatID:       chatID,
+		},
+		"chat_id": chatID,
 	})
 }
 

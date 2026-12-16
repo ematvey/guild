@@ -3,6 +3,7 @@ package restateexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -70,7 +73,10 @@ func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, curr
 	if current.ActorName != "" && current.TemplateHash == template && current.EgressHash == hash && current.Ephemeral == in.Ephemeral {
 		actor, err := m.Manager.GetActor(ctx, space, current.ActorName)
 		if err != nil {
-			return current, err
+			if !isGRPCNotFound(err) {
+				return current, err
+			}
+			actor = nil
 		}
 		if actor != nil && actor.UID == current.ActorUID && actor.TemplateName == template {
 			if actor.State == ateapi.ActorState_ACTOR_STATE_RUNNING {
@@ -86,6 +92,17 @@ func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, curr
 		return SandboxRef{}, err
 	}
 	return SandboxRef{ActorName: actor.Name, ActorUID: actor.UID, TemplateHash: template, EgressHash: hash, Ephemeral: in.Ephemeral}, nil
+}
+
+func isGRPCNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var grpcErr interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &grpcErr) {
+		return grpcErr.GRPCStatus().Code() == codes.NotFound
+	}
+	return status.Code(err) == codes.NotFound
 }
 
 func canonicalEgressHosts(hosts []string) []string {

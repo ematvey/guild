@@ -146,10 +146,12 @@ type machineRespOutcome struct {
 
 // LiveHub tracks active Member sockets and singleton paired-Machine sockets.
 type LiveHub struct {
-	liveApplyMu     [32]sync.Mutex
-	liveHash        maphash.Seed
-	liveBuffers     map[string]liveBuffer
-	liveSubscribers map[string]map[chan agentloop.LiveChunk]struct{}
+	liveApplyMu         [32]sync.Mutex
+	liveHash            maphash.Seed
+	liveBuffers         map[string]liveBuffer
+	clearedWatermarks   map[string]chatLiveWatermark
+	clearedWatermarkSeq uint64
+	liveSubscribers     map[string]map[chan agentloop.LiveChunk]struct{}
 	mu              sync.RWMutex
 	members         map[string]map[string]*LiveMember // userID -> connID -> member
 	machines        map[string]*machineSlot           // machineID -> slot
@@ -166,12 +168,13 @@ type LiveHub struct {
 // NewLiveHub creates a LiveHub.
 func NewLiveHub() *LiveHub {
 	return &LiveHub{
-		liveHash:        maphash.MakeSeed(),
-		liveBuffers:     make(map[string]liveBuffer),
-		liveSubscribers: make(map[string]map[chan agentloop.LiveChunk]struct{}),
-		members:         make(map[string]map[string]*LiveMember),
-		machines:        make(map[string]*machineSlot),
-		machineRequests: make(map[string]*pendingMachineReq),
+		liveHash:          maphash.MakeSeed(),
+		liveBuffers:       make(map[string]liveBuffer),
+		clearedWatermarks: make(map[string]chatLiveWatermark),
+		liveSubscribers:   make(map[string]map[chan agentloop.LiveChunk]struct{}),
+		members:           make(map[string]map[string]*LiveMember),
+		machines:          make(map[string]*machineSlot),
+		machineRequests:   make(map[string]*pendingMachineReq),
 	}
 }
 
@@ -655,8 +658,17 @@ func (h *LiveHub) OnLiveReset(chatID, _ string) {
 	}
 }
 
+const nilStreamUUID = "00000000-0000-0000-0000-000000000000"
+
 // OnLiveDone pushes a live_frame done event to authorized sockets viewing chatID.
 func (h *LiveHub) OnLiveDone(chatID, commandID, messageID string) {
+	if !crypto.IsUUID(messageID) {
+		if crypto.IsUUID(commandID) {
+			messageID = commandID
+		} else {
+			messageID = nilStreamUUID
+		}
+	}
 	evBytes, _ := json.Marshal(StreamEvent{Type: "done", MessageID: messageID})
 	frame := ServerFrame{
 		Type:           "live_frame",

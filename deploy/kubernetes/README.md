@@ -25,6 +25,8 @@ deployment. Set the following values in the Secret as applicable.
 | Keycloak OIDC | `GUILD_OIDC_ISSUER`, `GUILD_OIDC_CLIENT_ID`, `GUILD_OIDC_CLIENT_SECRET` |
 | Corporate MCP exchange (optional) | `GUILD_CORPORATE_MCP_AUDIENCE`, `GUILD_CORPORATE_MCP_GATEWAY_KEY`, `GUILD_CORPORATE_MCP_SCOPE`, `GUILD_MCP_GATEWAY_URL` |
 | Corporate MCP approvals (optional) | `GUILD_CORPORATE_APPROVAL_ORIGIN`, `GUILD_CORPORATE_APPROVAL_KEY`, `GUILD_CORPORATE_APPROVAL_TOOLS` |
+| Hosted tool approval judge (optional) | `GUILD_APPROVAL_JUDGE_MODEL` (Guild Gateway model alias used in `approve_for_me` mode) |
+| Worker tuning & telemetry overrides (optional) | `GUILD_EXEC_POLICY_RULES`, `GUILD_RESTATE_COLD_STATE_TTL`, `GUILD_SANDBOX_IDLE_TIMEOUT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `GUILD_OTLP_TRACE_USER_EMAIL` |
 
 Set `data.enabled=false` when the installation provides its own S3-compatible
 object storage service. When `data.enabled=true`, the chart deploys
@@ -43,9 +45,13 @@ that origin followed by `/api/v1/auth/oidc/callback` in Keycloak. Use
 Use `hostAliases` for private installation service names.
 
 Set `remoteImages` (`auto`, `click`, or `never`), `titleModel` (`url` and
-`model`), `hostedFilesOrigin`, and `releaseRepository` as needed. Set
+`model` for `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL`, which drive Thread
+naming), `hostedFilesOrigin`, and `releaseRepository` as needed. Set
+`GUILD_APPROVAL_JUDGE_MODEL` in `secretName` to the Guild Gateway model alias
+for the hosted tool approval judge in `approve_for_me` mode. Set
 `telemetry.collector` to the OpenTelemetry Collector service name and
-`telemetry.captureContent` to control payload capture.
+`telemetry.captureContent` to control payload capture on both `guild` and
+`guild-worker`.
 
 ### Restate hosted execution
 
@@ -112,7 +118,7 @@ Substrate API and router.
 | `substrate.workerPool.enabled` | `true` | Create the Substrate `WorkerPool` |
 | `substrate.workerPool.name` | `guild-default` | WorkerPool name |
 | `substrate.workerPool.namespace` | release namespace | WorkerPool namespace |
-| `substrate.sandboxImage` | empty | Built-in sandbox image, passed as `GUILD_SANDBOX_IMAGE` |
+| `substrate.sandboxImage` | empty | Built-in sandbox image, passed to `guild-worker` as `GUILD_SANDBOX_IMAGE` when `substrate.enabled=true` |
 | `substrate.defaultModelRoute` | empty | Default Guild Gateway model route |
 
 The worker uses the projected pod identity certificate and service CA to

@@ -47,11 +47,11 @@ func (h *MCPHandler) ExecuteRestateTool(ctx context.Context, binding *ActiveProj
 	if !mcp.ToolPermitted(allow, deny, slug, name) {
 		return "Tool is disabled by profile policy.", true
 	}
-	if receipt == "" {
-		return "Missing tool approval receipt.", true
-	}
-	// Read calls also pass through the runtime's exact-call approval gate.
-	if slug == "guild-machine" {
+	if slug != "guild-machine" {
+		if receipt == "" {
+			return "Missing tool approval receipt.", true
+		}
+	} else if receipt != "" {
 		raw, err := decodeRawArgsMap(args)
 		if err != nil {
 			return "Invalid Project tool arguments.", true

@@ -4,14 +4,14 @@ This document names the concepts of Guild and the rules each one keeps. The code
 
 ## Flow
 
-A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, provisions or reuses a **Substrate Actor** running the Thread's **Profile** and **Harness**, and streams execution over `HarnessService.RunTurn`. Hosted Actors route models and curated tools through **Guild Gateway** (`guild-gateway`). Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably by Guild in PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
+A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, and submits it to Restate. The durable worker (`guild-worker`) runs the Thread's **Profile** agent loop, routes models and curated MCP tools through **Guild Gateway** (`guild-gateway`), and provisions or resumes an isolated **Substrate Actor** on demand over `SandboxService` gRPC for sandbox file and shell calls. Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably through Restate and PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
 
 ```mermaid
 flowchart LR
-  M[Member] --> T[Guild Server & Runtime]
+  M[Member] --> T[Guild Server & Restate Worker]
   M -->|OAuth connect & direct MCP| GG[Guild Gateway]
-  T -->|HarnessService gRPC| S[Substrate Actor & Harness]
-  S -->|models & curated tools| GG
+  T -->|models & curated tools| GG
+  T -->|SandboxService gRPC| S[Substrate Sandbox Actor]
   T -->|optional lifecycle hooks| H[Lifecycle Hook MCP]
   T --> PG[PostgreSQL]
   T -->|Thread events and Run| C[Clients]
@@ -26,19 +26,19 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | Org | The tenant that owns Guild records, workspace settings, and member access | Created automatically on first SSO sign-in using `GUILD_ORG_NAME`. Integration records, model aliases, and spend policies remain scoped to their Org | Tenant isolation and attribution |
 | Member | One person in an Org, authenticated through an upstream Identity Provider (OIDC 1.0 or SAML 2.0) and optionally pre-provisioned via SCIM 2.0 | Role (`admin` or `member`) is synced read-only from the IdP's configured admin role (`guild-admin` by default). Pre-provisioned `scim` users carry profile attributes and `active` status and link seamlessly on first OIDC or SAML sign-in. Deactivating a member or revoking their credentials revokes all Guild sessions, keys, pairing tokens, and gateway access at once (see 002) | Every action and every token is attributed to someone |
 | Team | A group of Members synced read-only from SSO group claims (OIDC `groups` or SAML group attributes) or provisioned via SCIM 2.0 (`scim_managed`) | Membership is owned upstream and not edited locally in Guild: SCIM is authoritative for `scim_managed` teams (neither removed nor re-added by SSO token claims), while non-SCIM teams follow SSO claims on sign-in and token refresh. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
-| Harness | A registered container runtime implementing `HarnessService` (built-in `general`, `prime-v2`, or org-scoped custom) | Defines container image, resource sizing, idle timeout, and discovered capabilities; org edits are scoped to org-owned Harnesses | Pluggable agent execution runtimes |
-| Profile | An org-scoped agent configuration binding a Harness, model route, prompt, tool policy, egress profile, hooks, subagent policy, and role restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_roles` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
+| Sandbox | An on-demand Substrate Actor running `guild-sandboxd` (`SandboxService`) | Isolates hosted file and shell calls on a persistent `/data` volume with deny-by-default egress | Isolated hosted tool execution |
+| Profile | An org-scoped agent configuration binding a model route, prompt, tool policy, egress profile, hooks, subagent policy, and role restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_roles` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
 | Agent | A named, shareable agent record with its own instructions, model, tools and access list | Stored in `agents` with `agent_access` grants; legacy Agent routes stay for older records and sharing, while hosted execution uses Profiles | Shared agent records and compatibility |
 | Lifecycle hook | An optional Profile-configured MCP hook invoked at Turn or session boundaries | Invoked at `on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`, or `on_session_end`, scoped by Org, Profile, and verified Member principal | Pluggable external context or compliance hooks |
-| Thread | One conversation for a Member | Binds to a Profile and persistent Substrate Actor, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
+| Thread | One conversation for a Member | Binds to a Profile, an on-demand Substrate sandbox Actor when sandbox tools run, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
 | Thread event | One row of a Thread's append-only log in PostgreSQL, with a sequence number | Never edited. Read state, unread state, session restoration notices, confirmed compactions, and the client's view are all derived from it | The durable record clients render and resume from |
 | Input | A queued Member message for a Thread | Admitted once per message ID. Waiting inputs remain visible in FIFO order until admitted, removed, or dispatched via Stop and send | Stable reference for execution and queue control |
-| Turn | One piece of Agent work on a Thread | Guild admits a durable `TurnCommand`, assembles per-Turn system instructions, streams `HarnessService.RunTurn`, and settles outcome once | Work attributed to a Profile and Member |
-| Subagent | A child execution spawned by a running Turn in `sync` or `async` mode | Reserved atomically under depth/concurrency/per-turn quotas in an ephemeral Substrate Actor with narrowed tool policy and durable wakeup delivery | Delegated parallel or specialized work |
+| Turn | One piece of Agent work on a Thread | Guild admits a durable `TurnCommand`, executes the Turn workflow on `guild-worker` through Restate, streams live updates, and settles outcome once | Work attributed to a Profile and Member |
+| Subagent | A child execution spawned by a running Turn in `sync` or `async` mode | Reserved atomically under depth/concurrency/per-turn quotas as a child Thread and Turn with narrowed tool policy, its own on-demand sandbox Actor when needed, and durable wakeup delivery | Delegated parallel or specialized work |
 | Run | Guild representation of a Turn, Headless Run, Subagent, or Routine execution | Records the trigger, Member, Profile, Actor, status, token usage, and terminal summary in PostgreSQL. Guild projects a terminal outcome once | Activity and history |
-| Tool call | An invocation and its result | Executes through Guild Gateway (curated org or per-user OAuth MCP), Guild Actor tools, or paired Machine. Paired-Machine write, edit, and shell tools apply static policy and exact-call approval where required | Work outside the model |
-| Executor | Where the action runs | Hosted execution uses the Substrate Actor or a configured MCP server through Guild Gateway. A paired Machine is scoped to its Member and Project | Execution placement |
-| Approval | A decision required before a pending tool call can proceed | Interactive Threads record the Member’s authoritative decision and forward it over `RunTurn`. Exact-call receipts authorize one gated dispatch. Unattended runs evaluate policy/judge and auto-deny human-required calls | Human control of tool actions |
+| Tool call | An invocation and its result | Executes through Guild Gateway (curated org or per-user OAuth MCP), Guild Actor tools, Substrate sandbox, or paired Machine. Paired-Machine write, edit, and shell tools apply static policy and exact-call approval where required | Work outside the model |
+| Executor | Where the action runs | Hosted execution runs in `guild-worker` with on-demand Substrate sandbox Actors and configured MCP servers through Guild Gateway. A paired Machine is scoped to its Member and Project | Execution placement |
+| Approval | A decision required before a pending tool call can proceed | Interactive Threads suspend the active Turn on a durable promise, record the Member’s authoritative decision, and resume execution. Exact-call receipts authorize one gated dispatch. Unattended runs evaluate policy/judge and auto-deny human-required calls | Human control of tool actions |
 | Machine | One paired desktop host that can run tools | Belongs to one Member and is identified by a hardware fingerprint. It is online only while it holds its live socket slot. A tool call on an offline Machine fails explicitly | The Member's own files and environment |
 | Project | A named folder on one Machine | Belongs to one Member. One live Project per (Machine, folder). Archiving frees the folder. A Machine with bound Projects cannot be removed | Gives a Thread its working directory and `AGENTS.md` instructions |
 | Routine | A Member-owned recurring prompt on a cron schedule and timezone | Guild stores schedules and claims due occurrences durably in PostgreSQL, authorizes and dispatches via the Routine Profile, delivers output to a linked Guild Thread, and auto-pauses after three consecutive failed scheduled runs | Recurring autonomous work with durable delivery |
@@ -54,9 +54,9 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | --- | --- |
 | Identity, active status, admin roles (`guild-admin`), and group membership (SSO group claims and SCIM 2.0 `scim_managed` groups → Teams) | Upstream Identity Provider — OIDC 1.0, SAML 2.0, and optional SCIM 2.0 directory provisioning (projected read-only into Guild and Guild Gateway) |
 | Upstream Identity Provider definitions (`auth_providers`, with encrypted secrets at rest) and org-scoped SCIM 2.0 bearer tokens (`scim_tokens`) | Control Center (per-org in PostgreSQL), alongside deployment-configured `GUILD_OIDC_*` env fallback and application origin |
-| Threads, Turn queue, Harnesses, Profiles, Actor bindings, Subagents, Routines and durable schedules, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) |
-| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & Substrate Actor MCP dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
-| Isolated sandbox Actors, `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
+| Threads, Turn queue, Profiles, Actor bindings, Subagents, Routines, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) and Restate worker (`guild-worker`) |
+| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & signed worker `/v1/*` and `/mcp` dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
+| Isolated sandbox Actors (`guild-sandboxd`), `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
 | Optional external lifecycle hooks | Profile-configured MCP endpoints invoked by Guild Runtime with verified Org/Member principal headers |
 
 ## Glossary
@@ -71,14 +71,14 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Admin | A Member granted the `admin` role by the upstream Identity Provider | `role = 'admin'` |
 | Team | A group of Members synced from SSO group claims or provisioned via SCIM 2.0 (`scim_managed`) | `teams` + `team_members` |
 | SCIM token | An org-scoped bearer token authorizing RFC 7643/7644 directory provisioning under `/scim/v2/*` | `scim_tokens` |
-| Harness | A registered `HarnessService` container runtime | `harnesses` |
+| Sandbox | An isolated Substrate Actor serving `SandboxService` (`guild-sandboxd`) | `GUILD_SANDBOX_IMAGE` + `actor_bindings` |
 | Profile | An org-scoped agent execution configuration | `profiles` |
 | Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `server/pkg/apps/openui.go` |
 | Lifecycle hook | A Profile-configured MCP tool invoked at Turn/session boundaries | `profiles.hooks_config` |
 | Thread | A conversation of a Member | `chats` |
 | Thread event | One row of a Thread's append-only log | `thread_events` |
 | Input | Queued Member message for a Thread | `turn_commands` |
-| Turn | One piece of Agent work on a Thread | `turn_commands` + `RunTurn` stream |
+| Turn | One piece of Agent work on a Thread | `turn_commands` + `TurnWorkflow` |
 | Subagent | A child execution spawned by a running Turn | `subagent_runs` |
 | Run | Guild representation of a Turn, Headless Run, Subagent, or Routine execution | `agent_runs` (`org_id`, `chat_id`, `profile_id`, `actor_uid`) |
 | Turn command | A queued Turn admission, removal, or stop-and-send intent | `turn_commands` |

@@ -68,7 +68,6 @@ import {
 } from "../../client/src/views/thread/route";
 import { routePath, useThreadRoute } from "../../client/src/views/thread/hooks/use-thread-route";
 import { ControlSettings, LEGACY_PROFILE_SECTIONS } from "./ControlSettings";
-import { applyHarnesses } from "./runtime/harnesses-store";
 import { applyAdminProfiles } from "./runtime/profiles-store";
 import { applyAdminIntegrations } from "./integrations/integrations-store";
 import { applyAdminLLMConfig } from "./integrations/llm-config-store";
@@ -131,7 +130,6 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onOrgEvent: applyOrgEvent,
       onAppList: applyAppList,
-      onHarnesses: applyHarnesses,
       onAdminProfiles: applyAdminProfiles,
       onAdminIntegrations: applyAdminIntegrations,
       onAdminLLMConfig: applyAdminLLMConfig,

@@ -259,3 +259,134 @@ func TestChatTreeUsesTypedRelationsAndLatestRoutineRunOrigin(t *testing.T) {
 		t.Fatalf("plain tree = %+v", plain)
 	}
 }
+
+func TestClaimAppCallApprovalBubbledSyncSubagent(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	otherOrgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	parentChatID := crypto.UUIDv7()
+	childChatID := crypto.UUIDv7()
+	otherChildChatID := crypto.UUIDv7()
+	childRunID := crypto.UUIDv7()
+	appID := crypto.UUIDv7()
+	const fnName = "move_deal"
+
+	for _, id := range []string{orgID, otherOrgID} {
+		if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, id); err != nil {
+			t.Fatalf("insert org: %v", err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		userID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO chats (id, org_id, user_id, title, type) VALUES
+		 ($1, $4, $5, 'Parent Thread', 'user'),
+		 ($2, $4, $5, 'Sync Subagent', 'subagent'),
+		 ($3, $4, $5, 'Other Subagent', 'subagent')`,
+		parentChatID, childChatID, otherChildChatID, orgID, userID,
+	); err != nil {
+		t.Fatalf("insert chats: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE chats SET parent_chat_id = $1 WHERE id IN ($2, $3)`, parentChatID, childChatID, otherChildChatID); err != nil {
+		t.Fatalf("set parent_chat_id: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, request, payload, status, invocation_id, runtime_run_id)
+		 VALUES ($1, $2, $3, $4, '{}'::jsonb, '{}'::jsonb, 'running', 'inv_child', $5)`,
+		childRunID, orgID, userID, childChatID, childRunID,
+	); err != nil {
+		t.Fatalf("insert child turn_command: %v", err)
+	}
+
+	rawArgs := map[string]any{
+		"app_id":   appID,
+		"function": fnName,
+		"params":   map[string]any{"deal_id": "deal-42", "stage": "won"},
+	}
+	canonicalArgs, argsHash, err := machines.ArgsHash(rawArgs)
+	if err != nil {
+		t.Fatalf("ArgsHash: %v", err)
+	}
+
+	insertBubbled := func(callID string, approved, expired bool, hashOverride string) {
+		t.Helper()
+		reqID := crypto.UUIDv7()
+		reqJSON, _ := json.Marshal(map[string]any{
+			"call_id":       callID,
+			"name":          "app_call_function",
+			"arguments":     canonicalArgs,
+			"args_hash":     argsHash,
+			"child_chat_id": childChatID,
+		})
+		decJSON, _ := json.Marshal(map[string]any{
+			"call_id":  callID,
+			"approved": approved,
+			"expired":  expired,
+		})
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_request', $3::jsonb)`,
+			reqID, parentChatID, string(reqJSON),
+		); err != nil {
+			t.Fatalf("insert parent approval_request: %v", err)
+		}
+		h := argsHash
+		if hashOverride != "" {
+			h = hashOverride
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO dispatch_approvals (request_event_id, org_id, chat_id, runtime_run_id, tool_name, arguments_hash, approved)
+			 VALUES ($1, $2, $3, $4, 'app_call_function', $5, $6)`,
+			reqID, orgID, childChatID, childRunID, h, approved && !expired,
+		); err != nil {
+			t.Fatalf("insert dispatch_approvals: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_decision', $3::jsonb)`,
+			crypto.UUIDv7(), parentChatID, string(decJSON),
+		); err != nil {
+			t.Fatalf("insert parent approval_decision: %v", err)
+		}
+	}
+
+	adapter := &appApprovalAdapter{pool: pool}
+
+	// Denied, expired, and mismatched-hash bubbled decisions MUST fail closed.
+	insertBubbled("call-denied", false, false, "")
+	insertBubbled("call-expired", true, true, "")
+	insertBubbled("call-bad-hash", true, false, "deadbeef")
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, childChatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected denied/expired/mismatched bubbled approval to fail closed")
+	}
+
+	// Approved bubbled decision MUST reject wrong org, wrong child chat, and wrong args,
+	// then succeed ONCE for childChatID and fail closed on replay.
+	insertBubbled("call-ok", true, false, "")
+	if err := adapter.ClaimAppCallApproval(ctx, otherOrgID, userID, childChatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected wrong org to fail closed")
+	}
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, otherChildChatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected wrong child chat to fail closed")
+	}
+	wrongArgs := map[string]any{"app_id": appID, "function": fnName, "params": map[string]any{"deal_id": "deal-99"}}
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, childChatID, appID, fnName, wrongArgs); err == nil {
+		t.Fatal("expected wrong arguments to fail closed")
+	}
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, childChatID, appID, fnName, rawArgs); err != nil {
+		t.Fatalf("expected bubbled sync subagent approval claim to succeed, got %v", err)
+	}
+	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, childChatID, appID, fnName, rawArgs); err == nil {
+		t.Fatal("expected second claim of bubbled approval to fail closed (single-use)")
+	}
+}

@@ -63,10 +63,10 @@ func (c WorkerCallbacks) Execute(ctx context.Context, turn SubmitRequest, call a
 	return result, err
 }
 
-func (c WorkerCallbacks) RequiresToolApproval(ctx context.Context, turn SubmitRequest, call agentloop.ToolCall) (bool, error) {
-	var required bool
-	err := postInternal(ctx, c.URL+GuildToolApprovalPath, c.InternalKey, GuildToolRequest{Turn: turn, Call: call}, &required)
-	return required, err
+func (c WorkerCallbacks) RequiresToolApproval(ctx context.Context, turn SubmitRequest, call agentloop.ToolCall) (ToolApprovalRequirement, error) {
+	var req ToolApprovalRequirement
+	err := postInternal(ctx, c.URL+GuildToolApprovalPath, c.InternalKey, GuildToolRequest{Turn: turn, Call: call}, &req)
+	return req, err
 }
 
 func (c WorkerCallbacks) ToolDefinitions(ctx context.Context, turn SubmitRequest) ([]agentloop.ToolDef, error) {
@@ -79,8 +79,65 @@ func (c WorkerCallbacks) OnTurnEnded(ctx context.Context, turn SubmitRequest, re
 	_ = postInternal(ctx, c.URL+TurnEndedPath, c.InternalKey, TurnEndedRequest{Turn: turn, Status: result.Status}, nil)
 }
 
+var defaultInternalHTTPClient = &http.Client{
+	Transport:     http.DefaultTransport,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func (c *IngressClient) ResolveMachineResult(ctx context.Context, id string, result agentloop.ToolResult) error {
-	return postInternal(ctx, c.url+"/restate/awakeables/"+url.PathEscape(id)+"/resolve", "", result, nil)
+	payload, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	endpoint := c.url + "/restate/awakeables/" + url.PathEscape(id) + "/resolve"
+	base := c.HTTPClient
+	if base == nil {
+		base = defaultInternalHTTPClient
+	}
+	client := *base
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			delay := time.Duration(100<<uint(attempt-1)) * time.Millisecond
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			cancel()
+			return err
+		}
+		for k, vals := range c.Headers {
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res, err := client.Do(req)
+		if err != nil {
+			cancel()
+			lastErr = err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		_ = res.Body.Close()
+		cancel()
+		if res.StatusCode/100 == 2 {
+			return nil
+		}
+		lastErr = fmt.Errorf("internal request returned HTTP %d", res.StatusCode)
+		if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusTooManyRequests {
+			return lastErr
+		}
+	}
+	return lastErr
 }
 
 func postInternal(ctx context.Context, endpoint, key string, input, output any) error {
@@ -98,8 +155,7 @@ func postInternal(ctx context.Context, endpoint, key string, input, output any) 
 	if key != "" {
 		req.Header.Set("X-Guild-Internal-Key", key)
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
+	res, err := defaultInternalHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}

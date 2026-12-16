@@ -58,9 +58,19 @@ func TestLivePublisherRoundTripWithHub(t *testing.T) {
 				buffer := replacement.LiveBuffers("chat")
 				return buffer.Text == "prefix tail" && buffer.Thinking == "reason"
 			}, 4*time.Second, 10*time.Millisecond)
+			_, subCh, unsub := replacement.SubscribeLive("chat")
+			defer unsub()
 			chunk.Kind, chunk.Content = agentloop.LiveDone, ""
 			require.NoError(t, publisher.Publish(ctx, chunk))
-			require.Empty(t, replacement.LiveBuffers("chat"))
+			select {
+			case got := <-subCh:
+				require.Equal(t, agentloop.LiveDone, got.Kind)
+			case <-time.After(time.Second):
+				t.Fatal("expected subscriber to receive LiveDone")
+			}
+			// LiveDone preserves liveBuffers until durable PG commit clears them.
+			require.Equal(t, "prefix tail", replacement.LiveBuffers("chat").Text)
+			require.Equal(t, "reason", replacement.LiveBuffers("chat").Thinking)
 		})
 	}
 }

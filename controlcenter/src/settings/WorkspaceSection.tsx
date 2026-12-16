@@ -361,8 +361,8 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                 <Bot className="size-4 text-muted-foreground" /> Default execution profiles
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">
-                Threads and Routines inherit their Harness, model route, prompt, and MCP hooks from the profiles marked
-                as default.
+                Threads and Routines inherit their model route, prompt, tool policy, and MCP hooks from the profiles
+                marked as default.
               </p>
             </div>
             {onOpenProfiles && (

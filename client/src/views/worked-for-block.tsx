@@ -222,6 +222,7 @@ export function workPhaseLabel(
     return "Waiting for the agent to start";
   }
   if (phase === "recalling_memory") return "Recalling memory";
+  if (phase === "compacting") return "Compacting context";
   const secs = !Number.isNaN(startMs) ? Math.max(0, Math.floor((nowMs - startMs) / 1000)) : null;
   return secs !== null ? `Agent is working ${formatDuration(secs)}` : "Agent is working";
 }

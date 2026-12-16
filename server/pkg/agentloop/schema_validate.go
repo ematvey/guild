@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -148,7 +149,18 @@ func validateObjectSchema(root any, schema map[string]any, obj map[string]any, p
 	}
 	properties, _ := schema["properties"].(map[string]any)
 	patternProperties, _ := schema["patternProperties"].(map[string]any)
-	for key, value := range obj {
+	objKeys := make([]string, 0, len(obj))
+	for key := range obj {
+		objKeys = append(objKeys, key)
+	}
+	slices.Sort(objKeys)
+	patternKeys := make([]string, 0, len(patternProperties))
+	for pattern := range patternProperties {
+		patternKeys = append(patternKeys, pattern)
+	}
+	slices.Sort(patternKeys)
+	for _, key := range objKeys {
+		value := obj[key]
 		if propSchema, ok := properties[key]; ok {
 			if err := validateSchemaNode(root, propSchema, value, path+"."+key, depth+1); err != nil {
 				return err
@@ -156,7 +168,8 @@ func validateObjectSchema(root any, schema map[string]any, obj map[string]any, p
 			continue
 		}
 		matchedPattern := false
-		for pattern, propSchema := range patternProperties {
+		for _, pattern := range patternKeys {
+			propSchema := patternProperties[pattern]
 			re, err := regexp.Compile(pattern)
 			if err != nil || !re.MatchString(key) {
 				continue

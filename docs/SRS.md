@@ -34,14 +34,16 @@ Group index:
 ## 1. Architecture invariants
 
 **SRS-1 — One agent loop.**
-The Go Guild server (`server/pkg/runtime`) admits Turns, owns durable queues and
-Routines in PostgreSQL, provisions and reconciles Substrate Actors, orchestrates
-approvals and native subagents, and projects results to the member socket. A
-Harness inside the Substrate Actor implements the `HarnessService` gRPC contract
-(`RunTurn`, `ConfigureSession`, `CompactSession`, `GetCapabilities`,
-`ResumeStream`) and runs the model and tool loop for each Turn. Guild Gateway
-routes model and MCP traffic. Configured MCP lifecycle hooks supply external
-context and retention at Turn and session boundaries.
+The Go Guild server (`guild-server`, `server/pkg/runtime`) admits Turns, owns
+PostgreSQL records for Threads, Runs, and Routines, and projects live updates to
+the member socket. Restate executes the hosted agent loop on `guild-worker`
+(`server/pkg/restateexec` and `server/pkg/agentloop`), orchestrating
+`ChatSession`, `TurnWorkflow`, `CompactWorkflow`, `RoutineScheduler`,
+approvals, and native subagents. `guild-worker` provisions isolated Substrate
+sandbox Actors (`guild-sandboxd`) on demand over `SandboxService` gRPC for
+sandbox file and shell calls, and routes model and MCP traffic through Guild
+Gateway. Configured MCP lifecycle hooks supply external context and retention at
+Turn and session boundaries.
 
 **SRS-2 — Frontends carry no agent semantics.**
 A frontend (desktop webview, browser tab, engine stdio client) sends
@@ -170,12 +172,12 @@ thin over it. The webview holds its own session token for direct HTTP; the
 backend uses its stored credentials for the Machine socket.
 
 **SRS-18 — Agent turns run server-side.**
-The Go server Runtime (`server/pkg/runtime`) drives every hosted Agent Turn
-through `HarnessService.RunTurn` on a Substrate Actor; the local Rust engine
-never runs a model loop. The engine executes paired-Machine tools dispatched
-over the Machine link, syncs Skills, and serves the `fs.*` file bridge. Its CLI
-`chat.send` entry point streams a plain Turn from the server
-(`client/crates/app-server/src/chat_stream.rs`).
+Guild admits Turns through `guild-server` (`server/pkg/runtime`) and executes
+every hosted Agent Turn in `guild-worker` (`server/pkg/restateexec`) through
+Restate; the local Rust engine never runs a model loop. The engine executes
+paired-Machine tools dispatched over the Machine link, syncs Skills, and serves
+the `fs.*` file bridge. Its CLI `chat.send` entry point streams a plain Turn
+from the server (`client/crates/app-server/src/chat_stream.rs`).
 
 ## 5. Machine registry + WS transport
 
@@ -285,13 +287,14 @@ credentials; downloads go through member-authenticated HTTP endpoints or
 Actor-authenticated hosted-file routes.
 
 **SRS-29 — Active execution durability.**
-Harnesses write a durable in-progress turn checkpoint before model or tool
-calls, and Substrate owns Actor lifecycle and suspension state. Guild persists
-durable `turn_commands` (with `last_harness_seq`, payload, and pending memory),
+Restate journals `ChatSession`, `TurnWorkflow`, `CompactWorkflow`, and
+`RoutineScheduler` steps so invocations resume after worker restarts without
+duplicating completed steps. Sandbox `Exec` idempotency records live on the
+Actor `/data/.idem/` volume so retries return completed results and fail closed
+on indeterminate outcomes. Guild persists durable `turn_commands`,
 `routine_occurrences`, `dispatch_approvals`, `actor_bindings`, `thread_events`,
-`agent_runs`, and `usage_events` in PostgreSQL so restarts recover pending
-queues, resume running Turns over `ResumeStream`, fail orphaned subagents, and
-resume scheduled Routines without duplicating execution.
+`agent_runs`, and `usage_events` in PostgreSQL so cold sessions hydrate active
+model context from `thread_events` and the latest compaction anchor.
 
 ## 7. WS protocol
 

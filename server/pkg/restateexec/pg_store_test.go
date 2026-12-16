@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/restatedev/sdk-go"
 	restatetest "github.com/restatedev/sdk-go/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -36,6 +37,7 @@ import (
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
+	"guild.dev/server/pkg/threads"
 )
 
 func TestPGStoreExistingSchema(t *testing.T) {
@@ -335,16 +337,22 @@ func TestPGStoreExistingSchema(t *testing.T) {
 		require.Equal(t, "bot", auth.CallerIdentity.Role)
 		require.Equal(t, persisted.OIDCRoles, auth.CallerIdentity.Roles)
 		require.Equal(t, persisted.Teams, auth.CallerIdentity.Teams)
-		hook := hookInput(TurnInput{SubmitRequest: recovered})
+		hook := hookInput(TurnInput{SubmitRequest: recovered}, "", "")
 		require.Equal(t, persisted.CanonicalID, hook.Principal.CanonicalID)
 		require.Equal(t, persisted.PrincipalKind, hook.Principal.PrincipalKind)
+	})
+	t.Run("hardening fixes", func(t *testing.T) {
+		testPGStoreHardeningFixes(t, pool)
+	})
+	t.Run("compaction state and transactional notify", func(t *testing.T) {
+		testPGStoreCompactionStateAndTransactionalNotify(t, pool)
 	})
 }
 
 type approvalTestTools struct{ testGuildTools }
 
-func (approvalTestTools) RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (bool, error) {
-	return true, nil
+func (approvalTestTools) RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (ToolApprovalRequirement, error) {
+	return ToolApprovalRequirement{Required: true}, nil
 }
 
 func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequest, policyPrompt string) {
@@ -529,4 +537,380 @@ func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitReque
 	require.NoError(t, err)
 	require.Equal(t, csv, string(staged))
 	return exported
+}
+
+func testPGStoreHardeningFixes(t *testing.T, pool *pgxpool.Pool) {
+	ctx := t.Context()
+	store := NewPGStore(pool)
+	store.Objects = s3.NewMemoryStore()
+
+	orgID := crypto.UUIDv7()
+	user := crypto.UUIDv7()
+	chat := crypto.UUIDv7()
+	_, err := pool.Exec(ctx, `INSERT INTO orgs(id,name) VALUES($1,'Hardening Org')`, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'bob@example.com','x','member')`, user, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, chat, orgID, user)
+	require.NoError(t, err)
+
+	// Listen for PG NOTIFY events on guild_agent_runs, guild_subagent_runs, guild_subagent_tree, guild_chat_status, guild_compaction.
+	listenConn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer listenConn.Release()
+	for _, ch := range []string{"guild_agent_runs", "guild_subagent_runs", "guild_subagent_tree", "guild_chat_status", "guild_compaction"} {
+		_, err = listenConn.Exec(ctx, "LISTEN "+ch)
+		require.NoError(t, err)
+	}
+	drainNotifies := func() map[string][]string {
+		got := make(map[string][]string)
+		for {
+			waitCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+			n, err := listenConn.Conn().WaitForNotification(waitCtx)
+			cancel()
+			if err != nil {
+				break
+			}
+			got[n.Channel] = append(got[n.Channel], n.Payload)
+		}
+		return got
+	}
+
+	// Non-work profile: user_message denied, but compaction and subagent_result exempted (P2 #4).
+	harnesses, err := store.Runtime.EnsureBuiltinHarnesses(ctx, &orgID, []runtime.HarnessRow{{
+		Slug: "general", Label: "General", ImageRef: "example.test/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		DefaultCPUMillicores: 500, DefaultMemoryBytes: 512 << 20, WakeupProbePort: 8081, WakeupProbePath: "/healthz", SnapshotFidelity: "volumes",
+	}})
+	require.NoError(t, err)
+	headlessProfile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID: orgID, Slug: "headless-only", Label: "Headless Only", HarnessID: harnesses[0].ID, ModelRoute: "fixture",
+		AvailableInWork: false,
+		SubagentPolicy:  runtime.SubagentPolicy{Enabled: true, MaxDepth: 2, MaxConcurrent: 2, MaxTotalPerTurn: 4, AllowedProfiles: []string{"bot-target"}},
+	})
+	require.NoError(t, err)
+	_, err = store.Admit(ctx, SubmitRequest{MessageID: crypto.UUIDv7(), OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID, Kind: "user_message", Text: "blocked"})
+	require.Error(t, err)
+	compactCmdID := crypto.UUIDv7()
+	_, err = store.Admit(ctx, SubmitRequest{MessageID: compactCmdID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID, Kind: "compaction"})
+	require.NoError(t, err)
+	wakeupCmdID := crypto.UUIDv7()
+	_, err = store.Admit(ctx, SubmitRequest{MessageID: wakeupCmdID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID, Kind: "subagent_result", Text: "done"})
+	require.NoError(t, err)
+
+	// Headless run sets trigger='manual' (P2 #6) and emits guild_agent_runs (P0 #3).
+	headlessRunID := crypto.UUIDv7()
+	headlessReq := SubmitRequest{MessageID: headlessRunID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID, Kind: "headless_run", Text: "run"}
+	_, err = store.Admit(ctx, headlessReq)
+	require.NoError(t, err)
+	require.NoError(t, store.SetRunning(ctx, headlessReq, "runtime:"+headlessRunID))
+	// Idempotent retry of SetRunning with same invocation succeeds.
+	require.NoError(t, store.SetRunning(ctx, headlessReq, "runtime:"+headlessRunID))
+	// Mismatched invocation on non-pending command fails with 409 terminal error (P0 #1).
+	err = store.SetRunning(ctx, headlessReq, "runtime:other")
+	require.Error(t, err)
+	require.EqualValues(t, 409, restate.AsTerminalError(err).Code())
+
+	var trigger string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT trigger FROM agent_runs WHERE id=$1`, headlessRunID).Scan(&trigger))
+	require.Equal(t, "manual", trigger)
+	notifies := drainNotifies()
+	require.NotEmpty(t, notifies["guild_agent_runs"])
+
+	// Settings and HookContext resolve full human PrincipalInfo, ProfileSlug, and SubagentRole (P1 #19).
+	settings, err := store.Settings(ctx, headlessReq)
+	require.NoError(t, err)
+	require.NotNil(t, settings.Principal)
+	require.Equal(t, "human", settings.Principal.PrincipalKind)
+	require.Equal(t, "bob@example.com", settings.Principal.Email)
+	require.NotEmpty(t, settings.Principal.CanonicalID)
+	require.Equal(t, "headless-only", settings.ProfileSlug)
+
+	// Staged agent attachment is collected onto completing assistant_message with Modality populated (P1 #3, #4).
+	staged, err := store.StoreSandboxArtifact(ctx, headlessReq, "export-1", "summary.csv", "text/csv", []byte("a,b\n1,2\n"))
+	require.NoError(t, err)
+	assistantEventID := crypto.UUIDv7()
+	require.NoError(t, store.Events(ctx, chat, []Event{{
+		ID: assistantEventID, Type: "assistant_message", RunID: headlessRunID, AttachStaged: true,
+		Payload: map[string]any{"type": "assistant_message", "turn": 1, "step": 1, "model": "fixture", "usage": map[string]int64{}, "blocks": []map[string]any{{"type": "text", "text": "attached"}}},
+	}}))
+	var assistantRaw []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT payload FROM thread_events WHERE id=$1`, assistantEventID).Scan(&assistantRaw))
+	var assistantDoc struct {
+		Attachments []agentloop.AttachmentRef `json:"attachments"`
+	}
+	require.NoError(t, json.Unmarshal(assistantRaw, &assistantDoc))
+	require.Len(t, assistantDoc.Attachments, 1)
+	require.Equal(t, staged.ID, assistantDoc.Attachments[0].ID)
+	require.Equal(t, threads.ModalityOf("text/csv"), assistantDoc.Attachments[0].Modality)
+	var boundEventID *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT event_id::text FROM attachments WHERE id=$1`, staged.ID).Scan(&boundEventID))
+	require.NotNil(t, boundEventID)
+	require.Equal(t, assistantEventID, *boundEventID)
+
+	// Compaction event without task_id still hydrates restate_compaction_tail via restate_compaction_event_id (P1 #7).
+	compEventID := eventID(headlessRunID, 1, agentloop.CompactProactive)
+	require.NoError(t, store.Events(ctx, chat, []Event{{
+		ID: compEventID, Type: "compaction", RunID: headlessRunID,
+		CompactionTail: []agentloop.ModelMessage{{Role: "user", Text: "kept tail message"}},
+		Payload:        map[string]any{"type": "compaction", "summary": "brief summary", "tokens_before": 500, "reason": "proactive", "model": "fixture"},
+	}}))
+	hydrated, err := store.Hydrate(ctx, chat)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(hydrated, func(m agentloop.ModelMessage) bool {
+		return m.Role == "user" && m.Text == "kept tail message"
+	}), "Hydrate must restore restate_compaction_tail without task_id in compaction payload")
+
+	// Bot/workload profile_override checks verified token roles before clearing Principal (P1 #17),
+	// ReserveChild emits subagent notifies (P0 #3), and FailChild marks row failed (P1 #18).
+	restricted, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID: orgID, Slug: "bot-target", Label: "Bot Target", HarnessID: harnesses[0].ID, ModelRoute: "fixture", AllowedRoles: []string{"bot-special-role"},
+	})
+	require.NoError(t, err)
+	_ = restricted
+	botParent := TurnInput{SubmitRequest: SubmitRequest{
+		MessageID: headlessRunID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID,
+		Principal: &runtime.PrincipalInfo{OrgID: orgID, UserID: user, PrincipalKind: "workload", IsBot: true, Role: "bot", OIDCRoles: []string{"bot-special-role"}},
+	}}
+	botChild, _, err := store.ReserveChild(ctx, botParent, agentloop.ToolCall{ID: "bot-spawn", Arguments: `{"prompt":"work","role":"analyst","profile_override":"bot-target"}`}, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.Equal(t, "analyst", botChild.SubagentRole)
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_subagent_runs"])
+	require.NotEmpty(t, notifies["guild_subagent_tree"])
+
+	require.NoError(t, store.FailChild(ctx, botChild.SubagentID, "submit failed"))
+	var subStatus string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM subagent_runs WHERE id=$1`, botChild.SubagentID).Scan(&subStatus))
+	require.Equal(t, "failed", subStatus)
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_subagent_runs"])
+
+	// Transactional Finish of a compaction command emits guild_chat_status (generating: false, settled_turn_id) + guild_compaction.
+	compFinishReq := SubmitRequest{MessageID: compactCmdID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID, Kind: "compaction"}
+	require.NoError(t, store.Finish(ctx, headlessReq, TurnResult{TurnID: headlessRunID, Status: "completed"}))
+	_ = drainNotifies()
+	require.NoError(t, store.SetRunning(ctx, compFinishReq, "runtime:"+compactCmdID))
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_compaction"])
+	require.NoError(t, store.Finish(ctx, compFinishReq, TurnResult{TurnID: compactCmdID, Status: "completed"}))
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_chat_status"])
+	require.NotEmpty(t, notifies["guild_compaction"])
+	require.True(t, slices.ContainsFunc(notifies["guild_chat_status"], func(raw string) bool {
+		return strings.Contains(raw, `"generating":false`) && strings.Contains(raw, compactCmdID)
+	}))
+
+	// FinishRoutine: empty success skips posting, scheduled failure posts system_message, manual failure does not post, manual success resets consecutive_failures (P1 #20).
+	routineChat := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, routineChat, orgID, user)
+	require.NoError(t, err)
+	routineID := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO agent_routines(id,org_id,owner_user_id,created_by_user_id,delivery_chat_id,profile_id,name,kind,schedule,timezone,prompt,delivery)
+		VALUES($1,$2,$3,$3,$4,$5,'Daily Check','cron','0 0 * * *','UTC','run','thread')`, routineID, orgID, user, routineChat, headlessProfile.ID)
+	require.NoError(t, err)
+
+	// 1. Empty success skips assistant_message.
+	emptyOcc := RoutineInput{RoutineID: routineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC()}
+	emptyTurn, err := store.BeginRoutine(ctx, emptyOcc, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.False(t, emptyTurn.ManualTrigger)
+	_, err = store.FinishRoutine(ctx, emptyOcc, TurnResult{TurnID: emptyTurn.MessageID, Status: "completed", Text: "   "})
+	require.NoError(t, err)
+	var msgCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, routineChat).Scan(&msgCount))
+	require.Equal(t, 0, msgCount)
+
+	// 2. Manual failure does not post system_message and sets trigger='manual' on SetRunning.
+	manualFailOcc := RoutineInput{RoutineID: routineID, OccurrenceID: crypto.UUIDv7(), Scheduled: false, ScheduledFor: time.Now().UTC()}
+	manualFailTurn, err := store.BeginRoutine(ctx, manualFailOcc, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.True(t, manualFailTurn.ManualTrigger)
+	_, err = store.Admit(ctx, manualFailTurn)
+	require.NoError(t, err)
+	require.NoError(t, store.SetRunning(ctx, manualFailTurn, "runtime:"+manualFailTurn.MessageID))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT trigger FROM agent_runs WHERE id=$1`, manualFailTurn.MessageID).Scan(&trigger))
+	require.Equal(t, "manual", trigger)
+	_, err = store.FinishRoutine(ctx, manualFailOcc, TurnResult{TurnID: manualFailTurn.MessageID, Status: "failed", Error: "manual boom"})
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, routineChat).Scan(&msgCount))
+	require.Equal(t, 0, msgCount)
+
+	// 3. Scheduled failure posts system_message and increments consecutive_failures.
+	schedFailOcc := RoutineInput{RoutineID: routineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC().Add(time.Minute)}
+	_, err = store.BeginRoutine(ctx, schedFailOcc, crypto.UUIDv7())
+	require.NoError(t, err)
+	_, err = store.FinishRoutine(ctx, schedFailOcc, TurnResult{TurnID: crypto.UUIDv7(), Status: "failed", Error: "sched boom"})
+	require.NoError(t, err)
+	var evType, evContent string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT type, payload->>'content' FROM thread_events WHERE chat_id=$1 ORDER BY seq DESC LIMIT 1`, routineChat).Scan(&evType, &evContent))
+	require.Equal(t, "system_message", evType)
+	require.Contains(t, evContent, "Daily Check")
+	var failures int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT consecutive_failures FROM agent_routines WHERE id=$1`, routineID).Scan(&failures))
+	require.Equal(t, 1, failures)
+
+	// 4. Manual success resets consecutive_failures to 0.
+	manualOKOcc := RoutineInput{RoutineID: routineID, OccurrenceID: crypto.UUIDv7(), Scheduled: false, ScheduledFor: time.Now().UTC().Add(2 * time.Minute)}
+	_, err = store.BeginRoutine(ctx, manualOKOcc, crypto.UUIDv7())
+	require.NoError(t, err)
+	_, err = store.FinishRoutine(ctx, manualOKOcc, TurnResult{TurnID: crypto.UUIDv7(), Status: "completed", Text: "all green"})
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT consecutive_failures FROM agent_routines WHERE id=$1`, routineID).Scan(&failures))
+	require.Equal(t, 0, failures)
+
+	// AnswerQuestion rejects unknown question_request on chat (P2 #3).
+	adapter := &TurnRuntimeAdapter{Store: store}
+	err = adapter.AnswerQuestion(ctx, chat, crypto.UUIDv7(), [][]string{{"a"}})
+	require.Error(t, err)
+	var apiErr *threads.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, 404, apiErr.Status)
+
+	// SetRunning fails on archived chat (P0 #1) and emits no phantom PG NOTIFY on rollback.
+	archivedChat := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, archivedChat, orgID, user)
+	require.NoError(t, err)
+	archivedReq := SubmitRequest{MessageID: crypto.UUIDv7(), OrgID: orgID, UserID: user, ChatID: archivedChat, ProfileID: &headlessProfile.ID, Kind: "headless_run", Text: "x"}
+	_, err = store.Admit(ctx, archivedReq)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE chats SET archived_at=now() WHERE id=$1`, archivedChat)
+	require.NoError(t, err)
+	_ = drainNotifies()
+	err = store.SetRunning(ctx, archivedReq, "runtime:"+archivedReq.MessageID)
+	require.Error(t, err)
+	require.EqualValues(t, 409, restate.AsTerminalError(err).Code())
+	require.Empty(t, drainNotifies(), "rolled-back SetRunning must not emit PG NOTIFY")
+}
+
+func testPGStoreCompactionStateAndTransactionalNotify(t *testing.T, pool *pgxpool.Pool) {
+	ctx := t.Context()
+	store := NewPGStore(pool)
+	// Nil Ingress proves zero Restate GetState dependency.
+	adapter := &TurnRuntimeAdapter{Store: store}
+
+	orgID := crypto.UUIDv7()
+	user := crypto.UUIDv7()
+	chat := crypto.UUIDv7()
+	_, err := pool.Exec(ctx, `INSERT INTO orgs(id,name) VALUES($1,'PG Compaction Org')`, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'charlie@example.com','x','member')`, user, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, chat, orgID, user)
+	require.NoError(t, err)
+	harnesses, err := store.Runtime.EnsureBuiltinHarnesses(ctx, &orgID, []runtime.HarnessRow{{
+		Slug: "general", Label: "General", ImageRef: "example.test/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		DefaultCPUMillicores: 500, DefaultMemoryBytes: 512 << 20, WakeupProbePort: 8081, WakeupProbePath: "/healthz", SnapshotFidelity: "volumes",
+	}})
+	require.NoError(t, err)
+	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID: orgID, Slug: "default", Label: "Default", HarnessID: harnesses[0].ID, ModelRoute: "fixture",
+		AvailableInWork: true, IsDefaultThread: true,
+	})
+	require.NoError(t, err)
+
+	listenConn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer listenConn.Release()
+	for _, ch := range []string{"guild_chat_status", "guild_compaction", "guild_turn_queue", "guild_thread_committed"} {
+		_, err = listenConn.Exec(ctx, "LISTEN "+ch)
+		require.NoError(t, err)
+	}
+	drainNotifies := func() map[string][]string {
+		got := make(map[string][]string)
+		for {
+			waitCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+			n, err := listenConn.Conn().WaitForNotification(waitCtx)
+			cancel()
+			if err != nil {
+				break
+			}
+			got[n.Channel] = append(got[n.Channel], n.Payload)
+		}
+		return got
+	}
+
+	// 1. Idle thread: CompactionAvailable=true, IsCompacting=false.
+	require.True(t, adapter.CompactionAvailable(ctx, chat))
+	require.False(t, adapter.IsCompacting(ctx, chat))
+	require.False(t, adapter.CompactionAvailable(ctx, "not-a-uuid"))
+	require.False(t, adapter.IsCompacting(ctx, "not-a-uuid"))
+
+	// 2. Pending & running user turn disables CompactionAvailable while keeping IsCompacting=false.
+	turnID := crypto.UUIDv7()
+	turnReq := SubmitRequest{MessageID: turnID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &profile.ID, Kind: "user_message", Text: "hi"}
+	_, err = store.Admit(ctx, turnReq)
+	require.NoError(t, err)
+	require.False(t, adapter.CompactionAvailable(ctx, chat))
+	require.False(t, adapter.IsCompacting(ctx, chat))
+	require.NoError(t, store.SetRunning(ctx, turnReq, "runtime:"+turnID))
+	require.False(t, adapter.CompactionAvailable(ctx, chat))
+	require.False(t, adapter.IsCompacting(ctx, chat))
+	_ = drainNotifies()
+
+	// 3. Assistant step event emits structured guild_thread_committed with turn_id/step; failed Events rolls back with zero notify.
+	badAttachment := crypto.UUIDv7()
+	err = store.Events(ctx, chat, []Event{{
+		ID: crypto.UUIDv7(), Type: "user_message",
+		Payload: map[string]any{"type": "user_message", "content": "x", "attachments": []agentloop.AttachmentRef{{ID: badAttachment}}},
+	}})
+	require.Error(t, err)
+	require.Empty(t, drainNotifies(), "rolled-back Events must not emit PG NOTIFY")
+
+	require.NoError(t, store.Events(ctx, chat, []Event{{
+		ID: eventID(turnID, 1, "assistant"), Type: "assistant_message", RunID: turnID,
+		Payload: map[string]any{"type": "assistant_message", "turn": 1, "step": 1, "model": "fixture", "usage": map[string]int64{}, "blocks": []map[string]any{{"type": "text", "text": "hello"}}},
+	}}))
+	notifies := drainNotifies()
+	require.Len(t, notifies["guild_thread_committed"], 1)
+	var committed struct {
+		ChatID    string `json:"chat_id"`
+		TurnID    string `json:"turn_id"`
+		Step      int    `json:"step"`
+		EventType string `json:"event_type"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(notifies["guild_thread_committed"][0]), &committed))
+	require.Equal(t, chat, committed.ChatID)
+	require.Equal(t, turnID, committed.TurnID)
+	require.Equal(t, 1, committed.Step)
+	require.Equal(t, "assistant_message", committed.EventType)
+
+	// 4. Finishing the turn restores CompactionAvailable=true immediately upon commit.
+	require.NoError(t, store.Finish(ctx, turnReq, TurnResult{TurnID: turnID, Status: "completed", Text: "hello"}))
+	require.True(t, adapter.CompactionAvailable(ctx, chat))
+	require.False(t, adapter.IsCompacting(ctx, chat))
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_chat_status"])
+	require.True(t, slices.ContainsFunc(notifies["guild_chat_status"], func(raw string) bool {
+		return strings.Contains(raw, `"generating":false`) && strings.Contains(raw, `"settled_turn_id":"`+turnID+`"`)
+	}))
+
+	// 5. Compaction admit -> running -> finish (noop / zero ContextLimit) flips IsCompacting and emits guild_compaction transactionally.
+	compID := crypto.UUIDv7()
+	compReq := SubmitRequest{MessageID: compID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &profile.ID, Kind: "compaction"}
+	_, err = store.Admit(ctx, compReq)
+	require.NoError(t, err)
+	require.True(t, adapter.IsCompacting(ctx, chat))
+	require.False(t, adapter.CompactionAvailable(ctx, chat))
+	_ = drainNotifies()
+
+	require.NoError(t, store.SetRunning(ctx, compReq, "runtime:"+compID))
+	require.True(t, adapter.IsCompacting(ctx, chat))
+	require.False(t, adapter.CompactionAvailable(ctx, chat))
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_compaction"])
+
+	require.NoError(t, store.Finish(ctx, compReq, TurnResult{TurnID: compID, Status: "completed"}))
+	require.False(t, adapter.IsCompacting(ctx, chat))
+	require.True(t, adapter.CompactionAvailable(ctx, chat))
+	notifies = drainNotifies()
+	require.NotEmpty(t, notifies["guild_compaction"])
+	require.NotEmpty(t, notifies["guild_chat_status"])
+
+	// 6. Archived or deleted chat reports CompactionAvailable=false.
+	_, err = pool.Exec(ctx, `UPDATE chats SET archived_at=now() WHERE id=$1`, chat)
+	require.NoError(t, err)
+	require.False(t, adapter.CompactionAvailable(ctx, chat))
+	_, err = pool.Exec(ctx, `UPDATE chats SET archived_at=NULL, deleted_at=now() WHERE id=$1`, chat)
+	require.NoError(t, err)
+	require.False(t, adapter.CompactionAvailable(ctx, chat))
 }

@@ -501,7 +501,7 @@ func FinishCommandTx(ctx context.Context, tx pgx.Tx, chatID, orgID, userID, comm
 	); err != nil {
 		return false, err
 	}
-	if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, stillRunning); err != nil {
+	if err := notifyChatStatusSettledTx(ctx, tx, orgID, userID, chatID, stillRunning, commandID); err != nil {
 		return false, err
 	}
 	if err := db.Notify(ctx, tx, "guild_turn_queue", chatID); err != nil {

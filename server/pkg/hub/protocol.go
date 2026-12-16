@@ -302,6 +302,38 @@ type StreamEvent struct {
 	Reason         string          `json:"reason,omitempty"`
 }
 
+type streamDoneEvent struct {
+	Type      string  `json:"type"`
+	MessageID string  `json:"message_id"`
+	CostUSD   float64 `json:"cost_usd"`
+	TokensIn  int64   `json:"tokens_in"`
+	TokensOut int64   `json:"tokens_out"`
+}
+
+// MarshalJSON ensures StreamEvent{Type: "done"} always emits every required
+// StreamDone field (message_id, cost_usd, tokens_in, tokens_out) while leaving
+// all other StreamEvent variants unchanged.
+func (e StreamEvent) MarshalJSON() ([]byte, error) {
+	if e.Type == "done" {
+		out := streamDoneEvent{
+			Type:      "done",
+			MessageID: e.MessageID,
+		}
+		if e.CostUSD != nil {
+			out.CostUSD = *e.CostUSD
+		}
+		if e.TokensIn != nil && *e.TokensIn > 0 {
+			out.TokensIn = *e.TokensIn
+		}
+		if e.TokensOut != nil && *e.TokensOut > 0 {
+			out.TokensOut = *e.TokensOut
+		}
+		return json.Marshal(out)
+	}
+	type alias StreamEvent
+	return json.Marshal(alias(e))
+}
+
 // ActivityListQuery describes an Activity conversation list subscription in a sync frame.
 type ActivityListQuery struct {
 	Period     string `json:"period"`

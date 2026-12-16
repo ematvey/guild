@@ -441,6 +441,7 @@ func (h *Handler) handlePatchThread(w http.ResponseWriter, r *http.Request) {
 			_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, chatID)
 		}
 		_ = h.store.CancelAllPending(r.Context(), chatID)
+		notifySessionEnd(r.Context(), h.runtime, user.OrgID, user.ID, chatID, "thread_archived")
 	}
 	writeJSON(w, http.StatusOK, row)
 }

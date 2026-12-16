@@ -780,4 +780,95 @@ func TestIDOnlyAttachmentsHydrateBinaryAndText(t *testing.T) {
 	if !strings.Contains(body, "secret fixture text") {
 		t.Fatalf("expected hydrated text excerpt for ID-only attachment: %s", body)
 	}
+	if !strings.Contains(body, "attachment_id: img-1") || !strings.Contains(body, "attachment_id: txt-1") {
+		t.Fatalf("expected attachment_id annotations for model staging: %s", body)
+	}
+}
+
+func TestBatchingLivePublisherSnapshotIncludesPhase(t *testing.T) {
+	var frames []LiveChunk
+	batch := NewBatchingLivePublisher(testPublisher(func(_ context.Context, c LiveChunk) error {
+		frames = append(frames, c)
+		return nil
+	}), time.Hour)
+	ctx := t.Context()
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveReset, ChatID: "c1", TurnID: "t1", Step: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Publish(ctx, LiveChunk{Kind: LivePhase, ChatID: "c1", TurnID: "t1", Step: 1, Phase: "working"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveDelta, ChatID: "c1", TurnID: "t1", Step: 1, Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Snapshot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	last := frames[len(frames)-1]
+	if last.Kind != LiveSnapshot || last.Phase != "working" || last.Content != "hello" {
+		t.Fatalf("snapshot missing phase or content: %+v", last)
+	}
+}
+
+func TestUsageJSONSnakeCaseAndBoundedArtifactNotice(t *testing.T) {
+	raw, err := json.Marshal(Usage{InputTokens: 10, OutputTokens: 20, ReasoningTokens: 3, CachedTokens: 4, TotalTokens: 30, Model: "gpt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"input_tokens", "output_tokens", "reasoning_tokens", "cached_tokens", "total_tokens", "model"} {
+		if _, ok := got[key]; !ok {
+			t.Fatalf("expected snake_case key %q in %s", key, string(raw))
+		}
+	}
+
+	large := strings.Repeat("x", 70*1024)
+	bounded := BoundToolResultWithArtifact(large, "artifact-uuid-123")
+	if len(bounded) > maxToolResultHistoryBytes {
+		t.Fatalf("bounded artifact output exceeded 64 KiB: %d", len(bounded))
+	}
+	if !strings.Contains(bounded, "artifact-uuid-123") {
+		t.Fatalf("bounded output missing artifact reference: %s", bounded[len(bounded)-120:])
+	}
+	if again := BoundToolResultForHistory(bounded); again != bounded {
+		t.Fatal("BoundToolResultForHistory must be idempotent on BoundToolResultWithArtifact output")
+	}
+}
+
+func TestValidateJSONSchemaDeterministicMapOrder(t *testing.T) {
+	schema := json.RawMessage(`{
+		"type":"object",
+		"properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},
+		"patternProperties":{"^x":{"type":"integer"},"^y":{"type":"integer"}}
+	}`)
+	args := map[string]any{"c": "bad", "a": "bad", "b": "bad"}
+	first := validateJSONSchema(schema, args)
+	if first == nil || !strings.Contains(first.Error(), "$.a") {
+		t.Fatalf("expected deterministic error on $.a, got %v", first)
+	}
+	for range 25 {
+		if err := validateJSONSchema(schema, args); err == nil || err.Error() != first.Error() {
+			t.Fatalf("non-deterministic validation error: got %v, want %v", err, first)
+		}
+	}
+	patArgs := map[string]any{"y1": "bad", "x1": "bad"}
+	patFirst := validateJSONSchema(schema, patArgs)
+	if patFirst == nil || !strings.Contains(patFirst.Error(), "$.x1") {
+		t.Fatalf("expected deterministic error on $.x1, got %v", patFirst)
+	}
+	for range 25 {
+		if err := validateJSONSchema(schema, patArgs); err == nil || err.Error() != patFirst.Error() {
+			t.Fatalf("non-deterministic pattern validation error: got %v, want %v", err, patFirst)
+		}
+	}
+}
+
+func TestAssembleSystemPromptIncludesSandboxGuidance(t *testing.T) {
+	got := AssembleSystemPrompt("base", PromptSections{SandboxGuidance: "sandbox at /data/workspace"})
+	if !strings.Contains(got, "sandbox at /data/workspace") {
+		t.Fatalf("missing sandbox guidance: %s", got)
+	}
 }

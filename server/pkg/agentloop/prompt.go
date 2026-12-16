@@ -13,13 +13,14 @@ type PromptSections struct {
 	SkillsCatalog       string
 	OpenUIGuidance      string
 	MachineInstructions string
+	SandboxGuidance     string
 	RecalledMemory      string
 	DeferredTools       string
 }
 
 func AssembleSystemPrompt(base string, sections PromptSections) string {
 	var blocks []string
-	for _, section := range []string{sections.SkillsCatalog, sections.OpenUIGuidance, sections.MachineInstructions, sections.RecalledMemory, sections.DeferredTools} {
+	for _, section := range []string{sections.SkillsCatalog, sections.OpenUIGuidance, sections.MachineInstructions, sections.SandboxGuidance, sections.RecalledMemory, sections.DeferredTools} {
 		if section = strings.TrimSpace(section); section != "" {
 			blocks = append(blocks, section)
 		}

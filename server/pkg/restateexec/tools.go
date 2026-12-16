@@ -31,6 +31,37 @@ type invocationFuture interface {
 	Response() (TurnResult, restate.TerminalError)
 }
 
+func (w *TurnWorkflow) publishToolLive(ctx restate.WorkflowContext, name string, chunk agentloop.LiveChunk) {
+	if w.deps.Live == nil {
+		return
+	}
+	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
+		_ = w.deps.Live.Publish(rc, chunk)
+		return nil
+	}, restate.WithName(name), restate.WithMaxRetryAttempts(1))
+}
+
+func toolExecutorLabel(call agentloop.ToolCall) string {
+	switch {
+	case strings.HasPrefix(localMCPServer(call.Name), "guild-machine"):
+		return "machine"
+	case isSandboxTool(call.Name):
+		return "sandbox"
+	default:
+		return "server"
+	}
+}
+
+func isCancellationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if e := restate.AsTerminalError(err); e != nil && (e.Code() == 409 || e.Code() == 499) {
+		return true
+	}
+	return false
+}
+
 func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, calls []agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) error {
 	outcomes := make([]agentloop.ToolResult, len(calls))
 	pending := make(map[restate.Future]int)
@@ -48,9 +79,32 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			}
 			break
 		}
+		w.publishToolLive(ctx, "live-tool-started-"+call.Name, agentloop.LiveChunk{
+			ChatID:     in.ChatID,
+			TurnID:     in.MessageID,
+			Step:       step,
+			Kind:       agentloop.LiveToolStarted,
+			ToolCallID: call.ID,
+			ToolName:   call.Name,
+			ToolArgs:   call.Arguments,
+			Executor:   toolExecutorLabel(call),
+		})
 		output, future, err := w.executeTool(ctx, in, settings, catalog, result, step, call, stop, children)
 		if err != nil {
 			output = toolError(err.Error())
+			w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
+				ChatID:     in.ChatID,
+				TurnID:     in.MessageID,
+				Step:       step,
+				Kind:       agentloop.LiveToolCompleted,
+				ToolCallID: call.ID,
+				ToolName:   call.Name,
+				Content:    output.Content,
+				IsError:    true,
+			})
+			if isCancellationError(err) {
+				return err
+			}
 		}
 		outcomes[i] = output
 		if future != nil {
@@ -64,6 +118,17 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			timer := restate.After(ctx, timeout)
 			deadlines[timer] = childDeadline{future, child}
 			futures = append(futures, timer)
+		} else if err == nil {
+			w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
+				ChatID:     in.ChatID,
+				TurnID:     in.MessageID,
+				Step:       step,
+				Kind:       agentloop.LiveToolCompleted,
+				ToolCallID: call.ID,
+				ToolName:   call.Name,
+				Content:    output.Content,
+				IsError:    output.IsError,
+			})
 		}
 	}
 	if len(pending) > 0 {
@@ -72,6 +137,11 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 				for _, f := range futures {
 					if index, ok := pending[f]; ok {
 						outcomes[index] = toolError("subagent wait interrupted")
+						call := calls[index]
+						w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
+							ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
+							ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
+						})
 					}
 				}
 				for _, child := range *children {
@@ -82,12 +152,17 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			if deadline, ok := deadlines[future]; ok {
 				if index, waiting := pending[deadline.future]; waiting {
 					outcomes[index] = toolError("subagent execution timed out")
+					call := calls[index]
+					w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
+						ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
+						ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
+					})
 					restate.ObjectSend(ctx, chatService, deadline.child.chat, "TimeoutTurn").Send(deadline.child.turn)
 					delete(pending, deadline.future)
 				}
 			} else {
-				index := pending[future]
-				if _, waiting := pending[future]; !waiting {
+				index, waiting := pending[future]
+				if !waiting {
 					continue
 				}
 				child, err := future.(invocationFuture).Response()
@@ -97,6 +172,11 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 				} else if child.Error != "" {
 					outcomes[index] = toolError(child.Error)
 				}
+				call := calls[index]
+				w.publishToolLive(ctx, "live-tool-completed-"+call.Name, agentloop.LiveChunk{
+					ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
+					ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: outcomes[index].IsError,
+				})
 				delete(pending, future)
 			}
 			if len(pending) == 0 {
@@ -110,19 +190,21 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 		payload := map[string]any{"type": "tool_result", "call_id": call.ID, "name": call.Name, "content": output.Content,
 			"is_error": output.IsError, "turn": in.Number, "step": step}
 		msg := agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: output.Content, IsError: output.IsError}
-		var attachments []agentloop.AttachmentRef
 		for _, ref := range output.Attachments {
 			if ref.Modality == "artifact" {
 				payload["artifact_id"] = ref.ID
+				payload["meta"] = map[string]any{
+					"card":         "artifact",
+					"id":           ref.ID,
+					"filename":     ref.Filename,
+					"content_type": ref.ContentType,
+					"size_bytes":   ref.SizeBytes,
+				}
 				continue
 			}
-			attachments = append(attachments, ref)
 			msg.Parts = append(msg.Parts, agentloop.ContentPart{Type: "attachment", Attachment: &ref})
 		}
-		if len(attachments) > 0 {
-			payload["attachments"] = attachments
-		}
-		if err := w.deps.events(ctx, in.ChatID, "persist-tool-result", Event{ID: eventID(in.MessageID, step, call.ID, "result"), Type: "tool_result", Payload: payload}); err != nil {
+		if err := w.deps.events(ctx, in.ChatID, "persist-tool-result", Event{ID: eventID(in.MessageID, step, call.ID, "result"), Type: "tool_result", RunID: in.MessageID, Payload: payload}); err != nil {
 			return err
 		}
 
@@ -157,6 +239,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		return toolError("invalid tool arguments"), nil, nil
 	}
 	machine := prepareErr != nil && strings.HasPrefix(server, "guild-machine")
+	machineWrite := prepareErr != nil && server == "guild-machine-write"
 	if machine && w.deps.Machine == nil {
 		return toolError("paired Machine is unavailable"), nil, nil
 	}
@@ -172,19 +255,42 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return toolError(decision.Reason), nil, nil
 		}
 	}
-	forceHuman := !builtin && (settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval)
-	required := forceHuman || machine
+	forceHuman := (builtin && settings.Policy.RequiresApproval("", name)) ||
+		(!builtin && (settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval))
+	required := forceHuman || machineWrite
+	approvalToolName := call.Name
+	if prepareErr == nil && prepared.Route.GatewayName != "" {
+		approvalToolName = prepared.Route.GatewayName
+	}
+	if !builtin {
+		lookupName := approvalToolName
+		if strings.TrimSpace(settings.Approval.UserOverrides[lookupName]) == "" && strings.TrimSpace(settings.Approval.UserOverrides[call.Name]) != "" {
+			lookupName = call.Name
+		}
+		hasToolOverride := strings.TrimSpace(settings.Approval.UserOverrides[lookupName]) != ""
+		switch settings.Approval.EffectiveMode(lookupName) {
+		case "deny", "never":
+			if hasToolOverride || strings.TrimSpace(settings.Approval.ChatMode) != "" {
+				required = true
+			}
+		case "ask":
+			if hasToolOverride {
+				required = true
+			}
+		}
+	}
 	if call.Name == "app_call_function" && prepareErr != nil {
 		if classifier, ok := w.deps.GuildTools.(interface {
-			RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (bool, error)
+			RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (ToolApprovalRequirement, error)
 		}); ok {
-			needsApproval, err := restate.Run(ctx, func(rc restate.RunContext) (bool, error) {
+			req, err := restate.Run(ctx, func(rc restate.RunContext) (ToolApprovalRequirement, error) {
 				return classifier.RequiresToolApproval(rc, in.SubmitRequest, call)
 			}, restate.WithName("inspect-app-tool-approval"), restate.WithMaxRetryAttempts(2))
 			if err != nil {
 				return toolError("App function approval policy could not be resolved"), nil, nil
 			}
-			required = required || needsApproval
+			forceHuman = forceHuman || req.AlwaysAsk
+			required = required || req.Required || req.AlwaysAsk
 		}
 	}
 	if required && call.Name != "ask_user" {
@@ -196,7 +302,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			}
 			approvalCall.Name, approvalCall.Arguments = prepared.Route.GatewayName, string(args)
 		}
-		approved, err := w.approve(ctx, in, settings, step, approvalCall, stop, forceHuman)
+		approved, err := w.approve(ctx, in, settings, step, approvalCall, call.Name, stop, forceHuman)
 		if err != nil {
 			return empty, nil, err
 		}
@@ -227,6 +333,11 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		child := reserved.Child
 		cmd, err := restate.Object[threads.TurnCommand](ctx, chatService, child.ChatID, "Submit").Request(child)
 		if err != nil {
+			if failer, ok := w.deps.Subagents.(SubagentFailureStore); ok {
+				_ = runDurableWrite(ctx, "fail-reserved-subagent", func(rc restate.RunContext) error {
+					return failer.FailChild(rc, child.SubagentID, err.Error())
+				})
+			}
 			return empty, nil, err
 		}
 		*children = append(*children, childInvocation{child.ChatID, child.MessageID, time.Duration(child.TimeoutSeconds) * time.Second})
@@ -366,23 +477,25 @@ func isSandboxTool(name string) bool {
 	return false
 }
 
-func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
+func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
 	var arguments any
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
 		return false, err
 	}
-	_, argsHash, err := machines.ArgsHash(arguments)
-	if err != nil {
-		return false, err
+	lookupName := call.Name
+	if strings.TrimSpace(settings.Approval.UserOverrides[lookupName]) == "" && origName != "" && strings.TrimSpace(settings.Approval.UserOverrides[origName]) != "" {
+		lookupName = origName
 	}
-	mode := settings.Approval.EffectiveMode(call.Name)
+	mode := settings.Approval.EffectiveMode(lookupName)
 	if in.Unattended {
 		switch in.SubagentApprovalMode {
 		case "auto_deny":
 			mode = "deny"
 		case "judge_or_deny":
-			mode = "approve_for_me"
+			if mode != "deny" && mode != "never" {
+				mode = "approve_for_me"
+			}
 		}
 	}
 	waitForMember := !in.Unattended && mode != "deny" && mode != "never" &&
@@ -409,7 +522,7 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		}
 	}
 	chat, callID, subagentID := in.ChatID, id, ""
-	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments, "args_hash": argsHash, "tool_call_id": call.ID}
+	payload := map[string]any{"type": "approval_request", "name": call.Name, "arguments": call.Arguments}
 	if !decision.Approved && waitForMember && in.SubagentID != "" && in.ApprovalChatID != "" {
 		chat, subagentID = in.ApprovalChatID, in.SubagentID
 		payload["subagent_run_id"], payload["child_chat_id"] = in.SubagentID, in.ChatID
@@ -420,12 +533,28 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		return false, err
 	}
 	decision.CallID = callID
+	var waitErr error
+	expired := false
 	if !decision.Approved && waitForMember {
 		future := restate.Promise[ApprovalDecision](ctx, "approval:"+callID)
-		decision, _ = waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
+		decision, waitErr = waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
+		if waitErr != nil {
+			decision.Approved = false
+			expired = true
+		}
 	}
-	return decision.Approved, w.deps.events(ctx, chat, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
-		ApprovalSubagentID: subagentID, Payload: map[string]any{"type": "approval_decision", "call_id": callID, "approved": decision.Approved}})
+	decisionPayload := map[string]any{"type": "approval_decision", "call_id": callID, "approved": decision.Approved}
+	if expired {
+		decisionPayload["expired"] = true
+	}
+	if err := w.deps.events(ctx, chat, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
+		ApprovalSubagentID: subagentID, Payload: decisionPayload}); err != nil {
+		return false, err
+	}
+	if waitErr != nil {
+		return false, waitErr
+	}
+	return decision.Approved, nil
 }
 
 var askUserTool = toolDefinition("ask_user", "Ask the member for input.", `{
@@ -440,14 +569,16 @@ var askUserTool = toolDefinition("ask_user", "Ask the member for input.", `{
 
 type userQuestion struct {
 	Question string   `json:"question"`
-	Choices  []string `json:"choices,omitempty"`
-	Multiple *bool    `json:"multiple,omitempty"`
+	Choices  []string `json:"choices"`
+	Multiple bool     `json:"multiple"`
 }
 
 func normalizeQuestions(raw string) ([]userQuestion, error) {
 	var args struct {
 		Questions []struct {
-			userQuestion
+			Question    string   `json:"question"`
+			Choices     []string `json:"choices"`
+			Multiple    *bool    `json:"multiple"`
 			Prompt      string   `json:"prompt"`
 			Options     []string `json:"options"`
 			MultiSelect *bool    `json:"multi_select"`
@@ -458,27 +589,38 @@ func normalizeQuestions(raw string) ([]userQuestion, error) {
 	}
 	questions := make([]userQuestion, 0, len(args.Questions))
 	for i, item := range args.Questions {
-		q := item.userQuestion
-		if q.Question == "" {
-			q.Question = item.Prompt
+		qText := item.Question
+		if qText == "" {
+			qText = item.Prompt
 		}
-		q.Question = strings.TrimSpace(q.Question)
-		if q.Question == "" {
+		qText = strings.TrimSpace(qText)
+		if qText == "" {
 			return nil, fmt.Errorf("ask_user questions[%d].question must contain non-empty text", i)
 		}
-		if q.Choices == nil {
-			q.Choices = item.Options
+		choices := item.Choices
+		if choices == nil {
+			choices = item.Options
 		}
-		if q.Multiple == nil {
-			q.Multiple = item.MultiSelect
+		if choices == nil {
+			choices = []string{}
 		}
-		for j, choice := range q.Choices {
-			q.Choices[j] = strings.TrimSpace(choice)
-			if q.Choices[j] == "" {
+		for j, choice := range choices {
+			choices[j] = strings.TrimSpace(choice)
+			if choices[j] == "" {
 				return nil, fmt.Errorf("ask_user questions[%d].choices[%d] must contain non-empty text", i, j)
 			}
 		}
-		questions = append(questions, q)
+		multiple := false
+		if item.Multiple != nil {
+			multiple = *item.Multiple
+		} else if item.MultiSelect != nil {
+			multiple = *item.MultiSelect
+		}
+		questions = append(questions, userQuestion{
+			Question: qText,
+			Choices:  choices,
+			Multiple: multiple,
+		})
 	}
 	return questions, nil
 }
@@ -499,7 +641,7 @@ func (w *TurnWorkflow) ask(ctx restate.WorkflowContext, in TurnInput, step int, 
 	future := restate.Promise[QuestionAnswer](ctx, "question:"+id)
 	answer, err := waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
 	if err != nil {
-		return toolError(err.Error()), nil
+		return agentloop.ToolResult{}, err
 	}
 	if err := w.deps.events(ctx, in.ChatID, "persist-question-answer", Event{ID: eventID(id, "answer"), Type: "question_answer",
 		Payload: map[string]any{"type": "question_answer", "request_id": id, "answers": answer.Answers}}); err != nil {
@@ -513,6 +655,7 @@ func (w *TurnWorkflow) boundOutput(ctx context.Context, in TurnInput, step int, 
 	if err != nil {
 		return out, err
 	}
+	var artifactID string
 	if len(out.Content) > 64<<10 {
 		if store, ok := w.deps.Store.(ToolArtifactStore); ok {
 			ref, err := store.SpillToolOutput(ctx, in.SubmitRequest, call, eventID(in.MessageID, step, call.ID, "artifact"), out.Content)
@@ -523,10 +666,11 @@ func (w *TurnWorkflow) boundOutput(ctx context.Context, in TurnInput, step int, 
 				// Tool artifacts are referenced in the text. Attachment parts are hydrated
 				// separately and refer only to rows in attachments.
 				ref.Modality = "artifact"
+				artifactID = ref.ID
 				out.Attachments = append(out.Attachments, ref)
 			}
 		}
 	}
-	out.Content = agentloop.BoundToolResultForHistory(out.Content)
+	out.Content = agentloop.BoundToolResultWithArtifact(out.Content, artifactID)
 	return out, nil
 }

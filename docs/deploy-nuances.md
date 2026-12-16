@@ -59,11 +59,13 @@ Profile or inherited from the organization (`on_session_start`, `before_turn`,
 directly as an MCP tool call with verified Org, Profile, and Member principal
 headers. Any compatible MCP endpoint works; Guild has no memory-vendor code.
 
-Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads through
-an OpenAI-compatible chat-completions endpoint and a gateway model alias. The
-same endpoint and alias serve the hosted tool approval judge in `approve_for_me`
-mode. Leave both unset to derive titles from the first nonblank message and ask
-the Member when a tool decision needs a judge.
+Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` (Helm `titleModel.url` and
+`titleModel.model`) to name new Threads through an OpenAI-compatible
+chat-completions endpoint and model name; leave them unset to derive titles from
+the first nonblank message. Set `GUILD_APPROVAL_JUDGE_MODEL` in `secretName` to
+the Guild Gateway model alias that drives the hosted tool approval judge in
+`approve_for_me` mode; leave it unset to ask the Member when a tool decision
+needs a judge.
 
 ## Guild Gateway and internal routes
 

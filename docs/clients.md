@@ -81,7 +81,7 @@ The Work frontend (`client/`) runs in two hosts, alongside the separate Control 
 
 - **Desktop (Tauri)**: pairs via pairing code → full Work interface plus paired-Machine local tool execution (`client/src-tauri` + `client/crates/app-server`).
 - **Work web app** (served by the Go server at `/`): the same `client/` frontend — it detects the browser (no `__TAURI_INTERNALS__`), uses same-origin HTTP plus the member WebSocket instead of the local engine, and can still work with bound paired-Machine projects remotely while hosted tools run in Substrate Actors through Guild Gateway.
-- **Control Center** (served by the Go server at `/control`): a separate role-scoped web SPA (`controlcenter/`) for workspace settings, Harnesses, Profiles, and Integrations configuration, Skills and Apps management, registry reviews, Usage, and Activity.
+- **Control Center** (served by the Go server at `/control`): a separate role-scoped web SPA (`controlcenter/`) for workspace settings, Profiles, and Integrations configuration, Skills and Apps management, registry reviews, Usage, and Activity.
 
 Serving: the Go server (`server/`, built with `Dockerfile.server`) embeds both
 web bundles (`/` from `client/dist`, `/control` from `controlcenter/dist`,

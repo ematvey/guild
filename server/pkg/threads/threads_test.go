@@ -2800,3 +2800,75 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("did not expect runtime.Stop for unrelated sibling chat %s", siblingChat.ID)
 	}
 }
+
+type sessionEndSpyRuntime struct {
+	stubTurnRuntime
+	ended []struct {
+		orgID, userID, chatID, reason string
+	}
+}
+
+func (s *sessionEndSpyRuntime) EndSession(_ context.Context, orgID, userID, chatID, reason string) {
+	s.ended = append(s.ended, struct {
+		orgID, userID, chatID, reason string
+	}{orgID: orgID, userID: userID, chatID: chatID, reason: reason})
+}
+
+func TestCaptureThreadStateExcludesCompactionFromQueue(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	turnID := crypto.UUIDv7()
+	compactID := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, kind, request, payload, status)
+		 VALUES ($1, $3, $4, $5, 'user_message', '{}'::jsonb, '{"user_message":"hello queued"}'::jsonb, 'pending'),
+		        ($2, $3, $4, $5, 'compaction', '{}'::jsonb, '{}'::jsonb, 'running')`,
+		turnID, compactID, f.orgID, f.alice.ID, chat.ID,
+	); err != nil {
+		t.Fatalf("insert turn_commands: %v", err)
+	}
+
+	state, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState: %v", err)
+	}
+	if len(state.Queue) != 1 || state.Queue[0].ID != turnID || state.Queue[0].Text != "hello queued" {
+		t.Fatalf("expected only normal turn command in queue (excluding compaction), got %+v", state.Queue)
+	}
+}
+
+func TestPatchArchivedNotifiesSessionEnd(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	rt := &sessionEndSpyRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/threads/"+chat.ID, strings.NewReader(`{"archived":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH archived=true: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(rt.ended) != 1 || rt.ended[0].chatID != chat.ID || rt.ended[0].reason != "thread_archived" {
+		t.Fatalf("expected EndSession(thread_archived) on PATCH archived=true, got %+v", rt.ended)
+	}
+}

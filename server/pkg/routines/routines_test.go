@@ -333,3 +333,87 @@ func TestUpdatePreservesDueNextRunAtOnNonTimingEdits(t *testing.T) {
 	}
 	assertNextRunAt(updated, &wantTenAMNY)
 }
+
+func TestRunNowDeliveryChatConsistency(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+	store := routines.NewStore(pool)
+	orch := &recordingOrchestrator{}
+	mux := http.NewServeMux()
+	h := routines.NewHandler(
+		store,
+		orch,
+		func(next http.Handler) http.Handler { return next },
+		func(ctx context.Context) (routines.Caller, bool) {
+			c, ok := ctx.Value(callerKey{}).(routines.Caller)
+			return c, ok
+		},
+	)
+	h.RegisterRoutes(mux)
+
+	alice := routines.Caller{OrgID: orgID, UserID: userID}
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req = req.WithContext(context.WithValue(req.Context(), callerKey{}, alice))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. new_chat delivery MUST NOT return the stale routine.DeliveryChatID on RunNow.
+	newChatRoutine, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Fresh Thread Digest",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize.",
+		Delivery: "new_chat",
+	})
+	if err != nil {
+		t.Fatalf("create new_chat routine: %v", err)
+	}
+	rec := doReq(http.MethodPost, "/api/v1/routines/"+newChatRoutine.ID+"/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run now new_chat: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Run    routines.RoutineRun `json:"run"`
+		ChatID *string             `json:"chat_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode run now: %v", err)
+	}
+	if resp.ChatID != nil || resp.Run.ChatID != nil {
+		t.Fatalf("expected nil chat_id for new_chat routine, got chat_id=%v run.chat_id=%v", resp.ChatID, resp.Run.ChatID)
+	}
+
+	// 2. thread delivery whose delivery_chat_id was archived MUST NOT return the archived chat_id.
+	threadRoutine, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Archived Thread Digest",
+		Schedule: "0 9 * * *",
+		Timezone: "UTC",
+		Prompt:   "Summarize.",
+		Delivery: "thread",
+	})
+	if err != nil {
+		t.Fatalf("create thread routine: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE chats SET archived_at = now() WHERE id = $1::uuid`, *threadRoutine.DeliveryChatID); err != nil {
+		t.Fatalf("archive delivery chat: %v", err)
+	}
+	rec = doReq(http.MethodPost, "/api/v1/routines/"+threadRoutine.ID+"/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run now archived thread: %d %s", rec.Code, rec.Body.String())
+	}
+	resp.ChatID = nil
+	resp.Run = routines.RoutineRun{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode run now archived: %v", err)
+	}
+	if resp.ChatID != nil || resp.Run.ChatID != nil {
+		t.Fatalf("expected nil chat_id when delivery chat is archived, got chat_id=%v run.chat_id=%v", resp.ChatID, resp.Run.ChatID)
+	}
+}

@@ -24,6 +24,7 @@ import (
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
+	"guild.dev/server/pkg/telemetry"
 )
 
 func main() {
@@ -85,6 +86,26 @@ func run(ctx context.Context) error {
 		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
 		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
 		Live: &restateexec.HTTPLivePublisher{URL: serverURL, InternalKey: internalKey}}
+	otlpEndpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
+	if otlpEndpoint == "" {
+		if base := strings.TrimRight(strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")), "/"); base != "" {
+			otlpEndpoint = base + "/v1/traces"
+		}
+	}
+	emitter := telemetry.NewEmitter(
+		otlpEndpoint,
+		os.Getenv("GUILD_TRACE_PAYLOADS") != "0",
+		os.Getenv("GUILD_OTLP_TRACE_USER_EMAIL") != "0",
+		slog.Default(),
+	)
+	defer func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		emitter.Drain(drainCtx)
+	}()
+	if emitter.Enabled() {
+		deps.Telemetry = &turnTelemetry{emitter: emitter}
+	}
 	if url, model := strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL_URL")), strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL")); url != "" && model != "" {
 		deps.TitleModel = &config.TitleModelConfig{URL: url, Model: model}
 	}
@@ -127,9 +148,22 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("configure Substrate: %w", err)
 		}
 		defer manager.Close()
+		var workerSelector map[string]string
+		poolName := strings.TrimSpace(os.Getenv("GUILD_SUBSTRATE_WORKER_POOL"))
+		poolNS := strings.TrimSpace(os.Getenv("GUILD_SUBSTRATE_WORKER_POOL_NS"))
+		if poolName != "" || poolNS != "" {
+			workerSelector = make(map[string]string, 2)
+			if poolName != "" {
+				workerSelector["guild.dev/worker-pool-name"] = poolName
+			}
+			if poolNS != "" {
+				workerSelector["guild.dev/worker-pool-namespace"] = poolNS
+			}
+		}
 		deps.Sandbox = &restateexec.SubstrateSandboxManager{Manager: manager, Stops: stops, Hydrate: deps.HydrateAttachment, Artifacts: store,
 			Template: substrate.TemplateSpec{Atespace: space, HarnessName: "sandbox", ContainerName: "sandbox", Image: image,
-				DataMountPath: "/data", CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true, WakeupProbePort: 8081, WakeupProbePath: "/readyz"}}
+				DataMountPath: "/data", CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true, WakeupProbePort: 8081, WakeupProbePath: "/readyz",
+				WorkerSelector: workerSelector}}
 	}
 	cfg := restateexec.Config{}
 	if raw := os.Getenv("GUILD_RESTATE_COLD_STATE_TTL"); raw != "" {
@@ -191,6 +225,53 @@ func serve(ctx context.Context, servers ...*http.Server) error {
 		})
 	}
 	return group.Wait()
+}
+
+type turnTelemetry struct {
+	emitter *telemetry.Emitter
+}
+
+func (t *turnTelemetry) TurnEnded(_ context.Context, in restateexec.SubmitRequest, result restateexec.TurnResult) {
+	if t == nil || t.emitter == nil || !t.emitter.Enabled() {
+		return
+	}
+	trigger := "message"
+	switch {
+	case in.ManualTrigger || in.Kind == "headless_run" || in.Kind == "compaction":
+		trigger = "manual"
+	case in.Kind == "routine":
+		trigger = "routine"
+	case in.SubagentID != "":
+		trigger = "delegation"
+	}
+	email := ""
+	if in.Principal != nil {
+		email = in.Principal.Email
+	}
+	finished := time.Now().UTC()
+	started := result.StartedAt
+	if started.IsZero() {
+		started = finished
+	}
+	t.emitter.RecordSpan(telemetry.SpanInput{
+		TraceID:    in.MessageID,
+		SpanID:     in.MessageID,
+		Name:       "invoke_agent",
+		OrgID:      in.OrgID,
+		UserID:     in.UserID,
+		UserEmail:  email,
+		AgentName:  in.ProfileSlug,
+		SessionID:  in.ChatID,
+		ThreadID:   in.ChatID,
+		RoutineID:  in.RoutineID,
+		Trigger:    trigger,
+		Status:     result.Status,
+		Failed:     result.Status != "completed",
+		Input:      in.Text,
+		Output:     result.Text,
+		StartedAt:  started,
+		FinishedAt: finished,
+	})
 }
 
 func env(key, fallback string) string {

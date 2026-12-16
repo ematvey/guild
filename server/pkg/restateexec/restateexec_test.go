@@ -3,6 +3,7 @@ package restateexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,8 @@ import (
 	restatetest "github.com/restatedev/sdk-go/testing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
@@ -572,7 +575,7 @@ func TestAlwaysReplay(t *testing.T) {
 		events := slices.Clone(store.history["recall"])
 		store.mu.Unlock()
 		require.Len(t, events, 1)
-		require.JSONEq(t, `{"type":"user_message","content":"keep this prompt","attachments":[{"id":"example-attachment"}],"run_id":"recall-failure"}`, string(events[0].Event))
+		require.JSONEq(t, `{"type":"user_message","content":"keep this prompt","attachments":[{"id":"example-attachment"}]}`, string(events[0].Event))
 	})
 	t.Run("retention retries after settlement", func(t *testing.T) {
 		submit(t, "retention-chat", "retention", "", false)
@@ -866,15 +869,33 @@ func TestAlwaysReplay(t *testing.T) {
 		require.NotEqual(t, old.Generation, current.Generation)
 		require.NoError(t, objectCommand(t.Context(), client, schedulerService, cfg.ID, "Tick", RoutineTick{old.Generation, old.Next}))
 		require.Equal(t, current, schedule())
+		waitRoutine := func(t *testing.T, id string) TurnResult {
+			t.Helper()
+			var res TurnResult
+			require.Eventually(t, func() bool {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				out, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, id).Attach(ctx)
+				if err != nil {
+					var notFound *ingress.InvocationNotFoundError
+					var ierr ingress.Error
+					if errors.As(err, &notFound) || (errors.As(err, &ierr) && ierr.Code() == 404) {
+						return false
+					}
+					require.NoError(t, err)
+				}
+				res = out
+				return true
+			}, 10*time.Second, 25*time.Millisecond)
+			return res
+		}
 		require.NoError(t, objectCommand(t.Context(), client, schedulerService, cfg.ID, "Tick", RoutineTick{current.Generation, current.Next}))
 		occurrence := threads.RuntimeEventID(routines.ScheduledOccurrenceKey(cfg.ID, current.Next))
-		scheduled, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, occurrence).Attach(t.Context())
-		require.NoError(t, err)
+		scheduled := waitRoutine(t, occurrence)
 		require.Equal(t, "completed", scheduled.Status)
 		id, err := adapter.RunRoutineNow(t.Context(), cfg.ID, "manual-routine")
 		require.NoError(t, err)
-		result, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, id).Attach(t.Context())
-		require.NoError(t, err)
+		result := waitRoutine(t, id)
 		require.Equal(t, "completed", result.Status)
 
 		// Hydrate destination chat, then deliver a routine into it; destination session must invalidate so follow-ups see the delivery.
@@ -888,8 +909,7 @@ func TestAlwaysReplay(t *testing.T) {
 		routineStore.mu.Unlock()
 		deliveredOcc, err := adapter.RunRoutineNow(t.Context(), cfg.ID, "delivered-routine")
 		require.NoError(t, err)
-		deliveredRes, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, deliveredOcc).Attach(t.Context())
-		require.NoError(t, err)
+		deliveredRes := waitRoutine(t, deliveredOcc)
 		require.Equal(t, "completed", deliveredRes.Status)
 		destState, err = client.State(t.Context(), "routine-dest-chat")
 		require.NoError(t, err)
@@ -908,8 +928,10 @@ func TestAlwaysReplay(t *testing.T) {
 		outcome := routineStore.outcomes[id]
 		routineStore.mu.Unlock()
 		require.Equal(t, "answer", outcome.Text)
+		// Stale generation outcome must be ignored and must not count toward auto-pause.
+		require.NoError(t, objectCommand(t.Context(), client, schedulerService, cfg.ID, "RecordOutcome", RoutineOutcome{Input: RoutineInput{OccurrenceID: "stale-gen", Scheduled: true, Generation: old.Generation}, Result: TurnResult{Status: "failed"}}))
 		for _, id := range []string{"scheduled-a", "scheduled-b", "scheduled-c"} {
-			require.NoError(t, objectCommand(t.Context(), client, schedulerService, cfg.ID, "RecordOutcome", RoutineOutcome{Input: RoutineInput{OccurrenceID: id, Scheduled: true}, Result: TurnResult{Status: "failed"}}))
+			require.NoError(t, objectCommand(t.Context(), client, schedulerService, cfg.ID, "RecordOutcome", RoutineOutcome{Input: RoutineInput{OccurrenceID: id, Scheduled: true, Generation: current.Generation}, Result: TurnResult{Status: "failed"}}))
 		}
 		routineStore.mu.Lock()
 		paused := routineStore.paused
@@ -1086,4 +1108,349 @@ func TestBoundOutputSpillsLargeMCPResult(t *testing.T) {
 	require.Equal(t, rec.spilledID, bounded.Attachments[0].ID)
 	require.LessOrEqual(t, len(bounded.Content), 64*1024)
 	require.Contains(t, bounded.Content, "tool output truncated")
+	require.Contains(t, bounded.Content, rec.spilledID)
+}
+
+func TestNormalizeQuestionsAlwaysEmitsChoicesAndMultiple(t *testing.T) {
+	qs, err := normalizeQuestions(`{"questions":[{"question":"Continue?"}]}`)
+	require.NoError(t, err)
+	raw, err := json.Marshal(qs)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"question":"Continue?","choices":[],"multiple":false}]`, string(raw))
+}
+
+type wrappedNotFoundManager struct {
+	*subtest.MockManager
+	getErr error
+}
+
+func (m *wrappedNotFoundManager) GetActor(ctx context.Context, atespace, name string) (*substrate.ActorInfo, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
+	return m.MockManager.GetActor(ctx, atespace, name)
+}
+
+func TestSandboxEnsureRecoversFromWrappedNotFound(t *testing.T) {
+	ctx := t.Context()
+	mock := subtest.NewMockManager()
+	t.Cleanup(func() { require.NoError(t, mock.Close()) })
+	const space = "notfound-test"
+	require.NoError(t, mock.EnsureAtespace(ctx, space))
+	wrapped := &wrappedNotFoundManager{
+		MockManager: mock,
+		getErr:      fmt.Errorf("get actor %s/missing: %w", space, status.Error(codes.NotFound, "not found")),
+	}
+	manager := SubstrateSandboxManager{
+		Manager: wrapped,
+		Template: substrate.TemplateSpec{
+			Atespace: space, HarnessName: "sandbox", CPUMillicores: 500, MemoryBytes: 512 << 20,
+			Image: "example.test/sandbox@sha256:" + strings.Repeat("b", 64), DisableGoldenSnapshot: true,
+		},
+	}
+	first, err := manager.Ensure(ctx, TurnInput{}, SandboxRef{})
+	require.NoError(t, err)
+	replaced, err := manager.Ensure(ctx, TurnInput{}, first)
+	require.NoError(t, err)
+	require.NotEmpty(t, replaced.ActorName)
+	require.NotEqual(t, first.ActorUID, replaced.ActorUID)
+}
+
+func TestIngressClientResolveMachineResultUsesHeadersAndRetries(t *testing.T) {
+	var attempts atomic.Int32
+	var seenHeader atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHeader.Store(r.Header.Get("Authorization"))
+		if attempts.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := NewIngressClient(srv.URL)
+	client.HTTPClient = srv.Client()
+	client.Headers.Set("Authorization", "Bearer fixture-token")
+	require.NoError(t, client.ResolveMachineResult(t.Context(), "awake-1", agentloop.ToolResult{Content: "ok"}))
+	require.EqualValues(t, 3, attempts.Load())
+	require.Equal(t, "Bearer fixture-token", seenHeader.Load())
+}
+
+func TestWorkerCallbacksDecodesToolApprovalRequirement(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, GuildToolApprovalPath, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"required":true,"always_ask":true}`))
+	}))
+	defer srv.Close()
+	cb := WorkerCallbacks{URL: srv.URL, InternalKey: "k"}
+	req, err := cb.RequiresToolApproval(t.Context(), SubmitRequest{}, agentloop.ToolCall{Name: "app_call_function"})
+	require.NoError(t, err)
+	require.True(t, req.Required)
+	require.True(t, req.AlwaysAsk)
+}
+
+func TestFillMissingToolResultsPreventsDanglingCalls(t *testing.T) {
+	res := &TurnResult{
+		Messages: []agentloop.ModelMessage{
+			{Role: "assistant", ToolCalls: []agentloop.ToolCall{{ID: "c1", Name: "t1"}, {ID: "c2", Name: "t2"}}},
+			{Role: "tool", ToolCallID: "c1", Name: "t1", Text: "ok"},
+		},
+	}
+	fillMissingToolResults(res, []agentloop.ToolCall{{ID: "c1", Name: "t1"}, {ID: "c2", Name: "t2"}}, "turn cancelled")
+	require.Len(t, res.Messages, 3)
+	require.Equal(t, "tool", res.Messages[2].Role)
+	require.Equal(t, "c2", res.Messages[2].ToolCallID)
+	require.True(t, res.Messages[2].IsError)
+	require.Contains(t, res.Messages[2].Text, "turn cancelled")
+}
+
+type hardeningStore struct {
+	testStore
+	mu         sync.Mutex
+	settingsFn func(SubmitRequest) TurnSettings
+}
+
+func (s *hardeningStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings, error) {
+	if s.settingsFn != nil {
+		return s.settingsFn(in), nil
+	}
+	return s.testStore.Settings(ctx, in)
+}
+
+type alwaysAskGuildTools struct {
+	req ToolApprovalRequirement
+}
+
+func (g alwaysAskGuildTools) Execute(_ context.Context, _ SubmitRequest, call agentloop.ToolCall) (agentloop.ToolResult, error) {
+	return agentloop.ToolResult{Content: "executed:" + call.Name}, nil
+}
+func (g alwaysAskGuildTools) RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (ToolApprovalRequirement, error) {
+	return g.req, nil
+}
+
+type recordingMachineBridge struct {
+	ingress *IngressClient
+}
+
+func (m *recordingMachineBridge) Dispatch(ctx context.Context, req MachineDispatch) error {
+	go func() {
+		_ = m.ingress.ResolveMachineResult(context.Background(), req.AwakeableID, agentloop.ToolResult{Content: "machine:" + req.Call.Name})
+	}()
+	return nil
+}
+
+func TestRestateHardeningBehaviors(t *testing.T) {
+	store := &hardeningStore{testStore: *newTestStore()}
+	routineStore := &testRoutines{outcomes: make(map[string]TurnResult), store: &store.testStore}
+	var liveMu sync.Mutex
+	var liveChunks []agentloop.LiveChunk
+	live := DirectLivePublisher(func(_ context.Context, c agentloop.LiveChunk) error {
+		liveMu.Lock()
+		liveChunks = append(liveChunks, c)
+		liveMu.Unlock()
+		return nil
+	})
+	var stepCount sync.Map
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		runID := r.Header.Get("X-Guild-Run-Id")
+		n := 1
+		if v, ok := stepCount.Load(runID); ok {
+			n = v.(int) + 1
+		}
+		stepCount.Store(runID, n)
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(v any) {
+			raw, _ := json.Marshal(v)
+			fmt.Fprintf(w, "data: %s\n\n", raw)
+		}
+		tool := func(callID, name, args string) {
+			send(map[string]any{"model": "fixture", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{
+				"tool_calls": []any{map[string]any{"index": 0, "id": callID, "type": "function", "function": map[string]string{"name": name, "arguments": args}}},
+			}}}})
+			send(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}}})
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+		done := func(text string) {
+			send(map[string]any{"model": "fixture", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": text}}}})
+			send(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}})
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+		switch {
+		case runID == "live-tool-turn" && n == 1:
+			tool("call-ro", "project_read", `{"path":"README.md"}`)
+		case runID == "always-ask-turn" && n == 1:
+			tool("call-app", "app_call_function", `{"app":"crm","fn":"delete"}`)
+		case runID == "judge-deny-turn" && n == 1:
+			tool("call-app", "app_call_function", `{"app":"crm","fn":"delete"}`)
+		case runID == "override-ask-turn" && n == 1:
+			tool("call-ro", "project_read", `{"path":"README.md"}`)
+		default:
+			done("ok")
+		}
+	}))
+	defer gateway.Close()
+
+	machineBridge := &recordingMachineBridge{}
+	store.settingsFn = func(in SubmitRequest) TurnSettings {
+		s := TurnSettings{
+			Model: "fixture", Protocol: agentloop.OpenAIChat, ContextLimit: 0,
+			Tools: []agentloop.ToolDef{
+				toolDefinition("project_read", "read", `{"type":"object"}`),
+				toolDefinition("app_call_function", "app", `{"type":"object"}`),
+			},
+		}
+		switch in.MessageID {
+		case "always-ask-turn":
+			s.Approval.ChatMode = "full_access"
+		case "judge-deny-turn":
+			s.Approval.UserOverrides = map[string]string{"app_call_function": "deny"}
+		case "override-ask-turn":
+			s.Approval.UserOverrides = map[string]string{"project_read": "deny"}
+		}
+		return s
+	}
+
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{
+		Store:              store,
+		Routines:           routineStore,
+		LLM:                agentloop.NewLLMClient(gateway.URL),
+		GuildTools:         alwaysAskGuildTools{req: ToolApprovalRequirement{Required: true, AlwaysAsk: true}},
+		Machine:            machineBridge,
+		Live:               live,
+		ApprovalJudgeModel: "fixture",
+	}, Config{MaxSteps: 4, StopGrace: 300 * time.Millisecond, InteractionTimeout: 3 * time.Second}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
+		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
+		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}),
+		restatetest.DisableRestateLogs)
+
+	client := NewIngressClient(fmt.Sprintf("http://127.0.0.1:%d", env.IngressPort()))
+	client.client = env.Ingress()
+	machineBridge.ingress = client
+
+	waitTurn := func(id string) TurnResult {
+		var res TurnResult
+		require.Eventually(t, func() bool {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			out, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), turnService, id).Attach(ctx)
+			if err != nil {
+				return false
+			}
+			res = out
+			return true
+		}, 10*time.Second, 25*time.Millisecond)
+		return res
+	}
+
+	// 1. Manual /compact on empty thread returns noop without turn_error and settles ChatSession state cleanly.
+	cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "empty-compact-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: "empty-compact"})
+	require.NoError(t, err)
+	require.Equal(t, "empty-compact", cmd.ID)
+	compRes, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, "empty-compact").Attach(t.Context())
+	require.NoError(t, err)
+	require.True(t, compRes.OK)
+	require.Equal(t, "noop", compRes.Status)
+	require.False(t, compRes.Compacted)
+	st, err := client.State(t.Context(), "empty-compact-chat")
+	require.NoError(t, err)
+	require.Empty(t, st.ActiveTurnID)
+	require.False(t, st.Compacting)
+
+	// 2. Read-only project_read executes without approval AND emits LiveToolStarted/LiveToolCompleted (P0 #7, P1 #1).
+	_, err = client.Submit(t.Context(), "live-tool-chat", SubmitRequest{MessageID: "live-tool-turn", Text: "read"})
+	require.NoError(t, err)
+	require.Equal(t, "completed", waitTurn("live-tool-turn").Status)
+	liveMu.Lock()
+	hasStart := slices.ContainsFunc(liveChunks, func(c agentloop.LiveChunk) bool {
+		return c.Kind == agentloop.LiveToolStarted && c.ToolName == "project_read" && c.ToolCallID == "call-ro"
+	})
+	hasDone := slices.ContainsFunc(liveChunks, func(c agentloop.LiveChunk) bool {
+		return c.Kind == agentloop.LiveToolCompleted && c.ToolName == "project_read" && c.ToolCallID == "call-ro" && !c.IsError
+	})
+	liveMu.Unlock()
+	require.True(t, hasStart, "expected LiveToolStarted for project_read")
+	require.True(t, hasDone, "expected LiveToolCompleted for project_read")
+
+	// 3. AlwaysAsk forces human approval even in full_access, and cancelling writes expired:true & cancels cleanly (P0 #5, P2 #3).
+	_, err = client.Submit(t.Context(), "always-ask-chat", SubmitRequest{MessageID: "always-ask-turn", Text: "delete"})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		store.testStore.mu.Lock()
+		defer store.testStore.mu.Unlock()
+		return slices.ContainsFunc(store.history["always-ask-chat"], func(e agentloop.ThreadEvent) bool {
+			return strings.Contains(string(e.Event), `"approval_request"`)
+		})
+	}, 5*time.Second, 20*time.Millisecond)
+	// Verify approval_request payload has no undeclared args_hash or tool_call_id (P1 #7).
+	store.testStore.mu.Lock()
+	for _, ev := range store.history["always-ask-chat"] {
+		if strings.Contains(string(ev.Event), `"approval_request"`) {
+			require.NotContains(t, string(ev.Event), `"args_hash"`)
+			require.NotContains(t, string(ev.Event), `"tool_call_id"`)
+			require.NotContains(t, string(ev.Event), `"run_id"`)
+		}
+	}
+	store.testStore.mu.Unlock()
+	require.NoError(t, objectCommand(t.Context(), client, chatService, "always-ask-chat", "RequestStop", "always-ask-turn"))
+	cancelledRes := waitTurn("always-ask-turn")
+	require.Equal(t, "cancelled", cancelledRes.Status)
+	store.testStore.mu.Lock()
+	hasExpired := slices.ContainsFunc(store.history["always-ask-chat"], func(e agentloop.ThreadEvent) bool {
+		return strings.Contains(string(e.Event), `"approval_decision"`) && strings.Contains(string(e.Event), `"expired":true`)
+	})
+	store.testStore.mu.Unlock()
+	require.True(t, hasExpired, "cancelled approval must persist expired:true")
+
+	// 4. judge_or_deny does not overwrite deny override (P0 #7), and UserOverrides deny blocks read-only project_read (P2 #2).
+	_, err = client.Submit(t.Context(), "judge-deny-chat", SubmitRequest{MessageID: "judge-deny-turn", Text: "delete", Unattended: true, SubagentApprovalMode: "judge_or_deny"})
+	require.NoError(t, err)
+	require.Equal(t, "completed", waitTurn("judge-deny-turn").Status)
+	store.testStore.mu.Lock()
+	require.True(t, slices.ContainsFunc(store.history["judge-deny-chat"], func(e agentloop.ThreadEvent) bool {
+		return strings.Contains(string(e.Event), `"tool approval denied"`)
+	}))
+	store.testStore.mu.Unlock()
+
+	_, err = client.Submit(t.Context(), "override-ask-chat", SubmitRequest{MessageID: "override-ask-turn", Text: "read"})
+	require.NoError(t, err)
+	require.Equal(t, "completed", waitTurn("override-ask-turn").Status)
+	store.testStore.mu.Lock()
+	require.True(t, slices.ContainsFunc(store.history["override-ask-chat"], func(e agentloop.ThreadEvent) bool {
+		return strings.Contains(string(e.Event), `"tool approval denied"`)
+	}))
+	store.testStore.mu.Unlock()
+
+	// 5. subagent_result wakeup does NOT persist user_message in thread_events (P1 #9).
+	_, err = client.Submit(t.Context(), "wakeup-chat", SubmitRequest{MessageID: "wakeup-turn", Kind: "subagent_result", Text: "Subagent finished"})
+	require.NoError(t, err)
+	require.Equal(t, "completed", waitTurn("wakeup-turn").Status)
+	store.testStore.mu.Lock()
+	hasUserMsg := slices.ContainsFunc(store.history["wakeup-chat"], func(e agentloop.ThreadEvent) bool {
+		return strings.Contains(string(e.Event), `"user_message"`)
+	})
+	store.testStore.mu.Unlock()
+	require.False(t, hasUserMsg, "subagent_result must not persist user_message")
+
+	// 6. BootstrapSchedule preserves overdue NextRunAt and does not reset an existing live generation (P1 #20).
+	overdue := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	overdueStr := overdue.Format(time.RFC3339)
+	bootCfg := routines.Routine{ID: "boot-routine", Enabled: true, Schedule: "0 0 * * *", Timezone: "UTC", NextRunAt: &overdueStr}
+	require.NoError(t, objectCommand(t.Context(), client, schedulerService, bootCfg.ID, "BootstrapSchedule", bootCfg))
+	bootState, err := ingress.Object[restate.Void, RoutineScheduleState](env.Ingress(), schedulerService, bootCfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	require.NotEmpty(t, bootState.Generation)
+	// Second bootstrap call must preserve existing live generation.
+	require.NoError(t, objectCommand(t.Context(), client, schedulerService, bootCfg.ID, "BootstrapSchedule", bootCfg))
+	bootState2, err := ingress.Object[restate.Void, RoutineScheduleState](env.Ingress(), schedulerService, bootCfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
+	require.NoError(t, err)
+	require.Equal(t, bootState.Generation, bootState2.Generation)
 }

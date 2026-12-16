@@ -42,18 +42,21 @@ func (h *Handler) ExecuteRestateTool(ctx context.Context, actor *ActorIdentity, 
 	return agentloop.ToolResult{Content: strings.Join(texts, "\n"), IsError: isError}
 }
 
-func (h *Handler) RestateToolRequiresApproval(ctx context.Context, actor *ActorIdentity, call agentloop.ToolCall) (bool, error) {
+func (h *Handler) RestateToolRequiresApproval(ctx context.Context, actor *ActorIdentity, call agentloop.ToolCall) (bool, bool, error) {
 	if h.deps.Apps == nil || actor.DisableAppTools || call.Name != "app_call_function" ||
 		!mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", call.Name) {
-		return false, errors.New("App function is unavailable")
+		return false, false, errors.New("App function is unavailable")
 	}
 	var args struct {
 		AppID    string `json:"app_id"`
 		Function string `json:"function"`
 	}
 	if json.Unmarshal([]byte(call.Arguments), &args) != nil || args.AppID == "" || args.Function == "" {
-		return false, errors.New("app_id and function are required")
+		return false, false, errors.New("app_id and function are required")
 	}
 	info, err := h.deps.Apps.InspectActorFunctionApproval(ctx, appViewer(actor), args.AppID, args.Function)
-	return !info.ReadOnlyAutoAllow || info.AlwaysAsk, err
+	if err != nil {
+		return false, false, err
+	}
+	return !info.ReadOnlyAutoAllow || info.AlwaysAsk, info.AlwaysAsk, nil
 }

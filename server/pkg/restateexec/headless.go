@@ -94,8 +94,17 @@ func (a *TurnRuntimeAdapter) CancelRun(ctx context.Context, org, user, chat, run
 }
 
 func (a *TurnRuntimeAdapter) runEvents(ctx context.Context, chat, run string, after uint64) ([]runtime.RunStreamEvent, error) {
+	var startSeq, endSeq int64 = -1, -1
+	_ = a.Store.Pool.QueryRow(ctx, `SELECT
+	 COALESCE((payload->>'restate_start_seq')::bigint, -1),
+	 COALESCE((payload->>'restate_end_seq')::bigint, -1)
+	 FROM turn_commands WHERE id=$1 AND chat_id=$2`, run, chat).Scan(&startSeq, &endSeq)
 	rows, err := a.Store.Pool.Query(ctx, `SELECT seq,type,payload FROM thread_events
-	 WHERE chat_id=$1 AND seq>$3 AND (id=$2::uuid OR payload->>'run_id'=$2::text) ORDER BY seq`, chat, run, after)
+	 WHERE chat_id=$1 AND seq>$3 AND (
+	   id=$2::uuid
+	   OR payload->>'run_id'=$2::text
+	   OR ($4::bigint >= 0 AND seq > $4::bigint AND ($5::bigint < 0 OR seq <= $5::bigint))
+	 ) ORDER BY seq`, chat, run, after, startSeq, endSeq)
 	if err != nil {
 		return nil, err
 	}

@@ -562,19 +562,42 @@ func (a *appApprovalAdapter) ClaimAppCallApproval(ctx context.Context, orgID, us
 		  AND decision.type = 'approval_decision'
 		  AND decision.payload->>'call_id' = req.payload->>'call_id'
 		  AND decision.seq > req.seq
-		 JOIN chats c ON c.id = req.chat_id
+		 JOIN chats req_chat ON req_chat.id = req.chat_id
+		 JOIN chats c ON c.id = $3::uuid
 		 LEFT JOIN dispatch_approvals existing_da
 		   ON existing_da.request_event_id = req.id
-		 WHERE req.chat_id = $3::uuid
-		   AND c.org_id = $1::uuid
+		 WHERE c.org_id = $1::uuid
 		   AND c.user_id = $2::uuid
 		   AND c.archived_at IS NULL
 		   AND c.deleted_at IS NULL
+		   AND req_chat.org_id = c.org_id
+		   AND req_chat.user_id = c.user_id
+		   AND req_chat.archived_at IS NULL
+		   AND req_chat.deleted_at IS NULL
+		   AND (
+		     req.chat_id = c.id
+		     OR (
+		       existing_da.request_event_id IS NOT NULL
+		       AND existing_da.chat_id = c.id
+		       AND existing_da.org_id = c.org_id
+		     )
+		   )
 		   AND req.type = 'approval_request'
 		   AND req.payload->>'name' = 'app_call_function'
 		   AND (
-		     ($4::text <> '' AND req.payload->>'arguments' = $4::text)
-		     OR ($5::text <> '' AND req.payload->>'args_hash' = $5::text)
+		     (
+		       existing_da.request_event_id IS NOT NULL
+		       AND existing_da.tool_name = 'app_call_function'
+		       AND $5::text <> ''
+		       AND existing_da.arguments_hash = $5::text
+		     )
+		     OR (
+		       existing_da.request_event_id IS NULL
+		       AND (
+		         ($4::text <> '' AND req.payload->>'arguments' = $4::text)
+		         OR ($5::text <> '' AND req.payload->>'args_hash' = $5::text)
+		       )
+		     )
 		   )
 		   AND decision.payload->>'approved' = 'true'
 		   AND COALESCE(decision.payload->>'expired', 'false') = 'false'
