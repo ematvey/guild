@@ -2174,7 +2174,7 @@ func TestIntegrationCapabilityMatrixAndEnforcement(t *testing.T) {
 	for _, k := range []string{"atlassian", "stripe", "posthog", "linear", "notion", "sentry"} {
 		assertCatalogCaps(k, true, []string{"oauth_dcr"}, "App-less OAuth")
 	}
-	for _, k := range []string{"slack", "hubspot", "google", "gmail", "google-drive", "google-calendar", "google-people", "google-docs", "google-sheets"} {
+	for _, k := range []string{"slack", "hubspot", "google", "gmail", "google-drive", "google-calendar", "google-people", "google-docs", "google-sheets", "google-slides", "google-chat", "google-tasks", "google-workspace-search"} {
 		assertCatalogCaps(k, true, []string{"oauth_static"}, "OAuth App required")
 	}
 	assertCatalogCaps("github", true, []string{"personal_token", "oauth_static"}, "Personal token")
