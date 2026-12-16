@@ -1,0 +1,166 @@
+package restateexec
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/sandboxpb"
+	"guild.dev/server/pkg/substrate"
+)
+
+var sandboxTools = []agentloop.ToolDef{
+	toolDefinition("bash", "Run a command in the isolated workspace.", `{"type":"object","properties":{"command":{"type":"string"},"workdir":{"type":"string"},"timeout_seconds":{"type":"integer"}},"required":["command"]}`),
+	toolDefinition("read_file", "Read text from a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}`),
+	toolDefinition("write_file", "Write text to a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}`),
+	toolDefinition("edit_file", "Replace text in a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}`),
+	toolDefinition("list_files", "List files in the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"max_depth":{"type":"integer"},"limit":{"type":"integer"}}}`),
+	toolDefinition("search_files", "Search for a pattern in workspace files.", `{"type":"object","properties":{"path":{"type":"string"},"pattern":{"type":"string"},"include_glob":{"type":"string"},"limit":{"type":"integer"}},"required":["pattern"]}`),
+	toolDefinition("upload_file", "Copy a Thread attachment into the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"attachment_id":{"type":"string"}},"required":["path","attachment_id"]}`),
+}
+
+type SubstrateSandboxManager struct {
+	Manager  substrate.Manager
+	Template substrate.TemplateSpec
+	Hydrate  ScopedHydrator
+	Stops    *StopRegistry
+}
+
+func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, current SandboxRef) (SandboxRef, error) {
+	space := m.Template.Atespace
+	template, err := m.Manager.EnsureActorTemplate(ctx, m.Template)
+	if err != nil {
+		return SandboxRef{}, err
+	}
+	egress, err := substrate.BuildSandboxEgressPolicy(space, nil)
+	if err != nil {
+		return SandboxRef{}, err
+	}
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(egress)
+	if err != nil {
+		return SandboxRef{}, err
+	}
+	hash := crypto.SHA256Hex(encoded)
+	if current.ActorName != "" && current.TemplateHash == template && current.EgressHash == hash && current.Ephemeral == in.Ephemeral {
+		actor, err := m.Manager.GetActor(ctx, space, current.ActorName)
+		if err != nil {
+			return current, err
+		}
+		if actor != nil && actor.UID == current.ActorUID && actor.TemplateName == template {
+			if actor.State == ateapi.ActorState_ACTOR_STATE_RUNNING {
+				return current, nil
+			}
+			_, err = m.Manager.ResumeActor(ctx, space, current.ActorName)
+			return current, err
+		}
+	}
+
+	actor, err := m.Manager.ProvisionActor(ctx, substrate.ActorSpec{Atespace: space, NamePrefix: "sandbox", TemplateName: template, EgressPolicy: egress})
+	if err != nil {
+		return SandboxRef{}, err
+	}
+	return SandboxRef{ActorName: actor.Name, ActorUID: actor.UID, TemplateHash: template, EgressHash: hash, Ephemeral: in.Ephemeral}, nil
+}
+
+func (m *SubstrateSandboxManager) Suspend(ctx context.Context, ref SandboxRef) error {
+	return m.Manager.SuspendActor(ctx, m.Template.Atespace, ref.ActorName, false)
+}
+func (m *SubstrateSandboxManager) Delete(ctx context.Context, ref SandboxRef) error {
+	return m.Manager.DeleteActor(ctx, m.Template.Atespace, ref.ActorName)
+}
+
+func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest, ref SandboxRef, call agentloop.ToolCall, key string) (agentloop.ToolResult, error) {
+	client, err := m.Manager.DialSandbox(ctx, m.Template.Atespace, ref.ActorName)
+	if err != nil {
+		return agentloop.ToolResult{}, err
+	}
+	switch call.Name {
+	case "bash":
+		req := new(sandboxpb.ExecRequest)
+		return sandboxRPC(call, req, func(req *sandboxpb.ExecRequest) (proto.Message, error) {
+			req.IdempotencyKey = key
+			if m.Stops == nil {
+				return client.Exec(ctx, req)
+			}
+			stop, release := m.Stops.Watch(in.MessageID)
+			defer release()
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				select {
+				case <-stop:
+					_ = m.CancelExec(context.WithoutCancel(ctx), ref, key)
+				case <-done:
+				}
+			}()
+			return client.Exec(ctx, req)
+		})
+	case "read_file":
+		return sandboxRPC(call, new(sandboxpb.ReadFileRequest), func(req *sandboxpb.ReadFileRequest) (proto.Message, error) { return client.ReadFile(ctx, req) })
+	case "write_file":
+		return sandboxRPC(call, new(sandboxpb.WriteFileRequest), func(req *sandboxpb.WriteFileRequest) (proto.Message, error) { return client.WriteFile(ctx, req) })
+	case "edit_file":
+		return sandboxRPC(call, new(sandboxpb.EditFileRequest), func(req *sandboxpb.EditFileRequest) (proto.Message, error) { return client.EditFile(ctx, req) })
+	case "list_files":
+		return sandboxRPC(call, new(sandboxpb.ListFilesRequest), func(req *sandboxpb.ListFilesRequest) (proto.Message, error) { return client.ListFiles(ctx, req) })
+	case "search_files":
+		return sandboxRPC(call, new(sandboxpb.SearchFilesRequest), func(req *sandboxpb.SearchFilesRequest) (proto.Message, error) { return client.SearchFiles(ctx, req) })
+	case "upload_file":
+		var args struct {
+			AttachmentID string `json:"attachment_id"`
+			Path         string `json:"path"`
+		}
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.AttachmentID == "" || m.Hydrate == nil {
+			return toolError("attachment is unavailable"), nil
+		}
+		data, contentType, err := m.Hydrate(ctx, in, args.AttachmentID)
+		if err != nil {
+			return agentloop.ToolResult{}, err
+		}
+		response, err := client.StageFile(ctx, &sandboxpb.StageFileRequest{RelativePath: args.Path, Data: data, ContentType: contentType})
+		return sandboxResult(response, err)
+	default:
+		return toolError("unknown sandbox tool"), nil
+	}
+}
+
+func sandboxRPC[T proto.Message](call agentloop.ToolCall, request T, rpc func(T) (proto.Message, error)) (agentloop.ToolResult, error) {
+	if err := protojson.Unmarshal([]byte(call.Arguments), request); err != nil {
+		return agentloop.ToolResult{}, &agentloop.PermanentError{Err: err}
+	}
+	response, err := rpc(request)
+	return sandboxResult(response, err)
+}
+
+func sandboxResult(response proto.Message, err error) (agentloop.ToolResult, error) {
+	if err != nil {
+		return agentloop.ToolResult{}, err
+	}
+	if response == nil {
+		return agentloop.ToolResult{}, fmt.Errorf("empty sandbox response")
+	}
+	raw, err := protojson.Marshal(response)
+	result := agentloop.ToolResult{Content: string(raw)}
+	if exec, ok := response.(*sandboxpb.ExecResponse); ok {
+		result.IsError = exec.ExitCode != 0 || exec.ErrorMessage != "" || exec.TimedOut || exec.Interrupted
+	}
+	return result, err
+}
+
+func (m *SubstrateSandboxManager) CancelExec(ctx context.Context, ref SandboxRef, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	client, err := m.Manager.DialSandbox(ctx, m.Template.Atespace, ref.ActorName)
+	if err != nil {
+		return err
+	}
+	_, err = client.CancelExec(ctx, &sandboxpb.CancelExecRequest{IdempotencyKey: key})
+	return err
+}

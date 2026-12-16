@@ -1,0 +1,291 @@
+// Package restateexec coordinates hosted execution using Restate.
+package restateexec
+
+import (
+	"context"
+	"time"
+
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/threads"
+)
+
+type Config struct {
+	ColdStateTTL       time.Duration
+	SandboxIdleTimeout time.Duration
+	StopGrace          time.Duration
+	InteractionTimeout time.Duration
+	RoutineTimeout     time.Duration
+	MaxSteps           int
+}
+
+func (c Config) defaults() Config {
+	if c.ColdStateTTL <= 0 {
+		c.ColdStateTTL = 24 * time.Hour
+	}
+	if c.SandboxIdleTimeout <= 0 {
+		c.SandboxIdleTimeout = 30 * time.Minute
+	}
+	if c.StopGrace <= 0 {
+		c.StopGrace = 5 * time.Second
+	}
+	if c.InteractionTimeout <= 0 {
+		c.InteractionTimeout = 15 * time.Minute
+	}
+	if c.RoutineTimeout <= 0 {
+		c.RoutineTimeout = 15 * time.Minute
+	}
+	if c.MaxSteps <= 0 {
+		c.MaxSteps = 64
+	}
+	return c
+}
+
+type SubmitRequest struct {
+	MessageID      string   `json:"message_id"`
+	OrgID          string   `json:"org_id"`
+	UserID         string   `json:"user_id"`
+	ChatID         string   `json:"chat_id"`
+	Text           string   `json:"text"`
+	AttachmentIDs  []string `json:"attachment_ids,omitempty"`
+	Mode           string   `json:"mode,omitempty"`
+	ProfileID      *string  `json:"profile_id,omitempty"`
+	ProjectID      *string  `json:"project_id,omitempty"`
+	Unattended     bool     `json:"unattended,omitempty"`
+	Ephemeral      bool     `json:"ephemeral,omitempty"`
+	Kind           string   `json:"kind,omitempty"`
+	DeliveryChatID string   `json:"delivery_chat_id,omitempty"`
+	ParentChatID   string   `json:"parent_chat_id,omitempty"`
+	SubagentID     string   `json:"subagent_id,omitempty"`
+	Depth          int      `json:"depth,omitempty"`
+}
+
+type TurnInput struct {
+	Number int `json:"number"`
+	SubmitRequest
+	Messages     []agentloop.ModelMessage   `json:"messages"`
+	Occupancy    agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox      SandboxRef                 `json:"sandbox"`
+	StartSession bool                       `json:"start_session"`
+}
+
+type SandboxRef struct {
+	ActorName    string `json:"actor_name"`
+	ActorUID     string `json:"actor_uid"`
+	TemplateHash string `json:"template_hash"`
+	EgressHash   string `json:"egress_hash"`
+	ActivitySeq  uint64 `json:"activity_seq"`
+	Ephemeral    bool   `json:"ephemeral"`
+}
+
+type ChatState struct {
+	TurnNumber         int                        `json:"turn_number"`
+	Children           []SubmitRequest            `json:"children"`
+	Hydrated           bool                       `json:"hydrated"`
+	Messages           []agentloop.ModelMessage   `json:"messages"`
+	Occupancy          agentloop.ContextOccupancy `json:"occupancy"`
+	ActiveTurnID       string                     `json:"active_turn_id"`
+	ActiveInvocationID string                     `json:"active_invocation_id"`
+	Active             SubmitRequest              `json:"active"`
+	StoppingTurnID     string                     `json:"stopping_turn_id"`
+	Compacting         bool                       `json:"compacting"`
+	Queue              []SubmitRequest            `json:"queue"`
+	Steers             []SteerInput               `json:"steers"`
+	Seen               []string                   `json:"seen"`
+	Sandbox            SandboxRef                 `json:"sandbox"`
+	ActivitySeq        string                     `json:"activity_seq"`
+}
+
+type SteerInput struct {
+	ID            string   `json:"id"`
+	TurnID        string   `json:"turn_id"`
+	Text          string   `json:"text"`
+	AttachmentIDs []string `json:"attachment_ids"`
+}
+
+type DrainResult struct {
+	Steers        []SteerInput `json:"steers"`
+	StopRequested bool         `json:"stop_requested"`
+}
+
+type TurnResult struct {
+	Compaction *threads.CompactionResult  `json:"compaction,omitempty"`
+	TurnID     string                     `json:"turn_id"`
+	Status     string                     `json:"status"`
+	Text       string                     `json:"text"`
+	Error      string                     `json:"error"`
+	Messages   []agentloop.ModelMessage   `json:"messages"`
+	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox    SandboxRef                 `json:"sandbox"`
+	Usage      agentloop.Usage            `json:"usage"`
+}
+
+type CommitResult struct {
+	Status  string       `json:"status"`
+	Settled bool         `json:"settled"`
+	Steers  []SteerInput `json:"steers"`
+}
+
+type TurnStatus struct {
+	ChatID string `json:"chat_id"`
+	Phase  string `json:"phase"`
+}
+type ApprovalDecision struct {
+	CallID   string `json:"call_id"`
+	Approved bool   `json:"approved"`
+}
+type QuestionAnswer struct {
+	QuestionID string     `json:"question_id"`
+	Answers    [][]string `json:"answers"`
+}
+type PostTurnInput struct {
+	Turn   SubmitRequest
+	Result TurnResult
+}
+type SubagentDelivery struct {
+	ID     string        `json:"id"`
+	Result TurnResult    `json:"result"`
+	Parent SubmitRequest `json:"parent"`
+}
+type TurnSettings struct {
+	MaxOutputTokens int
+	Model           string
+	Protocol        agentloop.LLMProtocol
+	ContextLimit    int64
+	SystemPrompt    string
+	Sections        agentloop.PromptSections
+	Tools           []agentloop.ToolDef
+	Policy          agentloop.ToolPolicy
+	Approval        agentloop.ApprovalModes
+}
+
+type Event struct {
+	RunID          string
+	RequestEventID string
+	CompactionTail []agentloop.ModelMessage
+	ID             string
+	Type           string
+	Payload        map[string]any
+}
+
+type Store interface {
+	Hydrate(context.Context, string) ([]agentloop.ModelMessage, error)
+	Settings(context.Context, SubmitRequest) (TurnSettings, error)
+	Admit(context.Context, SubmitRequest) (threads.TurnCommand, error)
+	Withdraw(context.Context, string, string) error
+	SetRunning(context.Context, SubmitRequest, string) error
+	SetStopping(context.Context, string, string) error
+	Events(context.Context, string, []Event) error
+	Finish(context.Context, SubmitRequest, TurnResult) error
+	SaveSandbox(context.Context, string, SandboxRef) error
+}
+
+type QueueStore interface {
+	Prioritize(context.Context, string, string) error
+}
+
+type ColdStore interface {
+	ColdState(context.Context, string) (ColdState, error)
+}
+type ColdState struct {
+	Messages   []agentloop.ModelMessage   `json:"messages"`
+	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox    SandboxRef                 `json:"sandbox"`
+	TurnNumber int                        `json:"turn_number"`
+}
+
+type GatewayCallerStore interface {
+	GatewayCaller(context.Context, SubmitRequest) (gateway.CallerIdentity, error)
+}
+type MCPAttachmentStore interface {
+	StageMCPAttachment(context.Context, SubmitRequest, mcp.ContentBlock) (agentloop.AttachmentRef, error)
+}
+
+type ToolArtifactStore interface {
+	SpillToolOutput(context.Context, SubmitRequest, agentloop.ToolCall, string, string) (agentloop.AttachmentRef, error)
+}
+
+type HookStore interface {
+	Hooks(context.Context, SubmitRequest) (agentloop.HooksConfig, error)
+}
+
+type SubagentStore interface {
+	ReserveChild(context.Context, TurnInput, agentloop.ToolCall, string) (SubmitRequest, bool, error)
+	DeliverChild(context.Context, string) error
+}
+
+type RoutineStore interface {
+	UpdateSchedule(context.Context, string, time.Time, bool) error
+	BeginRoutine(context.Context, RoutineInput, string) (SubmitRequest, error)
+	FinishRoutine(context.Context, RoutineInput, TurnResult) error
+	ActiveRoutines(context.Context) ([]routines.Routine, error)
+}
+
+type SandboxManager interface {
+	Ensure(context.Context, TurnInput, SandboxRef) (SandboxRef, error)
+	Execute(context.Context, SubmitRequest, SandboxRef, agentloop.ToolCall, string) (agentloop.ToolResult, error)
+	Suspend(context.Context, SandboxRef) error
+	Delete(context.Context, SandboxRef) error
+}
+
+// MachineBridge verifies the bound Machine is online and applies its exec policy
+// before dispatching the tool with an exact approval receipt.
+type MachineBridge interface {
+	Dispatch(context.Context, MachineDispatch) error
+}
+type MachineDispatch struct {
+	Turn            SubmitRequest
+	Call            agentloop.ToolCall
+	AwakeableID     string
+	ApprovalEventID string
+}
+
+type PromptProvider interface {
+	Sections(context.Context, SubmitRequest) (agentloop.PromptSections, error)
+}
+
+type ToolDefinitionProvider interface {
+	ToolDefinitions(context.Context, SubmitRequest) ([]agentloop.ToolDef, error)
+}
+
+type GuildToolExecutor interface {
+	Execute(context.Context, SubmitRequest, agentloop.ToolCall) (agentloop.ToolResult, error)
+}
+type Telemetry interface {
+	TurnEnded(context.Context, SubmitRequest, TurnResult)
+}
+type PushNotifier interface {
+	OnTurnEnded(context.Context, SubmitRequest, TurnResult)
+}
+type StopPublisher interface {
+	Stop(context.Context, string) error
+}
+type LivePublisher = agentloop.LivePublisher
+
+type ScopedHydrator func(context.Context, SubmitRequest, string) ([]byte, string, error)
+
+type Deps struct {
+	Prompt             PromptProvider
+	HydrateAttachment  ScopedHydrator
+	Store              Store
+	Routines           RoutineStore
+	Subagents          SubagentStore
+	Sandbox            SandboxManager
+	Machine            MachineBridge
+	MachineExecPolicy  *machines.ExecPolicy
+	AllowMachineShell  bool
+	GuildTools         GuildToolExecutor
+	Live               LivePublisher
+	Stops              *StopRegistry
+	StopPublisher      StopPublisher
+	LLM                *agentloop.LLMClient
+	MCP                *agentloop.MCPBridge
+	Hooks              *agentloop.HookRunner
+	GatewayKey         string
+	ApprovalJudgeModel string
+	Telemetry          Telemetry
+	Push               PushNotifier
+}

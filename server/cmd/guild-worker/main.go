@@ -1,0 +1,164 @@
+// guild-worker serves the Guild durable execution services.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
+
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/restateexec"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/substrate"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("Guild worker exited", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	databaseURL := os.Getenv("GUILD_DATABASE_URL")
+	gatewayURL := baseURL("GUILD_GATEWAY_URL")
+	gatewayKey := os.Getenv("GUILD_GATEWAY_INTERNAL_KEY")
+	serverURL := baseURL("GUILD_SERVER_INTERNAL_URL")
+	internalKey := env("GUILD_SERVER_INTERNAL_KEY", gatewayKey)
+	if databaseURL == "" || gatewayURL == "" || gatewayKey == "" || serverURL == "" {
+		return errors.New("GUILD_DATABASE_URL, GUILD_GATEWAY_URL, GUILD_GATEWAY_INTERNAL_KEY and GUILD_SERVER_INTERNAL_URL are required")
+	}
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return errors.New("invalid database configuration")
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		return errors.New("database connection failed")
+	}
+	store := restateexec.NewPGStore(pool)
+	stops := restateexec.NewStopRegistry()
+	llm := agentloop.NewLLMClient(gatewayURL)
+	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, LLM: llm,
+		MCP: agentloop.NewMCPBridge(gatewayURL, nil, 0), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
+		Live: &restateexec.HTTPLivePublisher{URL: serverURL, InternalKey: internalKey}}
+	if stopURL := baseURL("GUILD_WORKER_STOP_URL"); stopURL != "" {
+		deps.StopPublisher = restateexec.HTTPStopPublisher{URL: stopURL, InternalKey: internalKey}
+	}
+	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {
+		objects := s3.NewClient(objectURL, os.Getenv("GUILD_S3_BUCKET"), os.Getenv("GUILD_S3_ACCESS_KEY_ID"), os.Getenv("GUILD_S3_SECRET_ACCESS_KEY"))
+		store.Objects = objects
+		deps.HydrateAttachment = func(ctx context.Context, in restateexec.SubmitRequest, id string) ([]byte, string, error) {
+			row, err := store.Threads.GetAttachment(ctx, in.OrgID, id)
+			if err != nil {
+				return nil, "", err
+			}
+			if row.ChatID != in.ChatID {
+				return nil, "", errors.New("attachment does not belong to this thread")
+			}
+			data, err := objects.Get(ctx, row.ObjectKey)
+			return data, row.ContentType, err
+		}
+	}
+	if image := os.Getenv("GUILD_SANDBOX_IMAGE"); image != "" {
+		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
+		if space == "" {
+			return errors.New("GUILD_SUBSTRATE_ATESPACE is required for sandbox execution")
+		}
+		manager, err := substrate.NewClient(substrate.ClientConfig{
+			APITarget:     env("GUILD_SUBSTRATE_API_ADDR", os.Getenv("GUILD_SUBSTRATE_API_TARGET")),
+			APIServerName: os.Getenv("GUILD_SUBSTRATE_API_SERVER_NAME"),
+			RouterAddr:    os.Getenv("GUILD_SUBSTRATE_ROUTER_ADDR"), RouterServerName: os.Getenv("GUILD_SUBSTRATE_ROUTER_SERVER_NAME"),
+			CAFile:               env("GUILD_SUBSTRATE_SERVER_CA_FILE", os.Getenv("GUILD_SUBSTRATE_CA_FILE")),
+			CredentialBundleFile: env("GUILD_SUBSTRATE_CLIENT_CERT_FILE", os.Getenv("GUILD_SUBSTRATE_CREDENTIAL_BUNDLE")),
+		})
+		if err != nil {
+			return fmt.Errorf("configure Substrate: %w", err)
+		}
+		defer manager.Close()
+		deps.Sandbox = &restateexec.SubstrateSandboxManager{Manager: manager, Stops: stops, Hydrate: deps.HydrateAttachment,
+			Template: substrate.TemplateSpec{Atespace: space, HarnessName: "sandbox", ContainerName: "sandbox", Image: image,
+				DataMountPath: "/data", CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true, WakeupProbePort: 8081, WakeupProbePath: "/healthz"}}
+	}
+	cfg := restateexec.Config{}
+	if raw := os.Getenv("GUILD_RESTATE_COLD_STATE_TTL"); raw != "" {
+		cfg.ColdStateTTL, err = time.ParseDuration(raw)
+		if err != nil || cfg.ColdStateTTL <= 0 {
+			return errors.New("GUILD_RESTATE_COLD_STATE_TTL must be a positive duration")
+		}
+	}
+	if raw := os.Getenv("GUILD_SANDBOX_IDLE_TIMEOUT"); raw != "" {
+		cfg.SandboxIdleTimeout, err = time.ParseDuration(raw)
+		if err != nil || cfg.SandboxIdleTimeout <= 0 {
+			return errors.New("GUILD_SANDBOX_IDLE_TIMEOUT must be a positive duration")
+		}
+	}
+	handler, err := restateexec.NewRestateServer(deps, cfg).Handler()
+	if err != nil {
+		return err
+	}
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	sdk := &http.Server{Addr: env("GUILD_WORKER_BIND", ":9080"), Handler: handler, Protocols: &protocols, ReadHeaderTimeout: 5 * time.Second}
+	internal := &http.Server{Addr: env("GUILD_WORKER_INTERNAL_ADDR", ":9081"), Handler: restateexec.InternalHandler(stops, internalKey), ReadHeaderTimeout: 5 * time.Second}
+	return serve(ctx, sdk, internal)
+}
+
+func serve(ctx context.Context, servers ...*http.Server) error {
+	listeners := make([]net.Listener, 0, len(servers))
+	defer func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}()
+	for _, server := range servers {
+		listener, err := net.Listen("tcp", server.Addr)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, listener)
+	}
+	group, ctx := errgroup.WithContext(ctx)
+	for i, server := range servers {
+		listener := listeners[i]
+		group.Go(func() error {
+			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		})
+		group.Go(func() error {
+			<-ctx.Done()
+			shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err := server.Shutdown(shutdown)
+			if err != nil {
+				_ = server.Close()
+			}
+			return err
+		})
+	}
+	return group.Wait()
+}
+
+func env(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
+func baseURL(key string) string { return strings.TrimRight(env(key, ""), "/") }

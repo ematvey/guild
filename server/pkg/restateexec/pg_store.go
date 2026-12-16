@@ -1,0 +1,860 @@
+package restateexec
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/restatedev/sdk-go"
+
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/mcp"
+	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/threads"
+)
+
+type PGStore struct {
+	Objects  s3.Store
+	Pool     *pgxpool.Pool
+	Runtime  *runtime.Store
+	Threads  *threads.Store
+	routines *routines.Store
+	gateway  *gateway.Store
+}
+
+func NewPGStore(pool *pgxpool.Pool) *PGStore {
+	return &PGStore{Pool: pool, Runtime: runtime.NewStore(pool), Threads: threads.NewStore(pool, nil), routines: routines.NewStore(pool), gateway: gateway.NewStore(pool, nil)}
+}
+
+func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.ModelMessage, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT seq,payload FROM thread_events
+  WHERE chat_id=$1 AND seq>=COALESCE((SELECT max(seq) FROM thread_events WHERE chat_id=$1 AND type='compaction' AND length(trim(payload->>'summary'))>0),0)
+  ORDER BY seq`, chatID)
+	if err != nil {
+		return nil, err
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (agentloop.ThreadEvent, error) {
+		var e agentloop.ThreadEvent
+		err := row.Scan(&e.Seq, &e.Event)
+		return e, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	messages, err := agentloop.BuildColdHydrationMessages(events)
+	if err != nil || len(events) == 0 || len(messages) < 2 {
+		return messages, err
+	}
+	var anchor struct {
+		Type   string
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(events[0].Event, &anchor); err != nil {
+		return nil, err
+	}
+	if anchor.Type == "compaction" && crypto.IsUUID(anchor.TaskID) {
+		var tail []agentloop.ModelMessage
+		err := s.Pool.QueryRow(ctx, `SELECT payload->'restate_compaction_tail' FROM turn_commands WHERE id=$1 AND chat_id=$2`, anchor.TaskID, chatID).Scan(&tail)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		messages = slices.Insert(messages, 2, tail...)
+	}
+	return messages, nil
+}
+
+func (s *PGStore) ColdState(ctx context.Context, chat string) (ColdState, error) {
+	var out ColdState
+	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(context_occupied_tokens,0),COALESCE(context_limit_tokens,0),
+  COALESCE(context_updated_at,'epoch'::timestamptz),
+  COALESCE((SELECT payload->>'model' FROM thread_events WHERE chat_id=chats.id AND type='assistant_message'
+    AND COALESCE(payload->>'model','')<>'' ORDER BY seq DESC LIMIT 1),''),
+  COALESCE((SELECT payload->'restate_sandbox' FROM turn_commands
+   WHERE chat_id=chats.id AND payload->'restate_sandbox'->>'actor_uid'=chats.active_actor_uid
+     AND payload->'restate_sandbox'->>'actor_name'=chats.active_actor_name ORDER BY position DESC LIMIT 1),'{}'::jsonb)
+  FROM chats WHERE id=$1`, chat).
+		Scan(&out.Occupancy.Tokens, &out.Occupancy.ContextLimit, &out.Occupancy.UpdatedAt, &out.Occupancy.Model, &out.Sandbox)
+	if err != nil {
+		return out, err
+	}
+	if out.Sandbox.ActorUID != "" {
+		out.Sandbox.ActivitySeq = uint64(time.Now().UnixNano())
+	}
+	out.Messages, err = s.Hydrate(ctx, chat)
+	if err != nil {
+		return out, err
+	}
+	out.TurnNumber, err = s.Threads.LatestTurn(ctx, chat)
+	return out, err
+}
+
+func (s *PGStore) GatewayCaller(ctx context.Context, in SubmitRequest) (gateway.CallerIdentity, error) {
+	var member bool
+	err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND org_id=$2 AND active)`, in.UserID, in.OrgID).Scan(&member)
+	if err != nil {
+		return gateway.CallerIdentity{}, err
+	}
+	if !member {
+		return gateway.CallerIdentity{}, badRequest("member is inactive or unavailable", 403)
+	}
+	principal, err := s.Runtime.ResolvePrincipal(ctx, in.OrgID, in.UserID)
+	if err != nil {
+		return gateway.CallerIdentity{}, err
+	}
+	return gateway.CallerIdentity{OrgID: in.OrgID, UserID: in.UserID, Email: principal.Email, Role: principal.Role,
+		Teams: principal.Teams, Roles: principal.OIDCRoles, IsBot: principal.PrincipalKind == "bot", ChatID: in.ChatID, SubagentRunID: in.SubagentID}, nil
+}
+
+func (s *PGStore) profile(ctx context.Context, in SubmitRequest) (*runtime.ProfileRow, error) {
+	id := in.ProfileID
+	if id == nil && in.MessageID != "" {
+		err := s.Pool.QueryRow(ctx, `SELECT profile_id::text FROM turn_commands WHERE id=$1 AND chat_id=$2 AND org_id=$3`, in.MessageID, in.ChatID, in.OrgID).Scan(&id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if id == nil {
+		err := s.Pool.QueryRow(ctx, `SELECT profile_id::text FROM chats WHERE id=$1 AND org_id=$2`, in.ChatID, in.OrgID).Scan(&id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if id != nil && *id != "" {
+		return s.Runtime.GetProfile(ctx, in.OrgID, *id)
+	}
+	if in.Unattended {
+		profile, err := s.Runtime.GetDefaultRoutineProfile(ctx, in.OrgID)
+		if err != nil || profile != nil {
+			return profile, err
+		}
+	}
+	return s.Runtime.GetDefaultThreadProfile(ctx, in.OrgID)
+}
+
+func (s *PGStore) Hooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
+	var config agentloop.HooksConfig
+	profile, err := s.profile(ctx, in)
+	if err != nil || profile == nil || profile.HooksConfig == nil {
+		return config, err
+	}
+	raw, err := json.Marshal(profile.HooksConfig)
+	if err != nil {
+		return config, err
+	}
+	err = json.Unmarshal(raw, &config)
+	return config, err
+}
+
+func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings, error) {
+	profile, err := s.profile(ctx, in)
+	if err != nil {
+		return TurnSettings{}, err
+	}
+	if profile == nil {
+		return TurnSettings{}, badRequest("thread profile is unavailable", 422)
+	}
+	principal, err := s.GatewayCaller(ctx, in)
+	if err != nil {
+		return TurnSettings{}, err
+	}
+	if !roleAllowed(profile.AllowedRoles, principal) {
+		return TurnSettings{}, badRequest("profile access denied", 403)
+	}
+	model := profile.ModelRoute
+	if model == "" || model == "default" {
+		model, err = s.Runtime.ResolveOrgDefaultModelRoute(ctx, in.OrgID)
+		if err != nil {
+			return TurnSettings{}, err
+		}
+	}
+	route, err := s.gateway.FindModelRoute(ctx, in.OrgID, model)
+	if err != nil {
+		return TurnSettings{}, err
+	}
+	policy := profile.MCPPolicy
+	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt,
+		Policy: agentloop.ToolPolicy{Mode: policy.Mode, Integrations: policy.Integrations, ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
+			ApprovalRequiredTools: policy.ApprovalRequiredTools}}
+	if route != nil {
+		out.ContextLimit = int64(route.ContextWindow)
+		if route.MaxOutputTokens != nil {
+			out.MaxOutputTokens = *route.MaxOutputTokens
+		}
+		if route.Provider == "anthropic" {
+			out.Protocol = agentloop.AnthropicMessages
+		}
+	}
+	if profile.SubagentPolicy.Enabled {
+		out.Tools = append(out.Tools, toolDefinition("spawn_subagent", "Delegate a task to a child agent.", `{"type":"object","properties":{"prompt":{"type":"string"},"mode":{"enum":["sync","async"]}},"required":["prompt"]}`))
+	}
+	if !in.Unattended {
+		out.Tools = append(out.Tools, toolDefinition("ask_user", "Ask the member for input.", `{"type":"object","properties":{"questions":{"type":"array","items":{"type":"object"}}},"required":["questions"]}`))
+	}
+	if approval, err := s.Threads.ApprovalPolicyOf(ctx, in.ChatID); err != nil {
+		return TurnSettings{}, err
+	} else if approval != nil {
+		if approval.ChatMode != nil {
+			out.Approval.ChatMode = *approval.ChatMode
+		}
+		if approval.UserPolicy != nil {
+			if approval.UserPolicy.Default != nil {
+				out.Approval.UserDefault = *approval.UserPolicy.Default
+			}
+			out.Approval.UserOverrides = approval.UserPolicy.Overrides
+		}
+	}
+	alwaysAsk, err := s.Runtime.ListAlwaysAskIntegrationTools(ctx, in.OrgID)
+	if err != nil {
+		return TurnSettings{}, err
+	}
+	out.Policy.ApprovalRequiredTools = append(out.Policy.ApprovalRequiredTools, alwaysAsk...)
+	return out, nil
+}
+
+func toolDefinition(name, description, schema string) agentloop.ToolDef {
+	return agentloop.ToolDef{Name: name, Description: description, InputSchema: json.RawMessage(schema)}
+}
+
+func roleAllowed(roles []string, principal gateway.CallerIdentity) bool {
+	if len(roles) == 0 || principal.Role == "admin" {
+		return true
+	}
+	for _, role := range principal.Roles {
+		if slices.Contains(roles, role) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnCommand, error) {
+	var owns bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chats c JOIN users u ON u.id=$2 AND u.org_id=c.org_id AND u.active
+  WHERE c.id=$1 AND c.org_id=$3 AND c.user_id=u.id AND c.deleted_at IS NULL)`, in.ChatID, in.UserID, in.OrgID).Scan(&owns); err != nil {
+		return threads.TurnCommand{}, err
+	}
+	if !owns {
+		return threads.TurnCommand{}, badRequest("thread is unavailable", 404)
+	}
+	profile, err := s.profile(ctx, in)
+	if err != nil {
+		return threads.TurnCommand{}, pgTerminal(err)
+	}
+	if profile == nil {
+		return threads.TurnCommand{}, badRequest("thread profile is unavailable", 422)
+	}
+	principal, err := s.GatewayCaller(ctx, in)
+	if err != nil {
+		return threads.TurnCommand{}, err
+	}
+	if !roleAllowed(profile.AllowedRoles, principal) || (!in.Unattended && in.SubagentID == "" && !profile.AvailableInWork) {
+		return threads.TurnCommand{}, badRequest("profile access denied", 403)
+	}
+	in.ProfileID = &profile.ID
+	if err := s.Threads.ValidateThreadAttachments(ctx, in.OrgID, in.ChatID, in.AttachmentIDs); err != nil {
+		return threads.TurnCommand{}, pgTerminal(err)
+	}
+	kind := in.Kind
+	if kind == "async_subagent" || kind == "routine" {
+		kind = "user_message"
+	}
+	var child *string
+	if in.SubagentID != "" {
+		child = &in.SubagentID
+	}
+	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, runtime.RuntimeTurnInput{
+		CommandID: in.MessageID, OrgID: in.OrgID, UserID: in.UserID, ChatID: in.ChatID, Kind: kind, ProfileID: in.ProfileID,
+		SubagentRunID: child, UserText: in.Text, AttachmentIDs: in.AttachmentIDs, ProjectID: in.ProjectID, Unattended: in.Unattended,
+		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Request: in})
+	if err != nil {
+		var api interface{ HTTPStatus() int }
+		if errors.As(err, &api) {
+			return threads.TurnCommand{}, restate.ToTerminalError(err, restate.WithErrorCode(restate.Code(api.HTTPStatus())))
+		}
+		return threads.TurnCommand{}, err
+	}
+	return *cmd, nil
+}
+func (s *PGStore) Withdraw(ctx context.Context, chat, id string) error {
+	return s.Threads.WithdrawPending(ctx, chat, id)
+}
+
+func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation string) error {
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE turn_commands tc SET status='running',invocation_id=$3,runtime_run_id=tc.id::text,
+   payload=(tc.payload-'machine_binding') || COALESCE(
+    (SELECT jsonb_build_object('machine_binding',jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder))
+    FROM projects p JOIN chats c ON c.id=tc.chat_id
+    WHERE p.id=COALESCE(NULLIF(tc.payload->>'project_id','')::uuid,c.project_id) AND p.org_id=tc.org_id AND p.user_id=tc.user_id AND p.archived_at IS NULL),'{}'::jsonb)
+   WHERE tc.chat_id=$1 AND tc.id=$2 AND tc.status='pending' `, in.ChatID, in.MessageID, invocation)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE chats SET generating=true,state_seq=state_seq+1,
+  profile_id=COALESCE((SELECT profile_id FROM turn_commands WHERE id=$2),profile_id) WHERE id=$1`, in.ChatID, in.MessageID); err != nil {
+			return err
+		}
+		trigger := "message"
+		switch {
+		case in.Kind == "routine":
+			trigger = "routine"
+		case in.SubagentID != "":
+			trigger = "delegation"
+		case in.Kind == "compaction":
+			trigger = "manual"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,trigger,status,started_at)
+  VALUES($1,$2,$3,$4,COALESCE($5::uuid,(SELECT profile_id FROM turn_commands WHERE id=$1)),NULLIF($6,'')::uuid,$7,'running',now()) ON CONFLICT(id) DO NOTHING`,
+			in.MessageID, in.OrgID, in.ChatID, in.UserID, in.ProfileID, in.SubagentID, trigger); err != nil {
+			return err
+		}
+		if in.SubagentID != "" {
+			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()) WHERE id=$1 AND status='spawning'`, in.SubagentID); err != nil {
+				return err
+			}
+		}
+		if err := notifyJSON(ctx, tx, "guild_chat_status", map[string]any{"org_id": in.OrgID, "user_id": in.UserID, "chat_id": in.ChatID, "generating": true}); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_turn_queue", in.ChatID)
+	})
+}
+func (s *PGStore) Prioritize(ctx context.Context, chat, id string) error {
+	_, err := s.Runtime.MarkStopAndSendTurn(ctx, chat, id)
+	return pgTerminal(err)
+}
+
+func (s *PGStore) SetStopping(ctx context.Context, chat, id string) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE turn_commands SET stop_requested=true WHERE chat_id=$1 AND id=$2 AND status='running'`, chat, id)
+	return err
+}
+
+func appendEvents(ctx context.Context, tx pgx.Tx, chat string, events []Event) error {
+	for _, event := range events {
+		var ids []string
+		if refs, ok := event.Payload["attachments"].([]agentloop.AttachmentRef); ok {
+			for _, ref := range refs {
+				ids = append(ids, ref.ID)
+			}
+			if event.Type == "user_message" && len(ids) > 0 {
+				rows, err := tx.Query(ctx, `SELECT id::text,filename,content_type,size_bytes FROM attachments WHERE chat_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],id)`, chat, ids)
+				if err != nil {
+					return err
+				}
+				fresh, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (agentloop.AttachmentRef, error) {
+					var ref agentloop.AttachmentRef
+					err := row.Scan(&ref.ID, &ref.Filename, &ref.ContentType, &ref.SizeBytes)
+					return ref, err
+				})
+				if err != nil {
+					return err
+				}
+				if len(fresh) != len(ids) {
+					return badRequest("attachment does not belong to this thread", 400)
+				}
+				event.Payload["attachments"] = fresh
+			}
+		}
+		raw, err := json.Marshal(event.Payload)
+		if err != nil {
+			return err
+		}
+		if _, _, err := threads.AppendEventTx(ctx, tx, chat, event.ID, event.Type, raw); err != nil {
+			return err
+		}
+		if len(ids) > 0 && (event.Type == "user_message" || event.Type == "tool_result") {
+			if _, err := tx.Exec(ctx, `UPDATE attachments SET event_id=$1 WHERE chat_id=$2 AND id=ANY($3::uuid[]) AND event_id IS NULL`, event.ID, chat, ids); err != nil {
+				return err
+			}
+		}
+		switch event.Type {
+		case "approval_request":
+			args, _ := event.Payload["arguments"].(string)
+			var parsed any
+			if err := json.Unmarshal([]byte(args), &parsed); err != nil {
+				return err
+			}
+			_, hash, err := machines.ArgsHash(parsed)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO dispatch_approvals(request_event_id,org_id,chat_id,runtime_run_id,tool_name,arguments_hash)
+    SELECT $1,org_id,id,$3,$4,$5 FROM chats WHERE id=$2 ON CONFLICT(request_event_id) DO NOTHING`,
+				event.ID, chat, event.RunID, event.Payload["name"], hash); err != nil {
+				return err
+			}
+		case "approval_decision":
+			if _, err := tx.Exec(ctx, `UPDATE dispatch_approvals SET approved=$2 WHERE request_event_id=$1 AND consumed_at IS NULL`,
+				event.RequestEventID, event.Payload["approved"]); err != nil {
+				return err
+			}
+		case "compaction":
+			if event.RunID != "" {
+				raw, err := json.Marshal(event.CompactionTail)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `UPDATE turn_commands SET payload=jsonb_set(payload,'{restate_compaction_tail}',$3::jsonb) WHERE id=$1 AND chat_id=$2`,
+					event.RunID, chat, raw); err != nil {
+					return err
+				}
+			}
+			if err := db.Notify(ctx, tx, "guild_compaction", chat); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+func (s *PGStore) Events(ctx context.Context, chat string, events []Event) error {
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error { return appendEvents(ctx, tx, chat, events) })
+}
+func notifyJSON(ctx context.Context, tx pgx.Tx, channel string, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, tx, channel, string(raw))
+}
+
+func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) error {
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var invocation string
+		err := tx.QueryRow(ctx, `SELECT invocation_id FROM turn_commands WHERE id=$1 AND chat_id=$2 AND finished_at IS NULL`, in.MessageID, in.ChatID).Scan(&invocation)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		changed, err := threads.FinishCommandTx(ctx, tx, in.ChatID, in.OrgID, in.UserID, in.MessageID, invocation, out.Status)
+		if err != nil || !changed {
+			return err
+		}
+		status := out.Status
+		if status == "completed" {
+			status = "succeeded"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET status=$2,finished_at=now(),summary=NULLIF(left($3,500),''),error_message=NULLIF($4,''),tokens=$5 WHERE id=$1`,
+			in.MessageID, status, out.Text, out.Error, out.Usage.TotalTokens); err != nil {
+			return err
+		}
+		if in.SubagentID != "" {
+			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status=$2,result_text=NULLIF($3,''),error_text=NULLIF($4,''),usage_json=$5,completed_at=now(),updated_at=now() WHERE id=$1`,
+				in.SubagentID, out.Status, out.Text, out.Error, out.Usage); err != nil {
+				return err
+			}
+		}
+		if out.Error != "" && out.Status == "failed" {
+			if err := appendEvents(ctx, tx, in.ChatID, []Event{{ID: eventID(in.MessageID, "terminal-error"), Type: "turn_error",
+				Payload: map[string]any{"type": "turn_error", "message": out.Error}}}); err != nil {
+				return err
+			}
+		}
+		if err := recordUsage(ctx, tx, in, out.Usage); err != nil {
+			return err
+		}
+
+		o := out.Occupancy
+		if o.ContextLimit <= 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE chats SET context_occupied_tokens=$2,context_limit_tokens=$3,context_updated_at=now() WHERE id=$1`, in.ChatID, o.Tokens, o.ContextLimit); err != nil {
+			return err
+		}
+		if err := notifyJSON(ctx, tx, "guild_context_usage", map[string]any{"org_id": in.OrgID, "user_id": in.UserID, "chat_id": in.ChatID, "tokens": o.Tokens, "context_limit": o.ContextLimit, "model": o.Model}); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_compaction", in.ChatID)
+	})
+}
+
+func recordUsage(ctx context.Context, tx pgx.Tx, in SubmitRequest, u agentloop.Usage) error {
+	if u.Model == "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('usage_reconcile:' || $1,0))`, in.ChatID); err != nil {
+		return err
+	}
+	var authoritative bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM usage_events WHERE org_id=$1 AND run_id=$2 AND source='gateway')`, in.OrgID, in.MessageID).Scan(&authoritative); err != nil {
+		return err
+	}
+	if authoritative {
+		return nil
+	}
+	_, err := threads.RecordUsageEventTx(ctx, tx, threads.UsageEventInput{OrgID: in.OrgID, UserID: &in.UserID, ChatID: &in.ChatID, RunID: &in.MessageID,
+		ExecutionKey: "substrate:" + in.MessageID, Model: u.Model, InputTokens: &u.InputTokens, OutputTokens: &u.OutputTokens,
+		ReasoningTokens: &u.ReasoningTokens, CachedTokens: &u.CachedTokens, TokenKnown: true})
+	return err
+}
+
+func pgTerminal(err error) error {
+	var api interface{ HTTPStatus() int }
+	if errors.As(err, &api) && api.HTTPStatus() >= 400 && api.HTTPStatus() < 500 {
+		return restate.ToTerminalError(err, restate.WithErrorCode(restate.Code(api.HTTPStatus())))
+	}
+	return err
+}
+
+func (s *PGStore) SaveSandbox(ctx context.Context, chat string, ref SandboxRef) error {
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE chats SET active_actor_uid=NULLIF($2,''),active_actor_name=NULLIF($3,'') WHERE id=$1`, chat, ref.ActorUID, ref.ActorName); err != nil {
+			return err
+		}
+		data, err := json.Marshal(ref)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `WITH bound AS (
+    UPDATE turn_commands SET payload=jsonb_set(payload,'{restate_sandbox}',$2::jsonb)
+      WHERE chat_id=$1 AND status='running' AND finished_at IS NULL RETURNING id
+  ) UPDATE agent_runs SET actor_uid=NULLIF($3,'') WHERE id IN(SELECT id FROM bound)`, chat, data, ref.ActorUID)
+		return err
+	})
+}
+
+func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agentloop.ToolCall, id string) (SubmitRequest, bool, error) {
+	var args struct {
+		Prompt string
+		Mode   string
+	}
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Prompt == "" {
+		return SubmitRequest{}, false, badRequest("subagent prompt is required", 400)
+	}
+	profile, err := s.profile(ctx, parent.SubmitRequest)
+	if err != nil {
+		return SubmitRequest{}, false, err
+	}
+	if profile == nil || !profile.SubagentPolicy.Enabled {
+		return SubmitRequest{}, false, badRequest("subagents are disabled", 403)
+	}
+	policy := profile.SubagentPolicy.Normalized()
+	if parent.Depth >= policy.MaxDepth {
+		return SubmitRequest{}, false, badRequest("subagent depth limit reached", 409)
+	}
+	var parentID *string
+	if parent.SubagentID != "" {
+		parentID = &parent.SubagentID
+	}
+	mode := "sync"
+	if args.Mode == "async" {
+		mode = "async"
+	}
+	var childChat string
+	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var root string
+		if err := tx.QueryRow(ctx, `WITH RECURSIVE lineage AS (
+   SELECT id,parent_chat_id,type FROM chats WHERE id=$1
+   UNION ALL
+   SELECT c.id,c.parent_chat_id,c.type FROM chats c JOIN lineage l ON c.id=l.parent_chat_id WHERE l.type='subagent'
+  ) SELECT id::text FROM lineage WHERE type<>'subagent' OR parent_chat_id IS NULL LIMIT 1`, parent.ChatID).Scan(&root); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('subagent_quota:' || $1,0))`, root); err != nil {
+			return err
+		}
+
+		var existingChat *string
+		err := tx.QueryRow(ctx, `SELECT id::text,child_chat_id::text,mode,prompt FROM subagent_runs
+   WHERE parent_turn_id=$1 AND request_id=$2`, parent.MessageID, call.ID).Scan(&id, &existingChat, &mode, &args.Prompt)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if existingChat != nil {
+			childChat = *existingChat
+			return nil
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			rootTurn := parent.MessageID
+			if parentID != nil {
+				if err := tx.QueryRow(ctx, `WITH RECURSIVE chain AS (
+     SELECT id,parent_turn_id,parent_subagent_id FROM subagent_runs WHERE id=$1
+     UNION ALL
+     SELECT s.id,s.parent_turn_id,s.parent_subagent_id FROM subagent_runs s JOIN chain c ON s.id=c.parent_subagent_id
+    ) SELECT parent_turn_id::text FROM chain WHERE parent_subagent_id IS NULL`, *parentID).Scan(&rootTurn); err != nil {
+					return err
+				}
+			}
+			var active, total int
+			if err := tx.QueryRow(ctx, `WITH RECURSIVE chat_tree AS (
+    SELECT id FROM chats WHERE id=$1
+    UNION ALL
+    SELECT c.id FROM chats c JOIN chat_tree t ON c.parent_chat_id=t.id WHERE c.type='subagent'
+   ), turn_tree AS (
+    SELECT id FROM subagent_runs WHERE parent_turn_id=$2
+    UNION
+    SELECT s.id FROM subagent_runs s JOIN turn_tree t ON s.parent_subagent_id=t.id
+   ) SELECT (SELECT count(*) FROM subagent_runs s JOIN chat_tree t ON s.parent_chat_id=t.id
+     WHERE s.status IN ('spawning','running','waiting_approval')),
+    (SELECT count(*) FROM turn_tree)`, root, rootTurn).Scan(&active, &total); err != nil {
+				return err
+			}
+			if active >= policy.MaxConcurrent || total >= policy.MaxTotalPerTurn {
+				return badRequest("subagent quota reached", 409)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO subagent_runs(id,org_id,parent_chat_id,parent_turn_id,parent_subagent_id,profile_id,request_id,role,prompt,mode,depth,status,model_route)
+    VALUES($1,$2,$3,$4,$5,$6,$7,'assistant',$8,$9,$10,'spawning',$11)`, id, parent.OrgID, parent.ChatID, parent.MessageID, parentID,
+				profile.ID, call.ID, args.Prompt, mode, parent.Depth+1, profile.ModelRoute); err != nil {
+				return err
+			}
+		}
+		childChat = eventID(id, "child-thread")
+		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,subagent_run_id,type,internal)
+    VALUES($1,$2,$3,$4,$5,$6,'subagent',true) ON CONFLICT(id) DO NOTHING`, childChat, parent.OrgID, parent.UserID, profile.ID, parent.ChatID, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE subagent_runs SET child_chat_id=$2 WHERE id=$1 AND child_chat_id IS NULL`, id, childChat)
+		return err
+	})
+	if err != nil {
+		return SubmitRequest{}, false, err
+	}
+	turn := eventID(id, "child-turn")
+
+	kind := "user_message"
+	if mode == "async" {
+		kind = "async_subagent"
+	}
+	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt,
+		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ParentChatID: parent.ChatID, Ephemeral: true, Unattended: parent.Unattended, Depth: parent.Depth + 1}, mode == "async", nil
+}
+
+func (s *PGStore) DeliverChild(ctx context.Context, id string) error {
+	_, err := s.Runtime.MarkSubagentDelivered(ctx, id)
+	return err
+}
+
+func (s *PGStore) SpillToolOutput(ctx context.Context, in SubmitRequest, call agentloop.ToolCall, id, content string) (agentloop.AttachmentRef, error) {
+	if s.Objects == nil {
+		return agentloop.AttachmentRef{}, nil
+	}
+	const filename = "tool-output.txt"
+	const contentType = "text/plain; charset=utf-8"
+	key := threads.ToolArtifactObjectKey(in.OrgID, id, filename)
+	if err := s.Objects.Put(ctx, key, []byte(content), contentType); err != nil {
+		return agentloop.AttachmentRef{}, err
+	}
+	_, err := s.Pool.Exec(ctx, `INSERT INTO tool_artifacts(id,org_id,chat_id,filename,content_type,size_bytes,object_key,tool_name,call_id)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING`,
+		id, in.OrgID, in.ChatID, filename, contentType, len(content), key, call.Name, call.ID)
+	if err != nil {
+		return agentloop.AttachmentRef{}, err
+	}
+	return agentloop.AttachmentRef{ID: id, Filename: filename, ContentType: contentType, SizeBytes: int64(len(content))}, nil
+}
+
+func (s *PGStore) StageMCPAttachment(ctx context.Context, in SubmitRequest, block mcp.ContentBlock) (agentloop.AttachmentRef, error) {
+	if s.Objects == nil {
+		return agentloop.AttachmentRef{}, fmt.Errorf("object storage is unavailable")
+	}
+	raw, err := base64.StdEncoding.DecodeString(block.Data)
+	if err != nil {
+		return agentloop.AttachmentRef{}, fmt.Errorf("invalid tool image encoding")
+	}
+	contentType, err := threads.SafeContentType(block.Mime)
+	if err != nil || len(raw) > threads.MaxAttachmentBytes {
+		return agentloop.AttachmentRef{}, fmt.Errorf("invalid tool image attachment")
+	}
+	const filename = "tool-image"
+	id := eventID(in.MessageID, contentType, crypto.SHA256Hex(raw))
+	key := threads.AttachmentObjectKey(in.OrgID, id, filename)
+	if err := s.Objects.Put(ctx, key, raw, contentType); err != nil {
+		return agentloop.AttachmentRef{}, err
+	}
+	tag, err := s.Pool.Exec(ctx, `INSERT INTO attachments(id,org_id,chat_id,filename,content_type,size_bytes,object_key,author_kind,author_id,hosted_command_id)
+ SELECT $1,org_id,chat_id,$2,$3,$4,$5,'agent',COALESCE(profile_id,user_id),id FROM turn_commands WHERE id=$6 AND chat_id=$7 AND status='running'
+ ON CONFLICT(id) DO NOTHING`, id, filename, contentType, len(raw), key, in.MessageID, in.ChatID)
+	if err != nil {
+		return agentloop.AttachmentRef{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		var exists bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM attachments WHERE id=$1 AND chat_id=$2)`, id, in.ChatID).Scan(&exists); err != nil {
+			return agentloop.AttachmentRef{}, err
+		}
+		if !exists {
+			return agentloop.AttachmentRef{}, fmt.Errorf("tool attachment turn is no longer running")
+		}
+	}
+	return agentloop.AttachmentRef{ID: id, Filename: filename, SizeBytes: int64(len(raw)), ContentType: contentType, Modality: "image"}, nil
+}
+
+var _ Store = (*PGStore)(nil)
+var _ SubagentStore = (*PGStore)(nil)
+
+func (s *PGStore) UpdateSchedule(ctx context.Context, id string, next time.Time, paused bool) error {
+	var nextAt *time.Time
+	if !next.IsZero() {
+		nextAt = &next
+	}
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var org, user string
+		err := tx.QueryRow(ctx, `UPDATE agent_routines SET next_run_at=$2,paused=$3,
+  auto_paused_at=CASE WHEN $3 AND consecutive_failures>=3 THEN COALESCE(auto_paused_at,now()) ELSE auto_paused_at END,
+  updated_at=now() WHERE id=$1 RETURNING org_id::text,owner_user_id::text`, id, nextAt, paused).Scan(&org, &user)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return routineNotify(ctx, tx, id, org, user)
+	})
+}
+
+func routineNotify(ctx context.Context, tx pgx.Tx, id, org, user string) error {
+	return notifyJSON(ctx, tx, "guild_routines", map[string]string{"routine_id": id, "org_id": org, "user_id": user, "action": "updated"})
+}
+
+func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID string) (SubmitRequest, error) {
+	r, err := s.routines.GetByID(ctx, in.RoutineID)
+	if err != nil {
+		return SubmitRequest{}, err
+	}
+	if r == nil || r.DeliveryChatID == nil {
+		return SubmitRequest{}, badRequest("routine delivery thread is unavailable", 422)
+	}
+	profileID := r.ProfileID
+	if profileID == nil {
+		profile, err := s.Runtime.GetDefaultRoutineProfile(ctx, r.OrgID)
+		if err != nil {
+			return SubmitRequest{}, err
+		}
+		if profile != nil {
+			profileID = &profile.ID
+		}
+	}
+	chat := eventID(in.OccurrenceID, "routine-thread")
+	input := SubmitRequest{MessageID: turnID, ChatID: chat, OrgID: r.OrgID, UserID: r.OwnerUserID, ProfileID: profileID, Kind: "routine",
+		Text: r.Prompt, Unattended: true, Ephemeral: true, DeliveryChatID: *r.DeliveryChatID}
+	key := routines.ManualOccurrenceKey(in.OccurrenceID)
+	if in.Scheduled {
+		key = routines.ScheduledOccurrenceKey(in.RoutineID, in.ScheduledFor)
+	}
+	if _, err := s.Settings(ctx, input); err != nil {
+		return input, err
+	}
+	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,type,internal,title)
+   VALUES($1,$2,$3,$4,$5,'routine',true,$6) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, *r.DeliveryChatID, r.Name); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,run_chat_id)
+   VALUES($1,$2,$3,$4,'running',$5) ON CONFLICT(id) DO NOTHING`, in.OccurrenceID, r.ID, key, in.ScheduledFor, chat)
+		return err
+	})
+	return input, err
+}
+
+func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnResult) error {
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		var org, user string
+		var delivery *string
+		err := tx.QueryRow(ctx, `SELECT org_id::text,owner_user_id::text,delivery_chat_id::text FROM agent_routines WHERE id=$1 FOR UPDATE`, in.RoutineID).Scan(&org, &user, &delivery)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		status, text := "succeeded", out.Text
+		if out.Status != "completed" {
+			status, text = "failed", "Routine failed: "+out.Error
+		}
+		key := routines.ManualOccurrenceKey(in.OccurrenceID)
+		if in.Scheduled {
+			key = routines.ScheduledOccurrenceKey(in.RoutineID, in.ScheduledFor)
+		}
+		change, err := tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,error_text,settled_at,run_id)
+   VALUES($1,$2,$3,$4,$5,NULLIF($6,''),now(),(SELECT id FROM agent_runs WHERE id=$7))
+   ON CONFLICT(id) DO UPDATE SET status=excluded.status,error_text=excluded.error_text,settled_at=excluded.settled_at,run_id=excluded.run_id
+   WHERE routine_occurrences.settled_at IS NULL`, in.OccurrenceID, in.RoutineID, key, in.ScheduledFor, status, out.Error, out.TurnID)
+		if err != nil || change.RowsAffected() == 0 {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET routine_id=$2 WHERE id=$1`, out.TurnID, in.RoutineID); err != nil {
+			return err
+		}
+		if in.Scheduled {
+			if _, err := tx.Exec(ctx, `UPDATE agent_routines SET consecutive_failures=CASE WHEN $2 THEN 0 ELSE consecutive_failures+1 END,
+    last_failure_at=CASE WHEN $2 THEN last_failure_at ELSE now() END,updated_at=now() WHERE id=$1`, in.RoutineID, status == "succeeded"); err != nil {
+				return err
+			}
+		}
+		if delivery != nil {
+			event := Event{ID: eventID(in.OccurrenceID, "routine-delivery"), Type: "assistant_message", Payload: map[string]any{
+				"type": "assistant_message", "turn": 0, "step": 0, "usage": map[string]any{}, "model": "", "posted": true, "blocks": []map[string]string{{"type": "text", "text": text}}}}
+			if status == "succeeded" {
+				rows, err := tx.Query(ctx, `SELECT a.id::text,a.filename,a.content_type,a.size_bytes FROM attachments a
+     JOIN routine_occurrences ro ON a.chat_id=ro.run_chat_id
+     WHERE ro.id=$1 AND a.hosted_command_id=$2 ORDER BY a.created_at,a.id`, in.OccurrenceID, out.TurnID)
+				if err != nil {
+					return err
+				}
+				refs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (agentloop.AttachmentRef, error) {
+					var ref agentloop.AttachmentRef
+					err := row.Scan(&ref.ID, &ref.Filename, &ref.ContentType, &ref.SizeBytes)
+					return ref, err
+				})
+				if err != nil {
+					return err
+				}
+				var ids []string
+				for _, ref := range refs {
+					ids = append(ids, ref.ID)
+				}
+				if len(ids) > 0 {
+					event.Payload["attachments"] = refs
+				}
+				if err := appendEvents(ctx, tx, *delivery, []Event{event}); err != nil {
+					return err
+				}
+				if len(ids) > 0 {
+					if _, err := tx.Exec(ctx, `UPDATE attachments SET chat_id=$1,event_id=$2 WHERE id=ANY($3::uuid[])`, *delivery, event.ID, ids); err != nil {
+						return err
+					}
+				}
+			} else if err := appendEvents(ctx, tx, *delivery, []Event{event}); err != nil {
+				return err
+			}
+		}
+		return routineNotify(ctx, tx, in.RoutineID, org, user)
+	})
+}
+
+func (s *PGStore) ActiveRoutines(ctx context.Context) ([]routines.Routine, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT id::text FROM agent_routines WHERE enabled AND NOT paused AND kind='cron' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	result := make([]routines.Routine, 0, len(ids))
+	for _, id := range ids {
+		r, err := s.routines.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if r != nil {
+			result = append(result, *r)
+		}
+	}
+	return result, nil
+}
+
+var _ RoutineStore = (*PGStore)(nil)
