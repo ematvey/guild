@@ -267,6 +267,7 @@ func TestAlwaysReplay(t *testing.T) {
 	controlChildStarted := make(chan struct{})
 	idleChildGate := make(chan struct{})
 	busyParentGate := make(chan struct{})
+	ephemeralSteerGate := make(chan struct{})
 	finishGateway := make(chan struct{})
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Guild-Run-Id")
@@ -387,6 +388,23 @@ func TestAlwaysReplay(t *testing.T) {
 			return
 		case id == "ephemeral-sandbox" && attempt == 1:
 			tool("ephemeral-shell", "bash", `{"command":"printf child"}`)
+		case id == "ephemeral-steer-sandbox" && attempt == 1:
+			tool("ephemeral-write", "bash", `{"command":"printf steered > steered.txt"}`)
+		case id == "ephemeral-steer-sandbox" && attempt == 2:
+			entered <- id
+			select {
+			case <-ephemeralSteerGate:
+			case <-finishGateway:
+			case <-r.Context().Done():
+				return
+			}
+			delta(map[string]any{"content": "initial answer"})
+		case id == "ephemeral-steer-sandbox" && attempt == 3:
+			assert.Contains(t, string(body), "follow up with file")
+			tool("ephemeral-read", "read_file", `{"path":"steered.txt"}`)
+		case id == "ephemeral-steer-sandbox" && attempt == 4:
+			assert.Contains(t, string(body), "steered")
+			delta(map[string]any{"content": "final steered answer"})
 		case id == "overflow" && attempt == 2 && !summarizing:
 			send(map[string]any{"type": "error", "error": map[string]string{"code": "context_window_exceeded", "message": "limit"}})
 			return
@@ -717,6 +735,38 @@ func TestAlwaysReplay(t *testing.T) {
 		require.False(t, state.Hydrated)
 		require.Empty(t, state.Sandbox.ActorUID)
 		require.True(t, slices.ContainsFunc(mock.Calls(), func(c subtest.CallRecord) bool { return c.Method == "DeleteActor" }))
+
+		beforeCreates := 0
+		beforeDeletes := 0
+		for _, c := range mock.Calls() {
+			switch c.Method {
+			case "CreateActor":
+				beforeCreates++
+			case "DeleteActor":
+				beforeDeletes++
+			}
+		}
+		_, err = client.Submit(t.Context(), "ephemeral-steer-chat", SubmitRequest{MessageID: "ephemeral-steer-sandbox", Text: "hello", Ephemeral: true})
+		require.NoError(t, err)
+		waitEntered(t, "ephemeral-steer-sandbox")
+		require.NoError(t, objectCommand(t.Context(), client, chatService, "ephemeral-steer-chat", "EnqueueSteer",
+			SteerInput{ID: "ephemeral-steer", TurnID: "ephemeral-steer-sandbox", Text: "follow up with file"}))
+		close(ephemeralSteerGate)
+		steeredResult := waitTurn(t, "ephemeral-steer-sandbox")
+		require.Equal(t, "completed", steeredResult.Status, steeredResult.Error)
+		require.Equal(t, "final steered answer", steeredResult.Text)
+		afterCreates := 0
+		afterDeletes := 0
+		for _, c := range mock.Calls() {
+			switch c.Method {
+			case "CreateActor":
+				afterCreates++
+			case "DeleteActor":
+				afterDeletes++
+			}
+		}
+		require.Equal(t, beforeCreates+1, afterCreates, "steered ephemeral turn must keep its single sandbox actor")
+		require.Equal(t, beforeDeletes+1, afterDeletes, "ephemeral sandbox actor must be deleted once turn settles")
 	})
 	t.Run("proactive overflow and manual compaction", func(t *testing.T) {
 		submit(t, "compact-chat", "proactive-seed", "", false)
@@ -888,4 +938,59 @@ func TestSandboxProfileEgress(t *testing.T) {
 	_, err = manager.Ensure(ctx, TurnInput{EgressProfile: runtime.EgressProfileConfig{IncludeMITMCert: true}}, SandboxRef{})
 	require.NoError(t, err)
 	require.True(t, mock.spec.IncludeMITMTrustBundle)
+}
+
+type artifactRecordingStore struct {
+	Store
+	spilledContent string
+	spilledID      string
+}
+
+func (s *artifactRecordingStore) SpillToolOutput(_ context.Context, _ SubmitRequest, _ agentloop.ToolCall, id, content string) (agentloop.AttachmentRef, error) {
+	s.spilledID = id
+	s.spilledContent = content
+	return agentloop.AttachmentRef{ID: id, Filename: "tool-output.txt", ContentType: "text/plain; charset=utf-8", SizeBytes: int64(len(content))}, nil
+}
+
+func TestBoundOutputSpillsLargeMCPResult(t *testing.T) {
+	large := strings.Repeat("m", 64*1024+2048)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc struct {
+			ID     json.RawMessage
+			Method string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		var result any
+		switch rpc.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/call":
+			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: large}}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	bridge := agentloop.NewMCPBridge(srv.URL, srv.Client(), 0)
+	raw, err := bridge.Execute(t.Context(), agentloop.PreparedToolCall{
+		Route: agentloop.MCPToolRoute{GatewayName: "docs__dump", RawToolName: "dump", ServerName: "docs"},
+	}, agentloop.CallerAuth{InternalKey: "key", RunID: "run"}, agentloop.ToolExecutionOptions{})
+	require.NoError(t, err)
+
+	rec := &artifactRecordingStore{}
+	wf := &TurnWorkflow{deps: Deps{Store: rec}}
+	bounded, err := wf.boundOutput(t.Context(), TurnInput{SubmitRequest: SubmitRequest{MessageID: "turn-1", ChatID: "chat-1"}}, 1,
+		agentloop.ToolCall{ID: "call-1", Name: "docs__dump"}, raw, nil)
+	require.NoError(t, err)
+	require.Equal(t, large, rec.spilledContent)
+	require.NotEmpty(t, rec.spilledID)
+	require.Len(t, bounded.Attachments, 1)
+	require.Equal(t, "artifact", bounded.Attachments[0].Modality)
+	require.Equal(t, rec.spilledID, bounded.Attachments[0].ID)
+	require.LessOrEqual(t, len(bounded.Content), 64*1024)
+	require.Contains(t, bounded.Content, "tool output truncated")
 }

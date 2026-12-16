@@ -35,11 +35,19 @@ func (c *LLMClient) buildRequest(ctx context.Context, req LLMStepRequest) ([]byt
 	}
 	var messages []wireObject
 	var system []string
-	var toolMedia []wireObject
+	var pendingMedia []wireObject
+	appendWire := func(entry wireObject) {
+		if req.Protocol == AnthropicMessages && len(messages) > 0 && messages[len(messages)-1]["role"] == entry["role"] {
+			last := messages[len(messages)-1]
+			last["content"] = append(last["content"].([]wireObject), entry["content"].([]wireObject)...)
+		} else {
+			messages = append(messages, entry)
+		}
+	}
 	flushMedia := func() {
-		if len(toolMedia) > 0 {
-			messages = append(messages, wireObject{"role": "user", "content": toolMedia})
-			toolMedia = nil
+		if len(pendingMedia) > 0 {
+			appendWire(wireObject{"role": "user", "content": pendingMedia})
+			pendingMedia = nil
 		}
 	}
 	for i, m := range req.Messages {
@@ -53,19 +61,43 @@ func (c *LLMClient) buildRequest(ctx context.Context, req LLMStepRequest) ([]byt
 			continue
 		}
 		blocks := content[i]
-		if req.Protocol == OpenAIChat && m.Role == "tool" {
-			blocks = nil
-			for _, block := range content[i] {
-				if block["type"] == "text" {
-					blocks = append(blocks, block)
-				} else {
-					toolMedia = append(toolMedia, block)
+		switch {
+		case m.Role == "tool":
+			if req.Protocol == OpenAIChat {
+				blocks = nil
+				for _, block := range content[i] {
+					if block["type"] == "text" {
+						blocks = append(blocks, block)
+					} else {
+						pendingMedia = append(pendingMedia, block)
+					}
+				}
+				if len(blocks) == 0 && len(content[i]) > 0 {
+					blocks = []wireObject{{"type": "text", "text": "See attached tool output."}}
 				}
 			}
-			if len(blocks) == 0 && len(content[i]) > 0 {
-				blocks = []wireObject{{"type": "text", "text": "See attached tool output."}}
+		case m.Role == "assistant":
+			flushMedia()
+			var textBlocks, mediaBlocks []wireObject
+			for _, block := range content[i] {
+				if block["type"] == "text" || block["type"] == "output_text" {
+					textBlocks = append(textBlocks, block)
+				} else {
+					mediaBlocks = append(mediaBlocks, block)
+				}
 			}
-		} else {
+			if len(mediaBlocks) > 0 {
+				blocks = textBlocks
+				if len(blocks) == 0 && len(m.ToolCalls) == 0 {
+					note := wireObject{"type": "text", "text": "See attached file."}
+					if req.Protocol == OpenAIResponses {
+						note = wireObject{"type": "output_text", "text": "See attached file.", "annotations": []any{}}
+					}
+					blocks = []wireObject{note}
+				}
+				pendingMedia = append(pendingMedia, mediaBlocks...)
+			}
+		default:
 			flushMedia()
 		}
 		entries, err := wireMessages(req.Protocol, m, blocks)
@@ -73,12 +105,7 @@ func (c *LLMClient) buildRequest(ctx context.Context, req LLMStepRequest) ([]byt
 			return nil, &PermanentError{err}
 		}
 		for _, entry := range entries {
-			if req.Protocol == AnthropicMessages && len(messages) > 0 && messages[len(messages)-1]["role"] == entry["role"] {
-				last := messages[len(messages)-1]
-				last["content"] = append(last["content"].([]wireObject), entry["content"].([]wireObject)...)
-			} else {
-				messages = append(messages, entry)
-			}
+			appendWire(entry)
 		}
 	}
 	flushMedia()
@@ -141,7 +168,7 @@ func wireMessages(protocol LLMProtocol, m ModelMessage, blocks []wireObject) ([]
 	switch protocol {
 	case OpenAIChat:
 		entry := wireObject{"role": m.Role}
-		if len(m.Parts) == 0 {
+		if len(m.Parts) == 0 || len(blocks) == 0 {
 			entry["content"] = m.Text
 		} else {
 			entry["content"] = blocks

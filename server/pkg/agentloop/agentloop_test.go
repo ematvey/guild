@@ -631,3 +631,117 @@ func TestPersonalMCPCatalogPolicy(t *testing.T) {
 		t.Fatalf("unapproved personal tool call returned %v", err)
 	}
 }
+
+func TestHydrateAssistantAttachmentsAndEncodeAcrossProtocols(t *testing.T) {
+	row := func(seq int64, raw string) ThreadEvent { return ThreadEvent{Seq: seq, Event: json.RawMessage(raw)} }
+	history, err := BuildColdHydrationMessages([]ThreadEvent{
+		row(1, `{"type":"assistant_message","turn":0,"step":0,"blocks":[{"type":"text","text":"Routine report"}],"attachments":[{"id":"att-text","filename":"report.txt","content_type":"text/plain","text_excerpt":"summary line"},{"id":"att-img","filename":"chart.png","content_type":"image/png","size_bytes":4}]}`),
+		row(2, `{"type":"assistant_message","turn":0,"step":0,"attachments":[{"id":"att-img","filename":"chart.png","content_type":"image/png","size_bytes":4}]}`),
+		row(3, `{"type":"user_message","content":"What does the chart show?"}`),
+	})
+	if err != nil {
+		t.Fatalf("hydrate: %v", err)
+	}
+	if len(history) != 2 || history[0].Role != "assistant" || len(history[0].Parts) != 2 {
+		t.Fatalf("expected assistant message with 2 deduplicated attachments, got %+v", history)
+	}
+	if history[0].Parts[0].Attachment.ID != "att-text" || history[0].Parts[1].Attachment.ID != "att-img" {
+		t.Fatalf("unexpected assistant attachment parts: %+v", history[0].Parts)
+	}
+
+	client := NewLLMClient("https://gateway.example.test")
+	client.Hydrate = func(_ context.Context, id string) ([]byte, string, error) {
+		if id == "att-img" {
+			return []byte{1, 2, 3, 4}, "image/png", nil
+		}
+		return nil, "", errors.New("unexpected hydration id " + id)
+	}
+
+	for _, proto := range []LLMProtocol{OpenAIChat, OpenAIResponses, AnthropicMessages} {
+		t.Run(string(proto), func(t *testing.T) {
+			raw, err := client.buildRequest(t.Context(), LLMStepRequest{Model: "test", Protocol: proto, Messages: history})
+			if err != nil {
+				t.Fatalf("buildRequest(%s): %v", proto, err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			listKey := "messages"
+			if proto == OpenAIResponses {
+				listKey = "input"
+			}
+			msgs, _ := payload[listKey].([]any)
+			if len(msgs) < 2 {
+				t.Fatalf("expected encoded messages, got %s", raw)
+			}
+			// Assistant message must contain only text/output_text blocks (never binary image/file blocks).
+			first := msgs[0].(map[string]any)
+			if first["role"] != "assistant" {
+				t.Fatalf("expected first message to be assistant, got %+v", first)
+			}
+			for _, b := range first["content"].([]any) {
+				bt := b.(map[string]any)["type"].(string)
+				if bt != "text" && bt != "output_text" {
+					t.Fatalf("protocol %s placed non-text block %q on assistant message: %s", proto, bt, raw)
+				}
+			}
+			// Hydrated image must still be delivered on a user message, and Anthropic must not emit adjacent user messages.
+			foundImage := false
+			for i, item := range msgs {
+				m := item.(map[string]any)
+				if proto == AnthropicMessages && i > 0 && msgs[i-1].(map[string]any)["role"] == m["role"] {
+					t.Fatalf("anthropic emitted adjacent %v messages: %s", m["role"], raw)
+				}
+				if m["role"] != "user" {
+					continue
+				}
+				blocks, _ := m["content"].([]any)
+				for _, b := range blocks {
+					bt := b.(map[string]any)["type"].(string)
+					if bt == "image_url" || bt == "input_image" || bt == "image" {
+						foundImage = true
+					}
+				}
+			}
+			if !foundImage {
+				t.Fatalf("protocol %s dropped assistant image attachment: %s", proto, raw)
+			}
+		})
+	}
+}
+
+func TestMCPBridgeExecutePreservesLargeOutputForArtifactSpill(t *testing.T) {
+	large := strings.Repeat("x", maxToolResultHistoryBytes+4096)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc struct {
+			ID     json.RawMessage
+			Method string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		var result any
+		switch rpc.Method {
+		case "initialize":
+			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+			return
+		case "tools/call":
+			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: large}}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	bridge := NewMCPBridge(srv.URL, srv.Client(), 0)
+	out, err := bridge.Execute(t.Context(), PreparedToolCall{
+		Route: MCPToolRoute{GatewayName: "docs__dump", RawToolName: "dump", ServerName: "docs"},
+	}, CallerAuth{InternalKey: "key", RunID: "run"}, ToolExecutionOptions{})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(out.Content) != len(large) {
+		t.Fatalf("expected full %d-byte MCP output before artifact spill, got %d bytes", len(large), len(out.Content))
+	}
+}

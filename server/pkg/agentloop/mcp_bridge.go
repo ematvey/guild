@@ -484,7 +484,7 @@ func (b *MCPBridge) Execute(ctx context.Context, call PreparedToolCall, auth Cal
 	if err != nil {
 		return ToolResult{}, classifyMCPError(err)
 	}
-	out := ToolResult{Content: BoundToolResultForHistory(result.Content), IsError: result.IsError}
+	out := ToolResult{Content: result.Content, IsError: result.IsError}
 	if !result.IsError && opts.StageAttachment != nil {
 		for _, block := range result.Blocks {
 			if len(out.Attachments) >= 4 {

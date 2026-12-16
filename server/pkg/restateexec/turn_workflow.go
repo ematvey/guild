@@ -158,7 +158,7 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 			restate.ObjectSend(ctx, chatService, child.chat, "RequestStop").Send(child.turn)
 		}
 	}
-	if in.Ephemeral && result.Sandbox.ActorName != "" {
+	if in.Ephemeral && result.Sandbox.ActorName != "" && w.deps.Sandbox != nil {
 		ref := result.Sandbox
 		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, ref) },
 			restate.WithName("delete-ephemeral-actor"), restate.WithMaxRetryAttempts(1))
@@ -361,16 +361,6 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			return false, nil
 		}
 		if len(llm.ToolCalls) == 0 {
-			if in.Ephemeral {
-				if result.Sandbox.ActorName != "" {
-					ref := result.Sandbox
-					if err := restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, ref) },
-						restate.WithName("delete-ephemeral-actor"), restate.WithMaxRetryAttempts(1)); err != nil {
-						return false, err
-					}
-					result.Sandbox = SandboxRef{}
-				}
-			}
 			commit, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
 			if err != nil {
 				return false, err

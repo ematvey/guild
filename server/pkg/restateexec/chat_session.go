@@ -394,7 +394,11 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	if result.Occupancy.ContextLimit > 0 {
 		state.Occupancy = result.Occupancy
 	}
-	state.Sandbox = result.Sandbox
+	if ephemeral {
+		state.Sandbox = SandboxRef{}
+	} else {
+		state.Sandbox = result.Sandbox
+	}
 	state.ActiveTurnID, state.ActiveInvocationID, state.StoppingTurnID, state.StopReason = "", "", "", ""
 	state.Active, state.Compacting, state.Steers, state.Children = SubmitRequest{}, false, nil, nil
 	if len(state.Queue) > 0 {

@@ -160,6 +160,13 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 			}
 			pending.Role, turn, step = "assistant", event.Turn, event.Step
 			pending.Text = joinMessageText(pending.Text, event.Content)
+			for _, part := range attachmentParts(event.Attachments) {
+				if !slices.ContainsFunc(pending.Parts, func(existing ContentPart) bool {
+					return existing.Attachment != nil && part.Attachment != nil && existing.Attachment.ID == part.Attachment.ID
+				}) {
+					pending.Parts = append(pending.Parts, part)
+				}
+			}
 			for _, block := range event.Blocks {
 				switch block.Type {
 				case "text":
