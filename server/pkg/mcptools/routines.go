@@ -72,7 +72,7 @@ func routineToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "create_routine",
-			Description: "Create a recurring Member-owned Routine with a 5-field cron schedule (or interval such as 'every 30m'). One-time reminders are not supported.",
+			Description: "Create a recurring Member-owned Routine with a 5-field cron schedule (or interval such as 'every 30m'). One-time reminders are not supported. Each run's final assistant response is automatically delivered to the Member's Guild Thread.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"name", "prompt", "schedule"},
@@ -83,7 +83,7 @@ func routineToolDefinitions() []toolDefinition {
 					},
 					"prompt": map[string]any{
 						"type":        "string",
-						"description": "Instructions the Agent executes on each scheduled run.",
+						"description": "Plain-language task instructions the Agent executes on each run. Write only the task itself (what to check, produce, or when to stay silent) with no Guild delivery boilerplate, tool names, or protocol tokens; the runtime injects the current local time, automatic Guild Thread delivery, and silent-run handling automatically. Mention external messaging services (such as Slack or email) only when external delivery is explicitly wanted.",
 					},
 					"schedule": map[string]any{
 						"type":        "string",
@@ -96,7 +96,7 @@ func routineToolDefinitions() []toolDefinition {
 					"delivery": map[string]any{
 						"type":        "string",
 						"enum":        []string{"same_chat", "new_chat", "thread"},
-						"description": "Where each run posts its output: 'same_chat' (default, stored as 'thread', reuses one recurring Thread) or 'new_chat' (starts a fresh Thread per run).",
+						"description": "Where each run automatically delivers its final assistant response: 'same_chat' (default, stored as 'thread', reuses one recurring Thread) or 'new_chat' (creates a fresh Thread when output is posted).",
 					},
 					"delivery_chat_id": map[string]any{
 						"type":        "string",
@@ -111,7 +111,7 @@ func routineToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "update_routine",
-			Description: "Update an existing recurring Routine owned by the authenticated Member (name, prompt, schedule, timezone, delivery, or enabled/paused state).",
+			Description: "Update an existing recurring Routine owned by the authenticated Member (name, prompt, schedule, timezone, delivery, or enabled/paused state). Each run's final assistant response is automatically delivered to the Member's Guild Thread.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"routine_id"},
@@ -126,7 +126,7 @@ func routineToolDefinitions() []toolDefinition {
 					},
 					"prompt": map[string]any{
 						"type":        "string",
-						"description": "Updated instructions executed on each run.",
+						"description": "Updated plain-language task instructions executed on each run. Write only the task itself (what to check, produce, or when to stay silent) with no Guild delivery boilerplate, tool names, or protocol tokens; the runtime injects the current local time, automatic Guild Thread delivery, and silent-run handling automatically. Mention external messaging services (such as Slack or email) only when external delivery is explicitly wanted.",
 					},
 					"schedule": map[string]any{
 						"type":        "string",
@@ -139,7 +139,7 @@ func routineToolDefinitions() []toolDefinition {
 					"delivery": map[string]any{
 						"type":        "string",
 						"enum":        []string{"same_chat", "new_chat", "thread"},
-						"description": "Updated delivery mode ('same_chat' / 'thread' or 'new_chat').",
+						"description": "Updated delivery mode for automatic Guild Thread delivery: 'same_chat' / 'thread' (reuses one recurring Thread) or 'new_chat' (creates a fresh Thread when output is posted).",
 					},
 					"delivery_chat_id": map[string]any{
 						"type":        "string",

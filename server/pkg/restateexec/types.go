@@ -60,6 +60,9 @@ type SubmitRequest struct {
 	Kind                 string                 `json:"kind,omitempty"`
 	ManualTrigger        bool                   `json:"manual_trigger,omitempty"`
 	RoutineID            string                 `json:"routine_id,omitempty"`
+	RoutineName          string                 `json:"routine_name,omitempty"`
+	RoutineTimezone      string                 `json:"routine_timezone,omitempty"`
+	RoutineDelivery      string                 `json:"routine_delivery,omitempty"`
 	DeliveryChatID       string                 `json:"delivery_chat_id,omitempty"`
 	ParentChatID         string                 `json:"parent_chat_id,omitempty"`
 	SubagentID           string                 `json:"subagent_id,omitempty"`
@@ -75,6 +78,8 @@ type SubmitRequest struct {
 	ParentToolPolicy     *agentloop.ToolPolicy  `json:"parent_tool_policy,omitempty"`
 	ChildToolPolicy      *agentloop.ToolPolicy  `json:"child_tool_policy,omitempty"`
 	Depth                int                    `json:"depth,omitempty"`
+	RootTraceID          string                 `json:"root_trace_id,omitempty"`
+	ParentSpanID         string                 `json:"parent_span_id,omitempty"`
 }
 
 type SubagentLimits struct {
@@ -88,6 +93,7 @@ type SubagentLimits struct {
 type TurnInput struct {
 	EgressProfile runtime.EgressProfileConfig `json:"egress_profile"`
 	Number        int                         `json:"number"`
+	Step          int                         `json:"step,omitempty"`
 	SubmitRequest
 	Messages     []agentloop.ModelMessage   `json:"messages"`
 	Occupancy    agentloop.ContextOccupancy `json:"occupancy"`
@@ -156,8 +162,10 @@ type TurnResult struct {
 	Messages   []agentloop.ModelMessage   `json:"messages"`
 	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
 	Sandbox    SandboxRef                 `json:"sandbox"`
-	Usage      agentloop.Usage            `json:"usage"`
-	StartedAt  time.Time                  `json:"started_at,omitempty"`
+	Usage           agentloop.Usage            `json:"usage"`
+	StartedAt       time.Time                  `json:"started_at,omitempty"`
+	ApprovalsOK     int                        `json:"approvals_ok,omitempty"`
+	ApprovalsDenied int                        `json:"approvals_denied,omitempty"`
 }
 
 type CommitResult struct {
@@ -191,12 +199,15 @@ type TurnSettings struct {
 	ApprovalPolicyPrompt string
 	EgressProfile        runtime.EgressProfileConfig
 	Principal            *runtime.PrincipalInfo
+	ProfileID            string
 	ProfileSlug          string
 	SubagentRole         string
 	MaxOutputTokens      int
 	Model                string
 	Protocol             agentloop.LLMProtocol
 	ContextLimit         int64
+	PricePerMTokInUSD    float64
+	PricePerMTokOutUSD   float64
 	SystemPrompt         string
 	Sections             agentloop.PromptSections
 	Tools                []agentloop.ToolDef
@@ -333,6 +344,75 @@ type GuildToolExecutor interface {
 }
 type Telemetry interface {
 	TurnEnded(context.Context, SubmitRequest, TurnResult)
+}
+
+type TraceObserver interface {
+	Traceparent(rootTraceID, spanID string) string
+	ModelStepEnded(context.Context, ModelStepTrace)
+	ToolCallEnded(context.Context, ToolCallTrace)
+}
+
+type ModelStepTrace struct {
+	Turn            SubmitRequest
+	SpanID          string
+	ParentSpanID    string
+	Operation       string
+	Model           string
+	ResponseModel   string
+	RequestMessages []agentloop.ModelMessage
+	SystemPrompt    string
+	Tools           []agentloop.ToolDef
+	ResponseText    string
+	Thinking        string
+	ToolCalls       []agentloop.ToolCall
+	Usage           agentloop.Usage
+	CostUSD         float64
+	Failed          bool
+	Error           string
+	StartedAt       time.Time
+	FinishedAt      time.Time
+}
+
+type ToolCallTrace struct {
+	Turn         SubmitRequest
+	SpanID       string
+	ParentSpanID string
+	Call         agentloop.ToolCall
+	Executor     string
+	Output       agentloop.ToolResult
+	StartedAt    time.Time
+	FinishedAt   time.Time
+}
+
+// RootTraceID returns the logical root trace identifier for a Turn, falling back
+// to the Turn's own MessageID for root turns.
+func RootTraceID(in SubmitRequest) string {
+	if in.RootTraceID != "" {
+		return in.RootTraceID
+	}
+	return in.MessageID
+}
+
+func (d Deps) traceObserver() TraceObserver {
+	if obs, ok := d.Telemetry.(TraceObserver); ok {
+		return obs
+	}
+	return nil
+}
+
+func (d Deps) traceparent(rootID, spanID string) string {
+	if obs := d.traceObserver(); obs != nil {
+		return obs.Traceparent(rootID, spanID)
+	}
+	return ""
+}
+
+func computeModelCostUSD(settings TurnSettings, usage agentloop.Usage) float64 {
+	if settings.PricePerMTokInUSD <= 0 && settings.PricePerMTokOutUSD <= 0 {
+		return 0
+	}
+	return (float64(usage.InputTokens)/1_000_000.0)*settings.PricePerMTokInUSD +
+		(float64(usage.OutputTokens)/1_000_000.0)*settings.PricePerMTokOutUSD
 }
 type PushNotifier interface {
 	OnTurnEnded(context.Context, SubmitRequest, TurnResult)

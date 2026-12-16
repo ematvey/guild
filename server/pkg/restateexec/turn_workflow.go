@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/restatedev/sdk-go"
@@ -218,6 +219,10 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		if settings.Principal != nil {
 			in.Principal = settings.Principal
 		}
+		if settings.ProfileID != "" && (in.ProfileID == nil || *in.ProfileID == "") {
+			profileID := settings.ProfileID
+			in.ProfileID = &profileID
+		}
 		if settings.ProfileSlug != "" {
 			in.ProfileSlug = settings.ProfileSlug
 		}
@@ -387,7 +392,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			for _, tool := range settings.Tools {
 				reserved = append(reserved, tool.Name)
 			}
-			result, err := w.deps.MCP.Discover(rc, auth, settings.Policy, "", reserved...)
+			result, err := w.deps.MCP.Discover(rc, auth, settings.Policy, w.deps.traceparent(RootTraceID(in.SubmitRequest), in.MessageID), reserved...)
 			return result, terminal(err)
 		}, restate.WithName("discover-mcp-tools"), restate.WithMaxRetryAttempts(3))
 		if err != nil {
@@ -419,7 +424,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			}
 		}
 		w.phaseStep(ctx, in, step, "working")
-		llm, err := w.modelStep(ctx, in, settings, catalog, result.Messages, step, "")
+		llm, err := w.modelStep(ctx, in, settings, catalog, result.Messages, result.StartedAt, step, "")
 		if err != nil {
 			return false, err
 		}
@@ -428,7 +433,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactOverflow); err != nil {
 				return false, err
 			}
-			llm, err = w.modelStep(ctx, in, settings, catalog, result.Messages, step, "-overflow-retry")
+			llm, err = w.modelStep(ctx, in, settings, catalog, result.Messages, result.StartedAt, step, "-overflow-retry")
 			if err != nil {
 				return false, err
 			}
@@ -493,17 +498,59 @@ func addUsage(total *agentloop.Usage, u agentloop.Usage) {
 	total.OutputTokens += u.OutputTokens
 	total.ReasoningTokens += u.ReasoningTokens
 	total.CachedTokens += u.CachedTokens
+	total.CacheWriteTokens += u.CacheWriteTokens
 	total.TotalTokens += u.TotalTokens
 	if u.Model != "" {
 		total.Model = u.Model
 	}
 }
 
-func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, step int, suffix string) (modelStep, error) {
+func buildRoutineGuidance(in SubmitRequest, startedAt time.Time) string {
+	tz := strings.TrimSpace(in.RoutineTimezone)
+	loc := time.UTC
+	if tz != "" {
+		if loaded, err := time.LoadLocation(tz); err == nil {
+			loc = loaded
+		} else {
+			tz = "UTC"
+		}
+	} else {
+		tz = "UTC"
+	}
+	delivery := strings.TrimSpace(in.RoutineDelivery)
+	if delivery == "" {
+		delivery = "thread"
+	}
+
+	var b strings.Builder
+	b.WriteString("## Routine execution\n")
+	if name := strings.TrimSpace(in.RoutineName); name != "" {
+		fmt.Fprintf(&b, "- Routine: %s\n", name)
+	}
+	fmt.Fprintf(&b, "- Delivery mode: %s\n", delivery)
+	if !startedAt.IsZero() {
+		localTime := startedAt.In(loc)
+		zone, _ := localTime.Zone()
+		timeLabel := localTime.Format("Monday, 2006-01-02 15:04 MST")
+		if zone != tz {
+			timeLabel = fmt.Sprintf("%s (%s)", timeLabel, tz)
+		}
+		fmt.Fprintf(&b, "- Current local time: %s\n", timeLabel)
+	} else {
+		fmt.Fprintf(&b, "- Timezone: %s\n", tz)
+	}
+	b.WriteString("- Delivery rule: Your final assistant response is automatically delivered to the user's Guild thread. Do not send messages via external messaging services (such as Slack or email) unless the task explicitly names that service and destination. If the task indicates staying silent or there is nothing to report, reply with exactly `NO_REPLY` and nothing else so no message or notification is sent.")
+	return b.String()
+}
+
+func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
 	sections := settings.Sections
 	sections.DeferredTools = catalog.DeferredCatalogPrompt()
 	if w.deps.Sandbox != nil {
 		sections.SandboxGuidance = "You have an isolated sandbox workspace at `/data/workspace`. Use the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `stage_attachment`, `upload_file`) to work with files there. Call `upload_file` with a workspace-relative path to attach a generated file to your reply."
+	}
+	if in.Kind == "routine" {
+		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
 	}
 	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
 	if prompt != "" {
@@ -520,7 +567,18 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		return !settings.Policy.Allows(localMCPServer(tool.Name), tool.Name)
 	})
 	tools = append(tools, catalog.ToolDefs()...)
-	req := agentloop.LLMStepRequest{ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Model: settings.Model, Protocol: settings.Protocol, Messages: messages, Tools: tools, MaxOutputTokens: settings.MaxOutputTokens}
+	llmSpanID := eventID(in.MessageID, step, "llm"+suffix)
+	req := agentloop.LLMStepRequest{
+		ChatID:          in.ChatID,
+		TurnID:          in.MessageID,
+		Step:            step,
+		Model:           settings.Model,
+		Protocol:        settings.Protocol,
+		Messages:        messages,
+		Tools:           tools,
+		MaxOutputTokens: settings.MaxOutputTokens,
+		Traceparent:     w.deps.traceparent(RootTraceID(in.SubmitRequest), llmSpanID),
+	}
 	return restate.Run(ctx, func(rc restate.RunContext) (modelStep, error) {
 		bounded, cancel := context.WithTimeout(rc, 5*time.Minute)
 		defer cancel()
@@ -536,8 +594,47 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		if err != nil {
 			return modelStep{}, err
 		}
+		started := time.Now().UTC()
 		result, err := w.deps.llm(in.SubmitRequest).Step(bounded, req, auth, batch, stop)
-		return modelStep{LLMStepResult: result, CompletedAt: time.Now().UTC()}, terminal(err)
+		finished := time.Now().UTC()
+		if obs := w.deps.traceObserver(); obs != nil {
+			errMsg := ""
+			failed := err != nil || result.Interrupted || result.Truncated || result.Overflow
+			if err != nil {
+				errMsg = err.Error()
+			} else if result.Interrupted {
+				errMsg = "interrupted"
+			} else if result.Truncated {
+				errMsg = "output_truncated"
+			} else if result.Overflow {
+				errMsg = "context_overflow"
+			}
+			respModel := result.Model
+			if respModel == "" {
+				respModel = result.Usage.Model
+			}
+			obs.ModelStepEnded(rc, ModelStepTrace{
+				Turn:            in.SubmitRequest,
+				SpanID:          llmSpanID,
+				ParentSpanID:    in.MessageID,
+				Operation:       "chat",
+				Model:           settings.Model,
+				ResponseModel:   respModel,
+				RequestMessages: messages,
+				SystemPrompt:    prompt,
+				Tools:           tools,
+				ResponseText:    result.Text,
+				Thinking:        result.Thinking,
+				ToolCalls:       result.ToolCalls,
+				Usage:           result.Usage,
+				CostUSD:         computeModelCostUSD(settings, result.Usage),
+				Failed:          failed,
+				Error:           errMsg,
+				StartedAt:       started,
+				FinishedAt:      finished,
+			})
+		}
+		return modelStep{LLMStepResult: result, CompletedAt: finished}, terminal(err)
 	}, restate.WithName(fmt.Sprintf("llm-step-%d%s", step, suffix)), restate.WithMaxRetryAttempts(3))
 }
 

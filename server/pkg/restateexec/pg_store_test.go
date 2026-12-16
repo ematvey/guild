@@ -358,6 +358,9 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	t.Run("compaction state and transactional notify", func(t *testing.T) {
 		testPGStoreCompactionStateAndTransactionalNotify(t, pool)
 	})
+	t.Run("step-scoped subagents and routine delivery", func(t *testing.T) {
+		testPGStoreStepScopedSubagentsAndRoutineDelivery(t, pool)
+	})
 }
 
 type approvalTestTools struct{ testGuildTools }
@@ -919,4 +922,160 @@ func testPGStoreCompactionStateAndTransactionalNotify(t *testing.T, pool *pgxpoo
 	_, err = pool.Exec(ctx, `UPDATE chats SET archived_at=NULL, deleted_at=now() WHERE id=$1`, chat)
 	require.NoError(t, err)
 	require.False(t, adapter.CompactionAvailable(ctx, chat))
+}
+
+func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpool.Pool) {
+	ctx := t.Context()
+	store := NewPGStore(pool)
+
+	orgID := crypto.UUIDv7()
+	user := crypto.UUIDv7()
+	projectID := crypto.UUIDv7()
+	chat := crypto.UUIDv7()
+	parentTurnID := crypto.UUIDv7()
+
+	_, err := pool.Exec(ctx, `INSERT INTO orgs(id,name) VALUES($1,'Routine And Subagent Org')`, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'dana@example.com','fixture','member')`, user, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO machines(machine_id,org_id,user_id,label) VALUES('mach-routine',$1,$2,'Workstation')`, orgID, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO projects(id,org_id,user_id,name,folder,machine_id) VALUES($1,$2,$3,'Project Alpha','/workspace','mach-routine')`, projectID, orgID, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,project_id) VALUES($1,$2,$3,$4)`, chat, orgID, user, projectID)
+	require.NoError(t, err)
+
+	harnesses, err := store.Runtime.EnsureBuiltinHarnesses(ctx, &orgID, []runtime.HarnessRow{{
+		Slug: "general", Label: "General", ImageRef: "example.test/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		DefaultCPUMillicores: 500, DefaultMemoryBytes: 512 << 20, WakeupProbePort: 8081, WakeupProbePath: "/healthz", SnapshotFidelity: "volumes",
+	}})
+	require.NoError(t, err)
+	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID: orgID, Slug: "general", Label: "General", HarnessID: harnesses[0].ID, ModelRoute: "fixture-model",
+		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true,
+		SubagentPolicy: runtime.SubagentPolicy{Enabled: true, MaxDepth: 2, MaxConcurrent: 4, MaxTotalPerTurn: 10},
+	})
+	require.NoError(t, err)
+
+	// 1. ReserveChild step-scoping: same parent.MessageID + same call.ID at Step 1 vs Step 2
+	// creates two distinct subagent runs, while replaying Step 1 deduplicates to the first run.
+	parentBase := SubmitRequest{MessageID: parentTurnID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &profile.ID, Kind: "user_message", Text: "delegate"}
+	_, err = store.Admit(ctx, parentBase)
+	require.NoError(t, err)
+	require.NoError(t, store.SetRunning(ctx, parentBase, "runtime:"+parentTurnID))
+	call := agentloop.ToolCall{ID: "call_1", Arguments: `{"prompt":"check step","mode":"sync"}`}
+
+	step1Parent := TurnInput{SubmitRequest: parentBase, Step: 1}
+	step2Parent := TurnInput{SubmitRequest: parentBase, Step: 2}
+
+	child1, _, err := store.ReserveChild(ctx, step1Parent, call, crypto.UUIDv7())
+	require.NoError(t, err)
+	child2, _, err := store.ReserveChild(ctx, step2Parent, call, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.NotEqual(t, child1.SubagentID, child2.SubagentID, "Step 1 and Step 2 with same call.ID must create distinct subagent runs")
+	require.NotEqual(t, child1.ChatID, child2.ChatID)
+
+	replay1, _, err := store.ReserveChild(ctx, step1Parent, call, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.Equal(t, child1.SubagentID, replay1.SubagentID, "replaying Step 1 with same call.ID must deduplicate to first run")
+	require.Equal(t, child1.ChatID, replay1.ChatID)
+
+	var reqID1, reqID2 string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT request_id FROM subagent_runs WHERE id=$1`, child1.SubagentID).Scan(&reqID1))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT request_id FROM subagent_runs WHERE id=$1`, child2.SubagentID).Scan(&reqID2))
+	require.Equal(t, "step:1:call_1", reqID1)
+	require.Equal(t, "step:2:call_1", reqID2)
+
+	// 2. BeginRoutine project inheritance from active project-bound delivery thread, preserved on retry.
+	threadRoutineID := crypto.UUIDv7()
+	const routinePrompt = "Check open build failures"
+	_, err = pool.Exec(ctx, `INSERT INTO agent_routines(id,org_id,owner_user_id,created_by_user_id,delivery_chat_id,profile_id,name,kind,schedule,timezone,prompt,delivery)
+		VALUES($1,$2,$3,$3,$4,$5,'Build Watch','cron','0 9 * * *','Asia/Dubai',$6,'thread')`,
+		threadRoutineID, orgID, user, chat, profile.ID, routinePrompt)
+	require.NoError(t, err)
+
+	occ1 := RoutineInput{RoutineID: threadRoutineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC()}
+	turn1, err := store.BeginRoutine(ctx, occ1, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.NotNil(t, turn1.ProjectID)
+	require.Equal(t, projectID, *turn1.ProjectID)
+	require.Equal(t, chat, turn1.DeliveryChatID)
+	require.Equal(t, "Build Watch", turn1.RoutineName)
+	require.Equal(t, "Asia/Dubai", turn1.RoutineTimezone)
+	require.Equal(t, "thread", turn1.RoutineDelivery)
+	require.Equal(t, routinePrompt, turn1.Text)
+
+	var runChatProject, runChatParent string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(project_id::text,''), COALESCE(parent_chat_id::text,'') FROM chats WHERE id=$1`, turn1.ChatID).Scan(&runChatProject, &runChatParent))
+	require.Equal(t, projectID, runChatProject)
+	require.Equal(t, chat, runChatParent)
+
+	// Retry BeginRoutine on the same occurrence preserves project_id and delivery_chat_id.
+	turn1Retry, err := store.BeginRoutine(ctx, occ1, turn1.MessageID)
+	require.NoError(t, err)
+	require.NotNil(t, turn1Retry.ProjectID)
+	require.Equal(t, projectID, *turn1Retry.ProjectID)
+	require.Equal(t, chat, turn1Retry.DeliveryChatID)
+	require.Equal(t, "Build Watch", turn1Retry.RoutineName)
+	require.Equal(t, "Asia/Dubai", turn1Retry.RoutineTimezone)
+	require.Equal(t, "thread", turn1Retry.RoutineDelivery)
+
+	// 3. FinishRoutine NO_REPLY suppression on thread-mode routine: no message posted, deliveredChat == "".
+	delivered, err := store.FinishRoutine(ctx, occ1, TurnResult{TurnID: turn1.MessageID, Status: "completed", Text: "NO_REPLY"})
+	require.NoError(t, err)
+	require.Empty(t, delivered)
+	var eventCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, chat).Scan(&eventCount))
+	require.Equal(t, 0, eventCount)
+
+	// Backtick-wrapped lowercase no_reply is also suppressed.
+	occ2 := RoutineInput{RoutineID: threadRoutineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC().Add(time.Minute)}
+	turn2, err := store.BeginRoutine(ctx, occ2, crypto.UUIDv7())
+	require.NoError(t, err)
+	delivered, err = store.FinishRoutine(ctx, occ2, TurnResult{TurnID: turn2.MessageID, Status: "completed", Text: "  `no_reply`\n"})
+	require.NoError(t, err)
+	require.Empty(t, delivered)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, chat).Scan(&eventCount))
+	require.Equal(t, 0, eventCount)
+
+	// 4. FinishRoutine NO_REPLY suppression on new_chat routine: no delivery chat created, deliveredChat == "".
+	newChatRoutineID := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO agent_routines(id,org_id,owner_user_id,created_by_user_id,profile_id,name,kind,schedule,timezone,prompt,delivery)
+		VALUES($1,$2,$3,$3,$4,'Alert Watch','cron','*/15 * * * *','UTC','Check alerts','new_chat')`,
+		newChatRoutineID, orgID, user, profile.ID)
+	require.NoError(t, err)
+
+	var nonInternalBefore int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM chats WHERE org_id=$1 AND user_id=$2 AND NOT internal`, orgID, user).Scan(&nonInternalBefore))
+
+	silentNewOcc := RoutineInput{RoutineID: newChatRoutineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC()}
+	silentNewTurn, err := store.BeginRoutine(ctx, silentNewOcc, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.Equal(t, "new_chat", silentNewTurn.RoutineDelivery)
+	require.Empty(t, silentNewTurn.DeliveryChatID)
+
+	delivered, err = store.FinishRoutine(ctx, silentNewOcc, TurnResult{TurnID: silentNewTurn.MessageID, Status: "completed", Text: "NO_REPLY"})
+	require.NoError(t, err)
+	require.Empty(t, delivered)
+	var nonInternalAfter int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM chats WHERE org_id=$1 AND user_id=$2 AND NOT internal`, orgID, user).Scan(&nonInternalAfter))
+	require.Equal(t, nonInternalBefore, nonInternalAfter, "silent new_chat run must not create a delivery thread")
+
+	// Non-silent new_chat run creates a delivery thread, posts one message, and retry returns the same deliveredChat.
+	alertOcc := RoutineInput{RoutineID: newChatRoutineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC().Add(15 * time.Minute)}
+	alertTurn, err := store.BeginRoutine(ctx, alertOcc, crypto.UUIDv7())
+	require.NoError(t, err)
+	delivered, err = store.FinishRoutine(ctx, alertOcc, TurnResult{TurnID: alertTurn.MessageID, Status: "completed", Text: "Alert: latency high"})
+	require.NoError(t, err)
+	require.NotEmpty(t, delivered)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM chats WHERE org_id=$1 AND user_id=$2 AND NOT internal`, orgID, user).Scan(&nonInternalAfter))
+	require.Equal(t, nonInternalBefore+1, nonInternalAfter)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='assistant_message'`, delivered).Scan(&eventCount))
+	require.Equal(t, 1, eventCount)
+
+	retryDelivered, err := store.FinishRoutine(ctx, alertOcc, TurnResult{TurnID: alertTurn.MessageID, Status: "completed", Text: "Alert: latency high"})
+	require.NoError(t, err)
+	require.Equal(t, delivered, retryDelivered)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='assistant_message'`, delivered).Scan(&eventCount))
+	require.Equal(t, 1, eventCount)
 }

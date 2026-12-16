@@ -873,6 +873,18 @@ func TestAssembleSystemPromptIncludesSandboxGuidance(t *testing.T) {
 	}
 }
 
+func TestAssembleSystemPromptIncludesRoutineGuidance(t *testing.T) {
+	guidance := "## Routine execution\n- Routine: Daily Digest\n- Delivery rule: Reply with `NO_REPLY` when there is nothing to report."
+	got := AssembleSystemPrompt("base", PromptSections{RoutineGuidance: guidance})
+	if !strings.Contains(got, guidance) {
+		t.Fatalf("missing routine guidance: %s", got)
+	}
+	withToken := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", PromptSections{RoutineGuidance: guidance})
+	if withToken != "before\n\n"+guidance+"\n\nafter" {
+		t.Fatalf("unexpected token assembly: %s", withToken)
+	}
+}
+
 func TestBatchingLivePublisherCurrentSnapshot(t *testing.T) {
 	var mu sync.Mutex
 	var frames []LiveChunk
@@ -959,5 +971,50 @@ func TestBatchingLivePublisherCurrentSnapshot(t *testing.T) {
 	finalSnap := batch.CurrentSnapshot()
 	if finalSnap.Content != "hello world!" || finalSnap.Thinking != "plan more" || finalSnap.Seq != newFrames[0].Seq {
 		t.Fatalf("unexpected final snapshot: %+v", finalSnap)
+	}
+}
+
+func TestTraceparentPropagationInJudgeCompactionAndPersonalMCP(t *testing.T) {
+	const judgeTP = "00-11111111111111111111111111111111-2222222222222222-01"
+	const compactTP = "00-33333333333333333333333333333333-4444444444444444-01"
+	const personalTP = "00-55555555555555555555555555555555-6666666666666666-01"
+
+	var gotJudgeTP, gotCompactTP string
+	verdict, err := JudgeToolApproval(t.Context(), func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		gotJudgeTP = step.Traceparent
+		return LLMStepResult{Text: `{"approve":true,"reason":"safe read"}`, FinishReason: "stop"}, nil
+	}, LLMStepRequest{Model: "judge-model", Traceparent: judgeTP}, "docs_read", `{"id":"1"}`, "")
+	if err != nil || verdict == nil || !verdict.Approve || gotJudgeTP != judgeTP {
+		t.Fatalf("unexpected judge result/traceparent: verdict=%+v err=%v tp=%q", verdict, err, gotJudgeTP)
+	}
+
+	compacted, err := Compact(t.Context(), CompactionRequest{
+		Mode:    CompactManual,
+		History: []ModelMessage{{Role: "user", Text: "hello"}, {Role: "assistant", Text: "world"}},
+		Step:    LLMStepRequest{Model: "compact-model", Traceparent: compactTP},
+	}, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		gotCompactTP = step.Traceparent
+		return LLMStepResult{Text: "summary", FinishReason: "stop", Model: "compact-model"}, nil
+	})
+	if err != nil || !compacted.Compacted || gotCompactTP != compactTP {
+		t.Fatalf("unexpected compact result/traceparent: res=%+v err=%v tp=%q", compacted, err, gotCompactTP)
+	}
+
+	var gotPersonalTP string
+	personalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPersonalTP = r.Header.Get("Traceparent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}`)
+	}))
+	defer personalSrv.Close()
+
+	bridge := NewMCPBridge("http://127.0.0.1:1", nil, 0).WithPersonalMCP(personalSrv.URL, "secret")
+	res, err := bridge.Execute(t.Context(), PreparedToolCall{
+		Route: MCPToolRoute{Personal: true, ExposedName: "notes", GatewayName: "notes", ServerName: "personal"},
+	}, CallerAuth{CallerIdentity: gateway.CallerIdentity{OrgID: "org-1", UserID: "user-1", ChatID: "chat-1"}, RunID: "run-1"}, ToolExecutionOptions{
+		Traceparent: personalTP,
+	})
+	if err != nil || res.Content != "ok" || gotPersonalTP != personalTP {
+		t.Fatalf("unexpected personal MCP result/traceparent: res=%+v err=%v tp=%q", res, err, gotPersonalTP)
 	}
 }

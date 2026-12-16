@@ -36,6 +36,7 @@ import (
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
+	"guild.dev/server/pkg/telemetry"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -1670,4 +1671,447 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 	contents, err = os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "start\nCHUNK\nNEXT\n", string(contents))
+}
+
+type spyTraceTelemetry struct {
+	mu     sync.Mutex
+	turns  []PostTurnInput
+	models []ModelStepTrace
+	tools  []ToolCallTrace
+}
+
+func (s *spyTraceTelemetry) TurnEnded(_ context.Context, in SubmitRequest, res TurnResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turns = append(s.turns, PostTurnInput{Turn: in, Result: res})
+}
+
+func (s *spyTraceTelemetry) Traceparent(rootTraceID, spanID string) string {
+	return telemetry.Traceparent(rootTraceID, spanID)
+}
+
+func (s *spyTraceTelemetry) ModelStepEnded(_ context.Context, trace ModelStepTrace) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.models = append(s.models, trace)
+}
+
+func (s *spyTraceTelemetry) ToolCallEnded(_ context.Context, trace ToolCallTrace) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tools = append(s.tools, trace)
+}
+
+func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
+	store := &hardeningStore{testStore: *newTestStore()}
+	store.settingsFn = func(in SubmitRequest) TurnSettings {
+		return TurnSettings{
+			Model:              "example-model",
+			Protocol:           agentloop.OpenAIChat,
+			ContextLimit:       4096,
+			ProfileID:          "prof-trace",
+			ProfileSlug:        "general",
+			PricePerMTokInUSD:  2.0,
+			PricePerMTokOutUSD: 6.0,
+			Tools: append(slices.Clone(subagentTools),
+				toolDefinition("app_call_function", "Call an App function", `{"type":"object"}`),
+			),
+		}
+	}
+
+	var hdrMu sync.Mutex
+	llmTraceparents := map[string]string{}
+	var mcpCallTraceparent string
+	var compactTraceparent string
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		tp := r.Header.Get("Traceparent")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/mcp"):
+			var rpc struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			_ = json.Unmarshal(body, &rpc)
+			if len(rpc.ID) == 0 {
+				rpc.ID = json.RawMessage("1")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch rpc.Method {
+			case "initialize":
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}`, rpc.ID, mcp.ProtocolVersion)
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+				return
+			case "tools/list":
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"docs__read","description":"Read docs","inputSchema":{"type":"object","properties":{"id":{"type":"string"}}},"annotations":{"guildIntegration":"docs","guildTool":"read"}}]}}`, rpc.ID)
+			case "tools/call":
+				hdrMu.Lock()
+				mcpCallTraceparent = tp
+				hdrMu.Unlock()
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"doc body"}]}}`, rpc.ID)
+			default:
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{}}`, rpc.ID)
+			}
+		case r.URL.Path == "/v1/chat/completions":
+			bodyStr := string(body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			switch {
+			case strings.Contains(bodyStr, "Evaluate one proposed tool call"):
+				hdrMu.Lock()
+				llmTraceparents["judge"] = tp
+				hdrMu.Unlock()
+				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"judge-model","choices":[{"delta":{"content":"{\"approve\":true,\"reason\":\"safe read\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`)
+			case strings.Contains(bodyStr, "Summarize the following conversation history"):
+				hdrMu.Lock()
+				compactTraceparent = tp
+				hdrMu.Unlock()
+				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"example-model","choices":[{"delta":{"content":"Compacted trace summary"},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":20}}`)
+			case strings.Contains(bodyStr, `"content":"child"`):
+				hdrMu.Lock()
+				llmTraceparents["child"] = tp
+				hdrMu.Unlock()
+				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"example-model","choices":[{"delta":{"content":"child done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":60,"completion_tokens":15}}`)
+			case strings.Contains(bodyStr, "doc body") && strings.Contains(bodyStr, "child done") && strings.Contains(bodyStr, "executed:app_call_function"):
+				hdrMu.Lock()
+				llmTraceparents["root-step-2"] = tp
+				hdrMu.Unlock()
+				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"example-model","choices":[{"delta":{"content":"all finished"},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":30}}`)
+			default:
+				hdrMu.Lock()
+				llmTraceparents["root-step-1"] = tp
+				hdrMu.Unlock()
+				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"example-model","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-app","function":{"name":"app_call_function","arguments":"{\"fn\":\"ping\"}"}},{"index":1,"id":"call-mcp","function":{"name":"docs__read","arguments":"{\"id\":\"42\"}"}},{"index":2,"id":"call-sub","function":{"name":"spawn_subagent","arguments":"{\"prompt\":\"child\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":25}}`)
+			}
+		default:
+			t.Errorf("unexpected gateway path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gateway.Close()
+
+	spy := &spyTraceTelemetry{}
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{
+		Store:              store,
+		Subagents:          testChildren{},
+		GuildTools:         alwaysAskGuildTools{req: ToolApprovalRequirement{Required: true, AlwaysAsk: false}},
+		LLM:                agentloop.NewLLMClient(gateway.URL),
+		MCP:                agentloop.NewMCPBridge(gateway.URL, nil, 0),
+		ApprovalJudgeModel: "judge-model",
+		Telemetry:          spy,
+	}, Config{MaxSteps: 4, StopGrace: 300 * time.Millisecond, InteractionTimeout: 5 * time.Second}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
+		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
+		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}),
+		restatetest.DisableRestateLogs)
+
+	client := NewIngressClient(fmt.Sprintf("http://127.0.0.1:%d", env.IngressPort()))
+	client.client = env.Ingress()
+
+	const rootTurnID = "trace-root-turn"
+	const childTurnID = "trace-root-turn-call-sub"
+	_, err := client.Submit(t.Context(), "trace-chat", SubmitRequest{
+		MessageID: rootTurnID,
+		OrgID:     "org-1",
+		UserID:    "user-1",
+		Text:      "Run traced turn",
+	})
+	require.NoError(t, err)
+
+	var rootRes TurnResult
+	require.Eventually(t, func() bool {
+		out, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), turnService, rootTurnID).Attach(t.Context())
+		if err != nil {
+			return false
+		}
+		rootRes = out
+		return true
+	}, 10*time.Second, 25*time.Millisecond)
+	require.Equal(t, "completed", rootRes.Status)
+	require.Equal(t, "all finished", rootRes.Text)
+	require.Equal(t, 1, rootRes.ApprovalsOK)
+	require.Equal(t, 0, rootRes.ApprovalsDenied)
+
+	// Wait for post-turn hooks on both child and root turns.
+	require.Eventually(t, func() bool {
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		return len(spy.turns) >= 2
+	}, 5*time.Second, 25*time.Millisecond)
+
+	// Verify W3C Traceparent headers on LLM step 1, judge, MCP tool, child LLM, and LLM step 2.
+	appToolSpanID := eventID(rootTurnID, 1, "call-app", "tool")
+	judgeSpanID := eventID(rootTurnID, 1, "call-app", "judge")
+	mcpToolSpanID := eventID(rootTurnID, 1, "call-mcp", "tool")
+	subToolSpanID := eventID(rootTurnID, 1, "call-sub", "tool")
+	hdrMu.Lock()
+	require.Equal(t, telemetry.Traceparent(rootTurnID, eventID(rootTurnID, 1, "llm")), llmTraceparents["root-step-1"])
+	require.Equal(t, telemetry.Traceparent(rootTurnID, judgeSpanID), llmTraceparents["judge"])
+	require.Equal(t, telemetry.Traceparent(rootTurnID, mcpToolSpanID), mcpCallTraceparent)
+	require.Equal(t, telemetry.Traceparent(rootTurnID, eventID(childTurnID, 1, "llm")), llmTraceparents["child"])
+	require.Equal(t, telemetry.Traceparent(rootTurnID, eventID(rootTurnID, 2, "llm")), llmTraceparents["root-step-2"])
+	hdrMu.Unlock()
+
+	// Verify all recorded spans form ONE connected tree under rootTurnID.
+	spy.mu.Lock()
+	turnsByID := map[string]PostTurnInput{}
+	for _, tr := range spy.turns {
+		turnsByID[tr.Turn.MessageID] = tr
+	}
+	models := slices.Clone(spy.models)
+	tools := slices.Clone(spy.tools)
+	spy.mu.Unlock()
+
+	rootPost, ok := turnsByID[rootTurnID]
+	require.True(t, ok)
+	require.Equal(t, "prof-trace", *rootPost.Turn.ProfileID)
+	require.Equal(t, "general", rootPost.Turn.ProfileSlug)
+	require.Equal(t, 1, rootPost.Result.ApprovalsOK)
+	require.Empty(t, rootPost.Turn.ParentSpanID)
+
+	childPost, ok := turnsByID[childTurnID]
+	require.True(t, ok)
+	require.Equal(t, rootTurnID, childPost.Turn.RootTraceID)
+	require.Equal(t, subToolSpanID, childPost.Turn.ParentSpanID)
+
+	spanParent := map[string]string{
+		rootTurnID:  "",
+		childTurnID: childPost.Turn.ParentSpanID,
+	}
+	for _, m := range models {
+		require.Equal(t, rootTurnID, RootTraceID(m.Turn))
+		require.Equal(t, "chat", m.Operation)
+		spanParent[m.SpanID] = m.ParentSpanID
+		if m.SpanID == eventID(rootTurnID, 1, "llm") {
+			require.Greater(t, m.CostUSD, 0.0)
+		}
+		if m.SpanID == judgeSpanID {
+			require.Equal(t, appToolSpanID, m.ParentSpanID)
+		}
+	}
+	for _, tc := range tools {
+		require.Equal(t, rootTurnID, RootTraceID(tc.Turn))
+		require.Equal(t, rootTurnID, tc.ParentSpanID)
+		spanParent[tc.SpanID] = tc.ParentSpanID
+		if tc.Call.ID == "call-app" {
+			require.Equal(t, "server", tc.Executor)
+		}
+		if tc.Call.ID == "call-mcp" {
+			require.Equal(t, "mcp", tc.Executor)
+		}
+		if tc.Call.ID == "call-sub" {
+			require.Equal(t, "subagent", tc.Executor)
+		}
+	}
+	for id, parent := range spanParent {
+		if id == rootTurnID {
+			require.Empty(t, parent)
+			continue
+		}
+		_, exists := spanParent[parent]
+		require.True(t, exists, "span %s references missing parent %s", id, parent)
+	}
+
+	// Now verify manual compaction propagates Traceparent and emits chat + turn spans.
+	const compactID = "compact-trace-1"
+	cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "trace-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: compactID})
+	require.NoError(t, err)
+	require.Equal(t, compactID, cmd.ID)
+	compRes, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, compactID).Attach(t.Context())
+	require.NoError(t, err)
+	require.True(t, compRes.Compacted)
+
+	compactSpanID := eventID(compactID, "compact-llm")
+	hdrMu.Lock()
+	require.Equal(t, telemetry.Traceparent(compactID, compactSpanID), compactTraceparent)
+	hdrMu.Unlock()
+
+	spy.mu.Lock()
+	hasCompactModel := slices.ContainsFunc(spy.models, func(m ModelStepTrace) bool {
+		return m.SpanID == compactSpanID && m.ParentSpanID == compactID && m.Operation == "chat"
+	})
+	hasCompactTurn := slices.ContainsFunc(spy.turns, func(tr PostTurnInput) bool {
+		return tr.Turn.MessageID == compactID && tr.Result.Text == "Compacted trace summary"
+	})
+	spy.mu.Unlock()
+	require.True(t, hasCompactModel, "expected compaction chat span")
+	require.True(t, hasCompactTurn, "expected compaction turn span")
+}
+
+func TestBuildRoutineGuidanceAndPromptAssembly(t *testing.T) {
+	startedAt := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
+
+	guidance := buildRoutineGuidance(SubmitRequest{
+		Kind:            "routine",
+		RoutineName:     "Morning Digest",
+		RoutineTimezone: "Asia/Dubai",
+		RoutineDelivery: "thread",
+	}, startedAt)
+	prompt := agentloop.AssembleSystemPrompt("Base system prompt.", agentloop.PromptSections{
+		RoutineGuidance: guidance,
+	})
+	require.Contains(t, prompt, "Base system prompt.")
+	require.Contains(t, prompt, "## Routine execution")
+	require.Contains(t, prompt, "Routine: Morning Digest")
+	require.Contains(t, prompt, "Delivery mode: thread")
+	require.Contains(t, prompt, "Thursday, 2026-12-17 09:00 +04 (Asia/Dubai)")
+	require.Contains(t, prompt, "automatically delivered to the user's Guild thread")
+	require.Contains(t, prompt, "NO_REPLY")
+
+	fallback := buildRoutineGuidance(SubmitRequest{
+		Kind:            "routine",
+		RoutineName:     "Alert Watch",
+		RoutineTimezone: "Invalid/Zone",
+		RoutineDelivery: "new_chat",
+	}, startedAt)
+	require.Contains(t, fallback, "Delivery mode: new_chat")
+	require.Contains(t, fallback, "Thursday, 2026-12-17 05:00 UTC")
+	require.NotContains(t, fallback, "Invalid/Zone")
+}
+
+type spyPushNotifier struct {
+	mu    sync.Mutex
+	calls []PostTurnInput
+}
+
+func (s *spyPushNotifier) OnTurnEnded(_ context.Context, in SubmitRequest, res TurnResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, PostTurnInput{Turn: in, Result: res})
+}
+
+type routinePreambleStore struct {
+	deliveryChat string
+	prompt       string
+	mu           sync.Mutex
+	outcomes     map[string]TurnResult
+}
+
+func (s *routinePreambleStore) UpdateSchedule(context.Context, string, time.Time, bool) error {
+	return nil
+}
+
+func (s *routinePreambleStore) BeginRoutine(_ context.Context, in RoutineInput, id string) (SubmitRequest, error) {
+	return SubmitRequest{
+		ChatID:          "run-" + in.OccurrenceID,
+		DeliveryChatID:  s.deliveryChat,
+		MessageID:       id,
+		Kind:            "routine",
+		RoutineID:       in.RoutineID,
+		RoutineName:     "Alert Watch",
+		RoutineTimezone: "Asia/Dubai",
+		RoutineDelivery: "thread",
+		Text:            s.prompt,
+		Unattended:      true,
+		Ephemeral:       true,
+	}, nil
+}
+
+func (s *routinePreambleStore) FinishRoutine(_ context.Context, in RoutineInput, out TurnResult) (string, error) {
+	s.mu.Lock()
+	s.outcomes[in.OccurrenceID] = out
+	s.mu.Unlock()
+	if out.Status == "completed" && isSilentRoutineReply(out.Text) {
+		return "", nil
+	}
+	return s.deliveryChat, nil
+}
+
+func (s *routinePreambleStore) ActiveRoutines(context.Context) ([]routines.Routine, error) {
+	return nil, nil
+}
+
+func TestRoutineRunWorkflowPreambleAndSilentPushGate(t *testing.T) {
+	store := newTestStore()
+	push := &spyPushNotifier{}
+	const rawPrompt = "Check service health and stay silent if everything is healthy."
+	routineStore := &routinePreambleStore{
+		deliveryChat: "delivery-chat-1",
+		prompt:       rawPrompt,
+		outcomes:     map[string]TurnResult{},
+	}
+
+	var reqMu sync.Mutex
+	var capturedSystem []string
+	var capturedUser []string
+	var replyText atomic.Value
+	replyText.Store("NO_REPLY")
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(body, &req)
+		reqMu.Lock()
+		for _, m := range req.Messages {
+			switch m.Role {
+			case "system":
+				capturedSystem = append(capturedSystem, m.Content)
+			case "user":
+				capturedUser = append(capturedUser, m.Content)
+			}
+		}
+		reqMu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		delta, _ := json.Marshal(replyText.Load().(string))
+		fmt.Fprintf(w, "data: {\"model\":\"example-model\",\"choices\":[{\"delta\":{\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", delta)
+	}))
+	defer gateway.Close()
+
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{
+		Store:    store,
+		Routines: routineStore,
+		LLM:      agentloop.NewLLMClient(gateway.URL),
+		Push:     push,
+	}, Config{MaxSteps: 4, RoutineTimeout: 10 * time.Second}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
+		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
+		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}),
+		restatetest.DisableRestateLogs)
+
+	// 1. Silent NO_REPLY run: preamble is injected, user prompt is unmutated, and Push.OnTurnEnded is skipped.
+	silentRes, err := ingress.Workflow[RoutineInput, TurnResult](env.Ingress(), routineService, "occ-silent-1", "Run").Request(t.Context(), RoutineInput{
+		RoutineID:    "routine-watch-1",
+		OccurrenceID: "occ-silent-1",
+		Scheduled:    true,
+		ScheduledFor: time.Now().UTC(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "completed", silentRes.Status)
+	require.Equal(t, "NO_REPLY", silentRes.Text)
+
+	reqMu.Lock()
+	require.Len(t, capturedSystem, 1)
+	require.Contains(t, capturedSystem[0], "## Routine execution")
+	require.Contains(t, capturedSystem[0], "Routine: Alert Watch")
+	require.Contains(t, capturedSystem[0], "(Asia/Dubai)")
+	require.Contains(t, capturedSystem[0], "NO_REPLY")
+	require.Equal(t, []string{rawPrompt}, capturedUser)
+	reqMu.Unlock()
+
+	push.mu.Lock()
+	require.Empty(t, push.calls, "silent NO_REPLY routine run must not trigger Push.OnTurnEnded")
+	push.mu.Unlock()
+
+	// 2. Non-silent run delivers to delivery-chat-1 and invokes Push.OnTurnEnded with ChatID = deliveredChat.
+	replyText.Store("Service latency is elevated")
+	alertRes, err := ingress.Workflow[RoutineInput, TurnResult](env.Ingress(), routineService, "occ-alert-2", "Run").Request(t.Context(), RoutineInput{
+		RoutineID:    "routine-watch-1",
+		OccurrenceID: "occ-alert-2",
+		Scheduled:    true,
+		ScheduledFor: time.Now().UTC().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "completed", alertRes.Status)
+	require.Equal(t, "Service latency is elevated", alertRes.Text)
+
+	push.mu.Lock()
+	require.Len(t, push.calls, 1)
+	require.Equal(t, "delivery-chat-1", push.calls[0].Turn.ChatID)
+	require.Equal(t, "Service latency is elevated", push.calls[0].Result.Text)
+	push.mu.Unlock()
 }

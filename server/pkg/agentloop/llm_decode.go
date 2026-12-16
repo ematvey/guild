@@ -66,6 +66,9 @@ func (s *streamState) usage(u *modelUsage) {
 	if u.CachedRead != nil {
 		old.CachedTokens = *u.CachedRead
 	}
+	if u.CachedWrite != nil {
+		old.CacheWriteTokens = *u.CachedWrite
+	}
 	if u.Cached != nil {
 		old.CachedTokens = *u.Cached
 	}

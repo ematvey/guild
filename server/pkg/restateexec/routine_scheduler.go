@@ -253,7 +253,7 @@ func (w *RoutineRunWorkflow) Run(ctx restate.WorkflowContext, in RoutineInput) (
 	} else {
 		result.Error = err.Error()
 	}
-	deliveryChatID, err := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
+	deliveredChat, err := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
 		chat, err := w.deps.Routines.FinishRoutine(rc, in, result)
 		return chat, pgTerminal(err)
 	}, restate.WithName("settle-routine-occurrence"),
@@ -262,21 +262,17 @@ func (w *RoutineRunWorkflow) Run(ctx restate.WorkflowContext, in RoutineInput) (
 	if err != nil {
 		return result, err
 	}
-	if deliveryChatID == "" {
-		deliveryChatID = input.DeliveryChatID
-	}
-	if deliveryChatID != "" {
-		if _, invErr := restate.Object[restate.Void](ctx, chatService, deliveryChatID, "InvalidateHistory").Request(restate.Void{}); invErr != nil {
-			restate.ObjectSend(ctx, chatService, deliveryChatID, "InvalidateHistory").Send(restate.Void{})
+	if deliveredChat != "" {
+		if _, invErr := restate.Object[restate.Void](ctx, chatService, deliveredChat, "InvalidateHistory").Request(restate.Void{}); invErr != nil {
+			restate.ObjectSend(ctx, chatService, deliveredChat, "InvalidateHistory").Send(restate.Void{})
 		}
 	}
 	restate.ObjectSend(ctx, schedulerService, in.RoutineID, "RecordOutcome").Send(RoutineOutcome{in, result})
-	if w.deps.Push != nil {
+	if w.deps.Push != nil && deliveredChat != "" {
 		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-			if deliveryChatID != "" {
-				input.ChatID = deliveryChatID
-			}
-			w.deps.Push.OnTurnEnded(rc, input, result)
+			pushIn := input
+			pushIn.ChatID = deliveredChat
+			w.deps.Push.OnTurnEnded(rc, pushIn, result)
 			return nil
 		}, restate.WithName("push-routine-outcome"), restate.WithMaxRetryAttempts(1))
 	}

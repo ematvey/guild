@@ -195,14 +195,18 @@ func (b *MCPBridge) WithPersonalMCP(endpoint, key string) *MCPBridge {
 	return b
 }
 
-func (b *MCPBridge) personalHeaders(auth CallerAuth) map[string]string {
-	return map[string]string{
+func (b *MCPBridge) personalHeaders(auth CallerAuth, traceparent string) map[string]string {
+	headers := map[string]string{
 		"X-Guild-Internal-Key": b.personalKey,
 		"X-Guild-Org-ID":       auth.OrgID,
 		"X-Guild-User-ID":      auth.UserID,
 		"X-Guild-Chat-ID":      auth.ChatID,
 		"X-Guild-Run-ID":       auth.RunID,
 	}
+	if traceparent != "" {
+		headers["Traceparent"] = traceparent
+	}
+	return headers
 }
 
 func mcpHeaders(auth CallerAuth, traceparent string) map[string]string {
@@ -225,7 +229,7 @@ func (b *MCPBridge) Discover(ctx context.Context, auth CallerAuth, policy ToolPo
 	}
 	var personal []mcp.Tool
 	if b.personalEndpoint != "" && !auth.IsBot && !auth.Unattended {
-		_, personal, err = b.client.ListTools(ctx, b.personalEndpoint, b.personalHeaders(auth))
+		_, personal, err = b.client.ListTools(ctx, b.personalEndpoint, b.personalHeaders(auth, traceparent))
 		if err != nil {
 			return ToolCatalog{}, classifyMCPError(err)
 		}
@@ -523,7 +527,7 @@ func (b *MCPBridge) Execute(ctx context.Context, call PreparedToolCall, auth Cal
 		if auth.IsBot || auth.Unattended || b.personalEndpoint == "" {
 			return ToolResult{}, &PermanentError{errors.New("personal MCP is unavailable")}
 		}
-		endpoint, headers = b.personalEndpoint, b.personalHeaders(auth)
+		endpoint, headers = b.personalEndpoint, b.personalHeaders(auth, opts.Traceparent)
 	} else if route.IntegrationScoped {
 		// Pin the discovered integration even if the global advertised name changes.
 		endpoint, name = endpoint+"/"+url.PathEscape(route.ServerName), route.RawToolName

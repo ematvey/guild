@@ -62,8 +62,55 @@ func isCancellationError(err error) bool {
 	return false
 }
 
+func toolExecutorForCall(call agentloop.ToolCall, catalog agentloop.ToolCatalog, hasMCP bool) string {
+	switch {
+	case call.Name == "spawn_subagent" || call.Name == "steer_subagent" || call.Name == "cancel_subagent":
+		return "subagent"
+	case call.Name == "ask_user":
+		return "interactive"
+	case isSandboxTool(call.Name):
+		return "sandbox"
+	case strings.HasPrefix(localMCPServer(call.Name), "guild-machine"):
+		return "machine"
+	default:
+		if hasMCP {
+			if prepared, err := catalog.Prepare(call); err == nil && prepared.Immediate == nil {
+				return "mcp"
+			}
+		}
+		return "server"
+	}
+}
+
+func (w *TurnWorkflow) emitToolTrace(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall, executor string, output agentloop.ToolResult, startedAt time.Time) {
+	obs := w.deps.traceObserver()
+	if obs == nil {
+		return
+	}
+	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
+		finished := time.Now().UTC()
+		start := startedAt
+		if start.IsZero() {
+			start = finished
+		}
+		obs.ToolCallEnded(rc, ToolCallTrace{
+			Turn:         in.SubmitRequest,
+			SpanID:       eventID(in.MessageID, step, call.ID, "tool"),
+			ParentSpanID: in.MessageID,
+			Call:         call,
+			Executor:     executor,
+			Output:       output,
+			StartedAt:    start,
+			FinishedAt:   finished,
+		})
+		return nil
+	}, restate.WithName("trace-tool-"+call.Name), restate.WithMaxRetryAttempts(1))
+}
+
 func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, calls []agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) error {
 	outcomes := make([]agentloop.ToolResult, len(calls))
+	startedTimes := make([]time.Time, len(calls))
+	executors := make([]string, len(calls))
 	pending := make(map[restate.Future]int)
 	var futures []restate.Future
 	type childDeadline struct {
@@ -79,6 +126,11 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 			}
 			break
 		}
+		if w.deps.traceObserver() != nil {
+			startedTimes[i], _ = restate.Run(ctx, func(restate.RunContext) (time.Time, error) { return time.Now().UTC(), nil },
+				restate.WithName("tool-started-at-"+call.Name), restate.WithMaxRetryAttempts(1))
+		}
+		executors[i] = toolExecutorForCall(call, catalog, w.deps.MCP != nil)
 		w.publishToolLive(ctx, "live-tool-started-"+call.Name, agentloop.LiveChunk{
 			ChatID:     in.ChatID,
 			TurnID:     in.MessageID,
@@ -102,6 +154,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 				Content:    output.Content,
 				IsError:    true,
 			})
+			w.emitToolTrace(ctx, in, step, call, executors[i], output, startedTimes[i])
 			if isCancellationError(err) {
 				return err
 			}
@@ -129,6 +182,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 				Content:    output.Content,
 				IsError:    output.IsError,
 			})
+			w.emitToolTrace(ctx, in, step, call, executors[i], output, startedTimes[i])
 		}
 	}
 	if len(pending) > 0 {
@@ -142,6 +196,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 							ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
 							ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
 						})
+						w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
 					}
 				}
 				for _, child := range *children {
@@ -157,6 +212,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 						ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
 						ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: true,
 					})
+					w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
 					restate.ObjectSend(ctx, chatService, deadline.child.chat, "TimeoutTurn").Send(deadline.child.turn)
 					delete(pending, deadline.future)
 				}
@@ -177,6 +233,7 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 					ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LiveToolCompleted,
 					ToolCallID: call.ID, ToolName: call.Name, Content: outcomes[index].Content, IsError: outcomes[index].IsError,
 				})
+				w.emitToolTrace(ctx, in, step, call, executors[index], outcomes[index], startedTimes[index])
 				delete(pending, future)
 			}
 			if len(pending) == 0 {
@@ -219,6 +276,7 @@ func toolError(reason string) agentloop.ToolResult {
 
 func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], children *[]childInvocation) (agentloop.ToolResult, invocationFuture, error) {
 	var empty agentloop.ToolResult
+	toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
 	prepared, prepareErr := catalog.Prepare(call)
 	server, name := localMCPServer(call.Name), call.Name
 	if prepareErr == nil {
@@ -302,7 +360,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			}
 			approvalCall.Name, approvalCall.Arguments = prepared.Route.GatewayName, string(args)
 		}
-		approved, err := w.approve(ctx, in, settings, step, approvalCall, call.Name, stop, forceHuman)
+		approved, err := w.approve(ctx, in, settings, result, step, approvalCall, call.Name, stop, forceHuman)
 		if err != nil {
 			return empty, nil, err
 		}
@@ -323,14 +381,22 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			Child SubmitRequest
 			Async bool
 		}
+		reserveIn := in
+		reserveIn.Step = step
 		reserved, err := restate.Run(ctx, func(rc restate.RunContext) (reservation, error) {
-			child, async, err := w.deps.Subagents.ReserveChild(rc, in, call, id)
+			child, async, err := w.deps.Subagents.ReserveChild(rc, reserveIn, call, id)
 			return reservation{child, async}, terminal(err)
 		}, restate.WithName("reserve-subagent"), restate.WithMaxRetryAttempts(3))
 		if err != nil {
 			return empty, nil, err
 		}
 		child := reserved.Child
+		child.RootTraceID = RootTraceID(in.SubmitRequest)
+		child.ParentSpanID = toolSpanID
+		if child.ParentResume != nil {
+			child.ParentResume.RootTraceID = RootTraceID(in.SubmitRequest)
+			child.ParentResume.ParentSpanID = in.ParentSpanID
+		}
 		cmd, err := restate.Object[threads.TurnCommand](ctx, chatService, child.ChatID, "Submit").Request(child)
 		if err != nil {
 			if failer, ok := w.deps.Subagents.(SubagentFailureStore); ok {
@@ -404,7 +470,10 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			if err != nil {
 				return agentloop.ToolResult{}, err
 			}
-			opts := agentloop.ToolExecutionOptions{Approved: required}
+			opts := agentloop.ToolExecutionOptions{
+				Approved:    required,
+				Traceparent: w.deps.traceparent(RootTraceID(in.SubmitRequest), toolSpanID),
+			}
 			if store, ok := w.deps.Store.(MCPAttachmentStore); ok {
 				opts.StageAttachment = func(ctx context.Context, block mcp.ContentBlock) (agentloop.AttachmentRef, error) {
 					return store.StageMCPAttachment(ctx, in.SubmitRequest, block)
@@ -481,7 +550,7 @@ func isSandboxTool(name string) bool {
 	return false
 }
 
-func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
+func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, call agentloop.ToolCall, origName string, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
 	var arguments any
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
@@ -510,14 +579,61 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		decision.Approved = true
 	}
 	if !forceHuman && mode == "approve_for_me" && w.deps.ApprovalJudgeModel != "" {
+		toolSpanID := eventID(in.MessageID, step, call.ID, "tool")
+		judgeSpanID := eventID(in.MessageID, step, call.ID, "judge")
 		verdict, _ := restate.Run(ctx, func(rc restate.RunContext) (*agentloop.JudgeVerdict, error) {
 			auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
 			if err != nil {
 				return nil, err
 			}
-			req := agentloop.LLMStepRequest{Model: w.deps.ApprovalJudgeModel, Protocol: agentloop.OpenAIChat, ChatID: in.ChatID, TurnID: in.MessageID}
-			outcome, err := agentloop.JudgeToolApproval(rc, func(ctx context.Context, step agentloop.LLMStepRequest) (agentloop.LLMStepResult, error) {
-				return w.deps.llm(in.SubmitRequest).Step(ctx, step, auth, nil, nil)
+			req := agentloop.LLMStepRequest{
+				Model:       w.deps.ApprovalJudgeModel,
+				Protocol:    agentloop.OpenAIChat,
+				ChatID:      in.ChatID,
+				TurnID:      in.MessageID,
+				Traceparent: w.deps.traceparent(RootTraceID(in.SubmitRequest), judgeSpanID),
+			}
+			outcome, err := agentloop.JudgeToolApproval(rc, func(ctx context.Context, stepReq agentloop.LLMStepRequest) (agentloop.LLMStepResult, error) {
+				started := time.Now().UTC()
+				res, stepErr := w.deps.llm(in.SubmitRequest).Step(ctx, stepReq, auth, nil, nil)
+				finished := time.Now().UTC()
+				if obs := w.deps.traceObserver(); obs != nil {
+					errMsg := ""
+					failed := stepErr != nil || res.Interrupted || res.Truncated || res.Overflow
+					if stepErr != nil {
+						errMsg = stepErr.Error()
+					}
+					respModel := res.Model
+					if respModel == "" {
+						respModel = res.Usage.Model
+					}
+					var sysPrompt string
+					for _, m := range stepReq.Messages {
+						if m.Role == "system" {
+							sysPrompt = m.Text
+							break
+						}
+					}
+					obs.ModelStepEnded(ctx, ModelStepTrace{
+						Turn:            in.SubmitRequest,
+						SpanID:          judgeSpanID,
+						ParentSpanID:    toolSpanID,
+						Operation:       "chat",
+						Model:           stepReq.Model,
+						ResponseModel:   respModel,
+						RequestMessages: stepReq.Messages,
+						SystemPrompt:    sysPrompt,
+						ResponseText:    res.Text,
+						Thinking:        res.Thinking,
+						ToolCalls:       res.ToolCalls,
+						Usage:           res.Usage,
+						Failed:          failed,
+						Error:           errMsg,
+						StartedAt:       started,
+						FinishedAt:      finished,
+					})
+				}
+				return res, stepErr
 			}, req, call.Name, call.Arguments, settings.ApprovalPolicyPrompt)
 			return outcome, terminal(err)
 		}, restate.WithName("judge-tool-approval"), restate.WithMaxRetryAttempts(3))
@@ -554,6 +670,13 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 	if err := w.deps.events(ctx, chat, "persist-approval-decision", Event{ID: threads.KagentEventID("approval-decision:" + chat + ":" + callID), Type: "approval_decision", RequestEventID: id,
 		ApprovalSubagentID: subagentID, Payload: decisionPayload}); err != nil {
 		return false, err
+	}
+	if result != nil {
+		if decision.Approved {
+			result.ApprovalsOK++
+		} else {
+			result.ApprovalsDenied++
+		}
 	}
 	if waitErr != nil {
 		return false, waitErr

@@ -250,16 +250,19 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	var routeProvider string
 	var contextWindow int
 	var maxOutputTokens *int
+	var pricePerMTokInUSD, pricePerMTokOutUSD float64
 	if strings.TrimSpace(model) != "" {
-		err = s.Pool.QueryRow(ctx, `SELECT provider, COALESCE(context_window,0)::int, max_output_tokens
+		err = s.Pool.QueryRow(ctx, `SELECT provider, COALESCE(context_window,0)::int, max_output_tokens,
+			COALESCE(price_per_mtok_in_usd,0)::double precision, COALESCE(price_per_mtok_out_usd,0)::double precision
 			FROM model_routes WHERE org_id=$1::uuid AND enabled=true AND (model=$2 OR alias=$2) LIMIT 1`,
-			in.OrgID, strings.TrimSpace(model)).Scan(&routeProvider, &contextWindow, &maxOutputTokens)
+			in.OrgID, strings.TrimSpace(model)).Scan(&routeProvider, &contextWindow, &maxOutputTokens, &pricePerMTokInUSD, &pricePerMTokOutUSD)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return TurnSettings{}, err
 		}
 	}
 	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile,
-		Principal: resolvedPrincipal, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
+		Principal: resolvedPrincipal, ProfileID: profile.ID, ProfileSlug: profile.Slug, SubagentRole: subagentRole,
+		PricePerMTokInUSD: pricePerMTokInUSD, PricePerMTokOutUSD: pricePerMTokOutUSD,
 		Policy: profileToolPolicy(profile.MCPPolicy, in)}
 	out.ApprovalPolicyPrompt, _, err = org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, "assistant_approval_policy_prompt")
 	if err != nil {
@@ -976,7 +979,8 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		ProjectID: projectID, Principal: parent.Principal, Depth: parent.Depth, Ephemeral: parent.Ephemeral, Unattended: parent.Unattended,
 		SubagentID: parent.SubagentID, SubagentRole: parent.SubagentRole, ModelOverride: parent.ModelOverride, ParentChatID: parent.ParentChatID,
 		ApprovalChatID: parent.ApprovalChatID, SubagentApprovalMode: parent.SubagentApprovalMode,
-		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits}
+		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits,
+		RootTraceID: RootTraceID(parent.SubmitRequest), ParentSpanID: parent.ParentSpanID}
 	childPolicy := parent.ChildToolPolicy
 	if args.ToolAllowlist != nil {
 		requested := agentloop.ToolPolicy{ToolAllowlist: slices.DeleteFunc(slices.Clone(args.ToolAllowlist), func(pattern string) bool {
@@ -1061,9 +1065,14 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 			return err
 		}
 
+		requestID := call.ID
+		if parent.Step > 0 {
+			requestID = fmt.Sprintf("step:%d:%s", parent.Step, call.ID)
+		}
+
 		var existingChat *string
 		err := tx.QueryRow(ctx, `SELECT id::text,child_chat_id::text,mode,prompt FROM subagent_runs
-   WHERE parent_turn_id=$1 AND request_id=$2`, parent.MessageID, call.ID).Scan(&id, &existingChat, &mode, &args.Prompt)
+   WHERE parent_turn_id=$1 AND request_id=$2`, parent.MessageID, requestID).Scan(&id, &existingChat, &mode, &args.Prompt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -1101,7 +1110,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO subagent_runs(id,org_id,parent_chat_id,parent_turn_id,parent_subagent_id,profile_id,request_id,role,prompt,mode,depth,status,model_route,tool_allowlist)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'spawning',$12,$13)`, id, parent.OrgID, parent.ChatID, parent.MessageID, parentID,
-				profile.ID, call.ID, role, args.Prompt, mode, parent.Depth+1, storedModel, args.ToolAllowlist); err != nil {
+				profile.ID, requestID, role, args.Prompt, mode, parent.Depth+1, storedModel, args.ToolAllowlist); err != nil {
 				return err
 			}
 		}
@@ -1144,7 +1153,8 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, ProjectID: projectID, Text: args.Prompt, Principal: principal,
 		ProfileID: &profile.ID, ProfileSlug: profile.Slug, Kind: kind, SubagentID: id, SubagentRole: role, ModelOverride: model, ParentToolPolicy: &parentPolicy, ChildToolPolicy: childPolicy,
 		ParentChatID: parent.ChatID, ParentResume: &parentResume, Ephemeral: true, Unattended: unattended, ParentUnattended: parent.Unattended,
-		ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, SubagentLimits: effectiveLimits, TimeoutSeconds: timeout, Depth: parent.Depth + 1}, mode == "async", nil
+		ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, SubagentLimits: effectiveLimits, TimeoutSeconds: timeout, Depth: parent.Depth + 1,
+		RootTraceID: RootTraceID(parent.SubmitRequest)}, mode == "async", nil
 }
 
 func (s *PGStore) FailChild(ctx context.Context, id, reason string) error {
@@ -1335,7 +1345,8 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 	}
 	chat := eventID(in.OccurrenceID, "routine-thread")
 	input := SubmitRequest{MessageID: turnID, ChatID: chat, OrgID: r.OrgID, UserID: r.OwnerUserID, ProfileID: profileID, Kind: "routine",
-		ManualTrigger: !in.Scheduled, RoutineID: r.ID, Text: r.Prompt, Unattended: true, Ephemeral: true}
+		ManualTrigger: !in.Scheduled, RoutineID: r.ID, RoutineName: r.Name, RoutineTimezone: r.Timezone, RoutineDelivery: r.Delivery,
+		Text: r.Prompt, Unattended: true, Ephemeral: true}
 	key := routines.ManualOccurrenceKey(in.OccurrenceID)
 	if in.Scheduled {
 		key = routines.ScheduledOccurrenceKey(in.RoutineID, in.ScheduledFor)
@@ -1345,11 +1356,14 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 	}
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		// An existing run chat preserves idempotency across worker retries.
-		var existingParent *string
-		err := tx.QueryRow(ctx, `SELECT parent_chat_id::text FROM chats WHERE id=$1`, chat).Scan(&existingParent)
+		var existingParent, existingProject *string
+		err := tx.QueryRow(ctx, `SELECT parent_chat_id::text, project_id::text FROM chats WHERE id=$1`, chat).Scan(&existingParent, &existingProject)
 		if err == nil {
 			if existingParent != nil {
 				input.DeliveryChatID = *existingParent
+			}
+			if existingProject != nil {
+				input.ProjectID = existingProject
 			}
 			return nil
 		}
@@ -1357,25 +1371,28 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 			return err
 		}
 		var delivery string
-		var activeChat *string
-		err = tx.QueryRow(ctx, `SELECT r.delivery,c.id::text FROM agent_routines r
+		var activeChat, activeProject *string
+		err = tx.QueryRow(ctx, `SELECT r.delivery,c.id::text,c.project_id::text FROM agent_routines r
  LEFT JOIN chats c ON c.id=r.delivery_chat_id AND c.org_id=r.org_id AND c.user_id=r.owner_user_id
  AND c.archived_at IS NULL AND c.deleted_at IS NULL
- WHERE r.id=$1 FOR UPDATE OF r`, r.ID).Scan(&delivery, &activeChat)
+ WHERE r.id=$1 FOR UPDATE OF r`, r.ID).Scan(&delivery, &activeChat, &activeProject)
 		if err != nil {
 			return err
 		}
-		// Only link an existing active delivery thread up front. New delivery threads
-		// (delivery='new_chat' or missing/archived delivery_chat_id) are created lazily in
-		// FinishRoutine when the run actually posts output, so running routines never
-		// leak empty or ephemeral threads into the client sidebar.
+		// Only link an existing active delivery thread up front (inheriting its project
+		// binding so project-scoped routines can still access paired-Machine tools and
+		// AGENTS.md). New delivery threads are created lazily in FinishRoutine when the
+		// run actually posts output.
 		var parentChatID *string
 		if delivery == "thread" && activeChat != nil {
 			input.DeliveryChatID = *activeChat
 			parentChatID = activeChat
+			if activeProject != nil {
+				input.ProjectID = activeProject
+			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,type,internal,title)
-   VALUES($1,$2,$3,$4,$5,'routine',true,$6) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, parentChatID, r.Name); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,project_id,type,internal,title)
+   VALUES($1,$2,$3,$4,$5,$6,'routine',true,$7) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, parentChatID, input.ProjectID, r.Name); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,run_chat_id)
@@ -1383,6 +1400,11 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 		return err
 	})
 	return input, err
+}
+
+func isSilentRoutineReply(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return trimmed == "" || strings.EqualFold(strings.Trim(trimmed, "` \t\r\n"), "NO_REPLY")
 }
 
 func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnResult) (string, error) {
@@ -1442,8 +1464,15 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
    VALUES($1,$2,$3,$4,$5,NULLIF($6,''),now(),(SELECT id FROM agent_runs WHERE id=$7))
    ON CONFLICT(id) DO UPDATE SET status=excluded.status,error_text=excluded.error_text,settled_at=excluded.settled_at,run_id=excluded.run_id
    WHERE routine_occurrences.settled_at IS NULL`, in.OccurrenceID, in.RoutineID, key, in.ScheduledFor, status, out.Error, out.TurnID)
-		if err != nil || change.RowsAffected() == 0 {
+		if err != nil {
 			return err
+		}
+		if change.RowsAffected() == 0 {
+			var existingDelivered string
+			if qErr := tx.QueryRow(ctx, `SELECT chat_id::text FROM thread_events WHERE id=$1`, eventID(in.OccurrenceID, "routine-delivery")).Scan(&existingDelivered); qErr == nil {
+				deliveredChat = existingDelivered
+			}
+			return nil
 		}
 		if out.TurnID != "" {
 			if _, err := tx.Exec(ctx, `UPDATE agent_runs SET routine_id=$2 WHERE id=$1`, out.TurnID, in.RoutineID); err != nil {
@@ -1480,15 +1509,15 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
 			if err != nil {
 				return err
 			}
-			trimmedText := strings.TrimSpace(out.Text)
-			if trimmedText != "" || len(refs) > 0 {
+			silent := isSilentRoutineReply(out.Text)
+			if !silent || len(refs) > 0 {
 				targetChat, err := ensureDeliveryChat()
 				if err != nil {
 					return err
 				}
 				deliveredChat = targetChat
 				blocks := make([]map[string]string, 0, 1)
-				if trimmedText != "" {
+				if !silent {
 					blocks = append(blocks, map[string]string{"type": "text", "text": out.Text})
 				}
 				event := Event{ID: eventID(in.OccurrenceID, "routine-delivery"), Type: "assistant_message", Payload: map[string]any{

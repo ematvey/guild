@@ -398,7 +398,8 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	if in.ParentChatID != "" && in.SubagentID != "" && in.Kind == "async_subagent" && result.Status != "cancelled" {
 		parent := SubmitRequest{ChatID: in.ParentChatID, OrgID: in.OrgID, UserID: in.UserID,
 			ProfileID: in.ProfileID, Principal: in.Principal, Depth: in.Depth - 1,
-			Ephemeral: in.Depth > 1, Unattended: in.ParentUnattended}
+			Ephemeral: in.Depth > 1, Unattended: in.ParentUnattended,
+			RootTraceID: in.RootTraceID}
 		if in.ParentResume != nil {
 			parent = *in.ParentResume
 		}

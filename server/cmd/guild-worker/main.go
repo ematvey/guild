@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
@@ -242,15 +244,27 @@ func serve(ctx context.Context, servers ...*http.Server) error {
 	return group.Wait()
 }
 
+const maxTracePayloadBytes = 64 << 10
+
 type turnTelemetry struct {
 	emitter *telemetry.Emitter
 }
 
-func (t *turnTelemetry) TurnEnded(_ context.Context, in restateexec.SubmitRequest, result restateexec.TurnResult) {
-	if t == nil || t.emitter == nil || !t.emitter.Enabled() {
-		return
+var (
+	_ restateexec.Telemetry     = (*turnTelemetry)(nil)
+	_ restateexec.TraceObserver = (*turnTelemetry)(nil)
+)
+
+func (t *turnTelemetry) Traceparent(rootID, spanID string) string {
+	if t == nil || t.emitter == nil {
+		return ""
 	}
-	trigger := "message"
+	return t.emitter.RunTraceparent(rootID, spanID)
+}
+
+func turnTraceMeta(in restateexec.SubmitRequest) (rootTraceID, trigger, role, email, agentID string) {
+	rootTraceID = restateexec.RootTraceID(in)
+	trigger = "message"
 	switch {
 	case in.ManualTrigger || in.Kind == "headless_run" || in.Kind == "compaction":
 		trigger = "manual"
@@ -259,34 +273,410 @@ func (t *turnTelemetry) TurnEnded(_ context.Context, in restateexec.SubmitReques
 	case in.SubagentID != "":
 		trigger = "delegation"
 	}
-	email := ""
+	role = "root"
+	switch {
+	case in.SubagentID != "":
+		role = "subagent"
+	case in.Kind == "routine" || in.RoutineID != "":
+		role = "routine"
+	}
 	if in.Principal != nil {
 		email = in.Principal.Email
 	}
+	if in.ProfileID != nil {
+		agentID = *in.ProfileID
+	}
+	return rootTraceID, trigger, role, email, agentID
+}
+
+func (t *turnTelemetry) TurnEnded(_ context.Context, in restateexec.SubmitRequest, result restateexec.TurnResult) {
+	if t == nil || t.emitter == nil || !t.emitter.Enabled() {
+		return
+	}
+	rootTraceID, trigger, role, email, agentID := turnTraceMeta(in)
 	finished := time.Now().UTC()
 	started := result.StartedAt
 	if started.IsZero() {
 		started = finished
 	}
+	var inputJSON, outputJSON string
+	if t.emitter.TracePayloads() {
+		inputJSON = formatTurnTraceMessage("user", in.Text)
+		outputJSON = formatTurnTraceMessage("assistant", result.Text)
+	}
 	t.emitter.RecordSpan(telemetry.SpanInput{
-		TraceID:    in.MessageID,
-		SpanID:     in.MessageID,
-		Name:       "invoke_agent",
-		OrgID:      in.OrgID,
-		UserID:     in.UserID,
-		UserEmail:  email,
-		AgentName:  in.ProfileSlug,
-		SessionID:  in.ChatID,
-		ThreadID:   in.ChatID,
-		RoutineID:  in.RoutineID,
-		Trigger:    trigger,
-		Status:     result.Status,
-		Failed:     result.Status != "completed",
-		Input:      in.Text,
-		Output:     result.Text,
-		StartedAt:  started,
-		FinishedAt: finished,
+		TraceID:           rootTraceID,
+		SpanID:            in.MessageID,
+		ParentSpanID:      in.ParentSpanID,
+		RunID:             in.MessageID,
+		OperationName:     "invoke_agent",
+		Name:              "invoke_agent",
+		OrgID:             in.OrgID,
+		UserID:            in.UserID,
+		UserEmail:         email,
+		AgentID:           agentID,
+		AgentName:         in.ProfileSlug,
+		SessionID:         in.ChatID,
+		ThreadID:          in.ChatID,
+		RoutineID:         in.RoutineID,
+		Trigger:           trigger,
+		RootExecutionRole: role,
+		RootTrigger:       trigger,
+		Status:            result.Status,
+		Failed:            result.Status != "completed",
+		ErrorMessage:      result.Error,
+		Input:             inputJSON,
+		Output:            outputJSON,
+		ApprovalsOK:       result.ApprovalsOK,
+		ApprovalsDenied:   result.ApprovalsDenied,
+		StartedAt:         started,
+		FinishedAt:        finished,
 	})
+}
+
+func (t *turnTelemetry) ModelStepEnded(_ context.Context, trace restateexec.ModelStepTrace) {
+	if t == nil || t.emitter == nil || !t.emitter.Enabled() {
+		return
+	}
+	rootTraceID, trigger, _, email, agentID := turnTraceMeta(trace.Turn)
+	op := trace.Operation
+	if op == "" {
+		op = "chat"
+	}
+	name := op
+	if trace.Model != "" {
+		name = op + " " + trace.Model
+	}
+	respModel := trace.ResponseModel
+	if respModel == "" {
+		respModel = trace.Usage.Model
+	}
+	if respModel == "" {
+		respModel = trace.Model
+	}
+	finished := trace.FinishedAt
+	if finished.IsZero() {
+		finished = time.Now().UTC()
+	}
+	started := trace.StartedAt
+	if started.IsZero() {
+		started = finished
+	}
+	var inputJSON, langfuseInputJSON, systemJSON, toolsJSON, outputJSON string
+	if t.emitter.TracePayloads() {
+		inputJSON, langfuseInputJSON, systemJSON, toolsJSON = formatChatInput(trace.RequestMessages, trace.SystemPrompt, trace.Tools)
+		outputJSON = formatChatOutput(trace.ResponseText, trace.Thinking, trace.ToolCalls)
+	}
+	status := "completed"
+	if trace.Failed {
+		status = "failed"
+	}
+	t.emitter.RecordSpan(telemetry.SpanInput{
+		TraceID:            rootTraceID,
+		SpanID:             trace.SpanID,
+		ParentSpanID:       trace.ParentSpanID,
+		RunID:              trace.Turn.MessageID,
+		OperationName:      op,
+		Name:               name,
+		OrgID:              trace.Turn.OrgID,
+		UserID:             trace.Turn.UserID,
+		UserEmail:          email,
+		AgentID:            agentID,
+		AgentName:          trace.Turn.ProfileSlug,
+		SessionID:          trace.Turn.ChatID,
+		ThreadID:           trace.Turn.ChatID,
+		RoutineID:          trace.Turn.RoutineID,
+		Trigger:            trigger,
+		Status:             status,
+		Failed:             trace.Failed,
+		ErrorMessage:       trace.Error,
+		RequestModel:       trace.Model,
+		ResponseModel:      respModel,
+		InputTokens:        trace.Usage.InputTokens,
+		OutputTokens:       trace.Usage.OutputTokens,
+		CacheReadTokens:    trace.Usage.CachedTokens,
+		CacheWriteTokens:   trace.Usage.CacheWriteTokens,
+		CostUSD:            trace.CostUSD,
+		Input:              inputJSON,
+		Output:             outputJSON,
+		SystemInstructions: systemJSON,
+		ToolDefinitions:    toolsJSON,
+		LangfuseInput:      langfuseInputJSON,
+		LangfuseOutput:     outputJSON,
+		StartedAt:          started,
+		FinishedAt:         finished,
+	})
+}
+
+func (t *turnTelemetry) ToolCallEnded(_ context.Context, trace restateexec.ToolCallTrace) {
+	if t == nil || t.emitter == nil || !t.emitter.Enabled() {
+		return
+	}
+	rootTraceID, trigger, _, email, agentID := turnTraceMeta(trace.Turn)
+	name := "execute_tool"
+	if trace.Call.Name != "" {
+		name = "execute_tool " + trace.Call.Name
+	}
+	finished := trace.FinishedAt
+	if finished.IsZero() {
+		finished = time.Now().UTC()
+	}
+	started := trace.StartedAt
+	if started.IsZero() {
+		started = finished
+	}
+	status := "completed"
+	errMsg := ""
+	if trace.Output.IsError {
+		status = "failed"
+		errMsg = trace.Output.Content
+	}
+	t.emitter.RecordSpan(telemetry.SpanInput{
+		TraceID:       rootTraceID,
+		SpanID:        trace.SpanID,
+		ParentSpanID:  trace.ParentSpanID,
+		RunID:         trace.Turn.MessageID,
+		OperationName: "execute_tool",
+		Name:          name,
+		OrgID:         trace.Turn.OrgID,
+		UserID:        trace.Turn.UserID,
+		UserEmail:     email,
+		AgentID:       agentID,
+		AgentName:     trace.Turn.ProfileSlug,
+		SessionID:     trace.Turn.ChatID,
+		ThreadID:      trace.Turn.ChatID,
+		RoutineID:     trace.Turn.RoutineID,
+		Trigger:       trigger,
+		Status:        status,
+		Failed:        trace.Output.IsError,
+		ErrorMessage:  errMsg,
+		ToolName:      trace.Call.Name,
+		ToolCallID:    trace.Call.ID,
+		ToolExecutor:  trace.Executor,
+		ToolArguments: trace.Call.Arguments,
+		ToolResult:    trace.Output.Content,
+		StartedAt:     started,
+		FinishedAt:    finished,
+	})
+}
+
+type traceMessage struct {
+	Role  string           `json:"role"`
+	Parts []map[string]any `json:"parts"`
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func formatTurnTraceMessage(role, text string) string {
+	if text == "" {
+		return ""
+	}
+	cur := text
+	for {
+		raw, err := json.Marshal([]traceMessage{{
+			Role:  role,
+			Parts: []map[string]any{{"type": "text", "content": cur}},
+		}})
+		if err != nil {
+			return ""
+		}
+		if len(raw) <= maxTracePayloadBytes {
+			return string(raw)
+		}
+		excess := max(len(raw)-maxTracePayloadBytes, 64)
+		if len(cur) <= excess {
+			return ""
+		}
+		cur = truncateUTF8(cur, len(cur)-excess)
+	}
+}
+
+func shrinkTraceParts(parts []map[string]any, limit int) []map[string]any {
+	if len(parts) == 0 || limit <= 0 {
+		return nil
+	}
+	cloned := make([]map[string]any, len(parts))
+	for i, part := range parts {
+		cp := make(map[string]any, len(part))
+		for k, v := range part {
+			cp[k] = v
+		}
+		cloned[i] = cp
+	}
+	perPart := max(limit/len(cloned), 256)
+	for _, part := range cloned {
+		for _, field := range []string{"content", "response", "arguments"} {
+			if s, ok := part[field].(string); ok && len(s) > perPart {
+				part[field] = truncateUTF8(s, perPart)
+			}
+		}
+	}
+	return cloned
+}
+
+func formatChatInput(messages []agentloop.ModelMessage, systemPrompt string, tools []agentloop.ToolDef) (inputJSON, langfuseInputJSON, systemJSON, toolsJSON string) {
+	traceMsgs := make([]traceMessage, 0, len(messages))
+	var systemParts []map[string]any
+	for _, msg := range messages {
+		parts := make([]map[string]any, 0, 2+len(msg.Parts)+len(msg.ToolCalls))
+		if msg.Thinking != "" {
+			parts = append(parts, map[string]any{"type": "reasoning", "content": msg.Thinking})
+		}
+		if msg.Text != "" {
+			if msg.Role == "tool" {
+				parts = append(parts, map[string]any{"type": "tool_call_response", "id": msg.ToolCallID, "response": msg.Text})
+			} else {
+				parts = append(parts, map[string]any{"type": "text", "content": msg.Text})
+			}
+		}
+		for _, p := range msg.Parts {
+			if p.Type == "text" && p.Text != "" {
+				parts = append(parts, map[string]any{"type": "text", "content": p.Text})
+			} else if p.Attachment != nil {
+				parts = append(parts, map[string]any{
+					"type":    "text",
+					"content": fmt.Sprintf("[attachment %s (%s)]", p.Attachment.Filename, p.Attachment.ContentType),
+				})
+			}
+		}
+		for _, tc := range msg.ToolCalls {
+			parts = append(parts, map[string]any{
+				"type":      "tool_call",
+				"id":        tc.ID,
+				"name":      tc.Name,
+				"arguments": tc.Arguments,
+			})
+		}
+		if msg.Role == "system" || msg.Role == "developer" {
+			systemParts = append(systemParts, parts...)
+		}
+		if len(parts) > 0 {
+			traceMsgs = append(traceMsgs, traceMessage{Role: msg.Role, Parts: parts})
+		}
+	}
+	if len(systemParts) == 0 && systemPrompt != "" {
+		systemParts = []map[string]any{{"type": "text", "content": systemPrompt}}
+	}
+	var toolDefs []map[string]any
+	if len(tools) > 0 {
+		toolDefs = make([]map[string]any, 0, len(tools))
+		for _, td := range tools {
+			def := map[string]any{"type": "function", "name": td.Name}
+			if td.Description != "" {
+				def["description"] = td.Description
+			}
+			if len(td.InputSchema) > 0 && json.Valid(td.InputSchema) {
+				def["parameters"] = td.InputSchema
+			}
+			toolDefs = append(toolDefs, def)
+		}
+	}
+
+	if len(traceMsgs) > 0 {
+		visible := map[string]any{"messages": traceMsgs}
+		if len(toolDefs) > 0 {
+			visible["tools"] = toolDefs
+		}
+		for len(traceMsgs) > 0 {
+			raw, err := json.Marshal(visible)
+			if err == nil && len(raw) <= maxTracePayloadBytes {
+				langfuseInputJSON = string(raw)
+				break
+			}
+			if _, hasTools := visible["tools"]; hasTools {
+				delete(visible, "tools")
+				continue
+			}
+			if len(traceMsgs) == 1 {
+				budget := maxTracePayloadBytes / 2
+				for budget >= 256 {
+					traceMsgs[0].Parts = shrinkTraceParts(traceMsgs[0].Parts, budget)
+					visible["messages"] = traceMsgs
+					if raw, err := json.Marshal(visible); err == nil && len(raw) <= maxTracePayloadBytes {
+						langfuseInputJSON = string(raw)
+						break
+					}
+					budget /= 2
+				}
+				break
+			}
+			traceMsgs = traceMsgs[1:]
+			visible["messages"] = traceMsgs
+		}
+		if raw, err := json.Marshal(traceMsgs); err == nil && len(raw) <= maxTracePayloadBytes {
+			inputJSON = string(raw)
+		}
+	}
+	if len(systemParts) > 0 {
+		if raw, err := json.Marshal(systemParts); err == nil && len(raw) <= maxTracePayloadBytes {
+			systemJSON = string(raw)
+		} else {
+			budget := maxTracePayloadBytes / 2
+			for budget >= 256 {
+				shrunk := shrinkTraceParts(systemParts, budget)
+				if raw, err := json.Marshal(shrunk); err == nil && len(raw) <= maxTracePayloadBytes {
+					systemJSON = string(raw)
+					break
+				}
+				budget /= 2
+			}
+		}
+	}
+	if len(toolDefs) > 0 {
+		for n := len(toolDefs); n > 0; n-- {
+			if raw, err := json.Marshal(toolDefs[:n]); err == nil && len(raw) <= maxTracePayloadBytes {
+				toolsJSON = string(raw)
+				break
+			}
+		}
+	}
+	return inputJSON, langfuseInputJSON, systemJSON, toolsJSON
+}
+
+func formatChatOutput(text, thinking string, calls []agentloop.ToolCall) string {
+	parts := make([]map[string]any, 0, 2+len(calls))
+	if thinking != "" {
+		parts = append(parts, map[string]any{"type": "reasoning", "content": thinking})
+	}
+	if text != "" {
+		parts = append(parts, map[string]any{"type": "text", "content": text})
+	}
+	for _, tc := range calls {
+		parts = append(parts, map[string]any{
+			"type":      "tool_call",
+			"id":        tc.ID,
+			"name":      tc.Name,
+			"arguments": tc.Arguments,
+		})
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	msgs := []traceMessage{{Role: "assistant", Parts: parts}}
+	if raw, err := json.Marshal(msgs); err == nil && len(raw) <= maxTracePayloadBytes {
+		return string(raw)
+	}
+	budget := maxTracePayloadBytes / 2
+	for budget >= 256 {
+		msgs[0].Parts = shrinkTraceParts(parts, budget)
+		if raw, err := json.Marshal(msgs); err == nil && len(raw) <= maxTracePayloadBytes {
+			return string(raw)
+		}
+		budget /= 2
+	}
+	return ""
 }
 
 func env(key, fallback string) string {
