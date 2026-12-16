@@ -282,7 +282,7 @@ func (r *HookRunner) invokeHook(
 }
 
 func buildHookHeaders(hook LifecycleHook, input HookInput, vars map[string]string) map[string]string {
-	headers := make(map[string]string, len(hook.Headers)+len(hook.PrincipalHeaders)+8)
+	headers := make(map[string]string)
 	for k, v := range hook.Headers {
 		if strings.TrimSpace(k) != "" {
 			headers[http.CanonicalHeaderKey(strings.TrimSpace(k))] = renderTemplateString(v, vars)
