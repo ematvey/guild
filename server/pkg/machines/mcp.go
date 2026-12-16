@@ -477,7 +477,7 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			  AND tc.org_id = c.org_id
 			  AND tc.user_id = c.user_id
 			  AND tc.status = 'running'
-			  AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
+			  AND (tc.invocation_id LIKE 'inv_%' OR tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%' OR tc.runtime_run_id IS NOT NULL)
 			 JOIN projects p
 			   ON p.id = COALESCE(
 			        CASE

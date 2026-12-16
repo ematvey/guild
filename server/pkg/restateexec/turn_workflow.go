@@ -360,6 +360,14 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			result.Status = "cancelled"
 			return false, nil
 		}
+		if llm.Truncated {
+			for _, call := range llm.ToolCalls {
+				result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: "Tool execution was skipped because the model response was truncated.", IsError: true})
+			}
+			result.Status = "failed"
+			result.Error = "output_truncated: model response reached maximum output token limit (truncated)"
+			return false, nil
+		}
 		if len(llm.ToolCalls) == 0 {
 			commit, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
 			if err != nil {

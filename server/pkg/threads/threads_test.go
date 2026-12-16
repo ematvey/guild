@@ -2462,6 +2462,52 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("FinishCommand(runtime): %v", err)
 	}
 
+	// 2b. Restate native invocation_id (inv_...) also sets Blocked=true on unanswered question_request.
+	restateCmdID := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, restateCmdID, f.orgID, f.alice.ID, upgradedChat.ID,
+		threads.SubmitTurnRequest{MessageID: restateCmdID, Content: "ask restate"},
+		threads.TurnPayload{UserMessage: "ask restate"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand(restate): %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE turn_commands SET status = 'running', invocation_id = 'inv_1restate001', runtime_run_id = $2 WHERE id = $1`,
+		restateCmdID, restateCmdID,
+	); err != nil {
+		t.Fatalf("activate restate turn_command: %v", err)
+	}
+	if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, upgradedChat.ID, true); err != nil {
+		t.Fatalf("SetGenerating(true): %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, restateCmdID, "user_message", map[string]any{
+		"type": "user_message", "content": "ask restate", "attachments": []any{},
+	}); err != nil {
+		t.Fatalf("append restate user_message: %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "question_request", map[string]any{
+		"type": "question_request", "request_id": "q-restate-1",
+		"questions": []map[string]any{{"question": "Continue?", "choices": []string{"Yes"}}},
+	}); err != nil {
+		t.Fatalf("append restate question_request: %v", err)
+	}
+	restateBlocked, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, upgradedChat.ID)
+	if err != nil || !restateBlocked.Blocked {
+		t.Fatalf("expected Blocked=true for Restate turn with unanswered question_request, row=%+v err=%v", restateBlocked, err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "question_answer", map[string]any{
+		"type": "question_answer", "request_id": "q-restate-1", "answers": [][]string{{"Yes"}},
+	}); err != nil {
+		t.Fatalf("append restate question_answer: %v", err)
+	}
+	restateUnblocked, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, upgradedChat.ID)
+	if err != nil || restateUnblocked.Blocked {
+		t.Fatalf("expected Blocked=false after restate question_answer, row=%+v err=%v", restateUnblocked, err)
+	}
+	if _, err := f.store.FinishCommand(ctx, upgradedChat.ID, f.orgID, f.alice.ID, restateCmdID, "inv_1restate001", "completed"); err != nil {
+		t.Fatalf("FinishCommand(restate): %v", err)
+	}
+
 	// 3. bindMachineApprovalTargetTx stamps machine_binding onto approval_request for runtime:<runID>:<call>.
 	projID := crypto.UUIDv7()
 	const machineID = "mach-v09-approve"

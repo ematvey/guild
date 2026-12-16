@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/restatedev/sdk-go"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -84,6 +85,7 @@ func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (th
 	if err := s.hydrate(ctx, &state); err != nil {
 		return empty, err
 	}
+	state.SessionEnded = false
 	remember(&state, input.MessageID)
 	if state.ActiveTurnID == "" {
 		if err := s.dispatch(ctx, &state, input, false); err != nil {
@@ -370,7 +372,7 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	in := state.Active
 	delivery := result
 	delivery.Messages = nil
-	if in.ParentChatID != "" && in.SubagentID != "" && in.Kind == "async_subagent" {
+	if in.ParentChatID != "" && in.SubagentID != "" && in.Kind == "async_subagent" && result.Status != "cancelled" {
 		parent := SubmitRequest{ChatID: in.ParentChatID, OrgID: in.OrgID, UserID: in.UserID,
 			ProfileID: in.ProfileID, Principal: in.Principal, Depth: in.Depth - 1,
 			Ephemeral: in.Depth > 1, Unattended: in.ParentUnattended}
@@ -464,7 +466,7 @@ func (s *ChatSession) DeliverSubagentResult(ctx restate.ObjectContext, delivery 
 	if err != nil {
 		return err
 	}
-	if slices.Contains(state.Seen, delivery.ID) {
+	if slices.Contains(state.Seen, delivery.ID) || delivery.Result.Status == "cancelled" {
 		return nil
 	}
 	text := fmt.Sprintf("Subagent %s %s: %s", delivery.ID, delivery.Result.Status, delivery.Result.Text)
@@ -537,5 +539,56 @@ func (s *ChatSession) TrackChild(ctx restate.ObjectContext, child SubmitRequest)
 	}
 	state.Children = append(state.Children, child)
 	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) EndSession(ctx restate.ObjectContext, req SessionEndRequest) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	chat := restate.Key(ctx)
+	sandbox := state.Sandbox
+	if sandbox.ActorName == "" && req.ActorName != "" {
+		sandbox = SandboxRef{ActorName: req.ActorName, ActorUID: req.ActorUID}
+	}
+	changed := false
+	if s.deps.Hooks != nil && !state.SessionEnded {
+		turn := SubmitRequest{OrgID: req.OrgID, UserID: req.UserID, ChatID: chat}
+		if state.Active.OrgID != "" {
+			turn.ProfileID = state.Active.ProfileID
+			turn.Principal = state.Active.Principal
+		}
+		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{
+			PostTurnInput: PostTurnInput{Turn: turn, Result: TurnResult{Status: req.Reason}},
+			Event:         agentloop.HookEventSessionEnd,
+			Metadata:      map[string]string{"reason": req.Reason, "actor_uid": sandbox.ActorUID},
+		})
+		state.SessionEnded = true
+		changed = true
+	}
+	if req.Reason == "thread_deleted" && sandbox.ActorName != "" && s.deps.Sandbox != nil {
+		ref := sandbox
+		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return s.deps.Sandbox.Delete(rc, ref) },
+			restate.WithName("delete-deleted-thread-sandbox"), restate.WithMaxRetryAttempts(1))
+		state.Sandbox = SandboxRef{}
+		changed = true
+		if s.deps.Store != nil {
+			_ = runWrite(ctx, "clear-deleted-thread-sandbox", func(rc restate.RunContext) error {
+				return s.deps.Store.SaveSandbox(rc, chat, SandboxRef{})
+			})
+		}
+	}
+	if req.Reason == "thread_deleted" && state.ActiveTurnID == "" && len(state.Queue) == 0 {
+		restate.ClearAll(ctx)
+		return nil
+	}
+	if changed {
+		if state.ActiveTurnID == "" && len(state.Queue) == 0 {
+			state.ActivitySeq = restate.UUID(ctx).String()
+			restate.ObjectSend(ctx, chatService, chat, "EvictColdState").Send(state.ActivitySeq, restate.WithDelay(s.cfg.ColdStateTTL))
+		}
+		restate.Set(ctx, chatStateKey, state)
+	}
 	return nil
 }

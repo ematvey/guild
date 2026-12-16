@@ -605,7 +605,7 @@ func (s *Store) ActiveMemberForSession(ctx context.Context, sessionID, namespace
 		 JOIN turn_commands tc ON tc.chat_id = c.id
 		 WHERE c.deleted_at IS NULL
 		   AND tc.status = 'running'
-		   AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
+		   AND (tc.invocation_id LIKE 'inv_%' OR tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%' OR tc.runtime_run_id IS NOT NULL)
 		   AND (
 		     (c.id::text = $1 AND (
 		       c.active_actor_name = $3

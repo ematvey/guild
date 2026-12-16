@@ -104,6 +104,19 @@ func apiError(err error) error {
 func (a *TurnRuntimeAdapter) Stop(ctx context.Context, _, _, chat string) error {
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "RequestStop", ""))
 }
+func (a *TurnRuntimeAdapter) EndSession(ctx context.Context, orgID, userID, chatID, reason string) {
+	if a == nil || a.Ingress == nil || !crypto.IsUUID(chatID) {
+		return
+	}
+	req := SessionEndRequest{OrgID: orgID, UserID: userID, Reason: reason}
+	if a.Store != nil && a.Store.Pool != nil {
+		_ = a.Store.Pool.QueryRow(ctx,
+			`SELECT COALESCE(active_actor_name,''), COALESCE(active_actor_uid,'') FROM chats WHERE id=$1 AND org_id=$2`,
+			chatID, orgID,
+		).Scan(&req.ActorName, &req.ActorUID)
+	}
+	_, _ = ingress.ObjectSend[SessionEndRequest](a.Ingress.client, chatService, chatID, "EndSession").Send(ctx, req)
+}
 func (a *TurnRuntimeAdapter) StopAndSend(ctx context.Context, _, _, chat, id string) error {
 	return apiError(objectCommand(ctx, a.Ingress, chatService, chat, "StopAndSend", id))
 }

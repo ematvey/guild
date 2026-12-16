@@ -28,6 +28,8 @@ import (
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/org"
 	"guild.dev/server/pkg/runtime"
@@ -83,6 +85,14 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	settings, err := store.Settings(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-model", settings.Model)
+	require.Equal(t, agentloop.OpenAIChat, settings.Protocol)
+	_, err = pool.Exec(ctx, `INSERT INTO model_routes(org_id,alias,provider,model,enabled,price_per_mtok_in_usd,price_per_mtok_out_usd) VALUES($1,'fixture-responses','openai_responses','gpt-responses',true,0,0)`, orgID)
+	require.NoError(t, err)
+	respInput := input
+	respInput.SubagentID, respInput.ModelOverride = crypto.UUIDv7(), "fixture-responses"
+	respSettings, err := store.Settings(ctx, respInput)
+	require.NoError(t, err)
+	require.Equal(t, agentloop.OpenAIResponses, respSettings.Protocol)
 	require.Equal(t, policyPrompt, settings.ApprovalPolicyPrompt)
 	require.Equal(t, profile.EgressProfile, settings.EgressProfile)
 	askIndex := slices.IndexFunc(settings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" })
@@ -358,8 +368,15 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 	require.NoError(t, err)
 	require.Equal(t, "completed", got.Status)
 	var approved bool
-	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT approved FROM dispatch_approvals WHERE subagent_run_id=$1`, childRun).Scan(&approved))
+	var receiptChat string
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT approved, chat_id::text FROM dispatch_approvals WHERE subagent_run_id=$1`, childRun).Scan(&approved, &receiptChat))
 	require.True(t, approved)
+	require.Equal(t, childChat, receiptChat)
+	_, argsHash, err := machines.ArgsHash(map[string]any{})
+	require.NoError(t, err)
+	claimed, err := gateway.NewStore(store.Pool, nil).ClaimActorToolApproval(ctx, &gateway.CallerIdentity{OrgID: input.OrgID, ChatID: childChat, SubagentRunID: childRun}, "", "", "check", argsHash)
+	require.NoError(t, err)
+	require.True(t, claimed)
 	var title string
 	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title FROM chats WHERE id=$1`, input.ChatID).Scan(&title))
 	require.Equal(t, "Fixture Thread Title", title)

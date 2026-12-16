@@ -38,7 +38,8 @@ const retentionService = "RetentionService"
 
 type RetentionRequest struct {
 	PostTurnInput
-	Event agentloop.HookEvent
+	Event    agentloop.HookEvent `json:"event"`
+	Metadata map[string]string   `json:"metadata,omitempty"`
 }
 
 type RetentionService struct {
@@ -46,13 +47,38 @@ type RetentionService struct {
 }
 
 func (s *RetentionService) Deliver(ctx restate.Context, req RetentionRequest) error {
+	if s.deps.Hooks == nil {
+		return nil
+	}
 	return restate.RunVoid(ctx, func(rc restate.RunContext) error {
 		hooks, err := s.deps.loadHooks(rc, req.Turn)
 		if err != nil {
 			return err
 		}
+		if len(hooks.HooksForEvent(req.Event)) == 0 {
+			return nil
+		}
 		hook := hookInput(TurnInput{SubmitRequest: req.Turn})
+		if req.Turn.Principal == nil {
+			if store, ok := s.deps.Store.(GatewayCallerStore); ok {
+				if caller, err := store.GatewayCaller(rc, req.Turn); err == nil {
+					kind := "user"
+					if caller.IsBot {
+						kind = "bot"
+					}
+					hook.Principal = agentloop.HookPrincipal{
+						UserID:        caller.UserID,
+						PrincipalKind: kind,
+						Email:         caller.Email,
+						Role:          caller.Role,
+						Teams:         caller.Teams,
+						Roles:         caller.Roles,
+					}
+				}
+			}
+		}
 		hook.Status, hook.FinalText, hook.ErrorMessage = req.Result.Status, req.Result.Text, req.Result.Error
+		hook.Metadata = req.Metadata
 		return s.deps.Hooks.RunRetainHooksSync(rc, &hooks, req.Event, hook)
 	}, restate.WithName("deliver-retention-hook"), restate.WithMaxRetryAttempts(5),
 		restate.WithInitialRetryInterval(2*time.Second), restate.WithMaxRetryInterval(time.Minute))

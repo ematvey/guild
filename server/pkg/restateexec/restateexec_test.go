@@ -51,12 +51,14 @@ func (s *testStore) Hydrate(_ context.Context, chat string) ([]agentloop.ModelMe
 }
 func (s *testStore) Hooks(_ context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
 	var hook agentloop.LifecycleHook
-	switch in.MessageID {
-	case "retention":
+	switch {
+	case in.MessageID == "retention":
 		hook = agentloop.LifecycleHook{Event: agentloop.HookEventAfterTurn, MCPURL: s.hookURL, ToolName: "retain"}
-	case "recall-failure":
+	case in.MessageID == "recall-failure":
 		failOpen := false
 		hook = agentloop.LifecycleHook{Event: agentloop.HookEventBeforeTurn, MCPURL: s.hookURL, ToolName: "recall", FailOpen: &failOpen}
+	case in.ChatID == "0194e1c0-0000-7000-8000-000000000001":
+		hook = agentloop.LifecycleHook{Event: agentloop.HookEventSessionEnd, MCPURL: s.hookURL, ToolName: "session_end"}
 	default:
 		return agentloop.HooksConfig{}, nil
 	}
@@ -225,6 +227,7 @@ func TestMaxStepsDefault(t *testing.T) {
 func TestAlwaysReplay(t *testing.T) {
 	store := newTestStore()
 	var retentionAttempts atomic.Int32
+	var sessionEndCalls atomic.Int32
 	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     json.RawMessage
@@ -243,7 +246,15 @@ func TestAlwaysReplay(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		case "tools/call":
-			failed := req.Params.Name == "recall" || retentionAttempts.Add(1) == 1
+			var failed bool
+			switch req.Params.Name {
+			case "session_end":
+				sessionEndCalls.Add(1)
+			case "recall":
+				failed = true
+			default:
+				failed = retentionAttempts.Add(1) == 1
+			}
 			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: "fixture"}}, "isError": failed}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -437,6 +448,11 @@ func TestAlwaysReplay(t *testing.T) {
 			case <-finishGateway:
 			}
 			return
+		case id == "truncated":
+			delta(map[string]any{"content": "partial truncated output"})
+			send(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "length"}}})
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
 		case strings.HasPrefix(id, "stoppable"):
 			delta(map[string]any{"content": "partial answer"})
 			entered <- id
@@ -502,12 +518,23 @@ func TestAlwaysReplay(t *testing.T) {
 		submit(t, "child-control-chat", "child-control", "", false)
 		require.Equal(t, "completed", waitTurn(t, "child-control").Status)
 		require.Equal(t, "cancelled", waitTurn(t, "child-control-child").Status)
+		require.Never(t, func() bool {
+			state, err := client.State(t.Context(), "child-control-chat")
+			return err == nil && state.ActiveTurnID != ""
+		}, 300*time.Millisecond, 20*time.Millisecond)
 		store.mu.Lock()
 		defer store.mu.Unlock()
 		require.Equal(t, "fixture complete", store.results["child-control-child"].Error)
 		require.True(t, slices.ContainsFunc(store.history["child-control-child"], func(event agentloop.ThreadEvent) bool {
 			return strings.Contains(string(event.Event), "new instructions")
 		}))
+	})
+	t.Run("truncated model output fails while preserving partial text", func(t *testing.T) {
+		submit(t, "truncated-chat", "truncated", "", false)
+		res := waitTurn(t, "truncated")
+		require.Equal(t, "failed", res.Status)
+		require.Contains(t, res.Error, "output_truncated")
+		require.Equal(t, "partial truncated output", res.Text)
 	})
 	t.Run("message survives failed recall", func(t *testing.T) {
 		_, err := client.Submit(t.Context(), "recall", SubmitRequest{MessageID: "recall-failure", Text: "keep this prompt", AttachmentIDs: []string{"example-attachment"}})
@@ -523,6 +550,14 @@ func TestAlwaysReplay(t *testing.T) {
 		submit(t, "retention-chat", "retention", "", false)
 		require.Equal(t, "completed", waitTurn(t, "retention").Status)
 		require.Eventually(t, func() bool { return retentionAttempts.Load() == 2 }, 10*time.Second, 20*time.Millisecond)
+	})
+	t.Run("session end dispatches on_session_end hook once", func(t *testing.T) {
+		adapter := TurnRuntimeAdapter{Ingress: client}
+		const sessionEndChat = "0194e1c0-0000-7000-8000-000000000001"
+		adapter.EndSession(t.Context(), "org-1", "user-1", sessionEndChat, "thread_archived")
+		require.Eventually(t, func() bool { return sessionEndCalls.Load() == 1 }, 5*time.Second, 20*time.Millisecond)
+		adapter.EndSession(t.Context(), "org-1", "user-1", sessionEndChat, "thread_deleted")
+		require.Never(t, func() bool { return sessionEndCalls.Load() > 1 }, 300*time.Millisecond, 20*time.Millisecond)
 	})
 	t.Run("child execution deadlines", func(t *testing.T) {
 		for _, id := range []string{"deadline-sync", "deadline-async"} {

@@ -108,6 +108,15 @@ type ChatState struct {
 	Seen               []string                   `json:"seen"`
 	Sandbox            SandboxRef                 `json:"sandbox"`
 	ActivitySeq        string                     `json:"activity_seq"`
+	SessionEnded       bool                       `json:"session_ended,omitempty"`
+}
+
+type SessionEndRequest struct {
+	OrgID     string `json:"org_id"`
+	UserID    string `json:"user_id"`
+	Reason    string `json:"reason"`
+	ActorName string `json:"actor_name,omitempty"`
+	ActorUID  string `json:"actor_uid,omitempty"`
 }
 
 type SteerInput struct {

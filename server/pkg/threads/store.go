@@ -135,7 +135,7 @@ const chatBlockedSQL = `(EXISTS (
       JOIN thread_events turn_input ON turn_input.chat_id = tc.chat_id AND turn_input.id = tc.id
       JOIN thread_events q ON q.chat_id = tc.chat_id AND q.seq > turn_input.seq AND q.type = 'question_request'
       WHERE tc.chat_id = c.id AND tc.finished_at IS NULL AND tc.status = 'running'
-        AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
+        AND (tc.invocation_id LIKE 'inv_%' OR tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%' OR tc.runtime_run_id IS NOT NULL)
         AND NOT EXISTS (
           SELECT 1 FROM thread_events a
           WHERE a.chat_id = q.chat_id AND a.seq > q.seq AND a.type = 'question_answer'
@@ -1068,6 +1068,11 @@ func bindMachineApprovalTargetTx(ctx context.Context, tx pgx.Tx, chatID string, 
 			if len(parts) == 3 {
 				runtimeRunID = parts[1]
 			}
+		}
+	}
+	if runtimeRunID == "" {
+		if rid, _ := body["run_id"].(string); strings.TrimSpace(rid) != "" {
+			runtimeRunID = strings.TrimSpace(rid)
 		}
 	}
 	var rawBinding []byte

@@ -33,11 +33,10 @@ type PGStore struct {
 	Runtime      *runtime.Store
 	Threads      *threads.Store
 	RoutineStore *routines.Store
-	gateway      *gateway.Store
 }
 
 func NewPGStore(pool *pgxpool.Pool) *PGStore {
-	return &PGStore{Pool: pool, Runtime: runtime.NewStore(pool), Threads: threads.NewStore(pool, nil), RoutineStore: routines.NewStore(pool), gateway: gateway.NewStore(pool, nil)}
+	return &PGStore{Pool: pool, Runtime: runtime.NewStore(pool), Threads: threads.NewStore(pool, nil), RoutineStore: routines.NewStore(pool)}
 }
 
 func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.ModelMessage, error) {
@@ -202,9 +201,16 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 			return TurnSettings{}, err
 		}
 	}
-	route, err := s.gateway.FindModelRoute(ctx, in.OrgID, model)
-	if err != nil {
-		return TurnSettings{}, err
+	var routeProvider string
+	var contextWindow int
+	var maxOutputTokens *int
+	if strings.TrimSpace(model) != "" {
+		err = s.Pool.QueryRow(ctx, `SELECT provider, COALESCE(context_window,0)::int, max_output_tokens
+			FROM model_routes WHERE org_id=$1::uuid AND enabled=true AND (model=$2 OR alias=$2) LIMIT 1`,
+			in.OrgID, strings.TrimSpace(model)).Scan(&routeProvider, &contextWindow, &maxOutputTokens)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return TurnSettings{}, err
+		}
 	}
 	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile, Principal: in.Principal,
 		Policy: profileToolPolicy(profile.MCPPolicy, in)}
@@ -212,14 +218,18 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if err != nil {
 		return TurnSettings{}, err
 	}
-	if route != nil {
-		out.ContextLimit = int64(route.ContextWindow)
-		if route.MaxOutputTokens != nil {
-			out.MaxOutputTokens = *route.MaxOutputTokens
-		}
-		if route.Provider == "anthropic" {
-			out.Protocol = agentloop.AnthropicMessages
-		}
+	if contextWindow > 0 {
+		out.ContextLimit = int64(contextWindow)
+	}
+	if maxOutputTokens != nil {
+		out.MaxOutputTokens = *maxOutputTokens
+	}
+	lp := strings.ToLower(strings.TrimSpace(routeProvider))
+	switch {
+	case strings.Contains(lp, "anthropic"):
+		out.Protocol = agentloop.AnthropicMessages
+	case strings.Contains(lp, "responses"):
+		out.Protocol = agentloop.OpenAIResponses
 	}
 	if profile.SubagentPolicy.Enabled {
 		out.Tools = append(out.Tools, subagentTools...)
@@ -447,9 +457,13 @@ func appendEvents(ctx context.Context, tx pgx.Tx, chat string, events []Event) e
 			if err != nil {
 				return err
 			}
+			targetChat := chat
+			if childChat, _ := event.Payload["child_chat_id"].(string); childChat != "" {
+				targetChat = childChat
+			}
 			if _, err := tx.Exec(ctx, `INSERT INTO dispatch_approvals(request_event_id,org_id,chat_id,runtime_run_id,tool_name,arguments_hash,subagent_run_id)
-    SELECT $1,org_id,id,$3,$4,$5,NULLIF($6,'')::uuid FROM chats WHERE id=$2 ON CONFLICT(request_event_id) DO NOTHING`,
-				event.ID, chat, event.RunID, event.Payload["name"], hash, event.ApprovalSubagentID); err != nil {
+    SELECT $1,c.org_id,c.id,$3,$4,$5,NULLIF($6,'')::uuid FROM chats c WHERE c.id=$2 AND c.org_id=(SELECT org_id FROM chats WHERE id=$7) ON CONFLICT(request_event_id) DO NOTHING`,
+				event.ID, targetChat, event.RunID, event.Payload["name"], hash, event.ApprovalSubagentID, chat); err != nil {
 				return err
 			}
 			if inserted && event.ApprovalSubagentID != "" {
