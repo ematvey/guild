@@ -2336,7 +2336,7 @@
       "static_oauth_required": true,
       "headers": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/googleg/2x/googleg_standard_color_128dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2446,7 +2446,7 @@
       "headers": [],
       "tool_preview": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/gmail_2020q4_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2465,7 +2465,7 @@
       "headers": [],
       "tool_preview": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/calendar/images/dynamiclogo_2020q4/calendar_31_2x.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2484,7 +2484,7 @@
       "headers": [],
       "tool_preview": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/docs_2020q4_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2503,7 +2503,7 @@
       "headers": [],
       "tool_preview": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/drive_2020q4_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2522,7 +2522,7 @@
       "headers": [],
       "tool_preview": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/contacts_2022_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2541,7 +2541,7 @@
       "headers": [],
       "tool_preview": [],
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/sheets_2020q4_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2558,7 +2558,7 @@
       "fixed_url": "",
       "static_oauth_required": true,
       "source": "builtin",
-      "icon_url": "",
+      "icon_url": "https://ssl.gstatic.com/images/branding/googleg/2x/googleg_standard_color_128dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
