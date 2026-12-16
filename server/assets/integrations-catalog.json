@@ -325,7 +325,7 @@
       "category": "Developer Tools",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
-      "fixed_url": "https://mcp.atlassian.com/v1/mcp",
+      "fixed_url": "https://mcp.atlassian.com/v2/mcp",
       "static_oauth_required": false,
       "headers": [],
       "tool_preview": [
@@ -2245,10 +2245,11 @@
       "icon_url": "https://img.icons8.com/?size=100&id=34886&format=png&color=000000",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
+        "oauth_dcr",
         "personal_token",
         "oauth_static"
       ],
-      "auth_summary": "Personal token"
+      "auth_summary": "App-less OAuth"
     },
     {
       "key": "gitmcp",
@@ -2432,6 +2433,120 @@
       "allow_member_auth": false,
       "supported_member_auth_modes": [],
       "auth_summary": "Shared only"
+    },
+    {
+      "key": "gmail",
+      "name": "Gmail",
+      "short_description": "Search, read, and draft Gmail messages via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://gmailmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-calendar",
+      "name": "Google Calendar",
+      "short_description": "List, inspect, and manage Google Calendar events via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://calendarmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-docs",
+      "name": "Google Docs",
+      "short_description": "Read and edit Google Docs documents via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://docsmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-drive",
+      "name": "Google Drive",
+      "short_description": "Search, read, and manage Google Drive files via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://drivemcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-people",
+      "name": "Google People",
+      "short_description": "Search Google Workspace directory profiles and contacts via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://people.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-sheets",
+      "name": "Google Sheets",
+      "short_description": "Read and update Google Sheets spreadsheets via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://sheetsmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
     },
     {
       "key": "google-workspace",

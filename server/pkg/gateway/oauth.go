@@ -421,6 +421,14 @@ func (m *OAuthManager) StartOAuth(
 	if resource != "" {
 		q.Set("resource", resource)
 	}
+	if strings.EqualFold(u.Hostname(), "accounts.google.com") {
+		if q.Get("access_type") == "" {
+			q.Set("access_type", "offline")
+		}
+		if q.Get("prompt") == "" {
+			q.Set("prompt", "consent")
+		}
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), browserNonce, nil
 }

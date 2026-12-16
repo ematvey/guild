@@ -1255,3 +1255,49 @@ func TestOAuthTokenRequestRejects307RedirectAndNeverForwardsCredentials(t *testi
 		t.Fatalf("expected 0 requests to 307 redirect target, got %d (credentials leaked!)", redirectTargetHits.Load())
 	}
 }
+
+func TestStartOAuthAddsOfflineConsentForGoogle(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "gmail",
+		Kind:    "gmail",
+		Label:   "Gmail",
+		Mode:    "per_user_oauth",
+		URL:     "https://gmailmcp.googleapis.com/mcp/v1",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+			OAuthConfig: &OAuthClientConfig{
+				AuthorizationURL: "https://accounts.google.com/o/oauth2/v2/auth",
+				TokenURL:         "https://oauth2.googleapis.com/token",
+				ClientID:         "google-client-id",
+				Scopes:           []string{"openid", "email", "https://www.googleapis.com/auth/gmail.modify"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("seed gmail integration: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+	authURL, _, err := mgr.StartOAuth(ctx, orgID, userID, "gmail", "/connections", "https://guild.example.com")
+	if err != nil {
+		t.Fatalf("StartOAuth: %v", err)
+	}
+	parsed, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("parse authURL: %v", err)
+	}
+	if parsed.Query().Get("access_type") != "offline" {
+		t.Fatalf("expected access_type=offline for Google OAuth, got %q (%s)", parsed.Query().Get("access_type"), authURL)
+	}
+	if parsed.Query().Get("prompt") != "consent" {
+		t.Fatalf("expected prompt=consent for Google OAuth, got %q (%s)", parsed.Query().Get("prompt"), authURL)
+	}
+}
