@@ -17,11 +17,13 @@ import (
 	"github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
 	restatetest "github.com/restatedev/sdk-go/testing"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
 	"guild.dev/server/pkg/threads"
@@ -244,13 +246,15 @@ func TestAlwaysReplay(t *testing.T) {
 		case id == "proactive-seed":
 			send(map[string]any{"choices": []any{}, "usage": map[string]int{"prompt_tokens": 3900, "completion_tokens": 5, "total_tokens": 3905}})
 			delta(map[string]any{"content": text})
-		case id == "multi" && attempt == 1, id == "approval" && attempt == 1, id == "question" && attempt == 1, id == "unattended" && attempt == 1:
+		case id == "question" && attempt == 1:
+			tool("invalid-question", "ask_user", `{"questions":[{"question":"  "}]}`)
+		case id == "question" && attempt == 2:
+			assert.Contains(t, string(body), "must contain non-empty text")
+			tool("call-1", "ask_user", `{"questions":[{"prompt":" Which option? ","options":[" first ","second"],"multi_select":true}]}`)
+		case id == "multi" && attempt == 1, id == "approval" && attempt == 1, id == "unattended" && attempt == 1:
 			name, args := "fixture_tool", "{}"
 			if id == "approval" || id == "unattended" {
 				name = "check"
-			}
-			if id == "question" {
-				name, args = "ask_user", `{"questions":[{"question":"Which option?"}]}`
 			}
 			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call-1", "type": "function", "function": map[string]string{"name": name, "arguments": args}}}})
 		case (id == "steer" || id == "queue-active") && attempt == 1:
@@ -391,7 +395,30 @@ func TestAlwaysReplay(t *testing.T) {
 		require.Equal(t, "completed", waitTurn(t, "approval").Status)
 		submit(t, "questions", "question", "", false)
 		waitEvent("questions", "question_request")
-		_, err = ingress.Workflow[QuestionAnswer, restate.Void](env.Ingress(), turnService, "question", "AnswerQuestion").Request(t.Context(), QuestionAnswer{eventID("question", 1, "call-1", "question"), [][]string{{"first"}}})
+		store.mu.Lock()
+		questionEvents := slices.Clone(store.history["questions"])
+		store.mu.Unlock()
+		var requests []json.RawMessage
+		var invalidResult bool
+		for _, row := range questionEvents {
+			var event struct {
+				Type      string          `json:"type"`
+				Questions json.RawMessage `json:"questions"`
+				CallID    string          `json:"call_id"`
+				IsError   bool            `json:"is_error"`
+			}
+			require.NoError(t, json.Unmarshal(row.Event, &event))
+			if event.Type == "question_request" {
+				requests = append(requests, event.Questions)
+			}
+			if event.Type == "tool_result" && event.CallID == "invalid-question" {
+				invalidResult = event.IsError
+			}
+		}
+		require.True(t, invalidResult)
+		require.Len(t, requests, 1)
+		require.JSONEq(t, `[{"question":"Which option?","choices":["first","second"],"multiple":true}]`, string(requests[0]))
+		_, err = ingress.Workflow[QuestionAnswer, restate.Void](env.Ingress(), turnService, "question", "AnswerQuestion").Request(t.Context(), QuestionAnswer{eventID("question", 2, "call-1", "question"), [][]string{{"first"}}})
 		require.NoError(t, err)
 		require.Equal(t, "completed", waitTurn(t, "question").Status)
 		submit(t, "unattended", "unattended", "", true)
@@ -603,4 +630,39 @@ func TestLiveSnapshot(t *testing.T) {
 	for i := 1; i < len(frames); i++ {
 		require.Greater(t, frames[i].Seq, frames[i-1].Seq)
 	}
+}
+
+func TestSandboxProfileEgress(t *testing.T) {
+	ctx := t.Context()
+	mock := subtest.NewMockManager()
+	t.Cleanup(func() { require.NoError(t, mock.Close()) })
+	const space = "sandbox-test"
+	require.NoError(t, mock.EnsureAtespace(ctx, space))
+	manager := SubstrateSandboxManager{Manager: mock, Template: substrate.TemplateSpec{
+		Atespace: space, HarnessName: "sandbox", CPUMillicores: 500, MemoryBytes: 512 << 20,
+		Image: "example.test/sandbox@sha256:" + strings.Repeat("a", 64), DisableGoldenSnapshot: true,
+	}}
+	in := TurnInput{}
+	airGapped, err := manager.Ensure(ctx, in, SandboxRef{})
+	require.NoError(t, err)
+	require.Empty(t, mock.EgressPolicy(space, airGapped.ActorName).Rules)
+
+	in.EgressProfile = runtime.EgressProfileConfig{
+		HTTPSAllowlist: []string{"api.example.test", "*.examples.test"},
+		TLSAllowlist:   []string{"tls.example.test"},
+	}
+	allowed, err := manager.Ensure(ctx, in, airGapped)
+	require.NoError(t, err)
+	require.NotEqual(t, airGapped.ActorUID, allowed.ActorUID)
+	require.NotEqual(t, airGapped.EgressHash, allowed.EgressHash)
+	rules := mock.EgressPolicy(space, allowed.ActorName).Rules
+	require.Len(t, rules, 2)
+	require.Equal(t, []string{"*.examples.test", "api.example.test"}, rules[0].GetHttps().GetHostnames())
+	require.Equal(t, []string{"tls.example.test"}, rules[1].GetTlsPassthrough().GetHostnames())
+	require.Equal(t, []int32{443}, rules[1].GetTlsPassthrough().GetPorts().GetNumbers())
+
+	slices.Reverse(in.EgressProfile.HTTPSAllowlist)
+	same, err := manager.Ensure(ctx, in, allowed)
+	require.NoError(t, err)
+	require.Equal(t, allowed, same)
 }

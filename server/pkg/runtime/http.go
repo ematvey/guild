@@ -591,7 +591,17 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if isBot {
 		principalKind = "workload"
 	}
+	resolved, err := h.store.ResolvePrincipal(r.Context(), user.OrgID, user.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	canonicalID := fmt.Sprintf("%s|%s|%s", principalKind, user.OrgID, user.ID)
+	if user.OIDCIssuer != nil && *user.OIDCIssuer != "" && user.OIDCSubject != nil && *user.OIDCSubject != "" {
+		canonicalID = fmt.Sprintf("%s|%s|%s", principalKind, *user.OIDCIssuer, *user.OIDCSubject)
+	}
 	principal := &PrincipalInfo{
+		IsBot: isBot, Teams: resolved.Teams, CanonicalID: canonicalID,
 		OrgID:         user.OrgID,
 		UserID:        user.ID,
 		PrincipalKind: principalKind,

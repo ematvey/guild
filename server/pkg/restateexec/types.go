@@ -10,6 +10,7 @@ import (
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
+	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -45,27 +46,29 @@ func (c Config) defaults() Config {
 }
 
 type SubmitRequest struct {
-	MessageID      string            `json:"message_id"`
-	OrgID          string            `json:"org_id"`
-	UserID         string            `json:"user_id"`
-	ChatID         string            `json:"chat_id"`
-	Text           string            `json:"text"`
-	Metadata       map[string]string `json:"metadata,omitempty"`
-	AttachmentIDs  []string          `json:"attachment_ids,omitempty"`
-	Mode           string            `json:"mode,omitempty"`
-	ProfileID      *string           `json:"profile_id,omitempty"`
-	ProjectID      *string           `json:"project_id,omitempty"`
-	Unattended     bool              `json:"unattended,omitempty"`
-	Ephemeral      bool              `json:"ephemeral,omitempty"`
-	Kind           string            `json:"kind,omitempty"`
-	DeliveryChatID string            `json:"delivery_chat_id,omitempty"`
-	ParentChatID   string            `json:"parent_chat_id,omitempty"`
-	SubagentID     string            `json:"subagent_id,omitempty"`
-	Depth          int               `json:"depth,omitempty"`
+	MessageID      string                 `json:"message_id"`
+	OrgID          string                 `json:"org_id"`
+	UserID         string                 `json:"user_id"`
+	ChatID         string                 `json:"chat_id"`
+	Text           string                 `json:"text"`
+	Metadata       map[string]string      `json:"metadata,omitempty"`
+	AttachmentIDs  []string               `json:"attachment_ids,omitempty"`
+	Mode           string                 `json:"mode,omitempty"`
+	ProfileID      *string                `json:"profile_id,omitempty"`
+	ProjectID      *string                `json:"project_id,omitempty"`
+	Unattended     bool                   `json:"unattended,omitempty"`
+	Ephemeral      bool                   `json:"ephemeral,omitempty"`
+	Kind           string                 `json:"kind,omitempty"`
+	DeliveryChatID string                 `json:"delivery_chat_id,omitempty"`
+	ParentChatID   string                 `json:"parent_chat_id,omitempty"`
+	SubagentID     string                 `json:"subagent_id,omitempty"`
+	Principal      *runtime.PrincipalInfo `json:"principal,omitempty"`
+	Depth          int                    `json:"depth,omitempty"`
 }
 
 type TurnInput struct {
-	Number int `json:"number"`
+	EgressProfile runtime.EgressProfileConfig `json:"egress_profile"`
+	Number        int                         `json:"number"`
 	SubmitRequest
 	Messages     []agentloop.ModelMessage   `json:"messages"`
 	Occupancy    agentloop.ContextOccupancy `json:"occupancy"`
@@ -152,6 +155,8 @@ type SubagentDelivery struct {
 	Parent SubmitRequest `json:"parent"`
 }
 type TurnSettings struct {
+	EgressProfile   runtime.EgressProfileConfig
+	Principal       *runtime.PrincipalInfo
 	MaxOutputTokens int
 	Model           string
 	Protocol        agentloop.LLMProtocol

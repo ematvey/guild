@@ -109,12 +109,22 @@ func (s *PGStore) GatewayCaller(ctx context.Context, in SubmitRequest) (gateway.
 	if !member {
 		return gateway.CallerIdentity{}, badRequest("member is inactive or unavailable", 403)
 	}
-	principal, err := s.Runtime.ResolvePrincipal(ctx, in.OrgID, in.UserID)
-	if err != nil {
-		return gateway.CallerIdentity{}, err
+	principal := in.Principal
+	if principal == nil {
+		principal, err = s.Runtime.ResolvePrincipal(ctx, in.OrgID, in.UserID)
+		if err != nil {
+			return gateway.CallerIdentity{}, err
+		}
+	} else if principal.OrgID != in.OrgID || principal.UserID != in.UserID {
+		return gateway.CallerIdentity{}, badRequest("principal does not own this turn", 403)
 	}
-	return gateway.CallerIdentity{OrgID: in.OrgID, UserID: in.UserID, Email: principal.Email, Role: principal.Role,
-		Teams: principal.Teams, Roles: principal.OIDCRoles, IsBot: principal.PrincipalKind == "bot", ChatID: in.ChatID, SubagentRunID: in.SubagentID}, nil
+	role := principal.Role
+	isBot := principal.IsBot || role == "bot" || principal.PrincipalKind == "bot" || principal.PrincipalKind == "workload"
+	if isBot {
+		role = "bot"
+	}
+	return gateway.CallerIdentity{OrgID: in.OrgID, UserID: in.UserID, Email: principal.Email, Role: role,
+		Teams: principal.Teams, Roles: principal.OIDCRoles, IsBot: isBot, ChatID: in.ChatID, SubagentRunID: in.SubagentID}, nil
 }
 
 func (s *PGStore) profile(ctx context.Context, in SubmitRequest) (*runtime.ProfileRow, error) {
@@ -184,7 +194,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		return TurnSettings{}, err
 	}
 	policy := profile.MCPPolicy
-	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt,
+	out := TurnSettings{Model: model, Protocol: agentloop.OpenAIChat, SystemPrompt: profile.SystemPrompt, EgressProfile: profile.EgressProfile, Principal: in.Principal,
 		Policy: agentloop.ToolPolicy{Mode: policy.Mode, Integrations: policy.Integrations, ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
 			ApprovalRequiredTools: policy.ApprovalRequiredTools}}
 	if route != nil {
@@ -200,7 +210,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 		out.Tools = append(out.Tools, toolDefinition("spawn_subagent", "Delegate a task to a child agent.", `{"type":"object","properties":{"prompt":{"type":"string"},"mode":{"enum":["sync","async"]}},"required":["prompt"]}`))
 	}
 	if !in.Unattended {
-		out.Tools = append(out.Tools, toolDefinition("ask_user", "Ask the member for input.", `{"type":"object","properties":{"questions":{"type":"array","items":{"type":"object"}}},"required":["questions"]}`))
+		out.Tools = append(out.Tools, askUserTool)
 	}
 	if approval, err := s.Threads.ApprovalPolicyOf(ctx, in.ChatID); err != nil {
 		return TurnSettings{}, err
@@ -277,7 +287,7 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, runtime.RuntimeTurnInput{
 		CommandID: in.MessageID, OrgID: in.OrgID, UserID: in.UserID, ChatID: in.ChatID, Kind: kind, ProfileID: in.ProfileID,
 		SubagentRunID: child, UserText: in.Text, AttachmentIDs: in.AttachmentIDs, ProjectID: in.ProjectID, Unattended: in.Unattended,
-		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Metadata: in.Metadata, Request: in})
+		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Metadata: in.Metadata, Request: in, Principal: in.Principal})
 	if err != nil {
 		var api interface{ HTTPStatus() int }
 		if errors.As(err, &api) {
@@ -631,7 +641,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	if mode == "async" {
 		kind = "async_subagent"
 	}
-	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt,
+	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt, Principal: parent.Principal,
 		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ParentChatID: parent.ChatID, Ephemeral: true, Unattended: parent.Unattended, Depth: parent.Depth + 1}, mode == "async", nil
 }
 
@@ -659,6 +669,21 @@ func (s *PGStore) SpillToolOutput(ctx context.Context, in SubmitRequest, call ag
 	return agentloop.AttachmentRef{ID: id, Filename: filename, ContentType: contentType, SizeBytes: int64(len(content))}, nil
 }
 
+func (s *PGStore) HydrateAttachment(ctx context.Context, in SubmitRequest, id string) ([]byte, string, error) {
+	if s.Objects == nil {
+		return nil, "", fmt.Errorf("object storage is unavailable")
+	}
+	row, err := s.Threads.GetAttachment(ctx, in.OrgID, id)
+	if err != nil {
+		return nil, "", err
+	}
+	if row.ChatID != in.ChatID {
+		return nil, "", threads.ErrNotFound("attachment does not belong to this thread")
+	}
+	data, err := s.Objects.Get(ctx, row.ObjectKey)
+	return data, row.ContentType, err
+}
+
 func (s *PGStore) StageMCPAttachment(ctx context.Context, in SubmitRequest, block mcp.ContentBlock) (agentloop.AttachmentRef, error) {
 	if s.Objects == nil {
 		return agentloop.AttachmentRef{}, fmt.Errorf("object storage is unavailable")
@@ -673,26 +698,58 @@ func (s *PGStore) StageMCPAttachment(ctx context.Context, in SubmitRequest, bloc
 	}
 	const filename = "tool-image"
 	id := eventID(in.MessageID, contentType, crypto.SHA256Hex(raw))
-	key := threads.AttachmentObjectKey(in.OrgID, id, filename)
-	if err := s.Objects.Put(ctx, key, raw, contentType); err != nil {
-		return agentloop.AttachmentRef{}, err
+	ref, err := s.storeAgentAttachment(ctx, in, id, filename, contentType, raw)
+	ref.Modality = "image"
+	return ref, err
+}
+
+func (s *PGStore) StoreSandboxArtifact(ctx context.Context, in SubmitRequest, key, filename, contentType string, data []byte) (agentloop.AttachmentRef, error) {
+	filename, ok := threads.SafeFilename(filename)
+	if !ok || len(data) > threads.MaxAttachmentBytes {
+		return agentloop.AttachmentRef{}, threads.ErrBadRequest("invalid attachment filename or size")
 	}
-	tag, err := s.Pool.Exec(ctx, `INSERT INTO attachments(id,org_id,chat_id,filename,content_type,size_bytes,object_key,author_kind,author_id,hosted_command_id)
- SELECT $1,org_id,chat_id,$2,$3,$4,$5,'agent',COALESCE(profile_id,user_id),id FROM turn_commands WHERE id=$6 AND chat_id=$7 AND status='running'
- ON CONFLICT(id) DO NOTHING`, id, filename, contentType, len(raw), key, in.MessageID, in.ChatID)
+	contentType, err := threads.SafeContentType(contentType)
 	if err != nil {
 		return agentloop.AttachmentRef{}, err
 	}
-	if tag.RowsAffected() == 0 {
-		var exists bool
-		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM attachments WHERE id=$1 AND chat_id=$2)`, id, in.ChatID).Scan(&exists); err != nil {
-			return agentloop.AttachmentRef{}, err
-		}
-		if !exists {
-			return agentloop.AttachmentRef{}, fmt.Errorf("tool attachment turn is no longer running")
-		}
+	return s.storeAgentAttachment(ctx, in, eventID(in.MessageID, key, "sandbox-artifact"), filename, contentType, data)
+}
+
+func (s *PGStore) storeAgentAttachment(ctx context.Context, in SubmitRequest, id, filename, contentType string, data []byte) (agentloop.AttachmentRef, error) {
+	var ref agentloop.AttachmentRef
+	if s.Objects == nil {
+		return ref, fmt.Errorf("object storage is unavailable")
 	}
-	return agentloop.AttachmentRef{ID: id, Filename: filename, SizeBytes: int64(len(raw)), ContentType: contentType, Modality: "image"}, nil
+	err := db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		// Serialize attachment retries with each other and with Turn settlement.
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id=$1 AND chat_id=$2 AND org_id=$3 FOR UPDATE`,
+			in.MessageID, in.ChatID, in.OrgID).Scan(&status); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT id::text,filename,content_type,size_bytes FROM attachments
+   WHERE id=$1 AND org_id=$2 AND hosted_command_id=$3`, id, in.OrgID, in.MessageID).
+			Scan(&ref.ID, &ref.Filename, &ref.ContentType, &ref.SizeBytes)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if status != "running" {
+			return fmt.Errorf("tool attachment turn is no longer running")
+		}
+		key := threads.AttachmentObjectKey(in.OrgID, id, filename)
+		if err := s.Objects.Put(ctx, key, data, contentType); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO attachments(id,org_id,chat_id,filename,content_type,size_bytes,object_key,author_kind,author_id,hosted_command_id)
+   SELECT $1,org_id,chat_id,$2,$3,$4,$5,'agent',COALESCE(profile_id,user_id),id FROM turn_commands WHERE id=$6`,
+			id, filename, contentType, len(data), key, in.MessageID); err != nil {
+			return err
+		}
+		ref = agentloop.AttachmentRef{ID: id, Filename: filename, ContentType: contentType, SizeBytes: int64(len(data))}
+		return nil
+	})
+	ref.Modality = threads.ModalityOf(ref.ContentType)
+	return ref, err
 }
 
 var _ Store = (*PGStore)(nil)

@@ -105,17 +105,7 @@ func run(ctx context.Context) error {
 	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {
 		objects := s3.NewClient(objectURL, os.Getenv("GUILD_S3_BUCKET"), os.Getenv("GUILD_S3_ACCESS_KEY_ID"), os.Getenv("GUILD_S3_SECRET_ACCESS_KEY"))
 		store.Objects = objects
-		deps.HydrateAttachment = func(ctx context.Context, in restateexec.SubmitRequest, id string) ([]byte, string, error) {
-			row, err := store.Threads.GetAttachment(ctx, in.OrgID, id)
-			if err != nil {
-				return nil, "", err
-			}
-			if row.ChatID != in.ChatID {
-				return nil, "", errors.New("attachment does not belong to this thread")
-			}
-			data, err := objects.Get(ctx, row.ObjectKey)
-			return data, row.ContentType, err
-		}
+		deps.HydrateAttachment = store.HydrateAttachment
 	}
 	if image := baseURL("GUILD_SANDBOX_IMAGE"); image != "" {
 		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
@@ -133,7 +123,7 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("configure Substrate: %w", err)
 		}
 		defer manager.Close()
-		deps.Sandbox = &restateexec.SubstrateSandboxManager{Manager: manager, Stops: stops, Hydrate: deps.HydrateAttachment,
+		deps.Sandbox = &restateexec.SubstrateSandboxManager{Manager: manager, Stops: stops, Hydrate: deps.HydrateAttachment, Artifacts: store,
 			Template: substrate.TemplateSpec{Atespace: space, HarnessName: "sandbox", ContainerName: "sandbox", Image: image,
 				DataMountPath: "/data", CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true, WakeupProbePort: 8081, WakeupProbePath: "/readyz"}}
 	}

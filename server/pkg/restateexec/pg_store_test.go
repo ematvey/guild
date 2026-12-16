@@ -1,9 +1,14 @@
 package restateexec
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,12 +17,15 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/substrate"
+	"guild.dev/server/pkg/substrate/subtest"
 )
 
 func TestPGStoreExistingSchema(t *testing.T) {
@@ -51,6 +59,7 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: org, Slug: "general", Label: "General", HarnessID: harnesses[0].ID, ModelRoute: "fixture-model",
+		EgressProfile:   runtime.EgressProfileConfig{HTTPSAllowlist: []string{"api.example.test"}, TLSAllowlist: []string{"tls.example.test"}},
 		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true, SubagentPolicy: runtime.SubagentPolicy{Enabled: true}})
 	require.NoError(t, err)
 	input := SubmitRequest{MessageID: turn, OrgID: org, UserID: user, ChatID: chat, Kind: "user_message", Text: "hello", ProfileID: &profile.ID}
@@ -63,6 +72,10 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	settings, err := store.Settings(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, "fixture-model", settings.Model)
+	require.Equal(t, profile.EgressProfile, settings.EgressProfile)
+	askIndex := slices.IndexFunc(settings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" })
+	require.GreaterOrEqual(t, askIndex, 0)
+	require.JSONEq(t, `{"type":"object","properties":{"questions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"question":{"type":"string","minLength":1},"choices":{"type":"array","items":{"type":"string"}},"multiple":{"type":"boolean"}},"required":["question"]}}},"required":["questions"]}`, string(settings.Tools[askIndex].InputSchema))
 	reqID := eventID(turn, "approval")
 	require.NoError(t, store.Events(ctx, chat, []Event{
 		userEvent(turn, "hello", nil),
@@ -104,6 +117,7 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, store.SetRunning(ctx, routineTurn, "routine-invocation"))
 	attachment, err := store.StageMCPAttachment(ctx, routineTurn, mcp.ContentBlock{Type: "image", Data: "AQID", Mime: "image/png"})
 	require.NoError(t, err)
+	exported := testSandboxAttachmentRoundTrip(t, store, routineTurn)
 	result.TurnID = routineTurn.MessageID
 	result.Text = "Delivered result"
 	require.NoError(t, store.Finish(ctx, routineTurn, result))
@@ -115,4 +129,95 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, chat, delivered.ChatID)
 	require.NotNil(t, delivered.EventID)
+
+	deliveredExport, err := store.Threads.GetAttachment(ctx, org, exported.ID)
+	require.NoError(t, err)
+	require.Equal(t, chat, deliveredExport.ChatID)
+	require.NotNil(t, deliveredExport.EventID)
+
+	t.Run("headless workload keeps verified roles", func(t *testing.T) {
+		profile.AllowedRoles = []string{"mcp:crm:readonly"}
+		_, err := store.Runtime.UpsertProfile(ctx, *profile)
+		require.NoError(t, err)
+		workload := input
+		workload.MessageID = crypto.UUIDv7()
+		workload.Kind, workload.Unattended = "headless_run", true
+		_, err = store.Admit(ctx, workload)
+		require.ErrorContains(t, err, "profile access denied")
+		workload.Principal = &runtime.PrincipalInfo{OrgID: org, UserID: user, PrincipalKind: "workload",
+			Role: "bot", IsBot: true, Email: "bot@example.com", OIDCRoles: []string{"mcp:crm:readonly"},
+			Teams: []string{"automation"}, CanonicalID: "workload|https://identity.example.test|automation",
+		}
+		cmd, err := store.Admit(ctx, workload)
+		require.NoError(t, err)
+		var persisted *runtime.PrincipalInfo
+		require.NoError(t, pool.QueryRow(ctx, `SELECT payload->'principal' FROM turn_commands WHERE id=$1`, cmd.ID).Scan(&persisted))
+		require.Equal(t, workload.Principal, persisted)
+		var recovered SubmitRequest
+		require.NoError(t, json.Unmarshal(cmd.Request, &recovered))
+		require.Equal(t, persisted, recovered.Principal)
+		settings, err := store.Settings(ctx, recovered)
+		require.NoError(t, err)
+		require.Equal(t, persisted, settings.Principal)
+		auth, err := (Deps{Store: store}).auth(ctx, recovered, settings)
+		require.NoError(t, err)
+		require.True(t, auth.CallerIdentity.IsBot)
+		require.Equal(t, "bot", auth.CallerIdentity.Role)
+		require.Equal(t, persisted.OIDCRoles, auth.CallerIdentity.Roles)
+		require.Equal(t, persisted.Teams, auth.CallerIdentity.Teams)
+		hook := hookInput(TurnInput{SubmitRequest: recovered})
+		require.Equal(t, persisted.CanonicalID, hook.Principal.CanonicalID)
+		require.Equal(t, persisted.PrincipalKind, hook.Principal.PrincipalKind)
+	})
+}
+
+func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitRequest) agentloop.AttachmentRef {
+	t.Helper()
+	ctx := t.Context()
+	mock := subtest.NewMockManager()
+	t.Cleanup(func() { require.NoError(t, mock.Close()) })
+	const space = "sandbox-test"
+	require.NoError(t, mock.EnsureAtespace(ctx, space))
+	dataDir := t.TempDir()
+	daemon, err := sandboxd.New(dataDir, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
+	manager := SubstrateSandboxManager{
+		Manager: sandboxFixture{mock, daemon}, Artifacts: store,
+		Template: substrate.TemplateSpec{Atespace: space, HarnessName: "sandbox", CPUMillicores: 500, MemoryBytes: 512 << 20,
+			Image: "example.test/sandbox@sha256:" + strings.Repeat("a", 64), DisableGoldenSnapshot: true},
+		Hydrate: store.HydrateAttachment,
+	}
+	ref, err := manager.Ensure(ctx, TurnInput{SubmitRequest: in}, SandboxRef{})
+	require.NoError(t, err)
+	run := func(name, arguments string) agentloop.ToolResult {
+		t.Helper()
+		result, err := manager.Execute(ctx, in, ref, agentloop.ToolCall{Name: name, Arguments: arguments}, name+"-fixture")
+		require.NoError(t, err)
+		require.False(t, result.IsError, result.Content)
+		return result
+	}
+	const csv = "item,total\nfixture,42\n"
+	run("write_file", fmt.Sprintf(`{"path":"generated.csv","content":%q}`, csv))
+	upload := run("upload_file", `{"path":"generated.csv","filename":"report.csv","content_type":"text/csv"}`)
+	require.Len(t, upload.Attachments, 1)
+	exported := upload.Attachments[0]
+	require.JSONEq(t, fmt.Sprintf(`{"attachment_id":%q,"filename":"report.csv","content_type":"text/csv","size_bytes":%d,"download_url":%q}`,
+		exported.ID, len(csv), "/api/v1/attachments/"+exported.ID), upload.Content)
+	var commandID, actorKind string
+	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT hosted_command_id::text,author_kind FROM attachments WHERE id=$1 AND org_id=$2 AND chat_id=$3`,
+		exported.ID, in.OrgID, in.ChatID).Scan(&commandID, &actorKind))
+	require.Equal(t, in.MessageID, commandID)
+	require.Equal(t, "agent", actorKind)
+	row, err := store.Threads.GetAttachment(ctx, in.OrgID, exported.ID)
+	require.NoError(t, err)
+	data, err := store.Objects.Get(ctx, row.ObjectKey)
+	require.NoError(t, err)
+	require.Equal(t, csv, string(data))
+	require.Equal(t, upload, run("upload_file", `{"path":"generated.csv"}`))
+	run("stage_attachment", fmt.Sprintf(`{"path":"staged.csv","attachment_id":%q}`, exported.ID))
+	staged, err := os.ReadFile(filepath.Join(dataDir, "workspace", "staged.csv"))
+	require.NoError(t, err)
+	require.Equal(t, csv, string(staged))
+	return exported
 }

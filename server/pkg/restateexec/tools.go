@@ -1,12 +1,13 @@
 package restateexec
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 
-	"context"
 	"github.com/restatedev/sdk-go"
+
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
@@ -225,6 +226,10 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return empty, nil, err
 		}
 		result.Sandbox = saved
+		if current.ActorName != "" && current.ActorName != saved.ActorName {
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, current) },
+				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+		}
 	}
 	ref := result.Sandbox
 	out, err := restate.Run(ctx, func(rc restate.RunContext) (agentloop.ToolResult, error) {
@@ -260,7 +265,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 
 func isSandboxTool(name string) bool {
 	switch name {
-	case "bash", "read_file", "write_file", "edit_file", "list_files", "search_files", "upload_file":
+	case "bash", "read_file", "write_file", "edit_file", "list_files", "search_files", "upload_file", "stage_attachment":
 		return true
 	}
 	return false
@@ -309,16 +314,71 @@ func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settin
 		Payload: map[string]any{"type": "approval_decision", "call_id": call.ID, "approved": decision.Approved}})
 }
 
+var askUserTool = toolDefinition("ask_user", "Ask the member for input.", `{
+ "type":"object",
+ "properties":{"questions":{"type":"array","minItems":1,"items":{
+  "type":"object",
+  "properties":{"question":{"type":"string","minLength":1},"choices":{"type":"array","items":{"type":"string"}},"multiple":{"type":"boolean"}},
+  "required":["question"]
+ }}},
+ "required":["questions"]
+}`)
+
+type userQuestion struct {
+	Question string   `json:"question"`
+	Choices  []string `json:"choices,omitempty"`
+	Multiple *bool    `json:"multiple,omitempty"`
+}
+
+func normalizeQuestions(raw string) ([]userQuestion, error) {
+	var args struct {
+		Questions []struct {
+			userQuestion
+			Prompt      string   `json:"prompt"`
+			Options     []string `json:"options"`
+			MultiSelect *bool    `json:"multi_select"`
+		} `json:"questions"`
+	}
+	if err := json.Unmarshal([]byte(raw), &args); err != nil || len(args.Questions) == 0 {
+		return nil, fmt.Errorf("ask_user requires a non-empty questions array with question text and optional choices and multiple")
+	}
+	questions := make([]userQuestion, 0, len(args.Questions))
+	for i, item := range args.Questions {
+		q := item.userQuestion
+		if q.Question == "" {
+			q.Question = item.Prompt
+		}
+		q.Question = strings.TrimSpace(q.Question)
+		if q.Question == "" {
+			return nil, fmt.Errorf("ask_user questions[%d].question must contain non-empty text", i)
+		}
+		if q.Choices == nil {
+			q.Choices = item.Options
+		}
+		if q.Multiple == nil {
+			q.Multiple = item.MultiSelect
+		}
+		for j, choice := range q.Choices {
+			q.Choices[j] = strings.TrimSpace(choice)
+			if q.Choices[j] == "" {
+				return nil, fmt.Errorf("ask_user questions[%d].choices[%d] must contain non-empty text", i, j)
+			}
+		}
+		questions = append(questions, q)
+	}
+	return questions, nil
+}
+
 func (w *TurnWorkflow) ask(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool]) (agentloop.ToolResult, error) {
 	if in.Unattended {
 		return toolError("interactive questions are unavailable in unattended turns"), nil
 	}
-	id := eventID(in.MessageID, step, call.ID, "question")
-	var args map[string]any
-	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args == nil {
-		return toolError("invalid question arguments"), nil
+	questions, err := normalizeQuestions(call.Arguments)
+	if err != nil {
+		return toolError(err.Error()), nil
 	}
-	payload := map[string]any{"type": "question_request", "request_id": id, "questions": args["questions"]}
+	id := eventID(in.MessageID, step, call.ID, "question")
+	payload := map[string]any{"type": "question_request", "request_id": id, "questions": questions}
 	if err := w.deps.events(ctx, in.ChatID, "persist-question-request", Event{ID: id, Type: "question_request", Payload: payload}); err != nil {
 		return agentloop.ToolResult{}, err
 	}

@@ -397,6 +397,7 @@ type PrincipalInfo struct {
 	OIDCRoles     []string
 	Teams         []string
 	CanonicalID   string
+	IsBot         bool
 }
 
 // ChatBinding describes a Thread's v0.9 Profile and Substrate Actor binding.
@@ -435,6 +436,7 @@ type RuntimeTurnInput struct {
 	StopAndSend    bool
 	SendMode       string
 	Request        any
+	Principal      *PrincipalInfo
 	Metadata       map[string]string
 	PrincipalKind  string
 	PrincipalRole  string

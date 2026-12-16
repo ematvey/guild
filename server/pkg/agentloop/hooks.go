@@ -135,6 +135,7 @@ type HookPrincipal struct {
 	Email         string
 	Role          string
 	Teams         []string
+	Roles         []string
 	CanonicalID   string
 }
 
@@ -312,6 +313,8 @@ func buildHookHeaders(hook LifecycleHook, input HookInput, vars map[string]strin
 	headers[http.CanonicalHeaderKey("X-Verified-Principal-Kind")] = principalKind
 	headers[http.CanonicalHeaderKey("X-Verified-Email")] = input.Principal.Email
 	headers[http.CanonicalHeaderKey("X-Verified-Teams")] = strings.Join(input.Principal.Teams, ",")
+	headers[http.CanonicalHeaderKey("X-Verified-Role")] = input.Principal.Role
+	headers[http.CanonicalHeaderKey("X-Verified-Roles")] = strings.Join(input.Principal.Roles, ",")
 	headers[http.CanonicalHeaderKey("X-Guild-Org-ID")] = input.OrgID
 	headers[http.CanonicalHeaderKey("X-Guild-Thread-ID")] = input.ThreadID
 	if input.ProfileSlug != "" {

@@ -35,7 +35,7 @@ func (a *TurnRuntimeAdapter) SteerSubagent(ctx context.Context, id, text string)
 	return a.steerText(ctx, *child.ChildChatID, eventID(id, "child-turn"), text)
 }
 
-func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, _ *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
+func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {
 	profile, err := a.Store.Runtime.GetProfileBySlug(ctx, org, slug)
 	if err != nil {
 		return nil, nil, err
@@ -52,7 +52,7 @@ func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slu
 	}
 	command, err := a.Ingress.Submit(ctx, chat, SubmitRequest{
 		MessageID: crypto.UUIDv7(), OrgID: org, UserID: user, ChatID: chat, Kind: "headless_run",
-		Text: text, ProfileID: &profile.ID, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
+		Text: text, Principal: principal, ProfileID: &profile.ID, AttachmentIDs: attachments, Unattended: unattended, Metadata: metadata,
 	})
 	if err != nil {
 		return nil, nil, apiError(err)

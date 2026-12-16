@@ -144,6 +144,10 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 	var children []childInvocation
 	var settled bool
 	if err == nil {
+		in.EgressProfile = settings.EgressProfile
+		if settings.Principal != nil {
+			in.Principal = settings.Principal
+		}
 		settled, err = w.loop(ctx, in, settings, &result, &children)
 	}
 	if err != nil {
@@ -223,8 +227,13 @@ func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post 
 }
 
 func hookInput(in TurnInput) agentloop.HookInput {
+	principal := agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "user"}
+	if p := in.Principal; p != nil {
+		principal = agentloop.HookPrincipal{UserID: p.UserID, PrincipalKind: p.PrincipalKind, Email: p.Email,
+			Role: p.Role, Teams: p.Teams, CanonicalID: p.CanonicalID, Roles: p.OIDCRoles}
+	}
 	return agentloop.HookInput{OrgID: in.OrgID, ThreadID: in.ChatID, TurnID: in.MessageID, SubagentRunID: in.SubagentID, UserText: in.Text,
-		Principal: agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "user"}}
+		Principal: principal}
 }
 
 func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, children *[]childInvocation) (bool, error) {

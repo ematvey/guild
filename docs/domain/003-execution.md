@@ -75,7 +75,8 @@ The worker provisions an isolated Substrate Actor on the first sandbox tool
 call. Model-only turns need no Actor. `guild-sandboxd` serves
 `SandboxService` gRPC over `atenet-router` using the worker's projected
 Substrate identity. Sandbox egress is denied by default. Profile egress
-policy can allow approved destinations.
+policy can allow approved destinations through HTTPS inspection or TLS
+passthrough. A changed egress policy gets a new Actor.
 
 Sandbox files and the `Exec` idempotency records live on the Actor's
 `/data` volume. Repeated calls with the same idempotency key reuse recorded
@@ -115,5 +116,7 @@ survive process restarts.
 The agent loop assembles per-Turn instructions and invokes configured or
 inherited MCP lifecycle hooks for recall and retention. Thread attachments
 and uploaded artifacts live in S3-compatible storage under Thread
-authorization. The worker stages files into the sandbox when needed.
+authorization. The worker copies Thread attachments into the sandbox workspace
+with `stage_attachment` and exports generated workspace files as downloadable
+Thread attachments with `upload_file`. Each attachment may contain up to 64 MiB.
 A paired Project's working files stay on its Machine.

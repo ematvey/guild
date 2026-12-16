@@ -1892,6 +1892,7 @@ func (s *Store) HasConversationHistory(ctx context.Context, chatID string) (bool
 }
 
 type runtimeTurnPayload struct {
+	Principal      *PrincipalInfo          `json:"principal,omitempty"`
 	UserMessage    string                  `json:"user_message,omitempty"`
 	AttachmentIDs  []string                `json:"attachment_ids,omitempty"`
 	ProjectID      *string                 `json:"project_id,omitempty"`
@@ -2039,6 +2040,7 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	}
 
 	p := runtimeTurnPayload{
+		Principal:      in.Principal,
 		UserMessage:    in.UserText,
 		AttachmentIDs:  in.AttachmentIDs,
 		ProjectID:      in.ProjectID,

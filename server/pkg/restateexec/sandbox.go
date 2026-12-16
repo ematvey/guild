@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
@@ -14,6 +17,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
+	"guild.dev/server/pkg/threads"
 )
 
 var sandboxTools = []agentloop.ToolDef{
@@ -23,14 +27,20 @@ var sandboxTools = []agentloop.ToolDef{
 	toolDefinition("edit_file", "Replace text in a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}`),
 	toolDefinition("list_files", "List files in the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"max_depth":{"type":"integer"},"limit":{"type":"integer"}}}`),
 	toolDefinition("search_files", "Search for a pattern in workspace files.", `{"type":"object","properties":{"path":{"type":"string"},"pattern":{"type":"string"},"include_glob":{"type":"string"},"limit":{"type":"integer"}},"required":["pattern"]}`),
-	toolDefinition("upload_file", "Copy a Thread attachment into the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"attachment_id":{"type":"string"}},"required":["path","attachment_id"]}`),
+	toolDefinition("upload_file", "Export a generated workspace file as a downloadable Thread attachment.", `{"type":"object","properties":{"path":{"type":"string","description":"Workspace-relative file path"},"filename":{"type":"string"},"content_type":{"type":"string"}},"required":["path"]}`),
+	toolDefinition("stage_attachment", "Copy a Thread attachment into the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"attachment_id":{"type":"string"}},"required":["path","attachment_id"]}`),
+}
+
+type SandboxArtifactStore interface {
+	StoreSandboxArtifact(context.Context, SubmitRequest, string, string, string, []byte) (agentloop.AttachmentRef, error)
 }
 
 type SubstrateSandboxManager struct {
-	Manager  substrate.Manager
-	Template substrate.TemplateSpec
-	Hydrate  ScopedHydrator
-	Stops    *StopRegistry
+	Artifacts SandboxArtifactStore
+	Manager   substrate.Manager
+	Template  substrate.TemplateSpec
+	Hydrate   ScopedHydrator
+	Stops     *StopRegistry
 }
 
 func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, current SandboxRef) (SandboxRef, error) {
@@ -39,7 +49,14 @@ func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, curr
 	if err != nil {
 		return SandboxRef{}, err
 	}
-	egress, err := substrate.BuildSandboxEgressPolicy(space, nil)
+	var rules []*ateapi.EgressRule
+	if hosts := canonicalEgressHosts(in.EgressProfile.HTTPSAllowlist); len(hosts) > 0 {
+		rules = append(rules, substrate.NewHTTPSRule(hosts))
+	}
+	if hosts := canonicalEgressHosts(in.EgressProfile.TLSAllowlist); len(hosts) > 0 {
+		rules = append(rules, substrate.NewTLSPassthroughRule(hosts))
+	}
+	egress, err := substrate.BuildSandboxEgressPolicy(space, rules)
 	if err != nil {
 		return SandboxRef{}, err
 	}
@@ -67,6 +84,15 @@ func (m *SubstrateSandboxManager) Ensure(ctx context.Context, in TurnInput, curr
 		return SandboxRef{}, err
 	}
 	return SandboxRef{ActorName: actor.Name, ActorUID: actor.UID, TemplateHash: template, EgressHash: hash, Ephemeral: in.Ephemeral}, nil
+}
+
+func canonicalEgressHosts(hosts []string) []string {
+	normalized := make([]string, len(hosts))
+	for i, host := range hosts {
+		normalized[i] = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	}
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
 }
 
 func (m *SubstrateSandboxManager) Suspend(ctx context.Context, ref SandboxRef) error {
@@ -113,11 +139,13 @@ func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest,
 	case "search_files":
 		return sandboxRPC(call, new(sandboxpb.SearchFilesRequest), func(req *sandboxpb.SearchFilesRequest) (proto.Message, error) { return client.SearchFiles(ctx, req) })
 	case "upload_file":
+		return m.uploadFile(ctx, client, in, call, key)
+	case "stage_attachment":
 		var args struct {
 			AttachmentID string `json:"attachment_id"`
 			Path         string `json:"path"`
 		}
-		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.AttachmentID == "" || m.Hydrate == nil {
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.AttachmentID == "" || strings.TrimSpace(args.Path) == "" || m.Hydrate == nil {
 			return toolError("attachment is unavailable"), nil
 		}
 		data, contentType, err := m.Hydrate(ctx, in, args.AttachmentID)
@@ -129,6 +157,39 @@ func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest,
 	default:
 		return toolError("unknown sandbox tool"), nil
 	}
+}
+
+func (m *SubstrateSandboxManager) uploadFile(ctx context.Context, client sandboxpb.SandboxServiceClient, in SubmitRequest, call agentloop.ToolCall, key string) (agentloop.ToolResult, error) {
+	var args struct {
+		Path        string `json:"path"`
+		Filename    string `json:"filename"`
+		ContentType string `json:"content_type"`
+	}
+	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || !filepath.IsLocal(strings.TrimSpace(args.Path)) {
+		return toolError("upload_file requires a workspace-relative path"), nil
+	}
+	if m.Artifacts == nil {
+		return toolError("attachment storage is unavailable"), nil
+	}
+	artifact, err := client.ReadArtifact(ctx, &sandboxpb.ReadArtifactRequest{Path: args.Path, MaxBytes: threads.MaxAttachmentBytes})
+	if err != nil {
+		return agentloop.ToolResult{}, err
+	}
+	if args.Filename == "" {
+		args.Filename = artifact.GetFilename()
+	}
+	if args.ContentType == "" {
+		args.ContentType = artifact.GetContentType()
+	}
+	ref, err := m.Artifacts.StoreSandboxArtifact(ctx, in, key, args.Filename, args.ContentType, artifact.GetData())
+	if err != nil {
+		return agentloop.ToolResult{}, err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"attachment_id": ref.ID, "filename": ref.Filename, "content_type": ref.ContentType,
+		"size_bytes": ref.SizeBytes, "download_url": "/api/v1/attachments/" + ref.ID,
+	})
+	return agentloop.ToolResult{Content: string(raw), Attachments: []agentloop.AttachmentRef{ref}}, err
 }
 
 func sandboxRPC[T proto.Message](call agentloop.ToolCall, request T, rpc func(T) (proto.Message, error)) (agentloop.ToolResult, error) {
