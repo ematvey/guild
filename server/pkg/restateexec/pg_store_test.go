@@ -154,6 +154,21 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.True(t, narrowedSettings.Policy.Allows("docs", "list"))
 	require.False(t, narrowedSettings.Policy.Allows("docs", "write"))
 	require.False(t, narrowedSettings.Policy.Allows("other", "read"))
+	// Ancestor surface exclusions must survive delegation to a child Profile that enables those surfaces.
+	restrictedParent := input
+	restrictedParent.ParentToolPolicy = &agentloop.ToolPolicy{DisableMachineTools: true, DisableAppTools: true, DisableHistoryTools: true}
+	restrictedChild, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: restrictedParent}, agentloop.ToolCall{ID: "spawn-restricted-surfaces", Arguments: `{"prompt":"check","profile_override":"specialist"}`}, crypto.UUIDv7())
+	require.NoError(t, err)
+	restrictedSettings, err := store.Settings(ctx, restrictedChild)
+	require.NoError(t, err)
+	require.True(t, restrictedSettings.Policy.MachineToolsDisabled())
+	require.True(t, restrictedSettings.Policy.AppToolsDisabled())
+	require.True(t, restrictedSettings.Policy.HistoryToolsDisabled())
+	require.False(t, restrictedSettings.Policy.Allows("guild-machine", "project_read"))
+	require.False(t, restrictedSettings.Policy.Allows("guild-tools", "app_publish"))
+	require.False(t, restrictedSettings.Policy.Allows("guild-tools", "thread_history"))
+	_, err = pool.Exec(ctx, `UPDATE subagent_runs SET status='completed' WHERE id=$1`, restrictedChild.SubagentID)
+	require.NoError(t, err)
 	target, err := store.ChildTarget(ctx, input, narrowed.SubagentID)
 	require.NoError(t, err)
 	require.Equal(t, subagentTarget{ChatID: narrowed.ChatID, TurnID: narrowed.MessageID}, target)

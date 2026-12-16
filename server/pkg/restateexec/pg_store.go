@@ -663,8 +663,16 @@ func (s *PGStore) SaveSandbox(ctx context.Context, chat string, ref SandboxRef) 
 }
 
 func profileToolPolicy(policy runtime.MCPPolicy, in SubmitRequest) agentloop.ToolPolicy {
-	out := agentloop.ToolPolicy{Mode: policy.Mode, Integrations: policy.Integrations, ToolAllowlist: policy.ToolAllowlist,
-		ToolDenylist: policy.ToolDenylist, ApprovalRequiredTools: policy.ApprovalRequiredTools}
+	out := agentloop.ToolPolicy{
+		Mode:                  policy.Mode,
+		Integrations:          policy.Integrations,
+		ToolAllowlist:         policy.ToolAllowlist,
+		ToolDenylist:          policy.ToolDenylist,
+		ApprovalRequiredTools: policy.ApprovalRequiredTools,
+		DisableMachineTools:   policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools,
+		DisableAppTools:       policy.IncludeAppTools != nil && !*policy.IncludeAppTools,
+		DisableHistoryTools:   policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
+	}
 	if in.ParentToolPolicy != nil {
 		out.Inherited = append(out.Inherited, *in.ParentToolPolicy)
 	}

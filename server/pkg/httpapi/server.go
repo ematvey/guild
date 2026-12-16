@@ -614,11 +614,11 @@ func NewApp(
 	})
 
 	// 17. Routines (Member-owned CRUD and durable execution).
-	mcpToolsHandler.WithRoutines(routinesStore)
 	var orchestrator routines.RoutineOrchestrator
 	if adapter != nil {
 		orchestrator = adapter
 	}
+	mcpToolsHandler.WithRoutines(&orchestratedRoutineService{store: routinesStore, orchestrator: orchestrator})
 	routinesHandler := routines.NewHandler(
 		routinesStore,
 		orchestrator,

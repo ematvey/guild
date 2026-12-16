@@ -21,6 +21,7 @@ import (
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/push"
 	"guild.dev/server/pkg/restateexec"
+	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/skills"
 )
@@ -49,13 +50,18 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return nil, false, errors.New("invalid Turn scope")
 		}
 		var profileID string
-		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text FROM turn_commands tc
+		var rawRequest []byte
+		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text, tc.request FROM turn_commands tc
 		  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id AND c.user_id=tc.user_id
 		  WHERE tc.id=$1 AND c.id=$2 AND c.org_id=$3 AND c.user_id=$4 AND tc.status='running'
 		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
-			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID)
+			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID, &rawRequest)
 		if err != nil {
 			return nil, false, err
+		}
+		var admitted restateexec.SubmitRequest
+		if len(rawRequest) > 0 {
+			_ = json.Unmarshal(rawRequest, &admitted)
 		}
 		user, err := users.GetUser(ctx, turn.UserID)
 		if err != nil {
@@ -69,11 +75,18 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return nil, false, err
 		}
 		policy := profile.MCPPolicy
-		includeMachine := policy.IncludeMachineTools == nil || *policy.IncludeMachineTools
+		disableHistory := policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools
+		disableApps := policy.IncludeAppTools != nil && !*policy.IncludeAppTools
+		disableMachine := policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools
+		if admitted.ParentToolPolicy != nil {
+			disableHistory = disableHistory || admitted.ParentToolPolicy.HistoryToolsDisabled()
+			disableApps = disableApps || admitted.ParentToolPolicy.AppToolsDisabled()
+			disableMachine = disableMachine || admitted.ParentToolPolicy.MachineToolsDisabled()
+		}
 		return &mcptools.ActorIdentity{OrgID: turn.OrgID, UserID: user.ID, ChatID: turn.ChatID, Email: user.Email, Role: user.Role,
 			ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
-			DisableHistoryTools: policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
-			DisableAppTools:     policy.IncludeAppTools != nil && !*policy.IncludeAppTools}, includeMachine, nil
+			DisableHistoryTools: disableHistory,
+			DisableAppTools:     disableApps}, !disableMachine, nil
 	}
 	workerCallback(mux, restateexec.PromptSectionsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
 		ctx := r.Context()
@@ -236,4 +249,57 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 
 func humanWorkerPrincipal(principal *runtime.PrincipalInfo) bool {
 	return !principal.IsBot && principal.Role != "bot" && (principal.PrincipalKind == "" || principal.PrincipalKind == "human")
+}
+
+type orchestratedRoutineService struct {
+	store        *routines.Store
+	orchestrator routines.RoutineOrchestrator
+}
+
+func (s *orchestratedRoutineService) List(ctx context.Context, orgID, userID string) ([]routines.Routine, error) {
+	return s.store.List(ctx, orgID, userID)
+}
+
+func (s *orchestratedRoutineService) Create(ctx context.Context, orgID, userID string, in routines.CreateInput) (*routines.Routine, error) {
+	created, err := s.store.Create(ctx, orgID, userID, in)
+	if err != nil {
+		return nil, err
+	}
+	if s.orchestrator != nil {
+		if syncErr := s.orchestrator.SyncRoutine(ctx, *created); syncErr != nil {
+			return nil, errors.New("routine was saved but scheduling failed")
+		}
+		if refreshed, rerr := s.store.Get(ctx, orgID, userID, created.ID); rerr == nil && refreshed != nil {
+			return refreshed, nil
+		}
+	}
+	return created, nil
+}
+
+func (s *orchestratedRoutineService) Update(ctx context.Context, orgID, userID, routineID string, patch routines.UpdateInput) (*routines.Routine, error) {
+	updated, err := s.store.Update(ctx, orgID, userID, routineID, patch)
+	if err != nil {
+		return nil, err
+	}
+	if s.orchestrator != nil {
+		if syncErr := s.orchestrator.SyncRoutine(ctx, *updated); syncErr != nil {
+			return nil, errors.New("routine was saved but scheduling failed")
+		}
+		if refreshed, rerr := s.store.Get(ctx, orgID, userID, updated.ID); rerr == nil && refreshed != nil {
+			return refreshed, nil
+		}
+	}
+	return updated, nil
+}
+
+func (s *orchestratedRoutineService) Delete(ctx context.Context, orgID, userID, routineID string) error {
+	if err := s.store.Delete(ctx, orgID, userID, routineID); err != nil {
+		return err
+	}
+	if s.orchestrator != nil {
+		if delErr := s.orchestrator.DeleteRoutine(ctx, routineID); delErr != nil {
+			return errors.New("routine was deleted but schedule cleanup failed")
+		}
+	}
+	return nil
 }

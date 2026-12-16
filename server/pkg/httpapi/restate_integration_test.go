@@ -240,6 +240,65 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	defer dispatchRes.Body.Close()
 	require.Equal(t, http.StatusForbidden, dispatchRes.StatusCode)
 
+	// Verify inherited ancestor exclusions in turn_commands.request override a permissive child Profile.
+	childChatID, childTurnID := crypto.UUIDv7(), crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,project_id) VALUES($1,$2,$3,$4,$5)`, childChatID, org, user, defaultProfile.ID, machProjID)
+	require.NoError(t, err)
+	admittedChildReq, err := json.Marshal(restateexec.SubmitRequest{
+		OrgID: org, UserID: user, ChatID: childChatID, MessageID: childTurnID,
+		ParentToolPolicy: &agentloop.ToolPolicy{DisableMachineTools: true, DisableAppTools: true, DisableHistoryTools: true},
+	})
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO turn_commands(id,org_id,user_id,chat_id,profile_id,request,payload,status,invocation_id,runtime_run_id)
+		VALUES($1,$2,$3,$4,$5,$6::jsonb,jsonb_build_object('machine_binding',jsonb_build_object('project_id',$7::text,'machine_id','mach-no-tools','folder_path','/workspace')),'running','inv_child',$8)`,
+		childTurnID, org, user, childChatID, defaultProfile.ID, string(admittedChildReq), machProjID, childTurnID)
+	require.NoError(t, err)
+	childReq := restateexec.SubmitRequest{OrgID: org, UserID: user, ChatID: childChatID, MessageID: childTurnID}
+	childMachToolsRes := internalPost(restateexec.MachineToolsPath, childReq)
+	defer childMachToolsRes.Body.Close()
+	require.Equal(t, http.StatusOK, childMachToolsRes.StatusCode)
+	var childDiscovered []agentloop.ToolDef
+	require.NoError(t, json.NewDecoder(childMachToolsRes.Body).Decode(&childDiscovered))
+	require.Empty(t, childDiscovered)
+	childDispatchRes := internalPost(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: childReq, Call: agentloop.ToolCall{Name: "project_read", Arguments: `{"path":"README.md"}`},
+		AwakeableID: "prom_1child", ApprovalEventID: crypto.UUIDv7(),
+	})
+	defer childDispatchRes.Body.Close()
+	require.Equal(t, http.StatusForbidden, childDispatchRes.StatusCode)
+	childGuildToolsRes := internalPost(restateexec.GuildToolsPath, childReq)
+	defer childGuildToolsRes.Body.Close()
+	require.Equal(t, http.StatusOK, childGuildToolsRes.StatusCode)
+	var childGuildTools []agentloop.ToolDef
+	require.NoError(t, json.NewDecoder(childGuildToolsRes.Body).Decode(&childGuildTools))
+	for _, def := range childGuildTools {
+		require.NotEqual(t, "thread_history", def.Name)
+		require.False(t, strings.HasPrefix(def.Name, "app_"))
+	}
+
+	// Verify routine tools are advertised and create_routine syncs with Restate RoutineScheduler.
+	var foundCreateRoutine bool
+	for _, def := range childGuildTools {
+		if def.Name == "create_routine" {
+			foundCreateRoutine = true
+		}
+	}
+	require.True(t, foundCreateRoutine, "expected create_routine in guild-tools definitions")
+	createRoutineRes := internalPost(restateexec.GuildToolPath, restateexec.GuildToolRequest{
+		Turn: childReq,
+		Call: agentloop.ToolCall{
+			Name:      "create_routine",
+			Arguments: `{"name":"Minute ping","prompt":"Ping test","schedule":"* * * * *","timezone":"UTC"}`,
+		},
+	})
+	defer createRoutineRes.Body.Close()
+	require.Equal(t, http.StatusOK, createRoutineRes.StatusCode)
+	var createdRoutineResult agentloop.ToolResult
+	require.NoError(t, json.NewDecoder(createRoutineRes.Body).Decode(&createdRoutineResult))
+	require.False(t, createdRoutineResult.IsError, createdRoutineResult.Content)
+	require.Contains(t, createdRoutineResult.Content, "Minute ping")
+	require.Contains(t, createdRoutineResult.Content, `"next_run_at"`)
+
 	_, key, err := app.Auth.Store().CreateAPIKey(ctx, org, user, "fixture", &user, nil)
 	require.NoError(t, err)
 	request := func(method, path, body, cursor string) *http.Response {

@@ -29,6 +29,45 @@ type ToolPolicy struct {
 	ToolAllowlist         []string     `json:"tool_allowlist,omitempty"`
 	ToolDenylist          []string     `json:"tool_denylist,omitempty"`
 	ApprovalRequiredTools []string     `json:"approval_required_tools,omitempty"`
+	DisableMachineTools   bool         `json:"disable_machine_tools,omitempty"`
+	DisableAppTools       bool         `json:"disable_app_tools,omitempty"`
+	DisableHistoryTools   bool         `json:"disable_history_tools,omitempty"`
+}
+
+func (p ToolPolicy) MachineToolsDisabled() bool {
+	if p.DisableMachineTools {
+		return true
+	}
+	for _, constraint := range p.Inherited {
+		if constraint.MachineToolsDisabled() {
+			return true
+		}
+	}
+	return false
+}
+
+func (p ToolPolicy) AppToolsDisabled() bool {
+	if p.DisableAppTools {
+		return true
+	}
+	for _, constraint := range p.Inherited {
+		if constraint.AppToolsDisabled() {
+			return true
+		}
+	}
+	return false
+}
+
+func (p ToolPolicy) HistoryToolsDisabled() bool {
+	if p.DisableHistoryTools {
+		return true
+	}
+	for _, constraint := range p.Inherited {
+		if constraint.HistoryToolsDisabled() {
+			return true
+		}
+	}
+	return false
 }
 
 func (p ToolPolicy) Allows(server, tool string) bool {
@@ -36,6 +75,15 @@ func (p ToolPolicy) Allows(server, tool string) bool {
 		if !constraint.Allows(server, tool) {
 			return false
 		}
+	}
+	if p.DisableMachineTools && strings.HasPrefix(server, "guild-machine") {
+		return false
+	}
+	if p.DisableAppTools && server == "guild-tools" && strings.HasPrefix(tool, "app_") {
+		return false
+	}
+	if p.DisableHistoryTools && server == "guild-tools" && (tool == "thread_history" || tool == "thread_search") {
+		return false
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
 	if mode == "none" || gateway.ToolDeniedByDenylist(p.ToolDenylist, server, tool) {
