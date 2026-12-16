@@ -550,6 +550,20 @@ func TestAlwaysReplay(t *testing.T) {
 		require.Contains(t, res.Error, "output_truncated")
 		require.Equal(t, "partial truncated output", res.Text)
 	})
+	t.Run("failed async child delivery includes diagnostic error", func(t *testing.T) {
+		delivery := SubagentDelivery{
+			ID:     "failed-child-delivery",
+			Result: TurnResult{TurnID: "failed-child-turn", Status: "failed", Text: "", Error: "upstream gateway 502"},
+			Parent: SubmitRequest{ChatID: "failed-async-parent", OrgID: "org-1", UserID: "user-1"},
+		}
+		require.NoError(t, objectCommand(t.Context(), client, chatService, "failed-async-parent", "DeliverSubagentResult", delivery))
+		require.Equal(t, "completed", waitTurn(t, "failed-child-delivery").Status)
+		state, err := client.State(t.Context(), "failed-async-parent")
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(state.Messages, func(m agentloop.ModelMessage) bool {
+			return m.Role == "user" && strings.Contains(m.Text, "upstream gateway 502")
+		}), "failed async child delivery must include error diagnostic")
+	})
 	t.Run("message survives failed recall", func(t *testing.T) {
 		_, err := client.Submit(t.Context(), "recall", SubmitRequest{MessageID: "recall-failure", Text: "keep this prompt", AttachmentIDs: []string{"example-attachment"}})
 		require.NoError(t, err)

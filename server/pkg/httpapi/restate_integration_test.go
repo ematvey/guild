@@ -195,6 +195,51 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, res.StatusCode)
 	}
 
+	// Verify include_machine_tools=false blocks both discovery and dispatch on project-bound turns.
+	defaultProfile, err := store.Runtime.GetDefaultThreadProfile(ctx, org)
+	require.NoError(t, err)
+	require.NotNil(t, defaultProfile)
+	noMachineProfile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID: org, Slug: "no-machine", Label: "No Machine", HarnessID: defaultProfile.HarnessID, ModelRoute: "fixture-model",
+		MCPPolicy: runtime.MCPPolicy{Mode: "all", IncludeMachineTools: new(false)}, AvailableInWork: true,
+	})
+	require.NoError(t, err)
+	machProjID, machChatID, machTurnID := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO machines(machine_id,org_id,user_id,label) VALUES('mach-no-tools',$1,$2,'Laptop')`, org, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO projects(id,org_id,user_id,name,folder,machine_id) VALUES($1,$2,$3,'Repo','/workspace','mach-no-tools')`, machProjID, org, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,project_id) VALUES($1,$2,$3,$4,$5)`, machChatID, org, user, noMachineProfile.ID, machProjID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO turn_commands(id,org_id,user_id,chat_id,profile_id,request,payload,status,invocation_id,runtime_run_id)
+		VALUES($1,$2,$3,$4,$5,'{}'::jsonb,jsonb_build_object('machine_binding',jsonb_build_object('project_id',$6::text,'machine_id','mach-no-tools','folder_path','/workspace')),'running','inv_nomach',$7)`,
+		machTurnID, org, user, machChatID, noMachineProfile.ID, machProjID, machTurnID)
+	require.NoError(t, err)
+	internalPost := func(path string, payload any) *http.Response {
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, bytes.NewReader(raw))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guild-Internal-Key", publisher.InternalKey)
+		res, err := server.Client().Do(req)
+		require.NoError(t, err)
+		return res
+	}
+	machTurnReq := restateexec.SubmitRequest{OrgID: org, UserID: user, ChatID: machChatID, MessageID: machTurnID}
+	toolsRes := internalPost(restateexec.MachineToolsPath, machTurnReq)
+	defer toolsRes.Body.Close()
+	require.Equal(t, http.StatusOK, toolsRes.StatusCode)
+	var discovered []agentloop.ToolDef
+	require.NoError(t, json.NewDecoder(toolsRes.Body).Decode(&discovered))
+	require.Empty(t, discovered)
+	dispatchRes := internalPost(restateexec.MachineDispatchPath, restateexec.MachineDispatch{
+		Turn: machTurnReq, Call: agentloop.ToolCall{Name: "project_read", Arguments: `{"path":"README.md"}`},
+		AwakeableID: "prom_1test", ApprovalEventID: crypto.UUIDv7(),
+	})
+	defer dispatchRes.Body.Close()
+	require.Equal(t, http.StatusForbidden, dispatchRes.StatusCode)
+
 	_, key, err := app.Auth.Store().CreateAPIKey(ctx, org, user, "fixture", &user, nil)
 	require.NoError(t, err)
 	request := func(method, path, body, cursor string) *http.Response {

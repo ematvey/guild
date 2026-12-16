@@ -65,11 +65,20 @@ type SubmitRequest struct {
 	ParentUnattended     bool                   `json:"parent_unattended,omitempty"`
 	ApprovalChatID       string                 `json:"approval_chat_id,omitempty"`
 	SubagentApprovalMode string                 `json:"subagent_approval_mode,omitempty"`
+	SubagentLimits       *SubagentLimits        `json:"subagent_limits,omitempty"`
 	TimeoutSeconds       int                    `json:"timeout_seconds,omitempty"`
 	ModelOverride        string                 `json:"model_override,omitempty"`
 	ParentToolPolicy     *agentloop.ToolPolicy  `json:"parent_tool_policy,omitempty"`
 	ChildToolPolicy      *agentloop.ToolPolicy  `json:"child_tool_policy,omitempty"`
 	Depth                int                    `json:"depth,omitempty"`
+}
+
+type SubagentLimits struct {
+	MaxDepth              int `json:"max_depth,omitempty"`
+	MaxConcurrent         int `json:"max_concurrent,omitempty"`
+	MaxTotalPerTurn       int `json:"max_total_per_turn,omitempty"`
+	DefaultTimeoutSeconds int `json:"default_timeout_seconds,omitempty"`
+	MaxTimeoutSeconds     int `json:"max_timeout_seconds,omitempty"`
 }
 
 type TurnInput struct {

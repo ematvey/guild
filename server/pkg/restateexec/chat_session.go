@@ -475,7 +475,15 @@ func (s *ChatSession) DeliverSubagentResult(ctx restate.ObjectContext, delivery 
 	if slices.Contains(state.Seen, delivery.ID) || delivery.Result.Status == "cancelled" {
 		return nil
 	}
-	text := fmt.Sprintf("Subagent %s %s: %s", delivery.ID, delivery.Result.Status, delivery.Result.Text)
+	detail := delivery.Result.Text
+	if delivery.Result.Status != "completed" && delivery.Result.Error != "" {
+		if detail == "" {
+			detail = delivery.Result.Error
+		} else {
+			detail = detail + "\nError: " + delivery.Result.Error
+		}
+	}
+	text := fmt.Sprintf("Subagent %s %s: %s", delivery.ID, delivery.Result.Status, detail)
 	if state.ActiveTurnID != "" && !state.Compacting && state.StoppingTurnID == "" {
 		if err := s.EnqueueSteer(ctx, SteerInput{ID: delivery.ID, Text: text}); err != nil {
 			return err

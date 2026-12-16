@@ -718,13 +718,50 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		return SubmitRequest{}, false, badRequest("subagents are disabled", 403)
 	}
 	policy := profile.SubagentPolicy.Normalized()
+	if lim := parent.SubagentLimits; lim != nil {
+		if lim.MaxDepth > 0 && lim.MaxDepth < policy.MaxDepth {
+			policy.MaxDepth = lim.MaxDepth
+		}
+		if lim.MaxConcurrent > 0 && lim.MaxConcurrent < policy.MaxConcurrent {
+			policy.MaxConcurrent = lim.MaxConcurrent
+		}
+		if lim.MaxTotalPerTurn > 0 && lim.MaxTotalPerTurn < policy.MaxTotalPerTurn {
+			policy.MaxTotalPerTurn = lim.MaxTotalPerTurn
+		}
+		if lim.DefaultTimeoutSeconds > 0 && lim.DefaultTimeoutSeconds < policy.DefaultTimeoutSeconds {
+			policy.DefaultTimeoutSeconds = lim.DefaultTimeoutSeconds
+		}
+		if lim.MaxTimeoutSeconds > 0 && lim.MaxTimeoutSeconds < policy.MaxTimeoutSeconds {
+			policy.MaxTimeoutSeconds = lim.MaxTimeoutSeconds
+		}
+	}
 	if parent.Depth >= policy.MaxDepth {
 		return SubmitRequest{}, false, badRequest("subagent depth limit reached", 409)
 	}
+	effectiveLimits := &SubagentLimits{
+		MaxDepth:              policy.MaxDepth,
+		MaxConcurrent:         policy.MaxConcurrent,
+		MaxTotalPerTurn:       policy.MaxTotalPerTurn,
+		DefaultTimeoutSeconds: policy.DefaultTimeoutSeconds,
+		MaxTimeoutSeconds:     policy.MaxTimeoutSeconds,
+	}
+	projectID := parent.ProjectID
+	if projectID == nil {
+		var admittedProject *string
+		if err := s.Pool.QueryRow(ctx, `SELECT COALESCE(
+			NULLIF(tc.payload->'machine_binding'->>'project_id',''),
+			NULLIF(tc.payload->>'project_id',''),
+			c.project_id::text)
+			FROM chats c LEFT JOIN turn_commands tc ON tc.id=$2 AND tc.chat_id=c.id
+			WHERE c.id=$1 AND c.org_id=$3`, parent.ChatID, parent.MessageID, parent.OrgID).Scan(&admittedProject); err == nil && admittedProject != nil && *admittedProject != "" {
+			projectID = admittedProject
+		}
+	}
 	parentPolicy := profileToolPolicy(profile.MCPPolicy, parent.SubmitRequest)
 	parentResume := SubmitRequest{ChatID: parent.ChatID, OrgID: parent.OrgID, UserID: parent.UserID, ProfileID: &profile.ID,
-		Principal: parent.Principal, Depth: parent.Depth, Ephemeral: parent.Ephemeral, Unattended: parent.Unattended,
-		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy}
+		ProjectID: projectID, Principal: parent.Principal, Depth: parent.Depth, Ephemeral: parent.Ephemeral, Unattended: parent.Unattended,
+		ApprovalChatID: parent.ApprovalChatID, SubagentApprovalMode: parent.SubagentApprovalMode,
+		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits}
 	childPolicy := parent.ChildToolPolicy
 	if args.ToolAllowlist != nil {
 		requested := agentloop.ToolPolicy{ToolAllowlist: slices.DeleteFunc(slices.Clone(args.ToolAllowlist), func(pattern string) bool {
@@ -853,8 +890,12 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 			}
 		}
 		childChat = eventID(id, "child-thread")
-		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,subagent_run_id,type,internal)
-    VALUES($1,$2,$3,$4,$5,$6,'subagent',true) ON CONFLICT(id) DO NOTHING`, childChat, parent.OrgID, parent.UserID, profile.ID, parent.ChatID, id); err != nil {
+		var childProject string
+		if projectID != nil {
+			childProject = *projectID
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,project_id,parent_chat_id,subagent_run_id,type,internal)
+    VALUES($1,$2,$3,$4,NULLIF($5,'')::uuid,$6,$7,'subagent',true) ON CONFLICT(id) DO NOTHING`, childChat, parent.OrgID, parent.UserID, profile.ID, childProject, parent.ChatID, id); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `UPDATE subagent_runs SET child_chat_id=$2 WHERE id=$1 AND child_chat_id IS NULL`, id, childChat)
@@ -882,10 +923,10 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		timeout = policy.DefaultTimeoutSeconds
 	}
 	timeout = min(max(timeout, 30), max(policy.MaxTimeoutSeconds, 30))
-	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, Text: args.Prompt, Principal: principal,
+	return SubmitRequest{MessageID: turn, OrgID: parent.OrgID, UserID: parent.UserID, ChatID: childChat, ProjectID: projectID, Text: args.Prompt, Principal: principal,
 		ProfileID: &profile.ID, Kind: kind, SubagentID: id, ModelOverride: model, ParentToolPolicy: &parentPolicy, ChildToolPolicy: childPolicy,
 		ParentChatID: parent.ChatID, ParentResume: &parentResume, Ephemeral: true, Unattended: unattended, ParentUnattended: parent.Unattended,
-		ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, TimeoutSeconds: timeout, Depth: parent.Depth + 1}, mode == "async", nil
+		ApprovalChatID: approvalChat, SubagentApprovalMode: approvalMode, SubagentLimits: effectiveLimits, TimeoutSeconds: timeout, Depth: parent.Depth + 1}, mode == "async", nil
 }
 
 func (s *PGStore) DeliverChild(ctx context.Context, id string) error {

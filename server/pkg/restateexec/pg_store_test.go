@@ -54,12 +54,16 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	require.NoError(t, db.ApplyAllMigrations(ctx, pool, slog.New(slog.NewTextHandler(io.Discard, nil))))
-	orgID, user, chat, turn := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
+	orgID, user, chat, turn, projectID := crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7(), crypto.UUIDv7()
 	_, err = pool.Exec(ctx, `INSERT INTO orgs(id,name) VALUES($1,'Example Org')`, orgID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO users(id,org_id,email,password_hash,role) VALUES($1,$2,'alice@example.com','fixture','member')`, user, orgID)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, chat, orgID, user)
+	_, err = pool.Exec(ctx, `INSERT INTO machines(machine_id,org_id,user_id,label) VALUES('mach-child',$1,$2,'Laptop')`, orgID, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO projects(id,org_id,user_id,name,folder,machine_id) VALUES($1,$2,$3,'Repo','/workspace','mach-child')`, projectID, orgID, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,project_id) VALUES($1,$2,$3,$4)`, chat, orgID, user, projectID)
 	require.NoError(t, err)
 	store := NewPGStore(pool)
 	store.Objects = s3.NewMemoryStore()
@@ -71,7 +75,7 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	profile, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "general", Label: "General", HarnessID: harnesses[0].ID, ModelRoute: "fixture-model",
 		EgressProfile:   runtime.EgressProfileConfig{HTTPSAllowlist: []string{"api.example.test"}, TLSAllowlist: []string{"tls.example.test"}},
 		MCPPolicy:       runtime.MCPPolicy{ApprovalRequiredTools: []string{"check"}, ToolAllowlist: []string{"docs/*", "check", "app_call_function"}},
-		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true, SubagentPolicy: runtime.SubagentPolicy{Enabled: true, AllowedProfiles: []string{"specialist"}}})
+		IsDefaultThread: true, IsDefaultRoutine: true, AvailableInWork: true, SubagentPolicy: runtime.SubagentPolicy{Enabled: true, MaxDepth: 1, AllowedProfiles: []string{"specialist"}}})
 	require.NoError(t, err)
 	input := SubmitRequest{MessageID: turn, OrgID: orgID, UserID: user, ChatID: chat, Kind: "user_message", Text: "hello", ProfileID: &profile.ID}
 	cmd, err := store.Admit(ctx, input)
@@ -113,7 +117,8 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 
 	specialist, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "specialist",
-		Label: "Specialist", HarnessID: harnesses[0].ID, ModelRoute: "specialist-model", AllowedRoles: []string{"specialist"}})
+		Label: "Specialist", HarnessID: harnesses[0].ID, ModelRoute: "specialist-model", AllowedRoles: []string{"specialist"},
+		SubagentPolicy: runtime.SubagentPolicy{Enabled: true, MaxDepth: 3, MaxConcurrent: 8, MaxTotalPerTurn: 20}})
 	require.NoError(t, err)
 	spawn := agentloop.ToolCall{ID: "spawn-specialist", Arguments: `{"prompt":"check","role":"reviewer","profile_override":"specialist","model_override":"fixture-override","tool_allowlist":["docs/list","other/read"],"timeout_seconds":1}`}
 	_, _, err = store.ReserveChild(ctx, TurnInput{SubmitRequest: input}, spawn, crypto.UUIDv7())
@@ -123,7 +128,23 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	narrowed, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: input}, spawn, crypto.UUIDv7())
 	require.NoError(t, err)
 	require.Equal(t, specialist.ID, *narrowed.ProfileID)
+	require.NotNil(t, narrowed.ProjectID)
+	require.Equal(t, projectID, *narrowed.ProjectID)
+	var storedChildProject string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT project_id::text FROM chats WHERE id=$1`, narrowed.ChatID).Scan(&storedChildProject))
+	require.Equal(t, projectID, storedChildProject)
 	require.Equal(t, 30, narrowed.TimeoutSeconds)
+	parentWithApproval := input
+	parentWithApproval.SubagentApprovalMode = "auto_deny"
+	narrowed2, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: parentWithApproval}, agentloop.ToolCall{ID: "spawn-approval-resume", Arguments: `{"prompt":"check","mode":"async"}`}, crypto.UUIDv7())
+	require.NoError(t, err)
+	require.NotNil(t, narrowed2.ParentResume)
+	require.Equal(t, "auto_deny", narrowed2.ParentResume.SubagentApprovalMode)
+	_, err = pool.Exec(ctx, `UPDATE subagent_runs SET status='completed' WHERE id=$1`, narrowed2.SubagentID)
+	require.NoError(t, err)
+	// Ancestor depth limit (MaxDepth=1 on root profile) must cap specialist child's looser MaxDepth=3.
+	_, _, err = store.ReserveChild(ctx, TurnInput{SubmitRequest: narrowed}, agentloop.ToolCall{ID: "grandchild", Arguments: `{"prompt":"nested"}`}, crypto.UUIDv7())
+	require.ErrorContains(t, err, "subagent depth limit reached")
 	var role string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT role FROM subagent_runs WHERE id=$1`, narrowed.SubagentID).Scan(&role))
 	require.Equal(t, "reviewer", role)

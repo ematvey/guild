@@ -44,9 +44,9 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
 	notifier *push.Notifier, logger *slog.Logger, skillsSvc *skills.Service, projectsStore *projects.Store,
 	machineReader projects.MachineFileReader, personalMCP *mcp.Aggregator) {
-	resolve := func(ctx context.Context, turn restateexec.SubmitRequest) (*mcptools.ActorIdentity, error) {
+	resolve := func(ctx context.Context, turn restateexec.SubmitRequest) (*mcptools.ActorIdentity, bool, error) {
 		if !crypto.IsUUID(turn.MessageID) || !crypto.IsUUID(turn.ChatID) || !crypto.IsUUID(turn.OrgID) || !crypto.IsUUID(turn.UserID) {
-			return nil, errors.New("invalid Turn scope")
+			return nil, false, errors.New("invalid Turn scope")
 		}
 		var profileID string
 		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text FROM turn_commands tc
@@ -55,28 +55,29 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
 			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		user, err := users.GetUser(ctx, turn.UserID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if user == nil || user.OrgID != turn.OrgID || !user.Active {
-			return nil, errors.New("member is unavailable")
+			return nil, false, errors.New("member is unavailable")
 		}
 		profile, err := profiles.GetProfile(ctx, turn.OrgID, profileID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		policy := profile.MCPPolicy
+		includeMachine := policy.IncludeMachineTools == nil || *policy.IncludeMachineTools
 		return &mcptools.ActorIdentity{OrgID: turn.OrgID, UserID: user.ID, ChatID: turn.ChatID, Email: user.Email, Role: user.Role,
 			ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
 			DisableHistoryTools: policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
-			DisableAppTools:     policy.IncludeAppTools != nil && !*policy.IncludeAppTools}, nil
+			DisableAppTools:     policy.IncludeAppTools != nil && !*policy.IncludeAppTools}, includeMachine, nil
 	}
 	workerCallback(mux, restateexec.PromptSectionsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
 		ctx := r.Context()
-		actor, err := resolve(ctx, turn)
+		actor, _, err := resolve(ctx, turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -110,7 +111,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			OrgID: r.Header.Get("X-Guild-Org-ID"), UserID: r.Header.Get("X-Guild-User-ID"),
 			ChatID: r.Header.Get("X-Guild-Chat-ID"), MessageID: r.Header.Get("X-Guild-Run-ID"),
 		}
-		actor, err := resolve(r.Context(), turn)
+		actor, _, err := resolve(r.Context(), turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -132,7 +133,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			ChatID: actor.ChatID, Role: actor.Role, ToolAllowlist: actor.ToolAllowlist, ToolDenylist: actor.ToolDenylist})
 	})
 	workerCallback(mux, restateexec.GuildToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
-		actor, err := resolve(r.Context(), turn)
+		actor, _, err := resolve(r.Context(), turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -140,7 +141,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		WriteJSON(w, http.StatusOK, guildTools.RestateToolDefinitions(actor))
 	})
 	workerCallback(mux, restateexec.GuildToolApprovalPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
-		actor, err := resolve(r.Context(), req.Turn)
+		actor, _, err := resolve(r.Context(), req.Turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -153,7 +154,7 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		WriteJSON(w, http.StatusOK, required)
 	})
 	workerCallback(mux, restateexec.GuildToolPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
-		actor, err := resolve(r.Context(), req.Turn)
+		actor, _, err := resolve(r.Context(), req.Turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -161,9 +162,13 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		WriteJSON(w, http.StatusOK, guildTools.ExecuteRestateTool(r.Context(), actor, req.Call))
 	})
 	workerCallback(mux, restateexec.MachineToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
-		actor, err := resolve(r.Context(), turn)
+		actor, includeMachine, err := resolve(r.Context(), turn)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if !includeMachine {
+			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
 			return
 		}
 		if _, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err != nil {
@@ -186,8 +191,8 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		actor, err := resolve(r.Context(), turn)
-		if err != nil {
+		actor, includeMachine, err := resolve(r.Context(), turn)
+		if err != nil || !includeMachine {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
