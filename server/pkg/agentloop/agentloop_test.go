@@ -745,3 +745,39 @@ func TestMCPBridgeExecutePreservesLargeOutputForArtifactSpill(t *testing.T) {
 		t.Fatalf("expected full %d-byte MCP output before artifact spill, got %d bytes", len(large), len(out.Content))
 	}
 }
+
+func TestIDOnlyAttachmentsHydrateBinaryAndText(t *testing.T) {
+	client := NewLLMClient("https://gateway.example.test")
+	client.Hydrate = func(_ context.Context, id string) ([]byte, string, error) {
+		switch id {
+		case "img-1":
+			return []byte{1, 2, 3, 4}, "image/png", nil
+		case "txt-1":
+			return []byte("secret fixture text"), "text/plain; charset=utf-8", nil
+		default:
+			return nil, "", errors.New("unknown " + id)
+		}
+	}
+	raw, err := client.buildRequest(t.Context(), LLMStepRequest{
+		Model:    "test",
+		Protocol: OpenAIChat,
+		Messages: []ModelMessage{{
+			Role: "user",
+			Text: "inspect these",
+			Parts: []ContentPart{
+				{Type: "attachment", Attachment: &AttachmentRef{ID: "img-1"}},
+				{Type: "attachment", Attachment: &AttachmentRef{ID: "txt-1"}},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("buildRequest: %v", err)
+	}
+	body := string(raw)
+	if !strings.Contains(body, `"type":"image_url"`) || !strings.Contains(body, `data:image/png;base64,AQIDBA==`) {
+		t.Fatalf("expected hydrated image_url block for ID-only attachment: %s", body)
+	}
+	if !strings.Contains(body, "secret fixture text") {
+		t.Fatalf("expected hydrated text excerpt for ID-only attachment: %s", body)
+	}
+}

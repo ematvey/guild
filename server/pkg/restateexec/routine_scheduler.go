@@ -203,16 +203,25 @@ func (w *RoutineRunWorkflow) Run(ctx restate.WorkflowContext, in RoutineInput) (
 	} else {
 		result.Error = err.Error()
 	}
-	if err := runWrite(ctx, "settle-routine-occurrence", func(rc restate.RunContext) error {
+	deliveryChatID, err := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
 		return w.deps.Routines.FinishRoutine(rc, in, result)
-	}); err != nil {
+	}, restate.WithName("settle-routine-occurrence"), restate.WithMaxRetryAttempts(3))
+	if err != nil {
 		return result, err
+	}
+	if deliveryChatID == "" {
+		deliveryChatID = input.DeliveryChatID
+	}
+	if deliveryChatID != "" {
+		if _, invErr := restate.Object[restate.Void](ctx, chatService, deliveryChatID, "InvalidateHistory").Request(restate.Void{}); invErr != nil {
+			restate.ObjectSend(ctx, chatService, deliveryChatID, "InvalidateHistory").Send(restate.Void{})
+		}
 	}
 	restate.ObjectSend(ctx, schedulerService, in.RoutineID, "RecordOutcome").Send(RoutineOutcome{in, result})
 	if w.deps.Push != nil {
 		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-			if input.DeliveryChatID != "" {
-				input.ChatID = input.DeliveryChatID
+			if deliveryChatID != "" {
+				input.ChatID = deliveryChatID
 			}
 			w.deps.Push.OnTurnEnded(rc, input, result)
 			return nil

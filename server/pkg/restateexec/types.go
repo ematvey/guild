@@ -109,6 +109,7 @@ type ChatState struct {
 	Sandbox            SandboxRef                 `json:"sandbox"`
 	ActivitySeq        string                     `json:"activity_seq"`
 	SessionEnded       bool                       `json:"session_ended,omitempty"`
+	HistoryStale       bool                       `json:"history_stale,omitempty"`
 }
 
 type SessionEndRequest struct {
@@ -232,6 +233,10 @@ type MCPAttachmentStore interface {
 	StageMCPAttachment(context.Context, SubmitRequest, mcp.ContentBlock) (agentloop.AttachmentRef, error)
 }
 
+type AttachmentMetadataStore interface {
+	ResolveAttachments(ctx context.Context, chat string, ids []string) ([]agentloop.AttachmentRef, error)
+}
+
 type ToolArtifactStore interface {
 	SpillToolOutput(context.Context, SubmitRequest, agentloop.ToolCall, string, string) (agentloop.AttachmentRef, error)
 }
@@ -254,7 +259,7 @@ type SubagentStore interface {
 type RoutineStore interface {
 	UpdateSchedule(context.Context, string, time.Time, bool) error
 	BeginRoutine(context.Context, RoutineInput, string) (SubmitRequest, error)
-	FinishRoutine(context.Context, RoutineInput, TurnResult) error
+	FinishRoutine(context.Context, RoutineInput, TurnResult) (string, error)
 	ActiveRoutines(context.Context) ([]routines.Routine, error)
 }
 

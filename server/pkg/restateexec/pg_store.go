@@ -912,6 +912,22 @@ func (s *PGStore) SpillToolOutput(ctx context.Context, in SubmitRequest, call ag
 	return agentloop.AttachmentRef{ID: id, Filename: filename, ContentType: contentType, SizeBytes: int64(len(content))}, nil
 }
 
+func (s *PGStore) ResolveAttachments(ctx context.Context, chat string, ids []string) ([]agentloop.AttachmentRef, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT id::text,filename,content_type,size_bytes FROM attachments WHERE chat_id=$1 AND id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],id)`, chat, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (agentloop.AttachmentRef, error) {
+		var ref agentloop.AttachmentRef
+		err := row.Scan(&ref.ID, &ref.Filename, &ref.ContentType, &ref.SizeBytes)
+		ref.Modality = threads.ModalityOf(ref.ContentType)
+		return ref, err
+	})
+}
+
 func (s *PGStore) HydrateAttachment(ctx context.Context, in SubmitRequest, id string) ([]byte, string, error) {
 	if s.Objects == nil {
 		return nil, "", fmt.Errorf("object storage is unavailable")
@@ -1099,8 +1115,9 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 	return input, err
 }
 
-func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnResult) error {
-	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnResult) (string, error) {
+	var deliveredChat string
+	err := db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		var org, user string
 		var delivery *string
 		err := tx.QueryRow(ctx, `SELECT r.org_id::text,r.owner_user_id::text,COALESCE(c.parent_chat_id,r.delivery_chat_id)::text
@@ -1137,6 +1154,7 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
 			}
 		}
 		if delivery != nil {
+			deliveredChat = *delivery
 			event := Event{ID: eventID(in.OccurrenceID, "routine-delivery"), Type: "assistant_message", Payload: map[string]any{
 				"type": "assistant_message", "turn": 0, "step": 0, "usage": map[string]any{}, "model": "", "posted": true, "blocks": []map[string]string{{"type": "text", "text": text}}}}
 			if status == "succeeded" {
@@ -1175,6 +1193,7 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
 		}
 		return routineNotify(ctx, tx, in.RoutineID, org, user)
 	})
+	return deliveredChat, err
 }
 
 func (s *PGStore) ActiveRoutines(ctx context.Context) ([]routines.Routine, error) {

@@ -257,12 +257,13 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 		if media, _, err := mime.ParseMediaType(ct); err == nil {
 			ct = media
 		}
+		unknownType := ct == "" && ref.Modality == ""
 		binary := strings.HasPrefix(ct, "image/") || ct == "application/pdf" || ref.Modality == "image" || ref.Modality == "pdf"
 		isText := ref.Modality == "text" || strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "xml")
 		excerpt := ref.TextExcerpt
 		fitsEstimate := !binary || (*remaining > 0 && ref.SizeBytes <= int64(*remaining/4)*3)
 		omitted := !fitsEstimate
-		if fitsEstimate && (binary || (isText && excerpt == "")) {
+		if fitsEstimate && (binary || (isText && excerpt == "") || (unknownType && excerpt == "" && c.Hydrate != nil)) {
 			if c.Hydrate == nil {
 				if binary && excerpt == "" {
 					return nil, &PermanentError{fmt.Errorf("attachment %q requires a hydrator", ref.ID)}
@@ -274,6 +275,9 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 						return nil, fmt.Errorf("hydrate attachment %q: %w", ref.ID, err)
 					}
 				} else if len(data) > 0 {
+					if ref.SizeBytes == 0 {
+						ref.SizeBytes = int64(len(data))
+					}
 					if media, _, err := mime.ParseMediaType(hydratedType); err == nil {
 						ct = strings.ToLower(media)
 					}
@@ -283,6 +287,7 @@ func (c *LLMClient) contentBlocks(ctx context.Context, protocol LLMProtocol, m M
 					if ct == "" && ref.Modality == "pdf" {
 						ct = "application/pdf"
 					}
+					isText = isText || strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "xml")
 					if strings.HasPrefix(ct, "image/") || ct == "application/pdf" {
 						size := base64.StdEncoding.EncodedLen(len(data))
 						if size <= *remaining {

@@ -91,6 +91,43 @@ func userMessage(text string, ids []string) agentloop.ModelMessage {
 	}
 	return msg
 }
+func userMessageWithRefs(text string, refs []agentloop.AttachmentRef) agentloop.ModelMessage {
+	msg := agentloop.ModelMessage{Role: "user", Text: text}
+	for i := range refs {
+		ref := refs[i]
+		msg.Parts = append(msg.Parts, agentloop.ContentPart{Type: "attachment", Attachment: &ref})
+	}
+	return msg
+}
+func (w *TurnWorkflow) resolveUserMessage(ctx restate.WorkflowContext, chat, text string, ids []string) (agentloop.ModelMessage, error) {
+	if len(ids) == 0 {
+		return userMessage(text, nil), nil
+	}
+	store, ok := w.deps.Store.(AttachmentMetadataStore)
+	if !ok {
+		return userMessage(text, ids), nil
+	}
+	refs, err := restate.Run(ctx, func(rc restate.RunContext) ([]agentloop.AttachmentRef, error) {
+		return store.ResolveAttachments(rc, chat, ids)
+	}, restate.WithName("resolve-attachments"), restate.WithMaxRetryAttempts(3))
+	if err != nil {
+		return agentloop.ModelMessage{}, err
+	}
+	if len(refs) == 0 {
+		return userMessage(text, ids), nil
+	}
+	return userMessageWithRefs(text, refs), nil
+}
+func (w *TurnWorkflow) appendResolvedSteers(ctx restate.WorkflowContext, chat string, messages []agentloop.ModelMessage, steers []SteerInput) ([]agentloop.ModelMessage, error) {
+	for _, steer := range steers {
+		msg, err := w.resolveUserMessage(ctx, chat, steer.Text, steer.AttachmentIDs)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, msg)
+	}
+	return messages, nil
+}
 func appendSteers(messages []agentloop.ModelMessage, steers []SteerInput) []agentloop.ModelMessage {
 	for _, steer := range steers {
 		messages = append(messages, userMessage(steer.Text, steer.AttachmentIDs))
@@ -131,7 +168,11 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 	if in.Text != "" || len(in.AttachmentIDs) > 0 {
 		err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
 		if err == nil {
-			result.Messages = append(result.Messages, userMessage(in.Text, in.AttachmentIDs))
+			var msg agentloop.ModelMessage
+			msg, err = w.resolveUserMessage(ctx, in.ChatID, in.Text, in.AttachmentIDs)
+			if err == nil {
+				result.Messages = append(result.Messages, msg)
+			}
 		}
 	}
 	w.phase(ctx, in, "starting")
@@ -317,7 +358,11 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 			result.Status = "cancelled"
 			return false, nil
 		}
-		result.Messages = appendSteers(result.Messages, drain.Steers)
+		var steerErr error
+		result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, drain.Steers)
+		if steerErr != nil {
+			return false, steerErr
+		}
 		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 			w.phase(ctx, in, "compacting")
 			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactProactive); err != nil {
@@ -379,7 +424,11 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 				}
 				return true, nil
 			}
-			result.Messages = appendSteers(result.Messages, commit.Steers)
+			var steerErr error
+			result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, commit.Steers)
+			if steerErr != nil {
+				return false, steerErr
+			}
 			continue
 		}
 		if err := w.runTools(ctx, in, settings, catalog, result, step, llm.ToolCalls, stop, children); err != nil {

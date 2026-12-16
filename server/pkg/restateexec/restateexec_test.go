@@ -155,9 +155,11 @@ func (m sandboxFixture) ProvisionActor(ctx context.Context, spec substrate.Actor
 }
 
 type testRoutines struct {
-	mu       sync.Mutex
-	outcomes map[string]TurnResult
-	paused   bool
+	mu           sync.Mutex
+	outcomes     map[string]TurnResult
+	paused       bool
+	deliveryChat string
+	store        *testStore
 }
 
 func (s *testRoutines) UpdateSchedule(_ context.Context, _ string, _ time.Time, paused bool) error {
@@ -167,13 +169,25 @@ func (s *testRoutines) UpdateSchedule(_ context.Context, _ string, _ time.Time, 
 	return nil
 }
 func (s *testRoutines) BeginRoutine(_ context.Context, in RoutineInput, id string) (SubmitRequest, error) {
-	return SubmitRequest{ChatID: "run-" + in.OccurrenceID, MessageID: id, Text: "routine", Unattended: true, Ephemeral: true}, nil
-}
-func (s *testRoutines) FinishRoutine(_ context.Context, in RoutineInput, out TurnResult) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	delivery := s.deliveryChat
+	s.mu.Unlock()
+	return SubmitRequest{ChatID: "run-" + in.OccurrenceID, DeliveryChatID: delivery, MessageID: id, Text: "routine", Unattended: true, Ephemeral: true}, nil
+}
+func (s *testRoutines) FinishRoutine(ctx context.Context, in RoutineInput, out TurnResult) (string, error) {
+	s.mu.Lock()
 	s.outcomes[in.OccurrenceID] = out
-	return nil
+	delivery := s.deliveryChat
+	st := s.store
+	s.mu.Unlock()
+	if delivery != "" && st != nil {
+		_ = st.Events(ctx, delivery, []Event{{
+			ID:      eventID(in.OccurrenceID, "routine-delivery"),
+			Type:    "assistant_message",
+			Payload: map[string]any{"type": "assistant_message", "turn": 0, "step": 0, "blocks": []map[string]string{{"type": "text", "text": "Routine delivered: " + out.Text}}},
+		}})
+	}
+	return delivery, nil
 }
 func (s *testRoutines) ActiveRoutines(context.Context) ([]routines.Routine, error) { return nil, nil }
 
@@ -270,7 +284,7 @@ func TestAlwaysReplay(t *testing.T) {
 	require.NoError(t, err)
 	manager := sandboxFixture{mock, daemon}
 	sandbox := &SubstrateSandboxManager{Manager: manager, Template: substrate.TemplateSpec{Atespace: "sandbox-test", HarnessName: "sandbox", CPUMillicores: 500, MemoryBytes: 512 << 20, Image: "example.test/sandbox@sha256:" + strings.Repeat("a", 64), DisableGoldenSnapshot: true}, Stops: stops}
-	routineStore := &testRoutines{outcomes: make(map[string]TurnResult)}
+	routineStore := &testRoutines{outcomes: make(map[string]TurnResult), store: store}
 	var mu sync.Mutex
 	seen := map[string]int{}
 	entered := make(chan string, 16)
@@ -846,6 +860,34 @@ func TestAlwaysReplay(t *testing.T) {
 		result, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, id).Attach(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "completed", result.Status)
+
+		// Hydrate destination chat, then deliver a routine into it; destination session must invalidate so follow-ups see the delivery.
+		submit(t, "routine-dest-chat", "routine-dest-seed", "", false)
+		require.Equal(t, "completed", waitTurn(t, "routine-dest-seed").Status)
+		destState, err := client.State(t.Context(), "routine-dest-chat")
+		require.NoError(t, err)
+		require.True(t, destState.Hydrated)
+		routineStore.mu.Lock()
+		routineStore.deliveryChat = "routine-dest-chat"
+		routineStore.mu.Unlock()
+		deliveredOcc, err := adapter.RunRoutineNow(t.Context(), cfg.ID, "delivered-routine")
+		require.NoError(t, err)
+		deliveredRes, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), routineService, deliveredOcc).Attach(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "completed", deliveredRes.Status)
+		destState, err = client.State(t.Context(), "routine-dest-chat")
+		require.NoError(t, err)
+		require.False(t, destState.Hydrated, "routine delivery must invalidate hydrated destination session")
+		submit(t, "routine-dest-chat", "routine-dest-followup", "", false)
+		require.Equal(t, "completed", waitTurn(t, "routine-dest-followup").Status)
+		destState, err = client.State(t.Context(), "routine-dest-chat")
+		require.NoError(t, err)
+		require.True(t, slices.ContainsFunc(destState.Messages, func(m agentloop.ModelMessage) bool {
+			return m.Role == "assistant" && strings.Contains(m.Text, "Routine delivered:")
+		}), "follow-up turn must include the delivered routine message")
+		routineStore.mu.Lock()
+		routineStore.deliveryChat = ""
+		routineStore.mu.Unlock()
 		routineStore.mu.Lock()
 		outcome := routineStore.outcomes[id]
 		routineStore.mu.Unlock()

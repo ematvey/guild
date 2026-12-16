@@ -389,10 +389,16 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 		}
 	}
 	ephemeral := in.Ephemeral
-	if result.Messages != nil {
-		state.Messages = result.Messages
+	if state.HistoryStale {
+		state.Hydrated = false
+		state.Messages = nil
+		state.HistoryStale = false
+	} else {
+		if result.Messages != nil {
+			state.Messages = result.Messages
+		}
+		state.Messages = appendSteers(state.Messages, state.Steers)
 	}
-	state.Messages = appendSteers(state.Messages, state.Steers)
 	if result.Occupancy.ContextLimit > 0 {
 		state.Occupancy = result.Occupancy
 	}
@@ -538,6 +544,25 @@ func (s *ChatSession) TrackChild(ctx restate.ObjectContext, child SubmitRequest)
 		return nil
 	}
 	state.Children = append(state.Children, child)
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) InvalidateHistory(ctx restate.ObjectContext) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if !state.Hydrated && state.ActiveTurnID == "" {
+		return nil
+	}
+	if state.ActiveTurnID != "" {
+		state.HistoryStale = true
+	} else {
+		state.Hydrated = false
+		state.Messages = nil
+		state.HistoryStale = false
+	}
 	restate.Set(ctx, chatStateKey, state)
 	return nil
 }

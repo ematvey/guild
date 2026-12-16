@@ -201,8 +201,11 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	result.TurnID = routineTurn.MessageID
 	result.Text = "Delivered result"
 	require.NoError(t, store.Finish(ctx, routineTurn, result))
-	require.NoError(t, store.FinishRoutine(ctx, occurrence, result))
-	require.NoError(t, store.FinishRoutine(ctx, occurrence, result))
+	deliveryChat, err := store.FinishRoutine(ctx, occurrence, result)
+	require.NoError(t, err)
+	require.Equal(t, chat, deliveryChat)
+	_, err = store.FinishRoutine(ctx, occurrence, result)
+	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='assistant_message'`, chat).Scan(&count))
 	require.Equal(t, 1, count)
 	delivered, err := store.Threads.GetAttachment(ctx, orgID, attachment.ID)
@@ -214,6 +217,14 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, chat, deliveredExport.ChatID)
 	require.NotNil(t, deliveredExport.EventID)
+	resolved, err := store.ResolveAttachments(ctx, chat, []string{attachment.ID, exported.ID})
+	require.NoError(t, err)
+	require.Len(t, resolved, 2)
+	require.Equal(t, "image/png", resolved[0].ContentType)
+	require.Equal(t, "image", resolved[0].Modality)
+	require.Equal(t, "report.csv", resolved[1].Filename)
+	require.Equal(t, "text/csv", resolved[1].ContentType)
+	require.Equal(t, "document", resolved[1].Modality)
 
 	t.Run("hosted approvals and thread naming", func(t *testing.T) {
 		testHostedApprovalsAndTitles(t, store, input, policyPrompt)
