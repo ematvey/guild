@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -279,13 +280,18 @@ func (w *TurnWorkflow) generateTitle(ctx context.Context, in SubmitRequest, sett
 	if w.deps.TitleModel != nil && w.deps.LLM != nil {
 		auth, err := w.deps.auth(ctx, in, settings)
 		if err != nil {
+			slog.Warn("thread title auth failed, falling back to derived title", "chat_id", in.ChatID, "err", err)
 			return runtime.DeriveTitleFromMessage(first)
 		}
 		client = runtime.NewGatewayAuthHTTPClient(w.deps.LLM.HTTPClient, w.deps.TitleModel.URL,
 			12*time.Second, false, auth.InternalKey, []string{w.deps.LLM.BaseURL}, auth.CallerIdentity)
 	}
 	title, err := runtime.GenerateThreadTitle(ctx, first, w.deps.TitleModel, client)
-	if err != nil || title == "" {
+	if err != nil {
+		slog.Warn("thread title generation failed, falling back to derived title", "chat_id", in.ChatID, "err", err)
+		return runtime.DeriveTitleFromMessage(first)
+	}
+	if title == "" {
 		return runtime.DeriveTitleFromMessage(first)
 	}
 	return title

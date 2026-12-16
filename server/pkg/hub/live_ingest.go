@@ -38,9 +38,11 @@ type liveBuffer struct {
 }
 
 type chatLiveSub struct {
-	viewers          int
-	sub              *nats.Subscription
-	snapshotInFlight bool
+	viewers           int
+	sub               *nats.Subscription
+	snapshotInFlight  bool
+	snapshotPending   bool
+	snapshotTargetSeq uint64
 }
 
 func (h *LiveHub) LiveBuffers(chatID string) threads.LiveBuffers {
@@ -471,7 +473,7 @@ func (h *LiveHub) ensureChatLiveSub(chatID string) {
 			return
 		}
 		if h.ApplyLiveChunk(chunk) {
-			h.requestLiveSnapshot(chatID)
+			h.requestLiveSnapshot(chatID, chunk.Seq)
 		}
 	})
 	if err != nil {
@@ -493,42 +495,70 @@ func (h *LiveHub) ensureChatLiveSub(chatID string) {
 	cancel()
 }
 
-func (h *LiveHub) requestLiveSnapshot(chatID string) {
+func (h *LiveHub) requestLiveSnapshot(chatID string, targetSeq uint64) {
 	if chatID == "" {
 		return
 	}
 	h.mu.Lock()
 	b := h.bus
 	entry := h.chatLiveSubs[chatID]
-	if b == nil || entry == nil || entry.snapshotInFlight {
+	if b == nil || entry == nil {
+		h.mu.Unlock()
+		return
+	}
+	if entry.snapshotInFlight {
+		entry.snapshotPending = true
+		if targetSeq > entry.snapshotTargetSeq {
+			entry.snapshotTargetSeq = targetSeq
+		}
 		h.mu.Unlock()
 		return
 	}
 	entry.snapshotInFlight = true
+	entry.snapshotPending = false
+	entry.snapshotTargetSeq = targetSeq
 	h.mu.Unlock()
 
 	go func() {
-		defer func() {
-			h.mu.Lock()
-			if e := h.chatLiveSubs[chatID]; e != nil {
-				e.snapshotInFlight = false
+		const maxSnapshotRetries = 4
+		for attempt := 0; attempt < maxSnapshotRetries; attempt++ {
+			ctx, cancel := context.WithTimeout(context.Background(), liveSnapshotRequestTimeout)
+			msg, err := b.Request(ctx, bus.LiveSnapshotSubject(chatID), nil)
+			cancel()
+			if err == nil && msg != nil && len(msg.Data) > 0 {
+				var snap agentloop.LiveChunk
+				if json.Unmarshal(msg.Data, &snap) == nil && snap.ChatID != "" && snap.TurnID != "" {
+					if snap.Kind == "" {
+						snap.Kind = agentloop.LiveSnapshot
+					}
+					h.ApplyLiveChunk(snap)
+				}
 			}
+
+			h.mu.Lock()
+			e := h.chatLiveSubs[chatID]
+			if e == nil || h.bus != b {
+				if e != nil {
+					e.snapshotInFlight = false
+					e.snapshotPending = false
+					e.snapshotTargetSeq = 0
+				}
+				h.mu.Unlock()
+				return
+			}
+			buf := h.liveBuffers[chatID]
+			caughtUp := buf.synced && (e.snapshotTargetSeq == 0 || buf.lastSeq >= e.snapshotTargetSeq)
+			if e.snapshotPending && !caughtUp && attempt+1 < maxSnapshotRetries {
+				e.snapshotPending = false
+				h.mu.Unlock()
+				continue
+			}
+			e.snapshotInFlight = false
+			e.snapshotPending = false
+			e.snapshotTargetSeq = 0
 			h.mu.Unlock()
-		}()
-		ctx, cancel := context.WithTimeout(context.Background(), liveSnapshotRequestTimeout)
-		defer cancel()
-		msg, err := b.Request(ctx, bus.LiveSnapshotSubject(chatID), nil)
-		if err != nil || msg == nil || len(msg.Data) == 0 {
 			return
 		}
-		var snap agentloop.LiveChunk
-		if json.Unmarshal(msg.Data, &snap) != nil || snap.ChatID == "" || snap.TurnID == "" {
-			return
-		}
-		if snap.Kind == "" {
-			snap.Kind = agentloop.LiveSnapshot
-		}
-		h.ApplyLiveChunk(snap)
 	}()
 }
 
@@ -574,7 +604,7 @@ func (h *LiveHub) invalidateLiveBuffersOnReconnect() {
 	}
 	h.mu.Unlock()
 	for _, chatID := range watched {
-		h.requestLiveSnapshot(chatID)
+		h.requestLiveSnapshot(chatID, 0)
 	}
 }
 

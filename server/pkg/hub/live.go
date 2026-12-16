@@ -846,15 +846,61 @@ func (h *LiveHub) UnregisterMember(userID, connID string) {
 	}
 }
 
+func (h *LiveHub) drainPendingConnLocked(connID string) ([]*pendingMachineReq, []*pendingToolDispatch) {
+	var dropped []*pendingMachineReq
+	for reqID, pending := range h.machineRequests {
+		if pending.connID == connID {
+			delete(h.machineRequests, reqID)
+			dropped = append(dropped, pending)
+		}
+	}
+	var droppedTools []*pendingToolDispatch
+	for callID, pending := range h.pendingToolDispatches {
+		if pending.connID == connID {
+			delete(h.pendingToolDispatches, callID)
+			droppedTools = append(droppedTools, pending)
+		}
+	}
+	return dropped, droppedTools
+}
+
+func drainSubscriptions(subs []*nats.Subscription) {
+	for _, sub := range subs {
+		if sub != nil {
+			if err := sub.Drain(); err != nil {
+				_ = sub.Unsubscribe()
+			}
+		}
+	}
+}
+
+func failDroppedPending(dropped []*pendingMachineReq, droppedTools []*pendingToolDispatch) {
+	for _, p := range dropped {
+		select {
+		case p.ch <- machineRespOutcome{dropped: true}:
+		default:
+		}
+	}
+	for _, p := range droppedTools {
+		select {
+		case p.ch <- toolDispatchOutcome{dropped: true}:
+		default:
+		}
+	}
+}
+
 // RegisterMachine claims the singleton WebSocket slot for machineID.
 // A duplicate connection for the same machineID by the same user displaces the prior slot
 // (sending a `displaced` frame and signaling shutdown on the old socket).
 // A connection by a different user is rejected with ErrForeignOwner.
 func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (displaced bool, err error) {
 	var oldSlot *machineSlot
+	var dropped []*pendingMachineReq
+	var droppedTools []*pendingToolDispatch
 	var notifyOnline bool
 	var b *bus.Bus
 	var cb func(machineID, userID, orgID string, online bool)
+	var onDisc func(machineID, connID string)
 
 	h.mu.Lock()
 	existing := h.machines[machineID]
@@ -874,14 +920,22 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 	wasRemoteOnline := h.isRemoteOnlineLocked(machineID, time.Now())
 	delete(h.remoteMachines, machineID)
 	oldSlot = existing
+	if oldSlot != nil {
+		dropped, droppedTools = h.drainPendingConnLocked(oldSlot.holder.ConnID)
+	}
 	h.machines[machineID] = &machineSlot{holder: m, instance: instance}
 	notifyOnline = !replacing && !wasRemoteOnline
 	b = h.bus
 	cb = h.OnMachineStatus
+	onDisc = h.OnMachineDisconnected
 	h.mu.Unlock()
 
 	if oldSlot != nil {
+		failDroppedPending(dropped, droppedTools)
 		oldSlot.holder.Sink.Displace()
+		if onDisc != nil {
+			onDisc(machineID, oldSlot.holder.ConnID)
+		}
 		displaced = true
 	}
 	if b != nil {
@@ -922,18 +976,7 @@ func (h *LiveHub) UnregisterMachine(machineID, connID string) {
 	var onDisc func(machineID, connID string)
 
 	h.mu.Lock()
-	for reqID, pending := range h.machineRequests {
-		if pending.connID == connID {
-			delete(h.machineRequests, reqID)
-			dropped = append(dropped, pending)
-		}
-	}
-	for callID, pending := range h.pendingToolDispatches {
-		if pending.connID == connID {
-			delete(h.pendingToolDispatches, callID)
-			droppedTools = append(droppedTools, pending)
-		}
-	}
+	dropped, droppedTools = h.drainPendingConnLocked(connID)
 	if slot := h.machines[machineID]; slot != nil && slot.holder.ConnID == connID {
 		delete(h.machines, machineID)
 		wentOffline = slot.holder
@@ -946,19 +989,8 @@ func (h *LiveHub) UnregisterMachine(machineID, connID string) {
 	onDisc = h.OnMachineDisconnected
 	h.mu.Unlock()
 
-	unsubscribeAll(subs)
-	for _, p := range dropped {
-		select {
-		case p.ch <- machineRespOutcome{dropped: true}:
-		default:
-		}
-	}
-	for _, p := range droppedTools {
-		select {
-		case p.ch <- toolDispatchOutcome{dropped: true}:
-		default:
-		}
-	}
+	drainSubscriptions(subs)
+	failDroppedPending(dropped, droppedTools)
 	if wentOffline != nil {
 		if b != nil {
 			if raw, err := json.Marshal(machinePresenceMsg{
@@ -989,15 +1021,21 @@ func (h *LiveHub) displaceMachineLocal(machineID string) bool {
 		return false
 	}
 	delete(h.machines, machineID)
+	dropped, droppedTools := h.drainPendingConnLocked(slot.holder.ConnID)
 	subs := h.machineSubs[machineID]
 	delete(h.machineSubs, machineID)
 	stillRemote := h.isRemoteOnlineLocked(machineID, time.Now())
 	b := h.bus
 	onStatus := h.OnMachineStatus
+	onDisc := h.OnMachineDisconnected
 	h.mu.Unlock()
 
-	unsubscribeAll(subs)
+	drainSubscriptions(subs)
+	failDroppedPending(dropped, droppedTools)
 	slot.holder.Sink.Displace()
+	if onDisc != nil {
+		onDisc(machineID, slot.holder.ConnID)
+	}
 	if b != nil {
 		if raw, err := json.Marshal(machinePresenceMsg{
 			MachineID: machineID,
@@ -1287,19 +1325,6 @@ func (h *LiveHub) machineRequestRemote(ctx context.Context, b *bus.Bus, machineI
 }
 
 func (h *LiveHub) machineRequestLocal(ctx context.Context, machineID, orgID, userID, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
-	h.mu.RLock()
-	slot := h.machines[machineID]
-	if slot == nil || slot.holder.OrgID != orgID {
-		h.mu.RUnlock()
-		return nil, ErrMachineOffline
-	}
-	if userID != "" && slot.holder.UserID != userID {
-		h.mu.RUnlock()
-		return nil, ErrForeignOwner
-	}
-	holder := slot.holder
-	h.mu.RUnlock()
-
 	var rawPayload json.RawMessage
 	if payload == nil {
 		rawPayload = json.RawMessage("null")
@@ -1313,7 +1338,18 @@ func (h *LiveHub) machineRequestLocal(ctx context.Context, machineID, orgID, use
 
 	reqID := crypto.UUIDv7()
 	ch := make(chan machineRespOutcome, 1)
+
 	h.mu.Lock()
+	slot := h.machines[machineID]
+	if slot == nil || slot.holder.OrgID != orgID {
+		h.mu.Unlock()
+		return nil, ErrMachineOffline
+	}
+	if userID != "" && slot.holder.UserID != userID {
+		h.mu.Unlock()
+		return nil, ErrForeignOwner
+	}
+	holder := slot.holder
 	h.machineRequests[reqID] = &pendingMachineReq{
 		connID: holder.ConnID,
 		orgID:  orgID,

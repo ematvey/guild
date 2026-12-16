@@ -85,7 +85,12 @@ func (p *NATSLivePublisher) NewStepPublisher(chatID, turnID string, step int) (a
 	sink := &natsStepSink{bus: b, subject: subject}
 	batch := agentloop.NewBatchingLivePublisher(sink, 40*time.Millisecond).SetStep(chatID, turnID, step)
 
-	var sub *nats.Subscription
+	var (
+		sub            *nats.Subscription
+		unsubReconnect func()
+		reconnectMu    sync.Mutex
+		closed         bool
+	)
 	if b != nil && chatID != "" {
 		if s, err := b.Subscribe(bus.LiveSnapshotSubject(chatID), func(msg *nats.Msg) {
 			snap := batch.CurrentSnapshot()
@@ -102,11 +107,25 @@ func (p *NATSLivePublisher) NewStepPublisher(chatID, turnID string, step int) (a
 				cancel()
 			}
 		}
+		unsubReconnect = b.OnReconnect(func() {
+			reconnectMu.Lock()
+			defer reconnectMu.Unlock()
+			if closed {
+				return
+			}
+			_ = batch.Snapshot(context.Background())
+		})
 	}
 
 	var once sync.Once
 	cleanup := func() {
 		once.Do(func() {
+			reconnectMu.Lock()
+			closed = true
+			reconnectMu.Unlock()
+			if unsubReconnect != nil {
+				unsubReconnect()
+			}
 			_ = batch.Flush(context.Background())
 			if sub != nil {
 				_ = sub.Unsubscribe()
