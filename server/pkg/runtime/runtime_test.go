@@ -15186,3 +15186,140 @@ func TestRecoveredRoutineTurnReusesSurvivingActor(t *testing.T) {
 		t.Fatalf("active routine actor bindings after settlement = %d, want 0", activeBindings)
 	}
 }
+
+func TestRecoveredProfileOverrideHeadlessTurnReusesSurvivingActor(t *testing.T) {
+	f := setupRuntimeTest(t)
+	ctx := context.Background()
+
+	spy := &substrateSpyManager{Manager: f.mockSub}
+	var provisions atomic.Int32
+	spy.onProvisionActor = func(pctx context.Context, spec substrate.ActorSpec, next func(context.Context, substrate.ActorSpec) (*substrate.ActorHandle, error)) (*substrate.ActorHandle, error) {
+		provisions.Add(1)
+		return next(pctx, spec)
+	}
+	newRuntime := func() *runtime.Runtime {
+		return runtime.NewRuntime(
+			runtime.RuntimeConfig{
+				Atespace:                   "guild",
+				GatewayBaseURL:             "http://guild-gateway.guild.svc/v1",
+				GatewayMCPURL:              "http://guild-gateway.guild.svc/mcp",
+				SelfBaseURL:                "http://guild-server.guild.svc:8080",
+				CancelGracePeriod:          2 * time.Second,
+				StreamReconnectMaxAttempts: 3,
+				StreamReconnectBaseBackoff: 20 * time.Millisecond,
+			},
+			f.store,
+			f.threadsStore,
+			f.objects,
+			spy,
+			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		)
+	}
+
+	started := make(chan struct{})
+	firstEnded := make(chan struct{})
+	var calls atomic.Int32
+	f.harnessSrv.onRunTurn = func(stream harnesspb.HarnessService_RunTurnServer, _ string, first *harnesspb.ClientFrame) error {
+		st := first.GetStartTurn()
+		if calls.Add(1) == 1 {
+			close(started)
+			<-stream.Context().Done()
+			close(firstEnded)
+			return stream.Context().Err()
+		}
+		return stream.Send(&harnesspb.ServerFrame{
+			Seq:    1,
+			TurnId: st.GetTurnId(),
+			Event:  &harnesspb.ServerFrame_TurnCompleted{TurnCompleted: &harnesspb.TurnCompleted{Status: harnesspb.TurnStatus_TURN_STATUS_COMPLETED, FinalText: "resumed after shutdown"}},
+		})
+	}
+
+	override, err := f.store.UpsertProfile(ctx, runtime.ProfileRow{
+		OrgID:           f.orgID,
+		Slug:            "override",
+		Label:           "Override",
+		HarnessID:       f.harness.ID,
+		ModelRoute:      "claude-sonnet-4",
+		SystemPrompt:    "Override profile.",
+		AvailableInWork: true,
+		MCPPolicy:       runtime.MCPPolicy{Mode: "all_allowed"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertProfile(override): %v", err)
+	}
+	chat, err := f.threadsStore.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := f.store.SetChatProfile(ctx, chat.ID, f.profile.ID); err != nil {
+		t.Fatalf("SetChatProfile: %v", err)
+	}
+
+	rt1 := newRuntime()
+	cmd, _, err := rt1.SubmitHeadlessRun(ctx, f.orgID, f.alice.ID, chat.ID, override.Slug, "run override", nil, true, nil, nil)
+	if err != nil {
+		t.Fatalf("SubmitHeadlessRun: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for profile-override turn to start")
+	}
+
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- rt1.Shutdown() }()
+	select {
+	case err := <-shutdownDone:
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not return promptly")
+	}
+	select {
+	case <-firstEnded:
+	case <-time.After(time.Second):
+		t.Fatal("first harness stream did not end after Shutdown")
+	}
+
+	var status string
+	if err := f.pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id = $1::uuid`, cmd.ID).Scan(&status); err != nil {
+		t.Fatalf("load turn command status: %v", err)
+	}
+	if status != "running" {
+		t.Fatalf("expected turn command to stay running after Shutdown, got %q", status)
+	}
+	var actorName string
+	var activeBindings int
+	if err := f.pool.QueryRow(ctx,
+		`SELECT count(*), COALESCE(max(actor_name), '') FROM actor_bindings WHERE chat_id = $1::uuid AND revoked_at IS NULL`,
+		chat.ID,
+	).Scan(&activeBindings, &actorName); err != nil {
+		t.Fatalf("load ephemeral actor binding: %v", err)
+	}
+	if activeBindings != 1 || actorName == "" {
+		t.Fatalf("expected surviving ephemeral actor binding after Shutdown, got count=%d name=%q", activeBindings, actorName)
+	}
+	if got := provisions.Load(); got != 1 {
+		t.Fatalf("provisions before recovery = %d, want 1", got)
+	}
+
+	rtRecover := newRuntime()
+	t.Cleanup(func() { _ = rtRecover.Close() })
+	if err := rtRecover.Recover(ctx); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	waitForTurnStatus(t, f.threadsStore, cmd.ID, chat.ID, "completed")
+	if got := provisions.Load(); got != 1 {
+		t.Fatalf("recovery provisioned a new ephemeral actor, provisions=%d want 1", got)
+	}
+	if _, gerr := spy.Manager.GetActor(ctx, "guild", actorName); gerr == nil {
+		t.Fatalf("expected recovered ephemeral actor %q to be deleted after settlement", actorName)
+	}
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM actor_bindings WHERE chat_id = $1::uuid AND revoked_at IS NULL`, chat.ID).Scan(&activeBindings); err != nil {
+		t.Fatalf("count active bindings: %v", err)
+	}
+	if activeBindings != 0 {
+		t.Fatalf("active ephemeral actor bindings after settlement = %d, want 0", activeBindings)
+	}
+}

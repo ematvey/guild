@@ -976,6 +976,20 @@ func (s *Store) GetActiveByChat(ctx context.Context, chatID string) (*ActorBindi
 	return b, err
 }
 
+// GetActiveByChatProfile returns the latest active Thread-level actor_bindings row
+// for chatID and profileID, or nil if absent/revoked.
+func (s *Store) GetActiveByChatProfile(ctx context.Context, chatID, profileID string) (*ActorBindingRow, error) {
+	b, err := scanActorBindingRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
+		SELECT %s FROM actor_bindings
+		WHERE chat_id = $1::uuid AND profile_id = $2::uuid AND subagent_run_id IS NULL AND revoked_at IS NULL
+		ORDER BY created_at DESC LIMIT 1
+	`, actorBindingSelectCols), chatID, profileID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return b, err
+}
+
 // TouchActorBinding updates last_seen_at for an active actor binding.
 func (s *Store) TouchActorBinding(ctx context.Context, actorUID string) error {
 	_, err := s.pool.Exec(ctx,
