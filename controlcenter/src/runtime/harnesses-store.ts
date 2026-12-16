@@ -27,5 +27,3 @@ export const resetHarnesses = (): void => {
 };
 
 registerSessionReset(resetHarnesses);
-
-export const useHarnesses = () => store.use();

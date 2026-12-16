@@ -2,7 +2,6 @@ import type { PushRoute } from "../../client/src/views/thread/hooks/use-thread-r
 import type { ChatRoute } from "../../client/src/views/thread/route";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 import { LLMGatewaySection } from "./integrations/LLMGatewaySection";
-import { HarnessesSection } from "./runtime/HarnessesSection";
 import { ProfilesSection } from "./runtime/ProfilesSection";
 import IdentitySection from "./settings/IdentitySection";
 import TeamsSection from "./settings/TeamsSection";
@@ -10,7 +9,7 @@ import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import WorkspaceSection from "./settings/WorkspaceSection";
 
-const LEGACY_PROFILE_SECTIONS = new Set(["guild-agents", "kagent-registry", "managed-assistant"]);
+export const LEGACY_PROFILE_SECTIONS = new Set(["guild-agents", "kagent-registry", "managed-assistant", "harnesses"]);
 
 export function ControlSettings({ route, pushRoute }: { route: ChatRoute; pushRoute: PushRoute }) {
   const detail = route.settingsDetail;
@@ -66,15 +65,8 @@ function SettingsBody({
     case "guild-agents":
     case "kagent-registry":
     case "managed-assistant":
-      return (
-        <ProfilesSection
-          detail={section === "profiles" ? detail : null}
-          onDetailChange={onDetailChange}
-          onOpenHarnesses={() => onOpenSection("harnesses")}
-        />
-      );
     case "harnesses":
-      return <HarnessesSection detail={detail} onDetailChange={onDetailChange} />;
+      return <ProfilesSection detail={section === "profiles" ? detail : null} onDetailChange={onDetailChange} />;
     case "users":
       return <UsersSection detail={detail} onDetailChange={onDetailChange} />;
     case "teams":
