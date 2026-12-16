@@ -456,8 +456,8 @@ func TestGatewayEndToEnd(t *testing.T) {
 	}
 	startPageBody, _ := io.ReadAll(startPageResp.Body)
 	startPageResp.Body.Close()
-	if startPageResp.StatusCode != http.StatusOK || !strings.Contains(string(startPageBody), `name="code"`) {
-		t.Fatalf("expected browser start code page, got status=%d body=%q", startPageResp.StatusCode, string(startPageBody))
+	if startPageResp.StatusCode != http.StatusOK || !strings.Contains(string(startPageBody), `guild_token`) {
+		t.Fatalf("expected browser start page using the Guild session, got status=%d body=%q", startPageResp.StatusCode, string(startPageBody))
 	}
 	for _, c := range startPageResp.Cookies() {
 		if c.Name == gateway.OAuthBrowserNonceCookie {

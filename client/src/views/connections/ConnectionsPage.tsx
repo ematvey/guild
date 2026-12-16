@@ -38,6 +38,7 @@ import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { MemberConnection } from "@guild/wire/rest";
 import { PageHeader } from "../../components/page-header";
 import { openExternal } from "../../lib/open-external";
+import { HAS_SHELL } from "../../lib/session";
 import {
   completePersonalMcpOAuth,
   createPersonalMcpServer,
@@ -167,20 +168,16 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   const [showManual, setShowManual] = useState(false);
   const [token, setToken] = useState("");
   const [accountLabel, setAccountLabel] = useState("");
-  const [handoff, setHandoff] = useState<{ code: string; browserUrl: string } | null>(null);
 
   const startSignIn = async () => {
     setBusy(true);
     try {
-      const { authorize_url, browser_start_url, user_code } = await startConnectionOAuth(
-        conn.integration,
-        "/connections",
-      );
-      const browserUrl = browser_start_url ?? authorize_url;
-      openExternal(browserUrl, { link: true });
-      if (user_code) {
-        setHandoff({ code: user_code, browserUrl });
-      }
+      const { authorize_url, browser_start_url } = await startConnectionOAuth(conn.integration, "/connections");
+      // In the shell the system browser is a separate session. Its start page
+      // uses the browser's Guild login to begin OAuth for that user.
+      // In a web browser the start response already set the binding cookie.
+      const target = HAS_SHELL ? (browser_start_url ?? authorize_url) : authorize_url;
+      openExternal(target, { link: true });
       setBusy(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -312,29 +309,6 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
           </div>
         )}
       </li>
-      <Dialog open={handoff !== null} onOpenChange={(open) => !open && setHandoff(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Finish connecting {conn.label}</DialogTitle>
-            <DialogDescription>
-              Enter this code in the browser window to connect {conn.label} to your account.
-            </DialogDescription>
-          </DialogHeader>
-          {handoff && (
-            <div className="flex justify-center rounded-md border border-border bg-muted/40 px-4 py-5">
-              <span className="font-mono text-2xl font-semibold tracking-[0.2em]">{handoff.code}</span>
-            </div>
-          )}
-          <DialogFooter>
-            {handoff && (
-              <Button variant="outline" onClick={() => openExternal(handoff.browserUrl, { link: true })}>
-                Open browser again
-              </Button>
-            )}
-            <Button onClick={() => setHandoff(null)}>Done</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }

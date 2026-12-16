@@ -307,7 +307,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect(container.querySelector("[data-scrollable]")).toBeTruthy();
   });
 
-  it("opens member connection OAuth in an external browser", async () => {
+  it("opens member connection OAuth in the browser without a handoff code", async () => {
     const stripe = {
       integration: "stripe",
       kind: "stripe",
@@ -342,8 +342,8 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     const button = await screen.findByRole("button", { name: "Connect" });
     fireEvent.click(button);
 
-    await waitFor(() => expect(openExternalMock).toHaveBeenCalledWith(browserStartUrl, { link: true }));
-    expect(await screen.findByText(userCode)).toBeTruthy();
+    await waitFor(() => expect(openExternalMock).toHaveBeenCalledWith(authorizeUrl, { link: true }));
+    expect(screen.queryByText(userCode)).toBeNull();
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 

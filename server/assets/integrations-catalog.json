@@ -2436,7 +2436,7 @@
     {
       "key": "google-workspace",
       "name": "Google Workspace",
-      "short_description": "Search Gmail, Drive, Calendar, and Directory",
+      "short_description": "Work with Gmail, Drive, Calendar, and Directory",
       "category": "Productivity",
       "runtime": "remote",
       "default_mode": "per_user_oauth",
