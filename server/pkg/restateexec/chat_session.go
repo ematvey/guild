@@ -407,7 +407,7 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 	if s.deps.Hooks != nil && !state.Compacting {
 		post := PostTurnInput{Turn: in, Result: delivery}
 		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "after_turn"})
-		if in.SubagentID != "" {
+		if in.SubagentID != "" && in.Kind != "subagent_result" {
 			restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "on_subagent_complete"})
 		}
 	}

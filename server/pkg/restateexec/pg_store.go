@@ -756,7 +756,7 @@ func (s *PGStore) Finish(ctx context.Context, in SubmitRequest, out TurnResult) 
 		if err := notifyAgentRun(ctx, tx, in.OrgID, in.UserID, in.MessageID); err != nil {
 			return err
 		}
-		if in.SubagentID != "" {
+		if in.SubagentID != "" && in.Kind != "subagent_result" {
 			if _, err := tx.Exec(ctx, `UPDATE subagent_runs SET status=$2,result_text=NULLIF($3,''),error_text=NULLIF($4,''),usage_json=$5,completed_at=now(),updated_at=now() WHERE id=$1`,
 				in.SubagentID, out.Status, out.Text, out.Error, out.Usage); err != nil {
 				return err
@@ -974,6 +974,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 	parentPolicy := profileToolPolicy(profile.MCPPolicy, parent.SubmitRequest)
 	parentResume := SubmitRequest{ChatID: parent.ChatID, OrgID: parent.OrgID, UserID: parent.UserID, ProfileID: &profile.ID,
 		ProjectID: projectID, Principal: parent.Principal, Depth: parent.Depth, Ephemeral: parent.Ephemeral, Unattended: parent.Unattended,
+		SubagentID: parent.SubagentID, SubagentRole: parent.SubagentRole, ModelOverride: parent.ModelOverride, ParentChatID: parent.ParentChatID,
 		ApprovalChatID: parent.ApprovalChatID, SubagentApprovalMode: parent.SubagentApprovalMode,
 		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits}
 	childPolicy := parent.ChildToolPolicy

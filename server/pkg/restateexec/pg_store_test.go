@@ -140,10 +140,19 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.Equal(t, 30, narrowed.TimeoutSeconds)
 	parentWithApproval := input
 	parentWithApproval.SubagentApprovalMode = "auto_deny"
+	parentWithApproval.SubagentID = narrowed.SubagentID
+	parentWithApproval.SubagentRole = "researcher"
+	parentWithApproval.ModelOverride = "fixture-responses"
 	narrowed2, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: parentWithApproval}, agentloop.ToolCall{ID: "spawn-approval-resume", Arguments: `{"prompt":"check","mode":"async"}`}, crypto.UUIDv7())
 	require.NoError(t, err)
 	require.NotNil(t, narrowed2.ParentResume)
 	require.Equal(t, "auto_deny", narrowed2.ParentResume.SubagentApprovalMode)
+	require.Equal(t, parentWithApproval.SubagentID, narrowed2.ParentResume.SubagentID)
+	require.Equal(t, "researcher", narrowed2.ParentResume.SubagentRole)
+	require.Equal(t, "fixture-responses", narrowed2.ParentResume.ModelOverride)
+	resumedSettings, err := store.Settings(ctx, *narrowed2.ParentResume)
+	require.NoError(t, err)
+	require.Equal(t, "fixture-responses", resumedSettings.Model)
 	_, err = pool.Exec(ctx, `UPDATE subagent_runs SET status='completed' WHERE id=$1`, narrowed2.SubagentID)
 	require.NoError(t, err)
 	// Ancestor depth limit (MaxDepth=1 on root profile) must cap specialist child's looser MaxDepth=3.
