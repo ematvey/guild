@@ -856,7 +856,13 @@ func (h *Handler) handleRemovePending(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := h.store.WithdrawPending(r.Context(), chatID, messageID); err != nil {
+	withdraw := h.store.WithdrawPending
+	if scheduler, ok := h.runtime.(interface {
+		WithdrawQueued(context.Context, string, string) error
+	}); ok {
+		withdraw = scheduler.WithdrawQueued
+	}
+	if err := withdraw(r.Context(), chatID, messageID); err != nil {
 		writeErr(w, err)
 		return
 	}

@@ -210,3 +210,19 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// claimRestate consumes the receipt for the exact active Turn, Project and tool arguments.
+func (s *ApprovalStore) claimRestate(ctx context.Context, b *ActiveProjectBinding, tool, hash string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE dispatch_approvals da SET consumed_at=now()
+  FROM turn_commands tc, projects p, chats c
+  WHERE da.request_event_id=$1 AND da.runtime_run_id=$2 AND da.org_id=$3 AND da.chat_id=$4
+    AND da.tool_name=$5 AND da.arguments_hash=$6 AND da.approved AND da.consumed_at IS NULL
+    AND tc.id::text=da.runtime_run_id AND tc.chat_id=da.chat_id AND tc.org_id=da.org_id
+    AND tc.user_id=$7 AND tc.status='running' AND NOT tc.stop_requested
+    AND c.id=tc.chat_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
+    AND p.id=$8 AND p.org_id=tc.org_id AND p.user_id=tc.user_id AND p.archived_at IS NULL
+    AND p.machine_id=$9 AND p.folder=$10
+    AND tc.payload->'machine_binding'=jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder)`,
+		b.approvalEventID, b.TaskID, b.OrgID, b.ChatID, tool, hash, b.UserID, b.ProjectID, b.MachineID, b.Folder)
+	return tag.RowsAffected() == 1, err
+}

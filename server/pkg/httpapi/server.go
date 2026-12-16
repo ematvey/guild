@@ -31,6 +31,7 @@ import (
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/push"
 	"guild.dev/server/pkg/releases"
+	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
@@ -53,7 +54,17 @@ type BuildInfo struct {
 // AppOption customizes optional collaborators during NewApp wiring (production or tests).
 type AppOption func(*appOptions)
 
+func WithRestateIngress(url string) AppOption {
+	return func(o *appOptions) { o.restateIngress = &url }
+}
+
+func WithTurnRuntime(adapter *restateexec.TurnRuntimeAdapter) AppOption {
+	return func(o *appOptions) { o.turnRuntime = adapter }
+}
+
 type appOptions struct {
+	restateIngress       *string
+	turnRuntime          *restateexec.TurnRuntimeAdapter
 	notifyHub            *db.NotifyHub
 	substrateManager     substrate.Manager
 	actorJWTVerifier     *substrate.ActorJWTVerifier
@@ -181,6 +192,7 @@ type App struct {
 	ActorAuth         *runtime.ActorAuthenticator
 	RuntimeStore      *runtime.Store
 	Runtime           *runtime.Runtime
+	TurnRuntime       *restateexec.TurnRuntimeAdapter
 	RuntimeHandler    *runtime.Handler
 	LiveHub           *hub.LiveHub
 	Tickets           *hub.TicketStore
@@ -664,10 +676,42 @@ func NewApp(
 		}),
 		runtime.WithLogger(logger),
 	)
-	rtHandler := runtime.NewHandler(rt, rtStore, threadsStore).WithSkipGetRunRoute()
+	routinesStore := routines.NewStore(pool)
+	restateURL := cfg.RestateIngressURL
+	if opt.restateIngress != nil {
+		restateURL = *opt.restateIngress
+	}
+	adapter := opt.turnRuntime
+	if adapter == nil && restateURL != "" {
+		adapter = &restateexec.TurnRuntimeAdapter{}
+	}
+	var turnRuntime threads.TurnRuntime = rt
+	var execution runtime.ExecutionController = rt
+	if adapter != nil {
+		configured := *adapter
+		adapter = &configured
+		if adapter.Ingress == nil && restateURL != "" {
+			adapter.Ingress = restateexec.NewIngressClient(restateURL)
+		}
+		if adapter.Store == nil {
+			adapter.Store = restateexec.NewPGStore(pool)
+			adapter.Store.Threads, adapter.Store.Runtime, adapter.Store.RoutineStore = threadsStore, rtStore, routinesStore
+		}
+		if adapter.LiveView == nil {
+			adapter.LiveView = liveHub.LiveBuffers
+		}
+		if adapter.SubscribeLive == nil {
+			adapter.SubscribeLive = liveHub.SubscribeLive
+		}
+		if adapter.SyncChatTitle == nil {
+			adapter.SyncChatTitle = rt.SyncTitle
+		}
+		turnRuntime, execution = adapter, adapter
+	}
+	rtHandler := runtime.NewHandler(execution, rtStore, threadsStore).WithSkipGetRunRoute()
 
 	// 13. Threads HTTP handler wired to runtime.Runtime + Substrate Actor authenticator.
-	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, rt, actorAuth)
+	threadsHandler := threads.NewHandler(threadsStore, objects, cfg, turnRuntime, actorAuth)
 
 	// 14. Paired-Machine Actor MCP endpoints (/api/v1/internal/machine-tools & -write).
 	machinesMCP := machines.NewMCPHandler(machines.MCPConfig{
@@ -734,26 +778,28 @@ func NewApp(
 	})
 
 	// 17. Routines (Member-owned CRUD + durable Scheduler wired to runtime.Runtime with Unattended=true).
-	routinesStore := routines.NewStore(pool)
 	mcpToolsHandler.WithRoutines(routinesStore)
-	routinesScheduler := routines.NewScheduler(routines.SchedulerConfig{
-		Pool:               pool,
-		Store:              routinesStore,
-		Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: rt, logger: logger},
-		DefaultKagentAgent: "default",
-		PollInterval:       opt.pollInterval,
-		RunTimeout:         opt.routineRunTimeout,
-		Logger:             logger,
-		OnTurnEnded: func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
-			pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
-				OrgID:  orgID,
-				UserID: userID,
-				ChatID: chatID,
-				Title:  title,
-				Failed: failed,
-			})
-		},
-	})
+	var routinesScheduler *routines.Scheduler
+	if adapter == nil {
+		routinesScheduler = routines.NewScheduler(routines.SchedulerConfig{
+			Pool:               pool,
+			Store:              routinesStore,
+			Runner:             &routineTaskRunner{pool: pool, threads: threadsStore, runtime: rt, logger: logger},
+			DefaultKagentAgent: "default",
+			PollInterval:       opt.pollInterval,
+			RunTimeout:         opt.routineRunTimeout,
+			Logger:             logger,
+			OnTurnEnded: func(ctx context.Context, orgID, userID, chatID, title string, failed bool) {
+				pushNotifier.TurnEnded(ctx, push.TurnEndedEvent{
+					OrgID:  orgID,
+					UserID: userID,
+					ChatID: chatID,
+					Title:  title,
+					Failed: failed,
+				})
+			},
+		})
+	}
 	routinesHandler := routines.NewHandler(
 		routinesStore,
 		routinesScheduler,
@@ -771,9 +817,13 @@ func NewApp(
 		},
 	)
 
+	if adapter != nil {
+		routinesHandler.WithOrchestrator(adapter)
+	}
+
 	// 18. Analytics (PG-only Usage, PG-only Activity Conversations, Runs, Agent Threads, read-only legacy Agents & Coordinator).
 	analyticsStore := analytics.NewStore(pool)
-	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: rt}
+	agentThreadsBridge := &agentThreadsAdapter{threads: threadsStore, runtime: turnRuntime}
 	analyticsHandler := analytics.NewHandler(
 		analyticsStore,
 		nil,
@@ -833,6 +883,11 @@ func NewApp(
 		rtStore,
 		gwClient,
 	)
+	if adapter != nil {
+		providers.LiveBuffers = liveHub.LiveBuffers
+		providers.CompactionOpen = adapter.CompactionAvailable
+		providers.Compacting = adapter.IsCompacting
+	}
 	feed := hub.NewFeedForwarder(liveHub, threadsStore, opt.notifyHub, providers, logger)
 	rt.SetThreadStateNotifier(feed.PushThreadState)
 	hubOpts := []hub.HandlerOption{
@@ -922,7 +977,20 @@ func NewApp(
 	faroHandler := telemetry.FaroHandler(cfg.FaroURL, nil)
 	spaHandler := web.NewHandler(cfg.WebDistDir, cfg.ControlDistDir)
 
+	internalMux := http.NewServeMux()
+	if adapter != nil {
+		internalKey := cfg.InternalKey
+		if internalKey == "" {
+			internalKey = cfg.GatewayInternalKey
+		}
+		internalMux.Handle("POST /internal/live-frame", liveHub.LiveIngestHandler(internalKey))
+		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger)
+	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if adapter != nil && strings.HasPrefix(r.URL.Path, "/internal/") {
+			internalMux.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/faro/collect" {
 			faroHandler.ServeHTTP(w, r)
 			return
@@ -990,6 +1058,7 @@ func NewApp(
 		ActorAuth:         rtActorAuth,
 		RuntimeStore:      rtStore,
 		Runtime:           rt,
+		TurnRuntime:       adapter,
 		RuntimeHandler:    rtHandler,
 		LiveHub:           liveHub,
 		Tickets:           tickets,
@@ -1055,7 +1124,9 @@ func (a *App) Start(ctx context.Context) error {
 
 	a.seedRuntimeDefaults(ctx)
 
-	if a.Runtime != nil {
+	if a.TurnRuntime != nil {
+		a.bootstrapRestateRoutines(bgCtx)
+	} else if a.Runtime != nil {
 		if err := a.Runtime.Recover(ctx); err != nil {
 			a.logger.Warn("runtime startup recovery returned warning", "err", err)
 		}
@@ -1072,6 +1143,30 @@ func (a *App) Start(ctx context.Context) error {
 	return nil
 }
 
+func (a *App) bootstrapRestateRoutines(ctx context.Context) {
+	attempt, stop := context.WithTimeout(ctx, 5*time.Second)
+	err := a.TurnRuntime.BootstrapRoutines(attempt)
+	stop()
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	a.bgWG.Add(1)
+	go func() {
+		defer a.bgWG.Done()
+		for err != nil && ctx.Err() == nil {
+			a.logger.Warn("failed to bootstrap Restate routines", "err", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+			attempt, stop := context.WithTimeout(ctx, 30*time.Second)
+			err = a.TurnRuntime.BootstrapRoutines(attempt)
+			stop()
+		}
+	}()
+}
+
 func (a *App) seedRuntimeDefaults(ctx context.Context) {
 	if a.RuntimeStore == nil || a.Config == nil || a.Pool == nil {
 		return
@@ -1082,11 +1177,19 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 		poolName = runtime.DefaultWorkerPool
 	}
 	var builtinDefs []runtime.HarnessRow
-	if img := strings.TrimSpace(sub.DefaultGeneralImage); img != "" {
+	generalImage := sub.DefaultGeneralImage
+	generalDescription := "Built-in general-purpose Guild Harness (v0.9 gRPC)"
+	if a.TurnRuntime != nil {
+		if a.Config.SandboxImage != "" {
+			generalImage = a.Config.SandboxImage
+		}
+		generalDescription = "Built-in Guild sandbox"
+	}
+	if img := strings.TrimSpace(generalImage); img != "" {
 		builtinDefs = append(builtinDefs, runtime.HarnessRow{
 			Slug:        "general",
 			Label:       "Guild General",
-			Description: "Built-in general-purpose Guild Harness (v0.9 gRPC)",
+			Description: generalDescription,
 			ImageRef:    img,
 			WorkerPool:  poolName,
 			Builtin:     true,
@@ -1247,6 +1350,7 @@ func bodyLimitMiddleware(next http.Handler) http.Handler {
 			!strings.Contains(r.URL.Path, "/hosted-files") &&
 			!strings.Contains(r.URL.Path, "/registry/") &&
 			!strings.HasPrefix(r.URL.Path, "/api/v1/internal/") &&
+			!strings.HasPrefix(r.URL.Path, "/internal/") &&
 			r.URL.Path != "/faro/collect" {
 			r.Body = http.MaxBytesReader(w, r.Body, defaultMaxBodyBytes)
 		}

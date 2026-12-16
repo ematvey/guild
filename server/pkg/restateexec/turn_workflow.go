@@ -91,7 +91,10 @@ func eventID(turn string, parts ...any) string {
 	raw, _ := json.Marshal(parts)
 	return threads.RuntimeEventID(turn + ":" + string(raw))
 }
-func (d Deps) events(ctx restate.Context, chat, name string, events ...Event) error {
+func (d Deps) events(ctx restate.WorkflowContext, chat, name string, events ...Event) error {
+	for i := range events {
+		events[i].Payload["run_id"] = restate.Key(ctx)
+	}
 	return runWrite(ctx, name, func(rc restate.RunContext) error { return d.Store.Events(rc, chat, events) })
 }
 func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase string) {
@@ -100,7 +103,12 @@ func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase st
 		return
 	}
 	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-		_ = w.deps.Live.Publish(rc, agentloop.LiveChunk{ChatID: in.ChatID, TurnID: in.MessageID, Kind: agentloop.LivePhase, Phase: phase})
+		chunk := agentloop.LiveChunk{ChatID: in.ChatID, TurnID: in.MessageID, Kind: agentloop.LivePhase, Phase: phase}
+		switch phase {
+		case "completed", "failed", "cancelled":
+			chunk.Kind = agentloop.LiveDone
+		}
+		_ = w.deps.Live.Publish(rc, chunk)
 		return nil
 	}, restate.WithName("live-phase-"+phase), restate.WithMaxRetryAttempts(1))
 }
@@ -393,7 +401,7 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	}, restate.WithName(fmt.Sprintf("llm-step-%d%s", step, suffix)), restate.WithMaxRetryAttempts(3))
 }
 
-func (w *TurnWorkflow) commitStep(ctx restate.Context, in TurnInput, step int, llm agentloop.LLMStepResult) error {
+func (w *TurnWorkflow) commitStep(ctx restate.WorkflowContext, in TurnInput, step int, llm agentloop.LLMStepResult) error {
 	blocks := make([]map[string]any, 0, len(llm.ToolCalls)+2)
 	if llm.Thinking != "" {
 		blocks = append(blocks, map[string]any{"type": "reasoning", "text": llm.Thinking})

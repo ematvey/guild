@@ -26,16 +26,16 @@ import (
 )
 
 type PGStore struct {
-	Objects  s3.Store
-	Pool     *pgxpool.Pool
-	Runtime  *runtime.Store
-	Threads  *threads.Store
-	routines *routines.Store
-	gateway  *gateway.Store
+	Objects      s3.Store
+	Pool         *pgxpool.Pool
+	Runtime      *runtime.Store
+	Threads      *threads.Store
+	RoutineStore *routines.Store
+	gateway      *gateway.Store
 }
 
 func NewPGStore(pool *pgxpool.Pool) *PGStore {
-	return &PGStore{Pool: pool, Runtime: runtime.NewStore(pool), Threads: threads.NewStore(pool, nil), routines: routines.NewStore(pool), gateway: gateway.NewStore(pool, nil)}
+	return &PGStore{Pool: pool, Runtime: runtime.NewStore(pool), Threads: threads.NewStore(pool, nil), RoutineStore: routines.NewStore(pool), gateway: gateway.NewStore(pool, nil)}
 }
 
 func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.ModelMessage, error) {
@@ -259,7 +259,7 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 	if err != nil {
 		return threads.TurnCommand{}, err
 	}
-	if !roleAllowed(profile.AllowedRoles, principal) || (!in.Unattended && in.SubagentID == "" && !profile.AvailableInWork) {
+	if !roleAllowed(profile.AllowedRoles, principal) || (!in.Unattended && in.Kind != "headless_run" && in.SubagentID == "" && !profile.AvailableInWork) {
 		return threads.TurnCommand{}, badRequest("profile access denied", 403)
 	}
 	in.ProfileID = &profile.ID
@@ -277,7 +277,7 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, runtime.RuntimeTurnInput{
 		CommandID: in.MessageID, OrgID: in.OrgID, UserID: in.UserID, ChatID: in.ChatID, Kind: kind, ProfileID: in.ProfileID,
 		SubagentRunID: child, UserText: in.Text, AttachmentIDs: in.AttachmentIDs, ProjectID: in.ProjectID, Unattended: in.Unattended,
-		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Request: in})
+		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Metadata: in.Metadata, Request: in})
 	if err != nil {
 		var api interface{ HTTPStatus() int }
 		if errors.As(err, &api) {
@@ -720,7 +720,7 @@ func routineNotify(ctx context.Context, tx pgx.Tx, id, org, user string) error {
 }
 
 func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID string) (SubmitRequest, error) {
-	r, err := s.routines.GetByID(ctx, in.RoutineID)
+	r, err := s.RoutineStore.GetByID(ctx, in.RoutineID)
 	if err != nil {
 		return SubmitRequest{}, err
 	}
@@ -846,7 +846,7 @@ func (s *PGStore) ActiveRoutines(ctx context.Context) ([]routines.Routine, error
 	}
 	result := make([]routines.Routine, 0, len(ids))
 	for _, id := range ids {
-		r, err := s.routines.GetByID(ctx, id)
+		r, err := s.RoutineStore.GetByID(ctx, id)
 		if err != nil {
 			return nil, err
 		}

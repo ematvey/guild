@@ -151,6 +151,14 @@ type LiveChunk struct {
 	IsError    bool     `json:"is_error,omitempty"`
 }
 
+// DeltaText returns the text carried by a text or thinking delta.
+func (c LiveChunk) DeltaText() string {
+	if c.Kind == LiveThinkingDelta && c.Thinking != "" {
+		return c.Thinking
+	}
+	return c.Content
+}
+
 type LivePublisher interface {
 	Publish(ctx context.Context, chunk LiveChunk) error
 }

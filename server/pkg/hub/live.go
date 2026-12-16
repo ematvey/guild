@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
 	"sync"
 	"time"
 
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
 )
@@ -144,6 +146,10 @@ type machineRespOutcome struct {
 
 // LiveHub tracks active Member sockets and singleton paired-Machine sockets.
 type LiveHub struct {
+	liveApplyMu     [32]sync.Mutex
+	liveHash        maphash.Seed
+	liveBuffers     map[string]liveBuffer
+	liveSubscribers map[string]map[chan agentloop.LiveChunk]struct{}
 	mu              sync.RWMutex
 	members         map[string]map[string]*LiveMember // userID -> connID -> member
 	machines        map[string]*machineSlot           // machineID -> slot
@@ -160,6 +166,9 @@ type LiveHub struct {
 // NewLiveHub creates a LiveHub.
 func NewLiveHub() *LiveHub {
 	return &LiveHub{
+		liveHash:        maphash.MakeSeed(),
+		liveBuffers:     make(map[string]liveBuffer),
+		liveSubscribers: make(map[string]map[chan agentloop.LiveChunk]struct{}),
 		members:         make(map[string]map[string]*LiveMember),
 		machines:        make(map[string]*machineSlot),
 		machineRequests: make(map[string]*pendingMachineReq),
@@ -722,7 +731,22 @@ func (h *LiveHub) broadcastStreamFrame(chatID string, frame ServerFrame) {
 	h.mu.RLock()
 	lookup := h.ChatOwnerLookup
 	canView := h.CanViewChat
+	watched := false
+	for _, perUser := range h.members {
+		for _, m := range perUser {
+			if m.Sink.MatchesChat(chatID) {
+				watched = true
+				break
+			}
+		}
+		if watched {
+			break
+		}
+	}
 	h.mu.RUnlock()
+	if !watched {
+		return
+	}
 
 	if lookup != nil {
 		orgID, ownerUserID, ok := lookup(context.Background(), chatID)

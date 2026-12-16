@@ -151,6 +151,10 @@ type Config struct {
 	MCPGatewayURL       string
 	GatewayURL          string
 	GatewayInternalKey  string
+	RestateIngressURL   string
+	SandboxImage        string
+	WorkerInternalURL   string
+	InternalKey         string
 	MCPAllowedHosts     []string
 	MCPAllowPrivate     bool
 	HostedFilesOrigin   string
@@ -351,6 +355,10 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		MCPGatewayURL:       mcpGatewayURL,
 		GatewayURL:          strings.TrimRight(strings.TrimSpace(get("GUILD_GATEWAY_URL")), "/"),
 		GatewayInternalKey:  strings.TrimSpace(get("GUILD_GATEWAY_INTERNAL_KEY")),
+		RestateIngressURL:   strings.TrimRight(strings.TrimSpace(get("GUILD_RESTATE_INGRESS_URL")), "/"),
+		SandboxImage:        strings.TrimSpace(getOr("GUILD_SANDBOX_IMAGE", get("GUILD_HARNESS_GENERAL_IMAGE"))),
+		WorkerInternalURL:   strings.TrimRight(strings.TrimSpace(get("GUILD_WORKER_INTERNAL_URL")), "/"),
+		InternalKey:         strings.TrimSpace(getOr("GUILD_INTERNAL_KEY", get("GUILD_GATEWAY_INTERNAL_KEY"))),
 		MCPAllowedHosts:     allowedHosts,
 		MCPAllowPrivate:     get("GUILD_MCP_ALLOW_PRIVATE") == "1",
 		HostedFilesOrigin:   hostedFilesOrigin,

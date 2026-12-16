@@ -149,7 +149,9 @@ func (s *ChatSession) EnqueueSteer(ctx restate.ObjectContext, steer SteerInput) 
 	}
 	chat := restate.Key(ctx)
 	if err := runWrite(ctx, "persist-steer", func(rc restate.RunContext) error {
-		return s.deps.Store.Events(rc, chat, []Event{userEvent(steer.ID, steer.Text, steer.AttachmentIDs)})
+		event := userEvent(steer.ID, steer.Text, steer.AttachmentIDs)
+		event.Payload["run_id"] = state.ActiveTurnID
+		return s.deps.Store.Events(rc, chat, []Event{event})
 	}); err != nil {
 		return err
 	}
@@ -171,6 +173,26 @@ func (s *ChatSession) DrainSteers(ctx restate.ObjectContext, turnID string) (Dra
 	state.Steers = nil
 	restate.Set(ctx, chatStateKey, state)
 	return DrainResult{Steers: steers}, nil
+}
+
+func (s *ChatSession) CancelRun(ctx restate.ObjectContext, target string) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if state.ActiveTurnID == target {
+		if err := s.stop(ctx, &state, target); err != nil {
+			return err
+		}
+		restate.Set(ctx, chatStateKey, state)
+		return nil
+	}
+	for _, queued := range state.Queue {
+		if queued.MessageID == target {
+			return s.WithdrawQueued(ctx, target)
+		}
+	}
+	return nil
 }
 
 func (s *ChatSession) RequestStop(ctx restate.ObjectContext, target string) error {

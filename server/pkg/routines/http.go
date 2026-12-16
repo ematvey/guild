@@ -23,12 +23,19 @@ type Caller struct {
 // CallerLookup resolves the authenticated caller from a request context.
 type CallerLookup func(ctx context.Context) (Caller, bool)
 
+type RoutineOrchestrator interface {
+	SyncRoutine(context.Context, Routine) error
+	RunRoutineNow(context.Context, string, string) (string, error)
+	DeleteRoutine(context.Context, string) error
+}
+
 // Handler exposes /api/v1/routines* endpoints and read-only /api/v1/agents/{agentId}/routines aliases.
 type Handler struct {
-	store       *Store
-	scheduler   *Scheduler
-	requireUser func(http.Handler) http.Handler
-	caller      CallerLookup
+	store        *Store
+	scheduler    *Scheduler
+	orchestrator RoutineOrchestrator
+	requireUser  func(http.Handler) http.Handler
+	caller       CallerLookup
 }
 
 // NewHandler creates a routines Handler.
@@ -44,6 +51,21 @@ func NewHandler(
 		requireUser: requireUser,
 		caller:      caller,
 	}
+}
+
+func (h *Handler) WithOrchestrator(orchestrator RoutineOrchestrator) *Handler {
+	h.orchestrator = orchestrator
+	return h
+}
+
+func (h *Handler) syncRoutine(w http.ResponseWriter, r *http.Request, routine *Routine) {
+	if h.orchestrator != nil {
+		if err := h.orchestrator.SyncRoutine(r.Context(), *routine); err != nil {
+			writeError(w, errUnavailable("routine was saved but scheduling failed"))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"routine": routine})
 }
 
 // RegisterRoutes attaches Member-owned Routine CRUD, lifecycle, run-now, history,
@@ -126,7 +148,7 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routine": created})
+	h.syncRoutine(w, r, created)
 }
 
 func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -199,7 +221,7 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routine": updated})
+	h.syncRoutine(w, r, updated)
 }
 
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +238,12 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 	if err := h.store.Delete(r.Context(), c.OrgID, c.UserID, id); err != nil {
 		writeError(w, err)
 		return
+	}
+	if h.orchestrator != nil {
+		if err := h.orchestrator.DeleteRoutine(r.Context(), id); err != nil {
+			writeError(w, errUnavailable("routine was deleted but schedule cleanup failed"))
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
@@ -236,7 +264,7 @@ func (h *Handler) handlePause(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routine": routine})
+	h.syncRoutine(w, r, routine)
 }
 
 func (h *Handler) handleResume(w http.ResponseWriter, r *http.Request) {
@@ -255,7 +283,7 @@ func (h *Handler) handleResume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"routine": routine})
+	h.syncRoutine(w, r, routine)
 }
 
 func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
@@ -267,6 +295,23 @@ func (h *Handler) handleRunNow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !crypto.IsUUID(id) {
 		writeError(w, errBadRequest("invalid routine id"))
+		return
+	}
+	if h.orchestrator != nil {
+		routine, err := h.store.Get(r.Context(), c.OrgID, c.UserID, id)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		occurrenceID, err := h.orchestrator.RunRoutineNow(r.Context(), id, crypto.UUIDv7())
+		if err != nil {
+			writeError(w, errUnavailable("routine execution could not be scheduled"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"run":     &RoutineRun{ID: occurrenceID, RoutineID: &id, OccurrenceID: occurrenceID, Status: "queued", ChatID: routine.DeliveryChatID},
+			"chat_id": routine.DeliveryChatID,
+		})
 		return
 	}
 	if h.scheduler == nil {

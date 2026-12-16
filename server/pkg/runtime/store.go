@@ -635,6 +635,20 @@ func (s *Store) GetDefaultRoutineProfile(ctx context.Context, orgID string) (*Pr
 
 // UpsertProfile inserts a new Profile or updates an existing one (bumping revision monotonically).
 func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, error) {
+	if strings.TrimSpace(in.HarnessID) == "" {
+		harness, err := scanHarnessRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
+			SELECT %s FROM harnesses
+			WHERE slug = 'general' AND builtin AND enabled AND (org_id = $1::uuid OR org_id IS NULL)
+			ORDER BY (org_id IS NOT NULL) DESC LIMIT 1
+		`, harnessSelectCols), in.OrgID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrBadRequest("a built-in general harness is required")
+		}
+		if err != nil {
+			return nil, err
+		}
+		in.HarnessID = harness.ID
+	}
 	if !crypto.IsUUID(in.OrgID) {
 		return nil, ErrBadRequest("valid org_id is required")
 	}
@@ -2842,10 +2856,12 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 		JOIN chats c ON c.id = tc.chat_id
 		LEFT JOIN agent_runs ar ON ar.id = tc.id
 		LEFT JOIN profiles p ON p.id = COALESCE(ar.profile_id, tc.profile_id, c.profile_id)
-		LEFT JOIN thread_events te
-		       ON te.id = $3
-		      AND te.chat_id = tc.chat_id
-		      AND te.type = 'assistant_message'
+		LEFT JOIN LATERAL (
+		 SELECT payload FROM thread_events
+		 WHERE chat_id = tc.chat_id AND type = 'assistant_message'
+		   AND (id = $3 OR payload->>'run_id' = tc.id::text)
+		 ORDER BY (id = $3) DESC, seq DESC LIMIT 1
+		) te ON true
 		WHERE tc.id = $1::uuid AND tc.org_id = $2::uuid
 	`, runID, orgID, resultEventID).Scan(
 		&view.RunID, &view.ThreadID, &ownerUserID,

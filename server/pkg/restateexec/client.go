@@ -5,19 +5,25 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/threads"
 )
 
-type IngressClient struct{ client *ingress.Client }
+type IngressClient struct {
+	client *ingress.Client
+	url    string
+}
 
 func NewIngressClient(url string, opts ...ingress.ClientOption) *IngressClient {
-	return &IngressClient{ingress.NewClient(strings.TrimRight(url, "/"), opts...)}
+	url = strings.TrimRight(url, "/")
+	return &IngressClient{client: ingress.NewClient(url, opts...), url: url}
 }
 func (c *IngressClient) Submit(ctx context.Context, chat string, in SubmitRequest) (threads.TurnCommand, error) {
 	return ingress.Object[SubmitRequest, threads.TurnCommand](c.client, chatService, chat, "Submit").Request(ctx, in)
@@ -37,6 +43,7 @@ type TurnRuntimeAdapter struct {
 	Ingress       *IngressClient
 	Store         *PGStore
 	LiveView      func(string) threads.LiveBuffers
+	SubscribeLive func(string) (agentloop.LiveChunk, <-chan agentloop.LiveChunk, func())
 	SyncChatTitle func(string)
 }
 
@@ -191,6 +198,17 @@ func (a *TurnRuntimeAdapter) CompactionAvailable(ctx context.Context, chat strin
 	state, err := a.Ingress.State(ctx, chat)
 	return err == nil && state.ActiveTurnID == ""
 }
+func (a *TurnRuntimeAdapter) IsCompacting(chat string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	state, err := a.Ingress.State(ctx, chat)
+	return err == nil && state.Compacting
+}
+
+func (a *TurnRuntimeAdapter) WithdrawQueued(ctx context.Context, chat, message string) error {
+	return apiError(a.Ingress.WithdrawQueued(ctx, chat, message))
+}
+
 func (a *TurnRuntimeAdapter) SyncTitle(chat string) {
 	if a.SyncChatTitle != nil {
 		a.SyncChatTitle(chat)
@@ -208,7 +226,7 @@ func (a *TurnRuntimeAdapter) ListSubagents(ctx context.Context, chat string) ([]
 	}
 	return a.Store.Runtime.ListSubagentRunsByParentChat(ctx, chat)
 }
-func (a *TurnRuntimeAdapter) CancelSubagent(ctx context.Context, chat, id string) error {
+func (a *TurnRuntimeAdapter) CancelSubagent(ctx context.Context, id, _ string) error {
 	if a.Store == nil {
 		return threads.ErrInternal("subagent store is unavailable")
 	}
@@ -216,10 +234,10 @@ func (a *TurnRuntimeAdapter) CancelSubagent(ctx context.Context, chat, id string
 	if err != nil {
 		return err
 	}
-	if child == nil || child.ParentChatID != chat || child.ChildChatID == nil {
+	if child == nil || child.ChildChatID == nil {
 		return threads.ErrNotFound("subagent is unavailable")
 	}
-	return objectCommand(ctx, a.Ingress, chatService, *child.ChildChatID, "RequestStop", "")
+	return apiError(objectCommand(ctx, a.Ingress, chatService, *child.ChildChatID, "CancelRun", eventID(id, "child-turn")))
 }
 func (a *TurnRuntimeAdapter) SyncRoutine(ctx context.Context, r routines.Routine) error {
 	return objectCommand(ctx, a.Ingress, schedulerService, r.ID, "SyncSchedule", r)
@@ -238,12 +256,14 @@ func (a *TurnRuntimeAdapter) BootstrapRoutines(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var syncErr error
 	for _, r := range routines {
-		if err := a.SyncRoutine(ctx, r); err != nil {
-			return err
+		if err := ctx.Err(); err != nil {
+			return errors.Join(syncErr, err)
 		}
+		syncErr = errors.Join(syncErr, a.SyncRoutine(ctx, r))
 	}
-	return nil
+	return syncErr
 }
 
 var _ threads.TurnRuntime = (*TurnRuntimeAdapter)(nil)

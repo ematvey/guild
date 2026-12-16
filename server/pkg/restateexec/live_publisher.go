@@ -136,7 +136,13 @@ func newStepPublisher(sink LivePublisher) (*agentloop.BatchingLivePublisher, fun
 		batch := agentloop.NewBatchingLivePublisher(sink, 40*time.Millisecond)
 		return batch, func(ctx context.Context) { _ = batch.Flush(ctx) }
 	}
-	step := &httpStepSink{transport: transport, snapshotRequests: make(chan context.Context, 1)}
+	return transport.NewStepPublisher()
+}
+
+// NewStepPublisher opens a batched live feed for one model step. The returned
+// function flushes pending frames and closes the stream at the end of the step.
+func (p *HTTPLivePublisher) NewStepPublisher() (*agentloop.BatchingLivePublisher, func(context.Context)) {
+	step := &httpStepSink{transport: p, snapshotRequests: make(chan context.Context, 1)}
 	batch := agentloop.NewBatchingLivePublisher(step, 40*time.Millisecond)
 	stop, finished := make(chan struct{}), make(chan struct{})
 	go func() {

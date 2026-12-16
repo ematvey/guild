@@ -1,0 +1,168 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/mcptools"
+	"guild.dev/server/pkg/push"
+	"guild.dev/server/pkg/restateexec"
+	"guild.dev/server/pkg/runtime"
+)
+
+func workerCallback[T any](mux *http.ServeMux, path, key string, fn func(http.ResponseWriter, *http.Request, T)) {
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+		if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(r.Header.Get("X-Guild-Internal-Key"))) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var request T
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&request) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fn(w, r, request)
+	})
+}
+
+func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexec.IngressClient, pool *pgxpool.Pool,
+	users *auth.Store, profiles *runtime.Store, machineTools *machines.MCPHandler, guildTools *mcptools.Handler,
+	notifier *push.Notifier, logger *slog.Logger) {
+	resolve := func(ctx context.Context, turn restateexec.SubmitRequest) (*mcptools.ActorIdentity, error) {
+		if !crypto.IsUUID(turn.MessageID) || !crypto.IsUUID(turn.ChatID) || !crypto.IsUUID(turn.OrgID) || !crypto.IsUUID(turn.UserID) {
+			return nil, errors.New("invalid Turn scope")
+		}
+		var profileID string
+		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text FROM turn_commands tc
+		  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id AND c.user_id=tc.user_id
+		  WHERE tc.id=$1 AND c.id=$2 AND c.org_id=$3 AND c.user_id=$4 AND tc.status='running'
+		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
+			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID)
+		if err != nil {
+			return nil, err
+		}
+		user, err := users.GetUser(ctx, turn.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if user == nil || user.OrgID != turn.OrgID || !user.Active {
+			return nil, errors.New("member is unavailable")
+		}
+		profile, err := profiles.GetProfile(ctx, turn.OrgID, profileID)
+		if err != nil {
+			return nil, err
+		}
+		policy := profile.MCPPolicy
+		return &mcptools.ActorIdentity{OrgID: turn.OrgID, UserID: user.ID, ChatID: turn.ChatID, Email: user.Email, Role: user.Role,
+			ToolAllowlist: policy.ToolAllowlist, ToolDenylist: policy.ToolDenylist,
+			DisableHistoryTools: policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
+			DisableAppTools:     policy.IncludeAppTools != nil && !*policy.IncludeAppTools}, nil
+	}
+	workerCallback(mux, restateexec.GuildToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
+		actor, err := resolve(r.Context(), turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		WriteJSON(w, http.StatusOK, guildTools.RestateToolDefinitions(actor))
+	})
+	workerCallback(mux, restateexec.GuildToolApprovalPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
+		actor, err := resolve(r.Context(), req.Turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		required, err := guildTools.RestateToolRequiresApproval(r.Context(), actor, req.Call)
+		if err != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		WriteJSON(w, http.StatusOK, required)
+	})
+	workerCallback(mux, restateexec.GuildToolPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.GuildToolRequest) {
+		actor, err := resolve(r.Context(), req.Turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		WriteJSON(w, http.StatusOK, guildTools.ExecuteRestateTool(r.Context(), actor, req.Call))
+	})
+	workerCallback(mux, restateexec.MachineToolsPath, key, func(w http.ResponseWriter, r *http.Request, turn restateexec.SubmitRequest) {
+		actor, err := resolve(r.Context(), turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if _, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err != nil {
+			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
+			return
+		}
+		var tools []agentloop.ToolDef
+		for _, def := range machineTools.RestateToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
+			name, _ := def["name"].(string)
+			description, _ := def["description"].(string)
+			schema, _ := json.Marshal(def["inputSchema"])
+			tools = append(tools, agentloop.ToolDef{Name: name, Description: description, InputSchema: schema})
+		}
+		WriteJSON(w, http.StatusOK, tools)
+	})
+	workerCallback(mux, restateexec.MachineDispatchPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.MachineDispatch) {
+		turn := req.Turn
+		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
+			strings.ContainsAny(req.AwakeableID, "/?#") || !crypto.IsUUID(req.ApprovalEventID) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		actor, err := resolve(r.Context(), turn)
+		if err != nil {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		binding, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID)
+		if err != nil {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 34*time.Second)
+			content, failed := machineTools.ExecuteRestateTool(ctx, binding, req.Call.Name, req.Call.Arguments, req.ApprovalEventID, actor.ToolAllowlist, actor.ToolDenylist)
+			result := agentloop.ToolResult{Content: content, IsError: failed}
+			cancel()
+			resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer resolveCancel()
+			if err := ingress.ResolveMachineResult(resolveCtx, req.AwakeableID, result); err != nil {
+				logger.Warn("paired Machine result could not be delivered", "error", err)
+			}
+		}()
+		w.WriteHeader(http.StatusAccepted)
+	})
+	workerCallback(mux, restateexec.TurnEndedPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.TurnEndedRequest) {
+		t := req.Turn
+		if !crypto.IsUUID(t.ChatID) || !crypto.IsUUID(t.OrgID) || !crypto.IsUUID(t.UserID) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var title string
+		err := pool.QueryRow(r.Context(), `SELECT COALESCE(title,'') FROM chats
+		  WHERE id=$1 AND org_id=$2 AND user_id=$3 AND deleted_at IS NULL`, t.ChatID, t.OrgID, t.UserID).Scan(&title)
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		notifier.TurnEnded(r.Context(), push.TurnEndedEvent{
+			OrgID: t.OrgID, UserID: t.UserID, ChatID: t.ChatID, Title: title, Failed: req.Status == "failed",
+		})
+		w.WriteHeader(http.StatusNoContent)
+	})
+}

@@ -381,6 +381,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 	switch channel {
 	case "guild_thread_committed":
 		chatID := strings.TrimSpace(payload)
+		f.hub.clearLiveBuffers(chatID)
 		f.pushThreadStateUpdate(ctx, chatID)
 		f.refreshActivityForChat(ctx, chatID, "")
 	case "guild_thread_events":
@@ -388,6 +389,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		f.refreshActivityForChat(ctx, chatID, orgID)
 	case "guild_turn_queue":
 		chatID := strings.TrimSpace(payload)
+		f.hub.notifyLiveCommit(chatID)
 		f.pushThreadStateUpdate(ctx, chatID)
 	case "guild_compaction":
 		chatID := strings.TrimSpace(payload)
@@ -401,6 +403,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			Generating bool   `json:"generating"`
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.ChatID != "" {
+			f.hub.notifyLiveCommit(msg.ChatID)
 			gen := msg.Generating
 			f.sendToUser(msg.UserID, ServerFrame{
 				Type:       "chat_status",
@@ -1458,6 +1461,7 @@ func (f *FeedForwarder) HandleReconnect() {
 }
 
 func (f *FeedForwarder) handleReconnect() {
+	f.hub.notifyLiveReconnect()
 	ctx := context.Background()
 	members := f.hub.MembersOfOrg("")
 	for _, m := range members {

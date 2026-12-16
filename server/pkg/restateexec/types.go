@@ -45,22 +45,23 @@ func (c Config) defaults() Config {
 }
 
 type SubmitRequest struct {
-	MessageID      string   `json:"message_id"`
-	OrgID          string   `json:"org_id"`
-	UserID         string   `json:"user_id"`
-	ChatID         string   `json:"chat_id"`
-	Text           string   `json:"text"`
-	AttachmentIDs  []string `json:"attachment_ids,omitempty"`
-	Mode           string   `json:"mode,omitempty"`
-	ProfileID      *string  `json:"profile_id,omitempty"`
-	ProjectID      *string  `json:"project_id,omitempty"`
-	Unattended     bool     `json:"unattended,omitempty"`
-	Ephemeral      bool     `json:"ephemeral,omitempty"`
-	Kind           string   `json:"kind,omitempty"`
-	DeliveryChatID string   `json:"delivery_chat_id,omitempty"`
-	ParentChatID   string   `json:"parent_chat_id,omitempty"`
-	SubagentID     string   `json:"subagent_id,omitempty"`
-	Depth          int      `json:"depth,omitempty"`
+	MessageID      string            `json:"message_id"`
+	OrgID          string            `json:"org_id"`
+	UserID         string            `json:"user_id"`
+	ChatID         string            `json:"chat_id"`
+	Text           string            `json:"text"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	AttachmentIDs  []string          `json:"attachment_ids,omitempty"`
+	Mode           string            `json:"mode,omitempty"`
+	ProfileID      *string           `json:"profile_id,omitempty"`
+	ProjectID      *string           `json:"project_id,omitempty"`
+	Unattended     bool              `json:"unattended,omitempty"`
+	Ephemeral      bool              `json:"ephemeral,omitempty"`
+	Kind           string            `json:"kind,omitempty"`
+	DeliveryChatID string            `json:"delivery_chat_id,omitempty"`
+	ParentChatID   string            `json:"parent_chat_id,omitempty"`
+	SubagentID     string            `json:"subagent_id,omitempty"`
+	Depth          int               `json:"depth,omitempty"`
 }
 
 type TurnInput struct {

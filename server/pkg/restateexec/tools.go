@@ -133,6 +133,19 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	}
 	forceHuman := settings.Policy.RequiresApproval(server, name) || prepared.Route.RequiresApproval
 	required := forceHuman || machine
+	if call.Name == "app_call_function" && prepareErr != nil {
+		if classifier, ok := w.deps.GuildTools.(interface {
+			RequiresToolApproval(context.Context, SubmitRequest, agentloop.ToolCall) (bool, error)
+		}); ok {
+			needsApproval, err := restate.Run(ctx, func(rc restate.RunContext) (bool, error) {
+				return classifier.RequiresToolApproval(rc, in.SubmitRequest, call)
+			}, restate.WithName("inspect-app-tool-approval"), restate.WithMaxRetryAttempts(2))
+			if err != nil {
+				return toolError("App function approval policy could not be resolved"), nil, nil
+			}
+			required = required || needsApproval
+		}
+	}
 	if required && call.Name != "ask_user" {
 		approvalCall := call
 		if prepareErr == nil && prepared.Route.GatewayName != "" {
@@ -255,8 +268,16 @@ func isSandboxTool(name string) bool {
 
 func (w *TurnWorkflow) approve(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, step int, call agentloop.ToolCall, stop restate.DurablePromise[bool], forceHuman bool) (bool, error) {
 	id := eventID(in.MessageID, step, call.ID, "approval")
+	var arguments any
+	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
+		return false, err
+	}
+	_, argsHash, err := machines.ArgsHash(arguments)
+	if err != nil {
+		return false, err
+	}
 	if err := w.deps.events(ctx, in.ChatID, "persist-approval-request", Event{ID: id, Type: "approval_request", RunID: in.MessageID,
-		Payload: map[string]any{"type": "approval_request", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments}}); err != nil {
+		Payload: map[string]any{"type": "approval_request", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments, "args_hash": argsHash}}); err != nil {
 		return false, err
 	}
 	decision := ApprovalDecision{CallID: call.ID}

@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"guild.dev/server/assets"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate"
@@ -37,7 +39,7 @@ func run(ctx context.Context) error {
 	gatewayURL := baseURL("GUILD_GATEWAY_URL")
 	gatewayKey := os.Getenv("GUILD_GATEWAY_INTERNAL_KEY")
 	serverURL := baseURL("GUILD_SERVER_INTERNAL_URL")
-	internalKey := env("GUILD_SERVER_INTERNAL_KEY", gatewayKey)
+	internalKey := env("GUILD_INTERNAL_KEY", gatewayKey)
 	if databaseURL == "" || gatewayURL == "" || gatewayKey == "" || serverURL == "" {
 		return errors.New("GUILD_DATABASE_URL, GUILD_GATEWAY_URL, GUILD_GATEWAY_INTERNAL_KEY and GUILD_SERVER_INTERNAL_URL are required")
 	}
@@ -52,10 +54,27 @@ func run(ctx context.Context) error {
 	store := restateexec.NewPGStore(pool)
 	stops := restateexec.NewStopRegistry()
 	llm := agentloop.NewLLMClient(gatewayURL)
+	callbacks := restateexec.WorkerCallbacks{URL: serverURL, InternalKey: internalKey}
 	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, LLM: llm,
 		MCP: agentloop.NewMCPBridge(gatewayURL, nil, 0), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
+		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
 		Live: &restateexec.HTTPLivePublisher{URL: serverURL, InternalKey: internalKey}}
-	if stopURL := baseURL("GUILD_WORKER_STOP_URL"); stopURL != "" {
+	if os.Getenv("GUILD_ALLOW_SHELL_TOOLS") == "1" {
+		deps.AllowMachineShell = true
+		if path := os.Getenv("GUILD_EXEC_POLICY_RULES"); path != "" {
+			deps.MachineExecPolicy, err = machines.LoadExecPolicy(path, slog.Default())
+		} else {
+			var specs []machines.PrefixRuleSpec
+			specs, _, err = machines.ParseRulesFile(assets.ExecPolicyBaseRules)
+			if err == nil {
+				deps.MachineExecPolicy = machines.NewExecPolicyFromSpecs(specs)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("load paired Machine shell policy: %w", err)
+		}
+	}
+	if stopURL := strings.TrimRight(env("GUILD_WORKER_INTERNAL_URL", baseURL("GUILD_WORKER_STOP_URL")), "/"); stopURL != "" {
 		deps.StopPublisher = restateexec.HTTPStopPublisher{URL: stopURL, InternalKey: internalKey}
 	}
 	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {
@@ -73,7 +92,7 @@ func run(ctx context.Context) error {
 			return data, row.ContentType, err
 		}
 	}
-	if image := os.Getenv("GUILD_SANDBOX_IMAGE"); image != "" {
+	if image := env("GUILD_SANDBOX_IMAGE", os.Getenv("GUILD_HARNESS_GENERAL_IMAGE")); image != "" {
 		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
 		if space == "" {
 			return errors.New("GUILD_SUBSTRATE_ATESPACE is required for sandbox execution")

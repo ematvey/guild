@@ -131,3 +131,32 @@ func TestLoadSubstrateConfig(t *testing.T) {
 		t.Fatalf("unexpected substrate config: %+v", cfg2.Substrate)
 	}
 }
+
+func TestRestateRuntimeConfig(t *testing.T) {
+	env := baseEnv()
+	env["GUILD_RESTATE_INGRESS_URL"] = "http://restate.example.test/"
+	env["GUILD_WORKER_INTERNAL_URL"] = "http://worker.example.test/"
+	env["GUILD_GATEWAY_INTERNAL_KEY"] = "gateway-fixture"
+	env["GUILD_HARNESS_GENERAL_IMAGE"] = "registry.example.test/general"
+
+	cfg, err := LoadFrom(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RestateIngressURL != "http://restate.example.test" || cfg.WorkerInternalURL != "http://worker.example.test" {
+		t.Fatalf("unexpected Restate endpoints: %q, %q", cfg.RestateIngressURL, cfg.WorkerInternalURL)
+	}
+	if cfg.InternalKey != env["GUILD_GATEWAY_INTERNAL_KEY"] || cfg.SandboxImage != env["GUILD_HARNESS_GENERAL_IMAGE"] {
+		t.Fatal("missing Restate compatibility defaults")
+	}
+
+	env["GUILD_INTERNAL_KEY"] = "worker-fixture"
+	env["GUILD_SANDBOX_IMAGE"] = "registry.example.test/sandbox"
+	cfg, err = LoadFrom(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.InternalKey != env["GUILD_INTERNAL_KEY"] || cfg.SandboxImage != env["GUILD_SANDBOX_IMAGE"] {
+		t.Fatal("Restate configuration did not override compatibility defaults")
+	}
+}

@@ -872,7 +872,7 @@ func (r *routineTaskRunner) watchSubmittedTurn(ctx context.Context, req routines
 // agentThreadsAdapter bridges threads.Store and runtime.Runtime into analytics Agent Thread routes.
 type agentThreadsAdapter struct {
 	threads *threads.Store
-	runtime *runtime.Runtime
+	runtime threads.TurnRuntime
 }
 
 func (a *agentThreadsAdapter) CreateAgentChat(ctx context.Context, orgID, userID string, title *string) (string, error) {

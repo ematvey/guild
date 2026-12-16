@@ -287,7 +287,7 @@ func TestAlwaysReplay(t *testing.T) {
 		Config{StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
-	client := &IngressClient{env.Ingress()}
+	client := &IngressClient{client: env.Ingress()}
 	submit := func(t *testing.T, chat, id, mode string, unattended bool) threads.TurnCommand {
 		t.Helper()
 		cmd, err := client.Submit(t.Context(), chat, SubmitRequest{MessageID: id, Text: "hello", Mode: mode, Unattended: unattended})
