@@ -410,6 +410,7 @@ func TestGatewayEndToEnd(t *testing.T) {
 	var startOut struct {
 		AuthorizeURL    string `json:"authorize_url"`
 		BrowserStartURL string `json:"browser_start_url"`
+		UserCode        string `json:"user_code"`
 	}
 	if err := json.NewDecoder(startResp.Body).Decode(&startOut); err != nil {
 		t.Fatalf("decode start: %v", err)
@@ -446,10 +447,48 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if startURL.Path != "/oauth/mcp/start" || startURL.Query().Get("token") == "" {
 		t.Fatalf("unexpected browser_start_url %q", startOut.BrowserStartURL)
 	}
-	startBrowserResp, err := noRedirectClient.Get(gwSrv.URL + startURL.RequestURI())
-	if err != nil {
-		t.Fatalf("oauth browser start: %v", err)
+	if startOut.UserCode == "" || !strings.Contains(startOut.UserCode, "-") {
+		t.Fatalf("expected user_code from oauth/start, got %q", startOut.UserCode)
 	}
+	startPageResp, err := noRedirectClient.Get(gwSrv.URL + startURL.RequestURI())
+	if err != nil {
+		t.Fatalf("oauth browser start page: %v", err)
+	}
+	startPageBody, _ := io.ReadAll(startPageResp.Body)
+	startPageResp.Body.Close()
+	if startPageResp.StatusCode != http.StatusOK || !strings.Contains(string(startPageBody), `name="code"`) {
+		t.Fatalf("expected browser start code page, got status=%d body=%q", startPageResp.StatusCode, string(startPageBody))
+	}
+	for _, c := range startPageResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			t.Fatalf("browser start page must not set nonce cookie before code confirmation: %+v", c)
+		}
+	}
+
+	token := startURL.Query().Get("token")
+	postStart := func(code string) *http.Response {
+		t.Helper()
+		form := url.Values{"token": {token}, "code": {code}}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/oauth/mcp/start", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := noRedirectClient.Do(req)
+		if err != nil {
+			t.Fatalf("oauth browser start submit: %v", err)
+		}
+		return resp
+	}
+	wrongCodeResp := postStart("AAAA-AAAA")
+	wrongCodeResp.Body.Close()
+	if wrongCodeResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for wrong user code, got %d", wrongCodeResp.StatusCode)
+	}
+	for _, c := range wrongCodeResp.Cookies() {
+		if c.Name == gateway.OAuthBrowserNonceCookie {
+			t.Fatalf("wrong user code must not set nonce cookie: %+v", c)
+		}
+	}
+
+	startBrowserResp := postStart(startOut.UserCode)
 	var browserNonceCookie *http.Cookie
 	for _, c := range startBrowserResp.Cookies() {
 		if c.Name == gateway.OAuthBrowserNonceCookie {

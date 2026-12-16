@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -161,8 +163,9 @@ func (s *Server) registerRoutes() {
 	// --- Substrate Actor MCP endpoint (hosted kagent Agents) ---
 	s.mux.HandleFunc("POST /internal/actor-mcp", s.handleActorMCP)
 
-	// --- OAuth 2.1 browser callback ---
-	s.mux.HandleFunc("GET /oauth/mcp/start", s.handleOAuthBrowserStart)
+	// --- OAuth 2.1 browser handoff and callback ---
+	s.mux.HandleFunc("GET /oauth/mcp/start", s.handleOAuthBrowserStartPage)
+	s.mux.HandleFunc("POST /oauth/mcp/start", s.handleOAuthBrowserStartConfirm)
 	s.mux.HandleFunc("GET /oauth/mcp/callback", s.handleOAuthCallback)
 
 	// --- Member Connections & Onboarding API ---
@@ -692,7 +695,12 @@ func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request, c *Cal
 		writeJSONError(w, http.StatusBadRequest, "oauth_start_failed", err.Error())
 		return
 	}
-	browserStartURL, err := s.oauth.BrowserStartURL(origin, authURL, browserNonce)
+	userCode, userCodeHash, err := newOAuthUserCode()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "oauth_start_failed", err.Error())
+		return
+	}
+	browserStartURL, err := s.oauth.BrowserStartURL(origin, authURL, browserNonce, userCodeHash, r.PathValue("slug"), c.Email)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "oauth_start_failed", err.Error())
 		return
@@ -701,6 +709,7 @@ func (s *Server) handleStartOAuth(w http.ResponseWriter, r *http.Request, c *Cal
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authorize_url":     authURL,
 		"browser_start_url": browserStartURL,
+		"user_code":         userCode,
 	})
 }
 
@@ -716,14 +725,76 @@ func (s *Server) setOAuthBrowserNonceCookie(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (s *Server) handleOAuthBrowserStart(w http.ResponseWriter, r *http.Request) {
-	authURL, browserNonce, err := s.oauth.ResolveBrowserStart(r.URL.Query().Get("token"))
+func (s *Server) renderOAuthBrowserStartPage(w http.ResponseWriter, token string, st *browserStartState, errMsg string, status int) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Frame-Options", "DENY")
+	policy := "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+	if u, err := url.Parse(st.AuthorizeURL); err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
+		policy += " " + u.Scheme + "://" + u.Host
+	}
+	w.Header().Set("Content-Security-Policy", policy)
+	w.WriteHeader(status)
+	target := "your Guild account"
+	if st.UserEmail != "" {
+		target = "<strong>" + html.EscapeString(st.UserEmail) + "</strong>"
+	}
+	integration := "this connection"
+	if st.IntegrationName != "" {
+		integration = "<strong>" + html.EscapeString(st.IntegrationName) + "</strong>"
+	}
+	errHTML := ""
+	if errMsg != "" {
+		errHTML = `<p role="alert" style="color:#b91c1c">` + html.EscapeString(errMsg) + `</p>`
+	}
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect in Guild</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5">
+<h1>Connect %s</h1>
+<p>Enter the code shown in Guild to connect %s to %s.</p>
+%s
+<form method="post" action="/oauth/mcp/start">
+<input type="hidden" name="token" value="%s">
+<label for="code">Code</label>
+<input id="code" name="code" autocomplete="one-time-code" required autofocus style="display:block;width:100%%;padding:0.6rem;font-size:1.25rem;letter-spacing:0.1em;margin:0.5rem 0 1rem">
+<button type="submit" style="padding:0.6rem 1.2rem;font-size:1rem">Continue</button>
+</form>
+</body>
+</html>`, integration, integration, target, errHTML, html.EscapeString(token))
+}
+
+func (s *Server) handleOAuthBrowserStartPage(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	st, err := s.oauth.decryptBrowserStart(token)
 	if err != nil {
 		http.Redirect(w, r, "/connections?oauth_error=invalid_or_expired_start", http.StatusFound)
 		return
 	}
-	s.setOAuthBrowserNonceCookie(w, r, browserNonce, r.Header.Get("X-Guild-Public-Origin"))
-	http.Redirect(w, r, authURL, http.StatusFound)
+	s.renderOAuthBrowserStartPage(w, token, st, "", http.StatusOK)
+}
+
+func (s *Server) handleOAuthBrowserStartConfirm(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("Invalid request."))
+		return
+	}
+	token := r.FormValue("token")
+	st, err := s.oauth.decryptBrowserStart(token)
+	if err != nil {
+		http.Redirect(w, r, "/connections?oauth_error=invalid_or_expired_start", http.StatusFound)
+		return
+	}
+	code := r.FormValue("code")
+	if subtle.ConstantTimeCompare([]byte(hashOAuthNonce(normalizeOAuthUserCode(code))), []byte(st.UserCodeHash)) != 1 {
+		s.renderOAuthBrowserStartPage(w, token, st, "The code does not match the code shown in Guild.", http.StatusBadRequest)
+		return
+	}
+	s.setOAuthBrowserNonceCookie(w, r, st.BrowserNonce, r.Header.Get("X-Guild-Public-Origin"))
+	http.Redirect(w, r, st.AuthorizeURL, http.StatusFound)
 }
 
 func isSecureOAuthCookie(r *http.Request, origin, publicOrigin string) bool {
