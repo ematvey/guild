@@ -206,9 +206,9 @@ for Control Center, restricted to `admin` members) with a single-use,
 or `POST /api/v1/control/ws/ticket`); non-admin requests to `/api/v1/control/*`
 (outside `/auth/*` and `/health`) or Control Center WebSockets receive
 `403 Forbidden`. Raw tokens never appear in the upgrade query string. Tickets
-are stateless HMAC-SHA256 signed tokens validated on any `guild-server`
-replica, with single-use replay protection enforced across replicas over Core
-NATS (`guild.ws.ticket.used`, `server/pkg/hub/tickets.go`). Session expiry
+are HMAC-SHA256 signed tokens validated on any `guild-server` replica, with
+atomic single-use consumption claimed from the issuing replica over Core NATS
+Request-Reply (`guild.ws.ticket.claim.<pod_id>`, `server/pkg/hub/tickets.go`). Session expiry
 mid-connection sends `auth_required` and closes.
 
 **SRS-22 — Sanity cap.**

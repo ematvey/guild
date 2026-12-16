@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1581,4 +1583,91 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	bootState2, err := ingress.Object[restate.Void, RoutineScheduleState](env.Ingress(), schedulerService, bootCfg.ID, "GetSchedule").Request(t.Context(), restate.Void{})
 	require.NoError(t, err)
 	require.Equal(t, bootState.Generation, bootState2.Generation)
+}
+
+func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
+	ctx := t.Context()
+	mock := subtest.NewMockManager()
+	t.Cleanup(func() { require.NoError(t, mock.Close()) })
+	const space = "sandbox-idem-test"
+	require.NoError(t, mock.EnsureAtespace(ctx, space))
+
+	dataDir := t.TempDir()
+	daemon, err := sandboxd.New(dataDir, "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
+
+	manager := SubstrateSandboxManager{
+		Manager: sandboxFixture{mock, daemon},
+		Template: substrate.TemplateSpec{
+			Atespace:              space,
+			HarnessName:           "sandbox",
+			CPUMillicores:         500,
+			MemoryBytes:           512 << 20,
+			Image:                 "example.test/sandbox@sha256:" + strings.Repeat("b", 64),
+			DisableGoldenSnapshot: true,
+		},
+	}
+	in := SubmitRequest{MessageID: "turn-idem-1"}
+	ref, err := manager.Ensure(ctx, TurnInput{SubmitRequest: in}, SandboxRef{})
+	require.NoError(t, err)
+
+	// Initial write.
+	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
+		Name:      "write_file",
+		Arguments: `{"path":"work.txt","content":"start\n"}`,
+	}, "turn-idem-1:1:init")
+	require.NoError(t, err)
+
+	// Replay write_file with append=true using same key -> appends once and returns identical result.
+	// Also verify any model-supplied idempotency_key in JSON is overridden by the server's key.
+	appendCall := agentloop.ToolCall{
+		Name:      "write_file",
+		Arguments: `{"path":"work.txt","content":"chunk\n","append":true,"idempotency_key":"spoofed-1"}`,
+	}
+	appendFirst, err := manager.Execute(ctx, in, ref, appendCall, "turn-idem-1:2:append-1")
+	require.NoError(t, err)
+	appendCall.Arguments = `{"path":"work.txt","content":"chunk\n","append":true,"idempotency_key":"spoofed-2"}`
+	appendReplay, err := manager.Execute(ctx, in, ref, appendCall, "turn-idem-1:2:append-1")
+	require.NoError(t, err)
+	require.Equal(t, appendFirst, appendReplay)
+
+	contents, err := os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "start\nchunk\n", string(contents))
+
+	// Distinct key appends normally.
+	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
+		Name:      "write_file",
+		Arguments: `{"path":"work.txt","content":"next\n","append":true}`,
+	}, "turn-idem-1:3:append-2")
+	require.NoError(t, err)
+	contents, err = os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "start\nchunk\nnext\n", string(contents))
+
+	// Replay edit_file using same key -> succeeds with identical result instead of FailedPrecondition.
+	editCall := agentloop.ToolCall{
+		Name:      "edit_file",
+		Arguments: `{"path":"work.txt","old_text":"chunk","new_text":"CHUNK"}`,
+	}
+	editFirst, err := manager.Execute(ctx, in, ref, editCall, "turn-idem-1:4:edit-1")
+	require.NoError(t, err)
+	editReplay, err := manager.Execute(ctx, in, ref, editCall, "turn-idem-1:4:edit-1")
+	require.NoError(t, err)
+	require.Equal(t, editFirst, editReplay)
+
+	contents, err = os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "start\nCHUNK\nnext\n", string(contents))
+
+	// Distinct edit key executes normally.
+	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
+		Name:      "edit_file",
+		Arguments: `{"path":"work.txt","old_text":"next","new_text":"NEXT"}`,
+	}, "turn-idem-1:5:edit-2")
+	require.NoError(t, err)
+	contents, err = os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "start\nCHUNK\nNEXT\n", string(contents))
 }

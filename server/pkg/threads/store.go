@@ -92,7 +92,7 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 
 // GetChat checks that chatID exists in orgID and is readable by user (owner or org admin).
 func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
-	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, true)
+	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.Us
 
 // GetOwnChat checks that chatID exists, is not deleted, and belongs to user.
 func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
-	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, false)
+	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -114,9 +114,25 @@ func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth
 	return row, nil
 }
 
-// GetChatListRow loads a single Thread formatted as a sidebar ChatRow.
+// GetChatListRow loads a single Thread formatted as a ChatRow (including internal,
+// child, and archived Threads for direct inspection).
 func (s *Store) GetChatListRow(ctx context.Context, orgID, viewerUserID, chatID string) (*ChatRow, error) {
-	return s.loadChatRow(ctx, orgID, viewerUserID, chatID, true)
+	return s.loadChatRow(ctx, orgID, viewerUserID, chatID, true, false)
+}
+
+// GetSidebarChatRow loads a single Thread formatted as a sidebar ChatRow iff it
+// belongs in the viewer's active sidebar thread list (matching ListChats' filters).
+// Internal, routine, subagent, archived, deleted, and non-owner Threads return (nil, nil).
+func (s *Store) GetSidebarChatRow(ctx context.Context, orgID, viewerUserID, chatID string) (*ChatRow, error) {
+	row, err := s.loadChatRow(ctx, orgID, viewerUserID, chatID, false, true)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 404 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return row, nil
 }
 
 // chatBlockedSQL derives whether a Thread is waiting on the Member for an
@@ -142,10 +158,12 @@ const chatBlockedSQL = `(EXISTS (
             AND a.payload->>'request_id' = q.payload->>'request_id')
     ))) AS blocked`
 
-func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted bool) (*ChatRow, error) {
-	deletedClause := "AND c.deleted_at IS NULL"
-	if includeDeleted {
-		deletedClause = ""
+func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted, sidebarOnly bool) (*ChatRow, error) {
+	extraClause := ""
+	if sidebarOnly {
+		extraClause = "AND c.user_id = $3 AND c.deleted_at IS NULL AND c.internal = FALSE AND c.type = 'user' AND c.archived_at IS NULL AND c.parent_chat_id IS NULL AND c.subagent_run_id IS NULL"
+	} else if !includeDeleted {
+		extraClause = "AND c.deleted_at IS NULL"
 	}
 	query := fmt.Sprintf(`
 		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
@@ -166,7 +184,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
 		WHERE c.id = $1 AND c.org_id = $2 %s
-	`, chatBlockedSQL, deletedClause)
+	`, chatBlockedSQL, extraClause)
 
 	var r ChatRow
 	var createdAt, lastActivity time.Time

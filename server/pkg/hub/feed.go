@@ -431,12 +431,25 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				f.hub.notifyLiveCommit(msg.ChatID)
 			}
 			gen := msg.Generating
-			f.sendToUser(msg.UserID, ServerFrame{
+			statusFrame := ServerFrame{
 				Type:       "chat_status",
 				ChatID:     msg.ChatID,
 				Generating: &gen,
-			})
-			f.pushChatRow(ctx, msg.OrgID, msg.UserID, msg.ChatID)
+			}
+			var sidebarRow *threads.ChatRow
+			if f.store != nil {
+				sidebarRow, _ = f.store.GetSidebarChatRow(ctx, msg.OrgID, msg.UserID, msg.ChatID)
+			}
+			if sidebarRow != nil {
+				f.sendToUser(msg.UserID, statusFrame)
+				f.sendToUser(msg.UserID, ServerFrame{Type: "chat_row", Chat: sidebarRow})
+			} else {
+				for _, sink := range f.hub.MemberSinksOfUser(msg.UserID) {
+					if sink.MatchesChat(msg.ChatID) {
+						sink.Send(statusFrame)
+					}
+				}
+			}
 			f.pushThreadStateUpdate(ctx, msg.ChatID)
 		}
 	case "guild_context_usage":
@@ -1094,7 +1107,7 @@ func (f *FeedForwarder) pushChatRow(ctx context.Context, orgID, userID, chatID s
 	if f.store == nil {
 		return
 	}
-	row, err := f.store.GetChatListRow(ctx, orgID, userID, chatID)
+	row, err := f.store.GetSidebarChatRow(ctx, orgID, userID, chatID)
 	if err != nil || row == nil {
 		return
 	}

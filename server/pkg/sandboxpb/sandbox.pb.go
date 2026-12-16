@@ -409,12 +409,14 @@ func (x *ReadFileResponse) GetTruncated() bool {
 }
 
 type WriteFileRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Content       string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
-	Append        bool                   `protobuf:"varint,3,opt,name=append,proto3" json:"append,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Path    string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Content string                 `protobuf:"bytes,2,opt,name=content,proto3" json:"content,omitempty"`
+	Append  bool                   `protobuf:"varint,3,opt,name=append,proto3" json:"append,omitempty"`
+	// Optional. Reusing a key returns the original write outcome without re-applying.
+	IdempotencyKey string `protobuf:"bytes,4,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *WriteFileRequest) Reset() {
@@ -466,6 +468,13 @@ func (x *WriteFileRequest) GetAppend() bool {
 		return x.Append
 	}
 	return false
+}
+
+func (x *WriteFileRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
 }
 
 type WriteFileResponse struct {
@@ -521,13 +530,15 @@ func (x *WriteFileResponse) GetResolvedPath() string {
 }
 
 type EditFileRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	OldText       string                 `protobuf:"bytes,2,opt,name=old_text,json=oldText,proto3" json:"old_text,omitempty"`
-	NewText       string                 `protobuf:"bytes,3,opt,name=new_text,json=newText,proto3" json:"new_text,omitempty"`
-	ReplaceAll    bool                   `protobuf:"varint,4,opt,name=replace_all,json=replaceAll,proto3" json:"replace_all,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Path       string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	OldText    string                 `protobuf:"bytes,2,opt,name=old_text,json=oldText,proto3" json:"old_text,omitempty"`
+	NewText    string                 `protobuf:"bytes,3,opt,name=new_text,json=newText,proto3" json:"new_text,omitempty"`
+	ReplaceAll bool                   `protobuf:"varint,4,opt,name=replace_all,json=replaceAll,proto3" json:"replace_all,omitempty"`
+	// Optional. Reusing a key returns the original edit outcome without re-applying.
+	IdempotencyKey string `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EditFileRequest) Reset() {
@@ -586,6 +597,13 @@ func (x *EditFileRequest) GetReplaceAll() bool {
 		return x.ReplaceAll
 	}
 	return false
+}
+
+func (x *EditFileRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
 }
 
 type EditFileResponse struct {
@@ -1263,20 +1281,22 @@ const file_guild_sandbox_v1_sandbox_proto_rawDesc = "" +
 	"\acontent\x18\x01 \x01(\tR\acontent\x12\x1f\n" +
 	"\vtotal_lines\x18\x02 \x01(\x03R\n" +
 	"totalLines\x12\x1c\n" +
-	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"X\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"\x81\x01\n" +
 	"\x10WriteFileRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
 	"\acontent\x18\x02 \x01(\tR\acontent\x12\x16\n" +
-	"\x06append\x18\x03 \x01(\bR\x06append\"]\n" +
+	"\x06append\x18\x03 \x01(\bR\x06append\x12'\n" +
+	"\x0fidempotency_key\x18\x04 \x01(\tR\x0eidempotencyKey\"]\n" +
 	"\x11WriteFileResponse\x12#\n" +
 	"\rbytes_written\x18\x01 \x01(\x03R\fbytesWritten\x12#\n" +
-	"\rresolved_path\x18\x02 \x01(\tR\fresolvedPath\"|\n" +
+	"\rresolved_path\x18\x02 \x01(\tR\fresolvedPath\"\xa5\x01\n" +
 	"\x0fEditFileRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x19\n" +
 	"\bold_text\x18\x02 \x01(\tR\aoldText\x12\x19\n" +
 	"\bnew_text\x18\x03 \x01(\tR\anewText\x12\x1f\n" +
 	"\vreplace_all\x18\x04 \x01(\bR\n" +
-	"replaceAll\"[\n" +
+	"replaceAll\x12'\n" +
+	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\"[\n" +
 	"\x10EditFileResponse\x12\"\n" +
 	"\freplacements\x18\x01 \x01(\x03R\freplacements\x12#\n" +
 	"\rresolved_path\x18\x02 \x01(\tR\fresolvedPath\"Y\n" +

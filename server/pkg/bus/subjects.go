@@ -6,7 +6,6 @@ const (
 	TurnStopWildcard           = "guild.stop.>"
 	MachinePresenceSubject     = "guild.machine.presence"
 	MachinePresenceSyncSubject = "guild.machine.presence.sync"
-	WSTicketUsedSubject        = "guild.ws.ticket.used"
 )
 
 // NotifySubject returns the Core NATS subject for a database/domain notification channel.
@@ -47,4 +46,10 @@ func MachineRequestSubject(machineID string) string {
 // MachineDisplaceSubject returns the Core NATS subject used to displace an older connection for a machine.
 func MachineDisplaceSubject(machineID string) string {
 	return "guild.machine." + machineID + ".displace"
+}
+
+// WSTicketClaimSubject returns the Core NATS request-reply subject used to atomically claim
+// a single-use WebSocket upgrade ticket from its issuing replica.
+func WSTicketClaimSubject(podID string) string {
+	return "guild.ws.ticket.claim." + podID
 }

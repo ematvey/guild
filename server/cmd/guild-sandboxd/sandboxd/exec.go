@@ -143,13 +143,9 @@ func (s *Server) syncCache() error {
 	return dir.Sync()
 }
 
-func (s *Server) persistResponse(stem string, response *sandboxpb.ExecResponse) error {
-	data, err := proto.Marshal(response)
-	if err != nil {
-		return err
-	}
+func (s *Server) persistIdemBytes(stem string, data []byte) error {
 	tmp := stem + ".tmp"
-	file, err := s.idem.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := s.idem.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -161,8 +157,16 @@ func (s *Server) persistResponse(stem string, response *sandboxpb.ExecResponse) 
 	if err := s.idem.Rename(tmp, stem+".done"); err != nil {
 		return err
 	}
-	// Keep the start marker as a fallback if the completion record is lost.
 	return s.syncCache()
+}
+
+func (s *Server) persistResponse(stem string, response *sandboxpb.ExecResponse) error {
+	data, err := proto.Marshal(response)
+	if err != nil {
+		return err
+	}
+	// Keep the start marker as a fallback if the completion record is lost.
+	return s.persistIdemBytes(stem, data)
 }
 
 func (s *Server) CancelExec(ctx context.Context, req *sandboxpb.CancelExecRequest) (*sandboxpb.CancelExecResponse, error) {

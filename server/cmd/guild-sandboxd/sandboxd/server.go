@@ -24,6 +24,7 @@ type Server struct {
 	idem         *os.Root
 	mu           sync.Mutex
 	running      map[string]*execution
+	fileOps      map[string]*fileOpExecution
 }
 
 func New(dataDir, workspaceDir string) (*Server, error) {
@@ -47,7 +48,13 @@ func New(dataDir, workspaceDir string) (*Server, error) {
 		var idem *os.Root
 		idem, err = os.OpenRoot(idemDir)
 		if err == nil {
-			return &Server{workspaceDir: workspaceDir, workspace: workspace, idem: idem, running: make(map[string]*execution)}, nil
+			return &Server{
+				workspaceDir: workspaceDir,
+				workspace:    workspace,
+				idem:         idem,
+				running:      make(map[string]*execution),
+				fileOps:      make(map[string]*fileOpExecution),
+			}, nil
 		}
 	}
 	_ = workspace.Close()

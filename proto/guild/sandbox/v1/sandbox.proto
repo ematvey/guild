@@ -58,6 +58,8 @@ message WriteFileRequest {
   string path = 1;
   string content = 2;
   bool append = 3;
+  // Optional. Reusing a key returns the original write outcome without re-applying.
+  string idempotency_key = 4;
 }
 message WriteFileResponse {
   int64 bytes_written = 1;
@@ -68,6 +70,8 @@ message EditFileRequest {
   string old_text = 2;
   string new_text = 3;
   bool replace_all = 4;
+  // Optional. Reusing a key returns the original edit outcome without re-applying.
+  string idempotency_key = 5;
 }
 message EditFileResponse {
   int64 replacements = 1;

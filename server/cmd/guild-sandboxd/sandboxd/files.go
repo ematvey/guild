@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +22,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"guild.dev/server/pkg/sandboxpb"
 )
@@ -123,54 +126,184 @@ func (s *Server) writeFile(path string, data []byte, appendMode bool) error {
 		}
 	}
 	_, err = f.Write(data)
-	return errors.Join(err, f.Close())
+	return errors.Join(err, f.Sync(), f.Close())
 }
 
-func (s *Server) WriteFile(_ context.Context, req *sandboxpb.WriteFileRequest) (*sandboxpb.WriteFileResponse, error) {
-	path, err := s.relativePath(req.GetPath(), false)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.writeFile(path, []byte(req.GetContent()), req.GetAppend()); err != nil {
-		return nil, fileError(err)
-	}
-	return &sandboxpb.WriteFileResponse{BytesWritten: int64(len(req.GetContent())), ResolvedPath: filepath.Join(s.workspaceDir, path)}, nil
+type fileOpExecution struct {
+	done     chan struct{}
+	response proto.Message
+	err      error
 }
 
-func (s *Server) EditFile(_ context.Context, req *sandboxpb.EditFileRequest) (*sandboxpb.EditFileResponse, error) {
-	path, err := s.relativePath(req.GetPath(), false)
-	if err != nil {
-		return nil, err
+type cachedFileOutcome struct {
+	Payload []byte     `json:"payload,omitempty"`
+	Code    codes.Code `json:"code,omitempty"`
+	Message string     `json:"message,omitempty"`
+}
+
+func isCacheableFileError(err error) bool {
+	switch status.Code(err) {
+	case codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition, codes.PermissionDenied, codes.ResourceExhausted:
+		return true
+	default:
+		return false
 	}
-	if req.GetOldText() == "" {
-		return nil, status.Error(codes.InvalidArgument, "old_text must be non-empty")
+}
+
+func runIdempotentFileOp[T proto.Message](
+	s *Server,
+	ctx context.Context,
+	op string,
+	rawKey string,
+	newResp func() T,
+	fn func() (T, error),
+) (T, error) {
+	var zero T
+	key := strings.TrimSpace(rawKey)
+	if key == "" {
+		return fn()
 	}
-	f, err := openRegular(s.workspace, path, os.O_RDWR, 0)
-	if err != nil {
-		return nil, fileError(err)
+	stem := fmt.Sprintf("%x", sha256.Sum256([]byte(op+":"+key)))
+
+	s.mu.Lock()
+	if inflight := s.fileOps[stem]; inflight != nil {
+		s.mu.Unlock()
+		select {
+		case <-inflight.done:
+			if inflight.err != nil {
+				return zero, inflight.err
+			}
+			return proto.Clone(inflight.response).(T), nil
+		case <-ctx.Done():
+			return zero, status.FromContextError(ctx.Err()).Err()
+		}
 	}
-	defer f.Close()
-	raw, err := readAtMost(f, sandboxpb.MaxFileBytes)
-	if err != nil {
-		return nil, err
+
+	data, err := s.idem.ReadFile(stem + ".done")
+	if !errors.Is(err, os.ErrNotExist) {
+		s.mu.Unlock()
+		if err != nil {
+			return zero, status.Errorf(codes.Internal, "read cached %s: %v", op, err)
+		}
+		var outcome cachedFileOutcome
+		if err := json.Unmarshal(data, &outcome); err != nil {
+			return zero, status.Errorf(codes.Internal, "decode cached %s: %v", op, err)
+		}
+		if outcome.Code != codes.OK {
+			return zero, status.Error(outcome.Code, outcome.Message)
+		}
+		resp := newResp()
+		if err := proto.Unmarshal(outcome.Payload, resp); err != nil {
+			return zero, status.Errorf(codes.Internal, "decode cached %s response: %v", op, err)
+		}
+		return resp, nil
 	}
-	old, replacement := []byte(req.GetOldText()), []byte(req.GetNewText())
-	count := bytes.Count(raw, old)
-	if count == 0 || (count > 1 && !req.GetReplaceAll()) {
-		return nil, status.Errorf(codes.FailedPrecondition, "old_text matched %d occurrences", count)
+
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return zero, status.FromContextError(err).Err()
 	}
-	size := int64(len(raw)) + int64(count)*int64(len(replacement)-len(old))
-	if size > sandboxpb.MaxFileBytes {
-		return nil, status.Error(codes.ResourceExhausted, "edited file exceeds size limit")
+
+	inflight := &fileOpExecution{done: make(chan struct{})}
+	s.fileOps[stem] = inflight
+	s.mu.Unlock()
+
+	resp, opErr := fn()
+	if opErr == nil {
+		payload, marshalErr := proto.Marshal(resp)
+		var encoded []byte
+		if marshalErr == nil {
+			encoded, marshalErr = json.Marshal(cachedFileOutcome{Payload: payload})
+		}
+		if marshalErr != nil {
+			opErr = status.Errorf(codes.Internal, "marshal %s response: %v", op, marshalErr)
+			resp = zero
+		} else if persistErr := s.persistIdemBytes(stem, encoded); persistErr != nil {
+			opErr = status.Errorf(codes.Internal, "persist %s response: %v", op, persistErr)
+			resp = zero
+		}
+	} else if isCacheableFileError(opErr) {
+		st := status.Convert(opErr)
+		if encoded, marshalErr := json.Marshal(cachedFileOutcome{Code: st.Code(), Message: st.Message()}); marshalErr == nil {
+			_ = s.persistIdemBytes(stem, encoded)
+		}
 	}
-	updated := bytes.Replace(raw, old, replacement, count)
-	if _, err := f.WriteAt(updated, 0); err != nil {
-		return nil, fileError(err)
+
+	inflight.response = resp
+	inflight.err = opErr
+	s.mu.Lock()
+	delete(s.fileOps, stem)
+	close(inflight.done)
+	s.mu.Unlock()
+
+	if opErr != nil {
+		return zero, opErr
 	}
-	if err := f.Truncate(size); err != nil {
-		return nil, fileError(err)
-	}
-	return &sandboxpb.EditFileResponse{Replacements: int64(count), ResolvedPath: filepath.Join(s.workspaceDir, path)}, nil
+	return proto.Clone(resp).(T), nil
+}
+
+func (s *Server) WriteFile(ctx context.Context, req *sandboxpb.WriteFileRequest) (*sandboxpb.WriteFileResponse, error) {
+	return runIdempotentFileOp(s, ctx, "write_file", req.GetIdempotencyKey(), func() *sandboxpb.WriteFileResponse {
+		return new(sandboxpb.WriteFileResponse)
+	}, func() (*sandboxpb.WriteFileResponse, error) {
+		path, err := s.relativePath(req.GetPath(), false)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.writeFile(path, []byte(req.GetContent()), req.GetAppend()); err != nil {
+			return nil, fileError(err)
+		}
+		return &sandboxpb.WriteFileResponse{
+			BytesWritten: int64(len(req.GetContent())),
+			ResolvedPath: filepath.Join(s.workspaceDir, path),
+		}, nil
+	})
+}
+
+func (s *Server) EditFile(ctx context.Context, req *sandboxpb.EditFileRequest) (*sandboxpb.EditFileResponse, error) {
+	return runIdempotentFileOp(s, ctx, "edit_file", req.GetIdempotencyKey(), func() *sandboxpb.EditFileResponse {
+		return new(sandboxpb.EditFileResponse)
+	}, func() (*sandboxpb.EditFileResponse, error) {
+		path, err := s.relativePath(req.GetPath(), false)
+		if err != nil {
+			return nil, err
+		}
+		if req.GetOldText() == "" {
+			return nil, status.Error(codes.InvalidArgument, "old_text must be non-empty")
+		}
+		f, err := openRegular(s.workspace, path, os.O_RDWR, 0)
+		if err != nil {
+			return nil, fileError(err)
+		}
+		defer f.Close()
+		raw, err := readAtMost(f, sandboxpb.MaxFileBytes)
+		if err != nil {
+			return nil, err
+		}
+		old, replacement := []byte(req.GetOldText()), []byte(req.GetNewText())
+		count := bytes.Count(raw, old)
+		if count == 0 || (count > 1 && !req.GetReplaceAll()) {
+			return nil, status.Errorf(codes.FailedPrecondition, "old_text matched %d occurrences", count)
+		}
+		size := int64(len(raw)) + int64(count)*int64(len(replacement)-len(old))
+		if size > sandboxpb.MaxFileBytes {
+			return nil, status.Error(codes.ResourceExhausted, "edited file exceeds size limit")
+		}
+		updated := bytes.Replace(raw, old, replacement, count)
+		if _, err := f.WriteAt(updated, 0); err != nil {
+			return nil, fileError(err)
+		}
+		if err := f.Truncate(size); err != nil {
+			return nil, fileError(err)
+		}
+		if err := f.Sync(); err != nil {
+			return nil, fileError(err)
+		}
+		return &sandboxpb.EditFileResponse{
+			Replacements: int64(count),
+			ResolvedPath: filepath.Join(s.workspaceDir, path),
+		}, nil
+	})
 }
 
 func (s *Server) ListFiles(ctx context.Context, req *sandboxpb.ListFilesRequest) (*sandboxpb.ListFilesResponse, error) {

@@ -2664,6 +2664,15 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 	if err != nil || routineRow.Type != "routine" {
 		t.Fatalf("expected routine ChatRow.Type='routine', got %+v err=%v", routineRow, err)
 	}
+	if sidebarRoutine, err := f.store.GetSidebarChatRow(ctx, f.orgID, f.alice.ID, routineChatID); err != nil || sidebarRoutine != nil {
+		t.Fatalf("expected routine chat excluded from GetSidebarChatRow, got %+v err=%v", sidebarRoutine, err)
+	}
+	if sidebarChild, err := f.store.GetSidebarChatRow(ctx, f.orgID, f.alice.ID, child1ID); err != nil || sidebarChild != nil {
+		t.Fatalf("expected subagent child excluded from GetSidebarChatRow, got %+v err=%v", sidebarChild, err)
+	}
+	if sidebarRoot, err := f.store.GetSidebarChatRow(ctx, f.orgID, f.alice.ID, rootChat.ID); err != nil || sidebarRoot == nil || sidebarRoot.ID != rootChat.ID {
+		t.Fatalf("expected root user chat included in GetSidebarChatRow, got %+v err=%v", sidebarRoot, err)
+	}
 
 	activeList, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, false)
 	if err != nil {

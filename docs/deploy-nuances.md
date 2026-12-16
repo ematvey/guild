@@ -90,8 +90,8 @@ The worker signs direct calls to `/v1/*` and `/mcp` with
 Gateway internal key). Live streaming frames (`guild.live.*`), on-demand stream
 snapshots (`guild.live.<chat_id>.snapshot`), turn cancellation signals
 (`guild.stop.*`), database change notifications (`guild.notify.*`),
-paired-Machine presence and RPC (`guild.machine.*`), and WebSocket ticket replay
-protection (`guild.ws.ticket.used`) travel over the stateless, memory-only Core
+paired-Machine presence and RPC (`guild.machine.*`), and atomic WebSocket ticket
+claims (`guild.ws.ticket.claim.<pod_id>`) travel over the stateless, memory-only Core
 NATS bus (`GUILD_NATS_URL`, 1-node or 3-node cluster, zero PVCs). Both
 `guild-server` (`guild.replicas`, `RollingUpdate`) and `guild-worker`
 (`restate.worker.replicas`) scale horizontally. Keep Core NATS and internal HTTP

@@ -1344,9 +1344,13 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 		return input, err
 	}
 	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		// An existing run chat records the selected destination across worker retries.
-		err := tx.QueryRow(ctx, `SELECT parent_chat_id::text FROM chats WHERE id=$1`, chat).Scan(&input.DeliveryChatID)
+		// An existing run chat preserves idempotency across worker retries.
+		var existingParent *string
+		err := tx.QueryRow(ctx, `SELECT parent_chat_id::text FROM chats WHERE id=$1`, chat).Scan(&existingParent)
 		if err == nil {
+			if existingParent != nil {
+				input.DeliveryChatID = *existingParent
+			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -1361,28 +1365,17 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 		if err != nil {
 			return err
 		}
-		if delivery == "new_chat" || activeChat == nil {
-			input.DeliveryChatID = eventID(in.OccurrenceID, "routine-delivery-chat")
-			if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title,profile_id) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(id) DO NOTHING`, input.DeliveryChatID, r.OrgID, r.OwnerUserID, r.Name, profileID); err != nil {
-				return err
-			}
-			if delivery == "thread" {
-				if _, err := tx.Exec(ctx, `UPDATE agent_routines SET delivery_chat_id=$2,updated_at=now() WHERE id=$1`, r.ID, input.DeliveryChatID); err != nil {
-					return err
-				}
-				if err := routineNotify(ctx, tx, r.ID, r.OrgID, r.OwnerUserID); err != nil {
-					return err
-				}
-			}
-			if err := notifyJSON(ctx, tx, routines.NotifyChannelWorkspace, map[string]any{"org_id": r.OrgID, "user_id": r.OwnerUserID, "parts": []string{"chats"}}); err != nil {
-				return err
-			}
-		} else {
+		// Only link an existing active delivery thread up front. New delivery threads
+		// (delivery='new_chat' or missing/archived delivery_chat_id) are created lazily in
+		// FinishRoutine when the run actually posts output, so running routines never
+		// leak empty or ephemeral threads into the client sidebar.
+		var parentChatID *string
+		if delivery == "thread" && activeChat != nil {
 			input.DeliveryChatID = *activeChat
+			parentChatID = activeChat
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,type,internal,title)
-   VALUES($1,$2,$3,$4,$5,'routine',true,$6) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, input.DeliveryChatID, r.Name); err != nil {
+   VALUES($1,$2,$3,$4,$5,'routine',true,$6) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, parentChatID, r.Name); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,run_chat_id)
@@ -1395,16 +1388,47 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnResult) (string, error) {
 	var deliveredChat string
 	err := db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		var org, user, routineName string
-		var delivery *string
-		err := tx.QueryRow(ctx, `SELECT r.org_id::text,r.owner_user_id::text,r.name,COALESCE(c.parent_chat_id,r.delivery_chat_id)::text
- FROM agent_routines r LEFT JOIN routine_occurrences o ON o.routine_id=r.id AND o.id=$2
- LEFT JOIN chats c ON c.id=o.run_chat_id WHERE r.id=$1 FOR UPDATE OF r`, in.RoutineID, in.OccurrenceID).Scan(&org, &user, &routineName, &delivery)
+		var org, user, routineName, deliveryMode string
+		var delivery, runChatID, routineProfileID *string
+		err := tx.QueryRow(ctx, `SELECT r.org_id::text,r.owner_user_id::text,r.name,r.delivery,
+ COALESCE(c.parent_chat_id, CASE WHEN r.delivery='thread' THEN dc.id ELSE NULL END)::text,
+ o.run_chat_id::text, COALESCE(c.profile_id, r.profile_id)::text
+ FROM agent_routines r
+ LEFT JOIN routine_occurrences o ON o.routine_id=r.id AND o.id=$2
+ LEFT JOIN chats c ON c.id=o.run_chat_id
+ LEFT JOIN chats dc ON dc.id=r.delivery_chat_id AND dc.org_id=r.org_id AND dc.user_id=r.owner_user_id
+  AND dc.archived_at IS NULL AND dc.deleted_at IS NULL
+ WHERE r.id=$1 FOR UPDATE OF r`, in.RoutineID, in.OccurrenceID).Scan(&org, &user, &routineName, &deliveryMode, &delivery, &runChatID, &routineProfileID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		ensureDeliveryChat := func() (string, error) {
+			if delivery != nil && *delivery != "" {
+				return *delivery, nil
+			}
+			newChatID := eventID(in.OccurrenceID, "routine-delivery-chat")
+			if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,title,profile_id) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(id) DO NOTHING`, newChatID, org, user, routineName, routineProfileID); err != nil {
+				return "", err
+			}
+			if deliveryMode == "thread" {
+				if _, err := tx.Exec(ctx, `UPDATE agent_routines SET delivery_chat_id=$2,updated_at=now() WHERE id=$1`, in.RoutineID, newChatID); err != nil {
+					return "", err
+				}
+			}
+			if runChatID != nil && *runChatID != "" {
+				if _, err := tx.Exec(ctx, `UPDATE chats SET parent_chat_id=$2 WHERE id=$1`, *runChatID, newChatID); err != nil {
+					return "", err
+				}
+			}
+			if err := notifyJSON(ctx, tx, routines.NotifyChannelWorkspace, map[string]any{"org_id": org, "user_id": user, "parts": []string{"chats"}}); err != nil {
+				return "", err
+			}
+			delivery = &newChatID
+			return newChatID, nil
 		}
 		status := "succeeded"
 		if out.Status != "completed" {
@@ -1440,65 +1464,71 @@ func (s *PGStore) FinishRoutine(ctx context.Context, in RoutineInput, out TurnRe
 				return err
 			}
 		}
-		if delivery != nil {
-			if status == "succeeded" {
-				rows, err := tx.Query(ctx, `SELECT a.id::text,a.filename,a.content_type,a.size_bytes FROM attachments a
+		if status == "succeeded" {
+			rows, err := tx.Query(ctx, `SELECT a.id::text,a.filename,a.content_type,a.size_bytes FROM attachments a
      JOIN routine_occurrences ro ON a.chat_id=ro.run_chat_id
      WHERE ro.id=$1 AND a.hosted_command_id=$2 ORDER BY a.created_at,a.id`, in.OccurrenceID, out.TurnID)
+			if err != nil {
+				return err
+			}
+			refs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (agentloop.AttachmentRef, error) {
+				var ref agentloop.AttachmentRef
+				err := row.Scan(&ref.ID, &ref.Filename, &ref.ContentType, &ref.SizeBytes)
+				ref.Modality = threads.ModalityOf(ref.ContentType)
+				return ref, err
+			})
+			if err != nil {
+				return err
+			}
+			trimmedText := strings.TrimSpace(out.Text)
+			if trimmedText != "" || len(refs) > 0 {
+				targetChat, err := ensureDeliveryChat()
 				if err != nil {
 					return err
 				}
-				refs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (agentloop.AttachmentRef, error) {
-					var ref agentloop.AttachmentRef
-					err := row.Scan(&ref.ID, &ref.Filename, &ref.ContentType, &ref.SizeBytes)
-					ref.Modality = threads.ModalityOf(ref.ContentType)
-					return ref, err
-				})
-				if err != nil {
+				deliveredChat = targetChat
+				blocks := make([]map[string]string, 0, 1)
+				if trimmedText != "" {
+					blocks = append(blocks, map[string]string{"type": "text", "text": out.Text})
+				}
+				event := Event{ID: eventID(in.OccurrenceID, "routine-delivery"), Type: "assistant_message", Payload: map[string]any{
+					"type": "assistant_message", "turn": 0, "step": 0, "usage": map[string]any{}, "model": "", "posted": true, "blocks": blocks}}
+				var ids []string
+				for _, ref := range refs {
+					ids = append(ids, ref.ID)
+				}
+				if len(ids) > 0 {
+					event.Payload["attachments"] = refs
+				}
+				if err := appendEvents(ctx, tx, targetChat, []Event{event}); err != nil {
 					return err
 				}
-				trimmedText := strings.TrimSpace(out.Text)
-				if trimmedText != "" || len(refs) > 0 {
-					deliveredChat = *delivery
-					blocks := make([]map[string]string, 0, 1)
-					if trimmedText != "" {
-						blocks = append(blocks, map[string]string{"type": "text", "text": out.Text})
-					}
-					event := Event{ID: eventID(in.OccurrenceID, "routine-delivery"), Type: "assistant_message", Payload: map[string]any{
-						"type": "assistant_message", "turn": 0, "step": 0, "usage": map[string]any{}, "model": "", "posted": true, "blocks": blocks}}
-					var ids []string
-					for _, ref := range refs {
-						ids = append(ids, ref.ID)
-					}
-					if len(ids) > 0 {
-						event.Payload["attachments"] = refs
-					}
-					if err := appendEvents(ctx, tx, *delivery, []Event{event}); err != nil {
+				if len(ids) > 0 {
+					if _, err := tx.Exec(ctx, `UPDATE attachments SET chat_id=$1,event_id=$2 WHERE id=ANY($3::uuid[])`, targetChat, event.ID, ids); err != nil {
 						return err
 					}
-					if len(ids) > 0 {
-						if _, err := tx.Exec(ctx, `UPDATE attachments SET chat_id=$1,event_id=$2 WHERE id=ANY($3::uuid[])`, *delivery, event.ID, ids); err != nil {
-							return err
-						}
-					}
 				}
-			} else if in.Scheduled {
-				deliveredChat = *delivery
-				noticeText := fmt.Sprintf("Scheduled routine %q failed: %s", routineName, out.Error)
-				if newFailures >= routines.AutoPauseFailureThreshold {
-					noticeText = fmt.Sprintf("Scheduled routine %q failed (%d consecutive failures) and was automatically paused: %s", routineName, newFailures, out.Error)
-				}
-				event := Event{
-					ID:   eventID(in.OccurrenceID, "routine-delivery"),
-					Type: "system_message",
-					Payload: map[string]any{
-						"type":    "system_message",
-						"content": noticeText,
-					},
-				}
-				if err := appendEvents(ctx, tx, *delivery, []Event{event}); err != nil {
-					return err
-				}
+			}
+		} else if in.Scheduled {
+			targetChat, err := ensureDeliveryChat()
+			if err != nil {
+				return err
+			}
+			deliveredChat = targetChat
+			noticeText := fmt.Sprintf("Scheduled routine %q failed: %s", routineName, out.Error)
+			if newFailures >= routines.AutoPauseFailureThreshold {
+				noticeText = fmt.Sprintf("Scheduled routine %q failed (%d consecutive failures) and was automatically paused: %s", routineName, newFailures, out.Error)
+			}
+			event := Event{
+				ID:   eventID(in.OccurrenceID, "routine-delivery"),
+				Type: "system_message",
+				Payload: map[string]any{
+					"type":    "system_message",
+					"content": noticeText,
+				},
+			}
+			if err := appendEvents(ctx, tx, targetChat, []Event{event}); err != nil {
+				return err
 			}
 		}
 		return routineNotify(ctx, tx, in.RoutineID, org, user)

@@ -204,4 +204,7 @@ func TestSubjectBuilders(t *testing.T) {
 	if got := bus.MachineDisplaceSubject("m-1"); got != "guild.machine.m-1.displace" {
 		t.Fatalf("MachineDisplaceSubject: %q", got)
 	}
+	if got := bus.WSTicketClaimSubject("pod-1"); got != "guild.ws.ticket.claim.pod-1" {
+		t.Fatalf("WSTicketClaimSubject: %q", got)
+	}
 }

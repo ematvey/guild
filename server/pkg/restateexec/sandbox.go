@@ -150,9 +150,15 @@ func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest,
 	case "read_file":
 		return sandboxRPC(call, new(sandboxpb.ReadFileRequest), func(req *sandboxpb.ReadFileRequest) (proto.Message, error) { return client.ReadFile(ctx, req) })
 	case "write_file":
-		return sandboxRPC(call, new(sandboxpb.WriteFileRequest), func(req *sandboxpb.WriteFileRequest) (proto.Message, error) { return client.WriteFile(ctx, req) })
+		return sandboxRPC(call, new(sandboxpb.WriteFileRequest), func(req *sandboxpb.WriteFileRequest) (proto.Message, error) {
+			req.IdempotencyKey = key
+			return client.WriteFile(ctx, req)
+		})
 	case "edit_file":
-		return sandboxRPC(call, new(sandboxpb.EditFileRequest), func(req *sandboxpb.EditFileRequest) (proto.Message, error) { return client.EditFile(ctx, req) })
+		return sandboxRPC(call, new(sandboxpb.EditFileRequest), func(req *sandboxpb.EditFileRequest) (proto.Message, error) {
+			req.IdempotencyKey = key
+			return client.EditFile(ctx, req)
+		})
 	case "list_files":
 		return sandboxRPC(call, new(sandboxpb.ListFilesRequest), func(req *sandboxpb.ListFilesRequest) (proto.Message, error) { return client.ListFiles(ctx, req) })
 	case "search_files":

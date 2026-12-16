@@ -37,8 +37,8 @@ func TestMultiReplicaWSTicketsAndCrossPodReplayProtection(t *testing.T) {
 	t.Cleanup(ticketsB.Close)
 	ticketsWrong := hub.NewTicketStore("different-secret", nil)
 	t.Cleanup(ticketsWrong.Close)
-	require.NoError(t, busA.Flush(ctx))
-	require.NoError(t, busB.Flush(ctx))
+	ticketsWrongBus := hub.NewTicketStore("different-secret", busB)
+	t.Cleanup(ticketsWrongBus.Close)
 
 	user := &auth.User{
 		ID:    crypto.UUIDv7(),
@@ -57,10 +57,11 @@ func TestMultiReplicaWSTicketsAndCrossPodReplayProtection(t *testing.T) {
 	})
 	require.True(t, strings.HasPrefix(ticket, "gst_"), "ticket must preserve gst_ prefix: %q", ticket)
 
-	// Wrong signing secret rejects without consuming.
+	// Wrong signing secret rejects at HMAC check before hitting NATS and without consuming.
 	require.Nil(t, ticketsWrong.Consume(ticket))
+	require.Nil(t, ticketsWrongBus.Consume(ticket))
 
-	// Consume on Pod B succeeds and preserves full identity.
+	// Consume on Pod B succeeds via atomic issuer-pod claim and preserves full identity.
 	got := ticketsB.Consume(ticket)
 	require.NotNil(t, got)
 	require.NotNil(t, got.User)
@@ -70,15 +71,93 @@ func TestMultiReplicaWSTicketsAndCrossPodReplayProtection(t *testing.T) {
 	require.Equal(t, "hash-123", got.SessionHash)
 	require.True(t, got.ExpiresAt.Equal(expires))
 
-	// Immediate replay on Pod B fails.
+	// Immediate replay on Pod B and on issuer Pod A both fail atomically.
 	require.Nil(t, ticketsB.Consume(ticket))
+	require.Nil(t, ticketsA.Consume(ticket))
+}
 
-	// Cross-pod replay on Pod A fails once WSTicketUsedSubject propagates.
-	require.NoError(t, busB.Flush(ctx))
-	require.NoError(t, busA.Flush(ctx))
-	require.Eventually(t, func() bool {
-		return ticketsA.Consume(ticket) == nil
-	}, 2*time.Second, 10*time.Millisecond)
+func TestMultiReplicaWSTicketAtomicConcurrentClaimAndFailClosed(t *testing.T) {
+	ctx := t.Context()
+	busA, natsURL := bustest.Start(t)
+
+	busB, err := bus.Connect(ctx, natsURL, nil)
+	require.NoError(t, err)
+	t.Cleanup(busB.Close)
+
+	busC, err := bus.Connect(ctx, natsURL, nil)
+	require.NoError(t, err)
+	t.Cleanup(busC.Close)
+
+	const secret = "shared-cluster-jwt-secret"
+	ticketsA := hub.NewTicketStore(secret, busA)
+	t.Cleanup(ticketsA.Close)
+	ticketsB := hub.NewTicketStore(secret, busB)
+	t.Cleanup(ticketsB.Close)
+	ticketsC := hub.NewTicketStore(secret, busC)
+	t.Cleanup(ticketsC.Close)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+
+	// 1. Concurrent stress: 30 goroutines (10 on Pod A, 10 on Pod B, 10 on Pod C)
+	// race to consume 1 ticket minted by Pod A. Exactly 1 must succeed.
+	ticket := ticketsA.Mint(hub.TicketIdentity{
+		User:      user,
+		Surface:   "work",
+		ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	})
+
+	start := make(chan struct{})
+	var (
+		wg        sync.WaitGroup
+		successes atomic.Int32
+	)
+	stores := []*hub.TicketStore{ticketsA, ticketsB, ticketsC}
+	for _, store := range stores {
+		for range 10 {
+			wg.Add(1)
+			go func(s *hub.TicketStore) {
+				defer wg.Done()
+				<-start
+				if got := s.Consume(ticket); got != nil {
+					successes.Add(1)
+				}
+			}(store)
+		}
+	}
+	close(start)
+	wg.Wait()
+	require.Equal(t, int32(1), successes.Load(), "exactly 1 goroutine across all 3 pods must consume the ticket")
+
+	// 2. Fail-closed when issuer pod closes: Pod B must reject Pod A's unconsumed ticket.
+	unconsumedA := ticketsA.Mint(hub.TicketIdentity{
+		User:      user,
+		Surface:   "work",
+		ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	})
+	ticketsA.Close()
+	require.Nil(t, ticketsB.Consume(unconsumedA))
+
+	// 3. Fail-closed when consumer has no NATS bus or NATS is disconnected.
+	unconsumedC := ticketsC.Mint(hub.TicketIdentity{
+		User:      user,
+		Surface:   "work",
+		ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	})
+	noBusStore := hub.NewTicketStore(secret, nil)
+	t.Cleanup(noBusStore.Close)
+	require.Nil(t, noBusStore.Consume(unconsumedC))
+
+	busB.Close()
+	require.Nil(t, ticketsB.Consume(unconsumedC))
+
+	// Failed cross-pod claims must not have consumed the ticket on Pod C.
+	require.NotNil(t, ticketsC.Consume(unconsumedC))
+	require.Nil(t, ticketsC.Consume(unconsumedC))
 }
 
 func TestMultiReplicaPairedMachinePresenceRPCAndDisplacement(t *testing.T) {

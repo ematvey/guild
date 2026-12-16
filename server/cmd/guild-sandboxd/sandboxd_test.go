@@ -323,3 +323,165 @@ func TestConcurrentExecReplay(t *testing.T) {
 		t.Fatalf("expected one command start, got %q, %v", starts, err)
 	}
 }
+
+func TestWriteFileAndEditFileReplay(t *testing.T) {
+	data := t.TempDir()
+	client, _ := sandboxClient(t, data)
+	ctx := t.Context()
+
+	const path = "notes/log.txt"
+	fullPath := filepath.Join(data, "workspace", path)
+
+	// 1. Write initial content with an idempotency key.
+	initResp, err := client.WriteFile(ctx, &pb.WriteFileRequest{
+		Path:           path,
+		Content:        "header\n",
+		IdempotencyKey: "../../turn-1:1:init",
+	})
+	if err != nil || initResp.GetBytesWritten() != 7 || initResp.GetResolvedPath() != fullPath {
+		t.Fatalf("initial WriteFile = %v, %v", initResp, err)
+	}
+
+	// 2. Append with an idempotency key; replay on same client and restarted daemon must write only once.
+	appendReq := &pb.WriteFileRequest{
+		Path:           path,
+		Content:        "entry-1\n",
+		Append:         true,
+		IdempotencyKey: "turn-1:2:append-1",
+	}
+	firstAppend, err := client.WriteFile(ctx, appendReq)
+	if err != nil || firstAppend.GetBytesWritten() != 8 || firstAppend.GetResolvedPath() != fullPath {
+		t.Fatalf("first append WriteFile = %v, %v", firstAppend, err)
+	}
+
+	restarted, _ := sandboxClient(t, data)
+	for _, c := range []pb.SandboxServiceClient{client, restarted} {
+		replay, err := c.WriteFile(ctx, appendReq)
+		if err != nil || !proto.Equal(firstAppend, replay) {
+			t.Fatalf("append replay = %v, %v (want %v)", replay, err, firstAppend)
+		}
+	}
+	gotBytes, err := os.ReadFile(fullPath)
+	if err != nil || string(gotBytes) != "header\nentry-1\n" {
+		t.Fatalf("contents after append replay = %q, %v", gotBytes, err)
+	}
+
+	// 3. Different idempotency key executes normally and appends a second line.
+	secondAppend, err := client.WriteFile(ctx, &pb.WriteFileRequest{
+		Path:           path,
+		Content:        "entry-2\n",
+		Append:         true,
+		IdempotencyKey: "turn-1:3:append-2",
+	})
+	if err != nil || secondAppend.GetBytesWritten() != 8 {
+		t.Fatalf("second append WriteFile = %v, %v", secondAppend, err)
+	}
+	gotBytes, err = os.ReadFile(fullPath)
+	if err != nil || string(gotBytes) != "header\nentry-1\nentry-2\n" {
+		t.Fatalf("contents after distinct append = %q, %v", gotBytes, err)
+	}
+
+	// 4. EditFile replacing unique target; replay must return cached success rather than FailedPrecondition.
+	editReq := &pb.EditFileRequest{
+		Path:           path,
+		OldText:        "entry-1",
+		NewText:        "ENTRY-ONE",
+		IdempotencyKey: "turn-1:4:edit-1",
+	}
+	firstEdit, err := client.EditFile(ctx, editReq)
+	if err != nil || firstEdit.GetReplacements() != 1 || firstEdit.GetResolvedPath() != fullPath {
+		t.Fatalf("first EditFile = %v, %v", firstEdit, err)
+	}
+	for _, c := range []pb.SandboxServiceClient{client, restarted} {
+		replay, err := c.EditFile(ctx, editReq)
+		if err != nil || !proto.Equal(firstEdit, replay) {
+			t.Fatalf("edit replay = %v, %v (want %v)", replay, err, firstEdit)
+		}
+	}
+	gotBytes, err = os.ReadFile(fullPath)
+	if err != nil || string(gotBytes) != "header\nENTRY-ONE\nentry-2\n" {
+		t.Fatalf("contents after edit replay = %q, %v", gotBytes, err)
+	}
+
+	// 5. EditFile where NewText contains OldText must not double-apply on replay.
+	selfMatchEdit := &pb.EditFileRequest{
+		Path:           path,
+		OldText:        "entry-2",
+		NewText:        "entry-2-updated",
+		IdempotencyKey: "turn-1:5:edit-2",
+	}
+	firstSelfEdit, err := client.EditFile(ctx, selfMatchEdit)
+	if err != nil || firstSelfEdit.GetReplacements() != 1 {
+		t.Fatalf("self-matching EditFile = %v, %v", firstSelfEdit, err)
+	}
+	replaySelfEdit, err := restarted.EditFile(ctx, selfMatchEdit)
+	if err != nil || !proto.Equal(firstSelfEdit, replaySelfEdit) {
+		t.Fatalf("self-matching edit replay = %v, %v", replaySelfEdit, err)
+	}
+	gotBytes, err = os.ReadFile(fullPath)
+	if err != nil || string(gotBytes) != "header\nENTRY-ONE\nentry-2-updated\n" {
+		t.Fatalf("contents after self-matching edit replay = %q, %v", gotBytes, err)
+	}
+
+	// 6. Different EditFile idempotency key executes normally.
+	thirdEdit, err := client.EditFile(ctx, &pb.EditFileRequest{
+		Path:           path,
+		OldText:        "entry-2-updated",
+		NewText:        "ENTRY-TWO",
+		IdempotencyKey: "turn-1:6:edit-3",
+	})
+	if err != nil || thirdEdit.GetReplacements() != 1 {
+		t.Fatalf("distinct EditFile = %v, %v", thirdEdit, err)
+	}
+	gotBytes, err = os.ReadFile(fullPath)
+	if err != nil || string(gotBytes) != "header\nENTRY-ONE\nENTRY-TWO\n" {
+		t.Fatalf("contents after distinct edit = %q, %v", gotBytes, err)
+	}
+
+	// 7. Same idempotency key across WriteFile and EditFile does not collide.
+	const sharedKey = "turn-1:7:shared"
+	if _, err := client.WriteFile(ctx, &pb.WriteFileRequest{
+		Path:           path,
+		Content:        "tail\n",
+		Append:         true,
+		IdempotencyKey: sharedKey,
+	}); err != nil {
+		t.Fatalf("WriteFile with shared key: %v", err)
+	}
+	if editRes, err := client.EditFile(ctx, &pb.EditFileRequest{
+		Path:           path,
+		OldText:        "tail",
+		NewText:        "TAIL",
+		IdempotencyKey: sharedKey,
+	}); err != nil || editRes.GetReplacements() != 1 {
+		t.Fatalf("EditFile with shared key = %v, %v", editRes, err)
+	}
+	gotBytes, err = os.ReadFile(fullPath)
+	if err != nil || string(gotBytes) != "header\nENTRY-ONE\nENTRY-TWO\nTAIL\n" {
+		t.Fatalf("contents after shared-key write+edit = %q, %v", gotBytes, err)
+	}
+
+	// 8. Deterministic domain errors are cached per idempotency key.
+	missReq := &pb.EditFileRequest{
+		Path:           path,
+		OldText:        "not-present-yet",
+		NewText:        "replaced",
+		IdempotencyKey: "turn-1:8:edit-miss",
+	}
+	_, firstErr := client.EditFile(ctx, missReq)
+	if status.Code(firstErr) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition, got %v", firstErr)
+	}
+	if _, err := client.WriteFile(ctx, &pb.WriteFileRequest{
+		Path:           path,
+		Content:        "not-present-yet\n",
+		Append:         true,
+		IdempotencyKey: "turn-1:9:add-target",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, replayErr := restarted.EditFile(ctx, missReq)
+	if status.Code(replayErr) != codes.FailedPrecondition || status.Convert(replayErr).Message() != status.Convert(firstErr).Message() {
+		t.Fatalf("expected cached FailedPrecondition %v, got %v", firstErr, replayErr)
+	}
+}
