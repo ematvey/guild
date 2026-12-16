@@ -172,10 +172,7 @@ function ConnectionRow({ conn, onChanged }: { conn: MemberConnectionWithPolicy; 
   const startSignIn = async () => {
     setBusy(true);
     try {
-      const { authorize_url, browser_start_url } = await startConnectionOAuth(
-        conn.integration,
-        "/connections",
-      );
+      const { authorize_url, browser_start_url } = await startConnectionOAuth(conn.integration, "/connections");
       // In the shell the system browser is a separate session. Its start page
       // uses the browser's Guild login to begin OAuth for that user.
       // In a web browser the start response already set the binding cookie.
