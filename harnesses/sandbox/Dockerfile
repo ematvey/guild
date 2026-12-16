@@ -81,4 +81,7 @@ USER 10001:10001
 WORKDIR /data
 EXPOSE 80 8081
 
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8081/readyz >/dev/null || exit 1
+
 ENTRYPOINT ["/app/guild-sandboxd"]

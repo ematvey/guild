@@ -58,9 +58,22 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 		}
 	}
 
+	type toolResultKey struct {
+		turn   int
+		step   int
+		callID string
+	}
+	type indexedResult struct {
+		idx int
+		msg ModelMessage
+	}
+
 	// Result rows can arrive out of call order, and an injected user row can be
-	// persisted before the current assistant step is done.
-	results := make(map[string]ModelMessage)
+	// persisted before the current assistant step is done. Scope results by
+	// originating (turn, step, call_id) so reused call IDs across turns never
+	// overwrite earlier outputs or mask interrupted calls.
+	scopedResults := make(map[toolResultKey]ModelMessage)
+	unscopedResults := make(map[string][]indexedResult)
 	decoded := make([]storedEvent, 0, len(ordered)-start)
 	for _, row := range ordered[start:] {
 		var header struct{ Type string }
@@ -76,21 +89,47 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 		if err := json.Unmarshal(row.Event, &event); err != nil {
 			return nil, fmt.Errorf("decode %s event %d: %w", header.Type, row.Seq, err)
 		}
+		idx := len(decoded)
 		if event.Type == "tool_result" && event.CallID != "" {
-			results[event.CallID] = ModelMessage{Role: "tool", ToolCallID: event.CallID, Name: event.Name,
+			msg := ModelMessage{Role: "tool", ToolCallID: event.CallID, Name: event.Name,
 				Text: BoundToolResultForHistory(event.Content), IsError: event.IsError, Parts: attachmentParts(event.Attachments)}
+			if event.Turn != 0 || event.Step != 0 {
+				scopedResults[toolResultKey{turn: event.Turn, step: event.Step, callID: event.CallID}] = msg
+			} else {
+				unscopedResults[event.CallID] = append(unscopedResults[event.CallID], indexedResult{idx: idx, msg: msg})
+			}
 		}
 		decoded = append(decoded, event)
 	}
 
+	lookupResult := func(turn, step int, startIdx, endIdx int, callID string) (ModelMessage, bool) {
+		if turn != 0 || step != 0 {
+			if msg, ok := scopedResults[toolResultKey{turn: turn, step: step, callID: callID}]; ok {
+				return msg, true
+			}
+			if step != 0 {
+				if msg, ok := scopedResults[toolResultKey{turn: turn, step: 0, callID: callID}]; ok {
+					return msg, true
+				}
+			}
+		}
+		for _, cand := range unscopedResults[callID] {
+			if cand.idx > startIdx && cand.idx < endIdx {
+				return cand.msg, true
+			}
+		}
+		return ModelMessage{}, false
+	}
+
 	var pending ModelMessage
 	var turn, step int
+	pendingStartIdx := -1
 	var deferred []ModelMessage
-	flush := func() {
+	flush := func(endIdx int) {
 		if pending.Role != "" {
 			messages = append(messages, pending)
 			for _, call := range pending.ToolCalls {
-				result, ok := results[call.ID]
+				result, ok := lookupResult(turn, step, pendingStartIdx, endIdx, call.ID)
 				if !ok {
 					result = ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: "Tool execution was interrupted before a result was recorded.", IsError: true}
 				}
@@ -99,9 +138,10 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 		}
 		messages = append(messages, deferred...)
 		pending = ModelMessage{}
+		pendingStartIdx = -1
 		deferred = nil
 	}
-	for _, event := range decoded {
+	for i, event := range decoded {
 		switch event.Type {
 		case "user_message", "system_message":
 			role, _ := strings.CutSuffix(event.Type, "_message")
@@ -113,7 +153,10 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 			}
 		case "assistant_message":
 			if pending.Role != "" && (turn != event.Turn || step != event.Step || (len(deferred) > 0 && event.Turn == 0)) {
-				flush()
+				flush(i)
+			}
+			if pending.Role == "" {
+				pendingStartIdx = i
 			}
 			pending.Role, turn, step = "assistant", event.Turn, event.Step
 			pending.Text = joinMessageText(pending.Text, event.Content)
@@ -139,7 +182,7 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 			}
 		}
 	}
-	flush()
+	flush(len(decoded))
 	return messages, nil
 }
 

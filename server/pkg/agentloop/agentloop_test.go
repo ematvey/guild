@@ -507,3 +507,53 @@ func TestApprovalJudgeRejectsIncompleteVerdict(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildColdHydrationScopesReusedCallIDsByTurnAndStep(t *testing.T) {
+	events := []ThreadEvent{
+		{Seq: 1, Event: json.RawMessage(`{"type":"user_message","content":"turn 1"}`)},
+		{Seq: 2, Event: json.RawMessage(`{"type":"assistant_message","turn":1,"step":1,"blocks":[{"type":"tool_call","id":"call_1","name":"lookup","arguments":{"q":"a"}}]}`)},
+		// Turn 1 call_1 was interrupted (no tool_result for turn 1 step 1).
+		{Seq: 3, Event: json.RawMessage(`{"type":"user_message","content":"turn 2"}`)},
+		{Seq: 4, Event: json.RawMessage(`{"type":"assistant_message","turn":2,"step":1,"blocks":[{"type":"tool_call","id":"call_1","name":"lookup","arguments":{"q":"b"}}]}`)},
+		{Seq: 5, Event: json.RawMessage(`{"type":"tool_result","turn":2,"step":1,"call_id":"call_1","name":"lookup","content":"result-b"}`)},
+	}
+	msgs, err := BuildColdHydrationMessages(events)
+	if err != nil {
+		t.Fatalf("BuildColdHydrationMessages: %v", err)
+	}
+	var toolMsgs []ModelMessage
+	for _, m := range msgs {
+		if m.Role == "tool" {
+			toolMsgs = append(toolMsgs, m)
+		}
+	}
+	if len(toolMsgs) != 2 {
+		t.Fatalf("expected 2 tool messages, got %d: %+v", len(toolMsgs), toolMsgs)
+	}
+	if !toolMsgs[0].IsError || !strings.Contains(toolMsgs[0].Text, "interrupted") {
+		t.Fatalf("expected turn 1 tool call to stay interrupted, got %+v", toolMsgs[0])
+	}
+	if toolMsgs[1].IsError || toolMsgs[1].Text != "result-b" {
+		t.Fatalf("expected turn 2 tool call to get result-b, got %+v", toolMsgs[1])
+	}
+}
+
+func TestValidateSchemaPrefixItemsWithItemsFalse(t *testing.T) {
+	schema := json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"point": {
+				"type": "array",
+				"prefixItems": [{"type": "number"}, {"type": "number"}],
+				"items": false
+			}
+		},
+		"required": ["point"]
+	}`)
+	if err := validateJSONSchema(schema, map[string]any{"point": []any{float64(1), float64(2)}}); err != nil {
+		t.Fatalf("valid 2-tuple rejected: %v", err)
+	}
+	if err := validateJSONSchema(schema, map[string]any{"point": []any{float64(1), float64(2), float64(3)}}); err == nil {
+		t.Fatal("expected extra element beyond prefixItems to be rejected when items=false")
+	}
+}

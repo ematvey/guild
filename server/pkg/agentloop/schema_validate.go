@@ -197,6 +197,18 @@ func validateArraySchema(root any, schema map[string]any, arr []any, path string
 	if maxItems, ok := schemaNumber(schema["maxItems"]); ok && float64(len(arr)) > maxItems {
 		return fmt.Errorf("%s must have at most %d items", path, int(maxItems))
 	}
+	prefixLen := 0
+	if prefixItems, ok := schema["prefixItems"].([]any); ok {
+		prefixLen = len(prefixItems)
+		for i, itemSchema := range prefixItems {
+			if i >= len(arr) {
+				break
+			}
+			if err := validateSchemaNode(root, itemSchema, arr[i], fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
+				return err
+			}
+		}
+	}
 	if items, exists := schema["items"]; exists {
 		if tuple, ok := items.([]any); ok {
 			for i, itemSchema := range tuple {
@@ -208,20 +220,10 @@ func validateArraySchema(root any, schema map[string]any, arr []any, path string
 				}
 			}
 		} else {
-			for i, item := range arr {
-				if err := validateSchemaNode(root, items, item, fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
+			for i := prefixLen; i < len(arr); i++ {
+				if err := validateSchemaNode(root, items, arr[i], fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
 					return err
 				}
-			}
-		}
-	}
-	if prefixItems, ok := schema["prefixItems"].([]any); ok {
-		for i, itemSchema := range prefixItems {
-			if i >= len(arr) {
-				break
-			}
-			if err := validateSchemaNode(root, itemSchema, arr[i], fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
-				return err
 			}
 		}
 	}
