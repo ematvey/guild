@@ -151,7 +151,7 @@ type Config struct {
 	GatewayInternalKey  string
 	RestateIngressURL   string
 	SandboxImage        string
-	WorkerInternalURL   string
+	NATSURL             string
 	InternalKey         string
 	MCPAllowedHosts     []string
 	MCPAllowPrivate     bool
@@ -355,7 +355,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		GatewayInternalKey:  strings.TrimSpace(get("GUILD_GATEWAY_INTERNAL_KEY")),
 		RestateIngressURL:   strings.TrimRight(strings.TrimSpace(get("GUILD_RESTATE_INGRESS_URL")), "/"),
 		SandboxImage:        strings.TrimSpace(get("GUILD_SANDBOX_IMAGE")),
-		WorkerInternalURL:   strings.TrimRight(strings.TrimSpace(get("GUILD_WORKER_INTERNAL_URL")), "/"),
+		NATSURL:             strings.TrimSpace(get("GUILD_NATS_URL")),
 		InternalKey:         strings.TrimSpace(getOr("GUILD_INTERNAL_KEY", get("GUILD_GATEWAY_INTERNAL_KEY"))),
 		MCPAllowedHosts:     allowedHosts,
 		MCPAllowPrivate:     get("GUILD_MCP_ALLOW_PRIVATE") == "1",

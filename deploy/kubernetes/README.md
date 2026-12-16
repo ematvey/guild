@@ -1,9 +1,10 @@
 # Guild on Kubernetes
 
-The chart in `guild` deploys the Go Guild server (`server/`), its network
-policies, optional S3-compatible object storage (`guild-objects` via RustFS),
-an optional Guild Gateway pod set, Restate hosted execution, and a Substrate
-`WorkerPool` for sandboxes.
+The chart in `guild` deploys the Go Guild server (`server/`), a stateless
+memory-only Core NATS real-time bus (`guild-nats`), network policies, optional
+S3-compatible object storage (`guild-objects` via RustFS), an optional Guild
+Gateway pod set, Restate hosted execution, and a Substrate `WorkerPool` for
+sandboxes.
 Provision PostgreSQL (Guild's sole database), Keycloak OIDC, and optional
 Substrate services (`ate-system`) in the installation before deploying Guild.
 Use separate databases and buckets for each installation.
@@ -53,6 +54,26 @@ for the hosted tool approval judge in `approve_for_me` mode. Set
 `telemetry.captureContent` to control payload capture on both `guild` and
 `guild-worker`.
 
+Set `guild.replicas` (default `1`) to scale the Guild server horizontally with
+a `RollingUpdate` rollout strategy.
+
+### Core NATS
+
+Guild uses stateless, memory-only Core NATS (no JetStream, no PVCs) as its
+real-time bus (`GUILD_NATS_URL`) for change notifications (`guild.notify.*`),
+live streaming and on-demand snapshots (`guild.live.*`), turn cancellation
+(`guild.stop.*`), multi-replica paired-Machine presence and RPC
+(`guild.machine.*`), and WebSocket ticket replay protection
+(`guild.ws.ticket.used`).
+
+| Value | Default | Purpose |
+| --- | --- | --- |
+| `nats.enabled` | `true` | Deploy the in-chart `guild-nats` StatefulSet, headless/client Services, and NetworkPolicy |
+| `nats.image` | `nats:2.11-alpine` | Core NATS container image |
+| `nats.replicas` | `1` | NATS node count (`1` for standalone; `3` forms a full-mesh cluster automatically via `guild-nats-headless` on port `6222`) |
+| `nats.externalUrl` | empty | External Core NATS URL when `nats.enabled=false` (sets `GUILD_NATS_URL` on `guild`, `guild-worker`, and `guild-gateway`) |
+| `nats.resources` | requests `50m/64Mi`, limits `250m/256Mi` | CPU and memory per NATS Pod |
+
 ### Restate hosted execution
 
 Install the [Restate Kubernetes Operator](https://github.com/restatedev/restate-operator)
@@ -76,7 +97,7 @@ name per installation.
 | `restate.storageSize`, `restate.storageClassName` | `10Gi`, empty | Persistent volume size and StorageClass. Empty uses the cluster default. |
 | `restate.retention.{journal,idempotency,workflow}` | `1h` each | Restate defaults for journal, idempotency, and workflow completion retention |
 | `restate.worker.image`, `restate.worker.replicas` | empty, `1` | Worker image and replicas per active revision |
-| `restate.worker.port`, `restate.worker.internalPort` | `9080`, `9081` | SDK and private stop ports |
+| `restate.worker.port`, `restate.worker.internalPort` | `9080`, `9081` | SDK port and local healthcheck port |
 | `restate.worker.resources` | requests `250m/256Mi`, limits `2000m/2Gi` | Worker CPU and memory per Pod |
 | `restate.worker.extraEgress` | empty | NetworkPolicy rules for installation-specific services |
 
@@ -165,7 +186,9 @@ revision registers before exercising a hosted Turn. When
 Restate resumes durable invocations from their journals after a worker
 restart. A cold `ChatSession` hydrates active model context from PostgreSQL
 `thread_events`, including the latest compaction anchor. During streaming,
-the worker rebuilds the hub's volatile text prefix on reconnect.
+server replicas fetch the accumulated volatile text and thinking prefix on
+demand via Core NATS Request-Reply (`guild.live.<chat_id>.snapshot`) on
+connect, reconnect, or sequence gap.
 
 Sandbox `Exec` records live on the Actor volume under `/data/.idem/`.
 Replaying an operation with the same key returns the recorded result when it

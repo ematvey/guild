@@ -1,22 +1,24 @@
 package hub
 
 import (
-	"bufio"
-	"crypto/subtle"
+	"context"
 	"encoding/json"
 	"hash/maphash"
-	"io"
-	"mime"
-	"net/http"
 	"slices"
+	"time"
 
+	"github.com/nats-io/nats.go"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/threads"
 )
 
 const (
-	maxClearedWatermarks   = 1024
-	maxSettledTurnsPerChat = 8
+	maxClearedWatermarks       = 1024
+	maxSettledTurnsPerChat     = 8
+	liveSnapshotFetchTimeout   = 150 * time.Millisecond
+	liveSnapshotRequestTimeout = 200 * time.Millisecond
+	liveSubFlushTimeout        = 250 * time.Millisecond
 )
 
 type chatLiveWatermark struct {
@@ -35,10 +37,66 @@ type liveBuffer struct {
 	synced  bool
 }
 
+type chatLiveSub struct {
+	viewers          int
+	sub              *nats.Subscription
+	snapshotInFlight bool
+}
+
 func (h *LiveHub) LiveBuffers(chatID string) threads.LiveBuffers {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.liveBuffers[chatID].LiveBuffers
+}
+
+// LiveBuffersOrFetch returns the local in-memory live buffers for chatID if active,
+// otherwise requests a snapshot over Core NATS from the active turn worker.
+// Idle chats (nats.ErrNoResponders) return empty immediately.
+func (h *LiveHub) LiveBuffersOrFetch(ctx context.Context, chatID string) threads.LiveBuffers {
+	if chatID == "" {
+		return threads.LiveBuffers{}
+	}
+	h.mu.RLock()
+	buf := h.liveBuffers[chatID]
+	b := h.bus
+	subEntry := h.chatLiveSubs[chatID]
+	hasSub := subEntry != nil && subEntry.sub != nil
+	h.mu.RUnlock()
+	if b == nil || (buf.turnID != "" && hasSub) {
+		return buf.LiveBuffers
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, liveSnapshotFetchTimeout)
+	defer cancel()
+	msg, err := b.Request(reqCtx, bus.LiveSnapshotSubject(chatID), nil)
+	if err != nil || msg == nil || len(msg.Data) == 0 {
+		return h.LiveBuffers(chatID)
+	}
+	var snap agentloop.LiveChunk
+	if json.Unmarshal(msg.Data, &snap) != nil || snap.ChatID == "" || snap.TurnID == "" {
+		return h.LiveBuffers(chatID)
+	}
+	if snap.Kind == "" {
+		snap.Kind = agentloop.LiveSnapshot
+	}
+	h.mu.RLock()
+	stillSub := h.chatLiveSubs[chatID] != nil && h.chatLiveSubs[chatID].sub != nil
+	stale := h.isChunkStaleLocked(chatID, snap)
+	h.mu.RUnlock()
+	if stale {
+		return threads.LiveBuffers{}
+	}
+	if stillSub {
+		h.applyLiveChunk(snap, false)
+		return h.LiveBuffers(chatID)
+	}
+	return threads.LiveBuffers{
+		Text:     snap.Content,
+		Thinking: snap.Thinking,
+		Phase:    snap.Phase,
+	}
 }
 
 func (h *LiveHub) setWatermarkLocked(chatID string, wm chatLiveWatermark) {
@@ -109,8 +167,9 @@ func (h *LiveHub) isChunkStaleLocked(chat string, chunk agentloop.LiveChunk) boo
 func (h *LiveHub) clearLiveBuffers(chatID string) {
 	h.mu.Lock()
 	delete(h.liveBuffers, chatID)
-	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	unsubs := h.publishLiveLocked(chatID, agentloop.LiveChunk{})
 	h.mu.Unlock()
+	unsubscribeAll(unsubs)
 }
 
 func (h *LiveHub) clearLiveBuffersForStep(chatID, turnID string, step int, isToolResult bool) {
@@ -138,8 +197,9 @@ func (h *LiveHub) clearLiveBuffersForStep(chatID, turnID string, step int, isToo
 			delete(h.liveBuffers, chatID)
 		}
 	}
-	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	unsubs := h.publishLiveLocked(chatID, agentloop.LiveChunk{})
 	h.mu.Unlock()
+	unsubscribeAll(unsubs)
 }
 
 func (h *LiveHub) clearLiveBuffersForTurn(chatID, turnID string) {
@@ -152,8 +212,9 @@ func (h *LiveHub) clearLiveBuffersForTurn(chatID, turnID string) {
 			delete(h.liveBuffers, chatID)
 		}
 	}
-	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	unsubs := h.publishLiveLocked(chatID, agentloop.LiveChunk{})
 	h.mu.Unlock()
+	unsubscribeAll(unsubs)
 }
 
 func (h *LiveHub) clearLiveBuffersIdle(chatID string) {
@@ -164,11 +225,16 @@ func (h *LiveHub) clearLiveBuffersIdle(chatID string) {
 		}
 		delete(h.liveBuffers, chatID)
 	}
-	h.publishLiveLocked(chatID, agentloop.LiveChunk{})
+	unsubs := h.publishLiveLocked(chatID, agentloop.LiveChunk{})
 	h.mu.Unlock()
+	unsubscribeAll(unsubs)
 }
 
 func (h *LiveHub) ApplyLiveChunk(chunk agentloop.LiveChunk) (needSnapshot bool) {
+	return h.applyLiveChunk(chunk, true)
+}
+
+func (h *LiveHub) applyLiveChunk(chunk agentloop.LiveChunk, emitCallbacks bool) (needSnapshot bool) {
 	chat, turn := chunk.ChatID, chunk.TurnID
 	// Keep delivery ordered for a chat while other chats can ingest frames.
 	order := &h.liveApplyMu[maphash.String(h.liveHash, chat)%uint64(len(h.liveApplyMu))]
@@ -240,8 +306,16 @@ func (h *LiveHub) ApplyLiveChunk(chunk agentloop.LiveChunk) (needSnapshot bool) 
 			h.liveBuffers[chat] = buffer
 		}
 	}
-	h.publishLiveLocked(chat, chunk)
+	var unsubs []*nats.Subscription
+	if emitCallbacks {
+		unsubs = h.publishLiveLocked(chat, chunk)
+	}
 	h.mu.Unlock()
+	unsubscribeAll(unsubs)
+
+	if !emitCallbacks {
+		return false
+	}
 
 	switch kind {
 	case agentloop.LiveReset, agentloop.LiveSnapshot:
@@ -264,7 +338,19 @@ func (h *LiveHub) ApplyLiveChunk(chunk agentloop.LiveChunk) (needSnapshot bool) 
 // chunk signals a durable change. Slow subscribers reconnect to replay it.
 func (h *LiveHub) SubscribeLive(chat string) (agentloop.LiveChunk, <-chan agentloop.LiveChunk, func()) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	needSub := h.addChatViewerLocked(chat)
+	hasBuf := h.liveBuffers[chat].turnID != ""
+	hasBus := h.bus != nil
+	h.mu.Unlock()
+
+	if needSub {
+		h.ensureChatLiveSub(chat)
+	}
+	if hasBus && !hasBuf && chat != "" {
+		_ = h.LiveBuffersOrFetch(context.Background(), chat)
+	}
+
+	h.mu.Lock()
 	buffer := h.liveBuffers[chat]
 	snapshot := agentloop.LiveChunk{ChatID: chat, TurnID: buffer.turnID, Step: buffer.step,
 		Kind: agentloop.LiveSnapshot, Seq: buffer.lastSeq, Content: buffer.Text,
@@ -274,91 +360,213 @@ func (h *LiveHub) SubscribeLive(chat string) (agentloop.LiveChunk, <-chan agentl
 		h.liveSubscribers[chat] = make(map[chan agentloop.LiveChunk]struct{})
 	}
 	h.liveSubscribers[chat][ch] = struct{}{}
+	h.mu.Unlock()
+
 	return snapshot, ch, func() {
 		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.removeLiveSubscriberLocked(chat, ch)
+		unsub := h.removeLiveSubscriberLocked(chat, ch)
+		h.mu.Unlock()
+		if unsub != nil {
+			_ = unsub.Unsubscribe()
+		}
 	}
 }
 
-func (h *LiveHub) removeLiveSubscriberLocked(chat string, ch chan agentloop.LiveChunk) {
+func (h *LiveHub) removeLiveSubscriberLocked(chat string, ch chan agentloop.LiveChunk) *nats.Subscription {
 	if _, ok := h.liveSubscribers[chat][ch]; ok {
 		close(ch)
 		delete(h.liveSubscribers[chat], ch)
 		if len(h.liveSubscribers[chat]) == 0 {
 			delete(h.liveSubscribers, chat)
 		}
+		return h.removeChatViewerLocked(chat)
 	}
+	return nil
 }
 
 func (h *LiveHub) notifyLiveReconnect() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	var unsubs []*nats.Subscription
 	for chat := range h.liveSubscribers {
-		h.publishLiveLocked(chat, agentloop.LiveChunk{})
+		unsubs = append(unsubs, h.publishLiveLocked(chat, agentloop.LiveChunk{})...)
 	}
+	h.mu.Unlock()
+	unsubscribeAll(unsubs)
 }
 
-func (h *LiveHub) publishLiveLocked(chat string, chunk agentloop.LiveChunk) {
+func (h *LiveHub) publishLiveLocked(chat string, chunk agentloop.LiveChunk) []*nats.Subscription {
+	var unsubs []*nats.Subscription
 	for ch := range h.liveSubscribers[chat] {
 		select {
 		case ch <- chunk:
 		default:
-			h.removeLiveSubscriberLocked(chat, ch)
+			if sub := h.removeLiveSubscriberLocked(chat, ch); sub != nil {
+				unsubs = append(unsubs, sub)
+			}
 		}
 	}
+	return unsubs
 }
 
 func (h *LiveHub) notifyLiveCommit(chat string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.publishLiveLocked(chat, agentloop.LiveChunk{})
+	unsubs := h.publishLiveLocked(chat, agentloop.LiveChunk{})
+	h.mu.Unlock()
+	unsubscribeAll(unsubs)
 }
 
-func (h *LiveHub) LiveIngestHandler(internalKey string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		if internalKey == "" || subtle.ConstantTimeCompare([]byte(internalKey), []byte(r.Header.Get("X-Guild-Internal-Key"))) != 1 {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		const maxFrame = 4 << 20
-		ack := func(chunk agentloop.LiveChunk) error {
-			return json.NewEncoder(w).Encode(struct {
-				NeedSnapshot bool `json:"need_snapshot"`
-			}{h.ApplyLiveChunk(chunk)})
-		}
-		contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if contentType == "application/x-ndjson" {
-			controller := http.NewResponseController(w)
-			if r.ProtoMajor == 1 && controller.EnableFullDuplex() != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-ndjson")
-			scanner := bufio.NewScanner(r.Body)
-			scanner.Buffer(make([]byte, 4096), maxFrame)
-			for scanner.Scan() {
-				var chunk agentloop.LiveChunk
-				if json.Unmarshal(scanner.Bytes(), &chunk) != nil || chunk.ChatID == "" || chunk.TurnID == "" {
-					break
-				}
-				if ack(chunk) != nil || controller.Flush() != nil {
-					return
-				}
-			}
-			return
-		}
+func (h *LiveHub) addChatViewerLocked(chatID string) bool {
+	if chatID == "" {
+		return false
+	}
+	if h.chatLiveSubs == nil {
+		h.chatLiveSubs = make(map[string]*chatLiveSub)
+	}
+	entry := h.chatLiveSubs[chatID]
+	if entry == nil {
+		entry = &chatLiveSub{viewers: 1}
+		h.chatLiveSubs[chatID] = entry
+		return h.bus != nil
+	}
+	entry.viewers++
+	return entry.sub == nil && h.bus != nil
+}
+
+func (h *LiveHub) removeChatViewerLocked(chatID string) *nats.Subscription {
+	if chatID == "" || h.chatLiveSubs == nil {
+		return nil
+	}
+	entry := h.chatLiveSubs[chatID]
+	if entry == nil {
+		return nil
+	}
+	entry.viewers--
+	if entry.viewers > 0 {
+		return nil
+	}
+	sub := entry.sub
+	delete(h.chatLiveSubs, chatID)
+	if h.bus != nil {
+		delete(h.liveBuffers, chatID)
+	}
+	return sub
+}
+
+func (h *LiveHub) ensureChatLiveSub(chatID string) {
+	if chatID == "" {
+		return
+	}
+	h.mu.RLock()
+	b := h.bus
+	entry := h.chatLiveSubs[chatID]
+	need := b != nil && entry != nil && entry.viewers > 0 && entry.sub == nil
+	h.mu.RUnlock()
+	if !need {
+		return
+	}
+
+	sub, err := b.Subscribe(bus.LiveSubject(chatID), func(msg *nats.Msg) {
 		var chunk agentloop.LiveChunk
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFrame))
-		if decoder.Decode(&chunk) != nil || chunk.ChatID == "" || chunk.TurnID == "" || decoder.Decode(new(any)) != io.EOF {
-			w.WriteHeader(http.StatusBadRequest)
+		if json.Unmarshal(msg.Data, &chunk) != nil || chunk.ChatID == "" || chunk.TurnID == "" {
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = ack(chunk)
+		if h.ApplyLiveChunk(chunk) {
+			h.requestLiveSnapshot(chatID)
+		}
 	})
+	if err != nil {
+		return
+	}
+
+	h.mu.Lock()
+	cur := h.chatLiveSubs[chatID]
+	if h.bus != b || cur == nil || cur.viewers <= 0 || cur.sub != nil {
+		h.mu.Unlock()
+		_ = sub.Unsubscribe()
+		return
+	}
+	cur.sub = sub
+	h.mu.Unlock()
+
+	flushCtx, cancel := context.WithTimeout(context.Background(), liveSubFlushTimeout)
+	_ = b.Flush(flushCtx)
+	cancel()
+}
+
+func (h *LiveHub) requestLiveSnapshot(chatID string) {
+	if chatID == "" {
+		return
+	}
+	h.mu.Lock()
+	b := h.bus
+	entry := h.chatLiveSubs[chatID]
+	if b == nil || entry == nil || entry.snapshotInFlight {
+		h.mu.Unlock()
+		return
+	}
+	entry.snapshotInFlight = true
+	h.mu.Unlock()
+
+	go func() {
+		defer func() {
+			h.mu.Lock()
+			if e := h.chatLiveSubs[chatID]; e != nil {
+				e.snapshotInFlight = false
+			}
+			h.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), liveSnapshotRequestTimeout)
+		defer cancel()
+		msg, err := b.Request(ctx, bus.LiveSnapshotSubject(chatID), nil)
+		if err != nil || msg == nil || len(msg.Data) == 0 {
+			return
+		}
+		var snap agentloop.LiveChunk
+		if json.Unmarshal(msg.Data, &snap) != nil || snap.ChatID == "" || snap.TurnID == "" {
+			return
+		}
+		if snap.Kind == "" {
+			snap.Kind = agentloop.LiveSnapshot
+		}
+		h.ApplyLiveChunk(snap)
+	}()
+}
+
+func (h *LiveHub) syncMemberView(connID string, sink *SocketSink) {
+	if sink == nil || connID == "" {
+		return
+	}
+	h.mu.Lock()
+	prevChatID, ok := h.memberViews[connID]
+	if !ok {
+		h.mu.Unlock()
+		return
+	}
+	curChatID, viewSet := sink.CurrentView()
+	if !viewSet {
+		curChatID = ""
+	}
+	if prevChatID == curChatID {
+		h.mu.Unlock()
+		return
+	}
+	h.memberViews[connID] = curChatID
+	unsub := h.removeChatViewerLocked(prevChatID)
+	needSub := h.addChatViewerLocked(curChatID)
+	h.mu.Unlock()
+
+	if unsub != nil {
+		_ = unsub.Unsubscribe()
+	}
+	if needSub {
+		h.ensureChatLiveSub(curChatID)
+	}
+}
+
+func unsubscribeAll(subs []*nats.Subscription) {
+	for _, sub := range subs {
+		if sub != nil {
+			_ = sub.Unsubscribe()
+		}
+	}
 }

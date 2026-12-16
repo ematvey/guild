@@ -217,7 +217,7 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 	}
 	if err != nil {
 		result.Status, result.Error = "failed", err.Error()
-		if e := restate.AsTerminalError(err); e != nil && (e.Code() == 409 || e.Code() == 499) {
+		if e := restate.AsTerminalError(err); e != nil && e.Code() == 499 {
 			result.Status = "cancelled"
 		}
 	}
@@ -513,8 +513,8 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	return restate.Run(ctx, func(rc restate.RunContext) (modelStep, error) {
 		bounded, cancel := context.WithTimeout(rc, 5*time.Minute)
 		defer cancel()
-		batch, flush := newStepPublisher(w.deps.Live)
-		defer flush(bounded)
+		batch, flush := newStepPublisher(w.deps.Live, in.ChatID, in.MessageID, step)
+		defer flush()
 		var stop <-chan struct{}
 		if w.deps.Stops != nil {
 			ch, release := w.deps.Stops.Watch(in.MessageID)
@@ -596,7 +596,7 @@ func waitInteraction[T any](ctx restate.WorkflowContext, future restate.Future, 
 		return zero, err
 	}
 	if winner == stop {
-		return zero, badRequest("turn cancelled", 409)
+		return zero, badRequest("turn cancelled", 499)
 	}
 	if winner == timer {
 		return zero, badRequest("interaction timed out", 408)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/s3"
@@ -62,14 +63,16 @@ func seedSkillsFixture(t *testing.T, pool *pgxpool.Pool) skillsFixture {
 }
 
 func TestSkillsCRUDRegistryBundleAnalyticsAndTurnDiscovery(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	fx := seedSkillsFixture(t, pool)
 
-	hub := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	hub := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(hub.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()

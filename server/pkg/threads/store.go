@@ -312,7 +312,15 @@ func (s *Store) UpdateChat(ctx context.Context, orgID, chatID string, user *auth
 		if archived != nil {
 			parts = append(parts, "archived")
 		}
-		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, parts)
+		if err := notifyWorkspaceTx(ctx, tx, orgID, user.ID, parts); err != nil {
+			return err
+		}
+		if titleSet || archived != nil {
+			if err := notifyChatMetadataTx(ctx, tx, orgID, chatID, titleSet, archived != nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -344,6 +352,9 @@ func (s *Store) SetGeneratedTitle(ctx context.Context, orgID, chatID, title stri
 		updated = true
 		_, _ = tx.Exec(ctx, `UPDATE agent_threads SET title = $2 WHERE chat_id = $1 AND NOT title_locked`, chatID, title)
 		if err := notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"}); err != nil {
+			return err
+		}
+		if err := notifyChatMetadataTx(ctx, tx, orgID, chatID, true, false); err != nil {
 			return err
 		}
 		return db.Notify(ctx, tx, "guild_chats", chatID)
@@ -500,13 +511,33 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 		allChatIDs := make([]string, 0, 1+len(descendants))
 		allChatIDs = append(allChatIDs, chatID)
 		allChatIDs = append(allChatIDs, descendants...)
-		if _, err := tx.Exec(ctx,
+		type cancelledAgentRun struct {
+			runID     string
+			agentID   string
+			routineID string
+		}
+		var cancelledRuns []cancelledAgentRun
+		runRows, err := tx.Query(ctx,
 			`UPDATE agent_runs
 			 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
 			 WHERE (chat_id = ANY($1::uuid[]) OR (cardinality($2::uuid[]) > 0 AND thread_id = ANY($2::uuid[])))
-			   AND status IN ('queued', 'running')`,
+			   AND status IN ('queued', 'running')
+			 RETURNING id::text, COALESCE(agent_id::text, ''), COALESCE(routine_id::text, '')`,
 			allChatIDs, threadIDs,
-		); err != nil {
+		)
+		if err != nil {
+			return err
+		}
+		for runRows.Next() {
+			var cr cancelledAgentRun
+			if err := runRows.Scan(&cr.runID, &cr.agentID, &cr.routineID); err != nil {
+				runRows.Close()
+				return err
+			}
+			cancelledRuns = append(cancelledRuns, cr)
+		}
+		runRows.Close()
+		if err := runRows.Err(); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
@@ -584,8 +615,28 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 				return err
 			}
 		}
-		if len(threadIDs) > 0 || len(descendants) > 0 {
-			if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
+		for _, cr := range cancelledRuns {
+			runPayload, _ := json.Marshal(map[string]any{
+				"org_id":   orgID,
+				"agent_id": nullableJSONString(cr.agentID),
+				"run_id":   cr.runID,
+			})
+			if err := db.Notify(ctx, tx, "guild_agent_runs", string(runPayload)); err != nil {
+				return err
+			}
+			if cr.routineID != "" {
+				rtPayload, _ := json.Marshal(map[string]any{
+					"org_id":     orgID,
+					"agent_id":   nullableJSONString(cr.agentID),
+					"routine_id": cr.routineID,
+				})
+				if err := db.Notify(ctx, tx, "guild_agent_routines", string(rtPayload)); err != nil {
+					return err
+				}
+			}
+		}
+		for _, cid := range allChatIDs {
+			if err := notifyChatMetadataTx(ctx, tx, orgID, cid, false, true); err != nil {
 				return err
 			}
 		}
@@ -1985,4 +2036,141 @@ func notifyContextUsageTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID 
 		return err
 	}
 	return db.Notify(ctx, tx, "guild_compaction", chatID)
+}
+
+func nullableJSONString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func notifyChatMetadataTx(ctx context.Context, tx pgx.Tx, orgID, chatID string, titleMoved, flagsMoved bool) error {
+	var (
+		threadID      string
+		agentID       string
+		userID        string
+		threadType    string
+		execRole      string
+		parentID      string
+		parentAgentID string
+		parentRole    string
+		internal      bool
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT t.id::text, t.agent_id::text, t.user_id::text, t.type,
+		       COALESCE(t.execution_role, ''), COALESCE(t.parent_thread_id::text, ''),
+		       COALESCE(p.agent_id::text, ''), COALESCE(p.execution_role, ''),
+		       COALESCE(c.internal, false)
+		FROM agent_threads t
+		JOIN chats c ON c.id = t.chat_id
+		LEFT JOIN agent_threads p ON p.id = t.parent_thread_id
+		WHERE t.chat_id = $1::uuid
+		LIMIT 1
+	`, chatID).Scan(&threadID, &agentID, &userID, &threadType, &execRole, &parentID, &parentAgentID, &parentRole, &internal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_activity_conversation", chatID)
+	}
+	if err != nil {
+		return err
+	}
+
+	if !internal && (threadType == "user" || parentRole == "coordinator") {
+		if flagsMoved || titleMoved {
+			atPayload, _ := json.Marshal(map[string]string{
+				"org_id":   orgID,
+				"user_id":  userID,
+				"agent_id": agentID,
+			})
+			if err := db.Notify(ctx, tx, "guild_agent_threads", string(atPayload)); err != nil {
+				return err
+			}
+			if parentRole == "coordinator" && parentAgentID != "" && parentAgentID != agentID {
+				parentPayload, _ := json.Marshal(map[string]string{
+					"org_id":   orgID,
+					"user_id":  userID,
+					"agent_id": parentAgentID,
+				})
+				if err := db.Notify(ctx, tx, "guild_agent_threads", string(parentPayload)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	treeChats := []string{chatID}
+	if titleMoved {
+		rows, qerr := tx.Query(ctx, `
+			WITH RECURSIVE up AS (
+				SELECT id, parent_thread_id, chat_id FROM agent_threads WHERE id = $1::uuid
+				UNION ALL
+				SELECT t.id, t.parent_thread_id, t.chat_id
+				FROM agent_threads t JOIN up ON t.id = up.parent_thread_id
+			)
+			SELECT DISTINCT chat_id::text FROM (
+				SELECT chat_id FROM up
+				UNION
+				SELECT chat_id FROM agent_threads WHERE parent_thread_id = $1::uuid
+				UNION
+				SELECT chat_id FROM agent_threads WHERE origin_thread_id = $1::uuid
+			) c
+			WHERE chat_id <> $2::uuid
+		`, threadID, chatID)
+		if qerr != nil {
+			return qerr
+		}
+		for rows.Next() {
+			var cid string
+			if err := rows.Scan(&cid); err != nil {
+				rows.Close()
+				return err
+			}
+			treeChats = append(treeChats, cid)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	for _, cid := range treeChats {
+		if err := db.Notify(ctx, tx, "guild_subagent_tree", cid); err != nil {
+			return err
+		}
+	}
+
+	activityChats := []string{chatID}
+	actRows, qerr := tx.Query(ctx, `
+		SELECT DISTINCT chat_id::text
+		FROM agent_threads
+		WHERE chat_id <> $1::uuid
+		  AND (
+		    ($2 <> '' AND id = $2::uuid)
+		    OR parent_thread_id = $3::uuid
+		    OR ($4 IN ('coordinator', 'reflection') AND agent_id = $5::uuid)
+		  )
+	`, chatID, parentID, threadID, execRole, agentID)
+	if qerr != nil {
+		return qerr
+	}
+	for actRows.Next() {
+		var cid string
+		if err := actRows.Scan(&cid); err != nil {
+			actRows.Close()
+			return err
+		}
+		activityChats = append(activityChats, cid)
+	}
+	actRows.Close()
+	if err := actRows.Err(); err != nil {
+		return err
+	}
+	for _, cid := range activityChats {
+		if err := db.Notify(ctx, tx, "guild_activity_conversation", cid); err != nil {
+			return err
+		}
+	}
+	return nil
 }

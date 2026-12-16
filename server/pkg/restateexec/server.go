@@ -27,10 +27,9 @@ func NewRestateServer(deps Deps, cfg Config) *restateserver.Restate {
 		Bind(restate.Reflect(&RoutineRunWorkflow{deps, cfg}, workflows...))
 }
 
-func InternalHandler(stops *StopRegistry, key string) http.Handler {
+func InternalHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.Handle("/internal/turn-stop", stops.Handler(key))
 	return mux
 }
 

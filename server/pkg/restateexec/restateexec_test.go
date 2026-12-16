@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/restatedev/sdk-go"
 	"github.com/restatedev/sdk-go/ingress"
 	restatetest "github.com/restatedev/sdk-go/testing"
@@ -26,6 +27,8 @@ import (
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/bus"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
@@ -279,7 +282,11 @@ func TestAlwaysReplay(t *testing.T) {
 	}))
 	t.Cleanup(hookServer.Close)
 	store.hookURL = hookServer.URL
+	natsBus, _ := bustest.Start(t)
 	stops := NewStopRegistry()
+	stopSub, err := SubscribeTurnStops(natsBus, stops)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stopSub.Unsubscribe() })
 	mock := subtest.NewMockManager()
 	t.Cleanup(func() { require.NoError(t, mock.Close()) })
 	require.NoError(t, mock.EnsureAtespace(t.Context(), "sandbox-test"))
@@ -485,7 +492,7 @@ func TestAlwaysReplay(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(func() { close(finishGateway); gateway.Close() })
-	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, StopPublisher: NewNATSStopPublisher(natsBus), Live: NewNATSLivePublisher(natsBus), Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
 		Config{MaxSteps: 8, StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
@@ -942,66 +949,177 @@ func TestAlwaysReplay(t *testing.T) {
 }
 
 func TestLiveSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	workerBus, natsURL := bustest.Start(t)
+	serverBus, err := bus.Connect(ctx, natsURL, nil)
+	require.NoError(t, err)
+	t.Cleanup(serverBus.Close)
+
 	var mu sync.Mutex
 	var frames []agentloop.LiveChunk
-	var streams int
-	downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Guild-Internal-Key") != "fixture-key" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		mu.Lock()
-		streams++
-		stream := streams
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		decoder, encoder := json.NewDecoder(r.Body), json.NewEncoder(w)
-		for {
-			var chunk agentloop.LiveChunk
-			if decoder.Decode(&chunk) != nil {
-				return
-			}
+	liveSub, err := serverBus.Subscribe(bus.LiveSubject("thread"), func(msg *nats.Msg) {
+		var chunk agentloop.LiveChunk
+		if json.Unmarshal(msg.Data, &chunk) == nil {
 			mu.Lock()
 			frames = append(frames, chunk)
 			mu.Unlock()
-			if stream == 1 && chunk.Kind == agentloop.LiveDelta {
-				return
-			}
-			if encoder.Encode(liveAck{NeedSnapshot: chunk.Kind == agentloop.LiveDelta}) != nil {
-				return
-			}
-			w.(http.Flusher).Flush()
 		}
-	}))
-	defer downstream.Close()
-	batch, closeStep := newStepPublisher(&HTTPLivePublisher{URL: downstream.URL, InternalKey: "fixture-key"})
-	ctx := t.Context()
-	defer closeStep(ctx)
-	require.NoError(t, batch.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveReset, ChatID: "thread", TurnID: "turn", Step: 1}))
-	require.NoError(t, batch.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveDelta, ChatID: "thread", TurnID: "turn", Step: 1, Content: "first "}))
-	_ = batch.Flush(ctx) // The first downstream stream drops the delta before acknowledging it.
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(frames) >= 3 && frames[len(frames)-1].Kind == agentloop.LiveSnapshot && frames[len(frames)-1].Content == "first "
-	}, 5*time.Second, 10*time.Millisecond)
-	require.NoError(t, batch.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveDelta, ChatID: "thread", TurnID: "turn", Step: 1, Content: "second"}))
-	require.NoError(t, batch.Flush(ctx))
-	require.Eventually(t, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(frames) >= 5 && frames[len(frames)-1].Kind == agentloop.LiveSnapshot && frames[len(frames)-1].Content == "first second"
-	}, 5*time.Second, 10*time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	require.Equal(t, 2, streams)
-	for i := 1; i < len(frames); i++ {
-		require.Greater(t, frames[i].Seq, frames[i-1].Seq)
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = liveSub.Unsubscribe() })
+	require.NoError(t, serverBus.Flush(ctx))
+
+	// Nil-safe publisher must not panic or error.
+	var nilPub *NATSLivePublisher
+	require.NoError(t, nilPub.Publish(ctx, agentloop.LiveChunk{ChatID: "thread", Kind: agentloop.LivePhase, Phase: "working"}))
+	require.NoError(t, NewNATSLivePublisher(nil).Publish(ctx, agentloop.LiveChunk{ChatID: "thread", Kind: agentloop.LivePhase, Phase: "working"}))
+
+	pub := NewNATSLivePublisher(workerBus)
+	stepPub, closeStep := pub.NewStepPublisher("thread", "turn-1", 2)
+	defer closeStep()
+
+	requestSnapshot := func() agentloop.LiveChunk {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		reply, err := serverBus.Request(reqCtx, bus.LiveSnapshotSubject("thread"), nil)
+		require.NoError(t, err)
+		var snap agentloop.LiveChunk
+		require.NoError(t, json.Unmarshal(reply.Data, &snap))
+		return snap
 	}
+
+	// Snapshot before any delta carries the seeded chat/turn/step metadata.
+	initial := requestSnapshot()
+	require.Equal(t, agentloop.LiveSnapshot, initial.Kind)
+	require.Equal(t, "thread", initial.ChatID)
+	require.Equal(t, "turn-1", initial.TurnID)
+	require.Equal(t, 2, initial.Step)
+	require.Zero(t, initial.Seq)
+	require.Empty(t, initial.Content)
+	require.Empty(t, initial.Thinking)
+
+	require.NoError(t, stepPub.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveReset, ChatID: "thread", TurnID: "turn-1", Step: 2}))
+	require.NoError(t, stepPub.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LivePhase, ChatID: "thread", TurnID: "turn-1", Step: 2, Phase: "working"}))
+	require.NoError(t, stepPub.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveThinkingDelta, ChatID: "thread", TurnID: "turn-1", Step: 2, Thinking: "plan"}))
+	require.NoError(t, stepPub.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveDelta, ChatID: "thread", TurnID: "turn-1", Step: 2, Content: "first "}))
+
+	// Snapshot request while deltas are buffered returns exact accumulated+pending state.
+	snap := requestSnapshot()
+	require.Equal(t, agentloop.LiveSnapshot, snap.Kind)
+	require.Equal(t, "thread", snap.ChatID)
+	require.Equal(t, "turn-1", snap.TurnID)
+	require.Equal(t, 2, snap.Step)
+	require.Equal(t, "working", snap.Phase)
+	require.Equal(t, "plan", snap.Thinking)
+	require.Equal(t, "first ", snap.Content)
+	require.Equal(t, uint64(4), snap.Seq)
+
+	// Publish additional delta and close the step; verify final delta arrives without duplicating "first ".
+	require.NoError(t, stepPub.Publish(ctx, agentloop.LiveChunk{Kind: agentloop.LiveDelta, ChatID: "thread", TurnID: "turn-1", Step: 2, Content: "second"}))
+	closeStep()
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(frames) >= 5 && frames[len(frames)-1].Content == "second"
+	}, 2*time.Second, 10*time.Millisecond)
+
+	mu.Lock()
+	got := slices.Clone(frames)
+	mu.Unlock()
+	require.Len(t, got, 5)
+	var assembled strings.Builder
+	for i, f := range got {
+		if i > 0 {
+			require.Greater(t, f.Seq, got[i-1].Seq)
+		}
+		if f.Kind == agentloop.LiveDelta {
+			assembled.WriteString(f.Content)
+		}
+	}
+	require.Equal(t, "first second", assembled.String())
+
+	// Once closed, snapshot request returns nats.ErrNoResponders.
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, err = serverBus.Request(reqCtx, bus.LiveSnapshotSubject("thread"), nil)
+	require.ErrorIs(t, err, nats.ErrNoResponders)
+
+	// Direct Publish (e.g., tool lifecycle) delivers on bus.LiveSubject.
+	require.NoError(t, pub.Publish(ctx, agentloop.LiveChunk{ChatID: "thread", TurnID: "turn-1", Step: 2, Kind: agentloop.LiveToolStarted, ToolName: "lookup"}))
+	require.NoError(t, workerBus.Flush(ctx))
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.ContainsFunc(frames, func(c agentloop.LiveChunk) bool {
+			return c.Kind == agentloop.LiveToolStarted && c.ToolName == "lookup"
+		})
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestCrossWorkerNATSTurnStop(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	workerBusA, natsURL := bustest.Start(t)
+	workerBusB, err := bus.Connect(ctx, natsURL, nil)
+	require.NoError(t, err)
+	t.Cleanup(workerBusB.Close)
+
+	stopsA := NewStopRegistry()
+	sub, err := SubscribeTurnStops(workerBusA, stopsA)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+
+	stopPubB := NewNATSStopPublisher(workerBusB)
+
+	// 1. Active watched turn on worker A is cancelled by worker B over Core NATS.
+	watchCh, release := stopsA.Watch("turn-remote-1")
+	defer release()
+	require.NoError(t, stopPubB.Stop(ctx, "turn-remote-1"))
+	require.NoError(t, workerBusB.Flush(ctx))
+	select {
+	case <-watchCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cross-worker NATS turn stop did not cancel watched turn")
+	}
+
+	// 2. Early stop published before Watch is remembered until expiry.
+	require.NoError(t, stopPubB.Stop(ctx, "turn-early"))
+	require.NoError(t, workerBusB.Flush(ctx))
+	require.Eventually(t, func() bool {
+		ch, rel := stopsA.Watch("turn-early")
+		defer rel()
+		select {
+		case <-ch:
+			return true
+		default:
+			return false
+		}
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// 3. Empty payload falls back to the subject suffix after "guild.stop.".
+	fallbackCh, relFallback := stopsA.Watch("turn-subject-fallback")
+	defer relFallback()
+	require.NoError(t, workerBusB.Publish(bus.TurnStopSubject("turn-subject-fallback"), nil))
+	require.NoError(t, workerBusB.Flush(ctx))
+	select {
+	case <-fallbackCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("subject-fallback turn stop did not cancel watched turn")
+	}
+
+	// 4. InternalHandler only serves /healthz; /internal/turn-stop is gone.
+	srv := httptest.NewServer(InternalHandler())
+	defer srv.Close()
+	resp, err := srv.Client().Get(srv.URL + "/healthz")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+	resp, err = srv.Client().Post(srv.URL+"/internal/turn-stop", "application/json", strings.NewReader(`{"turn_id":"x"}`))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	_ = resp.Body.Close()
 }
 
 type templateRecorder struct {

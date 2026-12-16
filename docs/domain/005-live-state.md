@@ -17,7 +17,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with a single-use connect ticket. At most 32 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
+| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with a stateless HMAC-SHA256 signed single-use connect ticket (30 s TTL, single-use enforced across replicas via Core NATS). At most 32 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
 | Frame | One tagged message on a socket | Every tag is declared in `protocol/socket.schema.json` with a fixture. Readers ignore unknown tags and fields | A typed contract across Go, Rust, and TypeScript |
 | Sync | The bracket in which a client asks for one Thread (or Activity view) and receives its authoritative view | `sync_begin` … `sync_done`. Holds back deferred frames until the bracket closes | A first view consistent with what follows it |
 | Shown Thread | The Thread a socket's latest `sync` named | Thread-view frames go only to sockets showing that Thread | A socket gets only what it displays |
@@ -67,26 +67,21 @@ Both go through the Thread's ordered chain so a durable row never overtakes its 
 
 ### From a write to a frame
 
-A write that changes display state notifies a PostgreSQL `LISTEN`/`NOTIFY` channel in the same statement or transaction (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_context_usage`, `guild_projects`, `guild_machines`, `guild_machine_status`, `guild_chats`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_subagent_runs`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`, `guild_member_connections`, `guild_execution_profiles`, `guild_admin_integrations`, `guild_admin_llm_config`, `guild_admin_identity`). Usage and Run commits in PostgreSQL raise `guild_activity_list` directly. One dedicated `pgx` listener (`NotifyHub`) receives notifications and fans them out into authorized frames.
+A write that changes display state publishes a notification on the Core NATS real-time bus (`guild.notify.<channel>`, subscribed via `guild.notify.>`) after committing to PostgreSQL (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_context_usage`, `guild_projects`, `guild_machines`, `guild_machine_status`, `guild_chats`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_subagent_runs`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`, `guild_member_connections`, `guild_execution_profiles`, `guild_admin_integrations`, `guild_admin_llm_config`, `guild_admin_identity`). Usage and Run commits publish `guild.notify.guild_activity_list`. Every `guild-server` replica subscribes to Core NATS (`server/pkg/bus`) and fans notifications out into authorized frames for its connected sockets.
 
-Two facts do not travel through PostgreSQL:
+Volatile real-time traffic rides dedicated Core NATS subjects without touching PostgreSQL:
 
-- **Machine presence** lives in the server's socket registry and raises `machine_status` directly.
-- **Live frames** travel from `guild-worker` through `LivePublisher` to
-  `guild-server` at `POST /internal/live-frame`. The server's `pkg/hub`
-  owns in-memory `liveBuffers` and fans out frames to authorized sockets.
-  On stream reconnect, the publisher sends a `snapshot` with the full
-  accumulated text and thinking prefix before continuing with deltas. The
-  hub also requests a snapshot if it sees a sequence gap. A snapshot
-  replaces the displayed prefix, and a committed event or live reset
-  clears the corresponding volatile buffer.
+- **Live streaming (`guild.live.<chat_id>` and `guild.live.<chat_id>.snapshot`):** `guild-worker` publishes streaming `StreamEvent` deltas directly to `guild.live.<chat_id>`. Each `guild-server` replica holding sockets viewing that Thread subscribes to `guild.live.<chat_id>`, maintains a local volatile buffer, and fans out `live_frame` messages to authorized sockets. When a client syncs mid-Turn or a replica detects a sequence gap, the server fetches the full accumulated text and thinking prefix on demand via Core NATS Request-Reply (`guild.live.<chat_id>.snapshot`). A snapshot replaces the displayed prefix, and a committed event or live reset clears the corresponding volatile buffer.
+- **Turn stop (`guild.stop.<turn_id>`):** Any `guild-server` replica cancels a running Turn by publishing to `guild.stop.<turn_id>`, reaching whichever `guild-worker` replica executes that Turn.
+- **Machine presence and RPC (`guild.machine.*`):** Paired-Machine online presence broadcasts across `guild-server` replicas on `guild.machine.presence` and reconciles on `guild.machine.presence.sync`. Tool dispatches, cancellations, machine requests, and displacement notices route across replicas over `guild.machine.<machine_id>.dispatch`, `guild.machine.<machine_id>.cancel`, `guild.machine.<machine_id>.req`, and `guild.machine.<machine_id>.displace`.
+- **Connect ticket replay protection (`guild.ws.ticket.used`):** Stateless HMAC-SHA256 signed tickets (30 s TTL) broadcast consumption across replicas on `guild.ws.ticket.used` so every replica enforces single-use.
 
 Bursts are shaped:
 
 - A changed Thread view republishes after one quiet 100 ms tick (300 ms max) and only when changed.
 - Catalog and list pushes coalesce bursts and skip identical frames per socket. A Thread list whose row set and order are unchanged emits single `chat_row` deltas to clients supporting `chat_row`.
 
-When the PostgreSQL listener reconnects, the hub re-pushes workspace, Agent, App, Routine, and Skill state for every connected Member and re-captures every shown Thread.
+When the Core NATS connection reconnects, each server replica re-pushes workspace, Agent, App, Routine, and Skill state for every connected Member, re-captures every shown Thread, and reconciles paired-Machine presence across replicas (`guild.machine.presence.sync`).
 
 ### Blocked and unread Threads
 
@@ -98,13 +93,13 @@ When a Turn ends, the server waits through a short read grace period. If the rea
 
 ## Machines on the socket
 
-A paired Machine connects on `/api/v1/ws` with its machine ID and instance ID. It is online exactly while it holds its slot:
+A paired Machine connects to any `guild-server` replica on `/api/v1/ws` with its machine ID and instance ID. It is online exactly while it holds its cluster-wide singleton slot, coordinated across replicas over Core NATS (`guild.machine.presence`, `guild.machine.presence.sync`, `guild.machine.<machine_id>.displace`):
 
 - A second instance is refused with `displaced`.
-- A reconnect of the same instance replaces its stale slot.
-- Only a first claim or release changes presence and pushes `machine_status`.
+- A reconnect of the same instance replaces its stale slot across replicas.
+- Only a first claim or release changes presence and pushes `machine_status` across replicas holding the Member's sockets.
 
-Skills are pulled over HTTP (`GET /api/v1/skills/sync-payload`) on connect and converged on `skills.sync_v1` `machine_request` frames.
+Tool dispatches, cancellations, and Skill sync (`skills.sync_v1`) requests route from any replica to the replica holding the Machine's socket over `guild.machine.<machine_id>.{dispatch,cancel,req}`. Skills are pulled over HTTP (`GET /api/v1/skills/sync-payload`) on connect and converged on `skills.sync_v1` `machine_request` frames.
 
 ## Addresses
 

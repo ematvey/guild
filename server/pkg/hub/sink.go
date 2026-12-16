@@ -93,6 +93,7 @@ type SocketSink struct {
 	shutdown           bool
 	dead               bool
 	wake               chan struct{}
+	onViewChange       func()
 }
 
 // NewSocketSink creates a SocketSink scoped to optional surface ("", "work", "control").
@@ -117,12 +118,24 @@ func (s *SocketSink) Surface() string {
 	return s.surface
 }
 
+// SetOnViewChange attaches a callback invoked whenever SetView updates the viewed chat.
+func (s *SocketSink) SetOnViewChange(fn func()) {
+	s.mu.Lock()
+	s.onViewChange = fn
+	s.mu.Unlock()
+}
+
 // SetView updates the chat ID this member socket is currently viewing ("" means no chat).
 func (s *SocketSink) SetView(chatID string) {
 	s.mu.Lock()
+	changed := !s.viewSet || s.viewChatID != chatID
 	s.viewSet = true
 	s.viewChatID = chatID
+	cb := s.onViewChange
 	s.mu.Unlock()
+	if changed && cb != nil {
+		cb()
+	}
 }
 
 // MatchesChat reports whether per-chat frames for chatID should be sent to this socket.

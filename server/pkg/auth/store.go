@@ -345,6 +345,9 @@ func upsertFederatedUserTx(ctx context.Context, tx pgx.Tx, in FederatedLoginSync
 		if err != nil {
 			return nil, mapUniqueUserError(err)
 		}
+		if err := notifyMemberProfile(ctx, tx, u.OrgID, u.ID); err != nil {
+			return nil, err
+		}
 		return u, nil
 	}
 
@@ -389,6 +392,9 @@ func upsertFederatedUserTx(ctx context.Context, tx pgx.Tx, in FederatedLoginSync
 			))
 			if err != nil {
 				return nil, mapUniqueUserError(err)
+			}
+			if err := notifyMemberProfile(ctx, tx, u.OrgID, u.ID); err != nil {
+				return nil, err
 			}
 			return u, nil
 		}
@@ -443,6 +449,9 @@ func upsertFederatedUserTx(ctx context.Context, tx pgx.Tx, in FederatedLoginSync
 		if err != nil {
 			return nil, mapUniqueUserError(err)
 		}
+		if err := notifyMemberProfile(ctx, tx, u.OrgID, u.ID); err != nil {
+			return nil, err
+		}
 		return u, nil
 	}
 
@@ -477,6 +486,9 @@ func (s *Store) SyncRoleAndGroups(ctx context.Context, orgID, userID, role strin
 		if _, err := tx.Exec(ctx, "UPDATE users SET role = $2, oidc_roles = $4 WHERE id = $1 AND org_id = $3", userID, role, orgID, oidcRoles); err != nil {
 			return err
 		}
+		if err := notifyMemberProfile(ctx, tx, orgID, userID); err != nil {
+			return err
+		}
 		if hasGroups {
 			if err := syncUserGroupsTx(ctx, tx, orgID, userID, groups); err != nil {
 				return err
@@ -508,38 +520,83 @@ func syncUserGroupsTx(ctx context.Context, tx pgx.Tx, orgID, userID string, grou
 	}
 
 	if len(teamIDs) == 0 {
-		if _, err := tx.Exec(ctx,
+		tag, err := tx.Exec(ctx,
 			`DELETE FROM team_members tm
 			 USING teams t
 			 WHERE tm.team_id = t.id AND t.org_id = $1 AND tm.user_id = $2
 			   AND t.scim_managed = false`,
 			orgID, userID,
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("clear team_members: %w", err)
+		}
+		if tag.RowsAffected() > 0 {
+			return notifyTeamMembers(ctx, tx, orgID)
 		}
 		return nil
 	}
 
-	if _, err := tx.Exec(ctx,
+	changed := false
+	tag, err := tx.Exec(ctx,
 		`DELETE FROM team_members tm
 		 USING teams t
 		 WHERE tm.team_id = t.id AND t.org_id = $1 AND tm.user_id = $2
 		   AND t.scim_managed = false
 		   AND NOT (tm.team_id = ANY($3::uuid[]))`,
 		orgID, userID, teamIDs,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("prune team_members: %w", err)
+	}
+	if tag.RowsAffected() > 0 {
+		changed = true
 	}
 
 	for _, tid := range teamIDs {
-		if _, err := tx.Exec(ctx,
+		insTag, err := tx.Exec(ctx,
 			`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 			tid, userID,
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("add team member: %w", err)
 		}
+		if insTag.RowsAffected() > 0 {
+			changed = true
+		}
+	}
+	if changed {
+		return notifyTeamMembers(ctx, tx, orgID)
 	}
 	return nil
+}
+
+func notifyMemberProfile(ctx context.Context, exec db.Querier, orgID, userID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" || strings.TrimSpace(userID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   []string{"member"},
+	})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, "guild_workspace", string(payload))
+}
+
+func notifyTeamMembers(ctx context.Context, exec db.Querier, orgID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{"org_id": orgID})
+	if err != nil {
+		return err
+	}
+	if err := db.Notify(ctx, exec, "guild_agents", string(payload)); err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, "guild_apps", string(payload))
 }
 
 // GetUser fetches a user by ID.
@@ -868,8 +925,19 @@ func (s *Store) SetApproval(ctx context.Context, userID string, val json.RawMess
 
 // MarkOnboarded marks the user's first-run onboarding as complete.
 func (s *Store) MarkOnboarded(ctx context.Context, userID string) error {
-	_, err := s.pool.Exec(ctx, "UPDATE users SET onboarded_at = now() WHERE id = $1 AND onboarded_at IS NULL", userID)
-	return err
+	var orgID string
+	err := s.pool.QueryRow(ctx,
+		"UPDATE users SET onboarded_at = now() WHERE id = $1 AND onboarded_at IS NULL RETURNING org_id::text",
+		userID,
+	).Scan(&orgID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_ = notifyMemberProfile(ctx, s.pool, orgID, userID)
+	return nil
 }
 
 // CreatePairingToken creates a one-time pairing token for userID.

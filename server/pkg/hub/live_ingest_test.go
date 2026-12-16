@@ -3,9 +3,6 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,29 +42,6 @@ func TestApplyLiveChunkAndCommit(t *testing.T) {
 	chunk.Seq, chunk.Kind, chunk.Content = 2, agentloop.LiveDelta, "new attempt"
 	require.False(t, h.ApplyLiveChunk(chunk))
 	require.Equal(t, "new attempt", h.LiveBuffers("chat").Text)
-}
-
-func TestLiveIngestSingleFrameAcknowledgements(t *testing.T) {
-	h := NewLiveHub()
-	handler := h.LiveIngestHandler("fixture-key")
-	post := func(key, chunk string) *httptest.ResponseRecorder {
-		t.Helper()
-		r := httptest.NewRequest(http.MethodPost, "/internal/live-frame", strings.NewReader(chunk))
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("X-Guild-Internal-Key", key)
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		return w
-	}
-	chunk := `{"chat_id":"chat","turn_id":"turn","step":1,"seq":2,"kind":"delta","content":"tail"}`
-	require.Equal(t, http.StatusUnauthorized, post("wrong-key", chunk).Code)
-	require.Equal(t, http.StatusBadRequest, post("fixture-key", chunk+chunk).Code)
-	response := post("fixture-key", chunk)
-	require.Equal(t, http.StatusOK, response.Code)
-	require.JSONEq(t, `{"need_snapshot":true}`, response.Body.String())
-	response = post("fixture-key", strings.Replace(chunk, "delta", "snapshot", 1))
-	require.Equal(t, http.StatusOK, response.Code)
-	require.JSONEq(t, `{"need_snapshot":false}`, response.Body.String())
 }
 
 func TestLivePhaseDoesNotSuppressSnapshotAfterRestart(t *testing.T) {

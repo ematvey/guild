@@ -31,6 +31,10 @@ const NotifyChannelAdminIntegrations = "guild_admin_integrations"
 // org-level Hosted LLM Gateway providers or model routes change.
 const NotifyChannelAdminLLMConfig = "guild_admin_llm_config"
 
+// NotifyChannelMemberConnections is emitted whenever org integrations, shared connections,
+// or a member's personal OAuth/header connections change.
+const NotifyChannelMemberConnections = "guild_member_connections"
+
 func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, action string) error {
 	if exec == nil || strings.TrimSpace(orgID) == "" {
 		return nil
@@ -44,6 +48,32 @@ func notifyAdminIntegrations(ctx context.Context, exec db.Querier, orgID, slug, 
 		return err
 	}
 	return db.Notify(ctx, exec, NotifyChannelAdminIntegrations, string(payload))
+}
+
+func notifyMemberConnections(ctx context.Context, exec db.Querier, orgID, userID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	fields := map[string]string{"org_id": orgID}
+	if strings.TrimSpace(userID) != "" {
+		fields["user_id"] = userID
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, NotifyChannelMemberConnections, string(payload))
+}
+
+func notifyAgents(ctx context.Context, exec db.Querier, orgID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{"org_id": orgID})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, "guild_agents", string(payload))
 }
 
 func notifyAdminLLMConfig(ctx context.Context, exec db.Querier, orgID, target, action string) error {
@@ -849,13 +879,8 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 	teamJSON, _ := json.Marshal(in.TeamGrants)
 	curJSON, _ := json.Marshal(in.ToolCuration)
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, err = tx.Exec(ctx, `
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
 		INSERT INTO integrations (
 			org_id, name, kind, label, mode, url, enabled, config,
 			oauth_config, audience_mode, audience_ceiling, team_grants,
@@ -893,82 +918,87 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			required_teams = EXCLUDED.required_teams,
 			updated_at = now()
 	`, in.OrgID, in.Name, in.Kind, in.Label, dbMode, strings.TrimSpace(in.URL), in.Enabled,
-		cfgJSON, oauthJSON, in.AudienceMode, in.AudienceCeiling, teamJSON, curJSON,
-		maEnabled, maMethod, maURLOverride, maCeiling, maAudMode, maAllowedRoles, maRequiredTeams)
-	if err != nil {
-		return nil, err
-	}
-
-	// Upsert member auth secrets under '__member__'.
-	if len(memberSecrets) > 0 {
-		if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, memberSecrets); err != nil {
-			return nil, err
+			cfgJSON, oauthJSON, in.AudienceMode, in.AudienceCeiling, teamJSON, curJSON,
+			maEnabled, maMethod, maURLOverride, maCeiling, maAudMode, maAllowedRoles, maRequiredTeams)
+		if err != nil {
+			return err
 		}
-	}
 
-	// Handle explicit initial/bulk shared connections if provided.
-	if len(in.SharedConnections) > 0 {
-		for _, sc := range in.SharedConnections {
-			if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, in.OrgID, in.Name, sc); err != nil {
-				return nil, err
+		// Upsert member auth secrets under '__member__'.
+		if len(memberSecrets) > 0 {
+			if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, memberSecrets); err != nil {
+				return err
 			}
 		}
-	} else if in.MemberAuth == nil && dbMode == "shared" {
-		// Legacy shared integration upsert: ensure a 'default' shared connection exists if none are present yet.
-		var existingConns int
-		_ = tx.QueryRow(ctx, `
+
+		// Handle explicit initial/bulk shared connections if provided.
+		if len(in.SharedConnections) > 0 {
+			for _, sc := range in.SharedConnections {
+				if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, in.OrgID, in.Name, sc); err != nil {
+					return err
+				}
+			}
+		} else if in.MemberAuth == nil && dbMode == "shared" {
+			// Legacy shared integration upsert: ensure a 'default' shared connection exists if none are present yet.
+			var existingConns int
+			_ = tx.QueryRow(ctx, `
 			SELECT COUNT(*) FROM integration_connections WHERE org_id = $1::uuid AND integration_name = $2
 		`, in.OrgID, in.Name).Scan(&existingConns)
-		if existingConns == 0 {
-			defAud := "roles"
-			if in.AudienceMode == "org" {
-				defAud = "org"
-			} else if in.AudienceMode == "admins" {
-				defAud = "admins"
-			}
-			prio := 100
-			en := true
-			if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, in.OrgID, in.Name, UpsertSharedConnectionInput{
-				Name:         DefaultSharedConnName,
-				Label:        "Default",
-				Priority:     &prio,
-				Enabled:      &en,
-				Ceiling:      normalizeCeiling(in.AudienceCeiling, "read"),
-				AudienceMode: defAud,
-				AllowedRoles: []string{},
-			}); err != nil {
-				return nil, err
+			if existingConns == 0 {
+				defAud := "roles"
+				if in.AudienceMode == "org" {
+					defAud = "org"
+				} else if in.AudienceMode == "admins" {
+					defAud = "admins"
+				}
+				prio := 100
+				en := true
+				if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, in.OrgID, in.Name, UpsertSharedConnectionInput{
+					Name:         DefaultSharedConnName,
+					Label:        "Default",
+					Priority:     &prio,
+					Enabled:      &en,
+					Ceiling:      normalizeCeiling(in.AudienceCeiling, "read"),
+					AudienceMode: defAud,
+					AllowedRoles: []string{},
+				}); err != nil {
+					return err
+				}
 			}
 		}
-	}
 
-	// Handle legacy top-level Secrets map.
-	if len(in.Secrets) > 0 {
-		defaultSecrets := map[string]string{}
-		oauthSec := map[string]string{}
-		for k, v := range in.Secrets {
-			if k == "oauth_client_secret" {
-				oauthSec[k] = v
-			} else {
-				defaultSecrets[k] = v
+		// Handle legacy top-level Secrets map.
+		if len(in.Secrets) > 0 {
+			defaultSecrets := map[string]string{}
+			oauthSec := map[string]string{}
+			for k, v := range in.Secrets {
+				if k == "oauth_client_secret" {
+					oauthSec[k] = v
+				} else {
+					defaultSecrets[k] = v
+				}
+			}
+			if len(defaultSecrets) > 0 {
+				if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, DefaultSharedConnName, defaultSecrets); err != nil {
+					return err
+				}
+			}
+			if len(oauthSec) > 0 {
+				if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, oauthSec); err != nil {
+					return err
+				}
 			}
 		}
-		if len(defaultSecrets) > 0 {
-			if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, DefaultSharedConnName, defaultSecrets); err != nil {
-				return nil, err
-			}
-		}
-		if len(oauthSec) > 0 {
-			if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, oauthSec); err != nil {
-				return nil, err
-			}
-		}
-	}
 
-	if err := notifyAdminIntegrations(ctx, tx, in.OrgID, in.Name, "upsert_integration"); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if err := notifyAdminIntegrations(ctx, tx, in.OrgID, in.Name, "upsert_integration"); err != nil {
+			return err
+		}
+		if err := notifyMemberConnections(ctx, tx, in.OrgID, ""); err != nil {
+			return err
+		}
+		return notifyAgents(ctx, tx, in.OrgID)
+	})
+	if err != nil {
 		return nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -984,29 +1014,26 @@ func (s *Store) UpsertSharedConnection(
 	if err := ValidateConnectionName(in.Name); err != nil {
 		return nil, nil, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var exists bool
-	if err := tx.QueryRow(ctx, `
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `
 		SELECT EXISTS(SELECT 1 FROM integrations WHERE org_id = $1::uuid AND name = $2)
 	`, orgID, integrationName).Scan(&exists); err != nil {
-		return nil, nil, err
-	}
-	if !exists {
-		return nil, nil, fmt.Errorf("integration %q not found", integrationName)
-	}
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("integration %q not found", integrationName)
+		}
 
-	if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, orgID, integrationName, in); err != nil {
-		return nil, nil, err
-	}
-	if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "upsert_shared_connection"); err != nil {
-		return nil, nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if err := upsertSharedConnectionTx(ctx, tx, s.masterKey, orgID, integrationName, in); err != nil {
+			return err
+		}
+		if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "upsert_shared_connection"); err != nil {
+			return err
+		}
+		return notifyMemberConnections(ctx, tx, orgID, "")
+	})
+	if err != nil {
 		return nil, nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -1030,30 +1057,27 @@ func (s *Store) UpsertSharedConnection(
 
 // DeleteSharedConnection removes one named shared connection and its scoped secrets.
 func (s *Store) DeleteSharedConnection(ctx context.Context, orgID, integrationName, connName string) (*IntegrationRow, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	_, _ = tx.Exec(ctx, `
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		_, _ = tx.Exec(ctx, `
 		DELETE FROM integration_secrets
 		WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3
 	`, orgID, integrationName, connName)
-	tag, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 		DELETE FROM integration_connections
 		WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
 	`, orgID, integrationName, connName)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return fmt.Errorf("connection %q not found", connName)
+		}
+		if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "delete_shared_connection"); err != nil {
+			return err
+		}
+		return notifyMemberConnections(ctx, tx, orgID, "")
+	})
 	if err != nil {
-		return nil, err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil, fmt.Errorf("connection %q not found", connName)
-	}
-	if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "delete_shared_connection"); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -1063,68 +1087,65 @@ func (s *Store) DeleteSharedConnection(ctx context.Context, orgID, integrationNa
 // ReorderSharedConnections atomically sets descending priorities for an Integration's shared connections
 // matching the order slice (index 0 gets highest priority).
 func (s *Store) ReorderSharedConnections(ctx context.Context, orgID, integrationName string, order []string) (*IntegrationRow, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Load existing connection names in current priority order so any unlisted connections keep relative order below.
-	rows, err := tx.Query(ctx, `
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		// Load existing connection names in current priority order so any unlisted connections keep relative order below.
+		rows, err := tx.Query(ctx, `
 		SELECT name FROM integration_connections
 		WHERE org_id = $1::uuid AND integration_name = $2
 		ORDER BY priority DESC, name ASC
 	`, orgID, integrationName)
-	if err != nil {
-		return nil, err
-	}
-	var existing []string
-	existingSet := map[string]bool{}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
+		if err != nil {
+			return err
 		}
-		existing = append(existing, n)
-		existingSet[n] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+		var existing []string
+		existingSet := map[string]bool{}
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			existing = append(existing, n)
+			existingSet[n] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 
-	finalOrder := make([]string, 0, len(existing))
-	seen := map[string]bool{}
-	for _, n := range order {
-		clean := strings.TrimSpace(n)
-		if existingSet[clean] && !seen[clean] {
-			seen[clean] = true
-			finalOrder = append(finalOrder, clean)
+		finalOrder := make([]string, 0, len(existing))
+		seen := map[string]bool{}
+		for _, n := range order {
+			clean := strings.TrimSpace(n)
+			if existingSet[clean] && !seen[clean] {
+				seen[clean] = true
+				finalOrder = append(finalOrder, clean)
+			}
 		}
-	}
-	for _, n := range existing {
-		if !seen[n] {
-			finalOrder = append(finalOrder, n)
+		for _, n := range existing {
+			if !seen[n] {
+				finalOrder = append(finalOrder, n)
+			}
 		}
-	}
 
-	total := len(finalOrder)
-	for i, name := range finalOrder {
-		prio := (total - i) * 100
-		if _, err := tx.Exec(ctx, `
+		total := len(finalOrder)
+		for i, name := range finalOrder {
+			prio := (total - i) * 100
+			if _, err := tx.Exec(ctx, `
 			UPDATE integration_connections
 			SET priority = $4, updated_at = now()
 			WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
 		`, orgID, integrationName, name, prio); err != nil {
-			return nil, err
+				return err
+			}
 		}
-	}
 
-	if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "reorder_shared_connections"); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if err := notifyAdminIntegrations(ctx, tx, orgID, integrationName, "reorder_shared_connections"); err != nil {
+			return err
+		}
+		return notifyMemberConnections(ctx, tx, orgID, "")
+	})
+	if err != nil {
 		return nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -1133,20 +1154,21 @@ func (s *Store) ReorderSharedConnections(ctx context.Context, orgID, integration
 
 // DeleteIntegration removes an Integration and its connections, secrets, and member connections.
 func (s *Store) DeleteIntegration(ctx context.Context, orgID, name string) error {
-	tx, err := s.pool.Begin(ctx)
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		_, _ = tx.Exec(ctx, `DELETE FROM integration_secrets WHERE org_id = $1::uuid AND integration = $2`, orgID, name)
+		_, err := tx.Exec(ctx, `DELETE FROM integrations WHERE org_id = $1::uuid AND name = $2`, orgID, name)
+		if err != nil {
+			return err
+		}
+		if err := notifyAdminIntegrations(ctx, tx, orgID, name, "delete_integration"); err != nil {
+			return err
+		}
+		if err := notifyMemberConnections(ctx, tx, orgID, ""); err != nil {
+			return err
+		}
+		return notifyAgents(ctx, tx, orgID)
+	})
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, _ = tx.Exec(ctx, `DELETE FROM integration_secrets WHERE org_id = $1::uuid AND integration = $2`, orgID, name)
-	_, err = tx.Exec(ctx, `DELETE FROM integrations WHERE org_id = $1::uuid AND name = $2`, orgID, name)
-	if err != nil {
-		return err
-	}
-	if err := notifyAdminIntegrations(ctx, tx, orgID, name, "delete_integration"); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	_ = s.RefreshCache(ctx)
@@ -1214,6 +1236,7 @@ func (s *Store) UpdateProbeResult(ctx context.Context, orgID, name, status, errM
 	`, orgID, name, errMsg, status, toolsJSON)
 	if err == nil {
 		_ = notifyAdminIntegrations(ctx, s.pool, orgID, name, "probe_integration")
+		_ = notifyMemberConnections(ctx, s.pool, orgID, "")
 		_ = s.RefreshCache(ctx)
 	}
 	return err
@@ -1234,13 +1257,8 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
+	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 		UPDATE integration_connections
 		SET discovered_tools = CASE WHEN $5 = 'ok' THEN $6::jsonb ELSE discovered_tools END,
 		    last_probe_status = $5,
@@ -1249,49 +1267,49 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 		    updated_at = now()
 		WHERE org_id = $1::uuid AND integration_name = $2 AND name = $3
 	`, orgID, slug, connName, errMsg, status, toolsJSON); err != nil {
-		return err
-	}
+			return err
+		}
 
-	// Keep integrations.discovered_tools updated as the priority-ordered union of probed shared
-	// connections for Control Center summary & curation visibility.
-	summaryJSON := toolsJSON
-	if status == "ok" {
-		rows, qerr := tx.Query(ctx, `
+		// Keep integrations.discovered_tools updated as the priority-ordered union of probed shared
+		// connections for Control Center summary & curation visibility.
+		summaryJSON := toolsJSON
+		if status == "ok" {
+			rows, qerr := tx.Query(ctx, `
 			SELECT discovered_tools
 			FROM integration_connections
 			WHERE org_id = $1::uuid AND integration_name = $2
 			ORDER BY priority DESC, name ASC
 		`, orgID, slug)
-		if qerr == nil {
-			var union []DiscoveredTool
-			seen := map[string]bool{}
-			for rows.Next() {
-				var raw []byte
-				if rows.Scan(&raw) != nil || len(raw) == 0 {
-					continue
-				}
-				var list []DiscoveredTool
-				if json.Unmarshal(raw, &list) != nil {
-					continue
-				}
-				for _, dt := range list {
-					if dt.Name == "" || seen[dt.Name] {
+			if qerr == nil {
+				var union []DiscoveredTool
+				seen := map[string]bool{}
+				for rows.Next() {
+					var raw []byte
+					if rows.Scan(&raw) != nil || len(raw) == 0 {
 						continue
 					}
-					seen[dt.Name] = true
-					union = append(union, dt)
+					var list []DiscoveredTool
+					if json.Unmarshal(raw, &list) != nil {
+						continue
+					}
+					for _, dt := range list {
+						if dt.Name == "" || seen[dt.Name] {
+							continue
+						}
+						seen[dt.Name] = true
+						union = append(union, dt)
+					}
 				}
-			}
-			rows.Close()
-			if len(union) > 0 {
-				if b, merr := json.Marshal(union); merr == nil {
-					summaryJSON = b
+				rows.Close()
+				if len(union) > 0 {
+					if b, merr := json.Marshal(union); merr == nil {
+						summaryJSON = b
+					}
 				}
 			}
 		}
-	}
 
-	if _, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 		UPDATE integrations
 		SET discovered_tools = CASE WHEN $4 = 'ok' THEN $5::jsonb ELSE discovered_tools END,
 		    last_probe_status = $4,
@@ -1300,13 +1318,15 @@ func (s *Store) UpdateSharedConnectionProbeResult(
 		    updated_at = now()
 		WHERE org_id = $1::uuid AND name = $2
 	`, orgID, slug, errMsg, status, summaryJSON); err != nil {
-		return err
-	}
+			return err
+		}
 
-	if err := notifyAdminIntegrations(ctx, tx, orgID, slug, "probe_shared_connection"); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if err := notifyAdminIntegrations(ctx, tx, orgID, slug, "probe_shared_connection"); err != nil {
+			return err
+		}
+		return notifyMemberConnections(ctx, tx, orgID, "")
+	})
+	if err != nil {
 		return err
 	}
 	_ = s.RefreshCache(ctx)
@@ -1365,6 +1385,7 @@ func (s *Store) UpsertMemberConnection(
 	`, orgID, userID, integrationName, status, accountLabel, oauthEnc, headersEnc, lastError)
 	if err == nil {
 		s.InvalidateMemberConnections(orgID, userID)
+		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
 	}
 	return err
 }
@@ -1429,6 +1450,9 @@ func (s *Store) UpdateMemberConnectionIfUnchangedOnConn(
 	`, orgID, userID, integrationName, expectedOAuthEnc, status, accountLabel, oauthEnc, headersEnc, lastError)
 	if err == nil {
 		s.InvalidateMemberConnections(orgID, userID)
+		if tag.RowsAffected() > 0 {
+			_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
+		}
 	}
 	if err != nil {
 		return false, err
@@ -1445,6 +1469,7 @@ func (s *Store) DeleteMemberConnection(ctx context.Context, orgID, userID, integ
 	`, orgID, userID, integrationName)
 	if err == nil {
 		s.InvalidateMemberConnections(orgID, userID)
+		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
 	}
 	return err
 }
@@ -1467,6 +1492,7 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 	`, orgID, userID, integrationName, toolsJSON)
 	if err == nil {
 		s.InvalidateMemberConnections(orgID, userID)
+		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
 	}
 	return err
 }
@@ -2217,107 +2243,104 @@ func (s *Store) SetTeamOnboarding(ctx context.Context, orgID, team string, requi
 	}
 	teamLow := strings.ToLower(team)
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	rows, err := tx.Query(ctx, `
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 		SELECT name, kind, COALESCE(required_teams, '{}'), team_grants
 		FROM integrations
 		WHERE org_id = $1::uuid
 		FOR UPDATE
 	`, orgID)
-	if err != nil {
-		return nil, err
-	}
-	type intRow struct {
-		name          string
-		kind          string
-		requiredTeams []string
-		teamGrants    map[string]TeamGrant
-	}
-	var all []intRow
-	byName := map[string]intRow{}
-	for rows.Next() {
-		var ir intRow
-		var tgRaw []byte
-		if err := rows.Scan(&ir.name, &ir.kind, &ir.requiredTeams, &tgRaw); err != nil {
-			rows.Close()
-			return nil, err
+		if err != nil {
+			return err
 		}
-		ir.teamGrants = map[string]TeamGrant{}
-		if len(tgRaw) > 0 {
-			_ = json.Unmarshal(tgRaw, &ir.teamGrants)
+		type intRow struct {
+			name          string
+			kind          string
+			requiredTeams []string
+			teamGrants    map[string]TeamGrant
 		}
-		all = append(all, ir)
-		byName[ir.name] = ir
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+		var all []intRow
+		byName := map[string]intRow{}
+		for rows.Next() {
+			var ir intRow
+			var tgRaw []byte
+			if err := rows.Scan(&ir.name, &ir.kind, &ir.requiredTeams, &tgRaw); err != nil {
+				rows.Close()
+				return err
+			}
+			ir.teamGrants = map[string]TeamGrant{}
+			if len(tgRaw) > 0 {
+				_ = json.Unmarshal(tgRaw, &ir.teamGrants)
+			}
+			all = append(all, ir)
+			byName[ir.name] = ir
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
 
-	// Reject any requested integration that does not support member authentication.
-	for slug := range wanted {
-		var caps IntegrationCapabilities
-		if ir, ok := byName[slug]; ok {
-			caps = ResolveIntegrationCapabilities(ir.kind, ir.name)
-		} else {
-			caps = ResolveIntegrationCapabilities("", slug)
-		}
-		if !caps.AllowMemberAuth {
-			return nil, fmt.Errorf("integration %q only supports shared organization connections and cannot require personal onboarding", slug)
-		}
-	}
-
-	for _, ir := range all {
-		nextTeams := make([]string, 0, len(ir.requiredTeams)+1)
-		for _, rt := range ir.requiredTeams {
-			if strings.ToLower(strings.TrimSpace(rt)) != teamLow && strings.TrimSpace(rt) != "" {
-				nextTeams = append(nextTeams, strings.TrimSpace(rt))
+		// Reject any requested integration that does not support member authentication.
+		for slug := range wanted {
+			var caps IntegrationCapabilities
+			if ir, ok := byName[slug]; ok {
+				caps = ResolveIntegrationCapabilities(ir.kind, ir.name)
+			} else {
+				caps = ResolveIntegrationCapabilities("", slug)
+			}
+			if !caps.AllowMemberAuth {
+				return fmt.Errorf("integration %q only supports shared organization connections and cannot require personal onboarding", slug)
 			}
 		}
-		want := wanted[ir.name]
-		if want {
-			nextTeams = append(nextTeams, team)
-		}
-		sort.Strings(nextTeams)
 
-		// Keep legacy team_grants[team].required in sync if a grant entry exists for this team.
-		tgChanged := false
-		for k, g := range ir.teamGrants {
-			if strings.ToLower(strings.TrimSpace(k)) == teamLow && g.Required != want {
-				g.Required = want
-				ir.teamGrants[k] = g
-				tgChanged = true
+		for _, ir := range all {
+			nextTeams := make([]string, 0, len(ir.requiredTeams)+1)
+			for _, rt := range ir.requiredTeams {
+				if strings.ToLower(strings.TrimSpace(rt)) != teamLow && strings.TrimSpace(rt) != "" {
+					nextTeams = append(nextTeams, strings.TrimSpace(rt))
+				}
 			}
-		}
-		if tgChanged {
-			tgJSON, _ := json.Marshal(ir.teamGrants)
-			if _, err := tx.Exec(ctx, `
+			want := wanted[ir.name]
+			if want {
+				nextTeams = append(nextTeams, team)
+			}
+			sort.Strings(nextTeams)
+
+			// Keep legacy team_grants[team].required in sync if a grant entry exists for this team.
+			tgChanged := false
+			for k, g := range ir.teamGrants {
+				if strings.ToLower(strings.TrimSpace(k)) == teamLow && g.Required != want {
+					g.Required = want
+					ir.teamGrants[k] = g
+					tgChanged = true
+				}
+			}
+			if tgChanged {
+				tgJSON, _ := json.Marshal(ir.teamGrants)
+				if _, err := tx.Exec(ctx, `
 				UPDATE integrations
 				SET required_teams = $3, team_grants = $4::jsonb, updated_at = now()
 				WHERE org_id = $1::uuid AND name = $2
 			`, orgID, ir.name, nextTeams, tgJSON); err != nil {
-				return nil, err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `
 				UPDATE integrations
 				SET required_teams = $3, updated_at = now()
 				WHERE org_id = $1::uuid AND name = $2
 			`, orgID, ir.name, nextTeams); err != nil {
-				return nil, err
+					return err
+				}
 			}
 		}
-	}
 
-	if err := notifyAdminIntegrations(ctx, tx, orgID, "", "set_team_onboarding"); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+		if err := notifyAdminIntegrations(ctx, tx, orgID, "", "set_team_onboarding"); err != nil {
+			return err
+		}
+		return notifyMemberConnections(ctx, tx, orgID, "")
+	})
+	if err != nil {
 		return nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -2770,12 +2793,8 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 		}
 	}
 	id := uuid.NewString()
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 		INSERT INTO provider_keys (id, org_id, name, provider, protocol, base_url, encrypted_key, updated_at)
 		VALUES ($1::uuid, $2::uuid, $3, $3, $4, $5, $6, now())
 		ON CONFLICT (org_id, provider) DO UPDATE SET
@@ -2785,12 +2804,11 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 			encrypted_key = CASE WHEN EXCLUDED.encrypted_key <> '' THEN EXCLUDED.encrypted_key ELSE provider_keys.encrypted_key END,
 			updated_at = now()
 	`, id, orgID, provider, protocol, baseURL, encKey); err != nil {
-		return nil, err
-	}
-	if err := notifyAdminLLMConfig(ctx, tx, orgID, provider, "upsert_provider"); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		return notifyAdminLLMConfig(ctx, tx, orgID, provider, "upsert_provider")
+	})
+	if err != nil {
 		return nil, err
 	}
 	_ = s.RefreshCache(ctx)
@@ -2808,18 +2826,13 @@ func (s *Store) UpsertProvider(ctx context.Context, orgID, provider, protocol, b
 
 // DeleteProvider removes an LLM provider.
 func (s *Store) DeleteProvider(ctx context.Context, orgID, provider string) error {
-	tx, err := s.pool.Begin(ctx)
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM provider_keys WHERE org_id = $1::uuid AND provider = $2`, orgID, provider); err != nil {
+			return err
+		}
+		return notifyAdminLLMConfig(ctx, tx, orgID, provider, "delete_provider")
+	})
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `DELETE FROM provider_keys WHERE org_id = $1::uuid AND provider = $2`, orgID, provider); err != nil {
-		return err
-	}
-	if err := notifyAdminLLMConfig(ctx, tx, orgID, provider, "delete_provider"); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	_ = s.RefreshCache(ctx)
@@ -2947,20 +2960,15 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 	}
 
 	if origModel != "" && origModel != r.Model {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-
-		var targetExists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM model_routes WHERE org_id = $1::uuid AND model = $2)`, r.OrgID, r.Model).Scan(&targetExists); err != nil {
-			return nil, err
-		}
-		if targetExists {
-			return nil, fmt.Errorf("model route %q already exists", r.Model)
-		}
-		tag, err := tx.Exec(ctx, `
+		err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+			var targetExists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM model_routes WHERE org_id = $1::uuid AND model = $2)`, r.OrgID, r.Model).Scan(&targetExists); err != nil {
+				return err
+			}
+			if targetExists {
+				return fmt.Errorf("model route %q already exists", r.Model)
+			}
+			tag, err := tx.Exec(ctx, `
 			UPDATE model_routes SET
 				model = $3,
 				alias = $4,
@@ -2977,27 +2985,22 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 				temperature = $15
 			WHERE org_id = $1::uuid AND model = $2
 		`, r.OrgID, origModel, r.Model, r.Alias, r.UpstreamModel, r.Provider, r.Enabled,
-			r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
-			r.Reasoning, r.Modalities, maxOutParam, tempParam)
+				r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
+				r.Reasoning, r.Modalities, maxOutParam, tempParam)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return fmt.Errorf("original model route %q not found", origModel)
+			}
+			return notifyAdminLLMConfig(ctx, tx, r.OrgID, r.Model, "upsert_route")
+		})
 		if err != nil {
-			return nil, err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil, fmt.Errorf("original model route %q not found", origModel)
-		}
-		if err := notifyAdminLLMConfig(ctx, tx, r.OrgID, r.Model, "upsert_route"); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
 	} else {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `
+		err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
 			INSERT INTO model_routes (
 				org_id, model, alias, upstream_model, provider, enabled,
 				context_window, price_per_mtok_in_usd, price_per_mtok_out_usd, monthly_spend_limit_usd,
@@ -3018,14 +3021,13 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 				max_output_tokens = EXCLUDED.max_output_tokens,
 				temperature = EXCLUDED.temperature
 		`, r.OrgID, r.Model, r.Alias, r.UpstreamModel, r.Provider, r.Enabled,
-			r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
-			r.Reasoning, r.Modalities, maxOutParam, tempParam); err != nil {
-			return nil, err
-		}
-		if err := notifyAdminLLMConfig(ctx, tx, r.OrgID, r.Model, "upsert_route"); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(ctx); err != nil {
+				r.ContextWindow, r.PricePerMTokInUSD, r.PricePerMTokOutUSD, r.MonthlySpendLimitUSD,
+				r.Reasoning, r.Modalities, maxOutParam, tempParam); err != nil {
+				return err
+			}
+			return notifyAdminLLMConfig(ctx, tx, r.OrgID, r.Model, "upsert_route")
+		})
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -3035,18 +3037,13 @@ func (s *Store) UpsertModelRoute(ctx context.Context, r LLMModelRouteRow) (*LLMM
 
 // DeleteModelRoute removes a model route.
 func (s *Store) DeleteModelRoute(ctx context.Context, orgID, model string) error {
-	tx, err := s.pool.Begin(ctx)
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM model_routes WHERE org_id = $1::uuid AND model = $2`, orgID, model); err != nil {
+			return err
+		}
+		return notifyAdminLLMConfig(ctx, tx, orgID, model, "delete_route")
+	})
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `DELETE FROM model_routes WHERE org_id = $1::uuid AND model = $2`, orgID, model); err != nil {
-		return err
-	}
-	if err := notifyAdminLLMConfig(ctx, tx, orgID, model, "delete_route"); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	_ = s.RefreshCache(ctx)

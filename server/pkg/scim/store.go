@@ -417,6 +417,9 @@ func (s *Store) ReplaceUser(ctx context.Context, orgID, userID string, input Use
 		if err := loadGroupsForUsers(ctx, tx, orgID, slice, []string{rec.ID}); err != nil {
 			return err
 		}
+		if err := notifyMemberProfile(ctx, tx, orgID, rec.ID); err != nil {
+			return err
+		}
 		out = slice[0]
 		return nil
 	})
@@ -523,6 +526,9 @@ func (s *Store) PatchUser(ctx context.Context, orgID, userID string, ops []Patch
 		if err := loadGroupsForUsers(ctx, tx, orgID, slice, []string{rec.ID}); err != nil {
 			return err
 		}
+		if err := notifyMemberProfile(ctx, tx, orgID, rec.ID); err != nil {
+			return err
+		}
 		out = slice[0]
 		return nil
 	})
@@ -566,8 +572,37 @@ func (s *Store) DeleteUser(ctx context.Context, orgID, userID string) error {
 		`, orgID, userID); err != nil {
 			return err
 		}
-		return nil
+		return notifyTeamMembers(ctx, tx, orgID)
 	})
+}
+
+func notifyMemberProfile(ctx context.Context, exec db.Querier, orgID, userID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" || strings.TrimSpace(userID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   []string{"member"},
+	})
+	if err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, "guild_workspace", string(payload))
+}
+
+func notifyTeamMembers(ctx context.Context, exec db.Querier, orgID string) error {
+	if exec == nil || strings.TrimSpace(orgID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{"org_id": orgID})
+	if err != nil {
+		return err
+	}
+	if err := db.Notify(ctx, exec, "guild_agents", string(payload)); err != nil {
+		return err
+	}
+	return db.Notify(ctx, exec, "guild_apps", string(payload))
 }
 
 func revokeUserCredentialsTx(ctx context.Context, tx pgx.Tx, userID string) error {
@@ -722,6 +757,11 @@ func (s *Store) CreateGroup(ctx context.Context, orgID string, input GroupInput)
 				return err
 			}
 		}
+		if len(memberIDs) > 0 {
+			if err := notifyTeamMembers(ctx, tx, orgID); err != nil {
+				return err
+			}
+		}
 		slice := []GroupRecord{g}
 		if err := loadMembersForGroups(ctx, tx, orgID, slice, []string{g.ID}); err != nil {
 			return err
@@ -786,6 +826,9 @@ func (s *Store) ReplaceGroup(ctx context.Context, orgID, groupID string, input G
 				return err
 			}
 		}
+		if err := notifyTeamMembers(ctx, tx, orgID); err != nil {
+			return err
+		}
 
 		slice := []GroupRecord{g}
 		if err := loadMembersForGroups(ctx, tx, orgID, slice, []string{g.ID}); err != nil {
@@ -849,6 +892,9 @@ func (s *Store) PatchGroup(ctx context.Context, orgID, groupID string, ops []Pat
 			return mapUniqueViolation(err, "group")
 		}
 
+		if err := notifyTeamMembers(ctx, tx, orgID); err != nil {
+			return err
+		}
 		slice := []GroupRecord{g}
 		if err := loadMembersForGroups(ctx, tx, orgID, slice, []string{g.ID}); err != nil {
 			return err
@@ -881,7 +927,7 @@ func (s *Store) DeleteGroup(ctx context.Context, orgID, groupID string) error {
 		if tag.RowsAffected() == 0 {
 			return errNotFound("group not found")
 		}
-		return nil
+		return notifyTeamMembers(ctx, tx, orgID)
 	})
 }
 

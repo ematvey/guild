@@ -29,15 +29,16 @@ only what the repo cannot tell you.
   state the user sees change live — messages, run status, the subagent
   tree, the chat list, routines, apps, skills, presence — is pushed as a
   `ServerFrame` (`WsServerMsg` in Rust and the Go server hub) on the member
-  socket: inside the `sync` bracket for the first view, then on the PostgreSQL
-  `NOTIFY`. Clients do not poll HTTP for state the socket carries, and a
-  grandchild's event is pushed to every ancestor chat that displays it.
+  socket: inside the `sync` bracket for the first view, then over the Core
+  NATS real-time bus (`guild.notify.*`, `guild.live.*`, `guild.stop.*`,
+  `guild.machine.*`). Clients do not poll HTTP for state the socket carries,
+  and a grandchild's event is pushed to every ancestor chat that displays it.
   New display state gets a frame variant in `protocol/socket.schema.json`
   (the contract) with a fixture in `protocol/fixtures/socket.ServerFrame.json`,
   the matching variant in `client/crates/protocol/src/ws.rs`, `packages/wire/src/types.ts`,
   and `server/pkg/hub/`, its tag in `SERVER_TAG_NAMES`
-  (`packages/wire/src/parse.ts`), a PostgreSQL `NOTIFY` channel, a feed handler,
-  and its place in the sync gate's deferred-frame classification in
+  (`packages/wire/src/parse.ts`), a Core NATS `guild.notify.*` channel, a feed
+  handler, and its place in the sync gate's deferred-frame classification in
   `server/pkg/hub/` (held during a `sync` bracket or not).
   The client applies the frame; it never re-fetches.
 - **The server pushes all operational, status and chat state; clients never

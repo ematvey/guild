@@ -14,10 +14,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	restatetest "github.com/restatedev/sdk-go/testing"
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/bus"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/substrate"
@@ -25,15 +29,18 @@ import (
 )
 
 // MockSubstrateEnv bundles an in-process subtest.MockManager, subtest.FakeIDP,
-// and an ActorJWT verifier.
+// ActorJWT verifier, and an embedded Core NATS server + connected bus.
 type MockSubstrateEnv struct {
 	Manager         *subtest.MockManager
 	IDP             *subtest.FakeIDP
 	Verifier        *substrate.ActorJWTVerifier
 	ControlAudience string
+	NATSServer      *natsserver.Server
+	Bus             *bus.Bus
+	NATSURL         string
 }
 
-// NewMockSubstrateEnv starts an in-process Substrate MockManager + FakeIDP.
+// NewMockSubstrateEnv starts an in-process Substrate MockManager, FakeIDP, and embedded Core NATS server.
 func NewMockSubstrateEnv(t testing.TB) *MockSubstrateEnv {
 	t.Helper()
 	mgr := subtest.NewMockManager()
@@ -45,11 +52,15 @@ func NewMockSubstrateEnv(t testing.TB) *MockSubstrateEnv {
 		idp.Close()
 		t.Fatalf("FakeIDP.NewVerifier: %v", err)
 	}
+	natsSrv, natsBus, natsURL := bustest.StartWithServer(t)
 	return &MockSubstrateEnv{
 		Manager:         mgr,
 		IDP:             idp,
 		Verifier:        verifier,
 		ControlAudience: aud,
+		NATSServer:      natsSrv,
+		Bus:             natsBus,
+		NATSURL:         natsURL,
 	}
 }
 
@@ -68,10 +79,14 @@ func (e *MockSubstrateEnv) Close() {
 
 // AppOptions returns the httpapi.AppOption slice wiring this MockSubstrateEnv into httpapi.NewApp.
 func (e *MockSubstrateEnv) AppOptions() []httpapi.AppOption {
-	return []httpapi.AppOption{
+	opts := []httpapi.AppOption{
 		httpapi.WithSubstrateManager(e.Manager),
 		httpapi.WithActorJWTVerifier(e.Verifier),
 	}
+	if e.Bus != nil {
+		opts = append(opts, httpapi.WithBus(e.Bus))
+	}
+	return opts
 }
 
 // MintActorJWT signs a valid ES256 Substrate ActorJWT using FakeIDP.
@@ -266,15 +281,26 @@ func (e *MockSubstrateEnv) StartRestate(t *testing.T, cfg *config.Config, pool *
 	if err != nil {
 		t.Fatal(err)
 	}
+	if e.Bus == nil {
+		e.NATSServer, e.Bus, e.NATSURL = bustest.StartWithServer(t)
+	}
+	t.Cleanup(db.BindBus(pool, e.Bus))
+	cfg.NATSURL = e.NATSURL
 	cfg.InternalKey = "test-worker-key"
 	callbacks := restateexec.WorkerCallbacks{URL: "http://" + listener.Addr().String(), InternalKey: cfg.InternalKey}
 	store := restateexec.NewPGStore(pool)
 	stops := restateexec.NewStopRegistry()
+	stopSub, err := restateexec.SubscribeTurnStops(e.Bus, stops)
+	if err != nil {
+		t.Fatalf("SubscribeTurnStops: %v", err)
+	}
+	t.Cleanup(func() { _ = stopSub.Unsubscribe() })
 	worker := restateexec.NewRestateServer(restateexec.Deps{
 		Store: store, Routines: store, Subagents: store, Stops: stops,
-		LLM:        agentloop.NewLLMClient(gateway.URL),
-		GuildTools: callbacks, Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, Push: callbacks,
-		Live: &restateexec.HTTPLivePublisher{URL: callbacks.URL, InternalKey: callbacks.InternalKey},
+		StopPublisher: restateexec.NewNATSStopPublisher(e.Bus),
+		LLM:           agentloop.NewLLMClient(gateway.URL),
+		GuildTools:    callbacks, Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, Push: callbacks,
+		Live: restateexec.NewNATSLivePublisher(e.Bus),
 		Sandbox: &restateexec.SubstrateSandboxManager{
 			Manager: sandboxManager{e.Manager, daemon}, Stops: stops,
 			Template: substrate.TemplateSpec{Atespace: cfg.Substrate.Atespace, HarnessName: "sandbox", ContainerName: "sandbox", Image: cfg.SandboxImage, CPUMillicores: 500, MemoryBytes: 512 << 20, DisableGoldenSnapshot: true},

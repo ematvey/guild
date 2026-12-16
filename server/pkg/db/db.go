@@ -3,11 +3,14 @@ package db
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/bus"
 )
 
 // Querier is the common query interface satisfied by *pgxpool.Pool, *pgxpool.Conn, and pgx.Tx.
@@ -49,12 +52,54 @@ func HealthCheck(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
+type pendingNotify struct {
+	channel string
+	payload string
+}
+
+type txWithNotify struct {
+	pgx.Tx
+	pool    *pgxpool.Pool
+	mu      sync.Mutex
+	pending []pendingNotify
+}
+
+func (t *txWithNotify) enqueue(channel, payload string) {
+	t.mu.Lock()
+	t.pending = append(t.pending, pendingNotify{channel: channel, payload: payload})
+	t.mu.Unlock()
+}
+
+func (t *txWithNotify) flush() {
+	t.mu.Lock()
+	items := t.pending
+	t.pending = nil
+	t.mu.Unlock()
+	if len(items) == 0 {
+		return
+	}
+	b := busForPool(t.pool)
+	if b == nil {
+		return
+	}
+	for _, item := range items {
+		if err := b.PublishString(bus.NotifySubject(item.channel), item.payload); err != nil {
+			slog.Default().Warn("post-commit notify publish failed", "channel", item.channel, "err", err)
+		}
+	}
+}
+
 // WithTx executes fn inside a single PostgreSQL transaction, committing on nil error
-// and rolling back on any error or panic.
+// and rolling back on any error or panic. Notifications queued via Notify inside fn
+// are published to Core NATS in FIFO order only after tx.Commit succeeds.
 func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
+	}
+	ntx := &txWithNotify{
+		Tx:   tx,
+		pool: pool,
 	}
 	defer func() {
 		if p := recover(); p != nil {
@@ -62,12 +107,13 @@ func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) e
 			panic(p)
 		}
 	}()
-	if err := fn(tx); err != nil {
+	if err := fn(ntx); err != nil {
 		_ = tx.Rollback(ctx)
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
+	ntx.flush()
 	return nil
 }

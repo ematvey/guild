@@ -325,7 +325,8 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	subEnv := harness.NewMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

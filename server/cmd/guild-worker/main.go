@@ -19,7 +19,9 @@ import (
 
 	"guild.dev/server/assets"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/config"
+	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
@@ -66,9 +68,10 @@ func run(ctx context.Context) error {
 	gatewayURL := baseURL("GUILD_GATEWAY_URL")
 	gatewayKey := os.Getenv("GUILD_GATEWAY_INTERNAL_KEY")
 	serverURL := baseURL("GUILD_SERVER_INTERNAL_URL")
+	natsURL := strings.TrimSpace(os.Getenv("GUILD_NATS_URL"))
 	internalKey := env("GUILD_INTERNAL_KEY", gatewayKey)
-	if databaseURL == "" || gatewayURL == "" || gatewayKey == "" || serverURL == "" {
-		return errors.New("GUILD_DATABASE_URL, GUILD_GATEWAY_URL, GUILD_GATEWAY_INTERNAL_KEY and GUILD_SERVER_INTERNAL_URL are required")
+	if databaseURL == "" || gatewayURL == "" || gatewayKey == "" || serverURL == "" || natsURL == "" {
+		return errors.New("GUILD_DATABASE_URL, GUILD_GATEWAY_URL, GUILD_GATEWAY_INTERNAL_KEY, GUILD_SERVER_INTERNAL_URL and GUILD_NATS_URL are required")
 	}
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
@@ -78,14 +81,29 @@ func run(ctx context.Context) error {
 	if err := pool.Ping(ctx); err != nil {
 		return errors.New("database connection failed")
 	}
+	natsCtx, cancelNATS := context.WithTimeout(ctx, 10*time.Second)
+	natsBus, err := bus.Connect(natsCtx, natsURL, slog.Default())
+	cancelNATS()
+	if err != nil {
+		return fmt.Errorf("connect nats: %w", err)
+	}
+	defer natsBus.Close()
+	unbindBus := db.BindBus(pool, natsBus)
+	defer unbindBus()
+
 	store := restateexec.NewPGStore(pool)
 	stops := restateexec.NewStopRegistry()
+	stopSub, err := restateexec.SubscribeTurnStops(natsBus, stops)
+	if err != nil {
+		return fmt.Errorf("subscribe turn stops: %w", err)
+	}
+	defer func() { _ = stopSub.Unsubscribe() }()
 	llm := agentloop.NewLLMClient(gatewayURL)
 	callbacks := restateexec.WorkerCallbacks{URL: serverURL, InternalKey: internalKey}
-	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, LLM: llm,
+	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, StopPublisher: restateexec.NewNATSStopPublisher(natsBus), LLM: llm,
 		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
 		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
-		Live: &restateexec.HTTPLivePublisher{URL: serverURL, InternalKey: internalKey}}
+		Live: restateexec.NewNATSLivePublisher(natsBus)}
 	otlpEndpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
 	if otlpEndpoint == "" {
 		if base := strings.TrimRight(strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")), "/"); base != "" {
@@ -123,9 +141,6 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("load paired Machine shell policy: %w", err)
 		}
-	}
-	if stopURL := strings.TrimRight(env("GUILD_WORKER_INTERNAL_URL", baseURL("GUILD_WORKER_STOP_URL")), "/"); stopURL != "" {
-		deps.StopPublisher = restateexec.HTTPStopPublisher{URL: stopURL, InternalKey: internalKey}
 	}
 	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {
 		objects := s3.NewClient(objectURL, os.Getenv("GUILD_S3_BUCKET"), os.Getenv("GUILD_S3_ACCESS_KEY_ID"), os.Getenv("GUILD_S3_SECRET_ACCESS_KEY"))
@@ -186,7 +201,7 @@ func run(ctx context.Context) error {
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
 	sdk := &http.Server{Addr: env("GUILD_WORKER_BIND", ":9080"), Handler: handler, Protocols: &protocols, ReadHeaderTimeout: 5 * time.Second}
-	internal := &http.Server{Addr: env("GUILD_WORKER_INTERNAL_ADDR", ":9081"), Handler: restateexec.InternalHandler(stops, internalKey), ReadHeaderTimeout: 5 * time.Second}
+	internal := &http.Server{Addr: env("GUILD_WORKER_INTERNAL_ADDR", ":9081"), Handler: restateexec.InternalHandler(), ReadHeaderTimeout: 5 * time.Second}
 	return serve(ctx, sdk, internal)
 }
 

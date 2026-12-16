@@ -133,15 +133,15 @@ func TestLoadSubstrateConfig(t *testing.T) {
 func TestRestateRuntimeConfig(t *testing.T) {
 	env := baseEnv()
 	env["GUILD_RESTATE_INGRESS_URL"] = "http://restate.example.test/"
-	env["GUILD_WORKER_INTERNAL_URL"] = "http://worker.example.test/"
+	env["GUILD_NATS_URL"] = "nats://nats.example.test:4222"
 	env["GUILD_GATEWAY_INTERNAL_KEY"] = "gateway-fixture"
 
 	cfg, err := LoadFrom(mapLookup(env))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RestateIngressURL != "http://restate.example.test" || cfg.WorkerInternalURL != "http://worker.example.test" {
-		t.Fatalf("unexpected Restate endpoints: %q, %q", cfg.RestateIngressURL, cfg.WorkerInternalURL)
+	if cfg.RestateIngressURL != "http://restate.example.test" || cfg.NATSURL != "nats://nats.example.test:4222" {
+		t.Fatalf("unexpected runtime endpoints: %q, %q", cfg.RestateIngressURL, cfg.NATSURL)
 	}
 	if cfg.InternalKey != env["GUILD_GATEWAY_INTERNAL_KEY"] || cfg.SandboxImage != "" {
 		t.Fatal("missing Restate compatibility defaults")

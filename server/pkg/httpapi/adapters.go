@@ -59,6 +59,69 @@ func (a *hubMachineAdapter) IsMachineOnline(machineID string) bool {
 	return a.liveHub != nil && a.liveHub.MachineOnline(machineID)
 }
 
+func (a *hubMachineAdapter) IsMachineLocal(machineID string) bool {
+	return a.liveHub != nil && a.liveHub.IsMachineLocal(machineID)
+}
+
+func (a *hubMachineAdapter) DispatchToolRemote(ctx context.Context, req machines.ToolDispatchRequest, callID string) (*machines.ToolDispatchOutcome, error) {
+	if a.liveHub == nil {
+		return nil, machines.ErrMachineOffline
+	}
+	expectedUserID := ""
+	if caller := auth.UserFromContext(ctx); caller != nil {
+		expectedUserID = caller.ID
+	} else if a.machinesStore != nil {
+		if ownerUserID, ownerOrgID, ok, err := a.machinesStore.OwnerOf(ctx, req.MachineID); err == nil && ok {
+			if ownerOrgID != req.OrgID {
+				return nil, hub.ErrForeignOwner
+			}
+			expectedUserID = ownerUserID
+		}
+	}
+	argsJSON := "{}"
+	if req.Args != nil {
+		b, err := json.Marshal(req.Args)
+		if err != nil {
+			return nil, fmt.Errorf("marshal tool args: %w", err)
+		}
+		argsJSON = string(b)
+	}
+	chatID := req.ChatID
+	if !crypto.IsUUID(chatID) {
+		chatID = crypto.UUIDv7()
+	}
+	resp, err := a.liveHub.DispatchToolRemote(ctx, req.MachineID, hub.ToolDispatchRPCRequest{
+		OrgID:     req.OrgID,
+		UserID:    expectedUserID,
+		ChatID:    chatID,
+		CallID:    callID,
+		Name:      req.Tool,
+		Arguments: argsJSON,
+		Workdir:   req.Workdir,
+		TimeoutMs: int(req.Timeout.Milliseconds()),
+	})
+	if err != nil {
+		if errors.Is(err, hub.ErrMachineOffline) {
+			return nil, machines.ErrMachineOffline
+		}
+		if errors.Is(err, hub.ErrMachineTimeout) {
+			return nil, machines.ErrMachineTimeout
+		}
+		return nil, err
+	}
+	return &machines.ToolDispatchOutcome{
+		Content: resp.Content,
+		IsError: resp.IsError || (!resp.OK && resp.Error != ""),
+		Error:   resp.Error,
+	}, nil
+}
+
+func (a *hubMachineAdapter) CancelToolRemote(machineID, orgID, callID string) {
+	if a.liveHub != nil {
+		a.liveHub.SendToolCancelRemote(machineID, orgID, callID)
+	}
+}
+
 func (a *hubMachineAdapter) DisplaceMachine(machineID string) {
 	if a.liveHub != nil {
 		_ = a.liveHub.DisplaceMachine(machineID)
@@ -100,7 +163,7 @@ func (a *hubMachineAdapter) SendToMachine(ctx context.Context, machineID string,
 		}
 		return connID, nil
 	case "machine_request":
-		if !a.liveHub.MachineOnline(machineID) {
+		if !a.liveHub.MachineOnline(machineID) && a.liveHub.Bus() == nil {
 			return "", machines.ErrMachineOffline
 		}
 		timeout := time.Duration(frame.TimeoutMs) * time.Millisecond

@@ -191,11 +191,13 @@ adoption; `last_seen_at` refreshes on a 30 s throttle off socket pings;
 disconnect writes nothing (absence of the socket is the disconnect).
 
 **SRS-20 — Singleton machine socket; a live slot is held.**
-Exactly one socket per `machine_id`. A live slot is held, not displaced: a
-connect from a different instance is rejected `displaced` and the holder
-keeps the slot. A reconnect of the same instance replaces its own stale slot.
-A connect from a different user is rejected `foreign_owner`, and a
-`resume=true` from a stale instance is rejected.
+Exactly one socket per `machine_id` cluster-wide across `guild-server`
+replicas, coordinated over Core NATS (`guild.machine.presence`,
+`guild.machine.presence.sync`, `guild.machine.<machine_id>.displace`). A live
+slot is held, not displaced: a connect from a different instance is rejected
+`displaced` and the holder keeps the slot. A reconnect of the same instance
+replaces its own stale slot. A connect from a different user is rejected
+`foreign_owner`, and a `resume=true` from a stale instance is rejected.
 
 **SRS-21 — Ticket auth.**
 Both browsers and Machines connect to `/api/v1/ws` (or `/api/v1/control/ws`
@@ -203,10 +205,11 @@ for Control Center, restricted to `admin` members) with a single-use,
 30-second-TTL ticket minted over authenticated HTTP (`POST /api/v1/ws/ticket`
 or `POST /api/v1/control/ws/ticket`); non-admin requests to `/api/v1/control/*`
 (outside `/auth/*` and `/health`) or Control Center WebSockets receive
-`403 Forbidden`.
-raw tokens never appear in the upgrade query string. Ticket state is in-memory
-(`server/pkg/hub/tickets.go`). Session expiry mid-connection sends
-`auth_required` and closes.
+`403 Forbidden`. Raw tokens never appear in the upgrade query string. Tickets
+are stateless HMAC-SHA256 signed tokens validated on any `guild-server`
+replica, with single-use replay protection enforced across replicas over Core
+NATS (`guild.ws.ticket.used`, `server/pkg/hub/tickets.go`). Session expiry
+mid-connection sends `auth_required` and closes.
 
 **SRS-22 — Sanity cap.**
 At most 32 sockets per user (`server/pkg/hub/live.go`,
@@ -236,10 +239,11 @@ the last applied view.
 
 **SRS-25 — Log-then-broadcast.**
 A command (send, approval, project change) is written to the durable
-PostgreSQL log first; the commit fires PostgreSQL `NOTIFY` (such as
-`guild_thread_committed`), and the hub feed (`server/pkg/hub/feed.go`)
+PostgreSQL log first; after commit, the writer publishes a notification on Core
+NATS (`guild.notify.<channel>`, such as `guild.notify.guild_thread_committed`),
+and every `guild-server` replica's hub feed (`server/pkg/hub/feed.go`)
 re-captures and broadcasts authorized frames to every socket of the Member.
-PostgreSQL is the source of truth; the socket is fan-out only.
+PostgreSQL is the source of truth; Core NATS and the socket are fan-out only.
 
 ## 6. Data model
 
@@ -335,11 +339,12 @@ frames. Reconnect repeats from ticket minting; reconcile overwrites under
 watermark.
 
 **SRS-32 — Dispatch and results.**
-A paired-Machine tool call dispatches to the bound Machine's singleton socket
-with the Project working directory; the desktop executes locally and replies
-`tool_result` over the socket. On Machine reconnect, in-flight dispatches
-whose connection changed resolve as "connection changed; outcome unknown"
-rather than re-executing.
+A paired-Machine tool call routes across `guild-server` replicas over Core NATS
+(`guild.machine.<machine_id>.{dispatch,cancel,req}`) to the bound Machine's
+singleton socket with the Project working directory; the desktop executes
+locally and replies `tool_result` over the socket. On Machine reconnect,
+in-flight dispatches whose connection changed resolve as "connection changed;
+outcome unknown" rather than re-executing.
 
 ## 8. HTTP API surface
 
@@ -526,8 +531,8 @@ immediately.
 
 **SRS-47 — Audit.**
 App function calls, Skill publications/installs, and Member events record
-audit entries in PostgreSQL (`events`) and fan out over `LISTEN`/`NOTIFY`
-where live display applies.
+audit entries in PostgreSQL (`events`) and fan out over Core NATS
+(`guild.notify.*`) where live display applies.
 
 ## 13. Security invariants
 
@@ -556,7 +561,8 @@ from `server/assets/exec_policy_base.rules`
 Session tokens are opaque, sha256-hashed at rest, 30-day sliding expiry, and
 stamped with the Member's auth generation for instant revocation on IdP refusal
 (`invalid_grant`), SCIM deactivation, or credential revocation; WS tickets are
-single-use, 30 s TTL, in-memory only; long-lived tokens never appear in upgrade
+stateless HMAC-SHA256 signed, single-use (enforced across replicas via Core
+NATS), 30 s TTL; long-lived tokens never appear in upgrade
 query strings or access logs; CORS enforces an explicit allowlist; internal
 error details stay in server logs.
 
@@ -592,7 +598,8 @@ TypeScript, Rust, and Go wire types in lockstep; Rust engine tests verify
 **SRS-56 — Every live UI update rides the member socket.**
 Any state a user sees change in Work or Control Center is pushed as a
 `ServerFrame` (`WsServerMsg`) on the member socket: the first view inside the
-`sync` bracket, later changes on a PostgreSQL `NOTIFY`. This covers messages
+`sync` bracket, later changes over the Core NATS real-time bus
+(`guild.notify.*`, `guild.live.*`, `guild.machine.*`). This covers messages
 (`thread_state`, `thread_events`), Turn progress, Run status, context
 occupancy, compaction availability, the Thread list, Machine presence,
 Routines, Apps, Skills, and the Thread subtree (`subagent_tree`). A client

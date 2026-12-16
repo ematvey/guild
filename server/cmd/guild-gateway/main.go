@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
@@ -57,6 +58,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+
+	if natsURL := strings.TrimSpace(os.Getenv("GUILD_NATS_URL")); natsURL != "" {
+		natsBus, err := bus.Connect(rootCtx, natsURL, logger)
+		if err != nil {
+			logger.Error("failed to connect to NATS", "url", natsURL, "err", err)
+			os.Exit(1)
+		}
+		defer natsBus.Close()
+		unbindBus := db.BindBus(pool, natsBus)
+		defer unbindBus()
+	}
 
 	if envOr("GUILD_GATEWAY_RUN_MIGRATIONS", "0") == "1" {
 		if err := db.ApplyAllMigrations(rootCtx, pool, logger); err != nil {

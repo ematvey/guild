@@ -2863,7 +2863,18 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 		LEFT JOIN LATERAL (
 		 SELECT payload FROM thread_events
 		 WHERE chat_id = tc.chat_id AND type = 'assistant_message'
-		   AND (id = $3 OR payload->>'run_id' = tc.id::text)
+		   AND (
+		    id = $3
+		    OR payload->>'run_id' = tc.id::text
+		    OR (
+		     tc.payload ? 'restate_start_seq'
+		     AND seq > COALESCE((tc.payload->>'restate_start_seq')::bigint, 0)
+		     AND (
+		      NOT (tc.payload ? 'restate_end_seq')
+		      OR seq <= COALESCE((tc.payload->>'restate_end_seq')::bigint, 0)
+		     )
+		    )
+		   )
 		 ORDER BY (id = $3) DESC, seq DESC LIMIT 1
 		) te ON true
 		WHERE tc.id = $1::uuid AND tc.org_id = $2::uuid

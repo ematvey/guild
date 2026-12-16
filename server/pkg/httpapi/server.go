@@ -20,6 +20,7 @@ import (
 	"guild.dev/server/pkg/analytics"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -64,6 +65,7 @@ func WithTurnRuntime(adapter *restateexec.TurnRuntimeAdapter) AppOption {
 }
 
 type appOptions struct {
+	bus                  *bus.Bus
 	restateIngress       *string
 	turnRuntime          *restateexec.TurnRuntimeAdapter
 	notifyHub            *db.NotifyHub
@@ -81,7 +83,13 @@ type appOptions struct {
 	wsRevalidateInterval time.Duration
 }
 
-// WithNotifyHub injects an existing PostgreSQL LISTEN/NOTIFY hub.
+// WithBus attaches a Core NATS bus for live streaming, stateless WS ticket replay protection,
+// and cross-pod paired-Machine presence, displacement, and RPC.
+func WithBus(b *bus.Bus) AppOption {
+	return func(o *appOptions) { o.bus = b }
+}
+
+// WithNotifyHub injects an existing notification hub.
 func WithNotifyHub(nh *db.NotifyHub) AppOption {
 	return func(o *appOptions) { o.notifyHub = nh }
 }
@@ -152,6 +160,7 @@ type App struct {
 	Build            BuildInfo
 	Pool             *pgxpool.Pool
 	Objects          s3.Store
+	Bus              *bus.Bus
 	NotifyHub        *db.NotifyHub
 	Telemetry        *telemetry.Emitter
 	Auth             *auth.Handler
@@ -284,8 +293,15 @@ func NewApp(
 	)
 
 	// 4. WebSocket Hub (Tickets, LiveHub) — constructed early so presence & Machine dispatch wire cleanly.
-	tickets := hub.NewTicketStore()
+	jwtSecret := ""
+	if cfg != nil {
+		jwtSecret = cfg.JWTSecret
+	}
+	tickets := hub.NewTicketStore(jwtSecret, opt.bus)
 	liveHub := hub.NewLiveHub()
+	if opt.bus != nil {
+		liveHub.AttachBus(opt.bus)
+	}
 
 	// 5. Projects (Member-owned Projects CRUD + AGENTS.md reader).
 	projectsStore := projects.NewStore(pool)
@@ -329,6 +345,43 @@ func NewApp(
 	}
 	liveHub.OnMachineDisconnected = func(machineID, connID string) {
 		dispatcher.FailConnection(machineID, connID)
+	}
+	liveHub.OnRemoteToolDispatch = func(ctx context.Context, machineID string, req hub.ToolDispatchRPCRequest) hub.ToolDispatchRPCResponse {
+		var args map[string]any
+		if req.Arguments != "" && req.Arguments != "{}" {
+			_ = json.Unmarshal([]byte(req.Arguments), &args)
+		}
+		if req.UserID != "" {
+			ctx = auth.WithUser(ctx, &auth.User{ID: req.UserID, OrgID: req.OrgID})
+		}
+		out, err := dispatcher.DispatchLocal(ctx, machines.ToolDispatchRequest{
+			MachineID: machineID,
+			OrgID:     req.OrgID,
+			ChatID:    req.ChatID,
+			CallID:    req.CallID,
+			Tool:      req.Name,
+			Args:      args,
+			Workdir:   req.Workdir,
+			Timeout:   time.Duration(req.TimeoutMs) * time.Millisecond,
+		})
+		if err != nil {
+			resp := hub.ToolDispatchRPCResponse{OK: false, IsError: true, Error: err.Error()}
+			switch {
+			case errors.Is(err, machines.ErrMachineOffline), errors.Is(err, hub.ErrMachineOffline):
+				resp.ErrorCode = "offline"
+			case errors.Is(err, machines.ErrMachineTimeout), errors.Is(err, hub.ErrMachineTimeout), errors.Is(err, context.DeadlineExceeded):
+				resp.ErrorCode = "timeout"
+			case errors.Is(err, hub.ErrForeignOwner):
+				resp.ErrorCode = "foreign_owner"
+			}
+			return resp
+		}
+		return hub.ToolDispatchRPCResponse{
+			OK:      !out.IsError,
+			Content: out.Content,
+			IsError: out.IsError,
+			Error:   out.Error,
+		}
 	}
 	machinesHandler := machines.NewHandler(
 		machinesStore,
@@ -539,7 +592,9 @@ func NewApp(
 			adapter.Store.Threads, adapter.Store.Runtime, adapter.Store.RoutineStore = threadsStore, rtStore, routinesStore
 		}
 		if adapter.LiveView == nil {
-			adapter.LiveView = liveHub.LiveBuffers
+			adapter.LiveView = func(chatID string) threads.LiveBuffers {
+				return liveHub.LiveBuffersOrFetch(context.Background(), chatID)
+			}
 		}
 		if adapter.SubscribeLive == nil {
 			adapter.SubscribeLive = liveHub.SubscribeLive
@@ -702,6 +757,7 @@ func NewApp(
 	providers.ServerVersion = build.Version
 	if adapter != nil {
 		providers.LiveBuffers = liveHub.LiveBuffers
+		providers.LiveBuffersCtx = liveHub.LiveBuffersOrFetch
 		providers.CompactionOpen = adapter.CompactionAvailable
 		providers.Compacting = adapter.IsCompacting
 	}
@@ -804,7 +860,6 @@ func NewApp(
 		if cfg != nil && cfg.ClientToolTimeoutMs > 0 {
 			clientToolTimeout = time.Duration(cfg.ClientToolTimeoutMs) * time.Millisecond
 		}
-		internalMux.Handle("POST /internal/live-frame", liveHub.LiveIngestHandler(internalKey))
 		registerWorkerCallbacks(internalMux, internalKey, adapter.Ingress, pool, authStore, rtStore, machinesMCP, mcpToolsHandler, pushNotifier, logger, skillsSvc, projectsStore, dispatcher, mcpAgg, clientToolTimeout, dispatchWG)
 	}
 	root := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -856,6 +911,7 @@ func NewApp(
 		Build:            build,
 		Pool:             pool,
 		Objects:          objects,
+		Bus:              opt.bus,
 		NotifyHub:        opt.notifyHub,
 		Telemetry:        opt.telemetry,
 		Auth:             authHandler,
@@ -1108,6 +1164,12 @@ func (a *App) close(ctx context.Context) {
 	}
 	if a.Feed != nil {
 		a.Feed.Close()
+	}
+	if a.Tickets != nil {
+		a.Tickets.Close()
+	}
+	if a.LiveHub != nil {
+		a.LiveHub.Close()
 	}
 	a.bgWG.Wait()
 	if a.dispatchWG != nil {

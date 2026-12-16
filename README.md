@@ -19,7 +19,7 @@ Guild is a self-hosted alternative to Codex and Cowork for teams. Connect agents
 
 **Join a workspace.** Sign in through your organization’s SSO at your Guild address and select **New**. To work with local project folders, pair your computer through **Set up a device**.
 
-**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Keycloak OIDC, Restate hosted execution, and the Substrate and Guild Gateway integrations. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
+**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Core NATS, Keycloak OIDC, Restate hosted execution, and the Substrate and Guild Gateway integrations. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
 
 <details>
 <summary>Developer quick reference</summary>

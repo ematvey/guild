@@ -49,11 +49,20 @@ type MachineSocketSender interface {
 	CancelTool(machineID, orgID, connID, callID string)
 }
 
+// RemoteMachineSender is optionally implemented by MachineSocketSender to route
+// tool dispatches and cancellations to paired Machines connected on peer replicas.
+type RemoteMachineSender interface {
+	IsMachineLocal(machineID string) bool
+	DispatchToolRemote(ctx context.Context, req ToolDispatchRequest, callID string) (*ToolDispatchOutcome, error)
+	CancelToolRemote(machineID, orgID, callID string)
+}
+
 // ToolDispatchRequest describes one tool dispatch to a paired Machine.
 type ToolDispatchRequest struct {
 	MachineID string
 	OrgID     string
 	ChatID    string
+	CallID    string
 	Tool      string
 	Args      map[string]any
 	Workdir   string
@@ -196,8 +205,42 @@ func (d *Dispatcher) recordDepartedLocked(machineID, connID string) {
 	d.departed[key] = struct{}{}
 }
 
-// Dispatch sends a tool_dispatch frame to machineID and waits for its correlated reply.
+// Dispatch sends a tool_dispatch frame to machineID (locally if connected on this pod,
+// or via peer replica RPC if connected remotely) and waits for its correlated reply.
 func (d *Dispatcher) Dispatch(ctx context.Context, req ToolDispatchRequest) (*ToolDispatchOutcome, error) {
+	if d == nil || d.sender == nil {
+		return nil, ErrMachineOffline
+	}
+	if rs, ok := d.sender.(RemoteMachineSender); ok && !rs.IsMachineLocal(req.MachineID) {
+		timeout := req.Timeout
+		if timeout <= 0 {
+			timeout = d.defaultTimeout
+		}
+		req.Timeout = timeout
+		callID := req.CallID
+		if callID == "" {
+			callID = crypto.UUIDv7()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		out, err := rs.DispatchToolRemote(reqCtx, req, callID)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, ErrMachineTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				rs.CancelToolRemote(req.MachineID, req.OrgID, callID)
+			}
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return nil, ErrMachineTimeout
+			}
+			return nil, err
+		}
+		return out, nil
+	}
+	return d.DispatchLocal(ctx, req)
+}
+
+// DispatchLocal sends a tool_dispatch frame directly over a local Machine WebSocket on this pod
+// and waits for its correlated tool_result or disconnect/timeout.
+func (d *Dispatcher) DispatchLocal(ctx context.Context, req ToolDispatchRequest) (*ToolDispatchOutcome, error) {
 	if d == nil || d.sender == nil || !d.sender.IsMachineOnline(req.MachineID) {
 		return nil, ErrMachineOffline
 	}
@@ -205,7 +248,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req ToolDispatchRequest) (*To
 	if timeout <= 0 {
 		timeout = d.defaultTimeout
 	}
-	reqID := crypto.UUIDv7()
+	reqID := req.CallID
+	if reqID == "" {
+		reqID = crypto.UUIDv7()
+	}
 	frame := MachineOutboundFrame{
 		Type:      "tool_dispatch",
 		RequestID: reqID,

@@ -56,7 +56,7 @@ func isCancellationError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if e := restate.AsTerminalError(err); e != nil && (e.Code() == 409 || e.Code() == 499) {
+	if e := restate.AsTerminalError(err); e != nil && e.Code() == 499 {
 		return true
 	}
 	return false
@@ -359,8 +359,12 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	if machine {
 		awake := restate.Awakeable[agentloop.ToolResult](ctx)
 		id := awake.Id()
+		approvalEventID := ""
+		if required {
+			approvalEventID = eventID(in.MessageID, step, call.ID, "approval")
+		}
 		if err := restate.RunVoid(ctx, func(rc restate.RunContext) error {
-			return terminal(w.deps.Machine.Dispatch(rc, MachineDispatch{Turn: in.SubmitRequest, Call: call, AwakeableID: id, ApprovalEventID: eventID(in.MessageID, step, call.ID, "approval")}))
+			return terminal(w.deps.Machine.Dispatch(rc, MachineDispatch{Turn: in.SubmitRequest, Call: call, AwakeableID: id, ApprovalEventID: approvalEventID}))
 		},
 			restate.WithName("dispatch-machine-tool"), restate.WithMaxRetryAttempts(1)); err != nil {
 			return empty, nil, err

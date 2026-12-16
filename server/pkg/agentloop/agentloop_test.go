@@ -872,3 +872,92 @@ func TestAssembleSystemPromptIncludesSandboxGuidance(t *testing.T) {
 		t.Fatalf("missing sandbox guidance: %s", got)
 	}
 }
+
+func TestBatchingLivePublisherCurrentSnapshot(t *testing.T) {
+	var mu sync.Mutex
+	var frames []LiveChunk
+	batch := NewBatchingLivePublisher(testPublisher(func(_ context.Context, c LiveChunk) error {
+		mu.Lock()
+		frames = append(frames, c)
+		mu.Unlock()
+		return nil
+	}), 50*time.Millisecond).SetStep("chat-1", "turn-1", 2)
+
+	// Seeded metadata is returned even before any chunk is published.
+	initial := batch.CurrentSnapshot()
+	if initial.ChatID != "chat-1" || initial.TurnID != "turn-1" || initial.Step != 2 ||
+		initial.Kind != LiveSnapshot || initial.Seq != 0 || initial.Content != "" || initial.Thinking != "" || initial.Phase != "" {
+		t.Fatalf("unexpected initial snapshot: %+v", initial)
+	}
+
+	ctx := t.Context()
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveReset, ChatID: "chat-1", TurnID: "turn-1", Step: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Publish(ctx, LiveChunk{Kind: LivePhase, ChatID: "chat-1", TurnID: "turn-1", Step: 2, Phase: "working"}); err != nil {
+		t.Fatal(err)
+	}
+	// Already flushed thinking + text.
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveThinkingDelta, ChatID: "chat-1", TurnID: "turn-1", Step: 2, Thinking: "plan "}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveDelta, ChatID: "chat-1", TurnID: "turn-1", Step: 2, Content: "hello "}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Buffered (pending) thinking + text not yet flushed by the timer.
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveThinkingDelta, ChatID: "chat-1", TurnID: "turn-1", Step: 2, Thinking: "more"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveDelta, ChatID: "chat-1", TurnID: "turn-1", Step: 2, Content: "world"}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := batch.CurrentSnapshot()
+	if snap.ChatID != "chat-1" || snap.TurnID != "turn-1" || snap.Step != 2 || snap.Kind != LiveSnapshot {
+		t.Fatalf("unexpected snapshot metadata: %+v", snap)
+	}
+	if snap.Content != "hello world" || snap.Thinking != "plan more" || snap.Phase != "working" {
+		t.Fatalf("snapshot missing accumulated+pending state: %+v", snap)
+	}
+	if snap.Seq != 6 {
+		t.Fatalf("expected snapshot seq 6, got %d", snap.Seq)
+	}
+
+	mu.Lock()
+	countAfterSnap := len(frames)
+	mu.Unlock()
+
+	// Waiting past the batch interval and explicitly flushing must not double-send the pending bytes.
+	time.Sleep(80 * time.Millisecond)
+	if err := batch.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	countAfterFlush := len(frames)
+	mu.Unlock()
+	if countAfterFlush != countAfterSnap {
+		t.Fatalf("double-delivery after CurrentSnapshot: before=%d after=%d frames=%+v", countAfterSnap, countAfterFlush, frames)
+	}
+
+	// Subsequent deltas only deliver the new bytes with Seq > snap.Seq.
+	if err := batch.Publish(ctx, LiveChunk{Kind: LiveDelta, ChatID: "chat-1", TurnID: "turn-1", Step: 2, Content: "!"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	newFrames := append([]LiveChunk(nil), frames[countAfterFlush:]...)
+	mu.Unlock()
+	if len(newFrames) != 1 || newFrames[0].Kind != LiveDelta || newFrames[0].Content != "!" || newFrames[0].Seq <= snap.Seq {
+		t.Fatalf("unexpected post-snapshot frames: %+v (snap seq=%d)", newFrames, snap.Seq)
+	}
+	finalSnap := batch.CurrentSnapshot()
+	if finalSnap.Content != "hello world!" || finalSnap.Thinking != "plan more" || finalSnap.Seq != newFrames[0].Seq {
+		t.Fatalf("unexpected final snapshot: %+v", finalSnap)
+	}
+}

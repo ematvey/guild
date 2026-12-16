@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
@@ -65,7 +66,8 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	mcpUpstream, _ := newMockMCPServer()
 	defer mcpUpstream.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -407,7 +409,8 @@ func TestHubAndAdapterReviewFixesE2E(t *testing.T) {
 	subEnv := newMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -963,7 +966,8 @@ func TestAgentThreadsAcrossSurfaces(t *testing.T) {
 	subEnv := newMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -1073,7 +1077,7 @@ func TestAgentThreadsAcrossSurfaces(t *testing.T) {
 //   - Member WebSocket sync emits chat_tree and subagent_tree inside sync_begin..sync_done from real
 //     PostgreSQL agent_threads, chats, and agent_runs rows (including parent, origin, and own flags),
 //     and pushes live tree updates to both the child chat and every ancestor chat.
-//   - PostgreSQL LISTEN reconnect republishes workspace identity, sidebar lists, domain catalogs,
+//   - Core NATS reconnect republishes workspace identity, sidebar lists, domain catalogs,
 //     open Thread state/trees/context usage, and Activity subscriptions respecting surface allowlists.
 func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	pool, connStr := testutil.NewTestDB(t)
@@ -1095,7 +1099,8 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	subEnv := newMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	masterKey, _ := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -1426,11 +1431,14 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 		})
 	})
 
-	// Rename grandchild chat -> PG trigger notifies guild_subagent_tree -> Alice receives updated
+	// Rename grandchild chat -> store publishes guild_subagent_tree over Core NATS -> Alice receives updated
 	// subagent_tree for rootChatID (ancestor!) AND chat_tree for grandChatID!
 	clearFrames(aliceWorkRec)
-	if _, err := pool.Exec(ctx, `UPDATE chats SET title = 'Grandchild Updated' WHERE id = $1::uuid`, grandChatID); err != nil {
-		t.Fatalf("rename grandchild chat: %v", err)
+	st, renameResp := doJSON(t, http.MethodPatch, srv.URL+"/api/v1/threads/"+grandChatID, aliceTok, map[string]any{
+		"title": "Grandchild Updated",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("rename grandchild chat: %d %v", st, renameResp)
 	}
 	waitForCondition(t, 4*time.Second, "ancestor root subagent_tree and grandchild chat_tree updated live", func() bool {
 		gotRootSub := hasFrame(aliceWorkRec, func(f map[string]any) bool {
@@ -1457,21 +1465,13 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// 3. PostgreSQL LISTEN reconnect resyncs workspace, catalogs, open Thread,
+	// 3. Core NATS reconnect resyncs workspace, catalogs, open Thread,
 	//    and Activity subscriptions respecting Work vs Control surfaces.
 	// -------------------------------------------------------------------------
 	clearFrames(aliceWorkRec)
 	clearFrames(adminCtrlRec)
 
-	if _, err := pool.Exec(ctx,
-		`SELECT pg_terminate_backend(pid)
-		 FROM pg_stat_activity
-		 WHERE datname = current_database()
-		   AND pid <> pg_backend_pid()
-		   AND query ILIKE 'LISTEN %'`,
-	); err != nil {
-		t.Fatalf("terminate LISTEN backend: %v", err)
-	}
+	subEnv.NATSServer, _ = bustest.Restart(t, subEnv.NATSServer)
 
 	wantWork := []string{
 		"workspace_identity",
@@ -1484,7 +1484,7 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 		"agent_list", "app_list", "skill_catalog", "routine_list",
 		"activity_list",
 	}
-	waitForCondition(t, 5*time.Second, "work and control sockets resynced after LISTEN reconnect", func() bool {
+	waitForCondition(t, 5*time.Second, "work and control sockets resynced after NATS reconnect", func() bool {
 		for _, w := range wantWork {
 			if !hasFrame(aliceWorkRec, func(f map[string]any) bool { return f["type"] == w }) {
 				return false
@@ -1501,7 +1501,7 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	// Verify strict surface isolation after reconnect resync.
 	for _, forbidden := range []string{"activity_list", "activity_conversation", "activity_run"} {
 		if hasFrame(aliceWorkRec, func(f map[string]any) bool { return f["type"] == forbidden }) {
-			t.Fatalf("work socket received control-only frame %q on LISTEN reconnect", forbidden)
+			t.Fatalf("work socket received control-only frame %q on NATS reconnect", forbidden)
 		}
 	}
 	for _, forbidden := range []string{
@@ -1509,7 +1509,7 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 		"thread_state", "chat_tree", "subagent_tree", "context_usage",
 	} {
 		if hasFrame(adminCtrlRec, func(f map[string]any) bool { return f["type"] == forbidden }) {
-			t.Fatalf("control socket received work-only frame %q on LISTEN reconnect", forbidden)
+			t.Fatalf("control socket received work-only frame %q on NATS reconnect", forbidden)
 		}
 	}
 }

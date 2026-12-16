@@ -5,11 +5,17 @@ and the [Helm install guide](../deploy/kubernetes/README.md).
 
 ## 0. Backing services
 
-The installation supplies PostgreSQL and S3-compatible object storage. PostgreSQL
-is Guild's sole database for conversations, Routines, Skills `read_stats`, Usage
-token aggregates, and Activity conversation totals. Use the installation's values
-and Secrets to configure service endpoints and credentials as described in the
-Helm install guide.
+The installation supplies PostgreSQL and S3-compatible object storage, and runs
+Core NATS (either via the chart's stateless, memory-only `guild-nats`
+StatefulSet with zero PVCs or an external cluster via `nats.externalUrl`).
+PostgreSQL is Guild's sole database for conversations, Routines, Skills
+`read_stats`, Usage token aggregates, and Activity conversation totals. Core
+NATS (`GUILD_NATS_URL`) carries real-time pub/sub notifications, live streaming
+frames, on-demand stream snapshots, turn cancellation signals, paired-Machine
+presence and RPC, and WebSocket ticket replay protection across horizontally
+scaled `guild-server`, `guild-worker`, and `guild-gateway` pods. Use the
+installation's values and Secrets to configure service endpoints and credentials
+as described in the Helm install guide.
 
 Telemetry is always enabled. Guild proxies browser telemetry through the server:
 `POST /faro/collect` forwards to `GUILD_FARO_URL` (an empty value accepts and
@@ -79,13 +85,19 @@ with the deployment's OIDC settings so Control Center can discover tools on
 organization MCP endpoints during Integration configuration.
 
 The worker signs direct calls to `/v1/*` and `/mcp` with
-`GUILD_GATEWAY_INTERNAL_KEY`. The chart sets `GUILD_SERVER_INTERNAL_URL` for
-worker operations such as `POST /internal/live-frame` and
-`GUILD_WORKER_INTERNAL_URL` for `POST /internal/turn-stop`.
-Both directions authenticate with the shared `GUILD_INTERNAL_KEY`, which
-defaults to the Gateway internal key. Keep these endpoints on the private
-network. Kubernetes NetworkPolicy restricts traffic by peer and port, and
-the application checks the internal key on the HTTP routes.
+`GUILD_GATEWAY_INTERNAL_KEY` and authenticates internal HTTP calls to
+`GUILD_SERVER_INTERNAL_URL` with `GUILD_INTERNAL_KEY` (defaulting to the
+Gateway internal key). Live streaming frames (`guild.live.*`), on-demand stream
+snapshots (`guild.live.<chat_id>.snapshot`), turn cancellation signals
+(`guild.stop.*`), database change notifications (`guild.notify.*`),
+paired-Machine presence and RPC (`guild.machine.*`), and WebSocket ticket replay
+protection (`guild.ws.ticket.used`) travel over the stateless, memory-only Core
+NATS bus (`GUILD_NATS_URL`, 1-node or 3-node cluster, zero PVCs). Both
+`guild-server` (`guild.replicas`, `RollingUpdate`) and `guild-worker`
+(`restate.worker.replicas`) scale horizontally. Keep Core NATS and internal HTTP
+endpoints on the private network; Kubernetes NetworkPolicy restricts traffic by
+peer and port, and the application checks the internal key on its private HTTP
+routes.
 
 ## OIDC sign-in (Keycloak SSO)
 
@@ -268,9 +280,10 @@ Notes:
 
 ## 4. Cluster specifics
 
-- The chart at `deploy/kubernetes/guild` installs Guild, its network policies,
-  optional S3-compatible object storage (`guild-objects`), optional Guild
-  Gateway, and an optional Substrate `WorkerPool`. The
+- The chart at `deploy/kubernetes/guild` installs Guild (`guild-server`), its
+  stateless Core NATS real-time bus (`guild-nats`), network policies, optional
+  S3-compatible object storage (`guild-objects`), optional Guild Gateway,
+  Restate hosted execution, and an optional Substrate `WorkerPool`. The
   [Helm guide](../deploy/kubernetes/README.md) describes its values.
 - Substrate runs isolated Actors for hosted Turns. Guild Gateway owns model and
   MCP routing. Memory runs through configured MCP lifecycle hooks.

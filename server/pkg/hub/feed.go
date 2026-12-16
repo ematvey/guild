@@ -51,6 +51,7 @@ type SnapshotProviders struct {
 	ActivityConversation func(ctx context.Context, user *auth.User, chatID string) (detail json.RawMessage, err error)
 	ActivityRun          func(ctx context.Context, user *auth.User, runID string) (run json.RawMessage, steps json.RawMessage, counts json.RawMessage, chatID string, found bool, err error)
 	LiveBuffers          func(chatID string) threads.LiveBuffers
+	LiveBuffersCtx       func(ctx context.Context, chatID string) threads.LiveBuffers
 	CompactionOpen       func(ctx context.Context, chatID string) bool
 	Compacting           func(ctx context.Context, chatID string) bool
 	ServerVersion        string
@@ -132,7 +133,7 @@ func (f *FeedForwarder) Start() {
 	)
 }
 
-// Close unsubscribes all LISTEN handlers.
+// Close unsubscribes all notification handlers.
 func (f *FeedForwarder) Close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -141,6 +142,16 @@ func (f *FeedForwarder) Close() {
 		fn()
 	}
 	f.unsubs = nil
+}
+
+func (f *FeedForwarder) liveBuffers(ctx context.Context, chatID string) threads.LiveBuffers {
+	if f.providers.LiveBuffersCtx != nil {
+		return f.providers.LiveBuffersCtx(ctx, chatID)
+	}
+	if f.providers.LiveBuffers != nil {
+		return f.providers.LiveBuffers(chatID)
+	}
+	return threads.LiveBuffers{}
 }
 
 // SyncMember pushes the initial workspace snapshot, updates any Activity subscriptions,
@@ -192,10 +203,7 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: req.ChatID})
 	defer member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: req.ChatID})
 
-	var bufs threads.LiveBuffers
-	if f.providers.LiveBuffers != nil {
-		bufs = f.providers.LiveBuffers(req.ChatID)
-	}
+	bufs := f.liveBuffers(ctx, req.ChatID)
 	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, req.ChatID)
 	capture, err := f.store.CaptureThreadState(ctx, member.OrgID, req.ChatID, user, bufs, compAvail)
 	if err != nil {
@@ -1015,10 +1023,7 @@ func (f *FeedForwarder) PushThreadState(ctx context.Context, chatID string) {
 	if !f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
 		return
 	}
-	var bufs threads.LiveBuffers
-	if f.providers.LiveBuffers != nil {
-		bufs = f.providers.LiveBuffers(chatID)
-	}
+	bufs := f.liveBuffers(ctx, chatID)
 	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
 	capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail)
 	if err != nil {
@@ -1051,10 +1056,7 @@ func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string
 		return
 	}
 	if f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
-		var bufs threads.LiveBuffers
-		if f.providers.LiveBuffers != nil {
-			bufs = f.providers.LiveBuffers(chatID)
-		}
+		bufs := f.liveBuffers(ctx, chatID)
 		compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
 		if capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail); err == nil {
 			if f.providers.Compacting != nil && f.providers.Compacting(ctx, chatID) {
@@ -1530,10 +1532,7 @@ func (f *FeedForwarder) handleReconnect() {
 			continue
 		}
 		if f.store != nil {
-			var bufs threads.LiveBuffers
-			if f.providers.LiveBuffers != nil {
-				bufs = f.providers.LiveBuffers(cid)
-			}
+			bufs := f.liveBuffers(ctx, cid)
 			compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, cid)
 			capture, err := f.store.CaptureThreadState(ctx, m.OrgID, cid, u, bufs, compAvail)
 			if err != nil {

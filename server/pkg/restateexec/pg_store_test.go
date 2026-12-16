@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -539,6 +541,39 @@ func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitReque
 	return exported
 }
 
+func startTestNotifyCollector(t *testing.T, pool *pgxpool.Pool, channels ...string) func() map[string][]string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	b, _ := bustest.Start(t)
+	unbind := db.BindBus(pool, b)
+	t.Cleanup(unbind)
+	hub := db.NewNotifyHub(ctx, b, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(hub.Close)
+	require.NoError(t, hub.WaitReady(ctx))
+
+	var mu sync.Mutex
+	collected := make(map[string][]string)
+	for _, ch := range channels {
+		unsub := hub.Subscribe(ch, func(channel, payload string) {
+			mu.Lock()
+			collected[channel] = append(collected[channel], payload)
+			mu.Unlock()
+		})
+		t.Cleanup(unsub)
+	}
+	return func() map[string][]string {
+		barrierCtx, barrierCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer barrierCancel()
+		require.NoError(t, hub.Barrier(barrierCtx))
+		mu.Lock()
+		defer mu.Unlock()
+		out := collected
+		collected = make(map[string][]string)
+		return out
+	}
+}
+
 func testPGStoreHardeningFixes(t *testing.T, pool *pgxpool.Pool) {
 	ctx := t.Context()
 	store := NewPGStore(pool)
@@ -554,27 +589,8 @@ func testPGStoreHardeningFixes(t *testing.T, pool *pgxpool.Pool) {
 	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id) VALUES($1,$2,$3)`, chat, orgID, user)
 	require.NoError(t, err)
 
-	// Listen for PG NOTIFY events on guild_agent_runs, guild_subagent_runs, guild_subagent_tree, guild_chat_status, guild_compaction.
-	listenConn, err := pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer listenConn.Release()
-	for _, ch := range []string{"guild_agent_runs", "guild_subagent_runs", "guild_subagent_tree", "guild_chat_status", "guild_compaction"} {
-		_, err = listenConn.Exec(ctx, "LISTEN "+ch)
-		require.NoError(t, err)
-	}
-	drainNotifies := func() map[string][]string {
-		got := make(map[string][]string)
-		for {
-			waitCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
-			n, err := listenConn.Conn().WaitForNotification(waitCtx)
-			cancel()
-			if err != nil {
-				break
-			}
-			got[n.Channel] = append(got[n.Channel], n.Payload)
-		}
-		return got
-	}
+	// Subscribe via Core NATS NotifyHub on guild_agent_runs, guild_subagent_runs, guild_subagent_tree, guild_chat_status, guild_compaction.
+	drainNotifies := startTestNotifyCollector(t, pool, "guild_agent_runs", "guild_subagent_runs", "guild_subagent_tree", "guild_chat_status", "guild_compaction")
 
 	// Non-work profile: user_message denied, but compaction and subagent_result exempted (P2 #4).
 	harnesses, err := store.Runtime.EnsureBuiltinHarnesses(ctx, &orgID, []runtime.HarnessRow{{
@@ -808,26 +824,7 @@ func testPGStoreCompactionStateAndTransactionalNotify(t *testing.T, pool *pgxpoo
 	})
 	require.NoError(t, err)
 
-	listenConn, err := pool.Acquire(ctx)
-	require.NoError(t, err)
-	defer listenConn.Release()
-	for _, ch := range []string{"guild_chat_status", "guild_compaction", "guild_turn_queue", "guild_thread_committed"} {
-		_, err = listenConn.Exec(ctx, "LISTEN "+ch)
-		require.NoError(t, err)
-	}
-	drainNotifies := func() map[string][]string {
-		got := make(map[string][]string)
-		for {
-			waitCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
-			n, err := listenConn.Conn().WaitForNotification(waitCtx)
-			cancel()
-			if err != nil {
-				break
-			}
-			got[n.Channel] = append(got[n.Channel], n.Payload)
-		}
-		return got
-	}
+	drainNotifies := startTestNotifyCollector(t, pool, "guild_chat_status", "guild_compaction", "guild_turn_queue", "guild_thread_committed")
 
 	// 1. Idle thread: CompactionAvailable=true, IsCompacting=false.
 	require.True(t, adapter.CompactionAvailable(ctx, chat))

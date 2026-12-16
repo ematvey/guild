@@ -13,9 +13,9 @@ kind: Deployment
 metadata:
   name: guild
 spec:
-  replicas: 1
+  replicas: {{ (.Values.guild).replicas | default 1 }}
   strategy:
-    type: Recreate
+    type: RollingUpdate
   selector:
     matchLabels:
       app: guild
@@ -52,6 +52,8 @@ spec:
             - secretRef:
                 name: {{ .Values.secretName | quote }}
           env:
+            - name: GUILD_NATS_URL
+              value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
             {{- with .Values.orgName }}
             - name: GUILD_ORG_NAME
               value: {{ . | quote }}
@@ -116,8 +118,6 @@ spec:
             {{- if .Values.restate.enabled }}
             - name: GUILD_RESTATE_INGRESS_URL
               value: {{ printf "http://restate.%s.svc.cluster.local:8080" .Values.restate.clusterName | quote }}
-            - name: GUILD_WORKER_INTERNAL_URL
-              value: {{ printf "http://guild-worker-internal.%s.svc.cluster.local:%v" .Release.Namespace .Values.restate.worker.internalPort | quote }}
             - name: GUILD_INTERNAL_KEY
               valueFrom:
                 secretKeyRef:
@@ -258,6 +258,12 @@ spec:
         - {port: 5432, protocol: TCP}
         - {port: 9000, protocol: TCP}
         - {port: 8081, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild-nats
+      ports:
+        - {port: 4222, protocol: TCP}
     {{- if .Values.restate.enabled }}
     - to:
         - namespaceSelector:
@@ -268,12 +274,6 @@ spec:
               app.kubernetes.io/name: restate
       ports:
         - {port: 8080, protocol: TCP}
-    - to:
-        - podSelector:
-            matchLabels:
-              app: guild-worker
-      ports:
-        - {port: {{ .Values.restate.worker.internalPort }}, protocol: TCP}
     {{- end }}
     {{- with .Values.telemetry.collector }}
     - to:

@@ -1,19 +1,20 @@
 package restateexec
 
 import (
-	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/url"
+	"errors"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/bus"
 )
+
+const liveFlushTimeout = 500 * time.Millisecond
 
 type DirectLivePublisher func(context.Context, agentloop.LiveChunk) error
 
@@ -21,152 +22,111 @@ func (p DirectLivePublisher) Publish(ctx context.Context, c agentloop.LiveChunk)
 	return p(ctx, c)
 }
 
-type HTTPLivePublisher struct {
-	URL         string
-	InternalKey string
-	Client      *http.Client
+// NATSLivePublisher publishes live streaming frames over Core NATS and serves
+// in-flight step snapshots via Core NATS Request-Reply.
+type NATSLivePublisher struct {
+	bus *bus.Bus
 }
 
-type liveAck struct {
-	NeedSnapshot bool `json:"need_snapshot"`
+// NewNATSLivePublisher constructs a Core NATS live publisher backed by b.
+func NewNATSLivePublisher(b *bus.Bus) *NATSLivePublisher {
+	return &NATSLivePublisher{bus: b}
 }
 
-func (p *HTTPLivePublisher) httpClient() *http.Client {
-	client := p.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
-	safe := *client
-	safe.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &safe
-}
-
-func (p *HTTPLivePublisher) Publish(ctx context.Context, chunk agentloop.LiveChunk) error {
-	payload, err := json.Marshal(chunk)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL+"/internal/live-frame", bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Guild-Internal-Key", p.InternalKey)
-	res, err := p.httpClient().Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("live frame returned HTTP %d", res.StatusCode)
-	}
-	return nil
-}
-
-// The batcher serializes writes. Snapshot requests are handed to a separate
-// goroutine so Snapshot can acquire the batcher's lock after Publish returns.
-type httpStepSink struct {
-	transport        *HTTPLivePublisher
-	stream           *liveStream
-	needsSnapshot    atomic.Bool
-	snapshotRequests chan context.Context
-}
-
-func (s *httpStepSink) Publish(ctx context.Context, frame agentloop.LiveChunk) error {
-	switch {
-	case frame.Kind == agentloop.LiveReset:
-		s.needsSnapshot.Store(false)
-	case frame.Kind == agentloop.LiveSnapshot:
-		if !s.needsSnapshot.Load() {
-			return nil
-		}
-	case s.needsSnapshot.Load():
-		s.requestSnapshot(ctx)
+// Publish marshals chunk to JSON and publishes it on bus.LiveSubject(chunk.ChatID).
+// It is nil-safe when p or its underlying bus is nil.
+func (p *NATSLivePublisher) Publish(_ context.Context, chunk agentloop.LiveChunk) error {
+	if p == nil || p.bus == nil || chunk.ChatID == "" {
 		return nil
 	}
-	ack, err := s.send(ctx, frame)
+	raw, err := json.Marshal(chunk)
 	if err != nil {
-		s.close()
-		s.needsSnapshot.Store(true)
-		if frame.Kind != agentloop.LiveSnapshot {
-			s.requestSnapshot(ctx)
-		}
 		return err
 	}
-	if frame.Kind == agentloop.LiveSnapshot {
-		s.needsSnapshot.Store(false)
-	}
-	if ack.NeedSnapshot && frame.Kind != agentloop.LiveSnapshot {
-		s.needsSnapshot.Store(true)
-		s.requestSnapshot(ctx)
-	}
-	return nil
+	return p.bus.Publish(bus.LiveSubject(chunk.ChatID), raw)
 }
 
-func (s *httpStepSink) requestSnapshot(ctx context.Context) {
-	select {
-	case s.snapshotRequests <- ctx:
-	default:
-	}
+type natsStepSink struct {
+	bus     *bus.Bus
+	subject string
 }
 
-func (s *httpStepSink) send(ctx context.Context, frame agentloop.LiveChunk) (liveAck, error) {
-	if s.stream == nil {
-		stream, err := s.transport.open(ctx)
-		if err != nil {
-			return liveAck{}, err
-		}
-		s.stream = stream
+func (s *natsStepSink) Publish(_ context.Context, chunk agentloop.LiveChunk) error {
+	if s == nil || s.bus == nil {
+		return nil
 	}
-	return s.stream.send(ctx, frame)
+	subject := s.subject
+	if subject == "" && chunk.ChatID != "" {
+		subject = bus.LiveSubject(chunk.ChatID)
+	}
+	if subject == "" {
+		return nil
+	}
+	raw, err := json.Marshal(chunk)
+	if err != nil {
+		return err
+	}
+	return s.bus.Publish(subject, raw)
 }
 
-func (s *httpStepSink) close() {
-	if s.stream != nil {
-		s.stream.close()
-		s.stream = nil
+// NewStepPublisher opens a batched Core NATS live feed for one model step and
+// registers a Core NATS Request-Reply responder on bus.LiveSnapshotSubject(chatID).
+// The returned cleanup function flushes pending deltas and unsubscribes the
+// snapshot responder.
+func (p *NATSLivePublisher) NewStepPublisher(chatID, turnID string, step int) (agentloop.LivePublisher, func()) {
+	var b *bus.Bus
+	if p != nil {
+		b = p.bus
 	}
-}
-
-func newStepPublisher(sink LivePublisher) (*agentloop.BatchingLivePublisher, func(context.Context)) {
-	transport, ok := sink.(*HTTPLivePublisher)
-	if !ok {
-		batch := agentloop.NewBatchingLivePublisher(sink, 40*time.Millisecond)
-		return batch, func(ctx context.Context) { _ = batch.Flush(ctx) }
+	subject := ""
+	if chatID != "" {
+		subject = bus.LiveSubject(chatID)
 	}
-	return transport.NewStepPublisher()
-}
+	sink := &natsStepSink{bus: b, subject: subject}
+	batch := agentloop.NewBatchingLivePublisher(sink, 40*time.Millisecond).SetStep(chatID, turnID, step)
 
-// NewStepPublisher opens a batched live feed for one model step. The returned
-// function flushes pending frames and closes the stream at the end of the step.
-func (p *HTTPLivePublisher) NewStepPublisher() (*agentloop.BatchingLivePublisher, func(context.Context)) {
-	step := &httpStepSink{transport: p, snapshotRequests: make(chan context.Context, 1)}
-	batch := agentloop.NewBatchingLivePublisher(step, 40*time.Millisecond)
-	stop, finished := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(finished)
-		for {
-			select {
-			case ctx := <-step.snapshotRequests:
-				if step.needsSnapshot.Load() {
-					_ = batch.Snapshot(ctx)
-				}
-			case <-stop:
+	var sub *nats.Subscription
+	if b != nil && chatID != "" {
+		if s, err := b.Subscribe(bus.LiveSnapshotSubject(chatID), func(msg *nats.Msg) {
+			snap := batch.CurrentSnapshot()
+			raw, err := json.Marshal(snap)
+			if err != nil {
 				return
 			}
+			_ = msg.Respond(raw)
+		}); err == nil {
+			sub = s
+			if b.IsConnected() {
+				flushCtx, cancel := context.WithTimeout(context.Background(), liveFlushTimeout)
+				_ = b.Flush(flushCtx)
+				cancel()
+			}
 		}
-	}()
-	return batch, func(ctx context.Context) {
-		_ = batch.Flush(ctx)
-		close(stop)
-		<-finished
-		if step.needsSnapshot.Load() {
-			_ = batch.Snapshot(ctx)
-		}
-		step.close()
 	}
+
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			_ = batch.Flush(context.Background())
+			if sub != nil {
+				_ = sub.Unsubscribe()
+			}
+			if b != nil && b.IsConnected() {
+				flushCtx, cancel := context.WithTimeout(context.Background(), liveFlushTimeout)
+				_ = b.Flush(flushCtx)
+				cancel()
+			}
+		})
+	}
+	return batch, cleanup
+}
+
+func newStepPublisher(sink LivePublisher, chatID, turnID string, step int) (agentloop.LivePublisher, func()) {
+	if transport, ok := sink.(*NATSLivePublisher); ok {
+		return transport.NewStepPublisher(chatID, turnID, step)
+	}
+	batch := agentloop.NewBatchingLivePublisher(sink, 40*time.Millisecond).SetStep(chatID, turnID, step)
+	return batch, func() { _ = batch.Flush(context.Background()) }
 }
 
 type stopEntry struct {
@@ -175,6 +135,7 @@ type stopEntry struct {
 	users     int
 	expiresAt time.Time
 }
+
 type StopRegistry struct {
 	mu      sync.Mutex
 	entries map[string]*stopEntry
@@ -227,54 +188,51 @@ func (r *StopRegistry) Stop(_ context.Context, id string) error {
 	return nil
 }
 
-func (r *StopRegistry) Handler(key string) http.HandlerFunc {
-	return func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		if key == "" || subtle.ConstantTimeCompare([]byte(key), []byte(req.Header.Get("X-Guild-Internal-Key"))) != 1 {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		var input struct {
-			TurnID string `json:"turn_id"`
-		}
-		if json.NewDecoder(http.MaxBytesReader(w, req.Body, 4096)).Decode(&input) != nil || input.TurnID == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_ = r.Stop(req.Context(), input.TurnID)
-		w.WriteHeader(http.StatusNoContent)
-	}
+// NATSStopPublisher broadcasts cooperative turn-stop requests over Core NATS.
+type NATSStopPublisher struct {
+	bus *bus.Bus
 }
 
-type HTTPStopPublisher struct{ URL, InternalKey string }
+// NewNATSStopPublisher constructs a Core NATS turn-stop publisher backed by b.
+func NewNATSStopPublisher(b *bus.Bus) *NATSStopPublisher {
+	return &NATSStopPublisher{bus: b}
+}
 
-func (p HTTPStopPublisher) Stop(ctx context.Context, id string) error {
-	if _, err := url.ParseRequestURI(p.URL); err != nil {
-		return err
+// Stop publishes turnID on bus.TurnStopSubject(turnID).
+func (p *NATSStopPublisher) Stop(_ context.Context, turnID string) error {
+	if p == nil || p.bus == nil || turnID == "" {
+		return nil
 	}
-	body, err := json.Marshal(map[string]string{"turn_id": id})
+	return p.bus.PublishString(bus.TurnStopSubject(turnID), turnID)
+}
+
+// SubscribeTurnStops subscribes to bus.TurnStopWildcard and forwards every stop
+// signal to stops.
+func SubscribeTurnStops(b *bus.Bus, stops *StopRegistry) (*nats.Subscription, error) {
+	if b == nil {
+		return nil, errors.New("nats bus is required")
+	}
+	if stops == nil {
+		return nil, errors.New("stop registry is required")
+	}
+	sub, err := b.Subscribe(bus.TurnStopWildcard, func(msg *nats.Msg) {
+		turnID := strings.TrimSpace(string(msg.Data))
+		if turnID == "" {
+			turnID = strings.TrimPrefix(msg.Subject, "guild.stop.")
+		}
+		if turnID == "" {
+			return
+		}
+		_ = stops.Stop(context.Background(), turnID)
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL+"/internal/turn-stop", bytes.NewReader(body))
-	if err != nil {
-		return err
+	if err := b.Flush(flushCtx); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Guild-Internal-Key", p.InternalKey)
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("turn stop returned HTTP %d", res.StatusCode)
-	}
-	return nil
+	return sub, nil
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -34,9 +35,11 @@ import (
 func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	pool, dsn := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	require.NoError(t, db.ApplyAllMigrations(ctx, pool, logger))
+	natsBus, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, natsBus))
 	org, user := crypto.UUIDv7(), crypto.UUIDv7()
 	_, err := pool.Exec(ctx, `INSERT INTO orgs(id, name) VALUES($1, 'Example Org')`, org)
 	require.NoError(t, err)
@@ -157,24 +160,30 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 	t.Cleanup(gateway.Close)
 
 	server := httptest.NewUnstartedServer(nil)
-	publisher := &restateexec.HTTPLivePublisher{URL: "http://" + server.Listener.Addr().String(), InternalKey: "fixture-key"}
+	const internalKey = "fixture-key"
+	publisher := restateexec.NewNATSLivePublisher(natsBus)
+	stops := restateexec.NewStopRegistry()
+	stopSub, err := restateexec.SubscribeTurnStops(natsBus, stops)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stopSub.Unsubscribe() })
 	store := restateexec.NewPGStore(pool)
-	callbacks := restateexec.WorkerCallbacks{URL: publisher.URL, InternalKey: publisher.InternalKey}
+	callbacks := restateexec.WorkerCallbacks{URL: "http://" + server.Listener.Addr().String(), InternalKey: internalKey}
 	worker := restateexec.NewRestateServer(restateexec.Deps{
-		Store: store, Routines: store, LLM: agentloop.NewLLMClient(gateway.URL), Live: publisher,
+		Store: store, Routines: store, LLM: agentloop.NewLLMClient(gateway.URL),
+		Live: publisher, Stops: stops, StopPublisher: restateexec.NewNATSStopPublisher(natsBus),
 		MCP:    callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gateway.URL, nil, 0)),
 		Prompt: callbacks, GuildTools: callbacks, Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, Push: callbacks,
 	}, restateexec.Config{}).
 		WithLogger(slog.NewTextHandler(io.Discard, nil), true)
 	env := restatetest.StartWithOptions(t, worker, restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"), restatetest.DisableRestateLogs)
 
-	notify := db.NewNotifyHub(ctx, dsn, logger)
+	notify := db.NewNotifyHub(ctx, natsBus, logger)
 	t.Cleanup(notify.Close)
-	cfg := &config.Config{DevMode: true, OrgName: "Example Org", InternalKey: publisher.InternalKey, MCPAllowPrivate: true,
+	cfg := &config.Config{DevMode: true, OrgName: "Example Org", InternalKey: internalKey, MCPAllowPrivate: true,
 		SandboxImage:      "registry.example.com/guild/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		Substrate:         config.SubstrateConfig{DefaultModelRoute: "fixture-model"},
 		RestateIngressURL: fmt.Sprintf("http://127.0.0.1:%d", env.IngressPort())}
-	app := httpapi.NewApp(cfg, httpapi.BuildInfo{}, pool, s3.NewMemoryStore(), masterKey, logger, httpapi.WithNotifyHub(notify))
+	app := httpapi.NewApp(cfg, httpapi.BuildInfo{}, pool, s3.NewMemoryStore(), masterKey, logger, httpapi.WithBus(natsBus), httpapi.WithNotifyHub(notify))
 	t.Cleanup(func() { app.Close(context.Background()) })
 	require.NoError(t, app.Start(ctx))
 	server.Config.Handler = app
@@ -221,7 +230,7 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+path, bytes.NewReader(raw))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Guild-Internal-Key", publisher.InternalKey)
+		req.Header.Set("X-Guild-Internal-Key", internalKey)
 		res, err := server.Client().Do(req)
 		require.NoError(t, err)
 		return res
@@ -323,7 +332,7 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 		Chat string `json:"thread_id"`
 	}
 	require.NoError(t, json.NewDecoder(created.Body).Decode(&run))
-	require.Eventually(t, func() bool { return app.LiveHub.LiveBuffers(run.Chat).Text == "live answer" }, 8*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return app.LiveHub.LiveBuffersOrFetch(ctx, run.Chat).Text == "live answer" }, 8*time.Second, 10*time.Millisecond)
 
 	path := "/api/v1/runs/" + run.ID + "/events"
 	stream := request(http.MethodGet, path, "", "")

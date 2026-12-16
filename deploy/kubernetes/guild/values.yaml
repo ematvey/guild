@@ -1,4 +1,6 @@
 image: ""
+guild:
+  replicas: 1
 serviceAccountName: guild-agent-manager
 secretName: guild-server
 orgName: ""
@@ -62,6 +64,18 @@ data:
   # Defaults to top-level secretName when empty.
   secretName: ""
   objectImage: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+nats:
+  enabled: true
+  image: nats:2.11-alpine
+  replicas: 1
+  externalUrl: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
 # Optional list of Kubernetes NetworkPolicy egress rules for the configured IdP.
 oidcEgress: []
 # Local DNS overrides for private installation services.

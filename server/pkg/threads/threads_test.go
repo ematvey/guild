@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -493,14 +493,24 @@ func TestContextOccupancyValidationAndNotify(t *testing.T) {
 		t.Fatalf("LinkTask: %v", err)
 	}
 
-	listenConn, err := pgx.Connect(ctx, f.connStr)
-	if err != nil {
-		t.Fatalf("pgx connect for LISTEN: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(f.store.Pool(), b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer func() { _ = listenConn.Close(context.Background()) }()
-	if _, err := listenConn.Exec(ctx, `LISTEN guild_context_usage`); err != nil {
-		t.Fatalf("LISTEN guild_context_usage: %v", err)
+	type notif struct {
+		channel string
+		payload string
 	}
+	notifCh := make(chan notif, 16)
+	unsub := notifyHub.Subscribe("guild_context_usage", func(ch, payload string) {
+		notifCh <- notif{channel: ch, payload: payload}
+	})
+	defer unsub()
 
 	// Missing/zero limit -> rejected/ignored.
 	ok, err := f.store.UpdateContextOccupancy(ctx, chat.ID, "sess-active-1", 1200, 0, "gpt-5")
@@ -525,12 +535,14 @@ func TestContextOccupancyValidationAndNotify(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	notif, err := listenConn.WaitForNotification(waitCtx)
-	if err != nil {
-		t.Fatalf("timed out waiting for guild_context_usage NOTIFY: %v", err)
+	var gotNotif notif
+	select {
+	case gotNotif = <-notifCh:
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for guild_context_usage NOTIFY: %v", waitCtx.Err())
 	}
-	if notif.Channel != "guild_context_usage" || !bytes.Contains([]byte(notif.Payload), []byte(`"tokens":4820`)) {
-		t.Fatalf("unexpected guild_context_usage notify: ch=%s payload=%s", notif.Channel, notif.Payload)
+	if gotNotif.channel != "guild_context_usage" || !bytes.Contains([]byte(gotNotif.payload), []byte(`"tokens":4820`)) {
+		t.Fatalf("unexpected guild_context_usage notify: ch=%s payload=%s", gotNotif.channel, gotNotif.payload)
 	}
 
 	// Clear resets occupancy to nil.
@@ -1285,14 +1297,20 @@ func TestUnifiedSidebarPinOrderIncludesProjects(t *testing.T) {
 		t.Fatalf("pin bobChat: %v", err)
 	}
 
-	listenConn, err := pgx.Connect(ctx, f.connStr)
-	if err != nil {
-		t.Fatalf("pgx connect for LISTEN: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(f.store.Pool(), b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer func() { _ = listenConn.Close(context.Background()) }()
-	if _, err := listenConn.Exec(ctx, `LISTEN guild_workspace`); err != nil {
-		t.Fatalf("LISTEN guild_workspace: %v", err)
-	}
+	wsCh := make(chan string, 16)
+	unsub := notifyHub.Subscribe("guild_workspace", func(_, payload string) {
+		wsCh <- payload
+	})
+	defer unsub()
 
 	handler := threads.NewHandler(f.store, f.objs, f.cfg, nil, nil)
 	mux := http.NewServeMux()
@@ -1319,16 +1337,18 @@ func TestUnifiedSidebarPinOrderIncludesProjects(t *testing.T) {
 
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	notif, err := listenConn.WaitForNotification(waitCtx)
-	if err != nil {
-		t.Fatalf("timed out waiting for guild_workspace NOTIFY: %v", err)
+	var wsPayload string
+	select {
+	case wsPayload = <-wsCh:
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for guild_workspace NOTIFY: %v", waitCtx.Err())
 	}
 	var payload struct {
 		OrgID  string   `json:"org_id"`
 		UserID string   `json:"user_id"`
 		Parts  []string `json:"parts"`
 	}
-	if err := json.Unmarshal([]byte(notif.Payload), &payload); err != nil {
+	if err := json.Unmarshal([]byte(wsPayload), &payload); err != nil {
 		t.Fatalf("decode workspace notify: %v", err)
 	}
 	hasChats, hasProjects := false, false

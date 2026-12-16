@@ -1,0 +1,157 @@
+{{- if .Values.nats.enabled }}
+{{- $replicas := int (.Values.nats.replicas | default 1) }}
+{{- $routes := list }}
+{{- range $i := until $replicas }}
+{{- $routes = append $routes (printf "nats://guild-nats-%d.guild-nats-headless.%s.svc.cluster.local:6222" $i $.Release.Namespace) }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: guild-nats-headless
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: guild-nats
+  ports:
+    - name: client
+      port: 4222
+      targetPort: client
+    - name: cluster
+      port: 6222
+      targetPort: cluster
+    - name: monitor
+      port: 8222
+      targetPort: monitor
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guild-nats
+spec:
+  selector:
+    app: guild-nats
+  ports:
+    - name: client
+      port: 4222
+      targetPort: client
+    - name: monitor
+      port: 8222
+      targetPort: monitor
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: guild-nats
+spec:
+  serviceName: guild-nats-headless
+  podManagementPolicy: Parallel
+  replicas: {{ $replicas }}
+  selector:
+    matchLabels:
+      app: guild-nats
+  template:
+    metadata:
+      labels:
+        app: guild-nats
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nats
+          image: {{ .Values.nats.image | default "nats:2.11-alpine" | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-p"
+            - "4222"
+            - "-m"
+            - "8222"
+            {{- if gt $replicas 1 }}
+            - "--cluster_name"
+            - "guild"
+            - "--cluster"
+            - "nats://0.0.0.0:6222"
+            - "--routes"
+            - {{ join "," $routes | quote }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities:
+              drop: ["ALL"]
+          {{- with .Values.nats.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: client
+              containerPort: 4222
+            - name: cluster
+              containerPort: 6222
+            - name: monitor
+              containerPort: 8222
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: monitor
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: monitor
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guild-nats-netpol
+spec:
+  podSelector:
+    matchLabels:
+      app: guild-nats
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [guild, guild-worker, guild-gateway]
+      ports:
+        - {port: 4222, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: guild-nats
+      ports:
+        - {port: 6222, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild-nats
+      ports:
+        - {port: 6222, protocol: TCP}
+{{- end }}

@@ -30,7 +30,7 @@ Every credential is stamped with the Member's **auth generation** when it is iss
 | Login session | The opaque bearer token of one browser or desktop client, stored hashed | 30 days, sliding |
 | API key | A bearer key for automation: the Org's (no owner) or a Member's own | Until revoked |
 | Pairing token | A one-time code that enrolls a desktop, which then holds a paired-Machine session | 30 minutes by default, 1–1440 |
-| Connect ticket | A single-use string spent on one socket connect | 30 seconds, in memory |
+| Connect ticket | A stateless HMAC-SHA256 signed single-use token spent on one socket connect (single-use enforced across replicas via Core NATS) | 30 seconds |
 
 Revoking a Member's credentials bumps their auth generation and revokes every session, API key, unused pairing token, and Gateway access at once. This happens immediately on SCIM deactivation (`active = false` or `DELETE`) or when an upstream OIDC provider refuses the Member's current refresh token (`invalid_grant`).
 

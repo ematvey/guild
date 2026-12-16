@@ -225,7 +225,7 @@
     },
     {
       "id": "org-event",
-      "definition": "One audit-log entry published to the org and fanned out over LISTEN/NOTIFY.",
+      "definition": "One audit-log entry published to the org and fanned out over the Core NATS real-time bus.",
       "canonical": "client/src/views/skills/ActivityFeed.tsx",
       "types": [
         "EventRow"

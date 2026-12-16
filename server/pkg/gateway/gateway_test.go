@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/migrations"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
@@ -5291,33 +5292,45 @@ func TestAdminIntegrationsNotifyEmittedOnSharedConnectionAndProbeMutations(t *te
 	store := gateway.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
 	org := seedGatewayTestOrg(t, store)
 
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire listen conn: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, "LISTEN "+gateway.NotifyChannelAdminIntegrations); err != nil {
-		t.Fatalf("LISTEN: %v", err)
+	type notifyMsg struct {
+		channel string
+		payload string
 	}
+	notifyCh := make(chan notifyMsg, 32)
+	unsub := notifyHub.Subscribe(gateway.NotifyChannelAdminIntegrations, func(ch, payload string) {
+		notifyCh <- notifyMsg{channel: ch, payload: payload}
+	})
+	defer unsub()
 
 	expectNotify := func(wantSlug, wantAction string) {
 		t.Helper()
 		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		n, err := conn.Conn().WaitForNotification(waitCtx)
-		if err != nil {
-			t.Fatalf("WaitForNotification(%s/%s): %v", wantSlug, wantAction, err)
+		var n notifyMsg
+		select {
+		case n = <-notifyCh:
+		case <-waitCtx.Done():
+			t.Fatalf("WaitForNotification(%s/%s): %v", wantSlug, wantAction, waitCtx.Err())
 		}
-		if n.Channel != gateway.NotifyChannelAdminIntegrations {
-			t.Fatalf("unexpected channel %q", n.Channel)
+		if n.channel != gateway.NotifyChannelAdminIntegrations {
+			t.Fatalf("unexpected channel %q", n.channel)
 		}
 		var payload struct {
 			OrgID  string `json:"org_id"`
 			Slug   string `json:"slug"`
 			Action string `json:"action"`
 		}
-		if err := json.Unmarshal([]byte(n.Payload), &payload); err != nil {
-			t.Fatalf("unmarshal payload %q: %v", n.Payload, err)
+		if err := json.Unmarshal([]byte(n.payload), &payload); err != nil {
+			t.Fatalf("unmarshal payload %q: %v", n.payload, err)
 		}
 		if payload.OrgID != org.orgID || payload.Slug != wantSlug || payload.Action != wantAction {
 			t.Fatalf("unexpected notify payload %+v (want org=%s slug=%s action=%s)", payload, org.orgID, wantSlug, wantAction)
@@ -5397,33 +5410,45 @@ func TestAdminLLMConfigNotifyAndCommittedMultiReplicaRead(t *testing.T) {
 	replicaB := gateway.NewStore(pool, masterKey)
 	org := seedGatewayTestOrg(t, replicaA)
 
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire listen conn: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, "LISTEN "+gateway.NotifyChannelAdminLLMConfig); err != nil {
-		t.Fatalf("LISTEN: %v", err)
+	type notifyMsg struct {
+		channel string
+		payload string
 	}
+	notifyCh := make(chan notifyMsg, 32)
+	unsub := notifyHub.Subscribe(gateway.NotifyChannelAdminLLMConfig, func(ch, payload string) {
+		notifyCh <- notifyMsg{channel: ch, payload: payload}
+	})
+	defer unsub()
 
 	expectNotify := func(wantTarget, wantAction string) {
 		t.Helper()
 		waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		n, err := conn.Conn().WaitForNotification(waitCtx)
-		if err != nil {
-			t.Fatalf("WaitForNotification(%s/%s): %v", wantTarget, wantAction, err)
+		var n notifyMsg
+		select {
+		case n = <-notifyCh:
+		case <-waitCtx.Done():
+			t.Fatalf("WaitForNotification(%s/%s): %v", wantTarget, wantAction, waitCtx.Err())
 		}
-		if n.Channel != gateway.NotifyChannelAdminLLMConfig {
-			t.Fatalf("unexpected channel %q", n.Channel)
+		if n.channel != gateway.NotifyChannelAdminLLMConfig {
+			t.Fatalf("unexpected channel %q", n.channel)
 		}
 		var payload struct {
 			OrgID  string `json:"org_id"`
 			Target string `json:"target"`
 			Action string `json:"action"`
 		}
-		if err := json.Unmarshal([]byte(n.Payload), &payload); err != nil {
-			t.Fatalf("unmarshal payload %q: %v", n.Payload, err)
+		if err := json.Unmarshal([]byte(n.payload), &payload); err != nil {
+			t.Fatalf("unmarshal payload %q: %v", n.payload, err)
 		}
 		if payload.OrgID != org.orgID || payload.Target != wantTarget || payload.Action != wantAction {
 			t.Fatalf("unexpected notify payload %+v (want org=%s target=%s action=%s)", payload, org.orgID, wantTarget, wantAction)

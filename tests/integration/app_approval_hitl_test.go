@@ -164,7 +164,8 @@ func TestAppCallFunctionHITLFlow(t *testing.T) {
 		harness.WriteModelToolCall(w, "call-read-1", "app_call_function", args)
 	})
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)

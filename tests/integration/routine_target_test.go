@@ -57,7 +57,7 @@ func TestRoutineRunUsesSelectedProfileAndReplacesArchivedDeliveryThread(t *testi
 	})
 	sub.StartRestate(t, cfg, pool, server.Listener, model, restateexec.Config{})
 	key, _ := crypto.MasterKeyBytes(testMasterKeyHex)
-	notify := db.NewNotifyHub(ctx, dsn, nil)
+	notify := db.NewNotifyHub(ctx, sub.Bus, nil)
 	defer notify.Close()
 	app := httpapi.NewApp(cfg, httpapi.BuildInfo{}, pool, s3.NewMemoryStore(), key, nil, append(sub.AppOptions(), httpapi.WithNotifyHub(notify))...)
 	defer app.Close(context.Background())

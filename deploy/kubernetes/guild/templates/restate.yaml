@@ -95,8 +95,6 @@ spec:
           ports:
             - name: restate
               containerPort: {{ $worker.port }}
-            - name: internal
-              containerPort: {{ $worker.internalPort }}
           readinessProbe:
             tcpSocket:
               port: restate
@@ -133,8 +131,8 @@ spec:
                   key: GUILD_GATEWAY_INTERNAL_KEY
             - name: GUILD_SERVER_INTERNAL_URL
               value: {{ printf "http://guild.%s.svc.cluster.local:8080" .Release.Namespace | quote }}
-            - name: GUILD_WORKER_INTERNAL_URL
-              value: {{ printf "http://guild-worker-internal.%s.svc.cluster.local:%v" .Release.Namespace $worker.internalPort | quote }}
+            - name: GUILD_NATS_URL
+              value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
             - name: GUILD_WORKER_BIND
               value: {{ printf ":%v" $worker.port | quote }}
             - name: GUILD_WORKER_INTERNAL_ADDR
@@ -196,18 +194,6 @@ spec:
                   path: trust-bundle.pem
         {{- end }}
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: guild-worker-internal
-spec:
-  selector:
-    app: guild-worker
-  ports:
-    - name: internal
-      port: {{ $worker.internalPort }}
-      targetPort: internal
----
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -227,14 +213,6 @@ spec:
               app.kubernetes.io/name: restate
       ports:
         - {port: restate, protocol: TCP}
-    - from:
-        - podSelector:
-            matchExpressions:
-              - key: app
-                operator: In
-                values: [guild, guild-worker]
-      ports:
-        - {port: internal, protocol: TCP}
   egress:
     - to:
         - namespaceSelector:
@@ -246,7 +224,7 @@ spec:
       ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
-    {{- range $app, $port := dict "guild" 8080 "guild-gateway" 8081 "guild-worker" $worker.internalPort "postgres" 5432 "guild-objects" 9000 }}
+    {{- range $app, $port := dict "guild" 8080 "guild-gateway" 8081 "guild-nats" 4222 "postgres" 5432 "guild-objects" 9000 }}
     - to:
         - podSelector:
             matchLabels:
