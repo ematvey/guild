@@ -22,10 +22,12 @@ func (e *APIError) Error() string     { return e.Message }
 func (e *APIError) HTTPStatus() int   { return e.Status }
 func (e *APIError) ErrorCode() string { return e.Code }
 
-func ErrBadRequest(msg string) *APIError   { return &APIError{http.StatusBadRequest, "bad_request", msg} }
-func ErrUnauthorized(msg string) *APIError { return &APIError{http.StatusUnauthorized, "unauthorized", msg} }
-func ErrForbidden(msg string) *APIError    { return &APIError{http.StatusForbidden, "forbidden", msg} }
-func ErrNotFound(msg string) *APIError     { return &APIError{http.StatusNotFound, "not_found", msg} }
+func ErrBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
+func ErrUnauthorized(msg string) *APIError {
+	return &APIError{http.StatusUnauthorized, "unauthorized", msg}
+}
+func ErrForbidden(msg string) *APIError { return &APIError{http.StatusForbidden, "forbidden", msg} }
+func ErrNotFound(msg string) *APIError  { return &APIError{http.StatusNotFound, "not_found", msg} }
 func ErrConflict(code, msg string) *APIError {
 	return &APIError{http.StatusConflict, code, msg}
 }
@@ -68,7 +70,7 @@ type ChatRow struct {
 	Type                string  `json:"type"`
 	Archived            bool    `json:"archived"`
 	Deleted             bool    `json:"deleted"`
-	Pinned              bool    `json:"pinned,omitempty"`
+	PinnedAt            *string `json:"pinned_at,omitempty"`
 	PinRank             *int    `json:"pin_rank,omitempty"`
 	AssistantInbox      *bool   `json:"assistant_inbox,omitempty"`
 	KagentAgent         *string `json:"kagent_agent,omitempty"`

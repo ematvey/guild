@@ -85,6 +85,18 @@ describe("ThreadPane turn folding", () => {
     expect(html).toContain("final message");
   });
 
+  it("shows the open turn's intermediate message compact with no copy or timestamp", () => {
+    const html = render(true);
+    expect(html).toContain('data-agent-intermediate=""');
+    // Only the user message has a copy button; neither live agent message has one.
+    expect(html.match(/aria-label="Copy message"/g)?.length).toBe(1);
+  });
+
+  it("gives only the settled turn's final message a copy button", () => {
+    const html = render(false);
+    expect(html.match(/aria-label="Copy message"/g)?.length).toBe(2);
+  });
+
   it("keeps only the final message once the turn settles", () => {
     const html = render(false);
     expect(html).not.toContain("first message");

@@ -2220,6 +2220,153 @@ func (b *blockingRunner) RunRoutineTask(ctx context.Context, req routines.TaskRe
 	}
 }
 
+func TestScheduledRoutineShutdownLeavesOccurrenceForRecovery(t *testing.T) {
+	pool, _, orgID, userID := setupRoutineEnv(t)
+	ctx := context.Background()
+	baseTime := time.Now().UTC().Truncate(time.Second)
+
+	store := routines.NewStore(pool)
+	store.SetClock(func() time.Time { return baseTime })
+	created, err := store.Create(ctx, orgID, userID, routines.CreateInput{
+		Name:     "Shutdown Recovery Routine",
+		Schedule: "0 * * * *",
+		Timezone: "UTC",
+		Prompt:   "Run across restart",
+	})
+	if err != nil {
+		t.Fatalf("create routine: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE agent_routines SET next_run_at = $2 WHERE id = $1::uuid`,
+		created.ID, baseTime,
+	); err != nil {
+		t.Fatalf("set next_run_at: %v", err)
+	}
+
+	runner1 := newBlockingRunner()
+	sc1 := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner1,
+		DefaultKagentAgent: "kagent/guild-assistant",
+		WorkerID:           "worker-before-restart",
+		Now:                func() time.Time { return baseTime },
+		PollInterval:       time.Hour,
+	})
+	startCtx, cancelStart := context.WithCancel(context.Background())
+	startDone := make(chan struct{})
+	go func() {
+		defer close(startDone)
+		sc1.Start(startCtx)
+	}()
+
+	var startedReq routines.TaskRequest
+	select {
+	case startedReq = <-runner1.started:
+	case <-time.After(3 * time.Second):
+		cancelStart()
+		t.Fatal("timed out waiting for scheduled routine task to start")
+	}
+
+	cancelStart()
+
+	select {
+	case err := <-runner1.exited:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on scheduler shutdown, got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for task runner to observe scheduler shutdown")
+	}
+	select {
+	case <-startDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for scheduler shutdown")
+	}
+
+	occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
+	if err != nil || len(occs) != 1 {
+		t.Fatalf("list occurrences after shutdown: err=%v occs=%+v", err, occs)
+	}
+	if occs[0].ID != startedReq.OccurrenceID || occs[0].Status != "running" {
+		t.Fatalf("expected running occurrence %s after shutdown, got %+v", startedReq.OccurrenceID, occs[0])
+	}
+	var leaseHeld bool
+	if err := pool.QueryRow(ctx,
+		`SELECT lease_until IS NOT NULL AND lease_until > now() + interval '1 second' FROM routine_occurrences WHERE id = $1::uuid`,
+		startedReq.OccurrenceID,
+	).Scan(&leaseHeld); err != nil {
+		t.Fatalf("check occurrence lease: %v", err)
+	}
+	if leaseHeld {
+		t.Fatalf("expected shutdown to release occurrence lease, got %v", occs[0].LeaseUntil)
+	}
+	var failureNotices int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'system_message'`,
+		*created.DeliveryChatID,
+	).Scan(&failureNotices); err != nil {
+		t.Fatalf("count delivery notices: %v", err)
+	}
+	if failureNotices != 0 {
+		t.Fatalf("expected no failure notice on shutdown, got %d", failureNotices)
+	}
+	gotRoutine, err := store.Get(ctx, orgID, userID, created.ID)
+	if err != nil {
+		t.Fatalf("load routine after shutdown: %v", err)
+	}
+	if gotRoutine.ConsecutiveFailures != 0 {
+		t.Fatalf("expected consecutive failures to stay zero, got %d", gotRoutine.ConsecutiveFailures)
+	}
+
+	runner2 := &recordingRunner{}
+	recoveryTime := baseTime.Add(time.Second)
+	sc2 := routines.NewScheduler(routines.SchedulerConfig{
+		Pool:               pool,
+		Store:              store,
+		Runner:             runner2,
+		DefaultKagentAgent: "kagent/guild-assistant",
+		WorkerID:           "worker-after-restart",
+		Now:                func() time.Time { return recoveryTime },
+	})
+	n, err := sc2.Tick(ctx, recoveryTime)
+	if err != nil {
+		t.Fatalf("recovery Tick: %v", err)
+	}
+	sc2.Wait()
+	if n != 1 || runner2.count() != 1 {
+		t.Fatalf("expected one recovered execution, got n=%d runner=%d", n, runner2.count())
+	}
+	recoveredReq := runner2.last()
+	if recoveredReq.OccurrenceID != startedReq.OccurrenceID {
+		t.Fatalf("expected same occurrence %s to recover, got %s", startedReq.OccurrenceID, recoveredReq.OccurrenceID)
+	}
+	if recoveredReq.RunChatID != startedReq.RunChatID {
+		t.Fatalf("expected same run thread %q, got %q", startedReq.RunChatID, recoveredReq.RunChatID)
+	}
+
+	occs, err = store.ListOccurrences(ctx, created.ID, 5, nil)
+	if err != nil || len(occs) != 1 || occs[0].ID != startedReq.OccurrenceID || occs[0].Status != "succeeded" {
+		t.Fatalf("expected occurrence to succeed after recovery, got err=%v occs=%+v", err, occs)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'system_message'`,
+		*created.DeliveryChatID,
+	).Scan(&failureNotices); err != nil {
+		t.Fatalf("count delivery notices after recovery: %v", err)
+	}
+	if failureNotices != 0 {
+		t.Fatalf("expected no failure notice after recovery, got %d", failureNotices)
+	}
+	gotRoutine, err = store.Get(ctx, orgID, userID, created.ID)
+	if err != nil {
+		t.Fatalf("load routine after recovery: %v", err)
+	}
+	if gotRoutine.ConsecutiveFailures != 0 {
+		t.Fatalf("expected consecutive failures to stay zero after recovery, got %d", gotRoutine.ConsecutiveFailures)
+	}
+}
+
 func TestRunNowDetachedFromRequestContextAndDrainedOnShutdown(t *testing.T) {
 	t.Run("http_prompt_receipt_and_survives_request_cancel", func(t *testing.T) {
 		pool, _, orgID, userID := setupRoutineEnv(t)
@@ -2412,8 +2559,38 @@ func TestRunNowDetachedFromRequestContextAndDrainedOnShutdown(t *testing.T) {
 		}
 
 		occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
-		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "failed" {
-			t.Fatalf("expected cancelled manual run to settle as failed, got err=%v occs=%+v", err, occs)
+		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "running" {
+			t.Fatalf("expected manual run to stay running for recovery, got err=%v occs=%+v", err, occs)
+		}
+		var leaseHeld bool
+		if err := pool.QueryRow(ctx,
+			`SELECT lease_until IS NOT NULL AND lease_until > now() + interval '1 second' FROM routine_occurrences WHERE id = $1::uuid`,
+			occ.ID,
+		).Scan(&leaseHeld); err != nil {
+			t.Fatalf("check occurrence lease: %v", err)
+		}
+		if leaseHeld {
+			t.Fatalf("expected shutdown to release occurrence lease for recovery, got lease=%v", occs[0].LeaseUntil)
+		}
+		if occs[0].SettledAt != nil || occs[0].ErrorText != nil {
+			t.Fatalf("expected non-terminal occurrence without failure text, got %+v", occs[0])
+		}
+		gotRoutine, err := store.Get(ctx, orgID, userID, created.ID)
+		if err != nil {
+			t.Fatalf("load routine: %v", err)
+		}
+		if gotRoutine.ConsecutiveFailures != 0 {
+			t.Fatalf("expected consecutive failures to stay zero, got %d", gotRoutine.ConsecutiveFailures)
+		}
+		var failureNotices int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'system_message'`,
+			*created.DeliveryChatID,
+		).Scan(&failureNotices); err != nil {
+			t.Fatalf("count delivery notices: %v", err)
+		}
+		if failureNotices != 0 {
+			t.Fatalf("expected no failure notice on graceful shutdown, got %d", failureNotices)
 		}
 
 		// Subsequent RunNow calls after shutdown must be rejected cleanly.
@@ -2479,8 +2656,28 @@ func TestRunNowDetachedFromRequestContextAndDrainedOnShutdown(t *testing.T) {
 		}
 
 		occs, err := store.ListOccurrences(ctx, created.ID, 5, nil)
-		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "failed" {
-			t.Fatalf("expected failed occurrence after Close, got err=%v occs=%+v", err, occs)
+		if err != nil || len(occs) != 1 || occs[0].ID != occ.ID || occs[0].Status != "running" {
+			t.Fatalf("expected running occurrence after Close, got err=%v occs=%+v", err, occs)
+		}
+		var leaseHeld bool
+		if err := pool.QueryRow(ctx,
+			`SELECT lease_until IS NOT NULL AND lease_until > now() + interval '1 second' FROM routine_occurrences WHERE id = $1::uuid`,
+			occ.ID,
+		).Scan(&leaseHeld); err != nil {
+			t.Fatalf("check occurrence lease: %v", err)
+		}
+		if leaseHeld {
+			t.Fatalf("expected Close to release occurrence lease for recovery, got lease=%v", occs[0].LeaseUntil)
+		}
+		var failureNotices int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM thread_events WHERE chat_id = $1::uuid AND type = 'system_message'`,
+			*created.DeliveryChatID,
+		).Scan(&failureNotices); err != nil {
+			t.Fatalf("count delivery notices: %v", err)
+		}
+		if failureNotices != 0 {
+			t.Fatalf("expected no failure notice on Close, got %d", failureNotices)
 		}
 	})
 }

@@ -24,6 +24,11 @@ const (
 	DefaultRunTimeout = 15 * time.Minute
 )
 
+// ErrSchedulerShutdown marks a lifecycle cancellation caused by server shutdown.
+// Task runners must stop watching without stopping the Turn so the next server
+// can recover and resume it.
+var ErrSchedulerShutdown = errors.New("routine scheduler shutting down")
+
 // TaskRequest carries the complete execution parameters for one Routine run.
 type TaskRequest struct {
 	OrgID          string
@@ -99,7 +104,7 @@ type Scheduler struct {
 
 	lifeMu     sync.Mutex
 	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
+	lifeCancel context.CancelCauseFunc
 	closed     bool
 }
 
@@ -137,7 +142,7 @@ func NewScheduler(cfg SchedulerConfig) *Scheduler {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
-	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	lifeCtx, lifeCancel := context.WithCancelCause(context.Background())
 	return &Scheduler{
 		pool:               cfg.Pool,
 		store:              store,
@@ -162,7 +167,7 @@ func (sc *Scheduler) lifecycleCtx() context.Context {
 	sc.lifeMu.Lock()
 	defer sc.lifeMu.Unlock()
 	if sc.lifeCtx == nil {
-		sc.lifeCtx, sc.lifeCancel = context.WithCancel(context.Background())
+		sc.lifeCtx, sc.lifeCancel = context.WithCancelCause(context.Background())
 	}
 	return sc.lifeCtx
 }
@@ -179,12 +184,31 @@ func (sc *Scheduler) cancelLifecycle() {
 	cancel := sc.lifeCancel
 	sc.lifeMu.Unlock()
 	if cancel != nil {
-		cancel()
+		cancel(ErrSchedulerShutdown)
 	}
 }
 
-// Start runs the periodic scheduler loop until ctx is cancelled or Close is called,
-// draining all in-flight Routine workers (scheduled and detached manual) before returning.
+func (sc *Scheduler) isShutdownCtx(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ErrSchedulerShutdown) || sc.isClosed()
+}
+
+// abandonOccurrence releases the worker lease and leaves the occurrence
+// non-terminal so the next scheduler worker can recover it.
+func (sc *Scheduler) abandonOccurrence(occ Occurrence) *Occurrence {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = sc.pool.Exec(ctx,
+		`UPDATE routine_occurrences
+		 SET lease_until = now()
+		 WHERE id = $1::uuid AND status IN ('claimed', 'running') AND claimed_by = $2`,
+		occ.ID, sc.workerID,
+	)
+	return &occ
+}
+
+// Start runs the periodic scheduler loop until ctx is cancelled or Close is called.
+// Shutdown cancels the scheduler lifecycle with ErrSchedulerShutdown; in-flight
+// occurrences stay running with their leases released for the next server to recover.
 func (sc *Scheduler) Start(ctx context.Context) {
 	if ctx.Err() != nil {
 		sc.Close()
@@ -217,7 +241,7 @@ func (sc *Scheduler) Start(ctx context.Context) {
 }
 
 // Close cancels the scheduler's lifecycle context and blocks until all in-flight
-// Routine workers (both scheduled and detached manual runs) have exited.
+// Routine workers exit. Occurrences stay running for recovery by the next server.
 func (sc *Scheduler) Close() {
 	sc.cancelLifecycle()
 	sc.wg.Wait()
@@ -275,22 +299,14 @@ func (sc *Scheduler) dispatchJob(ctx context.Context, job claimedJob) bool {
 		defer sc.wg.Done()
 		select {
 		case <-ctx.Done():
-			if job.alreadyRunning {
-				sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-				defer sCancel()
-				sc.settleFailure(sCtx, job.routine, job.occurrence, job.deliveryChatID, job.scheduled, TaskResult{}, "routine scheduler shutting down")
-			}
+			sc.abandonOccurrence(job.occurrence)
 			return
 		default:
 		}
 		select {
 		case sc.sem <- struct{}{}:
 		case <-ctx.Done():
-			if job.alreadyRunning {
-				sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-				defer sCancel()
-				sc.settleFailure(sCtx, job.routine, job.occurrence, job.deliveryChatID, job.scheduled, TaskResult{}, "routine scheduler shutting down")
-			}
+			sc.abandonOccurrence(job.occurrence)
 			return
 		}
 		defer func() { <-sc.sem }()
@@ -843,9 +859,7 @@ func (sc *Scheduler) RunNow(ctx context.Context, orgID, userID, routineID string
 		targetAgent:    targetAgent,
 	}
 	if !sc.dispatchJob(sc.lifecycleCtx(), job) {
-		sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer sCancel()
-		return sc.settleFailure(sCtx, *r, *occ, deliveryChatID, false, TaskResult{}, "routine scheduler is shutting down"), nil
+		return sc.abandonOccurrence(*occ), nil
 	}
 	return occ, nil
 }
@@ -1030,6 +1044,10 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	r := job.routine
 	occ := job.occurrence
 
+	if sc.isShutdownCtx(ctx) {
+		return sc.abandonOccurrence(occ)
+	}
+
 	// Atomically verify ownership and transition claimed -> running (or refresh an
 	// already-running manual occurrence) with a live lease BEFORE creating a delivery
 	// thread or invoking TaskRunner so a lease stolen by another worker can never
@@ -1049,12 +1067,10 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		occ.ID, sc.workerID, now.Add(sc.leaseDuration), expectedStatus, execDeadline,
 	)
 	if err != nil {
-		sc.logger.Warn("failed to mark routine occurrence running", "occurrence_id", occ.ID, "err", err)
-		if job.alreadyRunning && ctx.Err() != nil {
-			sCtx, sCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-			defer sCancel()
-			return sc.settleFailure(sCtx, r, occ, job.deliveryChatID, job.scheduled, TaskResult{}, ctx.Err().Error())
+		if sc.isShutdownCtx(ctx) {
+			return sc.abandonOccurrence(occ)
 		}
+		sc.logger.Warn("failed to mark routine occurrence running", "occurrence_id", occ.ID, "err", err)
 		return &occ
 	}
 	if tag.RowsAffected() == 0 {
@@ -1108,6 +1124,9 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		if err != nil {
 			sCtx, sCancel := settleCtx()
 			defer sCancel()
+			if sc.isShutdownCtx(ctx) {
+				return sc.abandonOccurrence(occ)
+			}
 			return sc.settleFailure(sCtx, r, occ, "", job.scheduled, TaskResult{}, err.Error())
 		}
 	}
@@ -1120,6 +1139,9 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 		if err != nil {
 			sCtx, sCancel := settleCtx()
 			defer sCancel()
+			if sc.isShutdownCtx(ctx) {
+				return sc.abandonOccurrence(occ)
+			}
 			return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
 		}
 	}
@@ -1127,6 +1149,9 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	if sc.runner == nil {
 		sCtx, sCancel := settleCtx()
 		defer sCancel()
+		if sc.isShutdownCtx(ctx) {
+			return sc.abandonOccurrence(occ)
+		}
 		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, "routine task runner is not configured")
 	}
 
@@ -1134,6 +1159,9 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	if err != nil {
 		sCtx, sCancel := settleCtx()
 		defer sCancel()
+		if sc.isShutdownCtx(ctx) {
+			return sc.abandonOccurrence(occ)
+		}
 		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, TaskResult{}, err.Error())
 	}
 	chatCopy := runChatID
@@ -1156,6 +1184,9 @@ func (sc *Scheduler) executeJob(ctx context.Context, job claimedJob) *Occurrence
 	sCtx, sCancel := settleCtx()
 	defer sCancel()
 	if runErr != nil {
+		if sc.isShutdownCtx(ctx) {
+			return sc.abandonOccurrence(occ)
+		}
 		return sc.settleFailure(sCtx, r, occ, deliveryChatID, job.scheduled, res, runErr.Error())
 	}
 	return sc.settleSuccess(sCtx, r, occ, deliveryChatID, job.scheduled, res)
@@ -1276,6 +1307,7 @@ func (sc *Scheduler) superviseRecoveredOccurrence(
 		if lifeCtx.Err() != nil {
 			// Scheduler is shutting down; leave the running occurrence and its persisted
 			// execution_deadline_at intact for the next worker to recover.
+			sc.abandonOccurrence(occ)
 			return
 		}
 		settleCtx, settleCancel := context.WithTimeout(context.Background(), 15*time.Second)
