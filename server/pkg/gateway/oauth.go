@@ -366,7 +366,7 @@ func (m *OAuthManager) StartOAuth(
 			return "", "", errors.New("OAuth server does not advertise dynamic client registration; configure static client_id")
 		}
 		regResp, err := mcp.OAuthPostJSON(ctx, regEndpoint, map[string]any{
-			"client_name":                "Guild Gateway (" + it.Label + ")",
+			"client_name":                "Guild",
 			"redirect_uris":              []string{redirectURI},
 			"grant_types":                []string{"authorization_code", "refresh_token"},
 			"response_types":             []string{"code"},
