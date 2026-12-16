@@ -35,6 +35,8 @@ const TextBlock = memo(function TextBlock({
   live,
   answer,
   showInterrupted,
+  intermediate = false,
+  showStamp = true,
   origin,
   onOpenOrigin,
 }: {
@@ -45,6 +47,12 @@ const TextBlock = memo(function TextBlock({
    *  answered and settles. */
   answer: string | null;
   showInterrupted: boolean;
+  /** A step message of its turn, not the turn's final message: compact,
+   *  muted, with no timestamp or copy button. */
+  intermediate?: boolean;
+  /** Show the timestamp and copy button. False on the still-running turn's
+   *  last message until the turn settles and confirms it as final. */
+  showStamp?: boolean;
   /** The run this message was delivered from. Rendered in the body so the
    *  timestamp stays under the link. */
   origin?: { chat_id: string; title: string } | null;
@@ -54,9 +62,20 @@ const TextBlock = memo(function TextBlock({
   return (
     <div
       data-agent-message
-      className="group [&+[data-agent-message]]:border-t [&+[data-agent-message]]:border-border/70 [&+[data-agent-message]]:pt-5"
+      data-agent-intermediate={intermediate ? "" : undefined}
+      className={
+        intermediate
+          ? "group"
+          : "group [&+[data-agent-message]]:border-t [&+[data-agent-message]]:border-border/70 [&+[data-agent-message]]:pt-5"
+      }
     >
-      <div className={`max-w-none space-y-3 leading-[1.75] ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+      <div
+        className={
+          intermediate
+            ? `max-w-none space-y-2 text-sm leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
+            : `max-w-none space-y-3 leading-[1.75] ${MD_CLASS} ${MD_TABLE_CLASS}`
+        }
+      >
         <GenuiPlacementContext.Provider value={placement}>
           <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
             {b.text}
@@ -89,7 +108,7 @@ const TextBlock = memo(function TextBlock({
         )}
         {b.interrupted && showInterrupted && <div className="text-xs text-muted-foreground">stopped</div>}
       </div>
-      <MessageStamp ts={b.ts} copyText={b.text} />
+      {showStamp && !intermediate && <MessageStamp ts={b.ts} copyText={b.text} />}
     </div>
   );
 });
@@ -97,8 +116,8 @@ const TextBlock = memo(function TextBlock({
 /** View entries: each contiguous thinking/tool run becomes one
  *  WorkedForBlock; everything else (user, the turn's final text, errors,
  *  compaction cards, queued-send chips, approvals) stays 1:1. A settled
- *  turn's earlier messages fold into its run. Every agent text block carries
- *  the hover stamp with its time and copy button. */
+ *  turn's earlier messages fold into its run. Only the final message of a
+ *  settled turn carries the timestamp and copy button. */
 function useDisplayEntries(blocks: RenderBlock[], busy: boolean) {
   return useMemo(() => viewEntries(blocks, busy), [blocks, busy]);
 }
@@ -210,6 +229,8 @@ export function ThreadPane({
                   live={false}
                   answer={answers.get(b.key) ?? null}
                   showInterrupted={!busy}
+                  intermediate
+                  showStamp={false}
                   origin={null}
                   onOpenOrigin={onOpenChat}
                 />
@@ -268,6 +289,8 @@ export function ThreadPane({
             live={busy && i === displayEntries.length - 1}
             answer={answers.get(e.b.key) ?? null}
             showInterrupted={!busy}
+            intermediate={e.intermediate}
+            showStamp={!e.unsettled}
             origin={!originAsThreadLink && i === firstTextIndex ? originLink : null}
             onOpenOrigin={onOpenChat}
           />

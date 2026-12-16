@@ -1469,6 +1469,19 @@ describe("viewEntries (collapsed work runs)", () => {
     ]);
   });
 
+  it("marks intermediate turn messages and leaves the live last message unsettled", () => {
+    const blocks = [user, text(1), tool(2), text(3)];
+    const textFlags = (busy: boolean) =>
+      viewEntries(blocks, busy)
+        .filter((e) => e.kind === "plain" && e.b.kind === "text")
+        .map((e) => (e.kind === "plain" ? [e.b.key, !!e.intermediate, !!e.unsettled] : []));
+    expect(textFlags(true)).toEqual([
+      ["x1", true, false],
+      ["x3", false, true],
+    ]);
+    expect(textFlags(false)).toEqual([["x3", false, false]]);
+  });
+
   it("puts a subagent record inside the work run", () => {
     const child: RenderBlock = {
       kind: "child_spawn",
