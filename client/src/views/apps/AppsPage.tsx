@@ -180,7 +180,7 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
                 src={app.owner_avatar_url}
                 name={app.owner_label}
                 alt={app.owner_label}
-                className="size-5 text-[9px]"
+                className="size-5 text-3xs"
               />
               <span className="truncate">{app.owner_label}</span>
             </span>
@@ -259,7 +259,7 @@ function AppHeader({
   const metadata = (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
-        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-[9px]" />
+        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-3xs" />
         <span className="truncate font-medium text-foreground">{app.owner_label}</span>
       </span>
       {app.agent_name !== null && <span>with {app.agent_name}</span>}
@@ -637,7 +637,7 @@ export function AppsPage({
             src={row.original.owner_avatar_url}
             name={row.original.owner_label}
             alt={row.original.owner_label}
-            className="size-5 text-[9px]"
+            className="size-5 text-3xs"
           />
           <span className="truncate">{row.original.owner_label}</span>
         </span>
