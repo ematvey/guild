@@ -1169,4 +1169,72 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subagent_run_id::text FROM turn_commands WHERE id=$1`, cmd2.ID).Scan(&subagentRunID2))
 	require.Equal(t, gc1.SubagentID, subagentRunID1)
 	require.Equal(t, gc2.SubagentID, subagentRunID2)
+
+	// 6. ChildTarget resolves the live continuation turn ID rather than the stale initial child-turn ID.
+	require.NoError(t, store.SetRunning(ctx, req2, "runtime:"+req2.MessageID))
+	target, err := store.ChildTarget(ctx, parentBase, parentSubID)
+	require.NoError(t, err)
+	require.Equal(t, parentSubagentChat, target.ChatID)
+	require.Equal(t, req2.MessageID, target.TurnID)
+	require.NoError(t, store.Finish(ctx, req2, TurnResult{TurnID: req2.MessageID, Status: "completed", Text: "done"}))
+
+	// 7. AnswerQuestion rejects already-settled (including timed-out) questions with 409 Conflict.
+	qReqID := crypto.UUIDv7()
+	require.NoError(t, store.Events(ctx, chat, []Event{
+		{ID: qReqID, Type: "question_request", Payload: map[string]any{"type": "question_request", "request_id": qReqID, "questions": []any{}}},
+		{ID: eventID(qReqID, "answer"), Type: "question_answer", Payload: map[string]any{"type": "question_answer", "request_id": qReqID, "answers": [][]string{}, "timed_out": true}},
+	}))
+	qAdapter := &TurnRuntimeAdapter{Store: store}
+	qErr := qAdapter.AnswerQuestion(ctx, chat, qReqID, [][]string{{"late"}})
+	var qAPIErr *threads.APIError
+	require.ErrorAs(t, qErr, &qAPIErr)
+	require.Equal(t, 409, qAPIErr.Status)
+
+	// 8. Legacy pre-Restate turn_commands reconciliation settles legacy running rows without
+	// touching active Restate commands, and surfaces legacy pending rows for transfer.
+	legacyChat := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,generating) VALUES($1,$2,$3,$4,true)`, legacyChat, orgID, user, profile.ID)
+	require.NoError(t, err)
+	legacyRunID := crypto.UUIDv7()
+	legacyPendingID := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO turn_commands(id,org_id,user_id,chat_id,kind,profile_id,request,payload,status,invocation_id)
+		VALUES($1,$2,$3,$4,'user_message',$5,'{"messages":[{"role":"user","content":"old"}]}'::jsonb,'{"user_text":"old"}'::jsonb,'running','sub:178635')`,
+		legacyRunID, orgID, user, legacyChat, profile.ID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO turn_commands(id,org_id,user_id,chat_id,kind,profile_id,request,payload,status)
+		VALUES($1,$2,$3,$4,'user_message',$5,'{"messages":[{"role":"user","content":"queued"}]}'::jsonb,'{"user_text":"queued"}'::jsonb,'pending')`,
+		legacyPendingID, orgID, user, legacyChat, profile.ID)
+	require.NoError(t, err)
+
+	// Active Restate command on another chat must remain untouched.
+	restateChat := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id) VALUES($1,$2,$3,$4)`, restateChat, orgID, user, profile.ID)
+	require.NoError(t, err)
+	restateTurn := SubmitRequest{MessageID: crypto.UUIDv7(), OrgID: orgID, UserID: user, ChatID: restateChat, ProfileID: &profile.ID, Kind: "user_message", Text: "live restate"}
+	_, err = store.Admit(ctx, restateTurn)
+	require.NoError(t, err)
+	require.NoError(t, store.SetRunning(ctx, restateTurn, "runtime:"+restateTurn.MessageID))
+
+	settledCount, err := store.SettleLegacyRunningCommands(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, settledCount)
+	var legacyRunStatus, restateRunStatus string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id=$1`, legacyRunID).Scan(&legacyRunStatus))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM turn_commands WHERE id=$1`, restateTurn.MessageID).Scan(&restateRunStatus))
+	require.Equal(t, "cancelled", legacyRunStatus)
+	require.Equal(t, "running", restateRunStatus)
+
+	pendingLegacy, err := store.ListLegacyPendingCommands(ctx)
+	require.NoError(t, err)
+	require.Len(t, pendingLegacy, 1)
+	require.Equal(t, legacyPendingID, pendingLegacy[0].ID)
+	require.Equal(t, "queued", pendingLegacy[0].UserText)
+
+	require.NoError(t, store.CancelLegacyPendingCommand(ctx, legacyPendingID, orgID, user, legacyChat))
+	var legacyGenerating bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT generating FROM chats WHERE id=$1`, legacyChat).Scan(&legacyGenerating))
+	require.False(t, legacyGenerating)
+	pendingLegacy, err = store.ListLegacyPendingCommands(ctx)
+	require.NoError(t, err)
+	require.Empty(t, pendingLegacy)
 }

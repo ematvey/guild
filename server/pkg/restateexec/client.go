@@ -185,12 +185,15 @@ func (a *TurnRuntimeAdapter) resolve(ctx context.Context, chat string, decision 
 }
 func (a *TurnRuntimeAdapter) AnswerQuestion(ctx context.Context, chat, id string, answers [][]string) error {
 	if a.Store != nil {
-		exists, err := a.Store.hasQuestionRequest(ctx, chat, id)
+		exists, settled, err := a.Store.questionRequestStatus(ctx, chat, id)
 		if err != nil {
 			return err
 		}
 		if !exists {
 			return threads.ErrNotFound("question request is unavailable")
+		}
+		if settled {
+			return threads.ErrConflict("question_settled", "question request is no longer pending")
 		}
 	}
 	state, err := a.Ingress.State(ctx, chat)
@@ -281,7 +284,9 @@ func (a *TurnRuntimeAdapter) CancelSubagent(ctx context.Context, id, _ string) e
 	if child == nil || child.ChildChatID == nil {
 		return threads.ErrNotFound("subagent is unavailable")
 	}
-	return apiError(objectCommand(ctx, a.Ingress, chatService, *child.ChildChatID, "CancelRun", eventID(id, "child-turn")))
+	// Pass empty target so ChatSession.CancelRun stops the subagent's currently active
+	// initial or continuation turn and withdraws any queued wakeups.
+	return apiError(objectCommand(ctx, a.Ingress, chatService, *child.ChildChatID, "CancelRun", ""))
 }
 func (a *TurnRuntimeAdapter) SyncRoutine(ctx context.Context, r routines.Routine) error {
 	return objectCommand(ctx, a.Ingress, schedulerService, r.ID, "SyncSchedule", r)
@@ -308,6 +313,98 @@ func (a *TurnRuntimeAdapter) BootstrapRoutines(ctx context.Context) error {
 		syncErr = errors.Join(syncErr, objectCommand(ctx, a.Ingress, schedulerService, r.ID, "BootstrapSchedule", r))
 	}
 	return syncErr
+}
+
+// ReconcileLegacyTurns performs an idempotent cutover for pre-Restate turn_commands
+// left unfinished during a runtime upgrade: legacy running/submitted commands are
+// settled as cancelled (refreshing chats.generating), and legacy queued user/compaction
+// commands are transferred into Restate's ChatSession.
+func (a *TurnRuntimeAdapter) ReconcileLegacyTurns(ctx context.Context) error {
+	if a.Store == nil {
+		return threads.ErrInternal("turn store is unavailable")
+	}
+	if _, err := a.Store.SettleLegacyRunningCommands(ctx); err != nil {
+		return err
+	}
+	pending, err := a.Store.ListLegacyPendingCommands(ctx)
+	if err != nil {
+		return err
+	}
+	var transferErr error
+	for _, cmd := range pending {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(transferErr, err)
+		}
+		mode := cmd.SendMode
+		if mode == "" && cmd.StopAndSend {
+			mode = "stop_and_send"
+		}
+		// Use a deterministic transferred command ID so retries are idempotent
+		// and never collide with the legacy row's non-SubmitRequest `request` JSON.
+		transferID := eventID(cmd.ID, "legacy-transfer")
+		switch cmd.Kind {
+		case "user_message", "headless_run":
+			if a.Ingress == nil {
+				transferErr = errors.Join(transferErr, threads.ErrInternal("restate ingress is unavailable"))
+				continue
+			}
+			req := SubmitRequest{
+				MessageID:     transferID,
+				OrgID:         cmd.OrgID,
+				UserID:        cmd.UserID,
+				ChatID:        cmd.ChatID,
+				Kind:          cmd.Kind,
+				ProfileID:     cmd.ProfileID,
+				ProjectID:     cmd.ProjectID,
+				Text:          cmd.UserText,
+				AttachmentIDs: cmd.AttachmentIDs,
+				Unattended:    cmd.Unattended,
+				Mode:          mode,
+			}
+			_, err := a.Ingress.Submit(ctx, cmd.ChatID, req)
+			if err != nil {
+				apiErr := apiError(err)
+				var httpErr *threads.APIError
+				if errors.As(apiErr, &httpErr) && httpErr.Status >= 400 && httpErr.Status < 500 {
+					_ = a.Store.CancelLegacyPendingCommand(ctx, cmd.ID, cmd.OrgID, cmd.UserID, cmd.ChatID)
+					continue
+				}
+				transferErr = errors.Join(transferErr, err)
+				continue
+			}
+			_ = a.Store.CancelLegacyPendingCommand(ctx, cmd.ID, cmd.OrgID, cmd.UserID, cmd.ChatID)
+		case "compaction":
+			if a.Ingress == nil {
+				transferErr = errors.Join(transferErr, threads.ErrInternal("restate ingress is unavailable"))
+				continue
+			}
+			req := SubmitRequest{
+				MessageID: transferID,
+				OrgID:     cmd.OrgID,
+				UserID:    cmd.UserID,
+				ChatID:    cmd.ChatID,
+				Kind:      "compaction",
+				ProfileID: cmd.ProfileID,
+			}
+			_, err := ingress.Object[SubmitRequest, threads.TurnCommand](a.Ingress.client, chatService, cmd.ChatID, "StartCompaction").Request(ctx, req)
+			if err != nil {
+				apiErr := apiError(err)
+				var httpErr *threads.APIError
+				if errors.As(apiErr, &httpErr) && httpErr.Status >= 400 && httpErr.Status < 500 {
+					_ = a.Store.CancelLegacyPendingCommand(ctx, cmd.ID, cmd.OrgID, cmd.UserID, cmd.ChatID)
+					continue
+				}
+				transferErr = errors.Join(transferErr, err)
+				continue
+			}
+			_ = a.Store.CancelLegacyPendingCommand(ctx, cmd.ID, cmd.OrgID, cmd.UserID, cmd.ChatID)
+		default:
+			if err := a.Store.CancelLegacyPendingCommand(ctx, cmd.ID, cmd.OrgID, cmd.UserID, cmd.ChatID); err != nil {
+				transferErr = errors.Join(transferErr, err)
+			}
+		}
+	}
+	return transferErr
 }
 
 var _ threads.TurnRuntime = (*TurnRuntimeAdapter)(nil)

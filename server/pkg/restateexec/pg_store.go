@@ -653,13 +653,12 @@ func (s *PGStore) approvalTurn(ctx context.Context, chat, call string) (string, 
 	return turn, err
 }
 
-func (s *PGStore) hasQuestionRequest(ctx context.Context, chat, requestID string) (bool, error) {
-	var exists bool
-	err := s.Pool.QueryRow(ctx, `SELECT EXISTS(
-		SELECT 1 FROM thread_events
-		WHERE chat_id=$1 AND type='question_request' AND payload->>'request_id'=$2
-	)`, chat, requestID).Scan(&exists)
-	return exists, err
+func (s *PGStore) questionRequestStatus(ctx context.Context, chat, requestID string) (exists bool, settled bool, err error) {
+	err = s.Pool.QueryRow(ctx, `SELECT
+		EXISTS(SELECT 1 FROM thread_events WHERE chat_id=$1 AND type='question_request' AND payload->>'request_id'=$2),
+		EXISTS(SELECT 1 FROM thread_events WHERE chat_id=$1 AND type='question_answer' AND payload->>'request_id'=$2)`,
+		chat, requestID).Scan(&exists, &settled)
+	return exists, settled, err
 }
 
 func notifyJSON(ctx context.Context, tx pgx.Tx, channel string, payload any) error {
@@ -921,7 +920,17 @@ func (s *PGStore) ChildTarget(ctx context.Context, parent SubmitRequest, id stri
 	if err != nil {
 		return subagentTarget{}, err
 	}
-	return subagentTarget{ChatID: chat, TurnID: eventID(id, "child-turn")}, nil
+	var activeTurn string
+	if err := s.Pool.QueryRow(ctx, `SELECT id::text FROM turn_commands
+		WHERE chat_id=$1 AND finished_at IS NULL
+		ORDER BY CASE WHEN status='running' THEN 0 ELSE 1 END, position ASC
+		LIMIT 1`, chat).Scan(&activeTurn); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return subagentTarget{}, err
+	}
+	if activeTurn == "" {
+		activeTurn = eventID(id, "child-turn")
+	}
+	return subagentTarget{ChatID: chat, TurnID: activeTurn}, nil
 }
 
 func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agentloop.ToolCall, id string) (SubmitRequest, bool, error) {
@@ -1615,6 +1624,193 @@ func (s *PGStore) GetRoutine(ctx context.Context, id string) (*routines.Routine,
 		return nil, err
 	}
 	return r, nil
+}
+
+// legacyPendingTurn captures a pre-Restate queued turn_commands row to transfer into Restate.
+type legacyPendingTurn struct {
+	ID            string
+	OrgID         string
+	UserID        string
+	ChatID        string
+	Kind          string
+	ProfileID     *string
+	ProjectID     *string
+	UserText      string
+	AttachmentIDs []string
+	Unattended    bool
+	StopAndSend   bool
+	SendMode      string
+}
+
+// SettleLegacyRunningCommands cancels unfinished pre-Restate running/submitted
+// turn_commands (rows lacking Restate's request.message_id / payload.restate_start_seq
+// markers) and recomputes chats.generating so upgraded Threads do not stay stuck.
+func (s *PGStore) SettleLegacyRunningCommands(ctx context.Context) (int, error) {
+	var settled int
+	err := db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			UPDATE turn_commands
+			SET status = 'cancelled', finished_at = now()
+			WHERE finished_at IS NULL
+			  AND status IN ('running', 'submitted')
+			  AND NOT (request ? 'message_id')
+			  AND NOT (payload ? 'restate_start_seq')
+			RETURNING id::text, org_id::text, user_id::text, chat_id::text, COALESCE(subagent_run_id::text, '')
+		`)
+		if err != nil {
+			return err
+		}
+		type settledRow struct {
+			id, orgID, userID, chatID, subagentID string
+		}
+		list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledRow, error) {
+			var r settledRow
+			return r, row.Scan(&r.id, &r.orgID, &r.userID, &r.chatID, &r.subagentID)
+		})
+		if err != nil {
+			return err
+		}
+		settled = len(list)
+		if settled == 0 {
+			return nil
+		}
+		seenChats := make(map[string]settledRow, len(list))
+		for _, r := range list {
+			seenChats[r.chatID] = r
+			if _, err := tx.Exec(ctx, `
+				UPDATE agent_runs
+				SET status = 'cancelled', finished_at = now(),
+				    error_message = COALESCE(NULLIF(error_message, ''), 'interrupted by runtime upgrade')
+				WHERE id = $1::uuid AND finished_at IS NULL
+			`, r.id); err != nil {
+				return err
+			}
+			if err := notifyAgentRun(ctx, tx, r.orgID, r.userID, r.id); err != nil {
+				return err
+			}
+			if r.subagentID != "" {
+				var parentChat string
+				qErr := tx.QueryRow(ctx, `
+					UPDATE subagent_runs
+					SET status = 'cancelled',
+					    error_text = COALESCE(NULLIF(error_text, ''), 'interrupted by runtime upgrade'),
+					    completed_at = COALESCE(completed_at, now()),
+					    updated_at = now()
+					WHERE id = $1::uuid AND status IN ('spawning', 'running', 'waiting_approval')
+					RETURNING parent_chat_id::text
+				`, r.subagentID).Scan(&parentChat)
+				if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
+					return qErr
+				}
+				if qErr == nil {
+					if err := notifySubagentChange(ctx, tx, r.orgID, parentChat, r.chatID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		for chatID, r := range seenChats {
+			var generating bool
+			if err := tx.QueryRow(ctx, `
+				UPDATE chats c
+				SET generating = EXISTS(
+					SELECT 1 FROM turn_commands tc
+					WHERE tc.chat_id = c.id
+					  AND tc.status IN ('pending', 'submitted', 'running')
+					  AND tc.finished_at IS NULL
+				)
+				WHERE c.id = $1::uuid
+				RETURNING generating
+			`, chatID).Scan(&generating); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err := notifyJSON(ctx, tx, "guild_chat_status", map[string]any{
+				"org_id": r.orgID, "user_id": r.userID, "chat_id": chatID, "generating": generating,
+			}); err != nil {
+				return err
+			}
+			if err := db.Notify(ctx, tx, "guild_turn_queue", chatID); err != nil {
+				return err
+			}
+			if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return settled, err
+}
+
+// ListLegacyPendingCommands returns unfinished pre-Restate pending turn_commands
+// ordered by queue position so startup can transfer them into Restate.
+func (s *PGStore) ListLegacyPendingCommands(ctx context.Context) ([]legacyPendingTurn, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id::text, org_id::text, user_id::text, chat_id::text, kind,
+		       profile_id::text,
+		       NULLIF(payload->>'project_id', ''),
+		       COALESCE(payload->>'user_text', ''),
+		       COALESCE(payload->'attachment_ids', '[]'::jsonb),
+		       COALESCE((payload->>'unattended')::boolean, false),
+		       stop_and_send,
+		       COALESCE(payload->>'send_mode', '')
+		FROM turn_commands
+		WHERE finished_at IS NULL
+		  AND status = 'pending'
+		  AND NOT (request ? 'message_id')
+		ORDER BY position ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (legacyPendingTurn, error) {
+		var out legacyPendingTurn
+		var attRaw []byte
+		if err := row.Scan(
+			&out.ID, &out.OrgID, &out.UserID, &out.ChatID, &out.Kind,
+			&out.ProfileID, &out.ProjectID, &out.UserText, &attRaw,
+			&out.Unattended, &out.StopAndSend, &out.SendMode,
+		); err != nil {
+			return out, err
+		}
+		_ = json.Unmarshal(attRaw, &out.AttachmentIDs)
+		return out, nil
+	})
+}
+
+// CancelLegacyPendingCommand cancels a legacy pending command that has been transferred
+// or cannot be transferred (for example, a deleted/archived thread or a legacy subagent_result
+// wakeup) and refreshes chats.generating.
+func (s *PGStore) CancelLegacyPendingCommand(ctx context.Context, id, orgID, userID, chatID string) error {
+	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE turn_commands
+			SET status = 'cancelled', finished_at = now()
+			WHERE id = $1::uuid AND status = 'pending' AND finished_at IS NULL
+		`, id)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		var generating bool
+		if err := tx.QueryRow(ctx, `
+			UPDATE chats c
+			SET generating = EXISTS(
+				SELECT 1 FROM turn_commands tc
+				WHERE tc.chat_id = c.id
+				  AND tc.status IN ('pending', 'submitted', 'running')
+				  AND tc.finished_at IS NULL
+			)
+			WHERE c.id = $1::uuid
+			RETURNING generating
+		`, chatID).Scan(&generating); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := notifyJSON(ctx, tx, "guild_chat_status", map[string]any{
+			"org_id": orgID, "user_id": userID, "chat_id": chatID, "generating": generating,
+		}); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_turn_queue", chatID)
+	})
 }
 
 var (

@@ -1001,10 +1001,35 @@ func (a *App) Start(ctx context.Context) error {
 	a.seedRuntimeDefaults(ctx)
 
 	if a.TurnRuntime != nil {
+		a.reconcileLegacyTurns(bgCtx)
 		a.bootstrapRestateRoutines(bgCtx)
 	}
 
 	return nil
+}
+
+func (a *App) reconcileLegacyTurns(ctx context.Context) {
+	attempt, stop := context.WithTimeout(ctx, 10*time.Second)
+	err := a.TurnRuntime.ReconcileLegacyTurns(attempt)
+	stop()
+	if err == nil || ctx.Err() != nil {
+		return
+	}
+	a.bgWG.Add(1)
+	go func() {
+		defer a.bgWG.Done()
+		for err != nil && ctx.Err() == nil {
+			a.logger.Warn("failed to reconcile legacy turn commands", "err", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+			attempt, stop := context.WithTimeout(ctx, 30*time.Second)
+			err = a.TurnRuntime.ReconcileLegacyTurns(attempt)
+			stop()
+		}
+	}()
 }
 
 func (a *App) bootstrapRestateRoutines(ctx context.Context) {

@@ -789,6 +789,20 @@ func (w *TurnWorkflow) ask(ctx restate.WorkflowContext, in TurnInput, step int, 
 	future := restate.Promise[QuestionAnswer](ctx, "question:"+id)
 	answer, err := waitInteraction(ctx, future, future.Result, stop, w.cfg.InteractionTimeout)
 	if err != nil {
+		if !isCancellationError(err) {
+			// Settle the persisted question_request so the client hides the pending card
+			// and rejects late submissions once InteractionTimeout expires.
+			_ = w.deps.events(ctx, in.ChatID, "persist-question-timeout", Event{
+				ID:   eventID(id, "answer"),
+				Type: "question_answer",
+				Payload: map[string]any{
+					"type":       "question_answer",
+					"request_id": id,
+					"answers":    [][]string{},
+					"timed_out":  true,
+				},
+			})
+		}
 		return agentloop.ToolResult{}, err
 	}
 	if err := w.deps.events(ctx, in.ChatID, "persist-question-answer", Event{ID: eventID(id, "answer"), Type: "question_answer",

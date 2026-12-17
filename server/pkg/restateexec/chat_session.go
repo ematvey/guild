@@ -195,6 +195,27 @@ func (s *ChatSession) CancelRun(ctx restate.ObjectContext, target string) error 
 	if err != nil {
 		return err
 	}
+	if target == "" {
+		if len(state.Queue) > 0 {
+			chat := restate.Key(ctx)
+			for _, queued := range state.Queue {
+				msgID := queued.MessageID
+				if err := runWrite(ctx, "withdraw-queued-turn", func(rc restate.RunContext) error {
+					return pgTerminal(s.deps.Store.Withdraw(rc, chat, msgID))
+				}); err != nil {
+					return err
+				}
+			}
+			state.Queue = nil
+		}
+		if state.ActiveTurnID != "" {
+			if err := s.stop(ctx, &state, state.ActiveTurnID); err != nil {
+				return err
+			}
+		}
+		restate.Set(ctx, chatStateKey, state)
+		return nil
+	}
 	if state.ActiveTurnID == target {
 		if err := s.stop(ctx, &state, target); err != nil {
 			return err
