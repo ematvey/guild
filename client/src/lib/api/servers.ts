@@ -5,6 +5,7 @@ import { HAS_ENGINE, clearToken, getToken } from "../session";
 import { markSignedOut } from "../oidc-login";
 import { rpcCall } from "../machine-rpc";
 import { ApiError, request, requestResponse } from "./request";
+import { clearAttachmentBlobCache } from "./chats";
 
 // ---- Signed-in servers (desktop only — the browser is single-server) ----
 
@@ -48,6 +49,7 @@ export async function serverSignOut(baseUrl?: string): Promise<void> {
 
 export async function apiLogout(): Promise<{ logoutUrl?: string }> {
   markSignedOut();
+  clearAttachmentBlobCache();
   try {
     const res = await requestResponse("POST", "/api/v1/auth/logout", { signal: AbortSignal.timeout(5000) });
     const body = (await res.json().catch(() => null)) as { logout_url?: unknown } | null;

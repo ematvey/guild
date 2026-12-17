@@ -105,6 +105,58 @@ export function attachmentBlobUrl(id: string): Promise<string | null> {
   return blobUrl(`/api/v1/attachments/${encodeURIComponent(id)}`);
 }
 
+const ATTACHMENT_BLOB_CACHE_MAX = 64;
+const attachmentBlobCache = new Map<string, string>();
+const attachmentBlobInflight = new Map<string, Promise<string | null>>();
+
+/** Synchronous lookup of a cached attachment blob URL (null when not yet loaded). */
+export function peekCachedAttachmentBlobUrl(id: string): string | null {
+  const hit = attachmentBlobCache.get(id);
+  if (hit === undefined) return null;
+  attachmentBlobCache.delete(id);
+  attachmentBlobCache.set(id, hit);
+  return hit;
+}
+
+/** Fetches and caches an attachment blob URL (deduplicated across inline images
+ *  and thumbnails, avoiding flicker/collapse when a streamed block commits).
+ *  Callers must NOT revoke the returned URL — the cache owns its lifetime. */
+export function cachedAttachmentBlobUrl(id: string): Promise<string | null> {
+  const hit = peekCachedAttachmentBlobUrl(id);
+  if (hit !== null) return Promise.resolve(hit);
+  const existing = attachmentBlobInflight.get(id);
+  if (existing) return existing;
+  const req = attachmentBlobUrl(id)
+    .then((url) => {
+      if (url) {
+        if (attachmentBlobCache.size >= ATTACHMENT_BLOB_CACHE_MAX) {
+          const oldest = attachmentBlobCache.keys().next().value;
+          if (oldest !== undefined) {
+            const stale = attachmentBlobCache.get(oldest);
+            attachmentBlobCache.delete(oldest);
+            if (stale) URL.revokeObjectURL(stale);
+          }
+        }
+        attachmentBlobCache.set(id, url);
+      }
+      return url;
+    })
+    .finally(() => {
+      attachmentBlobInflight.delete(id);
+    });
+  attachmentBlobInflight.set(id, req);
+  return req;
+}
+
+/** Revokes and clears all cached attachment blob URLs (e.g. on sign-out/tests). */
+export function clearAttachmentBlobCache(): void {
+  for (const url of attachmentBlobCache.values()) {
+    URL.revokeObjectURL(url);
+  }
+  attachmentBlobCache.clear();
+  attachmentBlobInflight.clear();
+}
+
 /** Fetches a tool artifact as a blob URL for the download card
  * (authed, same mechanism as attachmentBlobUrl). */
 export function toolArtifactBlobUrl(id: string): Promise<string | null> {

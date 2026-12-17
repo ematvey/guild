@@ -1029,13 +1029,15 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.Equal(t, "Asia/Dubai", turn1Retry.RoutineTimezone)
 	require.Equal(t, "thread", turn1Retry.RoutineDelivery)
 
-	// 3. FinishRoutine NO_REPLY suppression on thread-mode routine: no message posted, deliveredChat == "".
+	// 3. FinishRoutine NO_REPLY suppression on thread-mode routine: no assistant message posted, deliveredChat == "".
+	var beforeCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, chat).Scan(&beforeCount))
 	delivered, err := store.FinishRoutine(ctx, occ1, TurnResult{TurnID: turn1.MessageID, Status: "completed", Text: "NO_REPLY"})
 	require.NoError(t, err)
 	require.Empty(t, delivered)
 	var eventCount int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, chat).Scan(&eventCount))
-	require.Equal(t, 0, eventCount)
+	require.Equal(t, beforeCount, eventCount)
 
 	// Backtick-wrapped lowercase no_reply is also suppressed.
 	occ2 := RoutineInput{RoutineID: threadRoutineID, OccurrenceID: crypto.UUIDv7(), Scheduled: true, ScheduledFor: time.Now().UTC().Add(time.Minute)}
@@ -1045,7 +1047,7 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.NoError(t, err)
 	require.Empty(t, delivered)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1`, chat).Scan(&eventCount))
-	require.Equal(t, 0, eventCount)
+	require.Equal(t, beforeCount, eventCount)
 
 	// 4. FinishRoutine NO_REPLY suppression on new_chat routine: no delivery chat created, deliveredChat == "".
 	newChatRoutineID := crypto.UUIDv7()
@@ -1264,4 +1266,35 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	pendingLegacy, err = store.ListLegacyPendingCommands(ctx)
 	require.NoError(t, err)
 	require.Empty(t, pendingLegacy)
+
+	// 9. AdmitAndStart atomically transitions an idle chat to running, emits user_message
+	// and guild_chat_status together, and never emits a transient guild_turn_queue notify.
+	directChat := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id) VALUES($1,$2,$3,$4)`, directChat, orgID, user, profile.ID)
+	require.NoError(t, err)
+	drainDirect := startTestNotifyCollector(t, pool, "guild_turn_queue", "guild_chat_status", "guild_thread_committed")
+	directReq := SubmitRequest{
+		MessageID: crypto.UUIDv7(), OrgID: orgID, UserID: user, ChatID: directChat,
+		ProfileID: &profile.ID, Kind: "user_message", Text: "no queue flash",
+	}
+	directCmd, started, err := store.AdmitAndStart(ctx, directReq, "runtime:"+directReq.MessageID)
+	require.NoError(t, err)
+	require.True(t, started)
+	require.Equal(t, "running", directCmd.Status)
+	directNotifies := drainDirect()
+	require.Empty(t, directNotifies["guild_turn_queue"], "idle AdmitAndStart must not emit transient guild_turn_queue")
+	require.NotEmpty(t, directNotifies["guild_chat_status"])
+	require.NotEmpty(t, directNotifies["guild_thread_committed"])
+
+	// Duplicate AdmitAndStart on the same MessageID returns started=false without re-emitting.
+	dupCmd, dupStarted, err := store.AdmitAndStart(ctx, directReq, "runtime:"+directReq.MessageID)
+	require.NoError(t, err)
+	require.False(t, dupStarted)
+	require.Equal(t, "running", dupCmd.Status)
+
+	// Workflow-side user_message persist is idempotent (still exactly 1 row).
+	require.NoError(t, store.Events(ctx, directChat, []Event{userEvent(directReq.MessageID, directReq.Text, nil)}))
+	var directEvents int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='user_message'`, directChat).Scan(&directEvents))
+	require.Equal(t, 1, directEvents)
 }

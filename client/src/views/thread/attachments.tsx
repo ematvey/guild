@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { FileText, Film, Image as ImageIcon, Music, X as XIcon } from "lucide-react";
 import { openExternal } from "../../lib/open-external";
 import { formatBytes } from "../../lib/format";
-import { attachmentBlobUrl } from "../../lib/api/chats";
+import { cachedAttachmentBlobUrl, peekCachedAttachmentBlobUrl } from "../../lib/api/chats";
 import { usePreview } from "./preview/PreviewContext";
 import type { MessageAttachmentMeta } from "../../lib/thread-events";
 
@@ -27,32 +27,32 @@ function AttachmentFileIcon({ att }: { att: MessageAttachmentMeta }) {
 /** Authed blob fetch → object URL for a stored attachment (thumbnails and
  * downloads). `null` while loading; renders the file icon meanwhile. */
 function useAttachmentPreview(att: MessageAttachmentMeta & { previewUrl?: string }): string | null {
-  const [url, setUrl] = useState<string | null>(null);
+  const canFetch = !att.previewUrl && !att.id.startsWith("pending-") && att.modality === "image";
+  const cached = canFetch ? peekCachedAttachmentBlobUrl(att.id) : null;
+  const [url, setUrl] = useState<string | null>(() => att.previewUrl ?? cached);
   useEffect(() => {
-    let dead = false;
-    let minted: string | null = null;
     if (att.previewUrl) {
-      // The composer owns previewUrl (revoked on send/remove) — only URLs
-      // minted here are revoked on unmount/re-fetch.
       setUrl(att.previewUrl);
       return;
     }
-    if (att.id.startsWith("pending-") || att.modality !== "image") return;
-    void attachmentBlobUrl(att.id).then((u) => {
-      if (dead) {
-        if (u) URL.revokeObjectURL(u);
-        return;
-      }
-      minted = u;
-      setUrl(u);
+    if (att.id.startsWith("pending-") || att.modality !== "image") {
+      setUrl(null);
+      return;
+    }
+    const hit = peekCachedAttachmentBlobUrl(att.id);
+    if (hit !== null) {
+      setUrl(hit);
+      return;
+    }
+    let dead = false;
+    void cachedAttachmentBlobUrl(att.id).then((u) => {
+      if (!dead) setUrl(u);
     });
     return () => {
       dead = true;
-      if (minted) URL.revokeObjectURL(minted);
-      setUrl(null);
     };
   }, [att.id, att.modality, att.previewUrl]);
-  return url;
+  return att.previewUrl ?? cached ?? url;
 }
 
 /** Image attachment: 56px rounded thumbnail (preview when available, icon

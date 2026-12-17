@@ -9,7 +9,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ImageIcon, ImageOff } from "lucide-react";
-import { attachmentBlobUrl } from "../../lib/api/chats";
+import { cachedAttachmentBlobUrl, peekCachedAttachmentBlobUrl } from "../../lib/api/chats";
 import { useWorkspaceIdentity } from "../../lib/workspace-store";
 
 type Source =
@@ -39,24 +39,29 @@ export function imageSource(src: string | undefined | null): Source {
 function useImageUrl(src: string | undefined | null): { url: string | null; failed: boolean } {
   const source = imageSource(src);
   const key = source.kind === "attachment" ? source.id : source.kind === "none" ? "" : source.url;
-  const [blob, setBlob] = useState<{ id: string; url: string | null } | null>(null);
   const attachmentId = source.kind === "attachment" ? key : null;
+  const cached = attachmentId !== null ? peekCachedAttachmentBlobUrl(attachmentId) : null;
+  const [blob, setBlob] = useState<{ id: string; url: string | null } | null>(() =>
+    attachmentId !== null && cached !== null ? { id: attachmentId, url: cached } : null,
+  );
   useEffect(() => {
     if (attachmentId === null) return;
+    const hit = peekCachedAttachmentBlobUrl(attachmentId);
+    if (hit !== null) {
+      setBlob({ id: attachmentId, url: hit });
+      return;
+    }
     let live = true;
-    let made: string | null = null;
-    void attachmentBlobUrl(attachmentId).then((url) => {
-      made = url;
+    void cachedAttachmentBlobUrl(attachmentId).then((url) => {
       if (live) setBlob({ id: attachmentId, url });
-      else if (url) URL.revokeObjectURL(url);
     });
     return () => {
       live = false;
-      if (made) URL.revokeObjectURL(made);
     };
   }, [attachmentId]);
   if (source.kind === "inline" || source.kind === "remote") return { url: source.url, failed: false };
   if (source.kind === "attachment") {
+    if (cached !== null) return { url: cached, failed: false };
     if (blob?.id !== source.id) return { url: null, failed: false };
     return { url: blob.url, failed: blob.url === null };
   }
@@ -120,7 +125,7 @@ export function ContentImage({
     <img
       src={url}
       alt={alt ?? ""}
-      loading="lazy"
+      loading={remote ? "lazy" : undefined}
       referrerPolicy="no-referrer"
       onError={() => setBroken(true)}
       className={className}
