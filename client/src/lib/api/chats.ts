@@ -110,6 +110,7 @@ const attachmentBlobCache = new Map<string, string>();
 const attachmentBlobRefs = new Map<string, number>();
 const attachmentBlobPendingRevoke = new Map<string, string>();
 const attachmentBlobInflight = new Map<string, Promise<string | null>>();
+let attachmentBlobCacheGen = 0;
 
 function evictOldestAttachmentBlob(): void {
   while (attachmentBlobCache.size >= ATTACHMENT_BLOB_CACHE_MAX) {
@@ -177,8 +178,13 @@ export function cachedAttachmentBlobUrl(id: string): Promise<string | null> {
   if (hit !== null) return Promise.resolve(hit);
   const existing = attachmentBlobInflight.get(id);
   if (existing) return existing;
+  const gen = attachmentBlobCacheGen;
   const req = attachmentBlobUrl(id)
     .then((url) => {
+      if (gen !== attachmentBlobCacheGen) {
+        if (url) URL.revokeObjectURL(url);
+        return null;
+      }
       if (url) {
         evictOldestAttachmentBlob();
         attachmentBlobCache.set(id, url);
@@ -186,7 +192,9 @@ export function cachedAttachmentBlobUrl(id: string): Promise<string | null> {
       return url;
     })
     .finally(() => {
-      attachmentBlobInflight.delete(id);
+      if (attachmentBlobInflight.get(id) === req) {
+        attachmentBlobInflight.delete(id);
+      }
     });
   attachmentBlobInflight.set(id, req);
   return req;
@@ -194,6 +202,7 @@ export function cachedAttachmentBlobUrl(id: string): Promise<string | null> {
 
 /** Revokes and clears all cached attachment blob URLs (e.g. on sign-out/tests). */
 export function clearAttachmentBlobCache(): void {
+  attachmentBlobCacheGen += 1;
   for (const url of attachmentBlobCache.values()) {
     URL.revokeObjectURL(url);
   }

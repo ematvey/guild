@@ -5,6 +5,7 @@ import {
   peekCachedAttachmentBlobUrl,
   retainCachedAttachmentBlobUrl,
 } from "./chats";
+import { requestResponse } from "./request";
 
 vi.mock("./request", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./request")>();
@@ -45,5 +46,27 @@ describe("cachedAttachmentBlobUrl", () => {
     expect(revoke).not.toHaveBeenCalledWith(firstUrl);
     releaseFirst();
     expect(revoke).toHaveBeenCalledWith(firstUrl);
+  });
+
+  it("revokes and discards an in-flight fetch that resolves after clearAttachmentBlobCache", async () => {
+    let seq = 0;
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:late-${++seq}`);
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    let resolveFetch!: (res: Response) => void;
+    vi.mocked(requestResponse).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const pending = cachedAttachmentBlobUrl("att-secret");
+    clearAttachmentBlobCache();
+    resolveFetch(new Response(new Blob(["secret"], { type: "image/png" }), { status: 200 }));
+
+    expect(await pending).toBeNull();
+    expect(peekCachedAttachmentBlobUrl("att-secret")).toBeNull();
+    expect(revoke).toHaveBeenCalledWith("blob:late-1");
   });
 });
