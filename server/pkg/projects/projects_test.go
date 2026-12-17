@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/projects"
@@ -34,12 +34,21 @@ func (s *stubFileReader) ReadProjectFile(_ context.Context, machineID, _ string,
 	return b, nil
 }
 
-func setupProjectFixture(t *testing.T) (*projects.Store, *http.ServeMux, string, string, string, string, string) {
+func setupProjectFixture(t *testing.T) (*projects.Store, *http.ServeMux, *db.NotifyHub, string, string, string, string) {
 	t.Helper()
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
+	}
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWait()
+	if err := notifyHub.WaitReady(waitCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
 	orgID := crypto.UUIDv7()
 	aliceID := crypto.UUIDv7()
@@ -72,7 +81,7 @@ func setupProjectFixture(t *testing.T) (*projects.Store, *http.ServeMux, string,
 		},
 	)
 	h.RegisterRoutes(mux)
-	return store, mux, connStr, orgID, aliceID, bobID, machineID
+	return store, mux, notifyHub, orgID, aliceID, bobID, machineID
 }
 
 type callerKey struct{}
@@ -90,20 +99,22 @@ func doReq(mux *http.ServeMux, caller projects.Caller, method, path string, body
 }
 
 func TestProjectsCRUDAndNotify(t *testing.T) {
-	store, mux, connStr, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	store, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
 
-	listenConn, err := pgx.Connect(ctx, connStr)
-	if err != nil {
-		t.Fatalf("listen connect: %v", err)
+	type notif struct {
+		channel string
+		payload string
 	}
-	defer listenConn.Close(ctx)
-	if _, err := listenConn.Exec(ctx, "LISTEN "+projects.NotifyChannelProjects); err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	if _, err := listenConn.Exec(ctx, "LISTEN "+projects.NotifyChannelWorkspace); err != nil {
-		t.Fatalf("listen workspace: %v", err)
-	}
+	notifCh := make(chan notif, 32)
+	unsubProj := notifyHub.Subscribe(projects.NotifyChannelProjects, func(ch, payload string) {
+		notifCh <- notif{channel: ch, payload: payload}
+	})
+	defer unsubProj()
+	unsubWS := notifyHub.Subscribe(projects.NotifyChannelWorkspace, func(ch, payload string) {
+		notifCh <- notif{channel: ch, payload: payload}
+	})
+	defer unsubWS()
 
 	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
 	bobAdmin := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: true}
@@ -195,15 +206,16 @@ func TestProjectsCRUDAndNotify(t *testing.T) {
 	var projectEvents []string
 	var workspaceEvents []string
 	for len(projectEvents) < 3 || len(workspaceEvents) < 3 {
-		n, err := listenConn.WaitForNotification(waitCtx)
-		if err != nil {
-			t.Fatalf("waiting for notifications (projects=%d workspace=%d): %v", len(projectEvents), len(workspaceEvents), err)
-		}
-		switch n.Channel {
-		case projects.NotifyChannelProjects:
-			projectEvents = append(projectEvents, n.Payload)
-		case projects.NotifyChannelWorkspace:
-			workspaceEvents = append(workspaceEvents, n.Payload)
+		select {
+		case n := <-notifCh:
+			switch n.channel {
+			case projects.NotifyChannelProjects:
+				projectEvents = append(projectEvents, n.payload)
+			case projects.NotifyChannelWorkspace:
+				workspaceEvents = append(workspaceEvents, n.payload)
+			}
+		case <-waitCtx.Done():
+			t.Fatalf("waiting for notifications (projects=%d workspace=%d): %v", len(projectEvents), len(workspaceEvents), waitCtx.Err())
 		}
 	}
 	if len(projectEvents) != 3 {

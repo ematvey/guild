@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,12 +21,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
-	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
 )
 
@@ -50,7 +48,7 @@ type mockActor struct {
 	failCrash    bool
 }
 
-// MockManager is an in-memory Substrate Manager + bufconn atenet-router harness
+// MockManager is an in-memory Substrate Manager + bufconn atenet-router sandbox
 // router for fast, deterministic unit and integration tests.
 type MockManager struct {
 	mu              sync.Mutex
@@ -60,6 +58,8 @@ type MockManager struct {
 	everUsedActors  map[string]bool                    // enforces Substrate #2208: never reuse actor names
 	calls           []CallRecord
 	observedHeaders []string
+	sandboxes       map[string]sandboxpb.SandboxServiceServer
+	sandboxRouter   *substrate.Client
 
 	// Failure injection knobs for testing error & rollback paths.
 	FailNextEgressPolicy error
@@ -67,30 +67,27 @@ type MockManager struct {
 	CrashOnFirstResume   bool
 
 	// In-process bufconn gRPC router simulating atenet-router.
-	lis            *bufconn.Listener
-	grpcServer     *grpc.Server
-	routerConn     *grpc.ClientConn
-	harnessMu      sync.RWMutex
-	harnesses      map[string]harnesspb.HarnessServiceServer // key: atespace/actorName
-	defaultHarness harnesspb.HarnessServiceServer
+	lis        *bufconn.Listener
+	grpcServer *grpc.Server
+	routerConn *grpc.ClientConn
+	harnessMu  sync.RWMutex
 }
 
 var _ substrate.Manager = (*MockManager)(nil)
 
-// NewMockManager creates an initialized in-memory Substrate Manager with an
-// embedded bufconn gRPC router ready for DialHarness.
+// NewMockManager creates an in-memory Substrate Manager and sandbox router.
 func NewMockManager() *MockManager {
 	m := &MockManager{
 		atespaces:      make(map[string]bool),
 		templates:      make(map[string]*ateapipb.ActorTemplate),
 		actors:         make(map[string]*mockActor),
 		everUsedActors: make(map[string]bool),
-		harnesses:      make(map[string]harnesspb.HarnessServiceServer),
+		sandboxes:      make(map[string]sandboxpb.SandboxServiceServer),
 		lis:            bufconn.Listen(bufconnSize),
 	}
 
-	m.grpcServer = grpc.NewServer()
-	harnesspb.RegisterHarnessServiceServer(m.grpcServer, &routerHarnessProxy{mock: m})
+	m.grpcServer = grpc.NewServer(grpc.MaxRecvMsgSize(sandboxpb.MaxMessageBytes), grpc.MaxSendMsgSize(sandboxpb.MaxMessageBytes))
+	sandboxpb.RegisterSandboxServiceServer(m.grpcServer, &routerSandboxProxy{mock: m})
 	go func() {
 		_ = m.grpcServer.Serve(m.lis)
 	}()
@@ -106,23 +103,11 @@ func NewMockManager() *MockManager {
 		panic(fmt.Sprintf("subtest: dial bufconn router: %v", err))
 	}
 	m.routerConn = conn
+	m.sandboxRouter, err = substrate.NewClient(substrate.ClientConfig{APIConn: conn, RouterConn: conn})
+	if err != nil {
+		panic(fmt.Sprintf("subtest: configure sandbox router: %v", err))
+	}
 	return m
-}
-
-// RegisterHarness registers an in-process HarnessServiceServer for a specific
-// atespace/actorName so DialHarness routes real gRPC calls to it over bufconn.
-func (m *MockManager) RegisterHarness(atespace, actorName string, srv harnesspb.HarnessServiceServer) {
-	m.harnessMu.Lock()
-	m.harnesses[atespace+"/"+actorName] = srv
-	m.harnessMu.Unlock()
-}
-
-// SetDefaultHarness registers a fallback HarnessServiceServer used when no
-// per-actor server is registered for the target actor.
-func (m *MockManager) SetDefaultHarness(srv harnesspb.HarnessServiceServer) {
-	m.harnessMu.Lock()
-	m.defaultHarness = srv
-	m.harnessMu.Unlock()
 }
 
 // Calls returns a snapshot of all recorded operations in chronological order.
@@ -470,23 +455,9 @@ func (m *MockManager) DeleteActor(_ context.Context, atespace, name string) erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.actors, atespace+"/"+name)
+	delete(m.sandboxes, atespace+"/"+name)
 	m.recordLocked(CallRecord{Method: "DeleteActor", Atespace: atespace, Name: name})
 	return nil
-}
-
-func (m *MockManager) DialHarness(ctx context.Context, atespace, actorName string) (harnesspb.HarnessServiceClient, context.Context, error) {
-	if atespace == "" || actorName == "" {
-		return nil, nil, errors.New("atespace and actorName are required")
-	}
-	m.mu.Lock()
-	m.recordLocked(CallRecord{
-		Method:       "DialHarness",
-		Atespace:     atespace,
-		Name:         actorName,
-		TargetHeader: atespace + "/" + actorName,
-	})
-	m.mu.Unlock()
-	return harnesspb.NewHarnessServiceClient(m.routerConn), substrate.WithTargetActor(ctx, atespace, actorName), nil
 }
 
 func (m *MockManager) Close() error {
@@ -519,78 +490,6 @@ func actorInfoCopy(a *ateapipb.Actor) *substrate.ActorInfo {
 	}
 }
 
-// routerHarnessProxy simulates Substrate's atenet-router by inspecting the
-// incoming `ate-target-actor` metadata header and dispatching to the target
-// actor's registered HarnessServiceServer.
-type routerHarnessProxy struct {
-	harnesspb.UnimplementedHarnessServiceServer
-	mock *MockManager
-}
-
-func (p *routerHarnessProxy) resolveTarget(ctx context.Context) (harnesspb.HarnessServiceServer, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return nil, status.Error(codes.InvalidArgument, "missing incoming gRPC metadata")
-	}
-	vals := md.Get(substrate.TargetActorHeader)
-	if len(vals) == 0 || vals[0] == "" {
-		return nil, status.Errorf(codes.InvalidArgument, "missing %s metadata header", substrate.TargetActorHeader)
-	}
-	target := vals[0]
-
-	p.mock.mu.Lock()
-	p.mock.observedHeaders = append(p.mock.observedHeaders, target)
-	p.mock.mu.Unlock()
-
-	p.mock.harnessMu.RLock()
-	srv := p.mock.harnesses[target]
-	if srv == nil {
-		srv = p.mock.defaultHarness
-	}
-	p.mock.harnessMu.RUnlock()
-
-	if srv == nil {
-		return nil, status.Errorf(codes.Unavailable, "no mock harness registered for target %q", target)
-	}
-	return srv, nil
-}
-
-func (p *routerHarnessProxy) GetCapabilities(ctx context.Context, req *harnesspb.GetCapabilitiesRequest) (*harnesspb.CapabilitiesResponse, error) {
-	srv, err := p.resolveTarget(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return srv.GetCapabilities(ctx, req)
-}
-
-func (p *routerHarnessProxy) ConfigureSession(ctx context.Context, req *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
-	srv, err := p.resolveTarget(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return srv.ConfigureSession(ctx, req)
-}
-
-func (p *routerHarnessProxy) RunTurn(stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
-	srv, err := p.resolveTarget(stream.Context())
-	if err != nil {
-		return err
-	}
-	return srv.RunTurn(stream)
-}
-
-func (p *routerHarnessProxy) ResumeStream(req *harnesspb.ResumeStreamRequest, stream grpc.ServerStreamingServer[harnesspb.ServerFrame]) error {
-	srv, err := p.resolveTarget(stream.Context())
-	if err != nil {
-		return err
-	}
-	return srv.ResumeStream(req, stream)
-}
-
-// ============================================================================
-// Fake ate-idp-server (ES256 OIDC Discovery + JWKS + ActorJWT / WorkerJWT minter)
-// ============================================================================
-
 type signingKey struct {
 	kid string
 	key *ecdsa.PrivateKey
@@ -601,11 +500,11 @@ type signingKey struct {
 type FakeIDP struct {
 	server *httptest.Server
 
-	mu         sync.RWMutex
-	active     signingKey
-	keys       []signingKey
-	jwksHits   int
-	customIss  string
+	mu        sync.RWMutex
+	active    signingKey
+	keys      []signingKey
+	jwksHits  int
+	customIss string
 }
 
 // NewFakeIDP starts an embedded HTTP fake ate-idp-server.
@@ -842,80 +741,3 @@ func (f *FakeIDP) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 }
 
 // ============================================================================
-// Reusable StubHarness for tests
-// ============================================================================
-
-// StubHarness is a minimal in-process HarnessServiceServer for smoke-testing
-// DialHarness and RunTurn bidirectional streaming.
-type StubHarness struct {
-	harnesspb.UnimplementedHarnessServiceServer
-
-	HarnessID string
-	OnTurn    func(start *harnesspb.StartTurn, stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error
-}
-
-func (h *StubHarness) GetCapabilities(_ context.Context, _ *harnesspb.GetCapabilitiesRequest) (*harnesspb.CapabilitiesResponse, error) {
-	id := h.HarnessID
-	if id == "" {
-		id = "stub-harness"
-	}
-	return &harnesspb.CapabilitiesResponse{
-		HarnessId:          id,
-		HarnessVersion:     "0.9.0-test",
-		SupportsThinking:   true,
-		SupportsCompaction: true,
-		CompactionCommand:  "/compact",
-		SupportsSteering:   true,
-		SupportsApprovals:  true,
-		SupportsAskUser:    true,
-		SupportsSubagents:  true,
-		SupportedProtocols: []string{"openai_chat", "openai_responses", "anthropic_messages"},
-	}, nil
-}
-
-func (h *StubHarness) ConfigureSession(ctx context.Context, _ *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
-	caps, err := h.GetCapabilities(ctx, &harnesspb.GetCapabilitiesRequest{})
-	if err != nil {
-		return nil, err
-	}
-	return &harnesspb.ConfigureSessionResponse{
-		Ok:           true,
-		Capabilities: caps,
-	}, nil
-}
-
-func (h *StubHarness) RunTurn(stream grpc.BidiStreamingServer[harnesspb.ClientFrame, harnesspb.ServerFrame]) error {
-	first, err := stream.Recv()
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	start := first.GetStartTurn()
-	if start == nil {
-		return status.Error(codes.InvalidArgument, "expected StartTurn as first ClientFrame")
-	}
-	if h.OnTurn != nil {
-		return h.OnTurn(start, stream)
-	}
-	if err := stream.Send(&harnesspb.ServerFrame{
-		Seq:    1,
-		TurnId: start.GetTurnId(),
-		Event: &harnesspb.ServerFrame_TextDelta{
-			TextDelta: &harnesspb.TextDelta{PartId: "p1", Delta: "echo: " + start.GetUserText()},
-		},
-	}); err != nil {
-		return err
-	}
-	return stream.Send(&harnesspb.ServerFrame{
-		Seq:    2,
-		TurnId: start.GetTurnId(),
-		Event: &harnesspb.ServerFrame_TurnCompleted{
-			TurnCompleted: &harnesspb.TurnCompleted{
-				Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
-				FinalText: "echo: " + start.GetUserText(),
-			},
-		},
-	})
-}

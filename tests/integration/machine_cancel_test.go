@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
@@ -39,7 +40,9 @@ func TestMachineToolCancelOverWebSocket(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	natsBus, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, natsBus))
+	notifyHub := db.NewNotifyHub(ctx, natsBus, nil)
 	defer notifyHub.Close()
 
 	masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -56,6 +59,7 @@ func TestMachineToolCancelOverWebSocket(t *testing.T) {
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
+		httpapi.WithBus(natsBus),
 		httpapi.WithNotifyHub(notifyHub),
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {
@@ -255,7 +259,9 @@ func TestMachineDisconnectReplacementSurvivesOldSocketClose(t *testing.T) {
 	})
 	defer oidcSrv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	natsBus, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, natsBus))
+	notifyHub := db.NewNotifyHub(ctx, natsBus, nil)
 	defer notifyHub.Close()
 
 	masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -272,6 +278,7 @@ func TestMachineDisconnectReplacementSurvivesOldSocketClose(t *testing.T) {
 		s3.NewMemoryStore(),
 		masterKey,
 		nil,
+		httpapi.WithBus(natsBus),
 		httpapi.WithNotifyHub(notifyHub),
 	)
 	if _, err := app.Auth.Store().EnsureDefaultOrg(ctx, cfg.OrgName); err != nil {

@@ -337,6 +337,19 @@ func openAIContentToAnthropicBlocks(content any) []map[string]any {
 				if txt, ok := p["text"].(string); ok {
 					blocks = append(blocks, map[string]any{"type": "text", "text": txt})
 				}
+			case "file":
+				file, _ := p["file"].(map[string]any)
+				dataURL, _ := file["file_data"].(string)
+				const prefix = "data:application/pdf;base64,"
+				if data, ok := strings.CutPrefix(dataURL, prefix); ok && data != "" {
+					block := map[string]any{"type": "document", "source": map[string]any{
+						"type": "base64", "media_type": "application/pdf", "data": data,
+					}}
+					if name, _ := file["filename"].(string); name != "" {
+						block["title"] = name
+					}
+					blocks = append(blocks, block)
+				}
 			case "image_url":
 				var urlStr string
 				switch img := p["image_url"].(type) {
@@ -889,6 +902,11 @@ func translateAnthropicToOpenAIChatRequest(payload map[string]any, upstreamModel
 								hasNonText = true
 								mixedParts = append(mixedParts, imgPart)
 							}
+						case "document":
+							if file := anthropicPDFToOpenAI(blk); file != nil {
+								hasNonText = true
+								mixedParts = append(mixedParts, file)
+							}
 						}
 					}
 					if len(mixedParts) > 0 {
@@ -1049,6 +1067,21 @@ func extractAnthropicToolResultContent(content any) (string, []map[string]any) {
 		joined = "[image attached below]"
 	}
 	return joined, images
+}
+
+func anthropicPDFToOpenAI(block map[string]any) map[string]any {
+	source, _ := block["source"].(map[string]any)
+	data, _ := source["data"].(string)
+	if source["type"] != "base64" || source["media_type"] != "application/pdf" || data == "" {
+		return nil
+	}
+	name, _ := block["title"].(string)
+	if name == "" {
+		name = "document.pdf"
+	}
+	return map[string]any{"type": "file", "file": map[string]any{
+		"filename": name, "file_data": "data:application/pdf;base64," + data,
+	}}
 }
 
 func anthropicImageBlockToOpenAI(blk map[string]any) map[string]any {

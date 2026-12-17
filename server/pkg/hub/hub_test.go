@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/hub"
@@ -208,7 +209,7 @@ func TestSocketGateDeferredUntilSync(t *testing.T) {
 // TestWebSocketSyncReconnectAndMachineDisplacement runs end-to-end WebSockets over httptest
 // backed by real PostgreSQL + db.NotifyHub.
 func TestWebSocketSyncReconnectAndMachineDisplacement(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -228,7 +229,9 @@ func TestWebSocketSyncReconnectAndMachineDisplacement(t *testing.T) {
 	}
 	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
 
-	nh := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(nh.Close)
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -238,7 +241,8 @@ func TestWebSocketSyncReconnectAndMachineDisplacement(t *testing.T) {
 
 	liveHub := hub.NewLiveHub()
 	store := threads.NewStore(pool, liveHub)
-	tickets := hub.NewTicketStore()
+	tickets := hub.NewTicketStore("test-ws-secret", b)
+	t.Cleanup(tickets.Close)
 	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{
 		OrgIdentity: func(_ context.Context, _ string) (*org.Identity, error) {
 			return &org.Identity{Name: "Example Org", Telemetry: true, RemoteImages: "auto"}, nil
@@ -447,7 +451,7 @@ func TestFinding1_LiveBroadcastAuthorization(t *testing.T) {
 
 	// 2. End-to-end DB authorization check: Bob trying to sync Alice's chat must be rejected
 	// and never receive Alice's live deltas.
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -474,7 +478,9 @@ func TestFinding1_LiveBroadcastAuthorization(t *testing.T) {
 	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
 	admin := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
 
-	nh := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(nh.Close)
 	liveHub := hub.NewLiveHub()
 	store := threads.NewStore(pool, liveHub)
@@ -620,7 +626,7 @@ func TestFinding2And3_MachineOwnershipPersistenceAndRPCIsolation(t *testing.T) {
 	}
 
 	liveHub := hub.NewLiveHub()
-	tickets := hub.NewTicketStore()
+	tickets := hub.NewTicketStore("", nil)
 	wsHandler := hub.NewHandler(liveHub, tickets, nil, nil, nil, hub.WithMachineRegistry(reg))
 
 	mux := http.NewServeMux()
@@ -772,7 +778,7 @@ func TestFinding4_SessionRevalidationRevocationAndDemotion(t *testing.T) {
 	}
 
 	liveHub := hub.NewLiveHub()
-	tickets := hub.NewTicketStore()
+	tickets := hub.NewTicketStore("", nil)
 	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
 		ActivityList: func(_ context.Context, _ *auth.User, _ hub.ActivityListQuery) (json.RawMessage, int, error) {
 			return json.RawMessage("[]"), 0, nil
@@ -861,27 +867,38 @@ func TestFinding4_SessionRevalidationRevocationAndDemotion(t *testing.T) {
 		t.Fatal("expected socket to close immediately after auth_required")
 	}
 
-	// Subtest B: Sync frame revalidates before executing and closes revoked socket immediately.
+	// Subtest B: Both frame handlers flush revocation before closing the socket.
 	srvSlow := buildServer(10 * time.Second)
 	wsSlow := "ws" + strings.TrimPrefix(srvSlow.URL, "http") + "/api/v1/ws"
-	connB, _, err := websocket.DefaultDialer.Dial(wsSlow+"?ticket="+mint(srvSlow.URL, tokSync), nil)
-	if err != nil {
-		t.Fatalf("dial sync check: %v", err)
-	}
-	defer connB.Close()
-	if f, err := readFrame(connB); err != nil || f.Type != "hello" {
-		t.Fatalf("expected hello, got %+v err=%v", f, err)
-	}
-	validator.mu.Lock()
-	entryB := validator.sessions[crypto.SHA256HexString(tokSync)]
-	entryB.revoked = true
-	validator.sessions[crypto.SHA256HexString(tokSync)] = entryB
-	validator.mu.Unlock()
+	for _, frameType := range []string{"sync", "read"} {
+		t.Run(frameType, func(t *testing.T) {
+			session := crypto.SHA256HexString(tokSync)
+			validator.mu.Lock()
+			entry := validator.sessions[session]
+			entry.revoked = false
+			validator.sessions[session] = entry
+			validator.mu.Unlock()
 
-	_ = connB.WriteJSON(map[string]any{"type": "sync"})
-	fB, err := readFrame(connB)
-	if err != nil || fB.Type != "auth_required" || fB.Reason != "session_revoked" {
-		t.Fatalf("expected auth_required session_revoked on sync, got %+v err=%v", fB, err)
+			conn, _, err := websocket.DefaultDialer.Dial(wsSlow+"?ticket="+mint(srvSlow.URL, tokSync), nil)
+			if err != nil {
+				t.Fatalf("dial %s check: %v", frameType, err)
+			}
+			defer conn.Close()
+			if f, err := readFrame(conn); err != nil || f.Type != "hello" {
+				t.Fatalf("expected hello, got %+v err=%v", f, err)
+			}
+			validator.mu.Lock()
+			entry.revoked = true
+			validator.sessions[session] = entry
+			validator.mu.Unlock()
+
+			if err := conn.WriteJSON(map[string]any{"type": frameType, "chat_id": foreignChatID}); err != nil {
+				t.Fatalf("send %s: %v", frameType, err)
+			}
+			if f, err := readFrame(conn); err != nil || f.Type != "auth_required" || f.Reason != "session_revoked" {
+				t.Fatalf("expected auth_required session_revoked on %s, got %+v err=%v", frameType, f, err)
+			}
+		})
 	}
 
 	// Subtest C: Admin demotion clears Activity subscriptions and emits unavailable frames.
@@ -949,7 +966,7 @@ func TestFinding4_SessionRevalidationRevocationAndDemotion(t *testing.T) {
 // archived_thread_list, agent_list in initial SyncMember, workspace NOTIFY without parts, and
 // dedicated guild_projects/guild_machines/guild_machine_status channels.
 func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -968,7 +985,9 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 	}
 	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "admin"}
 
-	nh := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(nh.Close)
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -1137,7 +1156,7 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 //     Activity subscriptions, and open Thread views (thread_state, chat_tree, subagent_tree,
 //     context_usage) while enforcing per-member authorization and Work vs Control surface allowlists.
 func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -1167,7 +1186,9 @@ func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
 	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
 	admin := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
 
-	nh := db.NewNotifyHub(ctx, connStr, nil)
+	natsSrv, b, _ := bustest.StartWithServer(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(nh.Close)
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -1395,7 +1416,7 @@ func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
 	}
 
 	// 3. Reconnect resync: simulate Bob having a stale unauthorized view on Alice's rootChat,
-	//    then terminate the PostgreSQL LISTEN backend so NotifyHub fires OnReconnect -> handleReconnect.
+	//    then restart the embedded NATS server so NotifyHub fires OnReconnect -> handleReconnect.
 	bobWorkSink.SetView(rootChat.ID)
 	reconnected := make(chan struct{}, 1)
 	unsubRecon := nh.OnReconnect(func() {
@@ -1406,19 +1427,11 @@ func TestFeedForwarderTreeProjectionsAndReconnectResync(t *testing.T) {
 	})
 	defer unsubRecon()
 
-	if _, err := pool.Exec(ctx,
-		`SELECT pg_terminate_backend(pid)
-		 FROM pg_stat_activity
-		 WHERE datname = current_database()
-		   AND pid <> pg_backend_pid()
-		   AND query ILIKE 'LISTEN %'`,
-	); err != nil {
-		t.Fatalf("terminate LISTEN backend: %v", err)
-	}
+	_, _ = bustest.Restart(t, natsSrv)
 	select {
 	case <-reconnected:
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for NotifyHub OnReconnect after LISTEN backend disconnect")
+		t.Fatal("timed out waiting for NotifyHub OnReconnect after NATS restart")
 	}
 	// Allow FeedForwarder's OnReconnect callback to complete if our test callback ran first.
 	deadline := time.Now().Add(3 * time.Second)
@@ -1631,13 +1644,11 @@ func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
 		t.Fatalf("unexpected error tool_completed payload: %+v", errDoneEv)
 	}
 
-	// 2. Replace live buffers, advance state_seq, and trigger OnLiveReset -> advancing thread_state pushed.
+	// 2. Replace live buffers and trigger OnLiveReset (WITHOUT manually calling AdvanceStateSeq) ->
+	//    FeedForwarder must advance chats.state_seq itself so connected clients do not drop the recovery snapshot.
 	bufMu.Lock()
 	curBuf = threads.LiveBuffers{Text: "Hello ", Thinking: "Revised thought"}
 	bufMu.Unlock()
-	if err := store.AdvanceStateSeq(ctx, chat.ID); err != nil {
-		t.Fatalf("AdvanceStateSeq: %v", err)
-	}
 	liveHub.OnLiveReset(chat.ID, cmdID)
 
 	aliceReset, _, _, _, _, _ := aliceSink.Drain()
@@ -1666,7 +1677,7 @@ func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
 // first, then installs the view under the sync bracket before capturing the snapshot
 // so concurrent commits and live frames are never lost in the capture-to-SetView gap.
 func TestSyncViewInstalledBeforeCapture(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -1689,7 +1700,9 @@ func TestSyncViewInstalledBeforeCapture(t *testing.T) {
 	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
 	bob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
 
-	nh := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(nh.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()
@@ -1724,12 +1737,12 @@ func TestSyncViewInstalledBeforeCapture(t *testing.T) {
 	liveHub.RegisterMember(bobMember)
 
 	var (
-		compHookCalls              atomic.Int32
-		viewMatchedBeforeCapture   atomic.Bool
-		concurrentCommitInjected   atomic.Bool
-		cancelOnCapture            atomic.Bool
-		cancelSyncFn               context.CancelFunc
-		cancelSyncMu               sync.Mutex
+		compHookCalls            atomic.Int32
+		viewMatchedBeforeCapture atomic.Bool
+		concurrentCommitInjected atomic.Bool
+		cancelOnCapture          atomic.Bool
+		cancelSyncFn             context.CancelFunc
+		cancelSyncMu             sync.Mutex
 	)
 	cmdID := crypto.UUIDv7()
 
@@ -2021,7 +2034,7 @@ func TestMachineSocketAcceptsMaxProjectReadPayload(t *testing.T) {
 		gotToolResult <- p
 	}
 
-	tickets := hub.NewTicketStore()
+	tickets := hub.NewTicketStore("", nil)
 	wsHandler := hub.NewHandler(liveHub, tickets, nil, nil, nil)
 	mux := http.NewServeMux()
 	wsHandler.RegisterRoutes(mux, func(next http.Handler) http.Handler {
@@ -2147,11 +2160,13 @@ func TestMachineSocketAcceptsMaxProjectReadPayload(t *testing.T) {
 
 func TestFeedForwarderPushesExecutionProfilesOnSyncNotifyAndRoleChange(t *testing.T) {
 	ctx := context.Background()
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	orgID := crypto.UUIDv7()
 	userID := crypto.UUIDv7()
 
-	nh := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(nh.Close)
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -2246,9 +2261,11 @@ func TestFeedForwarderPushesExecutionProfilesOnSyncNotifyAndRoleChange(t *testin
 
 func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) {
 	ctx := context.Background()
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(notifyHub.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()
@@ -2370,9 +2387,11 @@ func TestFeedForwarderPushesHarnessesOnSyncNotifyRoleAndReconnect(t *testing.T) 
 
 func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
 	ctx := context.Background()
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(notifyHub.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()
@@ -2516,7 +2535,7 @@ func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
 	liveHub := hub.NewLiveHub()
 	feed := hub.NewFeedForwarder(liveHub, store, nil, hub.SnapshotProviders{
 		CompactionOpen: func(context.Context, string) bool { return true },
-		Compacting:     func(cid string) bool { return cid == chat.ID && compacting.Load() },
+		Compacting:     func(_ context.Context, cid string) bool { return cid == chat.ID && compacting.Load() },
 	}, nil)
 
 	user := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
@@ -2555,9 +2574,11 @@ func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
 
 func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
 	ctx := context.Background()
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(notifyHub.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()
@@ -2673,9 +2694,11 @@ func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndRec
 
 func TestFeedForwarderPushesAdminLLMConfigToControlOnlyOnSyncNotifyRoleAndReconnect(t *testing.T) {
 	ctx := context.Background()
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(notifyHub.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()

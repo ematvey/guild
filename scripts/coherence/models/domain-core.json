@@ -137,7 +137,7 @@
     },
     {
       "id": "inbox",
-      "definition": "The pending input fields of the ThreadState wire contract. kagent-backed Threads carry an empty pending list.",
+      "definition": "The pending input fields of the ThreadState wire contract holding queued Member inputs for a Thread.",
       "canonical": "packages/wire/src/types.ts",
       "types": [
         "QueuedInput",
@@ -171,7 +171,7 @@
     },
     {
       "id": "routine",
-      "definition": "A saved Agent prompt with a kagent schedule and a Guild delivery setting.",
+      "definition": "A saved Member prompt on a cron schedule executed via Restate and delivered into a linked Guild Thread.",
       "canonical": "client/src/views/agents/AgentRoutines.tsx",
       "types": [],
       "aliases": [
@@ -214,7 +214,7 @@
     },
     {
       "id": "usage-event",
-      "definition": "One row in ClickHouse recording a model request's tokens and cost.",
+      "definition": "One row in PostgreSQL recording a model request's tokens and cost.",
       "canonical": "controlcenter/src/settings/UsageSection.tsx",
       "types": [],
       "aliases": [
@@ -225,7 +225,7 @@
     },
     {
       "id": "org-event",
-      "definition": "One audit-log entry published to the org and fanned out over LISTEN/NOTIFY.",
+      "definition": "One audit-log entry published to the org and fanned out over the Core NATS real-time bus.",
       "canonical": "client/src/views/skills/ActivityFeed.tsx",
       "types": [
         "EventRow"

@@ -5,16 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+	"guild.dev/server/pkg/bus"
 )
 
 const BarrierChannel = "guild_notify_barrier"
 
-// DefaultNotifyChannels lists every PostgreSQL LISTEN/NOTIFY channel used by Guild.
+// DefaultNotifyChannels lists every notification channel used by Guild.
 var DefaultNotifyChannels = []string{
 	"guild_chats",
 	"guild_thread_events",
@@ -51,25 +54,123 @@ var DefaultNotifyChannels = []string{
 	BarrierChannel,
 }
 
-// Notify sends a PostgreSQL NOTIFY on channel with payload using exec (pool, conn, or tx).
-func Notify(ctx context.Context, exec Querier, channel, payload string) error {
-	_, err := exec.Exec(ctx, "SELECT pg_notify($1, $2)", channel, payload)
-	return err
+// Publisher is the minimal publishing interface satisfied by *bus.Bus.
+type Publisher interface {
+	PublishString(subject, payload string) error
+}
+
+var (
+	busRegistryMu sync.RWMutex
+	poolBuses     = make(map[*pgxpool.Pool]*bus.Bus)
+	defaultBus    *bus.Bus
+)
+
+// BindBus associates pool with b so Notify, Publish, and post-commit WithTx flushes
+// route through b. Call the returned unbind function when the pool is closed.
+func BindBus(pool *pgxpool.Pool, b *bus.Bus) (unbind func()) {
+	if pool == nil {
+		return func() {}
+	}
+	busRegistryMu.Lock()
+	if b == nil {
+		delete(poolBuses, pool)
+		busRegistryMu.Unlock()
+		return func() {}
+	}
+	poolBuses[pool] = b
+	busRegistryMu.Unlock()
+
+	return func() {
+		busRegistryMu.Lock()
+		if poolBuses[pool] == b {
+			delete(poolBuses, pool)
+		}
+		busRegistryMu.Unlock()
+	}
+}
+
+// SetDefaultBus registers a fallback *bus.Bus used when Notify is called with a
+// non-pool Querier (such as a raw pgx.Tx or *pgxpool.Conn) or an unbound pool.
+// Prefer BindBus so parallel tests remain isolated.
+func SetDefaultBus(b *bus.Bus) (reset func()) {
+	busRegistryMu.Lock()
+	prev := defaultBus
+	defaultBus = b
+	busRegistryMu.Unlock()
+
+	return func() {
+		busRegistryMu.Lock()
+		if defaultBus == b {
+			defaultBus = prev
+		}
+		busRegistryMu.Unlock()
+	}
+}
+
+func busForPool(pool *pgxpool.Pool) *bus.Bus {
+	busRegistryMu.RLock()
+	defer busRegistryMu.RUnlock()
+	if pool != nil {
+		if b, ok := poolBuses[pool]; ok {
+			return b
+		}
+	}
+	return defaultBus
+}
+
+func defaultBusOrNil() *bus.Bus {
+	busRegistryMu.RLock()
+	b := defaultBus
+	busRegistryMu.RUnlock()
+	return b
+}
+
+// Notify publishes a notification on channel with payload over Core NATS.
+// When exec is a transaction created by WithTx, the notification is buffered and
+// published in FIFO order only after the transaction commits.
+// When no bus is bound for exec, Notify returns nil without executing SQL.
+func Notify(_ context.Context, exec Querier, channel, payload string) error {
+	switch v := exec.(type) {
+	case *txWithNotify:
+		v.enqueue(channel, payload)
+		return nil
+	case *pgxpool.Pool:
+		b := busForPool(v)
+		if b == nil {
+			return nil
+		}
+		return b.PublishString(bus.NotifySubject(channel), payload)
+	default:
+		b := defaultBusOrNil()
+		if b == nil {
+			return nil
+		}
+		return b.PublishString(bus.NotifySubject(channel), payload)
+	}
+}
+
+// Publish directly publishes a notification on channel with payload using the bus
+// bound to pool. Callers that already committed their transaction can use Publish
+// directly. When no bus is bound, Publish returns nil.
+func Publish(pool *pgxpool.Pool, channel, payload string) error {
+	b := busForPool(pool)
+	if b == nil {
+		return nil
+	}
+	return b.PublishString(bus.NotifySubject(channel), payload)
 }
 
 // NotifyHandler receives a channel name and notification payload.
 type NotifyHandler func(channel, payload string)
 
-// ReconnectHandler is called after the LISTEN connection recovers from a disconnect.
+// ReconnectHandler is called after the underlying bus connection recovers from a disconnect.
 type ReconnectHandler func()
 
-// NotifyHub holds one dedicated PostgreSQL LISTEN connection with automatic reconnect
-// and fans out notifications to in-process subscribers.
-// The listen loop goroutine is the sole owner of the pgx.Conn; dynamic subscriptions
-// enqueue channel names and wake the loop via context cancellation.
+// NotifyHub subscribes to Core NATS notifications under guild.notify.> and fans
+// them out to in-process subscribers.
 type NotifyHub struct {
-	connString string
-	logger     *slog.Logger
+	bus    *bus.Bus
+	logger *slog.Logger
 
 	mu                sync.RWMutex
 	nextID            int
@@ -77,9 +178,8 @@ type NotifyHub struct {
 	channelHandlers   map[string]map[int]NotifyHandler
 	reconnectHandlers map[int]ReconnectHandler
 	barriers          map[string]chan struct{}
-	channels          map[string]struct{}
-	pendingListen     []string
-	waitCancel        context.CancelFunc
+
+	unsubReconnect func()
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -88,45 +188,52 @@ type NotifyHub struct {
 	done   chan struct{}
 }
 
-// NewNotifyHub creates and starts a NotifyHub connected to connString.
-func NewNotifyHub(ctx context.Context, connString string, logger *slog.Logger) *NotifyHub {
+// NewNotifyHub creates and starts a NotifyHub backed by b.
+func NewNotifyHub(ctx context.Context, b *bus.Bus, logger *slog.Logger) *NotifyHub {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	h := &NotifyHub{
-		connString:        connString,
+		bus:               b,
 		logger:            logger,
 		allHandlers:       make(map[int]NotifyHandler),
 		channelHandlers:   make(map[string]map[int]NotifyHandler),
 		reconnectHandlers: make(map[int]ReconnectHandler),
 		barriers:          make(map[string]chan struct{}),
-		channels:          make(map[string]struct{}, len(DefaultNotifyChannels)),
 		ready:             make(chan struct{}),
 		cancel:            cancel,
 		done:              make(chan struct{}),
 	}
-	for _, ch := range DefaultNotifyChannels {
-		h.channels[ch] = struct{}{}
+	if b != nil {
+		h.unsubReconnect = b.OnReconnect(h.fireReconnect)
 	}
-	go h.loop(runCtx)
+	go h.run(runCtx)
 	return h
 }
 
-// WaitReady waits until the initial LISTEN connection is established or ctx expires.
+// WaitReady waits until the wildcard NATS subscription is active and flushed, or ctx expires.
 func (h *NotifyHub) WaitReady(ctx context.Context) error {
 	select {
 	case <-h.ready:
 		return nil
+	default:
+	}
+	select {
+	case <-h.ready:
+		return nil
+	case <-h.done:
+		return errors.New("notify hub closed before ready")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// Subscribe registers a handler for a specific NOTIFY channel and returns an unsubscribe func.
+// Subscribe registers a handler for a specific notification channel and returns an unsubscribe func.
 func (h *NotifyHub) Subscribe(channel string, fn NotifyHandler) func() {
-	var wake context.CancelFunc
-
 	h.mu.Lock()
 	h.nextID++
 	id := h.nextID
@@ -134,16 +241,7 @@ func (h *NotifyHub) Subscribe(channel string, fn NotifyHandler) func() {
 		h.channelHandlers[channel] = make(map[int]NotifyHandler)
 	}
 	h.channelHandlers[channel][id] = fn
-	if _, alreadyListening := h.channels[channel]; !alreadyListening {
-		h.channels[channel] = struct{}{}
-		h.pendingListen = append(h.pendingListen, channel)
-		wake = h.waitCancel
-	}
 	h.mu.Unlock()
-
-	if wake != nil {
-		wake()
-	}
 
 	return func() {
 		h.mu.Lock()
@@ -154,7 +252,7 @@ func (h *NotifyHub) Subscribe(channel string, fn NotifyHandler) func() {
 	}
 }
 
-// SubscribeAll registers a handler for every non-barrier NOTIFY channel.
+// SubscribeAll registers a handler for every non-barrier notification channel.
 func (h *NotifyHub) SubscribeAll(fn NotifyHandler) func() {
 	h.mu.Lock()
 	h.nextID++
@@ -168,7 +266,7 @@ func (h *NotifyHub) SubscribeAll(fn NotifyHandler) func() {
 	}
 }
 
-// OnReconnect registers a callback invoked after the LISTEN connection reconnects.
+// OnReconnect registers a callback invoked after the NATS bus connection reconnects.
 func (h *NotifyHub) OnReconnect(fn ReconnectHandler) func() {
 	h.mu.Lock()
 	h.nextID++
@@ -182,11 +280,15 @@ func (h *NotifyHub) OnReconnect(fn ReconnectHandler) func() {
 	}
 }
 
-// Barrier sends a barrier notification on the LISTEN connection and blocks until it is
-// received back, ensuring every earlier committed NOTIFY has been dispatched.
+// Barrier publishes a barrier notification and blocks until it is received by the
+// subscription, ensuring every earlier notification published on the same bus has
+// been dispatched.
 func (h *NotifyHub) Barrier(ctx context.Context) error {
 	if err := h.WaitReady(ctx); err != nil {
 		return err
+	}
+	if h.bus == nil {
+		return errors.New("notify hub has no bus")
 	}
 	token := uuid.NewString()
 	ch := make(chan struct{})
@@ -199,154 +301,87 @@ func (h *NotifyHub) Barrier(ctx context.Context) error {
 		h.mu.Unlock()
 	}()
 
-	conn, err := pgx.Connect(ctx, h.connString)
-	if err != nil {
-		return fmt.Errorf("barrier connect: %w", err)
+	if err := h.bus.PublishString(bus.NotifySubject(BarrierChannel), token); err != nil {
+		return fmt.Errorf("barrier publish: %w", err)
 	}
-	_, err = conn.Exec(ctx, "SELECT pg_notify($1, $2)", BarrierChannel, token)
-	_ = conn.Close(ctx)
-	if err != nil {
-		return fmt.Errorf("barrier notify: %w", err)
+	if err := h.bus.Flush(ctx); err != nil {
+		return fmt.Errorf("barrier flush: %w", err)
 	}
 
 	select {
 	case <-ch:
 		return nil
+	case <-h.done:
+		return errors.New("notify hub closed")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// Close stops the LISTEN loop and closes the dedicated PostgreSQL connection.
+// Close unsubscribes from Core NATS and stops the NotifyHub.
 func (h *NotifyHub) Close() {
 	h.cancel()
 	<-h.done
 }
 
-func (h *NotifyHub) loop(ctx context.Context) {
+func (h *NotifyHub) run(ctx context.Context) {
 	defer close(h.done)
-	backoff := 250 * time.Millisecond
-	listened := false
+	if h.bus == nil {
+		return
+	}
 
+	var sub *nats.Subscription
+	defer func() {
+		if h.unsubReconnect != nil {
+			h.unsubReconnect()
+		}
+		if sub != nil {
+			_ = sub.Unsubscribe()
+		}
+	}()
+
+	backoff := 100 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		conn, err := pgx.Connect(ctx, h.connString)
+		var err error
+		sub, err = h.bus.Subscribe(bus.NotifyWildcard, h.handleMsg)
 		if err != nil {
-			h.logger.Warn("notify hub could not connect", "err", err)
+			h.logger.Warn("notify hub subscribe failed", "err", err)
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(backoff):
 			}
-			backoff = min(backoff*2, 5*time.Second)
+			backoff = min(backoff*2, 2*time.Second)
 			continue
 		}
-
-		if err := h.listenAll(ctx, conn); err != nil {
-			_ = conn.Close(context.Background())
-			h.logger.Warn("notify hub LISTEN failed", "err", err)
+		if err := h.bus.Flush(ctx); err != nil {
+			_ = sub.Unsubscribe()
+			sub = nil
+			if ctx.Err() != nil {
+				return
+			}
+			h.logger.Warn("notify hub flush failed", "err", err)
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(backoff):
 			}
-			backoff = min(backoff*2, 5*time.Second)
+			backoff = min(backoff*2, 2*time.Second)
 			continue
 		}
-
-		backoff = 250 * time.Millisecond
 		h.readyOnce.Do(func() { close(h.ready) })
-
-		if listened {
-			h.logger.Info("notify connection restored; subscribers resync")
-			h.fireReconnect()
-		}
-		listened = true
-
-		for {
-			if err := h.listenPending(ctx, conn); err != nil {
-				if ctx.Err() == nil {
-					h.logger.Warn("notify dynamic LISTEN failed", "err", err)
-				}
-				break
-			}
-
-			waitCtx, waitCancel := context.WithCancel(ctx)
-			h.mu.Lock()
-			if len(h.pendingListen) > 0 {
-				h.mu.Unlock()
-				waitCancel()
-				continue
-			}
-			h.waitCancel = waitCancel
-			h.mu.Unlock()
-
-			notification, err := conn.WaitForNotification(waitCtx)
-
-			h.mu.Lock()
-			h.waitCancel = nil
-			h.mu.Unlock()
-			waitCancel()
-
-			if err != nil {
-				if ctx.Err() != nil {
-					break
-				}
-				if errors.Is(err, context.Canceled) {
-					if !conn.IsClosed() {
-						continue
-					}
-					break
-				}
-				h.logger.Warn("notify connection lost", "err", err)
-				break
-			}
-			h.dispatch(notification.Channel, notification.Payload)
-		}
-
-		_ = conn.Close(context.Background())
+		break
 	}
+
+	<-ctx.Done()
 }
 
-func (h *NotifyHub) listenAll(ctx context.Context, conn *pgx.Conn) error {
-	h.mu.Lock()
-	chans := make([]string, 0, len(h.channels))
-	for ch := range h.channels {
-		chans = append(chans, ch)
-	}
-	h.pendingListen = nil
-	h.mu.Unlock()
-
-	for _, ch := range chans {
-		if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{ch}.Sanitize()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (h *NotifyHub) listenPending(ctx context.Context, conn *pgx.Conn) error {
-	h.mu.Lock()
-	if len(h.pendingListen) == 0 {
-		h.mu.Unlock()
-		return nil
-	}
-	pending := h.pendingListen
-	h.pendingListen = nil
-	h.mu.Unlock()
-
-	for _, ch := range pending {
-		if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{ch}.Sanitize()); err != nil {
-			// Re-queue remaining channels so reconnect subscribes them.
-			h.mu.Lock()
-			h.pendingListen = append(h.pendingListen, ch)
-			h.mu.Unlock()
-			return err
-		}
-	}
-	return nil
+func (h *NotifyHub) handleMsg(msg *nats.Msg) {
+	channel := strings.TrimPrefix(msg.Subject, bus.NotifyPrefix)
+	h.dispatch(channel, string(msg.Data))
 }
 
 func (h *NotifyHub) dispatch(channel, payload string) {
@@ -378,6 +413,7 @@ func (h *NotifyHub) dispatch(channel, payload string) {
 }
 
 func (h *NotifyHub) fireReconnect() {
+	h.logger.Info("notify connection restored; subscribers resync")
 	h.mu.RLock()
 	handlers := make([]ReconnectHandler, 0, len(h.reconnectHandlers))
 	for _, fn := range h.reconnectHandlers {

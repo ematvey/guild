@@ -8,7 +8,7 @@ const DenyAllToolAllowlistSentinel = "__guild_deny_all__"
 
 // ToolMatchesPattern reports whether a single allowlist/denylist entry matches
 // (serverSlug, rawTool) using the same separator and wildcard semantics as
-// Guild Gateway and guild-harness-general.
+// Guild Gateway and the worker.
 func ToolMatchesPattern(entry, serverSlug, rawTool string) bool {
 	e := strings.TrimSpace(entry)
 	if e == "" {

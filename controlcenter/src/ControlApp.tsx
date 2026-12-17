@@ -19,7 +19,6 @@ import {
   ChevronRight,
   ChevronsUpDown,
   Cpu,
-  Layers,
   LayoutGrid,
   LogOut,
   Package,
@@ -68,8 +67,7 @@ import {
   writeAddress,
 } from "../../client/src/views/thread/route";
 import { routePath, useThreadRoute } from "../../client/src/views/thread/hooks/use-thread-route";
-import { ControlSettings } from "./ControlSettings";
-import { applyHarnesses } from "./runtime/harnesses-store";
+import { ControlSettings, LEGACY_PROFILE_SECTIONS } from "./ControlSettings";
 import { applyAdminProfiles } from "./runtime/profiles-store";
 import { applyAdminIntegrations } from "./integrations/integrations-store";
 import { applyAdminLLMConfig } from "./integrations/llm-config-store";
@@ -79,12 +77,9 @@ import { IntegrationsSection } from "./integrations/IntegrationsSection";
 const CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const APPS = { ...APPS_HOME, management: true } as const;
 
-const LEGACY_PROFILE_SECTIONS = new Set(["guild-agents", "kagent-registry", "managed-assistant"]);
-
 const SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
   { id: "profiles" as const, label: "Profiles", icon: <Bot />, admin: true },
-  { id: "harnesses" as const, label: "Harnesses", icon: <Layers />, admin: true },
   { id: "integrations" as const, label: "Integrations", icon: <Plug />, admin: true },
   { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu />, admin: true },
 ];
@@ -135,7 +130,6 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onOrgEvent: applyOrgEvent,
       onAppList: applyAppList,
-      onHarnesses: applyHarnesses,
       onAdminProfiles: applyAdminProfiles,
       onAdminIntegrations: applyAdminIntegrations,
       onAdminLLMConfig: applyAdminLLMConfig,
@@ -156,7 +150,6 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   useEffect(refresh, [route.agents, role, refresh]);
 
   useEffect(() => {
-    // Map legacy agent/kagent bookmarks cleanly to the v0.9 Profiles section.
     if (route.tab === "settings" && route.settingsSection && LEGACY_PROFILE_SECTIONS.has(route.settingsSection)) {
       pushRoute(
         { ...CHAT_ROOT, tab: "settings", settingsSection: "profiles", settingsDetail: null },
@@ -201,7 +194,7 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   const groups = [
     {
       label: "Runtime",
-      items: settings(["profiles", "harnesses"]),
+      items: settings(["profiles"]),
     },
     {
       label: "Configuration",
@@ -232,16 +225,8 @@ function Management({ profile, signOut, onDemoted }: { profile: Profile; signOut
   ];
   const activeGroup = groups.find(({ items }) => items.some(({ active }) => active));
   const activePage = activeGroup?.items.find(({ active }) => active)?.label;
-  const runtimeDetail =
-    route.settingsSection === "profiles" || route.settingsSection === "harnesses" ? route.settingsDetail : null;
-  const runtimeDetailLabel =
-    runtimeDetail === "new"
-      ? route.settingsSection === "harnesses"
-        ? "Register harness"
-        : "New profile"
-      : runtimeDetail
-        ? "Edit"
-        : null;
+  const runtimeDetail = route.settingsSection === "profiles" ? route.settingsDetail : null;
+  const runtimeDetailLabel = runtimeDetail === "new" ? "New profile" : runtimeDetail ? "Edit" : null;
   const accountLabel = member?.display_name ?? profile.display_name ?? profile.email;
 
   const sidebar = (

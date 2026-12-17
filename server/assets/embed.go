@@ -8,3 +8,6 @@ import _ "embed"
 //
 //go:embed integrations-catalog.json
 var IntegrationsCatalogJSON []byte
+
+//go:embed exec_policy_base.rules
+var ExecPolicyBaseRules string

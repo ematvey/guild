@@ -29,15 +29,16 @@ only what the repo cannot tell you.
   state the user sees change live — messages, run status, the subagent
   tree, the chat list, routines, apps, skills, presence — is pushed as a
   `ServerFrame` (`WsServerMsg` in Rust and the Go server hub) on the member
-  socket: inside the `sync` bracket for the first view, then on the PostgreSQL
-  `NOTIFY`. Clients do not poll HTTP for state the socket carries, and a
-  grandchild's event is pushed to every ancestor chat that displays it.
+  socket: inside the `sync` bracket for the first view, then over the Core
+  NATS real-time bus (`guild.notify.*`, `guild.live.*`, `guild.stop.*`,
+  `guild.machine.*`). Clients do not poll HTTP for state the socket carries,
+  and a grandchild's event is pushed to every ancestor chat that displays it.
   New display state gets a frame variant in `protocol/socket.schema.json`
   (the contract) with a fixture in `protocol/fixtures/socket.ServerFrame.json`,
   the matching variant in `client/crates/protocol/src/ws.rs`, `packages/wire/src/types.ts`,
   and `server/pkg/hub/`, its tag in `SERVER_TAG_NAMES`
-  (`packages/wire/src/parse.ts`), a PostgreSQL `NOTIFY` channel, a feed handler,
-  and its place in the sync gate's deferred-frame classification in
+  (`packages/wire/src/parse.ts`), a Core NATS `guild.notify.*` channel, a feed
+  handler, and its place in the sync gate's deferred-frame classification in
   `server/pkg/hub/` (held during a `sync` bracket or not).
   The client applies the frame; it never re-fetches.
 - **The server pushes all operational, status and chat state; clients never
@@ -156,10 +157,9 @@ only what the repo cannot tell you.
 - **PostgreSQL is Guild's only database.** Usage token aggregates, Activity
   conversation totals, Skill `read_stats`, Routines, and Thread history all live
   in PostgreSQL.
-- **Substrate owns hosted execution; Guild Gateway owns model and MCP
-  routing.** The Go server provisions Substrate Actors directly over gRPC and
-  streams hosted Turns through `HarnessService`. Guild Gateway routes hosted
-  model traffic and curated MCP tools through its Actor MCP endpoint.
+- **Restate owns durable hosted execution.** The Guild worker runs hosted
+  Turns, provisions Substrate sandbox Actors on demand, and calls Guild
+  Gateway directly for model and MCP routing.
   Paired-Machine shell calls (`project_exec`) require
   `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static policy in
   `server/assets/exec_policy_base.rules`, and claim an exact approval.

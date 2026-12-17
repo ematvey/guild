@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the full automated Chromium E2E browser test suite against the built
-# Work client (client/dist), Control Center (controlcenter/dist), and real Go
-# server + embedded PostgreSQL + mock OIDC/A2A/K8s/MCP backends.
+# Work client (client/dist), Control Center (controlcenter/dist), and Go
+# server with isolated PostgreSQL/S3 and test OIDC/Restate/Gateway/MCP backends.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

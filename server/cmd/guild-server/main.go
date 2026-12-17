@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -60,7 +61,20 @@ func main() {
 		logger.Warn("object store bucket check failed at startup", "bucket", cfg.S3Bucket, "err", err)
 	}
 
-	notifyHub := db.NewNotifyHub(rootCtx, cfg.DatabaseURL, logger)
+	if strings.TrimSpace(cfg.NATSURL) == "" {
+		logger.Error("GUILD_NATS_URL is required")
+		os.Exit(1)
+	}
+	natsBus, err := bus.Connect(rootCtx, cfg.NATSURL, logger)
+	if err != nil {
+		logger.Error("failed to connect to NATS", "url", cfg.NATSURL, "err", err)
+		os.Exit(1)
+	}
+	defer natsBus.Close()
+	unbindBus := db.BindBus(pool, natsBus)
+	defer unbindBus()
+
+	notifyHub := db.NewNotifyHub(rootCtx, natsBus, logger)
 	defer notifyHub.Close()
 
 	emitter := telemetry.NewEmitter(cfg.OTLPTraceEndpoint, cfg.TracePayloads, cfg.OTLPTraceUserEmail, logger)
@@ -72,6 +86,7 @@ func main() {
 		objStore,
 		masterKey,
 		logger,
+		httpapi.WithBus(natsBus),
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithTelemetryEmitter(emitter),
 	)

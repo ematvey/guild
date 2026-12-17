@@ -2,13 +2,16 @@ package db_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"guild.dev/server/migrations"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/testutil"
-	"guild.dev/server/migrations"
 )
 
 func TestApplyAllMigrationsFreshAndIdempotent(t *testing.T) {
@@ -58,11 +61,15 @@ func TestApplyAllMigrationsFreshAndIdempotent(t *testing.T) {
 }
 
 func TestNotifyHubAndBarrier(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
+	b, _ := bustest.Start(t)
+	unbind := db.BindBus(pool, b)
+	defer unbind()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	hub := db.NewNotifyHub(ctx, connStr, nil)
+	hub := db.NewNotifyHub(ctx, b, nil)
 	defer hub.Close()
 
 	if err := hub.WaitReady(ctx); err != nil {
@@ -93,11 +100,15 @@ func TestNotifyHubAndBarrier(t *testing.T) {
 }
 
 func TestNotifyHubDynamicSubscribeRaceFree(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
+	b, _ := bustest.Start(t)
+	unbind := db.BindBus(pool, b)
+	defer unbind()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	hub := db.NewNotifyHub(ctx, connStr, nil)
+	hub := db.NewNotifyHub(ctx, b, nil)
 	defer hub.Close()
 
 	if err := hub.WaitReady(ctx); err != nil {
@@ -124,7 +135,6 @@ func TestNotifyHubDynamicSubscribeRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Barrier guarantees the listen loop has executed LISTEN for all dynamic channels.
 	if err := hub.Barrier(ctx); err != nil {
 		t.Fatalf("post-subscribe Barrier: %v", err)
 	}
@@ -144,5 +154,117 @@ func TestNotifyHubDynamicSubscribeRaceFree(t *testing.T) {
 		if received[ch] != 1 {
 			t.Fatalf("expected 1 notification on %s, got %d (all=%v)", ch, received[ch], received)
 		}
+	}
+}
+
+func TestWithTxBuffersNotifyUntilCommit(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	b, _ := bustest.Start(t)
+	unbind := db.BindBus(pool, b)
+	defer unbind()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hub := db.NewNotifyHub(ctx, b, nil)
+	defer hub.Close()
+
+	if err := hub.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	var mu sync.Mutex
+	var got []string
+	unsub := hub.Subscribe("guild_tx_test", func(_, payload string) {
+		mu.Lock()
+		got = append(got, payload)
+		mu.Unlock()
+	})
+	defer unsub()
+
+	// 1. Rolled-back transaction must produce zero notifications.
+	rollbackErr := errors.New("intentional rollback")
+	err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		if err := db.Notify(ctx, tx, "guild_tx_test", "rolled-back"); err != nil {
+			return err
+		}
+		return rollbackErr
+	})
+	if !errors.Is(err, rollbackErr) {
+		t.Fatalf("expected rollbackErr, got %v", err)
+	}
+	if err := hub.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier after rollback: %v", err)
+	}
+	mu.Lock()
+	if len(got) != 0 {
+		t.Fatalf("expected 0 notifications after rollback, got %v", got)
+	}
+	mu.Unlock()
+
+	// 2. Committed transaction must buffer until commit and then flush in exact FIFO order.
+	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		for _, payload := range []string{"first", "second", "third"} {
+			if err := db.Notify(ctx, tx, "guild_tx_test", payload); err != nil {
+				return err
+			}
+		}
+		// Before commit, a barrier must not observe any buffered notifications.
+		if err := hub.Barrier(ctx); err != nil {
+			return err
+		}
+		mu.Lock()
+		beforeCommit := len(got)
+		mu.Unlock()
+		if beforeCommit != 0 {
+			t.Fatalf("expected 0 notifications before commit, got %d", beforeCommit)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx commit: %v", err)
+	}
+	if err := hub.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier after commit: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"first", "second", "third"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("FIFO mismatch at %d: want %q, got %q (all=%v)", i, want[i], got[i], got)
+		}
+	}
+}
+
+func TestNotifyHubOnReconnect(t *testing.T) {
+	srv, b, _ := bustest.StartWithServer(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hub := db.NewNotifyHub(ctx, b, nil)
+	defer hub.Close()
+
+	if err := hub.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	reconnected := make(chan struct{}, 2)
+	unsub := hub.OnReconnect(func() {
+		reconnected <- struct{}{}
+	})
+	defer unsub()
+
+	bustest.Restart(t, srv)
+
+	select {
+	case <-reconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for NotifyHub OnReconnect after NATS restart")
 	}
 }

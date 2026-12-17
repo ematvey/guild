@@ -44,7 +44,7 @@ const SECTION_DETAILS = {
   workspace: null,
   usage: null,
   profiles: entityDetailCodec,
-  harnesses: entityDetailCodec,
+  harnesses: entityDetailCodec, // Legacy admin route redirected to Profiles.
   "managed-assistant": null,
   "guild-agents": rowDetailCodec,
   "kagent-registry": rowDetailCodec,
@@ -103,6 +103,7 @@ export function canonicalSettings(
   if (section === null || !isSettingsSection(section) || !sectionAllowed(section, role)) {
     return { section: DEFAULT_SETTINGS_SECTION, detail: null };
   }
+  if (section === "harnesses") return { section: "profiles", detail: null };
   const codec = SECTION_DETAILS[section] as DetailCodec<unknown> | null;
   return { section, detail: codec === null ? null : codec.format(codec.parse(detail)) };
 }

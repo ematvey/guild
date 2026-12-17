@@ -441,6 +441,7 @@ func (h *Handler) handlePatchThread(w http.ResponseWriter, r *http.Request) {
 			_ = h.runtime.Stop(r.Context(), user.OrgID, user.ID, chatID)
 		}
 		_ = h.store.CancelAllPending(r.Context(), chatID)
+		notifySessionEnd(r.Context(), h.runtime, user.OrgID, user.ID, chatID, "thread_archived")
 	}
 	writeJSON(w, http.StatusOK, row)
 }
@@ -856,7 +857,13 @@ func (h *Handler) handleRemovePending(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := h.store.WithdrawPending(r.Context(), chatID, messageID); err != nil {
+	withdraw := h.store.WithdrawPending
+	if scheduler, ok := h.runtime.(interface {
+		WithdrawQueued(context.Context, string, string) error
+	}); ok {
+		withdraw = scheduler.WithdrawQueued
+	}
+	if err := withdraw(r.Context(), chatID, messageID); err != nil {
 		writeErr(w, err)
 		return
 	}

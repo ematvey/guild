@@ -274,6 +274,8 @@
         "call_id": { "type": "string" },
         "name": { "type": "string" },
         "arguments": { "type": "string" },
+        "subagent_run_id": { "type": "string" },
+        "child_chat_id": { "type": "string" },
         "asked_by": { "type": "string" },
         "judge": {
           "$ref": "#/$defs/JudgeVerdict",

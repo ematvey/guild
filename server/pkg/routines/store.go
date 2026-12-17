@@ -1083,3 +1083,21 @@ func (s *Store) CutoverNativeSchedule(ctx context.Context, routineID string, nat
 	}
 	return updated, nil
 }
+
+// HasActiveDeliveryChat reports whether chatID references an active, non-archived,
+// non-deleted Thread owned by (orgID, userID).
+func (s *Store) HasActiveDeliveryChat(ctx context.Context, orgID, userID, chatID string) (bool, error) {
+	if !crypto.IsUUID(chatID) {
+		return false, nil
+	}
+	var exists bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM chats
+		   WHERE id = $1::uuid AND org_id = $2::uuid AND user_id = $3::uuid
+		     AND archived_at IS NULL AND deleted_at IS NULL
+		 )`,
+		chatID, orgID, userID,
+	).Scan(&exists)
+	return exists, err
+}

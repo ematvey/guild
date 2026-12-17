@@ -669,6 +669,29 @@ func TestPersonalMCPDoubleUnderscoreSlugsAndCollisions(t *testing.T) {
 		t.Fatalf("case 1 cold tools/call mismatch: res=%+v err=%v", res, err)
 	}
 
+	// Route resolution & allowlist policy for connection slugs containing "__".
+	scopedActor := &mcp.ActorIdentity{
+		OrgID:         alice.OrgID,
+		UserID:        alice.ID,
+		Role:          alice.Role,
+		ToolAllowlist: []string{"team__github:*"},
+	}
+	scopedAgg := mcp.NewAggregator(store, client, policy, mcp.ActorResolverFunc(func(_ *http.Request) (*mcp.ActorIdentity, error) {
+		return scopedActor, nil
+	}))
+	srvSlug, rawTool, ok, err := scopedAgg.ResolveMemberToolRoute(ctx, scopedActor, "team__github__search")
+	if err != nil || !ok || srvSlug != "team__github" || rawTool != "search" {
+		t.Fatalf("ResolveMemberToolRoute mismatch: srv=%q raw=%q ok=%v err=%v", srvSlug, rawTool, ok, err)
+	}
+	scopedMux := http.NewServeMux()
+	scopedAgg.RegisterRoutes(scopedMux)
+	scopedSrv := httptest.NewServer(scopedMux)
+	t.Cleanup(scopedSrv.Close)
+	res, err = client.CallTool(ctx, scopedSrv.URL+"/api/v1/internal/personal-mcp", nil, "team__github__search", map[string]any{"q": "scoped-1"})
+	if err != nil || res.IsError || res.Content != "upstream=team-github-upstream tool=search q=scoped-1" {
+		t.Fatalf("scoped tools/call for double-underscore slug mismatch: res=%+v err=%v", res, err)
+	}
+
 	// Case 2: Both "team" (tool "ping") AND "team__github" (tool "search") enabled.
 	teamPingSrv := startCustomUpstreamMCP(t, "team-ping-upstream", []string{"ping"})
 	teamRow, err := store.Create(ctx, alice.OrgID, alice.ID, "team", teamPingSrv.URL, nil, true, nil)

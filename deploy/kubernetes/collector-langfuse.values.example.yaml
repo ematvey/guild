@@ -33,6 +33,12 @@ networkPolicy:
       podSelector:
         matchLabels:
           app: guild
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: guild
+      podSelector:
+        matchLabels:
+          app: guild-worker
 
 extraEnvs:
   - name: LANGFUSE_OTLP_TRACES_ENDPOINT

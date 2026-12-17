@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"guild.dev/server/pkg/analytics"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/testutil"
@@ -492,7 +493,7 @@ func (s *stubAgentTurnSubmitter) SubmitAgentTurn(_ context.Context, req analytic
 }
 
 func TestAgentThreadsListCreateAndTurns(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -526,7 +527,9 @@ func TestAgentThreadsListCreateAndTurns(t *testing.T) {
 		t.Fatalf("insert agents: %v", err)
 	}
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
 	defer notifyHub.Close()
 	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
 	if err := notifyHub.WaitReady(readyCtx); err != nil {

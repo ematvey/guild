@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -493,14 +493,24 @@ func TestContextOccupancyValidationAndNotify(t *testing.T) {
 		t.Fatalf("LinkTask: %v", err)
 	}
 
-	listenConn, err := pgx.Connect(ctx, f.connStr)
-	if err != nil {
-		t.Fatalf("pgx connect for LISTEN: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(f.store.Pool(), b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer func() { _ = listenConn.Close(context.Background()) }()
-	if _, err := listenConn.Exec(ctx, `LISTEN guild_context_usage`); err != nil {
-		t.Fatalf("LISTEN guild_context_usage: %v", err)
+	type notif struct {
+		channel string
+		payload string
 	}
+	notifCh := make(chan notif, 16)
+	unsub := notifyHub.Subscribe("guild_context_usage", func(ch, payload string) {
+		notifCh <- notif{channel: ch, payload: payload}
+	})
+	defer unsub()
 
 	// Missing/zero limit -> rejected/ignored.
 	ok, err := f.store.UpdateContextOccupancy(ctx, chat.ID, "sess-active-1", 1200, 0, "gpt-5")
@@ -525,12 +535,14 @@ func TestContextOccupancyValidationAndNotify(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	notif, err := listenConn.WaitForNotification(waitCtx)
-	if err != nil {
-		t.Fatalf("timed out waiting for guild_context_usage NOTIFY: %v", err)
+	var gotNotif notif
+	select {
+	case gotNotif = <-notifCh:
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for guild_context_usage NOTIFY: %v", waitCtx.Err())
 	}
-	if notif.Channel != "guild_context_usage" || !bytes.Contains([]byte(notif.Payload), []byte(`"tokens":4820`)) {
-		t.Fatalf("unexpected guild_context_usage notify: ch=%s payload=%s", notif.Channel, notif.Payload)
+	if gotNotif.channel != "guild_context_usage" || !bytes.Contains([]byte(gotNotif.payload), []byte(`"tokens":4820`)) {
+		t.Fatalf("unexpected guild_context_usage notify: ch=%s payload=%s", gotNotif.channel, gotNotif.payload)
 	}
 
 	// Clear resets occupancy to nil.
@@ -1285,14 +1297,20 @@ func TestUnifiedSidebarPinOrderIncludesProjects(t *testing.T) {
 		t.Fatalf("pin bobChat: %v", err)
 	}
 
-	listenConn, err := pgx.Connect(ctx, f.connStr)
-	if err != nil {
-		t.Fatalf("pgx connect for LISTEN: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(f.store.Pool(), b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer func() { _ = listenConn.Close(context.Background()) }()
-	if _, err := listenConn.Exec(ctx, `LISTEN guild_workspace`); err != nil {
-		t.Fatalf("LISTEN guild_workspace: %v", err)
-	}
+	wsCh := make(chan string, 16)
+	unsub := notifyHub.Subscribe("guild_workspace", func(_, payload string) {
+		wsCh <- payload
+	})
+	defer unsub()
 
 	handler := threads.NewHandler(f.store, f.objs, f.cfg, nil, nil)
 	mux := http.NewServeMux()
@@ -1319,16 +1337,18 @@ func TestUnifiedSidebarPinOrderIncludesProjects(t *testing.T) {
 
 	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	notif, err := listenConn.WaitForNotification(waitCtx)
-	if err != nil {
-		t.Fatalf("timed out waiting for guild_workspace NOTIFY: %v", err)
+	var wsPayload string
+	select {
+	case wsPayload = <-wsCh:
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for guild_workspace NOTIFY: %v", waitCtx.Err())
 	}
 	var payload struct {
 		OrgID  string   `json:"org_id"`
 		UserID string   `json:"user_id"`
 		Parts  []string `json:"parts"`
 	}
-	if err := json.Unmarshal([]byte(notif.Payload), &payload); err != nil {
+	if err := json.Unmarshal([]byte(wsPayload), &payload); err != nil {
 		t.Fatalf("decode workspace notify: %v", err)
 	}
 	hasChats, hasProjects := false, false
@@ -2462,6 +2482,52 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 		t.Fatalf("FinishCommand(runtime): %v", err)
 	}
 
+	// 2b. Restate native invocation_id (inv_...) also sets Blocked=true on unanswered question_request.
+	restateCmdID := crypto.UUIDv7()
+	if _, err := f.store.AcceptTurnCommand(ctx, restateCmdID, f.orgID, f.alice.ID, upgradedChat.ID,
+		threads.SubmitTurnRequest{MessageID: restateCmdID, Content: "ask restate"},
+		threads.TurnPayload{UserMessage: "ask restate"},
+		false,
+	); err != nil {
+		t.Fatalf("AcceptTurnCommand(restate): %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE turn_commands SET status = 'running', invocation_id = 'inv_1restate001', runtime_run_id = $2 WHERE id = $1`,
+		restateCmdID, restateCmdID,
+	); err != nil {
+		t.Fatalf("activate restate turn_command: %v", err)
+	}
+	if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, upgradedChat.ID, true); err != nil {
+		t.Fatalf("SetGenerating(true): %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, restateCmdID, "user_message", map[string]any{
+		"type": "user_message", "content": "ask restate", "attachments": []any{},
+	}); err != nil {
+		t.Fatalf("append restate user_message: %v", err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "question_request", map[string]any{
+		"type": "question_request", "request_id": "q-restate-1",
+		"questions": []map[string]any{{"question": "Continue?", "choices": []string{"Yes"}}},
+	}); err != nil {
+		t.Fatalf("append restate question_request: %v", err)
+	}
+	restateBlocked, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, upgradedChat.ID)
+	if err != nil || !restateBlocked.Blocked {
+		t.Fatalf("expected Blocked=true for Restate turn with unanswered question_request, row=%+v err=%v", restateBlocked, err)
+	}
+	if _, _, err := f.store.AppendEvent(ctx, upgradedChat.ID, crypto.UUIDv7(), "question_answer", map[string]any{
+		"type": "question_answer", "request_id": "q-restate-1", "answers": [][]string{{"Yes"}},
+	}); err != nil {
+		t.Fatalf("append restate question_answer: %v", err)
+	}
+	restateUnblocked, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, upgradedChat.ID)
+	if err != nil || restateUnblocked.Blocked {
+		t.Fatalf("expected Blocked=false after restate question_answer, row=%+v err=%v", restateUnblocked, err)
+	}
+	if _, err := f.store.FinishCommand(ctx, upgradedChat.ID, f.orgID, f.alice.ID, restateCmdID, "inv_1restate001", "completed"); err != nil {
+		t.Fatalf("FinishCommand(restate): %v", err)
+	}
+
 	// 3. bindMachineApprovalTargetTx stamps machine_binding onto approval_request for runtime:<runID>:<call>.
 	projID := crypto.UUIDv7()
 	const machineID = "mach-v09-approve"
@@ -2597,6 +2663,15 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 	routineRow, err := f.store.GetChatListRow(ctx, f.orgID, f.alice.ID, routineChatID)
 	if err != nil || routineRow.Type != "routine" {
 		t.Fatalf("expected routine ChatRow.Type='routine', got %+v err=%v", routineRow, err)
+	}
+	if sidebarRoutine, err := f.store.GetSidebarChatRow(ctx, f.orgID, f.alice.ID, routineChatID); err != nil || sidebarRoutine != nil {
+		t.Fatalf("expected routine chat excluded from GetSidebarChatRow, got %+v err=%v", sidebarRoutine, err)
+	}
+	if sidebarChild, err := f.store.GetSidebarChatRow(ctx, f.orgID, f.alice.ID, child1ID); err != nil || sidebarChild != nil {
+		t.Fatalf("expected subagent child excluded from GetSidebarChatRow, got %+v err=%v", sidebarChild, err)
+	}
+	if sidebarRoot, err := f.store.GetSidebarChatRow(ctx, f.orgID, f.alice.ID, rootChat.ID); err != nil || sidebarRoot == nil || sidebarRoot.ID != rootChat.ID {
+		t.Fatalf("expected root user chat included in GetSidebarChatRow, got %+v err=%v", sidebarRoot, err)
 	}
 
 	activeList, err := f.store.ListChats(ctx, f.orgID, f.alice.ID, false)
@@ -2752,5 +2827,77 @@ func TestV09OccupancyUpgradedChatListDeleteBlockedAndApprovalBinding(t *testing.
 	}
 	if stopped[siblingChat.ID] {
 		t.Fatalf("did not expect runtime.Stop for unrelated sibling chat %s", siblingChat.ID)
+	}
+}
+
+type sessionEndSpyRuntime struct {
+	stubTurnRuntime
+	ended []struct {
+		orgID, userID, chatID, reason string
+	}
+}
+
+func (s *sessionEndSpyRuntime) EndSession(_ context.Context, orgID, userID, chatID, reason string) {
+	s.ended = append(s.ended, struct {
+		orgID, userID, chatID, reason string
+	}{orgID: orgID, userID: userID, chatID: chatID, reason: reason})
+}
+
+func TestCaptureThreadStateExcludesCompactionFromQueue(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	turnID := crypto.UUIDv7()
+	compactID := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx,
+		`INSERT INTO turn_commands (id, org_id, user_id, chat_id, kind, request, payload, status)
+		 VALUES ($1, $3, $4, $5, 'user_message', '{}'::jsonb, '{"user_message":"hello queued"}'::jsonb, 'pending'),
+		        ($2, $3, $4, $5, 'compaction', '{}'::jsonb, '{}'::jsonb, 'running')`,
+		turnID, compactID, f.orgID, f.alice.ID, chat.ID,
+	); err != nil {
+		t.Fatalf("insert turn_commands: %v", err)
+	}
+
+	state, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, threads.LiveBuffers{}, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState: %v", err)
+	}
+	if len(state.Queue) != 1 || state.Queue[0].ID != turnID || state.Queue[0].Text != "hello queued" {
+		t.Fatalf("expected only normal turn command in queue (excluding compaction), got %+v", state.Queue)
+	}
+}
+
+func TestPatchArchivedNotifiesSessionEnd(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+
+	rt := &sessionEndSpyRuntime{}
+	handler := threads.NewHandler(f.store, f.objs, f.cfg, rt, nil)
+	mux := http.NewServeMux()
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), f.alice)))
+		})
+	}
+	handler.RegisterRoutes(mux, requireUser)
+
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/threads/"+chat.ID, strings.NewReader(`{"archived":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH archived=true: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(rt.ended) != 1 || rt.ended[0].chatID != chat.ID || rt.ended[0].reason != "thread_archived" {
+		t.Fatalf("expected EndSession(thread_archived) on PATCH archived=true, got %+v", rt.ended)
 	}
 }

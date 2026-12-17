@@ -5,11 +5,17 @@ and the [Helm install guide](../deploy/kubernetes/README.md).
 
 ## 0. Backing services
 
-The installation supplies PostgreSQL and S3-compatible object storage. PostgreSQL
-is Guild's sole database for conversations, Routines, Skills `read_stats`, Usage
-token aggregates, and Activity conversation totals. Use the installation's values
-and Secrets to configure service endpoints and credentials as described in the
-Helm install guide.
+The installation supplies PostgreSQL and S3-compatible object storage, and runs
+Core NATS (either via the chart's stateless, memory-only `guild-nats`
+StatefulSet with zero PVCs or an external cluster via `nats.externalUrl`).
+PostgreSQL is Guild's sole database for conversations, Routines, Skills
+`read_stats`, Usage token aggregates, and Activity conversation totals. Core
+NATS (`GUILD_NATS_URL`) carries real-time pub/sub notifications, live streaming
+frames, on-demand stream snapshots, turn cancellation signals, paired-Machine
+presence and RPC, and WebSocket ticket replay protection across horizontally
+scaled `guild-server`, `guild-worker`, and `guild-gateway` pods. Use the
+installation's values and Secrets to configure service endpoints and credentials
+as described in the Helm install guide.
 
 Telemetry is always enabled. Guild proxies browser telemetry through the server:
 `POST /faro/collect` forwards to `GUILD_FARO_URL` (an empty value accepts and
@@ -37,30 +43,21 @@ repository root.
 
 ## Agent execution and memory
 
-Hosted execution connects directly to Agent Substrate. Set the chart's
-`substrate.*` values (or the matching server environment variables) to point at
-the installation's Substrate services:
+The [Restate Kubernetes Operator](https://github.com/restatedev/restate-operator)
+reconciles the chart's `RestateCluster` and `RestateDeployment`. Guild Server
+submits work to Restate ingress. Restate invokes `guild-worker`, which owns
+the model and tool loop. The operator registers immutable worker revision
+Services and retains each revision until its in-flight invocations drain.
+Guild Server rolls independently as an HTTP and WebSocket Deployment.
 
-- `GUILD_SUBSTRATE_API_ADDR` and `GUILD_SUBSTRATE_ROUTER_ADDR` name
-  `ate-api-server` and `atenet-router`.
-- `GUILD_SUBSTRATE_ATESPACE`, `GUILD_SUBSTRATE_WORKER_POOL`, and
-  `GUILD_SUBSTRATE_WORKER_POOL_NS` select the atespace and WorkerPool.
-- `GUILD_SUBSTRATE_CLIENT_CERT_FILE` and `GUILD_SUBSTRATE_SERVER_CA_FILE`
-  name the projected pod identity certificate and service CA.
-- `GUILD_ACTOR_JWT_ISSUER`, `GUILD_ACTOR_JWT_JWKS_URL`,
-  `GUILD_ACTOR_JWT_CA_FILE`, and `GUILD_ACTOR_JWT_CONTROL_AUDIENCE` configure
-  Actor JWT verification.
-- `GUILD_HARNESS_GENERAL_IMAGE`, `GUILD_HARNESS_PRIME_IMAGE`, and
-  `GUILD_DEFAULT_MODEL_ROUTE` seed the built-in Harnesses and default model
-  route.
-
-Guild Server provisions each hosted Thread or subagent as an isolated Substrate
-Actor, persists its binding in PostgreSQL `actor_bindings`, and streams
-execution over `HarnessService`. Harnesses and Profiles live in PostgreSQL and
-are managed in Control Center. A Profile selects the Harness, model route (or
-inherits the organization's default Guild Gateway route), prompt, tool policy,
-egress profile, lifecycle hooks, subagent policy, and allowed roles. Control
-Center designates separate default Thread and Routine Profiles.
+The worker provisions Substrate Actors on demand for sandbox file and shell
+calls. Set `substrate.sandboxImage` to pass `GUILD_SANDBOX_IMAGE` to the
+worker and server. The worker uses `GUILD_SUBSTRATE_API_ADDR`,
+`GUILD_SUBSTRATE_ROUTER_ADDR`, and `GUILD_SUBSTRATE_ATESPACE` to locate
+Substrate. Its projected identity and service CA are read from
+`GUILD_SUBSTRATE_CLIENT_CERT_FILE` and `GUILD_SUBSTRATE_SERVER_CA_FILE`.
+See the [Helm install guide](../deploy/kubernetes/README.md) for the operator,
+storage, retention, and network settings.
 
 Memory recall and retention use generic MCP lifecycle hooks configured on a
 Profile or inherited from the organization (`on_session_start`, `before_turn`,
@@ -68,11 +65,13 @@ Profile or inherited from the organization (`on_session_start`, `before_turn`,
 directly as an MCP tool call with verified Org, Profile, and Member principal
 headers. Any compatible MCP endpoint works; Guild has no memory-vendor code.
 
-Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` to name new Threads through
-an OpenAI-compatible chat-completions endpoint and a gateway model alias. The
-same endpoint and alias serve the hosted tool approval judge in `approve_for_me`
-mode. Leave both unset to derive titles from the first nonblank message and ask
-the Member when a tool decision needs a judge.
+Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` (Helm `titleModel.url` and
+`titleModel.model`) to name new Threads through an OpenAI-compatible
+chat-completions endpoint and model name; leave them unset to derive titles from
+the first nonblank message. Set `GUILD_APPROVAL_JUDGE_MODEL` in `secretName` to
+the Guild Gateway model alias that drives the hosted tool approval judge in
+`approve_for_me` mode; leave it unset to ask the Member when a tool decision
+needs a judge.
 
 ## Guild Gateway and internal routes
 
@@ -83,41 +82,22 @@ the [Helm guide](../deploy/kubernetes/README.md).
 
 Set `GUILD_CORPORATE_MCP_AUDIENCE` (and optional `GUILD_CORPORATE_MCP_SCOPE`)
 with the deployment's OIDC settings so Control Center can discover tools on
-organization MCP endpoints during Integration configuration. Actor tool calls
-authenticate through Substrate Actor JWTs resolved at Guild Gateway.
+organization MCP endpoints during Integration configuration.
 
-For corporate Actor MCP exchange, set `GUILD_CORPORATE_MCP_AUDIENCE` and
-`GUILD_CORPORATE_MCP_GATEWAY_KEY` with the deployment's OIDC settings. Use a
-base64url gateway key generated from at least 32 random bytes. Set
-`GUILD_CORPORATE_MCP_SCOPE` when the issuer requires a scope to select the
-resource audience. The issuer must support standard RFC 8693 token exchange for
-the configured Guild OAuth client and issue MCP-only bearer tokens with at most
-five minutes remaining. Keep the key in the installation Secret and the private
-Actor ingress configuration.
-
-Set `GUILD_MCP_GATEWAY_URL` to the internal Guild Gateway origin used to route
-organization MCP discovery/calls and App data function calls. The chart sets
-`GUILD_GATEWAY_URL` and `GUILD_GATEWAY_INTERNAL_KEY` on the server when
-`gateway.enabled=true`.
-
-Guild Server exposes internal capability routes for hosted Actors:
-
-- `/api/v1/internal/machine-tools` and
-  `/api/v1/internal/machine-tools-write` serve paired-Machine
-  `project_status`, `project_read`, `project_write`, `project_edit`, and
-  `project_exec` tools. `project_exec` requires `GUILD_ALLOW_SHELL_TOOLS=1`.
-- `/api/v1/internal/guild-tools` serves `thread_history`, `thread_search`, App
-  authoring/sharing/execution tools, and Skill tools.
-- `/api/v1/internal/personal-mcp` serves the member-filtered aggregation of the
-  active Member's personal MCP connections.
-- `/api/v1/internal/hosted-files` serves Thread attachment listing, download,
-  and Agent output staging.
-
-Each route verifies the Substrate ES256 Actor JWT for the configured control
-audience (`guild-control` by default) and the active `actor_bindings` row.
-Guild verifies the Actor's current Thread and Turn on every internal capability
-call. Set `GUILD_HOSTED_FILES_ORIGIN` when Actors reach hosted files through a
-separate internal origin.
+The worker signs direct calls to `/v1/*` and `/mcp` with
+`GUILD_GATEWAY_INTERNAL_KEY` and authenticates internal HTTP calls to
+`GUILD_SERVER_INTERNAL_URL` with `GUILD_INTERNAL_KEY` (defaulting to the
+Gateway internal key). Live streaming frames (`guild.live.*`), on-demand stream
+snapshots (`guild.live.<chat_id>.snapshot`), turn cancellation signals
+(`guild.stop.*`), database change notifications (`guild.notify.*`),
+paired-Machine presence and RPC (`guild.machine.*`), and atomic WebSocket ticket
+claims (`guild.ws.ticket.claim.<pod_id>`) travel over the stateless, memory-only Core
+NATS bus (`GUILD_NATS_URL`, 1-node or 3-node cluster, zero PVCs). Both
+`guild-server` (`guild.replicas`, `RollingUpdate`) and `guild-worker`
+(`restate.worker.replicas`) scale horizontally. Keep Core NATS and internal HTTP
+endpoints on the private network; Kubernetes NetworkPolicy restricts traffic by
+peer and port, and the application checks the internal key on its private HTTP
+routes.
 
 ## OIDC sign-in (Keycloak SSO)
 
@@ -170,8 +150,8 @@ A production deployment requires this exact sequence:
 
 1. Publish the stable signed desktop release for all four platforms.
 2. Read the stable version and exact source commit from `release.json`.
-3. Build the server, gateway, and harness images from that source commit.
-4. Push the images to the installation registry. Push each harness image to the
+3. Build the server, Gateway, worker, and sandbox images from that source commit.
+4. Push the images to the installation registry. Push the sandbox image to the
    Substrate actor registry and verify that its digest resolves there.
 5. Stamp the server with that stable version and source commit.
 6. Verify `/api/v1/health` and `/api/v1/updates/latest.json` after rollout.
@@ -230,6 +210,22 @@ preview is not valid for production.
 
 ---
 
+### Hosted execution images
+
+Build both images with the repository root as context. `Dockerfile.worker`
+packages the Go entry point in `server/cmd/guild-worker` and runs it as UID
+65532.
+
+```sh
+docker build -f Dockerfile.worker -t "$worker_image" .
+docker build -f harnesses/sandbox/Dockerfile -t "$sandbox_image" .
+```
+
+Publish the worker image to the installation registry and set
+`restate.worker.image` to its digest-pinned reference.
+Publish the sandbox image to the WorkerPool's registry and set
+`substrate.sandboxImage` to its digest-pinned reference.
+
 ## 2. The big gotcha: the frontend dist is baked into the server IMAGE
 
 The Go server (`server/`, `Dockerfile.server`) builds both SPAs in the `webui`
@@ -284,9 +280,10 @@ Notes:
 
 ## 4. Cluster specifics
 
-- The chart at `deploy/kubernetes/guild` installs Guild, its network policies,
-  optional S3-compatible object storage (`guild-objects`), optional Guild
-  Gateway, and an optional Substrate `WorkerPool`. The
+- The chart at `deploy/kubernetes/guild` installs Guild (`guild-server`), its
+  stateless Core NATS real-time bus (`guild-nats`), network policies, optional
+  S3-compatible object storage (`guild-objects`), optional Guild Gateway,
+  Restate hosted execution, and an optional Substrate `WorkerPool`. The
   [Helm guide](../deploy/kubernetes/README.md) describes its values.
 - Substrate runs isolated Actors for hosted Turns. Guild Gateway owns model and
   MCP routing. Memory runs through configured MCP lifecycle hooks.
@@ -302,7 +299,7 @@ Notes:
   access immediately.
 - Configure hosted model providers, routes, spend limits, quotas, and
   Integrations in Guild Gateway. Control Center manages workspace settings,
-  default Thread and Routine Profiles, Harnesses, lifecycle hooks, Skills, Apps,
+  default Thread and Routine Profiles, lifecycle hooks, Skills, Apps,
   registry reviews, Usage, and Activity.
 - Desktop pairing: generate a pairing code in the web app (Settings → Connect
   desktop app); the desktop client pairs against the public host.

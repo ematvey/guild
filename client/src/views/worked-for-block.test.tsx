@@ -62,8 +62,9 @@ describe("workPhaseLabel and LivePhaseRow", () => {
     expect(html).toContain("Waiting for the agent to start");
   });
 
-  it("renders recalling_memory, working with duration, and stopping labels", () => {
+  it("renders recalling_memory, compacting, working with duration, and stopping labels", () => {
     expect(workPhaseLabel("recalling_memory", false, startMs + 2000, startIso)).toBe("Recalling memory");
+    expect(workPhaseLabel("compacting", false, startMs + 2000, startIso)).toBe("Compacting context");
     expect(workPhaseLabel("working", false, startMs + 7000, startIso)).toBe("Agent is working 7s");
     expect(workPhaseLabel("starting", true, startMs + 500, startIso)).toBe("Agent is stopping");
     expect(workPhaseLabel(null, false, startMs + 10000, startIso)).toBeNull();

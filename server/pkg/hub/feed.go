@@ -51,8 +51,9 @@ type SnapshotProviders struct {
 	ActivityConversation func(ctx context.Context, user *auth.User, chatID string) (detail json.RawMessage, err error)
 	ActivityRun          func(ctx context.Context, user *auth.User, runID string) (run json.RawMessage, steps json.RawMessage, counts json.RawMessage, chatID string, found bool, err error)
 	LiveBuffers          func(chatID string) threads.LiveBuffers
+	LiveBuffersCtx       func(ctx context.Context, chatID string) threads.LiveBuffers
 	CompactionOpen       func(ctx context.Context, chatID string) bool
-	Compacting           func(chatID string) bool
+	Compacting           func(ctx context.Context, chatID string) bool
 	ServerVersion        string
 }
 
@@ -106,6 +107,11 @@ func NewFeedForwarder(
 		}
 	}
 	hub.OnLiveResetCallback = func(ctx context.Context, chatID string) {
+		if f.store != nil && crypto.IsUUID(chatID) {
+			if err := f.store.AdvanceStateSeq(ctx, chatID); err != nil {
+				f.logger.Warn("advance state_seq on live reset failed", "chat_id", chatID, "err", err)
+			}
+		}
 		f.PushThreadState(ctx, chatID)
 	}
 	return f
@@ -127,7 +133,7 @@ func (f *FeedForwarder) Start() {
 	)
 }
 
-// Close unsubscribes all LISTEN handlers.
+// Close unsubscribes all notification handlers.
 func (f *FeedForwarder) Close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -136,6 +142,16 @@ func (f *FeedForwarder) Close() {
 		fn()
 	}
 	f.unsubs = nil
+}
+
+func (f *FeedForwarder) liveBuffers(ctx context.Context, chatID string) threads.LiveBuffers {
+	if f.providers.LiveBuffersCtx != nil {
+		return f.providers.LiveBuffersCtx(ctx, chatID)
+	}
+	if f.providers.LiveBuffers != nil {
+		return f.providers.LiveBuffers(chatID)
+	}
+	return threads.LiveBuffers{}
 }
 
 // SyncMember pushes the initial workspace snapshot, updates any Activity subscriptions,
@@ -149,8 +165,14 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 		member.SetUser(user)
 	}
 
-	// Push workspace identity and member-scoped lists outside the per-chat sync bracket.
-	f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	// Push workspace identity and member-scoped catalogs on the connection's first
+	// sync (or when returning to a non-chat surface). Subsequent chat switches and
+	// new-thread opens on an already-synced socket already receive live NATS pushes
+	// for catalog changes, so skipping redundant catalog fetches keeps thread opens
+	// fast and isolated from external integration latency.
+	if !member.workspaceSynced.Swap(true) || req.ChatID == "" {
+		f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	}
 
 	// Update Activity subscriptions and emit initial snapshots.
 	member.Sink.SetActivityList(req.ActivityList)
@@ -187,10 +209,7 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 	member.Sink.SendSync(ServerFrame{Type: "sync_begin", ChatID: req.ChatID})
 	defer member.Sink.SendSync(ServerFrame{Type: "sync_done", ChatID: req.ChatID})
 
-	var bufs threads.LiveBuffers
-	if f.providers.LiveBuffers != nil {
-		bufs = f.providers.LiveBuffers(req.ChatID)
-	}
+	bufs := f.liveBuffers(ctx, req.ChatID)
 	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, req.ChatID)
 	capture, err := f.store.CaptureThreadState(ctx, member.OrgID, req.ChatID, user, bufs, compAvail)
 	if err != nil {
@@ -203,7 +222,7 @@ func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user
 		member.Sink.SendSync(ServerFrame{Type: "error", Message: msg})
 		return err
 	}
-	if f.providers.Compacting != nil && f.providers.Compacting(req.ChatID) {
+	if f.providers.Compacting != nil && f.providers.Compacting(ctx, req.ChatID) {
 		capture.Compacting = true
 	}
 
@@ -380,14 +399,22 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 	ctx := context.Background()
 	switch channel {
 	case "guild_thread_committed":
-		chatID := strings.TrimSpace(payload)
-		f.pushThreadStateUpdate(ctx, chatID)
-		f.refreshActivityForChat(ctx, chatID, "")
+		chatID, turnID, step, eventType := parseThreadCommittedPayload(payload)
+		if chatID != "" {
+			if turnID != "" && step > 0 && (eventType == "assistant_message" || eventType == "tool_result") {
+				f.hub.clearLiveBuffersForStep(chatID, turnID, step, eventType == "tool_result")
+			} else {
+				f.hub.clearLiveBuffers(chatID)
+			}
+			f.pushThreadStateUpdate(ctx, chatID)
+			f.refreshActivityForChat(ctx, chatID, "")
+		}
 	case "guild_thread_events":
 		chatID, orgID := parseChatNotifyPayload(payload)
 		f.refreshActivityForChat(ctx, chatID, orgID)
 	case "guild_turn_queue":
 		chatID := strings.TrimSpace(payload)
+		f.hub.notifyLiveCommit(chatID)
 		f.pushThreadStateUpdate(ctx, chatID)
 	case "guild_compaction":
 		chatID := strings.TrimSpace(payload)
@@ -395,19 +422,40 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		f.pushContextUsageFromDB(ctx, chatID)
 	case "guild_chat_status":
 		var msg struct {
-			OrgID      string `json:"org_id"`
-			UserID     string `json:"user_id"`
-			ChatID     string `json:"chat_id"`
-			Generating bool   `json:"generating"`
+			OrgID         string `json:"org_id"`
+			UserID        string `json:"user_id"`
+			ChatID        string `json:"chat_id"`
+			Generating    bool   `json:"generating"`
+			SettledTurnID string `json:"settled_turn_id"`
 		}
 		if json.Unmarshal([]byte(payload), &msg) == nil && msg.ChatID != "" {
+			if msg.SettledTurnID != "" {
+				f.hub.clearLiveBuffersForTurn(msg.ChatID, msg.SettledTurnID)
+			} else if !msg.Generating {
+				f.hub.clearLiveBuffersIdle(msg.ChatID)
+			} else {
+				f.hub.notifyLiveCommit(msg.ChatID)
+			}
 			gen := msg.Generating
-			f.sendToUser(msg.UserID, ServerFrame{
+			statusFrame := ServerFrame{
 				Type:       "chat_status",
 				ChatID:     msg.ChatID,
 				Generating: &gen,
-			})
-			f.pushChatRow(ctx, msg.OrgID, msg.UserID, msg.ChatID)
+			}
+			var sidebarRow *threads.ChatRow
+			if f.store != nil {
+				sidebarRow, _ = f.store.GetSidebarChatRow(ctx, msg.OrgID, msg.UserID, msg.ChatID)
+			}
+			if sidebarRow != nil {
+				f.sendToUser(msg.UserID, statusFrame)
+				f.sendToUser(msg.UserID, ServerFrame{Type: "chat_row", Chat: sidebarRow})
+			} else {
+				for _, sink := range f.hub.MemberSinksOfUser(msg.UserID) {
+					if sink.MatchesChat(msg.ChatID) {
+						sink.Send(statusFrame)
+					}
+				}
+			}
 			f.pushThreadStateUpdate(ctx, msg.ChatID)
 		}
 	case "guild_context_usage":
@@ -926,6 +974,26 @@ func (f *FeedForwarder) refreshActivityForChat(ctx context.Context, chatID, orgI
 	f.refreshActivityListsForOrg(ctx, orgID)
 }
 
+func parseThreadCommittedPayload(payload string) (chatID, turnID string, step int, eventType string) {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" {
+		return "", "", 0, ""
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var msg struct {
+			ChatID    string `json:"chat_id"`
+			TurnID    string `json:"turn_id"`
+			Step      int    `json:"step"`
+			EventType string `json:"event_type"`
+		}
+		if json.Unmarshal([]byte(trimmed), &msg) == nil {
+			return strings.TrimSpace(msg.ChatID), strings.TrimSpace(msg.TurnID), msg.Step, strings.TrimSpace(msg.EventType)
+		}
+		return "", "", 0, ""
+	}
+	return trimmed, "", 0, ""
+}
+
 func parseChatNotifyPayload(payload string) (chatID, orgID string) {
 	trimmed := strings.TrimSpace(payload)
 	if trimmed == "" {
@@ -974,16 +1042,13 @@ func (f *FeedForwarder) PushThreadState(ctx context.Context, chatID string) {
 	if !f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
 		return
 	}
-	var bufs threads.LiveBuffers
-	if f.providers.LiveBuffers != nil {
-		bufs = f.providers.LiveBuffers(chatID)
-	}
+	bufs := f.liveBuffers(ctx, chatID)
 	compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
 	capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail)
 	if err != nil {
 		return
 	}
-	if f.providers.Compacting != nil && f.providers.Compacting(chatID) {
+	if f.providers.Compacting != nil && f.providers.Compacting(ctx, chatID) {
 		capture.Compacting = true
 	}
 	f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
@@ -1010,13 +1075,10 @@ func (f *FeedForwarder) pushThreadStateUpdate(ctx context.Context, chatID string
 		return
 	}
 	if f.hasChatViewers(sess.OrgID, sess.UserID, chatID) {
-		var bufs threads.LiveBuffers
-		if f.providers.LiveBuffers != nil {
-			bufs = f.providers.LiveBuffers(chatID)
-		}
+		bufs := f.liveBuffers(ctx, chatID)
 		compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, chatID)
 		if capture, err := f.store.CaptureThreadState(ctx, sess.OrgID, chatID, nil, bufs, compAvail); err == nil {
-			if f.providers.Compacting != nil && f.providers.Compacting(chatID) {
+			if f.providers.Compacting != nil && f.providers.Compacting(ctx, chatID) {
 				capture.Compacting = true
 			}
 			f.hub.BroadcastLiveFrame(sess.OrgID, sess.UserID, chatID, ThreadStateFrame(capture))
@@ -1051,7 +1113,7 @@ func (f *FeedForwarder) pushChatRow(ctx context.Context, orgID, userID, chatID s
 	if f.store == nil {
 		return
 	}
-	row, err := f.store.GetChatListRow(ctx, orgID, userID, chatID)
+	row, err := f.store.GetSidebarChatRow(ctx, orgID, userID, chatID)
 	if err != nil || row == nil {
 		return
 	}
@@ -1458,6 +1520,7 @@ func (f *FeedForwarder) HandleReconnect() {
 }
 
 func (f *FeedForwarder) handleReconnect() {
+	f.hub.notifyLiveReconnect()
 	ctx := context.Background()
 	members := f.hub.MembersOfOrg("")
 	for _, m := range members {
@@ -1488,17 +1551,14 @@ func (f *FeedForwarder) handleReconnect() {
 			continue
 		}
 		if f.store != nil {
-			var bufs threads.LiveBuffers
-			if f.providers.LiveBuffers != nil {
-				bufs = f.providers.LiveBuffers(cid)
-			}
+			bufs := f.liveBuffers(ctx, cid)
 			compAvail := f.providers.CompactionOpen != nil && f.providers.CompactionOpen(ctx, cid)
 			capture, err := f.store.CaptureThreadState(ctx, m.OrgID, cid, u, bufs, compAvail)
 			if err != nil {
 				m.Sink.SetView("")
 				continue
 			}
-			if f.providers.Compacting != nil && f.providers.Compacting(cid) {
+			if f.providers.Compacting != nil && f.providers.Compacting(ctx, cid) {
 				capture.Compacting = true
 			}
 			if sinkAllows(m.Sink, "thread_state") {

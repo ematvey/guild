@@ -741,6 +741,12 @@ func (s *Store) CreateAgentThread(
 		if err := db.Notify(ctx, tx, "guild_agent_threads", string(atPayload)); err != nil {
 			return err
 		}
+		if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
+			return err
+		}
+		if err := db.Notify(ctx, tx, "guild_activity_conversation", chatID); err != nil {
+			return err
+		}
 		wsPayload, _ := json.Marshal(map[string]any{
 			"org_id":  orgID,
 			"user_id": userID,
@@ -751,6 +757,7 @@ func (s *Store) CreateAgentThread(
 	if err != nil {
 		if createdExternally && chatID != "" {
 			_, _ = s.pool.Exec(ctx, `DELETE FROM chats WHERE id = $1::uuid AND org_id = $2::uuid`, chatID, orgID)
+			_ = db.Notify(ctx, s.pool, "guild_activity_conversation", chatID)
 		}
 		return nil, err
 	}

@@ -12,6 +12,10 @@
     "phase": "working"
   },
   {
+    "type": "phase",
+    "phase": "compacting"
+  },
+  {
     "type": "idle"
   },
   {

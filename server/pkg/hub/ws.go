@@ -427,6 +427,7 @@ func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, sink *So
 				return
 			}
 		case <-ctx.Done():
+			flush()
 			return
 		}
 	}
@@ -506,8 +507,8 @@ func (h *Handler) readerLoop(
 				h.hub.ResolveMachineResponse(member, frame.RequestID, *frame.OK, frame.Payload, frame.Error)
 			}
 		case "tool_result":
-			if machineID != "" && frame.ChatID != nil && frame.IsError != nil && h.hub.OnToolResult != nil {
-				h.hub.OnToolResult(ToolResultPayload{
+			if machineID != "" && frame.ChatID != nil && frame.IsError != nil {
+				payload := ToolResultPayload{
 					MachineID: machineID,
 					ConnID:    member.ConnID,
 					OrgID:     member.OrgID,
@@ -518,7 +519,10 @@ func (h *Handler) readerLoop(
 					IsError:   *frame.IsError,
 					Meta:      frame.Meta,
 					Images:    frame.Images,
-				})
+				}
+				if !h.hub.resolveLocalToolDispatch(payload) && h.hub.OnToolResult != nil {
+					h.hub.OnToolResult(payload)
+				}
 			}
 		}
 	}

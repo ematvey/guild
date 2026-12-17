@@ -19,7 +19,7 @@ Guild is a self-hosted alternative to Codex and Cowork for teams. Connect agents
 
 **Join a workspace.** Sign in through your organization’s SSO at your Guild address and select **New**. To work with local project folders, pair your computer through **Set up a device**.
 
-**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Keycloak OIDC, and the Substrate and Guild Gateway integrations. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
+**Host a workspace.** Follow the [Kubernetes installation guide](deploy/kubernetes/README.md) to configure PostgreSQL, S3-compatible object storage, Core NATS, Keycloak OIDC, Restate hosted execution, and the Substrate and Guild Gateway integrations. Signing in with a Keycloak account carrying the configured admin role (`guild-admin` by default) initializes the organization and grants Control Center access.
 
 <details>
 <summary>Developer quick reference</summary>
@@ -36,14 +36,14 @@ Run `scripts/check.sh` for the full quality gate (requires `cargo-nextest` and G
 
 Repository layout:
 
-- `server/` — Go server (`guild-server`), PostgreSQL migrations, and static exec-policy rules
+- `server/` — Go binaries (`guild-server`, `guild-worker`, `guild-gateway`, `guild-sandboxd`), PostgreSQL migrations, and static exec-policy rules
 - `client/` — Work web SPA, Tauri desktop client (`client/src-tauri`), and Rust workspace (`client/Cargo.toml`, `client/crates/`: `guild-core`, `app-server`, `protocol`)
 - `controlcenter/` — Control Center web SPA (served at `/control`)
 - `packages/` — Shared TypeScript libraries (`ui`, `wire`)
-- `harnesses/` — Harness container images and shims (`general`, `prime-v2`, `adk`, `prime`)
+- `harnesses/` — Built-in sandbox container image (`harnesses/sandbox/Dockerfile`)
 - `protocol/` — JSON Schema wire contracts and fixtures
 - `tests/` — Standalone integration, protocol contract (`tests/integration/`), and Chromium browser E2E (`tests/e2e/`, run via `scripts/e2e-browser.sh`) suites
 
-[API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md) · [Harness authoring](docs/harnesses.md)
+[API and CLI examples](docs/api.md) · [Domain model](docs/domain/README.md) · [Desktop builds](docs/clients.md) · [Sandbox runtime](docs/harnesses.md)
 
 </details>

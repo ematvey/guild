@@ -1,0 +1,734 @@
+package restateexec
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/restatedev/sdk-go"
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/threads"
+)
+
+type modelStep struct {
+	agentloop.LLMStepResult
+	CompletedAt time.Time
+}
+
+type TurnWorkflow struct {
+	deps Deps
+	cfg  Config
+}
+
+func terminal(err error) error {
+	var permanent *agentloop.PermanentError
+	if errors.As(err, &permanent) {
+		return restate.ToTerminalError(err)
+	}
+	return err
+}
+
+func (d Deps) auth(ctx context.Context, in SubmitRequest, settings TurnSettings) (agentloop.CallerAuth, error) {
+	identity := gateway.CallerIdentity{OrgID: in.OrgID, UserID: in.UserID, ChatID: in.ChatID, SubagentRunID: in.SubagentID}
+	if store, ok := d.Store.(GatewayCallerStore); ok {
+		var err error
+		identity, err = store.GatewayCaller(ctx, in)
+		if err != nil {
+			return agentloop.CallerAuth{}, err
+		}
+	}
+	if p := in.Principal; p != nil && (p.IsBot || p.Role == "bot" || p.PrincipalKind == "bot" || p.PrincipalKind == "workload") {
+		identity.IsBot = true
+	}
+	identity.ToolAllowlist = settings.Policy.ToolAllowlist
+	identity.ToolDenylist = settings.Policy.ToolDenylist
+	if in.ProfileID != nil {
+		identity.ProfileID = *in.ProfileID
+	}
+	return agentloop.CallerAuth{CallerIdentity: identity, InternalKey: d.GatewayKey, RunID: in.MessageID, Unattended: in.Unattended}, nil
+}
+
+func (w *TurnWorkflow) ResolveApproval(ctx restate.WorkflowSharedContext, in ApprovalDecision) error {
+	promise := restate.Promise[ApprovalDecision](ctx, "approval:"+in.CallID)
+	existing, err := promise.Peek()
+	if err != nil || existing.CallID != "" {
+		return err
+	}
+	return promise.Resolve(in)
+}
+func (w *TurnWorkflow) AnswerQuestion(ctx restate.WorkflowSharedContext, in QuestionAnswer) error {
+	promise := restate.Promise[QuestionAnswer](ctx, "question:"+in.QuestionID)
+	existing, err := promise.Peek()
+	if err != nil || existing.QuestionID != "" {
+		return err
+	}
+	return promise.Resolve(in)
+}
+func (w *TurnWorkflow) SignalStop(ctx restate.WorkflowSharedContext) error {
+	stop := restate.Promise[bool](ctx, "stop")
+	value, err := stop.Peek()
+	if err != nil || value {
+		return err
+	}
+	return stop.Resolve(true)
+}
+func (w *TurnWorkflow) GetStatus(ctx restate.WorkflowSharedContext) (TurnStatus, error) {
+	return restate.Get[TurnStatus](ctx, "status")
+}
+
+func userEvent(id, text string, ids []string) Event {
+	refs := make([]agentloop.AttachmentRef, 0, len(ids))
+	for _, id := range ids {
+		refs = append(refs, agentloop.AttachmentRef{ID: id})
+	}
+	return Event{ID: id, Type: "user_message", Payload: map[string]any{"type": "user_message", "content": text, "attachments": refs}}
+}
+func userMessage(text string, ids []string) agentloop.ModelMessage {
+	msg := agentloop.ModelMessage{Role: "user", Text: text}
+	for _, id := range ids {
+		msg.Parts = append(msg.Parts, agentloop.ContentPart{Type: "attachment", Attachment: &agentloop.AttachmentRef{ID: id}})
+	}
+	return msg
+}
+func userMessageWithRefs(text string, refs []agentloop.AttachmentRef) agentloop.ModelMessage {
+	msg := agentloop.ModelMessage{Role: "user", Text: text}
+	for i := range refs {
+		ref := refs[i]
+		msg.Parts = append(msg.Parts, agentloop.ContentPart{Type: "attachment", Attachment: &ref})
+	}
+	return msg
+}
+func (w *TurnWorkflow) resolveUserMessage(ctx restate.WorkflowContext, chat, text string, ids []string) (agentloop.ModelMessage, error) {
+	if len(ids) == 0 {
+		return userMessage(text, nil), nil
+	}
+	store, ok := w.deps.Store.(AttachmentMetadataStore)
+	if !ok {
+		return userMessage(text, ids), nil
+	}
+	refs, err := restate.Run(ctx, func(rc restate.RunContext) ([]agentloop.AttachmentRef, error) {
+		return store.ResolveAttachments(rc, chat, ids)
+	}, restate.WithName("resolve-attachments"), restate.WithMaxRetryAttempts(3))
+	if err != nil {
+		return agentloop.ModelMessage{}, err
+	}
+	if len(refs) == 0 {
+		return userMessage(text, ids), nil
+	}
+	return userMessageWithRefs(text, refs), nil
+}
+func systemEvent(id, content string) Event {
+	return Event{
+		ID:      threads.RuntimeEventID("system:" + id),
+		Type:    "system_message",
+		Payload: map[string]any{"type": "system_message", "content": content},
+	}
+}
+func (w *TurnWorkflow) appendResolvedSteers(ctx restate.WorkflowContext, chat string, messages []agentloop.ModelMessage, steers []SteerInput) ([]agentloop.ModelMessage, error) {
+	var events []Event
+	for _, steer := range steers {
+		if steer.Internal {
+			events = append(events, systemEvent(steer.ID, steer.Text))
+		} else {
+			events = append(events, userEvent(steer.ID, steer.Text, steer.AttachmentIDs))
+		}
+	}
+	if len(events) > 0 {
+		if err := w.deps.events(ctx, chat, "persist-steers", events...); err != nil {
+			return nil, err
+		}
+	}
+	for _, steer := range steers {
+		msg, err := w.resolveUserMessage(ctx, chat, steer.Text, steer.AttachmentIDs)
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, msg)
+	}
+	return messages, nil
+}
+func appendSteers(messages []agentloop.ModelMessage, steers []SteerInput) []agentloop.ModelMessage {
+	for _, steer := range steers {
+		messages = append(messages, userMessage(steer.Text, steer.AttachmentIDs))
+	}
+	return messages
+}
+func eventID(turn string, parts ...any) string {
+	raw, _ := json.Marshal(parts)
+	return threads.RuntimeEventID(turn + ":" + string(raw))
+}
+func (d Deps) events(ctx restate.WorkflowContext, chat, name string, events ...Event) error {
+	return runWrite(ctx, name, func(rc restate.RunContext) error { return d.Store.Events(rc, chat, events) })
+}
+func (w *TurnWorkflow) phase(ctx restate.WorkflowContext, in TurnInput, phase string) {
+	w.phaseStep(ctx, in, 0, phase)
+}
+
+func (w *TurnWorkflow) phaseStep(ctx restate.WorkflowContext, in TurnInput, step int, phase string) {
+	restate.Set(ctx, "status", TurnStatus{ChatID: in.ChatID, Phase: phase})
+	if w.deps.Live == nil {
+		return
+	}
+	_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
+		chunk := agentloop.LiveChunk{ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Kind: agentloop.LivePhase, Phase: phase}
+		switch phase {
+		case "completed", "failed", "cancelled":
+			chunk.Kind = agentloop.LiveDone
+		}
+		_ = w.deps.Live.Publish(rc, chunk)
+		return nil
+	}, restate.WithName("live-phase-"+phase), restate.WithMaxRetryAttempts(1))
+}
+
+func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResult, error) {
+	in.MessageID = restate.Key(ctx)
+	startedAt, _ := restate.Run(ctx, func(restate.RunContext) (time.Time, error) { return time.Now().UTC(), nil },
+		restate.WithName("turn-started-at"), restate.WithMaxRetryAttempts(1))
+	result := TurnResult{TurnID: in.MessageID, Status: "completed", Messages: in.Messages, Occupancy: in.Occupancy, Sandbox: in.Sandbox, StartedAt: startedAt}
+	var settings TurnSettings
+	var err error
+	if in.Text != "" || len(in.AttachmentIDs) > 0 {
+		if in.Kind == "subagent_result" {
+			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
+		} else {
+			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
+		}
+		if err == nil {
+			var msg agentloop.ModelMessage
+			msg, err = w.resolveUserMessage(ctx, in.ChatID, in.Text, in.AttachmentIDs)
+			if err == nil {
+				result.Messages = append(result.Messages, msg)
+			}
+		}
+	}
+	w.phase(ctx, in, "starting")
+	if err == nil {
+		settings, err = w.settings(ctx, in)
+	}
+	var children []childInvocation
+	var settled bool
+	if err == nil {
+		in.EgressProfile = settings.EgressProfile
+		if settings.Principal != nil {
+			in.Principal = settings.Principal
+		}
+		if settings.ProfileID != "" && (in.ProfileID == nil || *in.ProfileID == "") {
+			profileID := settings.ProfileID
+			in.ProfileID = &profileID
+		}
+		if settings.ProfileSlug != "" {
+			in.ProfileSlug = settings.ProfileSlug
+		}
+		if settings.SubagentRole != "" {
+			in.SubagentRole = settings.SubagentRole
+		}
+		settled, err = w.loop(ctx, in, settings, &result, &children)
+	}
+	if err != nil {
+		result.Status, result.Error = "failed", err.Error()
+		if e := restate.AsTerminalError(err); e != nil && e.Code() == 499 {
+			result.Status = "cancelled"
+		}
+	}
+	if result.Status != "completed" {
+		for _, child := range children {
+			restate.ObjectSend(ctx, chatService, child.chat, "RequestStop").Send(child.turn)
+		}
+	}
+	if in.Ephemeral && result.Sandbox.ActorName != "" && w.deps.Sandbox != nil {
+		ref := result.Sandbox
+		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, ref) },
+			restate.WithName("delete-ephemeral-actor"), restate.WithMaxRetryAttempts(1))
+		result.Sandbox = SandboxRef{}
+	}
+	if !settled {
+		commit, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(result)
+		if err != nil {
+			return result, err
+		}
+		if commit.Status != "" {
+			result.Status = commit.Status
+		}
+	}
+	w.phase(ctx, in, result.Status)
+	if result.Status == "completed" && in.SubagentID == "" && (in.Kind == "" || in.Kind == "user_message") {
+		if store, ok := w.deps.Store.(ThreadTitleStore); ok {
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
+				return store.NameThread(rc, in.SubmitRequest, func(ctx context.Context, first string) string {
+					return w.generateTitle(ctx, in.SubmitRequest, settings, first)
+				})
+			}, restate.WithName("name-thread"), restate.WithMaxRetryAttempts(3))
+		}
+	}
+	result.Messages = nil
+	if w.deps.Telemetry != nil || w.deps.Push != nil {
+		restate.WorkflowSend(ctx, turnService, in.MessageID, "RunPostTurnHooks").Send(PostTurnInput{Turn: in.SubmitRequest, Result: result})
+	}
+	return result, nil
+}
+
+func (w *TurnWorkflow) generateTitle(ctx context.Context, in SubmitRequest, settings TurnSettings, first string) string {
+	var client *http.Client
+	if w.deps.TitleModel != nil && w.deps.LLM != nil {
+		auth, err := w.deps.auth(ctx, in, settings)
+		if err != nil {
+			slog.Warn("thread title auth failed, falling back to derived title", "chat_id", in.ChatID, "err", err)
+			return runtime.DeriveTitleFromMessage(first)
+		}
+		client = runtime.NewGatewayAuthHTTPClient(w.deps.LLM.HTTPClient, w.deps.TitleModel.URL,
+			12*time.Second, false, auth.InternalKey, []string{w.deps.LLM.BaseURL}, auth.CallerIdentity)
+	}
+	title, err := runtime.GenerateThreadTitle(ctx, first, w.deps.TitleModel, client)
+	if err != nil {
+		slog.Warn("thread title generation failed, falling back to derived title", "chat_id", in.ChatID, "err", err)
+		return runtime.DeriveTitleFromMessage(first)
+	}
+	if title == "" {
+		return runtime.DeriveTitleFromMessage(first)
+	}
+	return title
+}
+
+func (w *TurnWorkflow) settings(ctx restate.WorkflowContext, in TurnInput) (TurnSettings, error) {
+	return restate.Run(ctx, func(rc restate.RunContext) (TurnSettings, error) {
+		settings, err := w.deps.Store.Settings(rc, in.SubmitRequest)
+		if err != nil {
+			return settings, err
+		}
+		if w.deps.Prompt != nil {
+			sections, err := w.deps.Prompt.Sections(rc, in.SubmitRequest)
+			if err != nil {
+				return settings, err
+			}
+			settings.Sections = sections
+		}
+		for _, executor := range []any{w.deps.GuildTools, w.deps.Machine} {
+			if provider, ok := executor.(ToolDefinitionProvider); ok {
+				tools, err := provider.ToolDefinitions(rc, in.SubmitRequest)
+				if err != nil {
+					return settings, err
+				}
+				settings.Tools = append(settings.Tools, tools...)
+			}
+		}
+		return settings, nil
+	}, restate.WithName("resolve-turn-settings"), restate.WithMaxRetryAttempts(3))
+}
+
+func (w *TurnWorkflow) CleanupSandbox(ctx restate.WorkflowSharedContext, ref SandboxRef) error {
+	if w.deps.Sandbox == nil || !ref.Ephemeral || ref.ActorName == "" {
+		return nil
+	}
+	return restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, ref) },
+		restate.WithName("delete-cancelled-ephemeral-actor"), restate.WithMaxRetryAttempts(1))
+}
+
+func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post PostTurnInput) error {
+	in, result := TurnInput{SubmitRequest: post.Turn}, post.Result
+	return restate.RunVoid(ctx, func(rc restate.RunContext) error {
+		if w.deps.Telemetry != nil {
+			w.deps.Telemetry.TurnEnded(rc, in.SubmitRequest, result)
+		}
+		if w.deps.Push != nil && !in.Ephemeral {
+			w.deps.Push.OnTurnEnded(rc, in.SubmitRequest, result)
+		}
+		return nil
+	}, restate.WithName("post-turn-hooks"), restate.WithMaxRetryAttempts(1))
+}
+
+func hookInput(in TurnInput, profileSlug, subagentRole string) agentloop.HookInput {
+	principal := agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "human"}
+	if p := in.Principal; p != nil {
+		kind := p.PrincipalKind
+		if kind == "" {
+			kind = "human"
+		}
+		principal = agentloop.HookPrincipal{UserID: p.UserID, PrincipalKind: kind, Email: p.Email,
+			Role: p.Role, Teams: p.Teams, CanonicalID: p.CanonicalID, Roles: p.OIDCRoles}
+	}
+	if profileSlug == "" {
+		profileSlug = in.ProfileSlug
+	}
+	if subagentRole == "" {
+		subagentRole = in.SubagentRole
+	}
+	return agentloop.HookInput{OrgID: in.OrgID, ThreadID: in.ChatID, TurnID: in.MessageID,
+		ProfileSlug: profileSlug, SubagentRunID: in.SubagentID, Role: subagentRole,
+		UserText: in.Text, Principal: principal}
+}
+
+func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, children *[]childInvocation) (bool, error) {
+	if w.deps.LLM == nil {
+		return false, badRequest("model gateway is unavailable", 503)
+	}
+	if w.deps.Hooks != nil {
+		w.phase(ctx, in, "recalling_memory")
+		recall, err := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
+			events := []agentloop.HookEvent{"before_turn"}
+			if in.StartSession {
+				events = []agentloop.HookEvent{"on_session_start", "before_turn"}
+			}
+			hooks, err := w.deps.loadHooks(rc, in.SubmitRequest)
+			if err != nil {
+				return "", err
+			}
+			return w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in, settings.ProfileSlug, settings.SubagentRole), events...)
+		}, restate.WithName("recall-hooks"), restate.WithMaxRetryAttempts(1))
+		if err != nil {
+			return false, err
+		}
+		settings.Sections.RecalledMemory = recall
+	}
+	var catalog agentloop.ToolCatalog
+	if w.deps.MCP != nil {
+		found, err := restate.Run(ctx, func(rc restate.RunContext) (agentloop.ToolCatalog, error) {
+			auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
+			if err != nil {
+				return agentloop.ToolCatalog{}, err
+			}
+			reserved := make([]string, 0, len(settings.Tools))
+			for _, tool := range settings.Tools {
+				reserved = append(reserved, tool.Name)
+			}
+			result, err := w.deps.MCP.Discover(rc, auth, settings.Policy, w.deps.traceparent(RootTraceID(in.SubmitRequest), in.MessageID), reserved...)
+			return result, terminal(err)
+		}, restate.WithName("discover-mcp-tools"), restate.WithMaxRetryAttempts(3))
+		if err != nil {
+			return false, err
+		}
+		catalog = found
+	}
+	result.Occupancy.ContextLimit = settings.ContextLimit
+	result.Occupancy.Model = settings.Model
+	stop := restate.Promise[bool](ctx, "stop")
+	for step := 1; w.cfg.MaxSteps <= 0 || step <= w.cfg.MaxSteps; step++ {
+		drain, drainErr := restate.Object[DrainResult](ctx, chatService, in.ChatID, "DrainSteers").Request(in.MessageID)
+		if drainErr != nil {
+			return false, drainErr
+		}
+		if drain.StopRequested {
+			result.Status = "cancelled"
+			return false, nil
+		}
+		var steerErr error
+		result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, drain.Steers)
+		if steerErr != nil {
+			return false, steerErr
+		}
+		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
+			w.phaseStep(ctx, in, step, "compacting")
+			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactProactive); err != nil {
+				return false, err
+			}
+		}
+		w.phaseStep(ctx, in, step, "working")
+		llm, err := w.modelStep(ctx, in, settings, catalog, result.Messages, result.StartedAt, step, "")
+		if err != nil {
+			return false, err
+		}
+		if llm.Overflow {
+			w.phaseStep(ctx, in, step, "compacting")
+			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactOverflow); err != nil {
+				return false, err
+			}
+			llm, err = w.modelStep(ctx, in, settings, catalog, result.Messages, result.StartedAt, step, "-overflow-retry")
+			if err != nil {
+				return false, err
+			}
+			if llm.Overflow {
+				return false, badRequest("model context still overflows after compaction", 422)
+			}
+		}
+		addUsage(&result.Usage, llm.Usage)
+		result.Occupancy.Tokens = llm.ContextTokens
+		if result.Occupancy.Tokens <= 0 {
+			result.Occupancy.Tokens = agentloop.EstimateHistoryTokens(result.Messages)
+		}
+		result.Occupancy.UpdatedAt = llm.CompletedAt
+		result.Text = llm.Text
+		if err := w.commitStep(ctx, in, step, llm.LLMStepResult); err != nil {
+			return false, err
+		}
+		result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "assistant", Text: llm.Text, Thinking: llm.Thinking, ToolCalls: llm.ToolCalls})
+		if llm.Interrupted {
+			for _, call := range llm.ToolCalls {
+				result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: "Tool execution was interrupted before a result was recorded.", IsError: true})
+			}
+			result.Status = "cancelled"
+			return false, nil
+		}
+		if llm.Truncated {
+			for _, call := range llm.ToolCalls {
+				result.Messages = append(result.Messages, agentloop.ModelMessage{Role: "tool", ToolCallID: call.ID, Name: call.Name, Text: "Tool execution was skipped because the model response was truncated.", IsError: true})
+			}
+			result.Status = "failed"
+			result.Error = "output_truncated: model response reached maximum output token limit (truncated)"
+			return false, nil
+		}
+		if len(llm.ToolCalls) == 0 {
+			commit, err := restate.Object[CommitResult](ctx, chatService, in.ChatID, "CommitTurnResult").Request(*result)
+			if err != nil {
+				return false, err
+			}
+			if commit.Settled {
+				if commit.Status != "" {
+					result.Status = commit.Status
+				}
+				return true, nil
+			}
+			var steerErr error
+			result.Messages, steerErr = w.appendResolvedSteers(ctx, in.ChatID, result.Messages, commit.Steers)
+			if steerErr != nil {
+				return false, steerErr
+			}
+			continue
+		}
+		if err := w.runTools(ctx, in, settings, catalog, result, step, llm.ToolCalls, stop, children); err != nil {
+			fillMissingToolResults(result, llm.ToolCalls, err.Error())
+			return false, err
+		}
+	}
+	return false, badRequest("turn reached its model step limit", 422)
+}
+
+func addUsage(total *agentloop.Usage, u agentloop.Usage) {
+	total.InputTokens += u.InputTokens
+	total.OutputTokens += u.OutputTokens
+	total.ReasoningTokens += u.ReasoningTokens
+	total.CachedTokens += u.CachedTokens
+	total.CacheWriteTokens += u.CacheWriteTokens
+	total.TotalTokens += u.TotalTokens
+	if u.Model != "" {
+		total.Model = u.Model
+	}
+}
+
+func buildRoutineGuidance(in SubmitRequest, startedAt time.Time) string {
+	tz := strings.TrimSpace(in.RoutineTimezone)
+	loc := time.UTC
+	if tz != "" {
+		if loaded, err := time.LoadLocation(tz); err == nil {
+			loc = loaded
+		} else {
+			tz = "UTC"
+		}
+	} else {
+		tz = "UTC"
+	}
+	delivery := strings.TrimSpace(in.RoutineDelivery)
+	if delivery == "" {
+		delivery = "thread"
+	}
+
+	var b strings.Builder
+	b.WriteString("## Routine execution\n")
+	if name := strings.TrimSpace(in.RoutineName); name != "" {
+		fmt.Fprintf(&b, "- Routine: %s\n", name)
+	}
+	fmt.Fprintf(&b, "- Delivery mode: %s\n", delivery)
+	if !startedAt.IsZero() {
+		localTime := startedAt.In(loc)
+		zone, _ := localTime.Zone()
+		timeLabel := localTime.Format("Monday, 2006-01-02 15:04 MST")
+		if zone != tz {
+			timeLabel = fmt.Sprintf("%s (%s)", timeLabel, tz)
+		}
+		fmt.Fprintf(&b, "- Current local time: %s\n", timeLabel)
+	} else {
+		fmt.Fprintf(&b, "- Timezone: %s\n", tz)
+	}
+	b.WriteString("- Delivery rule: Your final assistant response is automatically delivered to the user's Guild thread. Do not send messages via external messaging services (such as Slack or email) unless the task explicitly names that service and destination. If the task indicates staying silent or there is nothing to report, reply with exactly `NO_REPLY` and nothing else so no message or notification is sent.")
+	return b.String()
+}
+
+func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
+	sections := settings.Sections
+	sections.DeferredTools = catalog.DeferredCatalogPrompt()
+	if w.deps.Sandbox != nil {
+		sections.SandboxGuidance = "You have an isolated sandbox workspace at `/data/workspace`. Use the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `stage_attachment`, `upload_file`) to work with files there. Call `upload_file` with a workspace-relative path to attach a generated file to your reply."
+	}
+	if in.Kind == "routine" {
+		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
+	}
+	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
+	if prompt != "" {
+		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
+	}
+	tools := slices.Clone(settings.Tools)
+	if w.deps.Sandbox != nil {
+		tools = append(tools, sandboxTools...)
+	}
+	tools = slices.DeleteFunc(tools, func(tool agentloop.ToolDef) bool {
+		if isBuiltinTool(tool.Name) {
+			return in.ChildToolPolicy != nil && !in.ChildToolPolicy.Allows("", tool.Name)
+		}
+		return !settings.Policy.Allows(localMCPServer(tool.Name), tool.Name)
+	})
+	tools = append(tools, catalog.ToolDefs()...)
+	llmSpanID := eventID(in.MessageID, step, "llm"+suffix)
+	req := agentloop.LLMStepRequest{
+		ChatID:          in.ChatID,
+		TurnID:          in.MessageID,
+		Step:            step,
+		Model:           settings.Model,
+		Protocol:        settings.Protocol,
+		Messages:        messages,
+		Tools:           tools,
+		MaxOutputTokens: settings.MaxOutputTokens,
+		Traceparent:     w.deps.traceparent(RootTraceID(in.SubmitRequest), llmSpanID),
+	}
+	return restate.Run(ctx, func(rc restate.RunContext) (modelStep, error) {
+		bounded, cancel := context.WithTimeout(rc, 5*time.Minute)
+		defer cancel()
+		batch, flush := newStepPublisher(w.deps.Live, in.ChatID, in.MessageID, step)
+		defer flush()
+		var stop <-chan struct{}
+		if w.deps.Stops != nil {
+			ch, release := w.deps.Stops.Watch(in.MessageID)
+			defer release()
+			stop = ch
+		}
+		auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
+		if err != nil {
+			return modelStep{}, err
+		}
+		started := time.Now().UTC()
+		result, err := w.deps.llm(in.SubmitRequest).Step(bounded, req, auth, batch, stop)
+		finished := time.Now().UTC()
+		if obs := w.deps.traceObserver(); obs != nil {
+			errMsg := ""
+			failed := err != nil || result.Interrupted || result.Truncated || result.Overflow
+			if err != nil {
+				errMsg = err.Error()
+			} else if result.Interrupted {
+				errMsg = "interrupted"
+			} else if result.Truncated {
+				errMsg = "output_truncated"
+			} else if result.Overflow {
+				errMsg = "context_overflow"
+			}
+			respModel := result.Model
+			if respModel == "" {
+				respModel = result.Usage.Model
+			}
+			obs.ModelStepEnded(rc, ModelStepTrace{
+				Turn:            in.SubmitRequest,
+				SpanID:          llmSpanID,
+				ParentSpanID:    in.MessageID,
+				Operation:       "chat",
+				Model:           settings.Model,
+				ResponseModel:   respModel,
+				RequestMessages: messages,
+				SystemPrompt:    prompt,
+				Tools:           tools,
+				ResponseText:    result.Text,
+				Thinking:        result.Thinking,
+				ToolCalls:       result.ToolCalls,
+				Usage:           result.Usage,
+				CostUSD:         computeModelCostUSD(settings, result.Usage),
+				Failed:          failed,
+				Error:           errMsg,
+				StartedAt:       started,
+				FinishedAt:      finished,
+			})
+		}
+		return modelStep{LLMStepResult: result, CompletedAt: finished}, terminal(err)
+	}, restate.WithName(fmt.Sprintf("llm-step-%d%s", step, suffix)), restate.WithMaxRetryAttempts(3))
+}
+
+func (w *TurnWorkflow) commitStep(ctx restate.WorkflowContext, in TurnInput, step int, llm agentloop.LLMStepResult) error {
+	blocks := make([]map[string]any, 0, len(llm.ToolCalls)+2)
+	if llm.Thinking != "" {
+		blocks = append(blocks, map[string]any{"type": "reasoning", "text": llm.Thinking})
+	}
+	if llm.Text != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": llm.Text})
+	}
+	for _, call := range llm.ToolCalls {
+		blocks = append(blocks, map[string]any{"type": "tool_call", "id": call.ID, "name": call.Name, "arguments": call.Arguments})
+	}
+
+	payload := map[string]any{
+		"type": "assistant_message", "step": step, "blocks": blocks, "turn": in.Number, "model": llm.Model,
+		"usage": map[string]int64{"tokens_in": llm.Usage.InputTokens, "tokens_out": llm.Usage.OutputTokens},
+	}
+	if llm.Interrupted {
+		payload["interrupted"] = true
+	}
+	msg := Event{
+		ID:           eventID(in.MessageID, step, "assistant"),
+		Type:         "assistant_message",
+		RunID:        in.MessageID,
+		AttachStaged: len(llm.ToolCalls) == 0 || llm.Interrupted || llm.Truncated,
+		Payload:      payload,
+	}
+	return w.deps.events(ctx, in.ChatID, fmt.Sprintf("pg-step-%d", step), msg)
+}
+
+func fillMissingToolResults(result *TurnResult, calls []agentloop.ToolCall, reason string) {
+	if result == nil || len(calls) == 0 {
+		return
+	}
+	recorded := make(map[string]bool, len(calls))
+	for i := len(result.Messages) - 1; i >= 0; i-- {
+		if result.Messages[i].Role != "tool" {
+			break
+		}
+		recorded[result.Messages[i].ToolCallID] = true
+	}
+	text := "Tool execution was interrupted before a result was recorded."
+	if reason != "" {
+		text = "Tool execution did not complete: " + reason
+	}
+	for _, call := range calls {
+		if recorded[call.ID] {
+			continue
+		}
+		result.Messages = append(result.Messages, agentloop.ModelMessage{
+			Role:       "tool",
+			ToolCallID: call.ID,
+			Name:       call.Name,
+			Text:       text,
+			IsError:    true,
+		})
+	}
+}
+
+func waitInteraction[T any](ctx restate.WorkflowContext, future restate.Future, result func() (T, restate.TerminalError), stop restate.DurablePromise[bool], timeout time.Duration) (T, error) {
+	var zero T
+	timer := restate.After(ctx, timeout)
+	winner, err := restate.WaitFirst(ctx, future, stop, timer)
+	if err != nil {
+		return zero, err
+	}
+	if winner == stop {
+		return zero, badRequest("turn cancelled", 499)
+	}
+	if winner == timer {
+		return zero, badRequest("interaction timed out", 408)
+	}
+	return result()
+}
+
+func (d Deps) loadHooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
+	if store, ok := d.Store.(HookStore); ok {
+		return store.Hooks(ctx, in)
+	}
+	return agentloop.HooksConfig{}, nil
+}
+
+func (d Deps) llm(in SubmitRequest) *agentloop.LLMClient {
+	client := *d.LLM
+	if d.HydrateAttachment != nil {
+		client.Hydrate = func(ctx context.Context, id string) ([]byte, string, error) { return d.HydrateAttachment(ctx, in, id) }
+	}
+	return &client
+}

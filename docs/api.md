@@ -115,8 +115,8 @@ configured in Guild Gateway, and Members manage personal MCP connections under
 
 ## Org events
 
-Events are written to the `events` table and fanned out over PostgreSQL
-`LISTEN`/`NOTIFY` to the member WebSocket as `org_event` frames.
+Events are written to the `events` table and fanned out over Core NATS
+(`guild.notify.guild_events`) to the member WebSocket as `org_event` frames.
 `GET /api/v1/events` returns the latest 200.
 
 ## Queue a message while a Thread is busy

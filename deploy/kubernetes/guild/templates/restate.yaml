@@ -1,0 +1,300 @@
+{{- if .Values.restate.enabled }}
+{{- $restate := .Values.restate }}
+{{- $worker := $restate.worker }}
+{{- $size := toString $restate.storageSize }}
+{{- if not (regexMatch "^[1-9][0-9]*(Ki|Mi|Gi|Ti)?$" $size) }}
+{{- fail "restate.storageSize must be a positive integer in bytes or end in Ki, Mi, Gi, or Ti" }}
+{{- end }}
+{{- $units := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 }}
+apiVersion: restate.dev/v1
+kind: RestateCluster
+metadata:
+  name: {{ $restate.clusterName | quote }}
+spec:
+  cluster:
+    autoProvision: true
+  config: |
+    auto-provision = false
+    {{- with $restate.partitions }}
+    default-num-partitions = {{ . }}
+    {{- end }}
+    {{- with $restate.memory }}
+    {{- with .rocksdbTotal }}
+    rocksdb-total-memory-size = {{ . | quote }}
+    {{- end }}
+    {{- with .dataServiceLimit }}
+
+    [worker]
+    data-service-memory-limit = {{ . | quote }}
+    {{- end }}
+    {{- with .invokerLimit }}
+
+    [worker.invoker]
+    memory-limit = {{ . | quote }}
+    {{- end }}
+    {{- with .queryEngineSize }}
+
+    [admin.query-engine]
+    memory-size = {{ . | quote }}
+    {{- end }}
+    {{- with .recordCache }}
+
+    [bifrost]
+    record-cache-memory-size = {{ . | quote }}
+    {{- end }}
+    {{- end }}
+  compute:
+    image: {{ $restate.image | quote }}
+    replicas: {{ $restate.replicas }}
+    {{- with $restate.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    env:
+      - name: RESTATE_DEFAULT_JOURNAL_RETENTION
+        value: {{ $restate.retention.journal | quote }}
+      - name: RESTATE_DEFAULT_IDEMPOTENCY_RETENTION
+        value: {{ $restate.retention.idempotency | quote }}
+      - name: RESTATE_DEFAULT_WORKFLOW_COMPLETION_RETENTION
+        value: {{ $restate.retention.workflow | quote }}
+  storage:
+    storageRequestBytes: {{ mul (regexFind "^[0-9]+" $size | int64) (get $units (regexFind "[A-Za-z]+$" $size)) }}
+    {{- with $restate.storageClassName }}
+    storageClassName: {{ . | quote }}
+    {{- end }}
+  security:
+    networkPeers:
+      ingress:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app: guild
+    networkEgressRules:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+            podSelector:
+              matchLabels:
+                app: guild-worker
+        ports:
+          - {port: {{ $worker.port }}, protocol: TCP}
+---
+apiVersion: restate.dev/v1beta1
+kind: RestateDeployment
+metadata:
+  name: guild-worker
+spec:
+  replicas: {{ $worker.replicas }}
+  restate:
+    register:
+      cluster: {{ $restate.clusterName | quote }}
+  selector:
+    matchLabels:
+      app: guild-worker
+  template:
+    metadata:
+      labels:
+        app: guild-worker
+    spec:
+      serviceAccountName: {{ .Values.serviceAccountName | quote }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: guild-worker
+          image: {{ required "Set restate.worker.image when restate.enabled is true" $worker.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $worker.resources | nindent 12 }}
+          ports:
+            - name: restate
+              containerPort: {{ $worker.port }}
+          readinessProbe:
+            tcpSocket:
+              port: restate
+          env:
+            {{- range $key := list "GUILD_DATABASE_URL" "GUILD_S3_URL" "GUILD_S3_BUCKET" "GUILD_S3_ACCESS_KEY_ID" "GUILD_S3_SECRET_ACCESS_KEY" "GUILD_INTERNAL_KEY" "GUILD_ALLOW_SHELL_TOOLS" "GUILD_EXEC_POLICY_RULES" "GUILD_APPROVAL_JUDGE_MODEL" "GUILD_RESTATE_COLD_STATE_TTL" "GUILD_SANDBOX_IDLE_TIMEOUT" "OTEL_EXPORTER_OTLP_ENDPOINT" "GUILD_OTLP_TRACE_USER_EMAIL" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.secretName | quote }}
+                  key: {{ $key }}
+                  {{- if ne $key "GUILD_DATABASE_URL" }}
+                  optional: true
+                  {{- end }}
+            {{- end }}
+            {{- with .Values.titleModel }}
+            - name: GUILD_TITLE_MODEL_URL
+              value: {{ required "titleModel.url is required" .url | quote }}
+            - name: GUILD_TITLE_MODEL
+              value: {{ required "titleModel.model is required" .model | quote }}
+            {{- end }}
+            - name: GUILD_GATEWAY_URL
+              {{- if .Values.gateway.enabled }}
+              value: {{ printf "http://guild-gateway.%s.svc.cluster.local:8081" .Release.Namespace | quote }}
+              {{- else }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName | quote }}
+                  key: GUILD_GATEWAY_URL
+              {{- end }}
+            - name: GUILD_GATEWAY_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ ternary (.Values.gateway.secretName | default "guild-gateway") .Values.secretName .Values.gateway.enabled | quote }}
+                  key: GUILD_GATEWAY_INTERNAL_KEY
+            - name: GUILD_SERVER_INTERNAL_URL
+              value: {{ printf "http://guild.%s.svc.cluster.local:8080" .Release.Namespace | quote }}
+            - name: GUILD_NATS_URL
+              value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
+            - name: GUILD_WORKER_BIND
+              value: {{ printf ":%v" $worker.port | quote }}
+            - name: GUILD_WORKER_INTERNAL_ADDR
+              value: {{ printf ":%v" $worker.internalPort | quote }}
+            {{- with .Values.telemetry.collector }}
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: {{ printf "http://%s:4318/v1/traces" . | quote }}
+            {{- end }}
+            - name: GUILD_TRACE_PAYLOADS
+              value: {{ ternary "1" "0" .Values.telemetry.captureContent | quote }}
+            {{- if .Values.substrate.enabled }}
+            - name: GUILD_SANDBOX_IMAGE
+              value: {{ .Values.substrate.sandboxImage | quote }}
+            - name: GUILD_SUBSTRATE_API_ADDR
+              value: {{ .Values.substrate.apiAddr | default "dns:///api.ate-system.svc:443" | quote }}
+            - name: GUILD_SUBSTRATE_ROUTER_ADDR
+              value: {{ .Values.substrate.routerAddr | default "atenet-router.ate-system.svc:443" | quote }}
+            - name: GUILD_SUBSTRATE_ATESPACE
+              value: {{ .Values.substrate.atespace | default "guild" | quote }}
+            - name: GUILD_SUBSTRATE_WORKER_POOL
+              value: {{ .Values.substrate.workerPool.name | default "guild-default" | quote }}
+            - name: GUILD_SUBSTRATE_WORKER_POOL_NS
+              value: {{ .Values.substrate.workerPool.namespace | default .Release.Namespace | quote }}
+            - name: GUILD_SUBSTRATE_CLIENT_CERT_FILE
+              value: "/run/podidentity.podcert.ate.dev/credential-bundle.pem"
+            - name: GUILD_SUBSTRATE_SERVER_CA_FILE
+              value: "/run/servicedns.podcert.ate.dev/trust-bundle.pem"
+            {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.substrate.enabled }}
+            - name: ate-pod-identity
+              mountPath: /run/podidentity.podcert.ate.dev
+              readOnly: true
+            - name: ate-service-ca
+              mountPath: /run/servicedns.podcert.ate.dev
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.substrate.enabled }}
+        - name: ate-pod-identity
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+        - name: ate-service-ca
+          projected:
+            sources:
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: trust-bundle.pem
+        {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guild-worker
+spec:
+  podSelector:
+    matchLabels:
+      app: guild-worker
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $restate.clusterName | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: restate
+      ports:
+        - {port: restate, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- range $app, $port := dict "guild" 8080 "guild-gateway" 8081 "guild-nats" 4222 "postgres" 5432 "guild-objects" 9000 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: {{ $app }}
+      ports:
+        - {port: {{ $port }}, protocol: TCP}
+    {{- end }}
+    {{- if .Values.substrate.enabled }}
+    {{- $ateNS := .Values.substrate.namespace | default "ate-system" }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ateNS | quote }}
+          podSelector:
+            matchLabels:
+              app: ate-api-server
+      ports:
+        - {port: 443, protocol: TCP}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ateNS | quote }}
+          podSelector:
+            matchLabels:
+              app: atenet-router
+      ports:
+        - {port: 8443, protocol: TCP}
+        - {port: 8444, protocol: TCP}
+    {{- end }}
+    {{- with .Values.telemetry.collector }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ . | quote }}
+      ports:
+        - {port: 4318, protocol: TCP}
+    {{- end }}
+    {{- with $worker.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

@@ -31,8 +31,8 @@ Product surfaces:
 ## 2. Actors
 
 - **Org admin** — granted the admin role by the upstream Identity Provider
-  (`guild-admin` by default); configures workspace settings, Harnesses and
-  Profiles (including default Thread and Routine Profiles), upstream identity
+  (`guild-admin` by default); configures workspace settings, Profiles
+  (including default Thread and Routine Profiles), upstream identity
   providers and SCIM tokens, registry review, org API keys, read-only user/team
   directories, usage, and activity surfaces. Provider keys, model routes, spend
   limits, and integrations are managed in Guild Gateway through Control Center.
@@ -333,7 +333,7 @@ Center API and WebSocket routes, and an access-denied screen in the Control
 Center SPA) and stay in the Work client, which hides Control Center navigation
 from non-admins.
 
-- Workspace settings (name, logo, remote-image policy), Harnesses and Profiles
+- Workspace settings (name, logo, remote-image policy), Profiles
   (including default Thread and Routine Profiles), upstream identity providers
   and SCIM tokens, integrations, registry review, Skills, Apps, org API keys,
   and read-only Identity-Provider-synced users and teams are surfaced in

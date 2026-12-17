@@ -2,12 +2,10 @@ import { useCallback, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowUpRight,
   Bot,
   ChevronRight,
   Cpu,
   GitBranch,
-  Layers,
   Loader2,
   Pencil,
   Plus,
@@ -25,14 +23,12 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { PageHeader } from "../../../client/src/components/page-header";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { useAdminLLMConfig } from "../integrations/llm-config-store";
-import { useHarnesses } from "./harnesses-store";
 import { useAdminProfiles } from "./profiles-store";
 import {
   createProfile,
   deleteProfile,
   normalizeLifecycleHooks,
   updateProfile,
-  type HarnessRow,
   type HookEvent,
   type LifecycleHook,
   type ProfileRow,
@@ -64,7 +60,6 @@ interface ProfileDraft {
   label: string;
   slug: string;
   description: string;
-  harness_id: string;
   model_route: string;
   system_prompt: string;
   available_in_work: boolean;
@@ -93,13 +88,12 @@ function makeHookKey(): string {
   return `hook-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function emptyDraft(defaultHarnessId: string, defaultModelRoute: string): ProfileDraft {
+export function emptyDraft(): ProfileDraft {
   return {
     label: "",
     slug: "",
     description: "",
-    harness_id: defaultHarnessId,
-    model_route: defaultModelRoute,
+    model_route: "",
     system_prompt: "",
     available_in_work: true,
     is_default_thread: false,
@@ -131,7 +125,6 @@ export function draftFromProfile(profile: ProfileRow): ProfileDraft {
     label: profile.label ?? "",
     slug: profile.slug ?? "",
     description: profile.description ?? "",
-    harness_id: profile.harness_id ?? "",
     model_route: profile.model_route ?? "",
     system_prompt: profile.system_prompt ?? "",
     available_in_work: Boolean(profile.available_in_work),
@@ -198,14 +191,11 @@ function SwitchControl({
 export function ProfilesSection({
   detail = null,
   onDetailChange,
-  onOpenHarnesses,
 }: {
   detail?: string | null;
   onDetailChange?: (detail: string | null) => void;
-  onOpenHarnesses?: () => void;
 }) {
   const { profiles, loaded } = useAdminProfiles();
-  const { harnesses } = useHarnesses();
   const [localDetail, setLocalDetail] = useState<string | null>(null);
 
   const activeDetail = onDetailChange ? detail : localDetail;
@@ -216,12 +206,6 @@ export function ProfilesSection({
     },
     [onDetailChange],
   );
-
-  const harnessById = useMemo(() => {
-    const map = new Map<string, HarnessRow>();
-    for (const h of harnesses) map.set(h.id, h);
-    return map;
-  }, [harnesses]);
 
   const editingProfile = useMemo(() => {
     if (!activeDetail || activeDetail === "new" || !loaded) return null;
@@ -247,7 +231,7 @@ export function ProfilesSection({
         <section>
           <PageHeader
             title={activeDetail === "new" ? "New execution profile" : "Edit profile"}
-            description="Stateless execution profile binding a Harness, model route, prompt, subagent policy, and MCP hooks."
+            description="Stateless execution profile with a model route, prompt, subagent policy, and MCP hooks."
           />
           <div className="console-panel max-w-4xl p-5">
             <SkeletonForm />
@@ -276,9 +260,7 @@ export function ProfilesSection({
       <ProfileEditor
         key={editingProfile?.id ?? "new"}
         existing={editingProfile}
-        harnesses={harnesses}
         onBack={() => setDetail(null)}
-        onOpenHarnesses={onOpenHarnesses}
         onSaved={async () => {
           setDetail(null);
         }}
@@ -291,18 +273,11 @@ export function ProfilesSection({
     <section className="space-y-5">
       <PageHeader
         title="Profiles"
-        description="Stateless execution profiles binding a container Harness, LLM route, system prompt, native subagent limits, and swappable MCP lifecycle hooks."
+        description="Stateless execution profiles with a model route, system prompt, subagent limits, and MCP lifecycle hooks."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {onOpenHarnesses && (
-              <Button type="button" variant="outline" size="sm" onClick={onOpenHarnesses}>
-                <Layers className="size-3.5" /> Harnesses <ArrowUpRight className="size-3.5" />
-              </Button>
-            )}
-            <Button type="button" size="sm" onClick={() => setDetail("new")}>
-              <Plus className="size-3.5" /> New profile
-            </Button>
-          </div>
+          <Button type="button" size="sm" onClick={() => setDetail("new")}>
+            <Plus className="size-3.5" /> New profile
+          </Button>
         }
       />
 
@@ -316,7 +291,7 @@ export function ProfilesSection({
         <EmptyState
           icon={Bot}
           title="No execution profiles yet"
-          hint="Create an execution profile to choose the Harness, model route, system prompt, and optional MCP hooks used by Work threads and routines."
+          hint="Create an execution profile to choose the model route, system prompt, and optional MCP hooks used by Work threads and routines."
           action={
             <Button type="button" size="sm" onClick={() => setDetail("new")}>
               <Plus className="size-3.5" /> Create first profile
@@ -329,7 +304,6 @@ export function ProfilesSection({
       {loaded && profiles.length > 0 && (
         <div className="console-panel divide-y divide-border overflow-hidden">
           {profiles.map((profile) => {
-            const harness = harnessById.get(profile.harness_id);
             const hookCount = normalizeLifecycleHooks(profile.hooks_config).length;
             return (
               <div
@@ -380,13 +354,6 @@ export function ProfilesSection({
                   )}
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Layers className="size-3.5 shrink-0" />
-                      <span>Harness:</span>
-                      <span className="font-mono text-foreground">
-                        {harness ? harness.label || harness.slug : profile.harness_id.slice(0, 8)}
-                      </span>
-                    </span>
                     <span className="inline-flex items-center gap-1.5">
                       <Cpu className="size-3.5 shrink-0" />
                       <span>Model:</span>
@@ -445,10 +412,6 @@ export function buildProfileUpsertPayload(
   if (!cleanSlug) {
     return { error: "Profile slug is required." };
   }
-  if (!draft.harness_id) {
-    return { error: "Select a container Harness for this profile." };
-  }
-
   let hooksConfig: { hooks: LifecycleHook[] } | null = null;
   if (!draft.inherit_org_hooks) {
     const hooks: LifecycleHook[] = [];
@@ -477,7 +440,7 @@ export function buildProfileUpsertPayload(
       slug: cleanSlug,
       label: cleanLabel,
       description: draft.description.trim(),
-      harness_id: draft.harness_id,
+      ...(existing ? { harness_id: existing.harness_id } : {}),
       model_route: draft.model_route.trim(),
       system_prompt: draft.system_prompt,
       mcp_policy: existing?.mcp_policy ?? {},
@@ -504,30 +467,19 @@ export function buildProfileUpsertPayload(
 
 function ProfileEditor({
   existing,
-  harnesses,
   onBack,
-  onOpenHarnesses,
   onSaved,
   onDelete,
 }: {
   existing: ProfileRow | null;
-  harnesses: HarnessRow[];
   onBack: () => void;
-  onOpenHarnesses?: () => void;
   onSaved: () => Promise<void>;
   onDelete?: () => void;
 }) {
   const { routes: allRoutes } = useAdminLLMConfig();
   const routes = useMemo(() => allRoutes.filter((r) => r.enabled), [allRoutes]);
 
-  const selectableHarnesses = useMemo(
-    () => harnesses.filter((h) => h.enabled || (existing !== null && h.id === existing.harness_id)),
-    [harnesses, existing],
-  );
-  const defaultHarnessId = harnesses.find((h) => h.enabled)?.id ?? "";
-  const [draft, setDraft] = useState<ProfileDraft>(() =>
-    existing ? draftFromProfile(existing) : emptyDraft(defaultHarnessId, ""),
-  );
+  const [draft, setDraft] = useState<ProfileDraft>(() => (existing ? draftFromProfile(existing) : emptyDraft()));
   const [slugTouched, setSlugTouched] = useState(Boolean(existing));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -611,7 +563,7 @@ function ProfileEditor({
         description={
           existing
             ? `Revision ${existing.revision} · Changes apply to newly spawned actors and subsequent turns.`
-            : "Define a stateless execution profile combining a Harness, model route, system prompt, subagent policy, and optional MCP hooks."
+            : "Define a stateless execution profile with a model route, system prompt, subagent policy, and optional MCP hooks."
         }
         actions={
           <Button type="button" variant="outline" size="sm" onClick={onBack}>
@@ -673,34 +625,7 @@ function ProfileEditor({
               />
             </Field>
 
-            <div className="grid gap-4 border-t border-border pt-5 sm:grid-cols-2">
-              <Field label="Harness" hint="Container runtime image executed by Substrate.">
-                {selectableHarnesses.length > 0 ? (
-                  <Select value={draft.harness_id} onValueChange={(v) => update("harness_id", v)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select an enabled harness" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {selectableHarnesses.map((h) => (
-                        <SelectItem key={h.id} value={h.id} disabled={!h.enabled && h.id !== existing?.harness_id}>
-                          {h.label || h.slug} ({h.slug}){h.builtin ? " · Built-in" : ""}
-                          {!h.enabled ? " · Disabled (current)" : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
-                    <span>No enabled harnesses available.</span>
-                    {onOpenHarnesses && (
-                      <Button type="button" variant="outline" size="sm" onClick={onOpenHarnesses}>
-                        Register harness
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </Field>
-
+            <div className="border-t border-border pt-5">
               <Field label="Model route" hint="Gateway model route name or alias (leave blank for org default).">
                 <div className="space-y-2">
                   {routes.length > 0 && (
@@ -1040,7 +965,7 @@ function ProfileEditor({
           <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onBack}>
             Cancel
           </Button>
-          <Button type="submit" size="sm" disabled={saving || !draft.slug.trim() || !draft.harness_id}>
+          <Button type="submit" size="sm" disabled={saving || !draft.slug.trim()}>
             {saving && <Loader2 className="size-3.5 animate-spin" />}
             {existing ? "Save profile" : "Create profile"}
           </Button>

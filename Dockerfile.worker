@@ -1,0 +1,18 @@
+FROM public.ecr.aws/docker/library/golang:1.27-alpine AS gobuild
+WORKDIR /src/server
+
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+
+COPY server/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/guild-worker ./cmd/guild-worker
+
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+
+COPY --from=gobuild /out/guild-worker /app/guild-worker
+
+USER 65532:65532
+EXPOSE 9080 9081
+HEALTHCHECK --interval=30s --timeout=5s CMD ["/app/guild-worker", "--healthcheck"]
+ENTRYPOINT ["/app/guild-worker"]

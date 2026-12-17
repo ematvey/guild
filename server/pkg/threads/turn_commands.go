@@ -501,7 +501,7 @@ func FinishCommandTx(ctx context.Context, tx pgx.Tx, chatID, orgID, userID, comm
 	); err != nil {
 		return false, err
 	}
-	if err := notifyChatStatusTx(ctx, tx, orgID, userID, chatID, stillRunning); err != nil {
+	if err := notifyChatStatusSettledTx(ctx, tx, orgID, userID, chatID, stillRunning, commandID); err != nil {
 		return false, err
 	}
 	if err := db.Notify(ctx, tx, "guild_turn_queue", chatID); err != nil {
@@ -605,7 +605,7 @@ func (s *Store) ActiveMemberForSession(ctx context.Context, sessionID, namespace
 		 JOIN turn_commands tc ON tc.chat_id = c.id
 		 WHERE c.deleted_at IS NULL
 		   AND tc.status = 'running'
-		   AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
+		   AND (tc.invocation_id LIKE 'inv_%' OR tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%' OR tc.runtime_run_id IS NOT NULL)
 		   AND (
 		     (c.id::text = $1 AND (
 		       c.active_actor_name = $3

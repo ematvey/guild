@@ -19,18 +19,18 @@ const (
 	DefaultS3AccessKeyID     = "minioadmin"
 	DefaultS3SecretAccessKey = "minioadmin"
 	DefaultAPIURL            = "http://localhost:8080"
-	DefaultFaroURL            = "http://host.docker.internal:12347/collect"
-	DefaultAtespace           = "guild"
-	DefaultWorkerPoolName     = "guild-default"
-	DefaultWorkerPoolNS       = "guild"
-	DefaultActorJWTIssuer     = "https://idp.ate-system.svc"
-	DefaultActorJWTJWKSURL    = "https://idp.ate-system.svc/openid/v1/jwks"
-	DefaultActorJWTAudience   = "guild-control"
-	DefaultGuildInternalHost  = "guild.guild.svc.cluster.local"
-	DefaultGuildInternalPort  = 8080
-	DefaultGuildGatewayHost   = "guild-gateway.guild.svc.cluster.local"
-	DefaultGuildGatewayPort   = 8081
-	DefaultRemoteImages       = "auto"
+	DefaultFaroURL           = "http://host.docker.internal:12347/collect"
+	DefaultAtespace          = "guild"
+	DefaultWorkerPoolName    = "guild-default"
+	DefaultWorkerPoolNS      = "guild"
+	DefaultActorJWTIssuer    = "https://idp.ate-system.svc"
+	DefaultActorJWTJWKSURL   = "https://idp.ate-system.svc/openid/v1/jwks"
+	DefaultActorJWTAudience  = "guild-control"
+	DefaultGuildInternalHost = "guild.guild.svc.cluster.local"
+	DefaultGuildInternalPort = 8080
+	DefaultGuildGatewayHost  = "guild-gateway.guild.svc.cluster.local"
+	DefaultGuildGatewayPort  = 8081
+	DefaultRemoteImages      = "auto"
 	DefaultOIDCRolesClaim    = "realm_access.roles"
 	DefaultOIDCAdminRole     = "guild-admin"
 	DefaultOIDCGroupsClaim   = "groups"
@@ -92,24 +92,22 @@ type TitleModelConfig struct {
 // SubstrateConfig holds Direct-Substrate control-plane, ActorJWT verification,
 // default Harness/Profile seeding, and internal service routing settings.
 type SubstrateConfig struct {
-	APIAddr                 string
-	RouterAddr              string
-	Atespace                string
-	WorkerPoolName          string
-	WorkerPoolNamespace     string
-	ClientCertFile          string
-	ServerCAFile            string
-	ActorJWTIssuer          string
-	ActorJWTJWKSURL         string
-	ActorJWTCAFile          string
-	ActorJWTAudience        string
-	DefaultGeneralImage     string
-	DefaultPrimeImage       string
-	DefaultModelRoute       string
-	GuildInternalHost       string
-	GuildInternalPort       int
-	GuildGatewayHost        string
-	GuildGatewayPort        int
+	APIAddr             string
+	RouterAddr          string
+	Atespace            string
+	WorkerPoolName      string
+	WorkerPoolNamespace string
+	ClientCertFile      string
+	ServerCAFile        string
+	ActorJWTIssuer      string
+	ActorJWTJWKSURL     string
+	ActorJWTCAFile      string
+	ActorJWTAudience    string
+	DefaultModelRoute   string
+	GuildInternalHost   string
+	GuildInternalPort   int
+	GuildGatewayHost    string
+	GuildGatewayPort    int
 }
 
 // Config is the complete validated runtime configuration for guild-server.
@@ -151,6 +149,10 @@ type Config struct {
 	MCPGatewayURL       string
 	GatewayURL          string
 	GatewayInternalKey  string
+	RestateIngressURL   string
+	SandboxImage        string
+	NATSURL             string
+	InternalKey         string
 	MCPAllowedHosts     []string
 	MCPAllowPrivate     bool
 	HostedFilesOrigin   string
@@ -351,6 +353,10 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		MCPGatewayURL:       mcpGatewayURL,
 		GatewayURL:          strings.TrimRight(strings.TrimSpace(get("GUILD_GATEWAY_URL")), "/"),
 		GatewayInternalKey:  strings.TrimSpace(get("GUILD_GATEWAY_INTERNAL_KEY")),
+		RestateIngressURL:   strings.TrimRight(strings.TrimSpace(get("GUILD_RESTATE_INGRESS_URL")), "/"),
+		SandboxImage:        strings.TrimSpace(get("GUILD_SANDBOX_IMAGE")),
+		NATSURL:             strings.TrimSpace(get("GUILD_NATS_URL")),
+		InternalKey:         strings.TrimSpace(getOr("GUILD_INTERNAL_KEY", get("GUILD_GATEWAY_INTERNAL_KEY"))),
 		MCPAllowedHosts:     allowedHosts,
 		MCPAllowPrivate:     get("GUILD_MCP_ALLOW_PRIVATE") == "1",
 		HostedFilesOrigin:   hostedFilesOrigin,
@@ -595,23 +601,21 @@ func parseSubstrateConfig(lookup func(string) (string, bool)) (SubstrateConfig, 
 	}
 
 	return SubstrateConfig{
-		APIAddr:                 apiAddr,
-		RouterAddr:              routerAddr,
-		Atespace:                atespace,
-		WorkerPoolName:          workerPoolName,
-		WorkerPoolNamespace:     workerPoolNS,
-		ClientCertFile:          clientCertFile,
-		ServerCAFile:            serverCAFile,
-		ActorJWTIssuer:          actorIssuer,
-		ActorJWTJWKSURL:         actorJWKSURL,
-		ActorJWTCAFile:          actorCAFile,
-		ActorJWTAudience:        actorAudience,
-		DefaultGeneralImage:     get("GUILD_HARNESS_GENERAL_IMAGE"),
-		DefaultPrimeImage:       get("GUILD_HARNESS_PRIME_IMAGE"),
-		DefaultModelRoute:       get("GUILD_DEFAULT_MODEL_ROUTE"),
-		GuildInternalHost:       internalHost,
-		GuildInternalPort:       internalPort,
-		GuildGatewayHost:        gatewayHost,
-		GuildGatewayPort:        gatewayPort,
+		APIAddr:             apiAddr,
+		RouterAddr:          routerAddr,
+		Atespace:            atespace,
+		WorkerPoolName:      workerPoolName,
+		WorkerPoolNamespace: workerPoolNS,
+		ClientCertFile:      clientCertFile,
+		ServerCAFile:        serverCAFile,
+		ActorJWTIssuer:      actorIssuer,
+		ActorJWTJWKSURL:     actorJWKSURL,
+		ActorJWTCAFile:      actorCAFile,
+		ActorJWTAudience:    actorAudience,
+		DefaultModelRoute:   get("GUILD_DEFAULT_MODEL_ROUTE"),
+		GuildInternalHost:   internalHost,
+		GuildInternalPort:   internalPort,
+		GuildGatewayHost:    gatewayHost,
+		GuildGatewayPort:    gatewayPort,
 	}, hostedFilesOrigin, titleCfg, nil
 }

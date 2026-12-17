@@ -9,57 +9,26 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	restatetest "github.com/restatedev/sdk-go/testing"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/config"
 	guildcrypto "guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
-	"guild.dev/server/pkg/harnesspb"
 	"guild.dev/server/pkg/httpapi"
+	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/substrate/subtest"
 	"guild.dev/server/pkg/testutil"
 )
-
-type stubHeadlessHarness struct {
-	harnesspb.UnimplementedHarnessServiceServer
-}
-
-func (s *stubHeadlessHarness) GetCapabilities(_ context.Context, _ *harnesspb.GetCapabilitiesRequest) (*harnesspb.CapabilitiesResponse, error) {
-	return &harnesspb.CapabilitiesResponse{
-		HarnessId:           "guild-general",
-		HarnessVersion:      "0.9.0",
-		ContextWindowTokens: 128000,
-	}, nil
-}
-
-func (s *stubHeadlessHarness) ConfigureSession(_ context.Context, _ *harnesspb.ConfigureSessionRequest) (*harnesspb.ConfigureSessionResponse, error) {
-	return &harnesspb.ConfigureSessionResponse{Ok: true}, nil
-}
-
-func (s *stubHeadlessHarness) RunTurn(stream harnesspb.HarnessService_RunTurnServer) error {
-	first, err := stream.Recv()
-	if err != nil {
-		return err
-	}
-	st := first.GetStartTurn()
-	return stream.Send(&harnesspb.ServerFrame{
-		Seq:    1,
-		TurnId: st.GetTurnId(),
-		Event: &harnesspb.ServerFrame_TurnCompleted{
-			TurnCompleted: &harnesspb.TurnCompleted{
-				Status:    harnesspb.TurnStatus_TURN_STATUS_COMPLETED,
-				FinalText: "headless ok",
-			},
-		},
-	})
-}
 
 func startTestOIDCProvider(t *testing.T) (issuer string, verifier *gateway.JWKSVerifier, sign func(claims map[string]any) string) {
 	t.Helper()
@@ -121,14 +90,23 @@ func TestHeadlessRunsAuthSessionAPIKeyAndOIDC(t *testing.T) {
 	masterKey, _ := guildcrypto.MasterKeyBytes(masterKeyHex)
 
 	mockSub := subtest.NewMockManager()
-	mockSub.SetDefaultHarness(&stubHeadlessHarness{})
+	t.Cleanup(func() { _ = mockSub.Close() })
 	if err := mockSub.EnsureAtespace(ctx, "guild"); err != nil {
 		t.Fatalf("EnsureAtespace: %v", err)
 	}
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Fixture reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(model.Close)
+	store := restateexec.NewPGStore(pool)
+	env := restatetest.StartWithOptions(t, restateexec.NewRestateServer(restateexec.Deps{Store: store, Routines: store, LLM: agentloop.NewLLMClient(model.URL)}, restateexec.Config{}), restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"), restatetest.DisableRestateLogs)
 	cfg := &config.Config{
-		DatabaseURL: connStr,
-		DevMode:     true,
-		OrgName:     "Example Org",
+		RestateIngressURL: fmt.Sprintf("http://127.0.0.1:%d", env.IngressPort()),
+		DatabaseURL:       connStr,
+		SandboxImage:      "registry.example.test/guild/sandbox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		DevMode:           true,
+		OrgName:           "Example Org",
 		OIDC: &config.OIDCConfig{
 			Issuer:     iss,
 			ClientID:   "guild-headless",
@@ -136,8 +114,8 @@ func TestHeadlessRunsAuthSessionAPIKeyAndOIDC(t *testing.T) {
 			AdminRole:  "guild-admin",
 		},
 		Substrate: config.SubstrateConfig{
-			Atespace:            "guild",
-			DefaultGeneralImage: "registry.example.com/guild/harness-general@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Atespace:          "guild",
+			DefaultModelRoute: "fixture-model",
 		},
 	}
 
@@ -171,7 +149,7 @@ func TestHeadlessRunsAuthSessionAPIKeyAndOIDC(t *testing.T) {
 	hRow, err := app.RuntimeStore.UpsertHarness(ctx, runtime.HarnessRow{
 		Slug:       "general",
 		Label:      "Guild General",
-		ImageRef:   cfg.Substrate.DefaultGeneralImage,
+		ImageRef:   cfg.SandboxImage,
 		WorkerPool: runtime.DefaultWorkerPool,
 		Builtin:    true,
 		Enabled:    true,

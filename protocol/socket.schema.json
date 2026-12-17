@@ -891,7 +891,7 @@
     },
     "TurnPhase": {
       "type": "string",
-      "enum": ["starting", "recalling_memory", "working"]
+      "enum": ["starting", "recalling_memory", "working", "compacting"]
     },
     "StreamPhase": {
       "type": "object",
