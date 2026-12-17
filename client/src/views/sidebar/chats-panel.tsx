@@ -174,7 +174,10 @@ export const ChatsPanel = memo(function ChatsPanel({
     ...grouping.visible,
     ...Object.entries(grouping.chatsByProject).flatMap(([id, chats]) => (activeProjectIds.has(id) ? chats : [])),
   ].sort(byRecentActivity);
-  const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
+  const renderChat = (
+    chat: ChatSummary,
+    { restricted = false, showChatIcon = false, showActivity = false, showPinIndicator = true } = {},
+  ) => {
     const sharedInbox = chat.shared_agent_inbox === true;
     return (
       <ChatListItem
@@ -198,6 +201,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             : undefined
         }
         pinned={!!chat.pinned_at}
+        showPinIndicator={showPinIndicator}
         onPin={!restricted && !sharedInbox && onPinChat ? () => onPinChat(chat.id, !chat.pinned_at) : undefined}
         onClick={() => onOpenChat(chat.id)}
         onRename={!chat.archived && !sharedInbox && onRenameChat ? (title) => onRenameChat(chat.id, title) : undefined}
@@ -283,7 +287,7 @@ export const ChatsPanel = memo(function ChatsPanel({
               id: chat.id,
               rank: chat.pin_rank,
               time: chat.pinned_at,
-              render: () => renderChat(chat, { showChatIcon: true }),
+              render: () => renderChat(chat, { showChatIcon: true, showPinIndicator: false }),
             },
           ]
         : [],

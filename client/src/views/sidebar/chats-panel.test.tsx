@@ -100,7 +100,9 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
   const pinned = within(screen.getByRole("region", { name: "Pinned" }));
   const recent = within(screen.getByRole("region", { name: "Chats and tasks" }));
   expect(pinned.getAllByText("Active conversation")).toHaveLength(1);
+  expect(pinned.queryByLabelText("Pinned")).toBeNull();
   expect(recent.getByText("Active conversation")).toBeDefined();
+  expect(recent.getByLabelText("Pinned")).toBeDefined();
   expect(screen.queryByText("Hidden conversation")).toBeNull();
   expect(screen.getAllByText("Active folder")).toHaveLength(1);
   fireEvent.click(recent.getByRole("button", { name: "Unpin" }));
