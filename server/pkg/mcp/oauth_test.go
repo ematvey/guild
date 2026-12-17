@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDiscoverOAuthFallbackRFC8414(t *testing.T) {
@@ -178,5 +179,38 @@ func TestCleanValidatedURL(t *testing.T) {
 		if got, err := cleanValidatedURL(bad); err == nil {
 			t.Fatalf("cleanValidatedURL(%+v) unexpectedly succeeded with %q", bad, got)
 		}
+	}
+}
+
+func TestSafeHTTPClientSetsUserAgent(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	client := SafeHTTPClient(URLPolicy{AllowPrivate: true}, 5*time.Second)
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("GET failed: %v", err)
+	}
+	resp.Body.Close()
+	if got != mcpUserAgent {
+		t.Fatalf("default User-Agent = %q, want %q", got, mcpUserAgent)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("User-Agent", "custom-agent")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("GET with custom Agent failed: %v", err)
+	}
+	resp.Body.Close()
+	if got != "custom-agent" {
+		t.Fatalf("custom User-Agent = %q, want custom-agent", got)
 	}
 }
