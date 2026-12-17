@@ -135,8 +135,12 @@ type HTTPStatusError struct {
 }
 
 func (e *HTTPStatusError) Error() string {
-	if e.Body != "" {
-		return fmt.Sprintf("MCP endpoint returned HTTP %d: %s", e.StatusCode, e.Body)
+	body := strings.Join(strings.Fields(e.Body), " ")
+	if body != "" {
+		if runes := []rune(body); len(runes) > 240 {
+			body = string(runes[:240]) + "…"
+		}
+		return fmt.Sprintf("MCP endpoint returned HTTP %d: %s", e.StatusCode, body)
 	}
 	return fmt.Sprintf("MCP endpoint returned HTTP %d", e.StatusCode)
 }

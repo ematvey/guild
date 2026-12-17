@@ -129,13 +129,13 @@ export function PageHeader({
         workPage
           ? `shrink-0 pt-6 pb-3 sm:pt-10 sm:pb-4 ${CAPTION_BUTTONS_INSET}`
           : work
-            ? `shrink-0 bg-background ${CAPTION_BUTTONS_INSET}`
+            ? `shrink-0 bg-background px-3 ${CAPTION_BUTTONS_INSET}`
             : bar
               ? `shrink-0 border-b border-border bg-background px-4 pt-3 sm:px-6 ${CAPTION_BUTTONS_INSET}`
               : `sticky top-0 z-10 ${inlineActions ? "mb-3" : "mb-6"} flex min-h-11 flex-col justify-center border-b border-border bg-[var(--page-section-background,var(--background))] py-1.5 ${CAPTION_BUTTONS_INSET}`
       }
     >
-      {work ? <div className="work-page-content">{body}</div> : body}
+      {workPage ? <div className="work-page-content">{body}</div> : body}
     </header>
   );
 }

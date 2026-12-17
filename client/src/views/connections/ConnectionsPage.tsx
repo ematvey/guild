@@ -423,7 +423,7 @@ function ConnectionDetailsDialog({
 
             <div
               data-scrollable
-              className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-1"
+              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
             >
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-xs">
                 <div>
@@ -455,8 +455,12 @@ function ConnectionDetailsDialog({
               </dl>
 
               {active.last_error && (
-                <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-                  <AlertCircle className="size-3.5 shrink-0" /> {active.last_error}
+                <p
+                  role="alert"
+                  className="flex min-w-0 items-start gap-1.5 text-xs text-destructive [overflow-wrap:anywhere]"
+                >
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{" "}
+                  <span className="min-w-0">{active.last_error}</span>
                 </p>
               )}
 
@@ -503,12 +507,14 @@ function ConnectionDetailsDialog({
                         : "No tools discovered yet."}
                   </p>
                 ) : (
-                  <ul className="divide-y divide-border rounded-md border border-border">
+                  <ul className="min-w-0 divide-y divide-border rounded-md border border-border">
                     {filteredTools.map((tool) => (
-                      <li key={tool.name} className="space-y-1 px-3 py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <code className="text-xs font-medium text-foreground">{tool.name}</code>
-                          <div className="flex items-center gap-1.5">
+                      <li key={tool.name} className="min-w-0 space-y-1 px-3 py-2">
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                          <code className="min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+                            {tool.name}
+                          </code>
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <Badge variant="secondary" className="font-normal">
                               {tool.class}
                             </Badge>
@@ -520,7 +526,9 @@ function ConnectionDetailsDialog({
                           </div>
                         </div>
                         {tool.description && (
-                          <p className="text-xs leading-relaxed text-muted-foreground">{tool.description}</p>
+                          <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                            {tool.description}
+                          </p>
                         )}
                       </li>
                     ))}
@@ -1269,11 +1277,14 @@ function CustomIntegrationDetailsDialog({
             </DialogHeader>
             <div
               data-scrollable
-              className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 py-1"
+              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
             >
               {probe && !probe.ok && probe.error && (
-                <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-                  <AlertCircle className="size-3.5 shrink-0" /> {probe.error}
+                <p
+                  role="alert"
+                  className="flex min-w-0 items-start gap-1.5 text-xs text-destructive [overflow-wrap:anywhere]"
+                >
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> <span className="min-w-0">{probe.error}</span>
                 </p>
               )}
               <div className="space-y-2">
@@ -1296,12 +1307,16 @@ function CustomIntegrationDetailsDialog({
                     {tools.length > 0 ? "No tools match your filter." : "No tools discovered."}
                   </p>
                 ) : (
-                  <ul className="divide-y divide-border rounded-md border border-border">
+                  <ul className="min-w-0 divide-y divide-border rounded-md border border-border">
                     {filteredTools.map((tool) => (
-                      <li key={tool.call_name || tool.name} className="space-y-1 px-3 py-2">
-                        <code className="text-xs font-medium text-foreground">{tool.name}</code>
+                      <li key={tool.call_name || tool.name} className="min-w-0 space-y-1 px-3 py-2">
+                        <code className="block min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+                          {tool.name}
+                        </code>
                         {tool.description && (
-                          <p className="text-xs leading-relaxed text-muted-foreground">{tool.description}</p>
+                          <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                            {tool.description}
+                          </p>
                         )}
                       </li>
                     ))}

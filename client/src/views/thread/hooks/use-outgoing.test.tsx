@@ -120,3 +120,28 @@ it("reuses the message ID when a Generated UI action is retried after a timeout"
   expect(submit.mock.calls[0][5]).toBeTruthy();
   expect(submit.mock.calls[1][5]).toBe(submit.mock.calls[0][5]);
 });
+
+it("dismisses a failed outgoing command without wiping the composer draft", async () => {
+  const submit = vi.mocked(sendChatNoStream);
+  submit.mockRejectedValueOnce(new Error("service unavailable"));
+  const forgetSpy = vi.spyOn(BrowserSendStore.prototype, "forgetCommand");
+  const { result } = renderHook(useHarness);
+  await waitFor(() => expect(result.current.composer.filesReady).toBe(true));
+
+  act(() => {
+    result.current.composer.setPrompt("check again pls");
+  });
+  await act(() => result.current.outgoing.send("queue"));
+  const commands = result.current.composer.outgoingRef.current;
+  expect(commands.size).toBe(1);
+  const [command] = commands.values();
+  expect(command?.error).toContain("service unavailable");
+  expect(result.current.composer.promptRef.current).toBe("check again pls");
+
+  act(() => {
+    result.current.outgoing.dismissOutgoing(command!);
+  });
+  expect(commands.size).toBe(0);
+  expect(forgetSpy).toHaveBeenCalledWith(command!.id);
+  expect(result.current.composer.promptRef.current).toBe("check again pls");
+});

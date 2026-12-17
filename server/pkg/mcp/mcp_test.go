@@ -971,3 +971,17 @@ func TestToolPolicyHonorsSlashQualifiedPatterns(t *testing.T) {
 		t.Fatal("guild-machine/* denylist must NOT block guild-tools")
 	}
 }
+
+func TestHTTPStatusErrorTruncatesLongBody(t *testing.T) {
+	longBody := strings.Repeat("x", 400)
+	err := (&mcp.HTTPStatusError{StatusCode: http.StatusUnauthorized, Body: "  " + longBody + "\n"}).Error()
+	if !strings.HasPrefix(err, "MCP endpoint returned HTTP 401: ") {
+		t.Fatalf("unexpected prefix: %q", err)
+	}
+	if !strings.HasSuffix(err, "…") {
+		t.Fatalf("expected ellipsis truncation, got %q", err)
+	}
+	if len(err) > 300 {
+		t.Fatalf("expected truncated error string, got len=%d", len(err))
+	}
+}
