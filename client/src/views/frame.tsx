@@ -11,11 +11,12 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 /// to the bottom would move the row that was just clicked.
 export const FrameToggleContext = createContext<(() => void) | null>(null);
 
-/// The row that every transcript detail shares: tools, reasoning, subagent
-/// records and the agent-work group itself. One class keeps their vertical
-/// rhythm identical wherever they nest.
+/// The row that every transcript chrome block shares: tools, reasoning,
+/// subagent records, compaction, live phase, and worked-for groups. Fixed
+/// 28px minimum height (`min-h-7 py-1 text-sm leading-5`) guarantees 0px
+/// shift when one chrome row replaces another (e.g. LivePhaseRow → WorkedForBlock).
 export const FRAME_ROW_CLASS =
-  "flex w-full items-center gap-2 py-1 text-left outline-none transition-colors hover:text-foreground";
+  "flex min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-5 outline-none transition-colors hover:text-foreground";
 
 /// The body below an opened row: smaller, grayer, indented under the label.
 export const FRAME_BODY_CLASS = "mb-2 pl-[22px] text-sm text-muted-foreground";
