@@ -37,7 +37,7 @@ const cspHeader = "default-src 'self'; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: blob: http: https:; " +
 	"font-src 'self' data:; " +
-	"connect-src 'self' ws: wss:; " +
+	"connect-src 'self' blob: ws: wss:; " +
 	"frame-src 'self' blob:; " +
 	"object-src 'none'; " +
 	"base-uri 'self'; " +
