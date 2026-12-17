@@ -466,7 +466,14 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 	require.NoError(t, err)
 	require.True(t, claimed)
 	var title string
-	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title FROM chats WHERE id=$1`, input.ChatID).Scan(&title))
+	require.Eventually(t, func() bool {
+		var cur *string
+		if err := store.Pool.QueryRow(ctx, `SELECT title FROM chats WHERE id=$1`, input.ChatID).Scan(&cur); err != nil || cur == nil {
+			return false
+		}
+		title = *cur
+		return title == "Fixture Thread Title"
+	}, 5*time.Second, 50*time.Millisecond)
 	require.Equal(t, "Fixture Thread Title", title)
 	require.EqualValues(t, 1, titleCalls.Load())
 	require.NoError(t, store.Pool.QueryRow(ctx, `SELECT title IS NULL FROM chats WHERE id=$1`, childChat).Scan(&approved))
