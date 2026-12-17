@@ -278,7 +278,7 @@ func browserModel(w http.ResponseWriter, r *http.Request) {
 		if toolResult {
 			harness.WriteModelReply(w, "Browser approval granted: ticket ENG-42 updated.")
 		} else {
-			harness.WriteModelToolCall(w, "browser-approval", "bash", json.RawMessage(`{"command":"printf approved"}`))
+			harness.WriteModelToolCall(w, "browser-approval", "exec", json.RawMessage(`{"command":"printf approved"}`))
 		}
 	case strings.Contains(prompt, "TRIGGER_BROWSER_QUESTION"):
 		if toolResult {
@@ -440,7 +440,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		t.Fatalf("app.Start: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE profiles SET
-  mcp_policy = COALESCE(mcp_policy, '{}'::jsonb) || '{"approval_required_tools":["bash"]}',
+  mcp_policy = COALESCE(mcp_policy, '{}'::jsonb) || '{"approval_required_tools":["exec"]}',
   subagent_policy = COALESCE(subagent_policy, '{}'::jsonb) || '{"enabled":true}'
   WHERE is_default_thread`); err != nil {
 		t.Fatal(err)

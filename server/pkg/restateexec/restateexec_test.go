@@ -331,7 +331,7 @@ func TestAlwaysReplay(t *testing.T) {
 		}
 		switch id {
 		case "sandbox", "parallel", "question", "child-control":
-			for _, name := range []string{"bash", "read_file", "ask_user", "spawn_subagent", "steer_subagent", "cancel_subagent"} {
+			for _, name := range []string{"exec", "read", "ask_user", "spawn_subagent", "steer_subagent", "cancel_subagent"} {
 				assert.Contains(t, string(body), `"name":"`+name+`"`)
 			}
 			assert.NotContains(t, string(body), `"name":"fixture_tool"`)
@@ -376,7 +376,7 @@ func TestAlwaysReplay(t *testing.T) {
 			<-r.Context().Done()
 			return
 		case id == "sandbox" && attempt == 2:
-			tool("read-call", "read_file", `{"path":"fixture.txt"}`)
+			tool("read-call", "read", `{"path":"fixture.txt"}`)
 		case id == "deadline-sync" && attempt == 1:
 			tool("child", "spawn_subagent", `{"prompt":"slow child"}`)
 		case id == "deadline-async" && attempt == 1:
@@ -388,7 +388,7 @@ func TestAlwaysReplay(t *testing.T) {
 			}
 			return
 		case id == "sandbox" && attempt == 1:
-			tool("shell-call", "bash", `{"command":"printf fixture > fixture.txt; cat fixture.txt"}`)
+			tool("shell-call", "exec", `{"command":"printf fixture > fixture.txt; cat fixture.txt"}`)
 		case id == "parallel" && attempt == 1:
 			delta(map[string]any{"tool_calls": []any{
 				map[string]any{"index": 0, "id": "first", "type": "function", "function": map[string]string{"name": "spawn_subagent", "arguments": `{"prompt":"first"}`}},
@@ -425,9 +425,9 @@ func TestAlwaysReplay(t *testing.T) {
 			}
 			return
 		case id == "ephemeral-sandbox" && attempt == 1:
-			tool("ephemeral-shell", "bash", `{"command":"printf child"}`)
+			tool("ephemeral-shell", "exec", `{"command":"printf child"}`)
 		case id == "ephemeral-steer-sandbox" && attempt == 1:
-			tool("ephemeral-write", "bash", `{"command":"printf steered > steered.txt"}`)
+			tool("ephemeral-write", "exec", `{"command":"printf steered > steered.txt"}`)
 		case id == "ephemeral-steer-sandbox" && attempt == 2:
 			entered <- id
 			select {
@@ -439,7 +439,7 @@ func TestAlwaysReplay(t *testing.T) {
 			delta(map[string]any{"content": "initial answer"})
 		case id == "ephemeral-steer-sandbox" && attempt == 3:
 			assert.Contains(t, string(body), "follow up with file")
-			tool("ephemeral-read", "read_file", `{"path":"steered.txt"}`)
+			tool("ephemeral-read", "read", `{"path":"steered.txt"}`)
 		case id == "ephemeral-steer-sandbox" && attempt == 4:
 			assert.Contains(t, string(body), "steered")
 			delta(map[string]any{"content": "final steered answer"})
@@ -823,7 +823,7 @@ func TestAlwaysReplay(t *testing.T) {
 			return msg.Role == "tool" && strings.Contains(msg.Text, "fixture")
 		}))
 		replay, err := sandbox.Execute(t.Context(), SubmitRequest{MessageID: "sandbox"}, state.Sandbox,
-			agentloop.ToolCall{Name: "bash", Arguments: `{"command":"printf different"}`}, "sandbox:1:shell-call")
+			agentloop.ToolCall{Name: "exec", Arguments: `{"command":"printf different"}`}, "sandbox:1:shell-call")
 		require.NoError(t, err)
 		require.Contains(t, replay.Content, "fixture")
 		require.Eventually(t, func() bool {
@@ -1771,15 +1771,15 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 
 	// Initial write.
 	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
-		Name:      "write_file",
+		Name:      "write",
 		Arguments: `{"path":"work.txt","content":"start\n"}`,
 	}, "turn-idem-1:1:init")
 	require.NoError(t, err)
 
-	// Replay write_file with append=true using same key -> appends once and returns identical result.
+	// Replay write with append=true using same key -> appends once and returns identical result.
 	// Also verify any model-supplied idempotency_key in JSON is overridden by the server's key.
 	appendCall := agentloop.ToolCall{
-		Name:      "write_file",
+		Name:      "write",
 		Arguments: `{"path":"work.txt","content":"chunk\n","append":true,"idempotency_key":"spoofed-1"}`,
 	}
 	appendFirst, err := manager.Execute(ctx, in, ref, appendCall, "turn-idem-1:2:append-1")
@@ -1795,7 +1795,7 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 
 	// Distinct key appends normally.
 	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
-		Name:      "write_file",
+		Name:      "write",
 		Arguments: `{"path":"work.txt","content":"next\n","append":true}`,
 	}, "turn-idem-1:3:append-2")
 	require.NoError(t, err)
@@ -1803,9 +1803,9 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "start\nchunk\nnext\n", string(contents))
 
-	// Replay edit_file using same key -> succeeds with identical result instead of FailedPrecondition.
+	// Replay edit using same key -> succeeds with identical result instead of FailedPrecondition.
 	editCall := agentloop.ToolCall{
-		Name:      "edit_file",
+		Name:      "edit",
 		Arguments: `{"path":"work.txt","old_text":"chunk","new_text":"CHUNK"}`,
 	}
 	editFirst, err := manager.Execute(ctx, in, ref, editCall, "turn-idem-1:4:edit-1")
@@ -1820,7 +1820,7 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 
 	// Distinct edit key executes normally.
 	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
-		Name:      "edit_file",
+		Name:      "edit",
 		Arguments: `{"path":"work.txt","old_text":"next","new_text":"NEXT"}`,
 	}, "turn-idem-1:5:edit-2")
 	require.NoError(t, err)

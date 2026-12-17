@@ -33,6 +33,7 @@ var reservedServerNames = map[string]struct{}{
 	"write":         {},
 	"edit":          {},
 	"bash":          {},
+	"exec":          {},
 	"codemode":      {},
 	"read_skill":    {},
 	"search_skills": {},

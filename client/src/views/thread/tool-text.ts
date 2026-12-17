@@ -13,7 +13,7 @@ export function toolKind(t: ToolBlock): string {
   if (n === "codemode") return "codemode";
   if (n.includes("search")) return "search";
   if (n.includes("fetch")) return "fetch";
-  if (n === "execute" || n === "bash" || n === "shell") return "terminal";
+  if (n === "execute" || n === "exec" || n === "bash" || n === "shell") return "terminal";
   if (n === "read_file" || n === "read") return "read";
   if (n === "edit_file" || n === "write_file" || n === "edit" || n === "write") return "diff";
   return "other";
@@ -26,6 +26,7 @@ const TOOL_LABELS: Record<string, string> = {
   web_fetch: "Browse",
   codemode: "Script",
   execute: "Execute",
+  exec: "Execute",
   read_file: "Read",
   edit_file: "Edit",
   write_file: "Write",

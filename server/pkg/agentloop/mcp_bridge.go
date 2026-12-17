@@ -253,8 +253,8 @@ func buildCombinedToolCatalog(gatewayTools, personalTools []mcp.Tool, policy Too
 	var catalog ToolCatalog
 	used := map[string]bool{
 		"search_tools": true, "call_tool": true, "ask_user": true, "spawn_subagent": true,
-		"steer_subagent": true, "cancel_subagent": true, "bash": true, "read_file": true,
-		"write_file": true, "edit_file": true, "list_files": true, "search_files": true, "upload_file": true, "stage_attachment": true,
+		"steer_subagent": true, "cancel_subagent": true, "exec": true, "read": true,
+		"write": true, "edit": true, "upload_file": true, "stage_attachment": true,
 	}
 	for _, name := range reserved {
 		used[name] = true
