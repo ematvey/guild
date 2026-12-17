@@ -51,6 +51,20 @@ describe("connections route & store", () => {
     expect(customDetail.connectionDetail).toEqual({ kind: "custom", id: "srv-1" });
     expect(routePath(customDetail)).toBe("/connections/custom/srv-1");
 
+    const sharedDetail = parseChatRoute("/connections/shared/hubspot");
+    expect(sharedDetail.connectionsPage).toBe(true);
+    expect(sharedDetail.connectionDetail).toEqual({ kind: "integration", id: "hubspot", scope: "shared" });
+    expect(routePath(sharedDetail)).toBe("/connections/shared/hubspot");
+
+    const namedSharedDetail = parseChatRoute("/connections/shared/billing/extended");
+    expect(namedSharedDetail.connectionsPage).toBe(true);
+    expect(namedSharedDetail.connectionDetail).toEqual({
+      kind: "integration",
+      id: "billing",
+      scope: "shared:extended",
+    });
+    expect(routePath(namedSharedDetail)).toBe("/connections/shared/billing/extended");
+
     const closed = applyRoutePatch(integrationDetail, { connectionsPage: true, connectionDetail: null });
     expect(routePath(closed)).toBe("/connections");
 

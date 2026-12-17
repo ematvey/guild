@@ -1544,6 +1544,28 @@ func (s *Store) DeleteMemberConnection(ctx context.Context, orgID, userID, integ
 // UpdateMemberConnectionTools persists the live MCP tools discovered on a Member's personal connection
 // and immediately invalidates the Member's RAM connection cache.
 func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, integrationName string, tools []DiscoveredTool) error {
+	return s.updateMemberConnectionTools(ctx, orgID, userID, integrationName, false, nil, nil, tools)
+}
+
+// UpdateMemberConnectionToolsIfUnchanged persists discovered tools only when the row's encrypted
+// credentials still match expectedOAuthEnc/expectedHeadersEnc so a delayed probe cannot overwrite
+// a replacement credential or disconnect.
+func (s *Store) UpdateMemberConnectionToolsIfUnchanged(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	expectedOAuthEnc, expectedHeadersEnc []byte,
+	tools []DiscoveredTool,
+) error {
+	return s.updateMemberConnectionTools(ctx, orgID, userID, integrationName, true, expectedOAuthEnc, expectedHeadersEnc, tools)
+}
+
+func (s *Store) updateMemberConnectionTools(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	checkCreds bool,
+	expectedOAuthEnc, expectedHeadersEnc []byte,
+	tools []DiscoveredTool,
+) error {
 	if tools == nil {
 		tools = []DiscoveredTool{}
 	}
@@ -1551,15 +1573,108 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE member_integration_connections
-		SET discovered_tools = $4::jsonb,
-		    updated_at = now()
-		WHERE org_id = $1::uuid
-		  AND user_id = $2::uuid
-		  AND integration_name = $3
-		  AND discovered_tools IS DISTINCT FROM $4::jsonb
-	`, orgID, userID, integrationName, toolsJSON)
+	var tag pgconn.CommandTag
+	if checkCreds {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET discovered_tools = $4::jsonb,
+			    status = 'connected',
+			    last_error = '',
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND COALESCE(oauth_enc, ''::bytea) = COALESCE($5::bytea, ''::bytea)
+			  AND COALESCE(headers_enc, ''::bytea) = COALESCE($6::bytea, ''::bytea)
+			  AND (
+			      discovered_tools IS DISTINCT FROM $4::jsonb
+			      OR status IS DISTINCT FROM 'connected'
+			      OR COALESCE(last_error, '') <> ''
+			  )
+		`, orgID, userID, integrationName, toolsJSON, expectedOAuthEnc, expectedHeadersEnc)
+	} else {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET discovered_tools = $4::jsonb,
+			    status = 'connected',
+			    last_error = '',
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND (
+			      discovered_tools IS DISTINCT FROM $4::jsonb
+			      OR status IS DISTINCT FROM 'connected'
+			      OR COALESCE(last_error, '') <> ''
+			  )
+		`, orgID, userID, integrationName, toolsJSON)
+	}
+	if err == nil && tag.RowsAffected() > 0 {
+		s.InvalidateMemberConnections(orgID, userID)
+		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
+	}
+	return err
+}
+
+// RecordMemberConnectionProbeError persists a failed personal MCP probe's error
+// and notifies the Member's sockets, guarded by expectedOAuthEnc/expectedHeadersEnc
+// so a delayed failure from superseded credentials never clobbers a newly saved token.
+//
+// When markExpired is true (e.g. HTTP 401 after refresh retry), status transitions
+// to "expired" and discovered_tools is cleared so the member is prompted to
+// re-authorize. When markExpired is false (transient network/5xx errors), status
+// and previously discovered tools are preserved so automatic retries and OAuth
+// keep-alive continue recovering without forcing re-authorization.
+func (s *Store) RecordMemberConnectionProbeError(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	expectedOAuthEnc, expectedHeadersEnc []byte,
+	markExpired bool,
+	errMsg string,
+) error {
+	errMsg = strings.TrimSpace(errMsg)
+	if len(errMsg) > 512 {
+		errMsg = errMsg[:512]
+	}
+	var (
+		tag pgconn.CommandTag
+		err error
+	)
+	if markExpired {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET status = 'expired',
+			    last_error = $4,
+			    discovered_tools = '[]'::jsonb,
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND COALESCE(oauth_enc, ''::bytea) = COALESCE($5::bytea, ''::bytea)
+			  AND COALESCE(headers_enc, ''::bytea) = COALESCE($6::bytea, ''::bytea)
+			  AND (
+			      status IS DISTINCT FROM 'expired'
+			      OR COALESCE(last_error, '') IS DISTINCT FROM $4
+			      OR discovered_tools IS DISTINCT FROM '[]'::jsonb
+			  )
+		`, orgID, userID, integrationName, errMsg, expectedOAuthEnc, expectedHeadersEnc)
+	} else {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET last_error = $4,
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND COALESCE(oauth_enc, ''::bytea) = COALESCE($5::bytea, ''::bytea)
+			  AND COALESCE(headers_enc, ''::bytea) = COALESCE($6::bytea, ''::bytea)
+			  AND COALESCE(last_error, '') IS DISTINCT FROM $4
+		`, orgID, userID, integrationName, errMsg, expectedOAuthEnc, expectedHeadersEnc)
+	}
 	if err == nil && tag.RowsAffected() > 0 {
 		s.InvalidateMemberConnections(orgID, userID)
 		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
@@ -1695,69 +1810,14 @@ func (s *Store) BuildMemberConnectionsSummary(ctx context.Context, orgID, userID
 	})
 }
 
-func evaluateMemberConnectionView(
-	it *IntegrationRow,
-	evalCaller *CallerIdentity,
-	conns map[string]MemberConnectionRow,
-	prefix string,
-) (view MemberConnectionView, tools []MemberConnectionTool, connectionSource string, qualified bool) {
-	if it == nil || !it.Enabled {
-		return view, nil, "", false
-	}
+type evaluatedMemberConn struct {
+	view             MemberConnectionView
+	tools            []MemberConnectionTool
+	connectionSource string
+}
 
-	mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, evalCaller, prefix)
-	sharedQual := false
-	bestSharedCeil := ""
-	for i := range it.SharedConnections {
-		sc := &it.SharedConnections[i]
-		if !sc.Enabled {
-			continue
-		}
-		sq, scCeil, _, sAdminOvr := EvaluateSharedConnection(it, sc, evalCaller, prefix)
-		if sq {
-			sharedQual = true
-			eff := scCeil
-			if sAdminOvr {
-				eff = "admin"
-			}
-			if bestSharedCeil == "" || classRank(eff) > classRank(bestSharedCeil) {
-				bestSharedCeil = eff
-			}
-		}
-	}
-
-	if !mQual && !sharedQual {
-		return view, nil, "", false
-	}
-
-	bestCeiling := bestSharedCeil
-	if mQual {
-		eff := mCeil
-		if mAdminOvr {
-			eff = "admin"
-		}
-		if bestCeiling == "" || classRank(eff) > classRank(bestCeiling) {
-			bestCeiling = eff
-		}
-	}
-	if bestCeiling == "" {
-		bestCeiling = "read"
-	}
-
-	// Evaluate enabled tools reachable on the member's single winning connection
-	// (or personal once connected if member qualifies for Member Auth).
-	var actualMC *MemberConnectionRow
-	if row, ok := conns[it.Name]; ok && row.Status != "disconnected" {
-		cp := row
-		actualMC = &cp
-	}
-	evalMC := actualMC
-	if mQual && (evalMC == nil || evalMC.Status != "connected") {
-		evalMC = &MemberConnectionRow{Status: "connected"}
-	}
-	win := SelectWinningConnection(it, evalCaller, evalMC, prefix)
-	evalTools := winningConnectionToolsForEval(it, win, evalMC)
-	tools = make([]MemberConnectionTool, 0, len(evalTools))
+func resolveMemberConnectionTools(it *IntegrationRow, win WinningConnection, evalTools []DiscoveredTool) []MemberConnectionTool {
+	tools := make([]MemberConnectionTool, 0, len(evalTools))
 	for _, dt := range evalTools {
 		res := ResolveToolForWinner(it, win, dt)
 		if res.Allowed {
@@ -1772,51 +1832,158 @@ func evaluateMemberConnectionView(
 	sort.Slice(tools, func(i, j int) bool {
 		return tools[i].Name < tools[j].Name
 	})
+	return tools
+}
+
+// evaluatePersonalConnectionView evaluates ONLY the Member's personal connection entry for it,
+// strictly isolated from any shared connections (ceiling, status, and discovered tools).
+func evaluatePersonalConnectionView(
+	it *IntegrationRow,
+	evalCaller *CallerIdentity,
+	conns map[string]MemberConnectionRow,
+	prefix string,
+) (evaluatedMemberConn, bool) {
+	if it == nil || !it.Enabled || !integrationAllowsMemberAuth(it) || !it.MemberAuth.Enabled {
+		return evaluatedMemberConn{}, false
+	}
+	mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, evalCaller, prefix)
+	if !mQual {
+		return evaluatedMemberConn{}, false
+	}
+	effCeil := mCeil
+	if mAdminOvr {
+		effCeil = "admin"
+	}
+	if effCeil == "" {
+		effCeil = "write"
+	}
+
+	var actualMC *MemberConnectionRow
+	if row, ok := conns[it.Name]; ok && row.Status != "disconnected" {
+		cp := row
+		actualMC = &cp
+	}
+
+	// Only a connected personal connection exposes discovered tools; unconnected, expired, or errored
+	// personal connections strictly report 0 tools and NEVER inherit shared integration tools.
+	var tools []MemberConnectionTool
+	if actualMC != nil && actualMC.Status == "connected" {
+		personalWin := WinningConnection{
+			HasWinner:       true,
+			UsePersonal:     true,
+			ConnectionLabel: "personal",
+			UpstreamURL:     firstNonEmpty(it.MemberAuth.URLOverride, it.URL),
+			Ceiling:         effCeil,
+			AdminOverride:   mAdminOvr,
+		}
+		tools = resolveMemberConnectionTools(it, personalWin, actualMC.DiscoveredTools)
+	} else {
+		tools = []MemberConnectionTool{}
+	}
 
 	required, reqTeams := RequiredTeamsForMember(it, evalCaller.Teams)
 	catEntry, _ := LookupCatalog(it.Kind)
+	authMethod := normalizeMemberAuthMethod(it.MemberAuth.Method)
+	staticReq := authMethod == "oauth_static" || it.MemberAuth.OAuthConfig.StaticOAuthRequired
 
-	view = MemberConnectionView{
-		Integration:   it.Name,
-		Kind:          it.Kind,
-		Label:         it.Label,
-		IconURL:       catEntry.IconURL,
-		Description:   catEntry.ShortDescription,
-		Ceiling:       bestCeiling,
-		ToolCount:     len(tools),
-		RequiredTeams: reqTeams,
+	view := MemberConnectionView{
+		Integration:         it.Name,
+		Kind:                it.Kind,
+		Label:               it.Label,
+		IconURL:             catEntry.IconURL,
+		Description:         catEntry.ShortDescription,
+		Mode:                "per_user_oauth",
+		AuthMethod:          authMethod,
+		Ceiling:             effCeil,
+		Required:            required,
+		RequiredTeams:       reqTeams,
+		StaticOAuthRequired: staticReq,
+		OAuthConfigured:     authMethod == "personal_token" || !staticReq || it.MemberAuth.OAuthConfig.ClientID != "",
+		ToolCount:           len(tools),
+		ConnectionSource:    "personal",
+		Status:              "not_connected",
 	}
-
-	if mQual && integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
-		view.Mode = "per_user_oauth"
-		view.AuthMethod = normalizeMemberAuthMethod(it.MemberAuth.Method)
-		view.Required = required
-		staticReq := view.AuthMethod == "oauth_static" || it.MemberAuth.OAuthConfig.StaticOAuthRequired
-		view.StaticOAuthRequired = staticReq
-		view.OAuthConfigured = view.AuthMethod == "personal_token" || !staticReq || it.MemberAuth.OAuthConfig.ClientID != ""
-		connectionSource = "personal"
-		if mc, ok := conns[it.Name]; ok && mc.Status != "disconnected" {
-			view.Status = mc.Status
-			view.AccountLabel = mc.AccountLabel
-			view.LastError = mc.LastError
-			view.ConnectedAt = mc.ConnectedAt
-		} else {
-			view.Status = "not_connected"
-		}
-	} else {
-		view.Mode = "shared"
-		view.AuthMethod = "shared"
-		view.Required = false
-		view.RequiredTeams = nil
-		view.Status = "org_managed"
-		view.OAuthConfigured = true
-		connectionSource = win.ConnectionLabel
-		if connectionSource == "" {
-			connectionSource = "shared"
-		}
+	if actualMC != nil {
+		view.Status = actualMC.Status
+		view.AccountLabel = actualMC.AccountLabel
+		view.LastError = actualMC.LastError
+		view.ConnectedAt = actualMC.ConnectedAt
 	}
+	return evaluatedMemberConn{
+		view:             view,
+		tools:            tools,
+		connectionSource: "personal",
+	}, true
+}
 
-	return view, tools, connectionSource, true
+// evaluateSharedConnectionViews evaluates every enabled shared org connection the Member qualifies
+// for on it, returning each connection as its own strictly isolated entry in priority order.
+func evaluateSharedConnectionViews(
+	it *IntegrationRow,
+	evalCaller *CallerIdentity,
+	prefix string,
+) []evaluatedMemberConn {
+	if it == nil || !it.Enabled || len(it.SharedConnections) == 0 {
+		return nil
+	}
+	catEntry, _ := LookupCatalog(it.Kind)
+	out := make([]evaluatedMemberConn, 0, len(it.SharedConnections))
+	for i := range it.SharedConnections {
+		sc := &it.SharedConnections[i]
+		if !sc.Enabled {
+			continue
+		}
+		sq, scCeil, reason, sAdminOvr := EvaluateSharedConnection(it, sc, evalCaller, prefix)
+		if !sq {
+			continue
+		}
+		effCeil := scCeil
+		if sAdminOvr {
+			effCeil = "admin"
+		}
+		if effCeil == "" {
+			effCeil = "read"
+		}
+		connSource := "shared:" + sc.Name
+		scCopy := *sc
+		win := WinningConnection{
+			HasWinner:       true,
+			UsePersonal:     false,
+			SharedConn:      &scCopy,
+			ConnectionLabel: connSource,
+			UpstreamURL:     firstNonEmpty(sc.URLOverride, it.URL),
+			Ceiling:         effCeil,
+			AdminOverride:   sAdminOvr,
+			Reason:          reason,
+		}
+		evalTools := sc.DiscoveredTools
+		if len(evalTools) == 0 && len(it.SharedConnections) == 1 {
+			evalTools = it.DiscoveredTools
+		}
+		tools := resolveMemberConnectionTools(it, win, evalTools)
+		view := MemberConnectionView{
+			Integration:      it.Name,
+			Kind:             it.Kind,
+			Label:            it.Label,
+			IconURL:          catEntry.IconURL,
+			Description:      catEntry.ShortDescription,
+			Mode:             "shared",
+			AuthMethod:       "shared",
+			Ceiling:          effCeil,
+			Status:           "org_managed",
+			OAuthConfigured:  true,
+			ToolCount:        len(tools),
+			ConnectionName:   sc.Name,
+			ConnectionLabel:  sc.Label,
+			ConnectionSource: connSource,
+		}
+		out = append(out, evaluatedMemberConn{
+			view:             view,
+			tools:            tools,
+			connectionSource: connSource,
+		})
+	}
+	return out
 }
 
 // BuildMemberConnectionsSummaryForCaller builds the live Onboarding & Connections summary for a verified CallerIdentity.
@@ -1852,17 +2019,20 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 		Connections: make([]MemberConnectionView, 0, len(integrationRows)),
 	}
 	for idx := range integrationRows {
-		view, _, _, ok := evaluateMemberConnectionView(&integrationRows[idx], evalCaller, conns, prefix)
-		if !ok {
-			continue
+		it := &integrationRows[idx]
+		if personal, ok := evaluatePersonalConnectionView(it, evalCaller, conns, prefix); ok {
+			if personal.view.Required && personal.view.Status != "connected" {
+				summary.RequiredMissingCount++
+			}
+			summary.Connections = append(summary.Connections, personal.view)
 		}
-		if view.Required && view.Status != "connected" {
-			summary.RequiredMissingCount++
+		for _, shared := range evaluateSharedConnectionViews(it, evalCaller, prefix) {
+			summary.Connections = append(summary.Connections, shared.view)
 		}
-		summary.Connections = append(summary.Connections, view)
 	}
 
 	// Sort required unconnected first, then required connected, then optional personal, then shared.
+	// Preserve priority ordering across shared connections of the same integration via SliceStable.
 	sort.SliceStable(summary.Connections, func(i, j int) bool {
 		a, b := summary.Connections[i], summary.Connections[j]
 		rank := func(v MemberConnectionView) int {
@@ -1887,7 +2057,8 @@ func (s *Store) BuildMemberConnectionsSummaryForCaller(ctx context.Context, call
 }
 
 // BuildMemberConnectionDetailForCaller returns one connection's metadata and resolved tool list for a Member.
-func (s *Store) BuildMemberConnectionDetailForCaller(ctx context.Context, caller *CallerIdentity, slug string) (*MemberConnectionDetail, error) {
+// scope may be "personal", "shared", "shared:<name>", or "" (auto: personal if qualified, else highest-priority shared).
+func (s *Store) BuildMemberConnectionDetailForCaller(ctx context.Context, caller *CallerIdentity, slug string, scope ...string) (*MemberConnectionDetail, error) {
 	if caller == nil || caller.OrgID == "" || strings.TrimSpace(slug) == "" {
 		return nil, nil
 	}
@@ -1902,6 +2073,34 @@ func (s *Store) BuildMemberConnectionDetailForCaller(ctx context.Context, caller
 	if it == nil || !it.Enabled {
 		return nil, nil
 	}
+	wantScope := ""
+	if len(scope) > 0 {
+		wantScope = strings.TrimSpace(scope[0])
+	}
+	wantScopeLower := strings.ToLower(wantScope)
+	prefix := s.RolePrefix()
+	if wantScopeLower == "shared" || strings.HasPrefix(wantScopeLower, "shared:") {
+		sharedList := evaluateSharedConnectionViews(it, evalCaller, prefix)
+		if len(sharedList) == 0 {
+			return nil, nil
+		}
+		if strings.HasPrefix(wantScopeLower, "shared:") {
+			wantConn := strings.TrimSpace(wantScope[len("shared:"):])
+			for _, sh := range sharedList {
+				if sh.view.ConnectionName == wantConn {
+					return &MemberConnectionDetail{
+						MemberConnectionView: sh.view,
+						Tools:                sh.tools,
+					}, nil
+				}
+			}
+			return nil, nil
+		}
+		return &MemberConnectionDetail{
+			MemberConnectionView: sharedList[0].view,
+			Tools:                sharedList[0].tools,
+		}, nil
+	}
 	conns := map[string]MemberConnectionRow{}
 	if caller.UserID != "" {
 		mc, err := s.GetMemberConnection(ctx, caller.OrgID, caller.UserID, slug)
@@ -1912,14 +2111,22 @@ func (s *Store) BuildMemberConnectionDetailForCaller(ctx context.Context, caller
 			conns[it.Name] = *mc
 		}
 	}
-	view, tools, connectionSource, ok := evaluateMemberConnectionView(it, evalCaller, conns, s.RolePrefix())
-	if !ok {
+	if personal, ok := evaluatePersonalConnectionView(it, evalCaller, conns, prefix); ok {
+		return &MemberConnectionDetail{
+			MemberConnectionView: personal.view,
+			Tools:                personal.tools,
+		}, nil
+	}
+	if wantScopeLower == "personal" {
+		return nil, nil
+	}
+	sharedList := evaluateSharedConnectionViews(it, evalCaller, prefix)
+	if len(sharedList) == 0 {
 		return nil, nil
 	}
 	return &MemberConnectionDetail{
-		MemberConnectionView: view,
-		ConnectionSource:     connectionSource,
-		Tools:                tools,
+		MemberConnectionView: sharedList[0].view,
+		Tools:                sharedList[0].tools,
 	}, nil
 }
 
