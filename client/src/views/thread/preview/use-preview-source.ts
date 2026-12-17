@@ -14,6 +14,8 @@ export interface PreviewSource {
   contentType: string;
   /** Object URL of the bytes; null while loading or when the read failed. */
   url: string | null;
+  /** Decoded body for the text and html views; null for other kinds. */
+  text: string | null;
   /** The signed same-origin URL a frame loads. A frame cannot send the
    *  Authorization header, and the app's CSP lets a frame load only 'self'
    *  and blob, so this is how HTML and PDF reach the pane. */
@@ -47,6 +49,7 @@ export function usePreviewSource(ref: PreviewRef | null, meta: PreviewMeta | und
       filename: meta?.filename ?? "Preview",
       contentType: meta?.contentType ?? "",
       url: null,
+      text: null,
       link: null,
       failed: false,
     });
@@ -60,14 +63,18 @@ export function usePreviewSource(ref: PreviewRef | null, meta: PreviewMeta | und
         const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
         const plain = /filename="([^"]*)"/i.exec(disposition)?.[1];
         const filename = meta?.filename ?? (utf8 !== undefined ? decodeURIComponent(utf8) : (plain ?? "Preview"));
-        minted = URL.createObjectURL(await res.blob());
+        const blob = await res.blob();
+        minted = URL.createObjectURL(blob);
         if (dead) {
           URL.revokeObjectURL(minted);
           return;
         }
+        const view = previewViewOf(contentType, filename);
+        const text = view === "text" || view === "html" ? (await blob.text()).slice(0, 2_000_000) : null;
+        if (dead) return;
         const link = await previewLink(ref.kind, ref.id);
         if (dead) return;
-        setSource({ kind: ref.kind, id: ref.id, filename, contentType, url: minted, link, failed: false });
+        setSource({ kind: ref.kind, id: ref.id, filename, contentType, url: minted, text, link, failed: false });
       } catch {
         if (!dead)
           setSource({
@@ -76,6 +83,7 @@ export function usePreviewSource(ref: PreviewRef | null, meta: PreviewMeta | und
             filename: meta?.filename ?? "Preview",
             contentType: "",
             url: null,
+            text: null,
             link: null,
             failed: true,
           });
