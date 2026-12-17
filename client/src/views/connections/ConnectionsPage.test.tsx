@@ -495,7 +495,9 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
 
     rerender(<ConnectionsPage selectedDetail={{ kind: "integration", id: "gmail" }} onSelectDetail={onSelectDetail} />);
     expect(await screen.findByText("list_messages")).toBeTruthy();
-    expect(screen.getByText("List messages in inbox")).toBeTruthy();
+    const desc = screen.getByText("List messages in inbox");
+    expect(desc.className).toContain("[overflow-wrap:anywhere]");
+    expect(desc.closest("[data-scrollable]")?.className).toContain("overflow-x-hidden");
     expect(screen.getByText("send_message")).toBeTruthy();
     expect(screen.getByText("Approval required")).toBeTruthy();
 

@@ -125,6 +125,13 @@ func (s *Server) Store() *Store { return s.store }
 // MCPRouter returns the underlying MCP router (useful for tests).
 func (s *Server) MCPRouter() *MCPRouter { return s.mcp }
 
+// StartOAuthKeepAlive starts periodic background refreshes for connected personal OAuth grants.
+func (s *Server) StartOAuthKeepAlive(ctx context.Context, interval time.Duration, logger *slog.Logger) {
+	if s.oauth != nil {
+		s.oauth.StartKeepAlive(ctx, interval, logger)
+	}
+}
+
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "guild-gateway"})

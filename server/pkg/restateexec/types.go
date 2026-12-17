@@ -191,6 +191,10 @@ type PostTurnInput struct {
 	Turn   SubmitRequest
 	Result TurnResult
 }
+type NameThreadInput struct {
+	Turn     SubmitRequest
+	Settings TurnSettings
+}
 type SubagentDelivery struct {
 	ID     string        `json:"id"`
 	Result TurnResult    `json:"result"`

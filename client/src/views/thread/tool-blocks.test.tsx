@@ -28,6 +28,31 @@ describe("ToolFrame", () => {
     expect(html).toContain("ls -la");
   });
 
+  it("unwraps call_tool to show the underlying tool name and preview", () => {
+    const html = renderToStaticMarkup(
+      <ToolFrame
+        t={tool({
+          name: "call_tool",
+          args: '{"tool":"firecrawl_search","arguments":{"query":"guild docs"}}',
+        })}
+      />,
+    );
+    expect(html).toContain("firecrawl search");
+    expect(html).toContain("guild docs");
+    expect(html).not.toContain("call tool");
+
+    const streamingHtml = renderToStaticMarkup(
+      <ToolFrame
+        t={tool({
+          name: "call_tool",
+          args: '{"tool":"atlassian_search_jira_issues","arguments":{"jql":"up',
+          status: "running",
+        })}
+      />,
+    );
+    expect(streamingHtml).toContain("atlassian search jira issues");
+  });
+
   it("maps the native web kinds to their labels", () => {
     expect(renderToStaticMarkup(<ToolFrame t={tool({ kind: "web_search", name: "x" })} />)).toContain("Web search");
     expect(renderToStaticMarkup(<ToolFrame t={tool({ kind: "web_browse", name: "x" })} />)).toContain("Browse");

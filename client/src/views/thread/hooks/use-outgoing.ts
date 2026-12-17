@@ -131,6 +131,29 @@ export function useOutgoing(deps: OutgoingDeps) {
     refreshOutgoing((n) => n + 1);
   };
 
+  /** Discards a failed outgoing command without disturbing the composer's
+   *  current draft. Refuses to drop a command currently in flight. */
+  const dismissOutgoing = (command: OutgoingCommand) => {
+    if (!mountedRef.current) return;
+    if (command.running || deliveringRef.current.has(command.id)) return;
+    outgoingRef.current.delete(command.id);
+    forgetCommand(localStorage, outgoingScope, command.id);
+    void fileStore.forgetCommand(command.id).catch(storageFailure);
+    const target = command.chatId ?? command.originChatId;
+    if (restoredCommandRef.current.get(target) === command.id) {
+      restoredCommandRef.current.delete(target);
+    }
+    for (const a of command.attachments) {
+      if (
+        a.previewUrl &&
+        ![...pendingDraftsRef.current.values()].some((files) => files.some((f) => f.previewUrl === a.previewUrl))
+      ) {
+        URL.revokeObjectURL(a.previewUrl);
+      }
+    }
+    refreshOutgoing((n) => n + 1);
+  };
+
   const recoverOutgoing = (command: OutgoingCommand) => {
     const target = command.chatId ?? command.originChatId;
     const active = openChatIdRef.current === target;
@@ -483,6 +506,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     pendingSubmitId,
     stoppingAndSendingMessage,
     settleOutgoing,
+    dismissOutgoing,
     recoverOutgoing,
     deliverOutgoing,
     send,

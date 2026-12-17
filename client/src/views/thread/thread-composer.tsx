@@ -144,6 +144,7 @@ export interface ComposerSend {
   stopAndSendChip: (block: RenderBlock) => Promise<void>;
   withdrawChip: (block: RenderBlock) => Promise<void>;
   deliverOutgoing: (command: OutgoingCommand) => Promise<unknown>;
+  dismissOutgoing: (command: OutgoingCommand) => void;
   send: (mode: "normal" | "queue" | "stop_and_send") => Promise<unknown>;
   requestStop: () => Promise<string | undefined>;
 }
@@ -215,7 +216,15 @@ export function ThreadComposer({
     fileInput,
     addFiles,
   } = composer;
-  const { stoppingAndSendingMessage, stopAndSendChip, withdrawChip, deliverOutgoing, send, requestStop } = sending;
+  const {
+    stoppingAndSendingMessage,
+    stopAndSendChip,
+    withdrawChip,
+    deliverOutgoing,
+    dismissOutgoing,
+    send,
+    requestStop,
+  } = sending;
   const { facts, foreign } = access;
   const [steering, setSteering] = useState(false);
   const removePending = (id: string) =>
@@ -249,11 +258,12 @@ export function ThreadComposer({
   }
   const submitting = holdingFirstSend;
   const generating = openGenerating || (busy && !submitting);
+  const isStopping = !!viewChatId && !!stopping[viewChatId];
   const hasContent = !!prompt.trim() || pending.length > 0;
   const mode = sendButtonState({
     hasContent,
     generating,
-    stopping: !!viewChatId && !!stopping[viewChatId],
+    stopping: isStopping,
     submitting,
   });
 
@@ -403,6 +413,16 @@ export function ThreadComposer({
                     >
                       Retry send
                     </Button>
+                    <button
+                      type="button"
+                      aria-label="Delete failed send"
+                      title="Delete failed send"
+                      disabled={command.running}
+                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                      onClick={() => dismissOutgoing(command)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
                   </div>
                   {command.error && (
                     <div className="truncate text-xs text-muted-foreground/80" title={command.error}>
@@ -555,6 +575,20 @@ export function ThreadComposer({
                     <Navigation className="size-3.5" aria-hidden="true" />
                   )}
                   <span>Steer</span>
+                </Button>
+              )}
+              {generating && hasContent && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="secondary"
+                  className="size-8 shrink-0 rounded-full pointer-coarse:size-10"
+                  onClick={() => void requestStop()}
+                  disabled={navigating || isStopping}
+                  title={isStopping ? "Stopping…" : "Stop"}
+                  aria-label={isStopping ? "Stopping" : "Stop"}
+                >
+                  <Square className={`size-3.5 fill-current ${isStopping ? "animate-pulse" : ""}`} />
                 </Button>
               )}
               <Button

@@ -262,6 +262,14 @@ func (r *MCPRouter) ProbeIntegration(
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
+	if err != nil && useMember && it.MemberAuth.Method != "personal_token" && caller != nil && !caller.IsBot && caller.UserID != "" {
+		var statusErr *mcp.HTTPStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
+			if refreshed, rerr := r.oauth.ResolveMemberHeadersIfStale(probeCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"]); rerr == nil {
+				_, tools, err = r.mcpClient.ListTools(probeCtx, targetURL, refreshed)
+			}
+		}
+	}
 	if err != nil {
 		persistProbe("error", err.Error(), nil)
 		return nil, probedConn, err
@@ -331,6 +339,19 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	}
 	if err := r.store.UpdateMemberConnectionTools(ctx, it.OrgID, caller.UserID, it.Name, discovered); err != nil {
 		return discovered, err
+	}
+	// Personal-only integrations have no shared connection to probe; once any member
+	// connection probes cleanly, clear stale probe errors and seed discovered_tools
+	// so Control Center reflects the live tool catalog.
+	hasShared := false
+	for i := range it.SharedConnections {
+		if it.SharedConnections[i].Enabled {
+			hasShared = true
+			break
+		}
+	}
+	if !hasShared && (it.LastProbeStatus != "ok" || len(it.DiscoveredTools) == 0) {
+		_ = r.store.UpdateProbeResult(ctx, it.OrgID, it.Name, "ok", "", discovered)
 	}
 	return discovered, nil
 }

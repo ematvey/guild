@@ -6,8 +6,8 @@ import Markdown from "react-markdown";
 import { ArrowDown, CornerUpLeft, Loader2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
-import { FrameToggleContext } from "../frame";
-import { LivePhaseRow, WorkedForBlock, viewEntries } from "../worked-for-block";
+import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
+import { LivePhaseRow, WorkedForBlock, groupTranscriptEntries, viewEntries, type ViewEntry } from "../worked-for-block";
 import { RunningSubagents } from "../agents/RunningSubagents";
 import { SubagentClosedRecord, SubagentResultRecord, SubagentSpawnRecord } from "../agents/subagent-blocks";
 import type { ChatSubagentNode } from "../../lib/api/chats";
@@ -27,17 +27,17 @@ import { QuestionCard } from "./question-card";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
 
-/** A settled agent text block. Markdown parsing dominates a long transcript,
- *  and the reducer keeps earlier block objects identical across live deltas
- *  and state publishes, so this memo hits for every settled block. */
+/** A settled or live agent text block. Markdown parsing dominates a long
+ *  transcript, and the reducer keeps earlier block objects identical across
+ *  live deltas and state publishes, so this memo hits for every settled block. */
 const TextBlock = memo(function TextBlock({
   b,
   live,
   answer,
   showInterrupted,
   intermediate = false,
+  inWorkRun = false,
   showStamp = true,
-  liveFooter = null,
   origin,
   onOpenOrigin,
 }: {
@@ -48,15 +48,17 @@ const TextBlock = memo(function TextBlock({
    *  answered and settles. */
   answer: string | null;
   showInterrupted: boolean;
-  /** A step message of its turn, not the turn's final message: compact,
-   *  muted, with no timestamp or copy button. */
+  /** A step message of its turn, not the turn's final message: dimmed to
+   *  muted color with no timestamp or copy button. While in the open turn
+   *  (`inWorkRun = false`), typography and padding stay identical to final
+   *  prose so transitioning to historical produces 0px reflow. */
   intermediate?: boolean;
+  /** True when folded inside an expanded `WorkedForBlock` run: compact
+   *  13px commentary with vertical breathing room between tool frames. */
+  inWorkRun?: boolean;
   /** Show the timestamp and copy button. False on the still-running turn's
    *  last message until the turn settles and confirms it as final. */
   showStamp?: boolean;
-  /** Optional live phase indicator rendered in the MessageStamp footer slot
-   *  while this block is streaming so settling into MessageStamp has 0px shift. */
-  liveFooter?: React.ReactNode;
   /** The run this message was delivered from. Rendered in the body so the
    *  timestamp stays under the link. */
   origin?: { chat_id: string; title: string } | null;
@@ -67,17 +69,13 @@ const TextBlock = memo(function TextBlock({
     <div
       data-agent-message
       data-agent-intermediate={intermediate ? "" : undefined}
-      className={
-        intermediate
-          ? "group"
-          : "group [&+[data-agent-message]]:border-t [&+[data-agent-message]]:border-foreground/20 [&+[data-agent-message]]:pt-5"
-      }
+      className={inWorkRun ? "group py-1.5" : "group"}
     >
       <div
         className={
-          intermediate
+          inWorkRun
             ? `max-w-none space-y-2 text-sm leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
-            : `max-w-none space-y-3 leading-[1.75] ${MD_CLASS} ${MD_TABLE_CLASS}`
+            : `max-w-none space-y-3 text-base leading-[1.75] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
         }
       >
         <GenuiPlacementContext.Provider value={placement}>
@@ -112,14 +110,16 @@ const TextBlock = memo(function TextBlock({
         )}
         {b.interrupted && showInterrupted && <div className="text-xs text-muted-foreground">stopped</div>}
       </div>
-      {showStamp && !intermediate ? (
-        <MessageStamp ts={b.ts} copyText={b.text} />
-      ) : liveFooter ? (
-        <div className="min-h-6.5">{liveFooter}</div>
-      ) : null}
+      {showStamp && !intermediate ? <MessageStamp ts={b.ts} copyText={b.text} /> : null}
     </div>
   );
 });
+
+/** A single agent turn container: uniform 12px gap between its work rows,
+ *  prose blocks, and live phase slot, with a subtle divider between
+ *  consecutive agent turns (e.g. routine deliveries). */
+const AGENT_TURN_CLASS =
+  "flex flex-col gap-3 [&+[data-agent-turn]]:border-t [&+[data-agent-turn]]:border-foreground/20 [&+[data-agent-turn]]:pt-6";
 
 /** View entries: each contiguous thinking/tool run becomes one
  *  WorkedForBlock; everything else (user, the turn's final text, errors,
@@ -189,15 +189,18 @@ export function ThreadPane({
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
   const working = busy && !blocked;
+  const turnActive = working || isStopping;
   const hasActiveWorkTail =
     working && displayEntries.length > 0 && displayEntries[displayEntries.length - 1]?.kind === "work";
-  const lastDisplayEntry = displayEntries.length > 0 ? displayEntries[displayEntries.length - 1] : undefined;
-  const hasStreamingTextTail =
-    (working || isStopping) &&
-    !hasActiveWorkTail &&
-    lastDisplayEntry?.kind === "plain" &&
-    lastDisplayEntry.b.kind === "text" &&
-    !!lastDisplayEntry.unsettled;
+  const showTrailingLivePhase = turnActive && !hasActiveWorkTail;
+  const transcriptGroups = useMemo(
+    () => groupTranscriptEntries(displayEntries, turnActive),
+    [displayEntries, turnActive],
+  );
+  const trailingGroupIsActiveTurn =
+    transcriptGroups.length > 0 &&
+    transcriptGroups[transcriptGroups.length - 1]?.kind === "agent_turn" &&
+    (transcriptGroups[transcriptGroups.length - 1] as { kind: "agent_turn"; active: boolean }).active;
   const activeTurnStart = useMemo(() => {
     for (let i = blocks.length - 1; i >= 0; i -= 1) {
       const b = blocks[i]!;
@@ -215,18 +218,24 @@ export function ThreadPane({
     const after = answersAfter(blocks);
     return new Map(blocks.map((b, i) => [b.key, after[i] ?? null]));
   }, [blocks]);
-  const firstTextIndex = displayEntries.findIndex((e) => e.kind === "plain" && e.b.kind === "text");
-  const transcriptEntries = useMemo(
-    () =>
-      displayEntries.map((e, i) =>
-        e.kind === "work" ? (
+  const firstTextKey = useMemo(() => {
+    const found = displayEntries.find((e) => e.kind === "plain" && e.b.kind === "text");
+    return found?.kind === "plain" ? found.b.key : null;
+  }, [displayEntries]);
+  const lastEntry = displayEntries.length > 0 ? displayEntries[displayEntries.length - 1] : undefined;
+  const firstEntry = displayEntries.length > 0 ? displayEntries[0] : undefined;
+
+  const transcriptElements = useMemo(() => {
+    const renderEntry = (e: ViewEntry) => {
+      if (e.kind === "work") {
+        return (
           <WorkedForBlock
             key={`work-${e.run[0]!.key}`}
             run={e.run}
-            active={working && i === displayEntries.length - 1}
+            active={working && e === lastEntry}
             stopping={isStopping}
             turnStart={e.turnStart}
-            truncated={hasMore && i === 0}
+            truncated={hasMore && e === firstEntry}
           >
             {e.run.map((b) =>
               b.kind === "reasoning" ? (
@@ -245,6 +254,7 @@ export function ThreadPane({
                   answer={answers.get(b.key) ?? null}
                   showInterrupted={!busy}
                   intermediate
+                  inWorkRun
                   showStamp={false}
                   origin={null}
                   onOpenOrigin={onOpenChat}
@@ -260,7 +270,10 @@ export function ThreadPane({
               ) : null,
             )}
           </WorkedForBlock>
-        ) : e.b.kind === "user" ? (
+        );
+      }
+      if (e.b.kind === "user") {
+        return (
           <div key={e.b.key} className="group ml-auto w-fit max-w-[80%]">
             <div
               className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.75] ${WRAP_ANYWHERE}`}
@@ -283,66 +296,87 @@ export function ThreadPane({
             </div>
             <MessageStamp ts={e.b.ts} copyText={e.b.text} />
           </div>
-        ) : e.b.kind === "question" && e.b.question ? (
+        );
+      }
+      if (e.b.kind === "question" && e.b.question) {
+        return (
           (e.b.question.answers || readOnly || !busy) && (
             <QuestionCard key={e.b.key} question={e.b.question} chatId={null} />
           )
-        ) : e.b.kind === "approval" && e.b.approval ? (
-          <ApprovalCard key={e.b.key} a={e.b.approval} chatId={readOnly ? null : viewChatId} />
-        ) : e.b.kind === "compaction" && e.b.compaction ? (
-          <CompactionCard key={e.b.key} c={e.b.compaction} />
-        ) : e.b.kind === "error" ? (
-          // A failed turn reads as a quiet line, not an alarm card: the text
-          // is a plain sentence, and the turn is over.
+        );
+      }
+      if (e.b.kind === "approval" && e.b.approval) {
+        return <ApprovalCard key={e.b.key} a={e.b.approval} chatId={readOnly ? null : viewChatId} />;
+      }
+      if (e.b.kind === "compaction" && e.b.compaction) {
+        return <CompactionCard key={e.b.key} c={e.b.compaction} />;
+      }
+      if (e.b.kind === "error") {
+        // A failed turn reads as a quiet line, not an alarm card: the text
+        // is a plain sentence, and the turn is over.
+        return (
           <div key={e.b.key} className="w-fit text-xs text-muted-foreground">
             {e.b.text}
           </div>
-        ) : (
-          <TextBlock
-            key={e.b.key}
-            b={e.b}
-            live={busy && i === displayEntries.length - 1}
-            answer={answers.get(e.b.key) ?? null}
-            showInterrupted={!busy}
-            intermediate={e.intermediate}
-            showStamp={!e.unsettled}
-            liveFooter={
-              hasStreamingTextTail && i === displayEntries.length - 1 ? (
-                <LivePhaseRow
-                  variant="footer"
-                  phase={phase}
-                  stopping={isStopping}
-                  turnStart={activeTurnStart}
-                  phaseStartedAt={phaseStartedAt}
-                />
-              ) : null
-            }
-            origin={!originAsThreadLink && i === firstTextIndex ? originLink : null}
-            onOpenOrigin={onOpenChat}
-          />
-        ),
-      ),
-    [
-      displayEntries,
-      hasMore,
-      busy,
-      working,
-      viewChatId,
-      readOnly,
-      isStopping,
-      hasStreamingTextTail,
-      phase,
-      activeTurnStart,
-      phaseStartedAt,
-      lastBlockIndex,
-      blocks,
-      onOpenChildChat,
-      onOpenChat,
-      originLink,
-      firstTextIndex,
-      answers,
-    ],
-  );
+        );
+      }
+      return (
+        <TextBlock
+          key={e.b.key}
+          b={e.b}
+          live={busy && e === lastEntry}
+          answer={answers.get(e.b.key) ?? null}
+          showInterrupted={!busy}
+          intermediate={e.intermediate}
+          showStamp={!e.unsettled}
+          origin={!originAsThreadLink && e.b.key === firstTextKey ? originLink : null}
+          onOpenOrigin={onOpenChat}
+        />
+      );
+    };
+
+    return transcriptGroups.map((group) => {
+      if (group.kind === "item") return renderEntry(group.entry);
+      const showLiveRowInGroup = showTrailingLivePhase && group.active;
+      return (
+        <div key={group.key} data-agent-turn className={AGENT_TURN_CLASS}>
+          {group.entries.map(renderEntry)}
+          {showLiveRowInGroup && (
+            <div className="min-h-7">
+              <LivePhaseRow
+                phase={phase}
+                stopping={isStopping}
+                turnStart={activeTurnStart}
+                phaseStartedAt={phaseStartedAt}
+              />
+            </div>
+          )}
+        </div>
+      );
+    });
+  }, [
+    transcriptGroups,
+    hasMore,
+    busy,
+    working,
+    viewChatId,
+    readOnly,
+    isStopping,
+    showTrailingLivePhase,
+    phase,
+    activeTurnStart,
+    phaseStartedAt,
+    lastBlockIndex,
+    blocks,
+    onOpenChildChat,
+    onOpenChat,
+    originLink,
+    originAsThreadLink,
+    firstTextKey,
+    firstEntry,
+    lastEntry,
+    answers,
+  ]);
 
   if (blocks.length === 0) {
     if (loading) return <ThreadSkeleton />;
@@ -366,8 +400,8 @@ export function ThreadPane({
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} space-y-6 px-4 pt-6 text-base text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
-            style={{ paddingBottom: scroll.composerH + 48 }}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-base text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
+            style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (
               <div className="flex justify-start">
@@ -395,28 +429,28 @@ export function ThreadPane({
                 </Button>
               </div>
             )}
-            {transcriptEntries}
-            {(working || isStopping) && !hasActiveWorkTail && !hasStreamingTextTail && (
-              <div className="mt-0! mb-2.5! min-h-9">
-                <LivePhaseRow
-                  variant="work"
-                  phase={phase}
-                  stopping={isStopping}
-                  turnStart={activeTurnStart}
-                  phaseStartedAt={phaseStartedAt}
-                />
+            {transcriptElements}
+            {showTrailingLivePhase && !trailingGroupIsActiveTurn && (
+              <div data-agent-turn className={AGENT_TURN_CLASS}>
+                <div className="min-h-7">
+                  <LivePhaseRow
+                    phase={phase}
+                    stopping={isStopping}
+                    turnStart={activeTurnStart}
+                    phaseStartedAt={phaseStartedAt}
+                  />
+                </div>
               </div>
             )}
             {/* The running part of the chat's thread subtree; the nodes
                 arrive on the member socket. */}
             <RunningSubagents nodes={subagentNodes} onOpen={onOpenChildChat} />
             {/* in-progress /compact line: replaced by the durable
-                "Context compacted" card when the event lands. The reducer
-                computes the guard (its armed target vs the open chat) —
-                with chatId still null during a first send it never holds. */}
+                "Context compacted" card when the event lands. Uses the
+                exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
             {compacting && (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" />
+              <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
+                <Loader2 className="size-3.5 shrink-0 animate-spin" />
                 <span>Compacting thread…</span>
               </div>
             )}

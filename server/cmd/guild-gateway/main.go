@@ -122,6 +122,18 @@ func main() {
 		StateSecret: stateSecret,
 	})
 
+	oauthKeepAlive := gateway.DefaultOAuthKeepAliveInterval
+	if raw := strings.TrimSpace(os.Getenv("GUILD_GATEWAY_OAUTH_KEEPALIVE")); raw != "" {
+		if d, derr := time.ParseDuration(raw); derr == nil && d >= 0 {
+			oauthKeepAlive = d
+		} else {
+			logger.Warn("invalid GUILD_GATEWAY_OAUTH_KEEPALIVE, using default", "value", raw, "default", oauthKeepAlive)
+		}
+	}
+	if oauthKeepAlive > 0 {
+		srvHandler.StartOAuthKeepAlive(rootCtx, oauthKeepAlive, logger)
+	}
+
 	httpSrv := &http.Server{
 		Addr:              bindAddr,
 		Handler:           srvHandler,

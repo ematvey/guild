@@ -1033,8 +1033,12 @@ function ToolsTab({
           return (
             <li key={tl.name} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
               <div className="min-w-0 flex-1">
-                <div className="font-mono font-medium text-foreground">{tl.name}</div>
-                {tl.description && <p className="mt-0.5 text-muted-foreground">{stripMarkdown(tl.description)}</p>}
+                <div className="font-mono font-medium text-foreground [overflow-wrap:anywhere]">{tl.name}</div>
+                {tl.description && (
+                  <p className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">
+                    {stripMarkdown(tl.description)}
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 <label className="flex items-center gap-1.5">
@@ -1138,9 +1142,13 @@ function CatalogLanding({
           <h2 className="text-sm font-semibold text-foreground">Representative tools</h2>
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {entry.tool_preview.map((t) => (
-              <li key={t.name} className="px-3.5 py-2 text-xs">
-                <div className="font-mono font-medium text-foreground">{t.name}</div>
-                {t.description && <p className="mt-0.5 text-muted-foreground">{stripMarkdown(t.description)}</p>}
+              <li key={t.name} className="min-w-0 px-3.5 py-2 text-xs">
+                <div className="font-mono font-medium text-foreground [overflow-wrap:anywhere]">{t.name}</div>
+                {t.description && (
+                  <p className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">
+                    {stripMarkdown(t.description)}
+                  </p>
+                )}
               </li>
             ))}
           </ul>
