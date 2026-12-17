@@ -2,6 +2,35 @@
 // durations and URL safety. The widgets themselves live in tool-blocks.tsx.
 import { artifactCardOf, type ToolBlock } from "../../lib/thread-reducer";
 
+/// Unwraps `call_tool` deferred-tool envelopes (`{"tool":"...","arguments":{...}}`)
+/// so the collapsed frame shows the real underlying tool name, icon, and preview.
+function unwrapToolCall(t: ToolBlock): { name: string; argsObj: Record<string, unknown> | null } {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const raw = JSON.parse(t.args);
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      parsed = raw as Record<string, unknown>;
+    }
+  } catch {
+    /* args may still be streaming */
+  }
+  if (t.name.toLowerCase() === "call_tool") {
+    const innerName = typeof parsed?.tool === "string" ? parsed.tool.trim() : "";
+    if (innerName) {
+      const innerArgs =
+        parsed?.arguments && typeof parsed.arguments === "object" && !Array.isArray(parsed.arguments)
+          ? (parsed.arguments as Record<string, unknown>)
+          : null;
+      return { name: innerName, argsObj: innerArgs };
+    }
+    const streamingName = t.args.match(/"tool"\s*:\s*"([^"]+)"/)?.[1]?.trim();
+    if (streamingName) {
+      return { name: streamingName, argsObj: null };
+    }
+  }
+  return { name: t.name, argsObj: parsed };
+}
+
 /// Human-facing tool kind: drives the frame icon and widget selection.
 export function toolKind(t: ToolBlock): string {
   if (t.kind === "web_search") return "search";
@@ -9,7 +38,7 @@ export function toolKind(t: ToolBlock): string {
   if (artifactCardOf(t)) return "artifact";
   if (t.meta?.kind) return t.meta.kind;
   if (typeof t.meta?.card === "string") return t.meta.card;
-  const n = t.name.toLowerCase();
+  const n = unwrapToolCall(t).name.toLowerCase();
   if (n === "codemode") return "codemode";
   if (n.includes("search")) return "search";
   if (n.includes("fetch")) return "fetch";
@@ -67,18 +96,15 @@ export function toolLabel(t: ToolBlock): string {
   // same way for web tools.
   if (t.meta?.kind === "search") return "Web search";
   if (t.meta?.kind === "fetch") return "Browse";
-  return toolDisplayName(t.name);
+  return toolDisplayName(unwrapToolCall(t).name);
 }
 
 export function argOf(t: ToolBlock, keys: string[]): string | undefined {
-  try {
-    const a = JSON.parse(t.args);
-    for (const k of keys) {
-      const v = a?.[k];
-      if (typeof v === "string" && v) return v;
-    }
-  } catch {
-    /* args are not always JSON */
+  const a = unwrapToolCall(t).argsObj;
+  if (!a) return undefined;
+  for (const k of keys) {
+    const v = a[k];
+    if (typeof v === "string" && v) return v;
   }
   return undefined;
 }

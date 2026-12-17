@@ -380,7 +380,7 @@ func TestDeferredMCPPolicyAndValidation(t *testing.T) {
 		t.Fatalf("search: %+v %v", search, err)
 	}
 	for _, call := range []ToolCall{
-		{Name: "docs__lookup", Arguments: `{"key":"valid"}`},
+		{Name: "docs__lookup", Arguments: `{"key":"a"}`},
 		{Name: "call_tool", Arguments: `{"tool":"docs__lookup","arguments":{"key":"a"}}`},
 		{Name: "call_tool", Arguments: `{"tool":"docs__delete","arguments":{}}`},
 		{Name: "call_tool", Arguments: `{"tool":"private__lookup","arguments":{}}`},
@@ -388,6 +388,10 @@ func TestDeferredMCPPolicyAndValidation(t *testing.T) {
 		if _, err := catalog.Prepare(call); err == nil {
 			t.Fatalf("accepted invalid call %+v", call)
 		}
+	}
+	directPrepared, err := catalog.Prepare(ToolCall{Name: "docs__lookup", Arguments: `{"key":"valid"}`})
+	if err != nil || !directPrepared.Route.RequiresApproval || directPrepared.Route.ExposedName != "docs__lookup" {
+		t.Fatalf("direct deferred prepare: %+v, %v", directPrepared, err)
 	}
 	prepared, err := catalog.Prepare(ToolCall{Name: "call_tool", Arguments: `{"tool":"docs__lookup","arguments":{"key":"valid"}}`})
 	if err != nil || !prepared.Route.RequiresApproval {

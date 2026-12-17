@@ -263,15 +263,22 @@ func OAuthPostForm(ctx context.Context, rawURL string, form url.Values, httpClie
 // OAuthHTTPError reports a non-2xx HTTP response from an OAuth token/registration endpoint,
 // preserving HTTP status and any RFC 6749 "error" code without embedding secret values.
 type OAuthHTTPError struct {
-	StatusCode int
-	OAuthError string
+	StatusCode       int
+	OAuthError       string
+	ErrorDescription string
 }
 
 func (e *OAuthHTTPError) Error() string {
-	if e.OAuthError != "" {
+	switch {
+	case e.OAuthError != "" && e.ErrorDescription != "":
+		return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d (%s: %s)", e.StatusCode, e.OAuthError, e.ErrorDescription)
+	case e.OAuthError != "":
 		return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d (%s)", e.StatusCode, e.OAuthError)
+	case e.ErrorDescription != "":
+		return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d (%s)", e.StatusCode, e.ErrorDescription)
+	default:
+		return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d", e.StatusCode)
 	}
-	return fmt.Sprintf("MCP OAuth endpoint returned HTTP %d", e.StatusCode)
 }
 
 func oauthPostRaw(ctx context.Context, targetURL, contentType string, body []byte, httpClient *http.Client) (map[string]any, error) {
@@ -292,16 +299,22 @@ func oauthPostRaw(ctx context.Context, targetURL, contentType string, body []byt
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		var errDoc struct {
-			Error string `json:"error"`
+			Error            string `json:"error"`
+			ErrorDescription string `json:"error_description"`
 		}
 		_ = json.Unmarshal(rawErr, &errDoc)
 		oauthCode := strings.TrimSpace(errDoc.Error)
 		if len(oauthCode) > 64 {
 			oauthCode = oauthCode[:64]
 		}
+		errDesc := strings.Join(strings.Fields(errDoc.ErrorDescription), " ")
+		if runes := []rune(errDesc); len(runes) > 200 {
+			errDesc = string(runes[:200])
+		}
 		return nil, &OAuthHTTPError{
-			StatusCode: resp.StatusCode,
-			OAuthError: oauthCode,
+			StatusCode:       resp.StatusCode,
+			OAuthError:       oauthCode,
+			ErrorDescription: errDesc,
 		}
 	}
 	var out map[string]any

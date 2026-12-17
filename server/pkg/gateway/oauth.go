@@ -809,6 +809,9 @@ func (m *OAuthManager) refreshMemberBundle(
 	if bundle.ClientSecret != "" {
 		form.Set("client_secret", bundle.ClientSecret)
 	}
+	if bundle.Resource != "" {
+		form.Set("resource", bundle.Resource)
+	}
 	tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
 	if rerr != nil {
 		if isTerminalOAuthRefreshError(rerr) {

@@ -258,11 +258,12 @@ export function ThreadComposer({
   }
   const submitting = holdingFirstSend;
   const generating = openGenerating || (busy && !submitting);
+  const isStopping = !!viewChatId && !!stopping[viewChatId];
   const hasContent = !!prompt.trim() || pending.length > 0;
   const mode = sendButtonState({
     hasContent,
     generating,
-    stopping: !!viewChatId && !!stopping[viewChatId],
+    stopping: isStopping,
     submitting,
   });
 
@@ -574,6 +575,20 @@ export function ThreadComposer({
                     <Navigation className="size-3.5" aria-hidden="true" />
                   )}
                   <span>Steer</span>
+                </Button>
+              )}
+              {generating && hasContent && (
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="secondary"
+                  className="size-8 shrink-0 rounded-full pointer-coarse:size-10"
+                  onClick={() => void requestStop()}
+                  disabled={navigating || isStopping}
+                  title={isStopping ? "Stopping…" : "Stop"}
+                  aria-label={isStopping ? "Stopping" : "Stop"}
+                >
+                  <Square className={`size-3.5 fill-current ${isStopping ? "animate-pulse" : ""}`} />
                 </Button>
               )}
               <Button
