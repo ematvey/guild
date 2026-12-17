@@ -165,6 +165,48 @@ export function workRunLabel(
   return `Agent worked for ${formatDuration(secs)}`;
 }
 
+export type TranscriptGroup =
+  | { kind: "agent_turn"; key: string; entries: ViewEntry[]; active: boolean }
+  | { kind: "item"; key: string; entry: ViewEntry };
+
+function isAgentTurnEntry(entry: ViewEntry): boolean {
+  if (entry.kind === "work") return true;
+  return entry.b.kind === "text" && !entry.b.posted;
+}
+
+function entryKey(entry: ViewEntry): string {
+  return entry.kind === "work" ? `work-${entry.run[0]!.key}` : entry.b.key;
+}
+
+/// Groups contiguous agent-turn entries (worked-for runs + turn text messages)
+/// into one TurnGroup container (`gap-3` inside, `gap-6` between groups).
+/// Posted messages (e.g. routine deliveries) each start their own agent_turn
+/// group so consecutive deliveries stay separated with a divider.
+export function groupTranscriptEntries(entries: ViewEntry[], busy: boolean): TranscriptGroup[] {
+  const groups: TranscriptGroup[] = [];
+  let current: ViewEntry[] = [];
+  const flush = (active: boolean) => {
+    if (current.length === 0) return;
+    groups.push({ kind: "agent_turn", key: `turn-${entryKey(current[0]!)}`, entries: current, active });
+    current = [];
+  };
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (isAgentTurnEntry(entry)) {
+      current.push(entry);
+      continue;
+    }
+    flush(false);
+    if (entry.kind === "plain" && entry.b.kind === "text" && entry.b.posted) {
+      groups.push({ kind: "agent_turn", key: `posted-${entry.b.key}`, entries: [entry], active: false });
+      continue;
+    }
+    groups.push({ kind: "item", key: entryKey(entry), entry });
+  }
+  flush(busy);
+  return groups;
+}
+
 export const WorkedForBlock = memo(function WorkedForBlock({
   run,
   active,
@@ -188,13 +230,11 @@ export const WorkedForBlock = memo(function WorkedForBlock({
     return () => window.clearInterval(timer);
   }, [active, stopping]);
   const label = workRunLabel(run, active, stopping, nowMs, turnStart, truncated);
-  // The top padding — not a margin — clears the hover-stamp band under the
-  // preceding message: the band hangs 4..16px below it, and sibling margins
-  // collapse into the list's own 20px rhythm, so only padding moves the
-  // label. It keeps the timestamp's gaps equal above and below.
+  // Outer spacing is owned strictly by the parent flex gap (`gap-3` inside
+  // TurnGroup), never by `!important` margins on the frame itself.
   return (
-    <Frame className="mt-0! mb-2.5! pt-2! pb-0" title={<span className={active ? "animate-pulse" : ""}>{label}</span>}>
-      <div className="flex flex-col">{children}</div>
+    <Frame title={<span className={active ? "animate-pulse" : ""}>{label}</span>}>
+      <div className="flex flex-col gap-1">{children}</div>
     </Frame>
   );
 });
@@ -228,23 +268,19 @@ export function workPhaseLabel(
 }
 
 /** Non-collapsible live runtime phase row rendered at the bottom of an active
- *  Turn before the first work block arrives (or between intermediate text and
- *  the next step). Driven strictly by server-reported runtime phases. */
+ *  Turn before the next work block arrives. Shares the exact `FRAME_ROW_CLASS`
+ *  28px / text-sm geometry of `WorkedForBlock` so replacing it with a work
+ *  frame produces 0px shift and 0px font-size change. */
 export const LivePhaseRow = memo(function LivePhaseRow({
   phase,
   stopping,
   turnStart,
   phaseStartedAt,
-  variant = "work",
 }: {
   phase: TurnPhase | null | undefined;
   stopping: boolean;
   turnStart?: string;
   phaseStartedAt?: number | null;
-  /** "work" matches WorkedForBlock's Frame geometry (0px shift when thinking/tools
-   *  replace it); "footer" matches MessageStamp inside a streaming TextBlock (0px
-   *  shift when the turn settles and the timestamp replaces it). */
-  variant?: "work" | "footer";
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
   useEffect(() => {
@@ -255,19 +291,8 @@ export const LivePhaseRow = memo(function LivePhaseRow({
   }, [phase, stopping]);
   const label = workPhaseLabel(phase, stopping, nowMs, turnStart, phaseStartedAt);
   if (label === null) return null;
-  if (variant === "footer") {
-    return (
-      <div
-        role="status"
-        data-live-phase={phase ?? "stopping"}
-        className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground"
-      >
-        <span className="animate-pulse">{label}</span>
-      </div>
-    );
-  }
   return (
-    <div role="status" data-live-phase={phase ?? "stopping"} className="flex w-full flex-col pt-2! pb-0 text-sm">
+    <div role="status" data-live-phase={phase ?? "stopping"} className="flex w-full flex-col text-sm">
       <div className={FRAME_ROW_CLASS}>
         <span className="min-w-0 flex-1 truncate text-muted-foreground animate-pulse">{label}</span>
       </div>

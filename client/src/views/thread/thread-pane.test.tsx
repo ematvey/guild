@@ -85,11 +85,21 @@ describe("ThreadPane turn folding", () => {
     expect(html).toContain("final message");
   });
 
-  it("shows the open turn's intermediate message compact with no copy or timestamp", () => {
+  it("dims the open turn's intermediate message via color only (zero reflow) with no copy or timestamp", () => {
     const html = render(true);
-    expect(html).toContain('data-agent-intermediate=""');
+    expect(html).toContain('data-agent-intermediate="" class="group"');
+    expect(html).not.toContain('data-agent-intermediate="" class="group py-2"');
+    expect(html).toContain("text-base leading-[1.75] transition-colors duration-200 text-muted-foreground");
     // Only the user message has a copy button; neither live agent message has one.
     expect(html.match(/aria-label="Copy message"/g)?.length).toBe(1);
+  });
+
+  it("uses flex gap layout (no space-y-*) and standardized turn containers", () => {
+    const html = render(true);
+    expect(html).toContain("flex flex-col gap-6");
+    expect(html).not.toContain("space-y-6");
+    expect(html).toContain('data-agent-turn="true" class="flex flex-col gap-3');
+    expect(html).toContain("padding-bottom:8px");
   });
 
   it("gives only the settled turn's final message a copy button", () => {
@@ -138,6 +148,12 @@ describe("ThreadPane runtime phase row", () => {
     const html = render(true, { blocks: withTool, phase: "working" });
     expect(html).not.toContain("data-live-phase");
     expect(html).toContain("Agent is working");
+  });
+
+  it("renders trailing LivePhaseRow inside the active turn with fixed min-h-7 chrome row geometry", () => {
+    const html = render(true, { phase: "working" });
+    expect(html).toContain('<div class="min-h-7"><div role="status" data-live-phase="working"');
+    expect(html).toContain("min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-5");
   });
 });
 

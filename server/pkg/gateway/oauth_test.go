@@ -1301,3 +1301,270 @@ func TestStartOAuthAddsOfflineConsentForGoogle(t *testing.T) {
 		t.Fatalf("expected prompt=consent for Google OAuth, got %q (%s)", parsed.Query().Get("prompt"), authURL)
 	}
 }
+
+func TestProbeIntegrationRefreshesOn401AndSendsResource(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var gotResource string
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotResource = r.FormValue("resource")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "fresh-token",
+			"refresh_token": "fresh-refresh",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"id":1,"jsonrpc":"2.0","result":{"tools":[]}}`))
+			return
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "test"}}})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []map[string]any{{"name": "list_messages", "description": "List messages"}}}})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer mcpSrv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "gmail",
+		Kind:    "gmail",
+		Label:   "Gmail",
+		Mode:    "per_user_oauth",
+		URL:     mcpSrv.URL,
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	staleBundle, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		Resource:     mcpSrv.URL,
+		AccessToken:  "stale-token",
+		RefreshToken: "old-refresh",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() + 3600,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "gmail", "connected", "alice@example.com", "", staleBundle, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	client := mcp.NewClient(policy)
+	mgr := NewOAuthManager(store, client, policy, "test-state-secret", "https://guild.example.com")
+	router := NewMCPRouter(store, mgr, client, policy)
+
+	tools, conn, err := router.ProbeIntegration(ctx, orgID, "gmail", "", &CallerIdentity{OrgID: orgID, UserID: userID})
+	if err != nil {
+		t.Fatalf("ProbeIntegration failed after 401: %v", err)
+	}
+	if conn != "personal" || len(tools) != 1 || tools[0].Name != "list_messages" {
+		t.Fatalf("unexpected probe result: conn=%q tools=%+v", conn, tools)
+	}
+	if gotResource != mcpSrv.URL {
+		t.Fatalf("expected resource=%q on refresh, got %q", mcpSrv.URL, gotResource)
+	}
+}
+
+func TestRefreshPersistsRotatedTokenWhenCallerCancels(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	callerCtx, cancelCaller := context.WithCancel(ctx)
+	var refreshCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		rt := r.FormValue("refresh_token")
+		call := refreshCalls.Add(1)
+		if call == 1 {
+			if rt != "rt-single-use-1" {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unauthorized_client", "error_description": "refresh_token is invalid"})
+				return
+			}
+			// Simulate the caller cancelling mid-refresh AFTER the provider has consumed rt-single-use-1.
+			cancelCaller()
+			time.Sleep(50 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "at-2",
+				"refresh_token": "rt-single-use-2",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+			return
+		}
+		if rt != "rt-single-use-2" {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "unauthorized_client", "error_description": "refresh_token is invalid"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "at-3",
+			"refresh_token": "rt-single-use-3",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "atlassian-test",
+		Kind:    "custom",
+		Label:   "Atlassian Test",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	bundle1, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		Resource:     tokenSrv.URL + "/mcp",
+		AccessToken:  "at-1",
+		RefreshToken: "rt-single-use-1",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() - 120,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "atlassian-test", "connected", "alice@example.com", "", bundle1, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	hdrs, err := mgr.ResolveMemberHeaders(callerCtx, orgID, userID, "atlassian-test", false)
+	if err != nil {
+		t.Fatalf("expected detached refresh to persist despite caller cancel, got err: %v", err)
+	}
+	if hdrs["Authorization"] != "Bearer at-2" {
+		t.Fatalf("expected Bearer at-2, got %q", hdrs["Authorization"])
+	}
+
+	// Next refresh MUST present rt-single-use-2 (proving rt-single-use-2 was persisted to Postgres).
+	hdrs2, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "atlassian-test", true)
+	if err != nil {
+		t.Fatalf("second refresh failed (rotated token lost?): %v", err)
+	}
+	if hdrs2["Authorization"] != "Bearer at-3" {
+		t.Fatalf("expected Bearer at-3, got %q", hdrs2["Authorization"])
+	}
+}
+
+func TestOAuthKeepAliveRefreshesStaleAndSkipsFresh(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var refreshCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "keepalive-at-2",
+			"refresh_token": "keepalive-rt-2",
+			"token_type":    "Bearer",
+			"expires_in":    7200,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "keepalive-app",
+		Kind:    "custom",
+		Label:   "KeepAlive App",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	bundle1, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		AccessToken:  "keepalive-at-1",
+		RefreshToken: "keepalive-rt-1",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() + 7200,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "keepalive-app", "connected", "alice@example.com", "", bundle1, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	// Backdate updated_at by 5 hours so it exceeds the 4h keep-alive threshold.
+	if _, err := store.Pool().Exec(ctx,
+		`UPDATE member_integration_connections SET updated_at = now() - interval '5 hours' WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = 'keepalive-app'`,
+		orgID, userID,
+	); err != nil {
+		t.Fatalf("backdate updated_at: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	refreshed, failed := mgr.KeepAlivePass(ctx, 4*time.Hour)
+	if refreshed != 1 || failed != 0 || refreshCalls.Load() != 1 {
+		t.Fatalf("first keep-alive pass: refreshed=%d failed=%d calls=%d", refreshed, failed, refreshCalls.Load())
+	}
+
+	// Second immediate pass must skip the freshly rotated row.
+	refreshed2, failed2 := mgr.KeepAlivePass(ctx, 4*time.Hour)
+	if refreshed2 != 0 || failed2 != 0 || refreshCalls.Load() != 1 {
+		t.Fatalf("second keep-alive pass should skip fresh row: refreshed=%d failed=%d calls=%d", refreshed2, failed2, refreshCalls.Load())
+	}
+
+	// Deactivating the user must stop keep-alive from refreshing their grant even when stale.
+	if _, err := store.Pool().Exec(ctx,
+		`UPDATE users SET active = false WHERE id = $1::uuid`, userID,
+	); err != nil {
+		t.Fatalf("deactivate user: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx,
+		`UPDATE member_integration_connections SET updated_at = now() - interval '5 hours' WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = 'keepalive-app'`,
+		orgID, userID,
+	); err != nil {
+		t.Fatalf("backdate updated_at for inactive user: %v", err)
+	}
+	refreshed3, failed3 := mgr.KeepAlivePass(ctx, 4*time.Hour)
+	if refreshed3 != 0 || failed3 != 0 || refreshCalls.Load() != 1 {
+		t.Fatalf("keep-alive must skip inactive users: refreshed=%d failed=%d calls=%d", refreshed3, failed3, refreshCalls.Load())
+	}
+}

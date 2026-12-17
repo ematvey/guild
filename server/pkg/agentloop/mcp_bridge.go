@@ -472,9 +472,6 @@ func (c ToolCatalog) Prepare(call ToolCall) (PreparedToolCall, error) {
 		if route.ExposedName != name {
 			continue
 		}
-		if c.Deferred && !route.Eager && call.Name != "call_tool" {
-			break
-		}
 		args, err := decodeToolArguments(raw)
 		if err == nil {
 			err = validateJSONSchema(route.Def.InputSchema, args)

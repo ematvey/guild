@@ -150,7 +150,6 @@ export function RunningSubagents({
   if (tree === null) return null;
   return (
     <Frame
-      className="mt-8"
       title={
         <>
           <span className="font-medium text-foreground/80">Subagents working</span>

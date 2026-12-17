@@ -307,14 +307,14 @@ function AppHeader({
         />
       )}
       {error !== null && (
-        <div className={work ? "work-page-content" : undefined}>
+        <div className={work ? "px-3 pb-2" : undefined}>
           <p role="alert" className="mt-2 text-xs text-destructive">
             {error}
           </p>
         </div>
       )}
       {missingConnections.length > 0 && (
-        <div className={work ? "work-page-content mb-2" : undefined}>
+        <div className={work ? "px-3 pb-2" : undefined}>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
             <span>
               Connect your personal account for <strong>{missingConnections.join(", ")}</strong> to load live data in
@@ -329,7 +329,7 @@ function AppHeader({
         </div>
       )}
       {unavailable.length > 0 && (
-        <div className={work ? "work-page-content pb-2" : undefined}>
+        <div className={work ? "px-3 pb-2" : undefined}>
           <p className="mt-2 text-xs text-muted-foreground">
             Some data is not available to you:{" "}
             {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.

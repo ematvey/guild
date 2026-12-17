@@ -191,6 +191,7 @@ export function ChatListItem({
   onArchive,
   onDelete,
   pinned,
+  showPinIndicator = true,
   dragProps,
   onPin,
   archiveLabel,
@@ -214,6 +215,9 @@ export function ChatListItem({
   onArchive?: () => void;
   onDelete?: () => void;
   pinned?: boolean;
+  /** Show the resting pin icon next to the title. Omitted inside the Pinned
+   *  section itself, where membership already communicates pinned state. */
+  showPinIndicator?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
   /** Row-menu label for the archive action ("Unarchive" in the Archived
@@ -288,7 +292,7 @@ export function ChatListItem({
             <CalendarClock aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
           )
         )}
-        {onPin && pinned && <Pin aria-label="Pinned" className={`${PIN_INDICATOR} fill-current`} />}
+        {onPin && pinned && showPinIndicator && <Pin aria-label="Pinned" className={`${PIN_INDICATOR} fill-current`} />}
         {lastActivity && (
           <time dateTime={lastActivity} className="shrink-0 whitespace-nowrap text-muted-foreground">
             {new Date(lastActivity).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}

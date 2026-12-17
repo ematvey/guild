@@ -230,6 +230,11 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		if settings.SubagentRole != "" {
 			in.SubagentRole = settings.SubagentRole
 		}
+		if in.SubagentID == "" && (in.Kind == "" || in.Kind == "user_message") {
+			if _, ok := w.deps.Store.(ThreadTitleStore); ok {
+				restate.WorkflowSend(ctx, turnService, in.MessageID, "NameThread").Send(NameThreadInput{Turn: in.SubmitRequest, Settings: settings})
+			}
+		}
 		settled, err = w.loop(ctx, in, settings, &result, &children)
 	}
 	if err != nil {
@@ -259,15 +264,6 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		}
 	}
 	w.phase(ctx, in, result.Status)
-	if result.Status == "completed" && in.SubagentID == "" && (in.Kind == "" || in.Kind == "user_message") {
-		if store, ok := w.deps.Store.(ThreadTitleStore); ok {
-			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error {
-				return store.NameThread(rc, in.SubmitRequest, func(ctx context.Context, first string) string {
-					return w.generateTitle(ctx, in.SubmitRequest, settings, first)
-				})
-			}, restate.WithName("name-thread"), restate.WithMaxRetryAttempts(3))
-		}
-	}
 	result.Messages = nil
 	if w.deps.Telemetry != nil || w.deps.Push != nil {
 		restate.WorkflowSend(ctx, turnService, in.MessageID, "RunPostTurnHooks").Send(PostTurnInput{Turn: in.SubmitRequest, Result: result})
@@ -331,6 +327,18 @@ func (w *TurnWorkflow) CleanupSandbox(ctx restate.WorkflowSharedContext, ref San
 		restate.WithName("delete-cancelled-ephemeral-actor"), restate.WithMaxRetryAttempts(1))
 }
 
+func (w *TurnWorkflow) NameThread(ctx restate.WorkflowSharedContext, in NameThreadInput) error {
+	store, ok := w.deps.Store.(ThreadTitleStore)
+	if !ok {
+		return nil
+	}
+	return restate.RunVoid(ctx, func(rc restate.RunContext) error {
+		return store.NameThread(rc, in.Turn, func(ctx context.Context, first string) string {
+			return w.generateTitle(ctx, in.Turn, in.Settings, first)
+		})
+	}, restate.WithName("name-thread"), restate.WithMaxRetryAttempts(3))
+}
+
 func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post PostTurnInput) error {
 	in, result := TurnInput{SubmitRequest: post.Turn}, post.Result
 	return restate.RunVoid(ctx, func(rc restate.RunContext) error {
@@ -370,22 +378,45 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		return false, badRequest("model gateway is unavailable", 503)
 	}
 	if w.deps.Hooks != nil {
-		w.phase(ctx, in, "recalling_memory")
-		recall, err := restate.Run(ctx, func(rc restate.RunContext) (string, error) {
+		type recallOutcome struct {
+			Text string
+			Ran  bool
+		}
+		recall, err := restate.Run(ctx, func(rc restate.RunContext) (recallOutcome, error) {
 			events := []agentloop.HookEvent{"before_turn"}
 			if in.StartSession {
 				events = []agentloop.HookEvent{"on_session_start", "before_turn"}
 			}
 			hooks, err := w.deps.loadHooks(rc, in.SubmitRequest)
 			if err != nil {
-				return "", err
+				return recallOutcome{}, err
 			}
-			return w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in, settings.ProfileSlug, settings.SubagentRole), events...)
+			hasHooks := false
+			for _, ev := range events {
+				if len(hooks.HooksForEvent(ev)) > 0 {
+					hasHooks = true
+					break
+				}
+			}
+			if !hasHooks {
+				return recallOutcome{}, nil
+			}
+			if w.deps.Live != nil {
+				_ = w.deps.Live.Publish(rc, agentloop.LiveChunk{
+					ChatID: in.ChatID, TurnID: in.MessageID, Step: 0,
+					Kind: agentloop.LivePhase, Phase: "recalling_memory",
+				})
+			}
+			text, err := w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in, settings.ProfileSlug, settings.SubagentRole), events...)
+			return recallOutcome{Text: text, Ran: true}, err
 		}, restate.WithName("recall-hooks"), restate.WithMaxRetryAttempts(1))
 		if err != nil {
 			return false, err
 		}
-		settings.Sections.RecalledMemory = recall
+		settings.Sections.RecalledMemory = recall.Text
+		if recall.Ran {
+			w.phase(ctx, in, "working")
+		}
 	}
 	var catalog agentloop.ToolCatalog
 	if w.deps.MCP != nil {

@@ -1390,12 +1390,7 @@ func (s *Store) UpsertMemberConnection(
 	return err
 }
 
-type memberConnQuerier interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-func (s *Store) memberConnExecer(conn *pgxpool.Conn) memberConnQuerier {
+func (s *Store) memberConnExecer(conn *pgxpool.Conn) db.Querier {
 	if conn != nil {
 		return conn
 	}
@@ -1481,6 +1476,55 @@ func (s *Store) UpdateMemberConnectionIfUnchangedOnConn(
 		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
 	}
 	return true, nil
+}
+
+// ListConnectedOAuthMemberConnections returns connected OAuth member connections
+// on enabled member-auth integrations whose updated_at is at least olderThan old.
+// Used by the periodic OAuth keep-alive refresher to keep idle rotating grants alive.
+func (s *Store) ListConnectedOAuthMemberConnections(ctx context.Context, olderThan time.Duration) ([]MemberConnectionRow, error) {
+	if s.pool == nil {
+		return nil, nil
+	}
+	ageMS := olderThan.Milliseconds()
+	if ageMS < 0 {
+		ageMS = 0
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT mic.org_id::text, mic.user_id::text, mic.integration_name, mic.status,
+		       COALESCE(mic.account_label, ''), mic.oauth_enc, mic.headers_enc,
+		       COALESCE(mic.last_error, ''), mic.connected_at, mic.updated_at
+		FROM member_integration_connections mic
+		JOIN integrations i
+		  ON i.org_id = mic.org_id
+		 AND i.name = mic.integration_name
+		JOIN users u
+		  ON u.id = mic.user_id
+		 AND u.org_id = mic.org_id
+		WHERE mic.status = 'connected'
+		  AND mic.oauth_enc IS NOT NULL
+		  AND i.enabled = true
+		  AND i.member_auth_enabled = true
+		  AND u.active = true
+		  AND mic.updated_at <= now() - ($1::bigint * interval '1 millisecond')
+		ORDER BY mic.updated_at ASC
+	`, ageMS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MemberConnectionRow
+	for rows.Next() {
+		var r MemberConnectionRow
+		if err := rows.Scan(
+			&r.OrgID, &r.UserID, &r.IntegrationName, &r.Status,
+			&r.AccountLabel, &r.OAuthEnc, &r.HeadersEnc,
+			&r.LastError, &r.ConnectedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // DeleteMemberConnection disconnects a Member's personal account for an Integration

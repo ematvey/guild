@@ -4,7 +4,14 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RenderBlock } from "../lib/thread-reducer";
-import { LivePhaseRow, START_WAIT_DELAY_MS, WorkedForBlock, workPhaseLabel } from "./worked-for-block";
+import {
+  LivePhaseRow,
+  START_WAIT_DELAY_MS,
+  WorkedForBlock,
+  groupTranscriptEntries,
+  viewEntries,
+  workPhaseLabel,
+} from "./worked-for-block";
 
 const tool = (n: number, start: string, end: string): RenderBlock => ({
   kind: "tool",
@@ -68,5 +75,31 @@ describe("workPhaseLabel and LivePhaseRow", () => {
     expect(workPhaseLabel("working", false, startMs + 7000, startIso)).toBe("Agent is working 7s");
     expect(workPhaseLabel("starting", true, startMs + 500, startIso)).toBe("Agent is stopping");
     expect(workPhaseLabel(null, false, startMs + 10000, startIso)).toBeNull();
+  });
+});
+
+describe("groupTranscriptEntries", () => {
+  it("groups contiguous agent work runs and prose into one turn, while separating user and posted entries", () => {
+    const blocks: RenderBlock[] = [
+      { kind: "user", text: "hi", key: "u1", ts: "2026-10-15T12:00:00.000Z" },
+      tool(1, "2026-10-15T12:00:01.000Z", "2026-10-15T12:00:02.000Z"),
+      { kind: "text", text: "step 1", key: "m1", ts: "2026-10-15T12:00:03.000Z" },
+      tool(2, "2026-10-15T12:00:04.000Z", "2026-10-15T12:00:05.000Z"),
+      { kind: "text", text: "step 2", key: "m2", ts: "2026-10-15T12:00:06.000Z" },
+    ];
+    const groups = groupTranscriptEntries(viewEntries(blocks, true), true);
+    expect(groups.map((g) => g.kind)).toEqual(["item", "agent_turn"]);
+    expect(groups[1]?.kind === "agent_turn" ? groups[1].entries.length : 0).toBe(4);
+    expect(groups[1]?.kind === "agent_turn" ? groups[1].active : false).toBe(true);
+  });
+
+  it("puts each posted delivery message in its own agent_turn group", () => {
+    const blocks: RenderBlock[] = [
+      { kind: "text", text: "digest 1", key: "p1", ts: "2026-10-15T12:00:00.000Z", posted: true },
+      { kind: "text", text: "digest 2", key: "p2", ts: "2026-10-15T13:00:00.000Z", posted: true },
+    ];
+    const groups = groupTranscriptEntries(viewEntries(blocks, false), false);
+    expect(groups.map((g) => g.kind)).toEqual(["agent_turn", "agent_turn"]);
+    expect(groups.every((g) => g.kind === "agent_turn" && !g.active)).toBe(true);
   });
 });
