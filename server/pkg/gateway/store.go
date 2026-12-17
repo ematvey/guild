@@ -1497,10 +1497,14 @@ func (s *Store) ListConnectedOAuthMemberConnections(ctx context.Context, olderTh
 		JOIN integrations i
 		  ON i.org_id = mic.org_id
 		 AND i.name = mic.integration_name
+		JOIN users u
+		  ON u.id = mic.user_id
+		 AND u.org_id = mic.org_id
 		WHERE mic.status = 'connected'
 		  AND mic.oauth_enc IS NOT NULL
 		  AND i.enabled = true
 		  AND i.member_auth_enabled = true
+		  AND u.active = true
 		  AND mic.updated_at <= now() - ($1::bigint * interval '1 millisecond')
 		ORDER BY mic.updated_at ASC
 	`, ageMS)

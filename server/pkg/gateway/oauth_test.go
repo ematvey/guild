@@ -1550,4 +1550,21 @@ func TestOAuthKeepAliveRefreshesStaleAndSkipsFresh(t *testing.T) {
 	if refreshed2 != 0 || failed2 != 0 || refreshCalls.Load() != 1 {
 		t.Fatalf("second keep-alive pass should skip fresh row: refreshed=%d failed=%d calls=%d", refreshed2, failed2, refreshCalls.Load())
 	}
+
+	// Deactivating the user must stop keep-alive from refreshing their grant even when stale.
+	if _, err := store.Pool().Exec(ctx,
+		`UPDATE users SET active = false WHERE id = $1::uuid`, userID,
+	); err != nil {
+		t.Fatalf("deactivate user: %v", err)
+	}
+	if _, err := store.Pool().Exec(ctx,
+		`UPDATE member_integration_connections SET updated_at = now() - interval '5 hours' WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = 'keepalive-app'`,
+		orgID, userID,
+	); err != nil {
+		t.Fatalf("backdate updated_at for inactive user: %v", err)
+	}
+	refreshed3, failed3 := mgr.KeepAlivePass(ctx, 4*time.Hour)
+	if refreshed3 != 0 || failed3 != 0 || refreshCalls.Load() != 1 {
+		t.Fatalf("keep-alive must skip inactive users: refreshed=%d failed=%d calls=%d", refreshed3, failed3, refreshCalls.Load())
+	}
 }
