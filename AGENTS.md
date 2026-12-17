@@ -76,8 +76,15 @@ only what the repo cannot tell you.
   production. Before opening traffic, verify `/api/v1/health` and
   `/api/v1/updates/latest.json` report that version, commit, and four platforms.
   A `204` response is a missing release and blocks production deployment.
-- **Title stable release PRs `Release X.Y.Z`.** Use the intended stable
-  version. The master release workflow reads and validates the merged PR title.
+- **Promote stable releases from a dedicated `release/X.Y.Z` branch titled
+  `Release X.Y.Z`.** Always cut `release/X.Y.Z` in its own worktree from the
+  exact intended cutoff commit on `origin/develop` — never open a release PR
+  directly from `develop` to `master`. Isolating `release/X.Y.Z` prevents
+  concurrent merges to `develop` from entering the release while checks and
+  review run. If a release fix is needed, land it via a PR to `develop` and
+  bring only that fix into `release/X.Y.Z` without pulling newer unrelated
+  `develop` commits. The master release workflow reads and validates the merged
+  PR title `Release X.Y.Z` (`docs/clients.md` §4).
 - **Committed versions change only in the master release workflow.**
   `scripts/bump-version.sh` updates the synchronized product version on `master`.
   Branch/local builds use `scripts/release.mjs preview` to stamp a temporary
