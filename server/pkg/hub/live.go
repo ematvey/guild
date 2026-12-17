@@ -4,15 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/crypto"
 )
 
 // MaxSocketsPerUser caps simultaneous open WebSockets per Member.
 const MaxSocketsPerUser = 32
+
+const (
+	machinePresenceTTL             = 45 * time.Second
+	machinePresenceRefreshInterval = 15 * time.Second
+	machineBusFlushTimeout         = 250 * time.Millisecond
+)
 
 var (
 	ErrMachineOffline  = errors.New("machine offline")
@@ -34,6 +45,71 @@ type ToolResultPayload struct {
 	IsError   bool
 	Meta      json.RawMessage
 	Images    []string
+}
+
+// ToolDispatchRPCRequest is the Core NATS request-reply payload for cross-pod paired-Machine tool dispatch.
+type ToolDispatchRPCRequest struct {
+	OrgID     string `json:"org_id"`
+	UserID    string `json:"user_id,omitempty"`
+	ChatID    string `json:"chat_id"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Workdir   string `json:"workdir,omitempty"`
+	TimeoutMs int    `json:"timeout_ms,omitempty"`
+}
+
+// ToolDispatchRPCResponse is the Core NATS response payload for cross-pod paired-Machine tool dispatch.
+type ToolDispatchRPCResponse struct {
+	OK        bool            `json:"ok"`
+	Content   string          `json:"content,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	ErrorCode string          `json:"error_code,omitempty"`
+	Meta      json.RawMessage `json:"meta,omitempty"`
+	Images    []string        `json:"images,omitempty"`
+}
+
+// ToolCancelRPCMessage is the Core NATS payload for cross-pod paired-Machine tool cancellation.
+type ToolCancelRPCMessage struct {
+	OrgID     string `json:"org_id"`
+	CommandID string `json:"command_id"`
+}
+
+type machineRequestRPC struct {
+	OrgID     string          `json:"org_id"`
+	UserID    string          `json:"user_id,omitempty"`
+	Op        string          `json:"op"`
+	Payload   json.RawMessage `json:"payload"`
+	TimeoutMs int             `json:"timeout_ms,omitempty"`
+}
+
+type machineResponseRPC struct {
+	OK        bool            `json:"ok"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	ErrorCode string          `json:"error_code,omitempty"`
+}
+
+type machinePresenceMsg struct {
+	MachineID string `json:"machine_id"`
+	OrgID     string `json:"org_id"`
+	UserID    string `json:"user_id"`
+	Label     string `json:"label,omitempty"`
+	PodID     string `json:"pod_id"`
+	Online    bool   `json:"online"`
+}
+
+type machineDisplaceMsg struct {
+	ExcludePodID string `json:"exclude_pod_id"`
+}
+
+type remoteMachineEntry struct {
+	PodID     string
+	OrgID     string
+	UserID    string
+	Label     string
+	ExpiresAt time.Time
 }
 
 // MachineConnectMeta carries paired-Machine metadata provided during WebSocket upgrade.
@@ -72,8 +148,9 @@ type LiveMember struct {
 	Label   string
 	Surface string
 
-	userMu sync.RWMutex
-	user   *auth.User
+	userMu          sync.RWMutex
+	user            *auth.User
+	workspaceSynced atomic.Bool
 }
 
 // SetUser updates the live authenticated user snapshot associated with this connection.
@@ -142,16 +219,46 @@ type machineRespOutcome struct {
 	dropped bool
 }
 
+type pendingToolDispatch struct {
+	connID string
+	orgID  string
+	ch     chan toolDispatchOutcome
+}
+
+type toolDispatchOutcome struct {
+	res     ToolResultPayload
+	dropped bool
+}
+
 // LiveHub tracks active Member sockets and singleton paired-Machine sockets.
 type LiveHub struct {
-	mu              sync.RWMutex
-	members         map[string]map[string]*LiveMember // userID -> connID -> member
-	machines        map[string]*machineSlot           // machineID -> slot
-	machineRequests map[string]*pendingMachineReq     // requestID -> waiter
+	liveApplyMu           [32]sync.Mutex
+	liveHash              maphash.Seed
+	liveBuffers           map[string]liveBuffer
+	clearedWatermarks     map[string]chatLiveWatermark
+	clearedWatermarkSeq   uint64
+	liveSubscribers       map[string]map[chan agentloop.LiveChunk]struct{}
+	chatLiveSubs          map[string]*chatLiveSub
+	memberViews           map[string]string
+	mu                    sync.RWMutex
+	members               map[string]map[string]*LiveMember // userID -> connID -> member
+	machines              map[string]*machineSlot           // machineID -> slot
+	remoteMachines        map[string]remoteMachineEntry     // machineID -> remote pod entry
+	machineSubs           map[string][]*nats.Subscription   // machineID -> per-machine NATS RPC subs
+	machineRequests       map[string]*pendingMachineReq     // requestID -> waiter
+	pendingToolDispatches map[string]*pendingToolDispatch   // callID -> waiter (fallback when OnRemoteToolDispatch is nil)
+
+	bus             *bus.Bus
+	presenceSub     *nats.Subscription
+	presenceSyncSub *nats.Subscription
+	unsubReconnect  func()
+	busStop         chan struct{}
+	busDone         chan struct{}
 
 	OnMachineStatus       func(machineID, userID, orgID string, online bool)
 	OnMachineDisconnected func(machineID, connID string)
 	OnToolResult          func(res ToolResultPayload)
+	OnRemoteToolDispatch  func(ctx context.Context, machineID string, req ToolDispatchRPCRequest) ToolDispatchRPCResponse
 	OnLiveResetCallback   func(ctx context.Context, chatID string)
 	CanViewChat           func(ctx context.Context, orgID, userID, role, chatID string) bool
 	ChatOwnerLookup       func(ctx context.Context, chatID string) (orgID, ownerUserID string, ok bool)
@@ -160,18 +267,521 @@ type LiveHub struct {
 // NewLiveHub creates a LiveHub.
 func NewLiveHub() *LiveHub {
 	return &LiveHub{
-		members:         make(map[string]map[string]*LiveMember),
-		machines:        make(map[string]*machineSlot),
-		machineRequests: make(map[string]*pendingMachineReq),
+		liveHash:              maphash.MakeSeed(),
+		liveBuffers:           make(map[string]liveBuffer),
+		clearedWatermarks:     make(map[string]chatLiveWatermark),
+		liveSubscribers:       make(map[string]map[chan agentloop.LiveChunk]struct{}),
+		chatLiveSubs:          make(map[string]*chatLiveSub),
+		memberViews:           make(map[string]string),
+		members:               make(map[string]map[string]*LiveMember),
+		machines:              make(map[string]*machineSlot),
+		remoteMachines:        make(map[string]remoteMachineEntry),
+		machineSubs:           make(map[string][]*nats.Subscription),
+		machineRequests:       make(map[string]*pendingMachineReq),
+		pendingToolDispatches: make(map[string]*pendingToolDispatch),
 	}
+}
+
+// Bus returns the attached Core NATS bus, or nil if running in single-process mode without NATS.
+func (h *LiveHub) Bus() *bus.Bus {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.bus
+}
+
+// AttachBus wires Core NATS live streaming, cross-pod paired-Machine presence,
+// displacement, and RPC subscriptions onto h.
+func (h *LiveHub) AttachBus(b *bus.Bus) {
+	if h == nil {
+		return
+	}
+	h.detachBus()
+	if b == nil {
+		return
+	}
+
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+
+	presSub, _ := b.Subscribe(bus.MachinePresenceSubject, func(msg *nats.Msg) {
+		h.handleMachinePresence(b, msg)
+	})
+	syncSub, _ := b.Subscribe(bus.MachinePresenceSyncSubject, func(_ *nats.Msg) {
+		h.publishLocalMachinePresence(b)
+	})
+	unsubReconn := b.OnReconnect(func() {
+		h.publishLocalMachinePresence(b)
+		_ = b.Publish(bus.MachinePresenceSyncSubject, nil)
+		h.invalidateLiveBuffersOnReconnect()
+	})
+
+	h.mu.Lock()
+	h.bus = b
+	h.presenceSub = presSub
+	h.presenceSyncSub = syncSub
+	h.unsubReconnect = unsubReconn
+	h.busStop = stopCh
+	h.busDone = doneCh
+
+	var watchedChats []string
+	for chatID, entry := range h.chatLiveSubs {
+		if entry.viewers > 0 && entry.sub == nil {
+			watchedChats = append(watchedChats, chatID)
+		}
+	}
+	var localMachines []string
+	for machineID := range h.machines {
+		localMachines = append(localMachines, machineID)
+	}
+	h.mu.Unlock()
+
+	for _, chatID := range watchedChats {
+		h.ensureChatLiveSub(chatID)
+	}
+	for _, machineID := range localMachines {
+		h.ensureMachineRPCSubs(b, machineID)
+	}
+	h.publishLocalMachinePresence(b)
+	_ = b.Publish(bus.MachinePresenceSyncSubject, nil)
+	flushCtx, cancel := context.WithTimeout(context.Background(), machineBusFlushTimeout)
+	_ = b.Flush(flushCtx)
+	cancel()
+
+	go h.presenceLoop(b, stopCh, doneCh)
+}
+
+// Close detaches any Core NATS subscriptions and stops background presence goroutines.
+// Close is idempotent.
+func (h *LiveHub) Close() {
+	if h == nil {
+		return
+	}
+	h.detachBus()
+}
+
+func (h *LiveHub) detachBus() {
+	h.mu.Lock()
+	stopCh := h.busStop
+	doneCh := h.busDone
+	presSub := h.presenceSub
+	syncSub := h.presenceSyncSub
+	unsubReconn := h.unsubReconnect
+	h.bus = nil
+	h.busStop = nil
+	h.busDone = nil
+	h.presenceSub = nil
+	h.presenceSyncSub = nil
+	h.unsubReconnect = nil
+
+	var toUnsub []*nats.Subscription
+	if presSub != nil {
+		toUnsub = append(toUnsub, presSub)
+	}
+	if syncSub != nil {
+		toUnsub = append(toUnsub, syncSub)
+	}
+	for id, subs := range h.machineSubs {
+		toUnsub = append(toUnsub, subs...)
+		delete(h.machineSubs, id)
+	}
+	for _, entry := range h.chatLiveSubs {
+		if entry.sub != nil {
+			toUnsub = append(toUnsub, entry.sub)
+			entry.sub = nil
+		}
+	}
+	h.mu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if doneCh != nil {
+		<-doneCh
+	}
+	if unsubReconn != nil {
+		unsubReconn()
+	}
+	unsubscribeAll(toUnsub)
+}
+
+func (h *LiveHub) presenceLoop(b *bus.Bus, stopCh, doneCh chan struct{}) {
+	defer close(doneCh)
+	ticker := time.NewTicker(machinePresenceRefreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			h.publishLocalMachinePresence(b)
+			h.pruneExpiredRemoteMachines(time.Now())
+		}
+	}
+}
+
+func (h *LiveHub) publishLocalMachinePresence(b *bus.Bus) {
+	if b == nil {
+		return
+	}
+	h.mu.RLock()
+	msgs := make([]machinePresenceMsg, 0, len(h.machines))
+	for machineID, slot := range h.machines {
+		msgs = append(msgs, machinePresenceMsg{
+			MachineID: machineID,
+			OrgID:     slot.holder.OrgID,
+			UserID:    slot.holder.UserID,
+			Label:     slot.holder.Label,
+			PodID:     b.PodID(),
+			Online:    true,
+		})
+	}
+	h.mu.RUnlock()
+
+	for _, msg := range msgs {
+		if raw, err := json.Marshal(msg); err == nil {
+			_ = b.Publish(bus.MachinePresenceSubject, raw)
+		}
+	}
+}
+
+func (h *LiveHub) pruneExpiredRemoteMachines(now time.Time) {
+	type expiredMachine struct {
+		machineID string
+		userID    string
+		orgID     string
+	}
+	var expired []expiredMachine
+
+	h.mu.Lock()
+	for machineID, entry := range h.remoteMachines {
+		if !now.Before(entry.ExpiresAt) {
+			delete(h.remoteMachines, machineID)
+			if h.machines[machineID] == nil {
+				expired = append(expired, expiredMachine{
+					machineID: machineID,
+					userID:    entry.UserID,
+					orgID:     entry.OrgID,
+				})
+			}
+		}
+	}
+	cb := h.OnMachineStatus
+	h.mu.Unlock()
+
+	if cb != nil {
+		for _, item := range expired {
+			cb(item.machineID, item.userID, item.orgID, false)
+		}
+	}
+}
+
+func (h *LiveHub) handleMachinePresence(b *bus.Bus, msg *nats.Msg) {
+	var p machinePresenceMsg
+	if json.Unmarshal(msg.Data, &p) != nil || p.MachineID == "" || p.PodID == "" || p.PodID == b.PodID() {
+		return
+	}
+	now := time.Now()
+	var (
+		fireOnline  bool
+		fireOffline bool
+		offUserID   string
+		offOrgID    string
+	)
+
+	h.mu.Lock()
+	isLocal := h.machines[p.MachineID] != nil
+	if p.Online {
+		wasOnline := isLocal || h.isRemoteOnlineLocked(p.MachineID, now)
+		h.remoteMachines[p.MachineID] = remoteMachineEntry{
+			PodID:     p.PodID,
+			OrgID:     p.OrgID,
+			UserID:    p.UserID,
+			Label:     p.Label,
+			ExpiresAt: now.Add(machinePresenceTTL),
+		}
+		fireOnline = !wasOnline
+	} else {
+		if entry, ok := h.remoteMachines[p.MachineID]; ok && entry.PodID == p.PodID {
+			delete(h.remoteMachines, p.MachineID)
+			if !isLocal && now.Before(entry.ExpiresAt) {
+				fireOffline = true
+				offUserID = entry.UserID
+				offOrgID = entry.OrgID
+			}
+		}
+	}
+	cb := h.OnMachineStatus
+	h.mu.Unlock()
+
+	if cb != nil {
+		if fireOnline {
+			cb(p.MachineID, p.UserID, p.OrgID, true)
+		} else if fireOffline {
+			cb(p.MachineID, offUserID, offOrgID, false)
+		}
+	}
+}
+
+func (h *LiveHub) isRemoteOnlineLocked(machineID string, now time.Time) bool {
+	entry, ok := h.remoteMachines[machineID]
+	return ok && now.Before(entry.ExpiresAt)
+}
+
+func (h *LiveHub) ensureMachineRPCSubs(b *bus.Bus, machineID string) {
+	if b == nil || machineID == "" {
+		return
+	}
+	h.mu.RLock()
+	need := h.bus == b && h.machines[machineID] != nil && len(h.machineSubs[machineID]) == 0
+	h.mu.RUnlock()
+	if !need {
+		return
+	}
+
+	var subs []*nats.Subscription
+	cleanup := func() {
+		unsubscribeAll(subs)
+	}
+
+	subDisplace, err := b.Subscribe(bus.MachineDisplaceSubject(machineID), func(msg *nats.Msg) {
+		var d machineDisplaceMsg
+		if len(msg.Data) > 0 && json.Unmarshal(msg.Data, &d) == nil && d.ExcludePodID == b.PodID() {
+			return
+		}
+		h.displaceMachineLocal(machineID)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subDisplace)
+
+	subDispatch, err := b.Subscribe(bus.MachineDispatchSubject(machineID), func(msg *nats.Msg) {
+		go h.handleRemoteToolDispatchMsg(machineID, msg)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subDispatch)
+
+	subCancel, err := b.Subscribe(bus.MachineCancelSubject(machineID), func(msg *nats.Msg) {
+		var c ToolCancelRPCMessage
+		if json.Unmarshal(msg.Data, &c) != nil || c.CommandID == "" {
+			return
+		}
+		h.sendToolCancelAnyConn(machineID, c.OrgID, c.CommandID)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subCancel)
+
+	subReq, err := b.Subscribe(bus.MachineRequestSubject(machineID), func(msg *nats.Msg) {
+		go h.handleRemoteMachineRequestMsg(machineID, msg)
+	})
+	if err != nil {
+		cleanup()
+		return
+	}
+	subs = append(subs, subReq)
+
+	h.mu.Lock()
+	if h.bus != b || h.machines[machineID] == nil || len(h.machineSubs[machineID]) > 0 {
+		h.mu.Unlock()
+		cleanup()
+		return
+	}
+	h.machineSubs[machineID] = subs
+	h.mu.Unlock()
+}
+
+func (h *LiveHub) handleRemoteToolDispatchMsg(machineID string, msg *nats.Msg) {
+	if msg.Reply == "" {
+		return
+	}
+	var req ToolDispatchRPCRequest
+	if err := json.Unmarshal(msg.Data, &req); err != nil {
+		raw, _ := json.Marshal(ToolDispatchRPCResponse{OK: false, IsError: true, Error: "invalid dispatch request"})
+		_ = msg.Respond(raw)
+		return
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// Verify ownership on the local slot before dispatching.
+	h.mu.RLock()
+	slot := h.machines[machineID]
+	handler := h.OnRemoteToolDispatch
+	if slot == nil || slot.holder.OrgID != req.OrgID {
+		h.mu.RUnlock()
+		raw, _ := json.Marshal(ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrMachineOffline.Error(), ErrorCode: "offline"})
+		_ = msg.Respond(raw)
+		return
+	}
+	if req.UserID != "" && slot.holder.UserID != req.UserID {
+		h.mu.RUnlock()
+		raw, _ := json.Marshal(ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrForeignOwner.Error(), ErrorCode: "foreign_owner"})
+		_ = msg.Respond(raw)
+		return
+	}
+	h.mu.RUnlock()
+
+	var resp ToolDispatchRPCResponse
+	if handler != nil {
+		resp = handler(ctx, machineID, req)
+	} else {
+		resp = h.dispatchToolLocalDirect(ctx, machineID, req, timeout)
+	}
+	raw, _ := json.Marshal(resp)
+	_ = msg.Respond(raw)
+}
+
+func (h *LiveHub) dispatchToolLocalDirect(ctx context.Context, machineID string, req ToolDispatchRPCRequest, timeout time.Duration) ToolDispatchRPCResponse {
+	callID := req.CallID
+	if callID == "" {
+		callID = crypto.UUIDv7()
+	}
+	chatID := req.ChatID
+	if !crypto.IsUUID(chatID) {
+		chatID = crypto.UUIDv7()
+	}
+	ch := make(chan toolDispatchOutcome, 1)
+
+	h.mu.Lock()
+	slot := h.machines[machineID]
+	if slot == nil || slot.holder.OrgID != req.OrgID {
+		h.mu.Unlock()
+		return ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrMachineOffline.Error(), ErrorCode: "offline"}
+	}
+	if req.UserID != "" && slot.holder.UserID != req.UserID {
+		h.mu.Unlock()
+		return ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrForeignOwner.Error(), ErrorCode: "foreign_owner"}
+	}
+	holder := slot.holder
+	h.pendingToolDispatches[callID] = &pendingToolDispatch{
+		connID: holder.ConnID,
+		orgID:  req.OrgID,
+		ch:     ch,
+	}
+	h.mu.Unlock()
+
+	defer func() {
+		h.mu.Lock()
+		delete(h.pendingToolDispatches, callID)
+		h.mu.Unlock()
+	}()
+
+	if !holder.Sink.Send(ServerFrame{
+		Type:      "tool_dispatch",
+		ChatID:    chatID,
+		CallID:    callID,
+		Name:      req.Name,
+		Arguments: req.Arguments,
+		Workdir:   req.Workdir,
+	}) {
+		return ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrMachineOffline.Error(), ErrorCode: "offline"}
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case out := <-ch:
+		if out.dropped {
+			return ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrMachineOffline.Error(), ErrorCode: "offline"}
+		}
+		return ToolDispatchRPCResponse{
+			OK:      !out.res.IsError,
+			Content: out.res.Content,
+			IsError: out.res.IsError,
+			Meta:    out.res.Meta,
+			Images:  out.res.Images,
+		}
+	case <-timer.C:
+		h.SendToolCancel(machineID, req.OrgID, holder.ConnID, callID)
+		return ToolDispatchRPCResponse{OK: false, IsError: true, Error: ErrMachineTimeout.Error(), ErrorCode: "timeout"}
+	case <-ctx.Done():
+		h.SendToolCancel(machineID, req.OrgID, holder.ConnID, callID)
+		return ToolDispatchRPCResponse{OK: false, IsError: true, Error: ctx.Err().Error(), ErrorCode: "timeout"}
+	}
+}
+
+func (h *LiveHub) resolveLocalToolDispatch(res ToolResultPayload) bool {
+	h.mu.Lock()
+	pending := h.pendingToolDispatches[res.CallID]
+	if pending == nil || pending.connID != res.ConnID || pending.orgID != res.OrgID {
+		h.mu.Unlock()
+		return false
+	}
+	delete(h.pendingToolDispatches, res.CallID)
+	h.mu.Unlock()
+
+	select {
+	case pending.ch <- toolDispatchOutcome{res: res}:
+	default:
+	}
+	return true
+}
+
+func (h *LiveHub) handleRemoteMachineRequestMsg(machineID string, msg *nats.Msg) {
+	if msg.Reply == "" {
+		return
+	}
+	var req machineRequestRPC
+	if err := json.Unmarshal(msg.Data, &req); err != nil {
+		raw, _ := json.Marshal(machineResponseRPC{OK: false, Error: "invalid machine request"})
+		_ = msg.Respond(raw)
+		return
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var payload any
+	if len(req.Payload) > 0 && string(req.Payload) != "null" {
+		payload = req.Payload
+	}
+	resPayload, err := h.machineRequestLocal(ctx, machineID, req.OrgID, req.UserID, req.Op, payload, timeout)
+	var resp machineResponseRPC
+	if err != nil {
+		resp.OK = false
+		resp.Error = err.Error()
+		switch {
+		case errors.Is(err, ErrMachineOffline):
+			resp.ErrorCode = "offline"
+		case errors.Is(err, ErrMachineTimeout):
+			resp.ErrorCode = "timeout"
+		case errors.Is(err, ErrForeignOwner):
+			resp.ErrorCode = "foreign_owner"
+		case errors.Is(err, ErrMachineRejected):
+			resp.ErrorCode = "rejected"
+		}
+	} else {
+		resp.OK = true
+		resp.Payload = resPayload
+	}
+	raw, _ := json.Marshal(resp)
+	_ = msg.Respond(raw)
 }
 
 // RegisterMember registers a browser/client Member WebSocket, enforcing MaxSocketsPerUser.
 func (h *LiveHub) RegisterMember(m *LiveMember) bool {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	perUser := h.members[m.UserID]
 	if _, exists := perUser[m.ConnID]; !exists && h.socketCountLocked(m.UserID) >= MaxSocketsPerUser {
+		h.mu.Unlock()
 		return false
 	}
 	if perUser == nil {
@@ -179,17 +789,104 @@ func (h *LiveHub) RegisterMember(m *LiveMember) bool {
 		h.members[m.UserID] = perUser
 	}
 	perUser[m.ConnID] = m
+
+	var curView string
+	if m.Sink != nil {
+		if v, set := m.Sink.CurrentView(); set {
+			curView = v
+		}
+		connID := m.ConnID
+		sink := m.Sink
+		sink.SetOnViewChange(func() {
+			h.syncMemberView(connID, sink)
+		})
+	}
+	prevView, existed := h.memberViews[m.ConnID]
+	h.memberViews[m.ConnID] = curView
+	var unsub *nats.Subscription
+	var needSub bool
+	if !existed {
+		needSub = h.addChatViewerLocked(curView)
+	} else if prevView != curView {
+		unsub = h.removeChatViewerLocked(prevView)
+		needSub = h.addChatViewerLocked(curView)
+	}
+	h.mu.Unlock()
+
+	if unsub != nil {
+		_ = unsub.Unsubscribe()
+	}
+	if needSub {
+		h.ensureChatLiveSub(curView)
+	}
 	return true
 }
 
 // UnregisterMember removes a Member WebSocket.
 func (h *LiveHub) UnregisterMember(userID, connID string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	var m *LiveMember
 	if perUser := h.members[userID]; perUser != nil {
+		m = perUser[connID]
 		delete(perUser, connID)
 		if len(perUser) == 0 {
 			delete(h.members, userID)
+		}
+	}
+	if m != nil && m.Sink != nil {
+		m.Sink.SetOnViewChange(nil)
+	}
+	var unsub *nats.Subscription
+	if prevView, ok := h.memberViews[connID]; ok {
+		delete(h.memberViews, connID)
+		unsub = h.removeChatViewerLocked(prevView)
+	}
+	h.mu.Unlock()
+
+	if unsub != nil {
+		_ = unsub.Unsubscribe()
+	}
+}
+
+func (h *LiveHub) drainPendingConnLocked(connID string) ([]*pendingMachineReq, []*pendingToolDispatch) {
+	var dropped []*pendingMachineReq
+	for reqID, pending := range h.machineRequests {
+		if pending.connID == connID {
+			delete(h.machineRequests, reqID)
+			dropped = append(dropped, pending)
+		}
+	}
+	var droppedTools []*pendingToolDispatch
+	for callID, pending := range h.pendingToolDispatches {
+		if pending.connID == connID {
+			delete(h.pendingToolDispatches, callID)
+			droppedTools = append(droppedTools, pending)
+		}
+	}
+	return dropped, droppedTools
+}
+
+func drainSubscriptions(subs []*nats.Subscription) {
+	for _, sub := range subs {
+		if sub != nil {
+			if err := sub.Drain(); err != nil {
+				_ = sub.Unsubscribe()
+			}
+		}
+	}
+}
+
+func failDroppedPending(dropped []*pendingMachineReq, droppedTools []*pendingToolDispatch) {
+	for _, p := range dropped {
+		select {
+		case p.ch <- machineRespOutcome{dropped: true}:
+		default:
+		}
+	}
+	for _, p := range droppedTools {
+		select {
+		case p.ch <- toolDispatchOutcome{dropped: true}:
+		default:
 		}
 	}
 }
@@ -200,7 +897,11 @@ func (h *LiveHub) UnregisterMember(userID, connID string) {
 // A connection by a different user is rejected with ErrForeignOwner.
 func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (displaced bool, err error) {
 	var oldSlot *machineSlot
+	var dropped []*pendingMachineReq
+	var droppedTools []*pendingToolDispatch
 	var notifyOnline bool
+	var b *bus.Bus
+	var cb func(machineID, userID, orgID string, online bool)
 
 	h.mu.Lock()
 	existing := h.machines[machineID]
@@ -217,17 +918,44 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 		h.mu.Unlock()
 		return false, ErrSocketCap
 	}
+	wasRemoteOnline := h.isRemoteOnlineLocked(machineID, time.Now())
+	delete(h.remoteMachines, machineID)
 	oldSlot = existing
+	if oldSlot != nil {
+		dropped, droppedTools = h.drainPendingConnLocked(oldSlot.holder.ConnID)
+	}
 	h.machines[machineID] = &machineSlot{holder: m, instance: instance}
-	notifyOnline = !replacing
+	notifyOnline = !replacing && !wasRemoteOnline
+	b = h.bus
+	cb = h.OnMachineStatus
 	h.mu.Unlock()
 
 	if oldSlot != nil {
+		failDroppedPending(dropped, droppedTools)
 		oldSlot.holder.Sink.Displace()
 		displaced = true
 	}
-	if notifyOnline && h.OnMachineStatus != nil {
-		h.OnMachineStatus(machineID, m.UserID, m.OrgID, true)
+	if b != nil {
+		h.ensureMachineRPCSubs(b, machineID)
+		if raw, err := json.Marshal(machineDisplaceMsg{ExcludePodID: b.PodID()}); err == nil {
+			_ = b.Publish(bus.MachineDisplaceSubject(machineID), raw)
+		}
+		if raw, err := json.Marshal(machinePresenceMsg{
+			MachineID: machineID,
+			OrgID:     m.OrgID,
+			UserID:    m.UserID,
+			Label:     m.Label,
+			PodID:     b.PodID(),
+			Online:    true,
+		}); err == nil {
+			_ = b.Publish(bus.MachinePresenceSubject, raw)
+		}
+		flushCtx, cancel := context.WithTimeout(context.Background(), machineBusFlushTimeout)
+		_ = b.Flush(flushCtx)
+		cancel()
+	}
+	if notifyOnline && cb != nil {
+		cb(machineID, m.UserID, m.OrgID, true)
 	}
 	return displaced, nil
 }
@@ -236,37 +964,53 @@ func (h *LiveHub) RegisterMachine(m *LiveMember, machineID, instance string) (di
 // and emitting offline status if it still held the slot.
 func (h *LiveHub) UnregisterMachine(machineID, connID string) {
 	var dropped []*pendingMachineReq
+	var droppedTools []*pendingToolDispatch
 	var wentOffline *LiveMember
+	var subs []*nats.Subscription
+	var stillRemote bool
+	var b *bus.Bus
+	var onStatus func(machineID, userID, orgID string, online bool)
+	var onDisc func(machineID, connID string)
 
 	h.mu.Lock()
-	for reqID, pending := range h.machineRequests {
-		if pending.connID == connID {
-			delete(h.machineRequests, reqID)
-			dropped = append(dropped, pending)
-		}
-	}
+	dropped, droppedTools = h.drainPendingConnLocked(connID)
 	if slot := h.machines[machineID]; slot != nil && slot.holder.ConnID == connID {
 		delete(h.machines, machineID)
 		wentOffline = slot.holder
+		subs = h.machineSubs[machineID]
+		delete(h.machineSubs, machineID)
+		stillRemote = h.isRemoteOnlineLocked(machineID, time.Now())
 	}
+	b = h.bus
+	onStatus = h.OnMachineStatus
+	onDisc = h.OnMachineDisconnected
 	h.mu.Unlock()
 
-	for _, p := range dropped {
-		select {
-		case p.ch <- machineRespOutcome{dropped: true}:
-		default:
+	drainSubscriptions(subs)
+	failDroppedPending(dropped, droppedTools)
+	if wentOffline != nil {
+		if b != nil {
+			if raw, err := json.Marshal(machinePresenceMsg{
+				MachineID: machineID,
+				OrgID:     wentOffline.OrgID,
+				UserID:    wentOffline.UserID,
+				Label:     wentOffline.Label,
+				PodID:     b.PodID(),
+				Online:    false,
+			}); err == nil {
+				_ = b.Publish(bus.MachinePresenceSubject, raw)
+			}
+		}
+		if !stillRemote && onStatus != nil {
+			onStatus(machineID, wentOffline.UserID, wentOffline.OrgID, false)
 		}
 	}
-	if wentOffline != nil && h.OnMachineStatus != nil {
-		h.OnMachineStatus(machineID, wentOffline.UserID, wentOffline.OrgID, false)
-	}
-	if h.OnMachineDisconnected != nil {
-		h.OnMachineDisconnected(machineID, connID)
+	if onDisc != nil {
+		onDisc(machineID, connID)
 	}
 }
 
-// DisplaceMachine forcibly evicts a live Machine slot (e.g., on deauthorization or re-pair adoption).
-func (h *LiveHub) DisplaceMachine(machineID string) bool {
+func (h *LiveHub) displaceMachineLocal(machineID string) bool {
 	h.mu.Lock()
 	slot := h.machines[machineID]
 	if slot == nil {
@@ -274,43 +1018,115 @@ func (h *LiveHub) DisplaceMachine(machineID string) bool {
 		return false
 	}
 	delete(h.machines, machineID)
+	dropped, droppedTools := h.drainPendingConnLocked(slot.holder.ConnID)
+	subs := h.machineSubs[machineID]
+	delete(h.machineSubs, machineID)
+	stillRemote := h.isRemoteOnlineLocked(machineID, time.Now())
+	b := h.bus
+	onStatus := h.OnMachineStatus
 	h.mu.Unlock()
 
+	drainSubscriptions(subs)
+	failDroppedPending(dropped, droppedTools)
 	slot.holder.Sink.Displace()
-	if h.OnMachineStatus != nil {
-		h.OnMachineStatus(machineID, slot.holder.UserID, slot.holder.OrgID, false)
+	if b != nil {
+		if raw, err := json.Marshal(machinePresenceMsg{
+			MachineID: machineID,
+			OrgID:     slot.holder.OrgID,
+			UserID:    slot.holder.UserID,
+			Label:     slot.holder.Label,
+			PodID:     b.PodID(),
+			Online:    false,
+		}); err == nil {
+			_ = b.Publish(bus.MachinePresenceSubject, raw)
+		}
+	}
+	if !stillRemote && onStatus != nil {
+		onStatus(machineID, slot.holder.UserID, slot.holder.OrgID, false)
 	}
 	return true
 }
 
-// MachineOnline reports whether machineID holds an active WebSocket slot.
-func (h *LiveHub) MachineOnline(machineID string) bool {
+// DisplaceMachine forcibly evicts a live Machine slot locally and across sibling replicas
+// (e.g., on deauthorization or re-pair adoption).
+func (h *LiveHub) DisplaceMachine(machineID string) bool {
+	localDisplaced := h.displaceMachineLocal(machineID)
+
+	h.mu.Lock()
+	var remoteEntry *remoteMachineEntry
+	if entry, ok := h.remoteMachines[machineID]; ok {
+		delete(h.remoteMachines, machineID)
+		if time.Now().Before(entry.ExpiresAt) {
+			cp := entry
+			remoteEntry = &cp
+		}
+	}
+	b := h.bus
+	onStatus := h.OnMachineStatus
+	h.mu.Unlock()
+
+	if remoteEntry != nil && !localDisplaced && onStatus != nil {
+		onStatus(machineID, remoteEntry.UserID, remoteEntry.OrgID, false)
+	}
+	if b != nil {
+		if raw, err := json.Marshal(machineDisplaceMsg{ExcludePodID: b.PodID()}); err == nil {
+			_ = b.Publish(bus.MachineDisplaceSubject(machineID), raw)
+		}
+		flushCtx, cancel := context.WithTimeout(context.Background(), machineBusFlushTimeout)
+		_ = b.Flush(flushCtx)
+		cancel()
+	}
+	return localDisplaced || remoteEntry != nil
+}
+
+// IsMachineLocal reports whether machineID holds an active WebSocket slot on this pod.
+func (h *LiveHub) IsMachineLocal(machineID string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	_, ok := h.machines[machineID]
 	return ok
 }
 
+// MachineOnline reports whether machineID holds an active WebSocket slot on this pod or a peer pod.
+func (h *LiveHub) MachineOnline(machineID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if _, ok := h.machines[machineID]; ok {
+		return true
+	}
+	return h.isRemoteOnlineLocked(machineID, time.Now())
+}
+
+// IsMachineOnline is an alias for MachineOnline.
+func (h *LiveHub) IsMachineOnline(machineID string) bool {
+	return h.MachineOnline(machineID)
+}
+
 // MachineLabel returns the connected machine's label (falling back to machineID).
 func (h *LiveHub) MachineLabel(machineID string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	slot := h.machines[machineID]
-	if slot == nil {
-		return ""
+	if slot := h.machines[machineID]; slot != nil {
+		if slot.holder.Label != "" {
+			return slot.holder.Label
+		}
+		return machineID
 	}
-	if slot.holder.Label != "" {
-		return slot.holder.Label
+	if entry, ok := h.remoteMachines[machineID]; ok && time.Now().Before(entry.ExpiresAt) {
+		if entry.Label != "" {
+			return entry.Label
+		}
+		return machineID
 	}
-	return machineID
+	return ""
 }
 
-// SendToolDispatch sends a tool_dispatch frame to a live Machine socket.
+// SendToolDispatch sends a tool_dispatch frame to a live local Machine socket.
 func (h *LiveHub) SendToolDispatch(machineID, orgID, chatID, callID, name, arguments, workdir string) (string, bool) {
 	return h.SendToolDispatchForUser(machineID, orgID, "", chatID, callID, name, arguments, workdir)
 }
 
-// SendToolDispatchForUser sends a tool_dispatch frame to a live Machine socket,
+// SendToolDispatchForUser sends a tool_dispatch frame to a live local Machine socket,
 // verifying slot ownership matches userID when userID is non-empty.
 func (h *LiveHub) SendToolDispatchForUser(machineID, orgID, userID, chatID, callID, name, arguments, workdir string) (string, bool) {
 	h.mu.RLock()
@@ -336,11 +1152,11 @@ func (h *LiveHub) SendToolDispatchForUser(machineID, orgID, userID, chatID, call
 	return holder.ConnID, true
 }
 
-// SendToolCancel sends a tool_cancel frame to the Machine connection that accepted the call.
+// SendToolCancel sends a tool_cancel frame to the local Machine connection that accepted the call.
 func (h *LiveHub) SendToolCancel(machineID, orgID, connID, callID string) bool {
 	h.mu.RLock()
 	slot := h.machines[machineID]
-	if slot == nil || slot.holder.OrgID != orgID || slot.holder.ConnID != connID {
+	if slot == nil || slot.holder.OrgID != orgID || (connID != "" && slot.holder.ConnID != connID) {
 		h.mu.RUnlock()
 		return false
 	}
@@ -351,6 +1167,62 @@ func (h *LiveHub) SendToolCancel(machineID, orgID, connID, callID string) bool {
 		Type:   "tool_cancel",
 		CallID: callID,
 	})
+}
+
+func (h *LiveHub) sendToolCancelAnyConn(machineID, orgID, callID string) bool {
+	return h.SendToolCancel(machineID, orgID, "", callID)
+}
+
+// DispatchToolRemote dispatches a tool_dispatch request to a Machine connected on a peer replica over Core NATS.
+func (h *LiveHub) DispatchToolRemote(ctx context.Context, machineID string, req ToolDispatchRPCRequest) (ToolDispatchRPCResponse, error) {
+	h.mu.RLock()
+	b := h.bus
+	h.mu.RUnlock()
+	if b == nil {
+		return ToolDispatchRPCResponse{}, ErrMachineOffline
+	}
+	rawReq, err := json.Marshal(req)
+	if err != nil {
+		return ToolDispatchRPCResponse{}, err
+	}
+	msg, err := b.Request(ctx, bus.MachineDispatchSubject(machineID), rawReq)
+	if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) {
+			return ToolDispatchRPCResponse{}, ErrMachineOffline
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ToolDispatchRPCResponse{}, ErrMachineTimeout
+		}
+		return ToolDispatchRPCResponse{}, err
+	}
+	var resp ToolDispatchRPCResponse
+	if err := json.Unmarshal(msg.Data, &resp); err != nil {
+		return ToolDispatchRPCResponse{}, err
+	}
+	switch resp.ErrorCode {
+	case "offline":
+		return ToolDispatchRPCResponse{}, ErrMachineOffline
+	case "timeout":
+		return ToolDispatchRPCResponse{}, ErrMachineTimeout
+	case "foreign_owner":
+		return ToolDispatchRPCResponse{}, ErrForeignOwner
+	}
+	return resp, nil
+}
+
+// SendToolCancelRemote publishes a tool_cancel notification for machineID over Core NATS.
+func (h *LiveHub) SendToolCancelRemote(machineID, orgID, callID string) bool {
+	h.mu.RLock()
+	b := h.bus
+	h.mu.RUnlock()
+	if b == nil || callID == "" {
+		return false
+	}
+	raw, err := json.Marshal(ToolCancelRPCMessage{OrgID: orgID, CommandID: callID})
+	if err != nil {
+		return false
+	}
+	return b.Publish(bus.MachineCancelSubject(machineID), raw) == nil
 }
 
 // MachineRequest sends a control-plane machine_request frame and awaits its machine_response.
@@ -364,7 +1236,7 @@ func (h *LiveHub) MachineRequest(ctx context.Context, machineID, orgID, op strin
 }
 
 // MachineRequestForUser sends a control-plane machine_request frame and awaits its machine_response,
-// verifying that the connected machine slot belongs to orgID and (when userID != "") userID.
+// routing over the local socket if connected here or via Core NATS request-reply to a peer replica.
 func (h *LiveHub) MachineRequestForUser(ctx context.Context, machineID, orgID, userID, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
 	if userID == "" {
 		if caller := auth.UserFromContext(ctx); caller != nil {
@@ -372,18 +1244,80 @@ func (h *LiveHub) MachineRequestForUser(ctx context.Context, machineID, orgID, u
 		}
 	}
 	h.mu.RLock()
-	slot := h.machines[machineID]
-	if slot == nil || slot.holder.OrgID != orgID {
-		h.mu.RUnlock()
-		return nil, ErrMachineOffline
-	}
-	if userID != "" && slot.holder.UserID != userID {
-		h.mu.RUnlock()
-		return nil, ErrForeignOwner
-	}
-	holder := slot.holder
+	isLocal := h.machines[machineID] != nil
+	b := h.bus
 	h.mu.RUnlock()
 
+	if isLocal {
+		return h.machineRequestLocal(ctx, machineID, orgID, userID, op, payload, timeout)
+	}
+	if b == nil {
+		return nil, ErrMachineOffline
+	}
+	return h.machineRequestRemote(ctx, b, machineID, orgID, userID, op, payload, timeout)
+}
+
+func (h *LiveHub) machineRequestRemote(ctx context.Context, b *bus.Bus, machineID, orgID, userID, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
+	var rawPayload json.RawMessage
+	if payload == nil {
+		rawPayload = json.RawMessage("null")
+	} else {
+		enc, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		rawPayload = enc
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	rawReq, err := json.Marshal(machineRequestRPC{
+		OrgID:     orgID,
+		UserID:    userID,
+		Op:        op,
+		Payload:   rawPayload,
+		TimeoutMs: int(timeout.Milliseconds()),
+	})
+	if err != nil {
+		return nil, err
+	}
+	msg, err := b.Request(reqCtx, bus.MachineRequestSubject(machineID), rawReq)
+	if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) {
+			return nil, ErrMachineOffline
+		}
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, ErrMachineTimeout
+		}
+		return nil, err
+	}
+	var resp machineResponseRPC
+	if err := json.Unmarshal(msg.Data, &resp); err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		switch resp.ErrorCode {
+		case "offline":
+			return nil, ErrMachineOffline
+		case "timeout":
+			return nil, ErrMachineTimeout
+		case "foreign_owner":
+			return nil, ErrForeignOwner
+		case "rejected":
+			return nil, ErrMachineRejected
+		}
+		if resp.Error != "" {
+			return nil, errors.New(resp.Error)
+		}
+		return nil, ErrMachineRejected
+	}
+	return resp.Payload, nil
+}
+
+func (h *LiveHub) machineRequestLocal(ctx context.Context, machineID, orgID, userID, op string, payload any, timeout time.Duration) (json.RawMessage, error) {
 	var rawPayload json.RawMessage
 	if payload == nil {
 		rawPayload = json.RawMessage("null")
@@ -397,7 +1331,18 @@ func (h *LiveHub) MachineRequestForUser(ctx context.Context, machineID, orgID, u
 
 	reqID := crypto.UUIDv7()
 	ch := make(chan machineRespOutcome, 1)
+
 	h.mu.Lock()
+	slot := h.machines[machineID]
+	if slot == nil || slot.holder.OrgID != orgID {
+		h.mu.Unlock()
+		return nil, ErrMachineOffline
+	}
+	if userID != "" && slot.holder.UserID != userID {
+		h.mu.Unlock()
+		return nil, ErrForeignOwner
+	}
+	holder := slot.holder
 	h.machineRequests[reqID] = &pendingMachineReq{
 		connID: holder.ConnID,
 		orgID:  orgID,
@@ -547,7 +1492,6 @@ func (h *LiveHub) SinksOfOrg(orgID string) []*SocketSink {
 }
 
 // OnLiveDelta pushes a streaming live_frame (delta / thinking_delta) to authorized sockets viewing chatID.
-// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 	evBytes, _ := json.Marshal(StreamEvent{Type: kind, Content: content})
 	frame := ServerFrame{
@@ -562,7 +1506,6 @@ func (h *LiveHub) OnLiveDelta(chatID, commandID, kind, content string) {
 }
 
 // OnLivePhase pushes a streaming live_frame phase update to authorized sockets viewing chatID.
-// Implements runtime.StreamSink.
 func (h *LiveHub) OnLivePhase(chatID, commandID, phase string) {
 	if phase == "" {
 		return
@@ -596,7 +1539,6 @@ type streamToolCompletedEvent struct {
 }
 
 // OnLiveToolStarted pushes a live_frame tool_started event to authorized sockets viewing chatID.
-// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveToolStarted(chatID, commandID, callID, name, arguments, executor string) {
 	if executor != "client" {
 		executor = "server"
@@ -620,7 +1562,6 @@ func (h *LiveHub) OnLiveToolStarted(chatID, commandID, callID, name, arguments, 
 }
 
 // OnLiveToolCompleted pushes a live_frame tool_completed event to authorized sockets viewing chatID.
-// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveToolCompleted(chatID, commandID, callID, name, content string, isError bool) {
 	evBytes, _ := json.Marshal(streamToolCompletedEvent{
 		Type:    "tool_completed",
@@ -641,7 +1582,6 @@ func (h *LiveHub) OnLiveToolCompleted(chatID, commandID, callID, name, content s
 }
 
 // OnLiveReset pushes an authoritative thread_state snapshot when live buffers are replaced.
-// Implements runtime.StreamSink.
 func (h *LiveHub) OnLiveReset(chatID, _ string) {
 	h.mu.RLock()
 	cb := h.OnLiveResetCallback
@@ -651,8 +1591,17 @@ func (h *LiveHub) OnLiveReset(chatID, _ string) {
 	}
 }
 
+const nilStreamUUID = "00000000-0000-0000-0000-000000000000"
+
 // OnLiveDone pushes a live_frame done event to authorized sockets viewing chatID.
 func (h *LiveHub) OnLiveDone(chatID, commandID, messageID string) {
+	if !crypto.IsUUID(messageID) {
+		if crypto.IsUUID(commandID) {
+			messageID = commandID
+		} else {
+			messageID = nilStreamUUID
+		}
+	}
 	evBytes, _ := json.Marshal(StreamEvent{Type: "done", MessageID: messageID})
 	frame := ServerFrame{
 		Type:           "live_frame",
@@ -722,7 +1671,22 @@ func (h *LiveHub) broadcastStreamFrame(chatID string, frame ServerFrame) {
 	h.mu.RLock()
 	lookup := h.ChatOwnerLookup
 	canView := h.CanViewChat
+	watched := false
+	for _, perUser := range h.members {
+		for _, m := range perUser {
+			if m.Sink.MatchesChat(chatID) {
+				watched = true
+				break
+			}
+		}
+		if watched {
+			break
+		}
+	}
 	h.mu.RUnlock()
+	if !watched {
+		return
+	}
 
 	if lookup != nil {
 		orgID, ownerUserID, ok := lookup(context.Background(), chatID)

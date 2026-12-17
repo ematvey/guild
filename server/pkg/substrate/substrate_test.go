@@ -33,7 +33,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
-	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/cmd/guild-sandboxd/sandboxd"
+	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
 )
@@ -419,7 +420,7 @@ func TestRealClientControlAndRouterMetadataPropagation(t *testing.T) {
 		}
 		return handler(ctx, req)
 	}))
-	harnesspb.RegisterHarnessServiceServer(routerGRPC, &subtest.StubHarness{HarnessID: "real-client-test"})
+	sandboxpb.RegisterSandboxServiceServer(routerGRPC, echoSandbox{})
 	go func() { _ = routerGRPC.Serve(routerLis) }()
 	defer routerGRPC.Stop()
 	defer routerLis.Close()
@@ -510,18 +511,14 @@ func TestRealClientControlAndRouterMetadataPropagation(t *testing.T) {
 		t.Fatalf("unexpected provisioning + recovery order:\n got: %v\nwant: %v", order, wantOrder)
 	}
 
-	// Test DialHarness metadata propagation (ate-target-actor + preserved traceparent).
+	// Verify sandbox routing preserves the target actor and trace metadata.
 	tracedCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"))
-	hClient, hCtx, err := client.DialHarness(tracedCtx, "guild", handle.Name)
+	sandbox, err := client.DialSandbox(tracedCtx, "guild", handle.Name)
 	if err != nil {
-		t.Fatalf("DialHarness: %v", err)
+		t.Fatal(err)
 	}
-	caps, err := hClient.GetCapabilities(hCtx, &harnesspb.GetCapabilitiesRequest{})
-	if err != nil {
-		t.Fatalf("GetCapabilities over router: %v", err)
-	}
-	if caps.GetHarnessId() != "real-client-test" {
-		t.Fatalf("unexpected harness id: %q", caps.GetHarnessId())
+	if _, err := sandbox.Exec(tracedCtx, &sandboxpb.ExecRequest{}); err != nil {
+		t.Fatal(err)
 	}
 
 	routerMu.Lock()
@@ -622,59 +619,6 @@ func TestSubtestMockLifecycleAndBufconnHarness(t *testing.T) {
 	}
 	if !strings.HasPrefix(handle.Name, "thread-") {
 		t.Fatalf("expected thread-<uuid> actor name, got %q", handle.Name)
-	}
-
-	// Register a StubHarness for this specific actor and run a real bidi RunTurn RPC over bufconn.
-	mock.RegisterHarness("guild", handle.Name, &subtest.StubHarness{HarnessID: "guild-general"})
-
-	hClient, hCtx, err := mock.DialHarness(ctx, "guild", handle.Name)
-	if err != nil {
-		t.Fatalf("DialHarness: %v", err)
-	}
-	cfgResp, err := hClient.ConfigureSession(hCtx, &harnesspb.ConfigureSessionRequest{
-		SessionId:  "sess-1",
-		ThreadId:   "thread-1",
-		ModelRoute: "claude-sonnet-4",
-	})
-	if err != nil || !cfgResp.GetOk() {
-		t.Fatalf("ConfigureSession failed: resp=%+v err=%v", cfgResp, err)
-	}
-
-	stream, err := hClient.RunTurn(hCtx)
-	if err != nil {
-		t.Fatalf("RunTurn: %v", err)
-	}
-	if err := stream.Send(&harnesspb.ClientFrame{
-		Frame: &harnesspb.ClientFrame_StartTurn{
-			StartTurn: &harnesspb.StartTurn{
-				TurnId:   "turn-1",
-				UserText: "hello substrate",
-			},
-		},
-	}); err != nil {
-		t.Fatalf("stream.Send: %v", err)
-	}
-	_ = stream.CloseSend()
-
-	var frames []*harnesspb.ServerFrame
-	for {
-		f, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("stream.Recv: %v", err)
-		}
-		frames = append(frames, f)
-	}
-	if len(frames) != 2 || frames[1].GetTurnCompleted().GetFinalText() != "echo: hello substrate" {
-		t.Fatalf("unexpected RunTurn frames: %+v", frames)
-	}
-
-	// Verify observed ate-target-actor headers on mock router.
-	headers := mock.ObservedTargetActorHeaders()
-	if len(headers) != 2 || headers[0] != "guild/"+handle.Name || headers[1] != "guild/"+handle.Name {
-		t.Fatalf("expected ate-target-actor header on both RPCs, got %v", headers)
 	}
 
 	// Simulate crash and confirm ResumeActor auto-reverts and recovers.
@@ -1095,3 +1039,118 @@ func generateLeafPEM(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey
 
 // Unused import guard for http if needed by tests.
 var _ = http.StatusOK
+
+func TestBuildSandboxEgressPolicy(t *testing.T) {
+	policy, err := substrate.BuildSandboxEgressPolicy("guild", nil)
+	if err != nil || policy.GetMetadata().GetName() != substrate.DefaultEgressPolicyName ||
+		policy.GetMetadata().GetAtespace() != "guild" || len(policy.GetRules()) != 0 {
+		t.Fatalf("default sandbox egress = %v, %v", policy, err)
+	}
+	https := substrate.NewHTTPSRule([]string{"packages.example.com"})
+	tls := substrate.NewTLSPassthroughRule([]string{"*.example.org"}, 8443)
+	policy, err = substrate.BuildSandboxEgressPolicy("guild", []*ateapipb.EgressRule{https, nil, tls})
+	if err != nil || len(policy.GetRules()) != 2 || !proto.Equal(policy.Rules[0], https) || !proto.Equal(policy.Rules[1], tls) {
+		t.Fatalf("profile sandbox egress = %v, %v", policy, err)
+	}
+	https.Https.Hostnames[0] = "changed.example.com"
+	tls.TlsPassthrough.Ports.Numbers[0] = 443
+	if policy.Rules[0].Https.Hostnames[0] != "packages.example.com" || policy.Rules[1].TlsPassthrough.Ports.Numbers[0] != 8443 {
+		t.Fatal("policy shares mutable state with input rules")
+	}
+	for _, rule := range []*ateapipb.EgressRule{
+		{Http: &ateapipb.HttpRule{Hostnames: []string{"packages.example.com"}}},
+		{Https: &ateapipb.HttpsRule{Hostnames: []string{"packages.example.com"}, Effects: &ateapipb.HttpRuleEffects{}}},
+		substrate.NewHTTPSRule([]string{"guild-gateway.guild.svc"}),
+		substrate.NewTLSPassthroughRule([]string{"guild-server.example.com"}),
+		substrate.NewHTTPSRule([]string{"*"}),
+		{Https: &ateapipb.HttpsRule{}},
+	} {
+		if _, err := substrate.BuildSandboxEgressPolicy("guild", []*ateapipb.EgressRule{rule}); err == nil {
+			t.Errorf("accepted invalid sandbox egress rule %v", rule)
+		}
+	}
+	if _, err := substrate.BuildSandboxEgressPolicy("invalid/namespace", nil); err == nil {
+		t.Fatal("accepted invalid atespace")
+	}
+}
+
+func TestSandboxClientRoutesToDaemonAfterResume(t *testing.T) {
+	ctx := t.Context()
+	server, err := sandboxd.New(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	mock := subtest.NewMockManager()
+	defer mock.Close()
+
+	if err := mock.EnsureAtespace(ctx, "guild"); err != nil {
+		t.Fatal(err)
+	}
+	template, err := mock.EnsureActorTemplate(ctx, substrate.TemplateSpec{
+		Atespace: "guild", HarnessName: "sandbox", Image: testPinnedImage, CPUMillicores: 1000, MemoryBytes: 1 << 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := substrate.BuildSandboxEgressPolicy("guild", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := mock.ProvisionActor(ctx, substrate.ActorSpec{
+		Atespace: "guild", NamePrefix: "thread", TemplateName: template, EgressPolicy: policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.RegisterSandboxServer("guild", handle.Name, server)
+	client, err := mock.DialSandbox(ctx, "guild", handle.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mock.DialSandbox(ctx, "guild/other", handle.Name); err == nil {
+		t.Fatal("DialSandbox accepted an invalid atespace")
+	}
+
+	// Actor routing is bound on every RPC, including when the caller supplies its own metadata.
+	callCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs(substrate.TargetActorHeader, "guild/wrong"))
+	req := &sandboxpb.ExecRequest{IdempotencyKey: "first", Command: "printf persisted > file; printf done"}
+	first, err := client.Exec(callCtx, req)
+	if err != nil || first.GetStdout() != "done" {
+		t.Fatalf("Exec through router = %v, %v", first, err)
+	}
+	if err := mock.SuspendActor(ctx, "guild", handle.Name, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Exec(ctx, req); status.Code(err) != codes.Unavailable {
+		t.Fatalf("Exec while suspended = %v", err)
+	}
+	if _, err := mock.ResumeActor(ctx, "guild", handle.Name); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := client.Exec(ctx, req)
+	if err != nil || !proto.Equal(first, replay) {
+		t.Fatalf("Exec after resume = %v, %v", replay, err)
+	}
+	read, err := client.ReadFile(ctx, &sandboxpb.ReadFileRequest{Path: "file"})
+	if err != nil || read.GetContent() != "persisted" {
+		t.Fatalf("ReadFile after resume = %v, %v", read, err)
+	}
+	if headers := mock.ObservedTargetActorHeaders(); len(headers) != 4 {
+		t.Fatalf("unexpected actor headers %v", headers)
+	} else {
+		for _, target := range headers {
+			if target != "guild/"+handle.Name {
+				t.Fatalf("unexpected actor header %q", target)
+			}
+		}
+	}
+}
+
+type echoSandbox struct {
+	sandboxpb.UnimplementedSandboxServiceServer
+}
+
+func (echoSandbox) Exec(context.Context, *sandboxpb.ExecRequest) (*sandboxpb.ExecResponse, error) {
+	return &sandboxpb.ExecResponse{}, nil
+}

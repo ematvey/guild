@@ -13,9 +13,9 @@ kind: Deployment
 metadata:
   name: guild
 spec:
-  replicas: 1
+  replicas: {{ (.Values.guild).replicas | default 1 }}
   strategy:
-    type: Recreate
+    type: RollingUpdate
   selector:
     matchLabels:
       app: guild
@@ -52,6 +52,8 @@ spec:
             - secretRef:
                 name: {{ .Values.secretName | quote }}
           env:
+            - name: GUILD_NATS_URL
+              value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
             {{- with .Values.orgName }}
             - name: GUILD_ORG_NAME
               value: {{ . | quote }}
@@ -100,14 +102,6 @@ spec:
               value: "/run/servicedns.podcert.ate.dev/trust-bundle.pem"
             - name: GUILD_ACTOR_JWT_CONTROL_AUDIENCE
               value: {{ .Values.substrate.actorJwtControlAudience | default "guild-control" | quote }}
-            {{- with .Values.substrate.harnesses.generalImage }}
-            - name: GUILD_HARNESS_GENERAL_IMAGE
-              value: {{ . | quote }}
-            {{- end }}
-            {{- with .Values.substrate.harnesses.primeImage }}
-            - name: GUILD_HARNESS_PRIME_IMAGE
-              value: {{ . | quote }}
-            {{- end }}
             {{- with .Values.substrate.defaultModelRoute }}
             - name: GUILD_DEFAULT_MODEL_ROUTE
               value: {{ . | quote }}
@@ -120,6 +114,18 @@ spec:
               value: {{ printf "guild-gateway.%s.svc.cluster.local" .Release.Namespace | quote }}
             - name: GUILD_GATEWAY_PORT
               value: "8081"
+            {{- end }}
+            {{- if .Values.restate.enabled }}
+            - name: GUILD_RESTATE_INGRESS_URL
+              value: {{ printf "http://restate.%s.svc.cluster.local:8080" .Values.restate.clusterName | quote }}
+            - name: GUILD_INTERNAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secretName | quote }}
+                  key: GUILD_INTERNAL_KEY
+                  optional: true
+            - name: GUILD_SANDBOX_IMAGE
+              value: {{ .Values.substrate.sandboxImage | quote }}
             {{- end }}
             {{- with .Values.hostedFilesOrigin }}
             - name: GUILD_HOSTED_FILES_ORIGIN
@@ -252,6 +258,23 @@ spec:
         - {port: 5432, protocol: TCP}
         - {port: 9000, protocol: TCP}
         - {port: 8081, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild-nats
+      ports:
+        - {port: 4222, protocol: TCP}
+    {{- if .Values.restate.enabled }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.restate.clusterName | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: restate
+      ports:
+        - {port: 8080, protocol: TCP}
+    {{- end }}
     {{- with .Values.telemetry.collector }}
     - to:
         - podSelector:

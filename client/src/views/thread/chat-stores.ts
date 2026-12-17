@@ -54,9 +54,11 @@ export function upsertChatRow(rows: ChatSummary[], row: ChatSummary): ChatSummar
 }
 
 /** One pushed row (the `chat_row` frame). Before the first list there is no
- *  list to place it in. */
+ *  list to place it in. Only active user threads belong in the sidebar list. */
 export function applyChatRow(row: ChatSummary): void {
-  chatsStore.update((prev) => (prev === null ? prev : upsertChatRow(prev, row)));
+  if ((row.type ?? "user") === "user" && !row.archived && !row.deleted) {
+    chatsStore.update((prev) => (prev === null ? prev : upsertChatRow(prev, row)));
+  }
   chatStatusStore.update((prev) => ({ ...prev, ...statusFromThreads([row]) }));
 }
 

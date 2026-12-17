@@ -231,11 +231,24 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 		teamsHdr := r.Header.Get("X-Guild-User-Teams")
 		rolesHdr := r.Header.Get("X-Guild-Roles")
 
-		if sig := r.Header.Get("X-Guild-Gateway-Sig"); sig != "" {
-			want := signCallerHeaders(s.cfg.InternalKey, orgID, userID, email, roleHdr, teamsHdr, rolesHdr)
-			if len(sig) != len(want) || subtle.ConstantTimeCompare([]byte(sig), []byte(want)) != 1 {
+		botHdr := r.Header.Get("X-Guild-Is-Bot")
+		chatID := r.Header.Get("X-Guild-Chat-Id")
+		runID := r.Header.Get("X-Guild-Run-Id")
+		sig := r.Header.Get("X-Guild-Gateway-Sig")
+		// Legacy service credentials authorize the default bot only. An explicit
+		// identity or usage scope requires a signature on the direct caller routes.
+		// The Actor MCP endpoint also accepts its legacy bot headers.
+		legacyActorBot := r.URL.Path == "/internal/actor-mcp" && sig == "" &&
+			userID == "" && email == "" && roleHdr == "bot" && botHdr == "" && chatID == "" && runID == ""
+		asserted := orgID != "" || userID != "" || email != "" || roleHdr != "" || teamsHdr != "" ||
+			rolesHdr != "" || botHdr != "" || chatID != "" || runID != ""
+		if sig != "" || (asserted && !legacyActorBot) {
+			if subtle.ConstantTimeCompare([]byte(sig), []byte(callerSignature(s.cfg.InternalKey, r.Header))) != 1 {
 				return nil, http.ErrNoCookie
 			}
+		}
+		if (botHdr != "" && botHdr != "true") || (runID != "" && (!crypto.IsUUID(chatID) || !crypto.IsUUID(runID))) {
+			return nil, http.ErrNoCookie
 		}
 
 		if orgID == "" {
@@ -279,13 +292,15 @@ func (s *Server) resolveCaller(r *http.Request) (*CallerIdentity, error) {
 			roles, _ = s.store.MemberOIDCRoles(r.Context(), orgID, userID)
 		}
 		return &CallerIdentity{
-			OrgID:  orgID,
-			UserID: userID,
-			Email:  email,
-			Role:   role,
-			Teams:  teams,
-			Roles:  roles,
-			IsBot:  role == "bot" || userID == "",
+			OrgID:         orgID,
+			UserID:        userID,
+			Email:         email,
+			Role:          role,
+			Teams:         teams,
+			Roles:         roles,
+			IsBot:         botHdr == "true" || role == "bot" || userID == "",
+			ChatID:        chatID,
+			internalRunID: runID,
 		}, nil
 	}
 

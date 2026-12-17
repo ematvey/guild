@@ -15,7 +15,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 
-	"guild.dev/server/pkg/harnesspb"
+	"guild.dev/server/pkg/sandboxpb"
 )
 
 const (
@@ -45,11 +45,11 @@ const (
 	DefaultMemoryBytes               = int64(2 * 1024 * 1024 * 1024) // 2 GiB
 
 	// Substrate hard limits on ActorTemplate env vars and image references.
-	MaxEnvVars      = 32
-	MaxEnvNameLen   = 256
-	MaxEnvValueLen  = 32768
-	MaxImageRefLen  = 512
-	MaxDNSLabelLen  = 63
+	MaxEnvVars     = 32
+	MaxEnvNameLen  = 256
+	MaxEnvValueLen = 32768
+	MaxImageRefLen = 512
+	MaxDNSLabelLen = 63
 
 	// Substrate gRPC metadata headers.
 	PreviewAllowedHeader = "ate-preview-allowed"
@@ -103,7 +103,7 @@ type Manager interface {
 	SuspendActor(ctx context.Context, atespace, name string, sync bool) error
 	RevertActor(ctx context.Context, atespace, name string) error
 	DeleteActor(ctx context.Context, atespace, name string) error
-	DialHarness(ctx context.Context, atespace, actorName string) (harnesspb.HarnessServiceClient, context.Context, error)
+	DialSandbox(ctx context.Context, atespace, actorName string) (sandboxpb.SandboxServiceClient, error)
 	Close() error
 }
 

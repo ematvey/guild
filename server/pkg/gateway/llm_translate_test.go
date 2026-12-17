@@ -814,3 +814,30 @@ func TestTranslateAnthropicToolResultPreservesImages(t *testing.T) {
 		t.Fatalf("expected follow-up user message to contain image_url %q, got %s", wantDataURL, string(raw))
 	}
 }
+
+func TestTranslatePDFBetweenChatAndMessages(t *testing.T) {
+	const dataURL = "data:application/pdf;base64,AQID"
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(`{"messages":[{"role":"user","content":[{"type":"file","file":{"filename":"report.pdf","file_data":"`+dataURL+`"}}]}]}`), &payload); err != nil {
+		t.Fatal(err)
+	}
+	anthropic, err := translateOpenAIChatToAnthropicRequest(payload, "anthropic-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages map[string]any
+	if err := json.Unmarshal(anthropic, &messages); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(anthropic), `"media_type":"application/pdf"`) ||
+		!strings.Contains(string(anthropic), `"type":"document"`) {
+		t.Fatalf("Anthropic request lost PDF: %s", anthropic)
+	}
+	openai, err := translateAnthropicToOpenAIChatRequest(messages, "openai-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(openai), dataURL) || !strings.Contains(string(openai), `"filename":"report.pdf"`) {
+		t.Fatalf("OpenAI request lost PDF: %s", openai)
+	}
+}

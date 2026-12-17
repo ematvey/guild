@@ -47,14 +47,15 @@ type ActorResolver interface {
 
 // ActiveProjectBinding is the verified Thread + Project + Member ownership context for an Actor call.
 type ActiveProjectBinding struct {
-	OrgID      string
-	UserID     string
-	ChatID     string
-	ProjectID  string
-	MachineID  string
-	Folder     string
-	TaskID     string
-	WriteBound bool
+	OrgID           string
+	UserID          string
+	ChatID          string
+	ProjectID       string
+	MachineID       string
+	Folder          string
+	TaskID          string
+	WriteBound      bool
+	approvalEventID string
 }
 
 // MCPConfig configures the read-only and write/exec paired-Machine Actor MCP endpoints.
@@ -476,7 +477,7 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			  AND tc.org_id = c.org_id
 			  AND tc.user_id = c.user_id
 			  AND tc.status = 'running'
-			  AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
+			  AND (tc.invocation_id LIKE 'inv_%' OR tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%' OR tc.runtime_run_id IS NOT NULL)
 			 JOIN projects p
 			   ON p.id = COALESCE(
 			        CASE
@@ -768,6 +769,9 @@ func (h *MCPHandler) claimWriteApproval(ctx context.Context, b *ActiveProjectBin
 	canonical, hash, err := ArgsHash(canonicalArgs)
 	if err != nil {
 		return false, err
+	}
+	if b.approvalEventID != "" {
+		return h.approvals.claimRestate(ctx, b, tool, hash)
 	}
 	return h.approvals.Claim(ctx, ApprovalClaim{
 		OrgID:      b.OrgID,

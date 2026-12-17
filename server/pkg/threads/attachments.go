@@ -209,7 +209,7 @@ func (s *Store) StageHostedAttachment(
 		err := tx.QueryRow(ctx,
 			`SELECT status FROM turn_commands
 			 WHERE id = $1 AND chat_id = $2 AND org_id = $3
-			   AND (invocation_id LIKE 'runtime:%' OR invocation_id LIKE 'kagent:%')
+			   AND (invocation_id LIKE 'inv_%' OR invocation_id LIKE 'runtime:%' OR invocation_id LIKE 'kagent:%' OR runtime_run_id IS NOT NULL)
 			 FOR UPDATE`,
 			scope.CommandID, scope.ChatID, scope.OrgID,
 		).Scan(&status)

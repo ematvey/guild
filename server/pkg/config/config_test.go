@@ -118,8 +118,6 @@ func TestLoadSubstrateConfig(t *testing.T) {
 	env["GUILD_SUBSTRATE_ROUTER_ADDR"] = "atenet-router.ate-system.svc:443"
 	env["GUILD_SUBSTRATE_CLIENT_CERT_FILE"] = "/run/podidentity.podcert.ate.dev/credential-bundle.pem"
 	env["GUILD_SUBSTRATE_SERVER_CA_FILE"] = "/run/servicedns.podcert.ate.dev/trust-bundle.pem"
-	env["GUILD_HARNESS_GENERAL_IMAGE"] = "ghcr.io/guild/harness-general@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	env["GUILD_HARNESS_PRIME_IMAGE"] = "ghcr.io/guild/harness-prime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	env["GUILD_DEFAULT_MODEL_ROUTE"] = "claude-sonnet-4-5"
 	cfg2, err := LoadFrom(mapLookup(env))
 	if err != nil {
@@ -129,5 +127,33 @@ func TestLoadSubstrateConfig(t *testing.T) {
 		cfg2.Substrate.ActorJWTCAFile != "/run/servicedns.podcert.ate.dev/trust-bundle.pem" ||
 		cfg2.Substrate.DefaultModelRoute != "claude-sonnet-4-5" {
 		t.Fatalf("unexpected substrate config: %+v", cfg2.Substrate)
+	}
+}
+
+func TestRestateRuntimeConfig(t *testing.T) {
+	env := baseEnv()
+	env["GUILD_RESTATE_INGRESS_URL"] = "http://restate.example.test/"
+	env["GUILD_NATS_URL"] = "nats://nats.example.test:4222"
+	env["GUILD_GATEWAY_INTERNAL_KEY"] = "gateway-fixture"
+
+	cfg, err := LoadFrom(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RestateIngressURL != "http://restate.example.test" || cfg.NATSURL != "nats://nats.example.test:4222" {
+		t.Fatalf("unexpected runtime endpoints: %q, %q", cfg.RestateIngressURL, cfg.NATSURL)
+	}
+	if cfg.InternalKey != env["GUILD_GATEWAY_INTERNAL_KEY"] || cfg.SandboxImage != "" {
+		t.Fatal("missing Restate compatibility defaults")
+	}
+
+	env["GUILD_INTERNAL_KEY"] = "worker-fixture"
+	env["GUILD_SANDBOX_IMAGE"] = "registry.example.test/sandbox"
+	cfg, err = LoadFrom(mapLookup(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.InternalKey != env["GUILD_INTERNAL_KEY"] || cfg.SandboxImage != env["GUILD_SANDBOX_IMAGE"] {
+		t.Fatal("Restate configuration did not override compatibility defaults")
 	}
 }

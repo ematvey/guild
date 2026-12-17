@@ -17,6 +17,7 @@ import (
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/mcp"
@@ -163,15 +164,17 @@ func startMockGatewayMCP(t *testing.T) (*httptest.Server, *int, *sync.Mutex) {
 }
 
 func TestAppsLifecycleGrantsReachAndNotifications(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	u := seedOrgAndUsers(t, pool)
 
-	// Listen for guild_apps PG NOTIFY events.
-	hub := db.NewNotifyHub(ctx, connStr, nil)
+	// Listen for guild_apps notifications over Core NATS.
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	hub := db.NewNotifyHub(ctx, b, nil)
 	t.Cleanup(hub.Close)
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelWait()

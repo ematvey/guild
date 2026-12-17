@@ -92,7 +92,7 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 
 // GetChat checks that chatID exists in orgID and is readable by user (owner or org admin).
 func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
-	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, true)
+	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (s *Store) GetChat(ctx context.Context, orgID, chatID string, user *auth.Us
 
 // GetOwnChat checks that chatID exists, is not deleted, and belongs to user.
 func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth.User) (*ChatRow, error) {
-	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, false)
+	row, err := s.loadChatRow(ctx, orgID, user.ID, chatID, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -114,9 +114,25 @@ func (s *Store) GetOwnChat(ctx context.Context, orgID, chatID string, user *auth
 	return row, nil
 }
 
-// GetChatListRow loads a single Thread formatted as a sidebar ChatRow.
+// GetChatListRow loads a single Thread formatted as a ChatRow (including internal,
+// child, and archived Threads for direct inspection).
 func (s *Store) GetChatListRow(ctx context.Context, orgID, viewerUserID, chatID string) (*ChatRow, error) {
-	return s.loadChatRow(ctx, orgID, viewerUserID, chatID, true)
+	return s.loadChatRow(ctx, orgID, viewerUserID, chatID, true, false)
+}
+
+// GetSidebarChatRow loads a single Thread formatted as a sidebar ChatRow iff it
+// belongs in the viewer's active sidebar thread list (matching ListChats' filters).
+// Internal, routine, subagent, archived, deleted, and non-owner Threads return (nil, nil).
+func (s *Store) GetSidebarChatRow(ctx context.Context, orgID, viewerUserID, chatID string) (*ChatRow, error) {
+	row, err := s.loadChatRow(ctx, orgID, viewerUserID, chatID, false, true)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.Status == 404 {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return row, nil
 }
 
 // chatBlockedSQL derives whether a Thread is waiting on the Member for an
@@ -135,17 +151,19 @@ const chatBlockedSQL = `(EXISTS (
       JOIN thread_events turn_input ON turn_input.chat_id = tc.chat_id AND turn_input.id = tc.id
       JOIN thread_events q ON q.chat_id = tc.chat_id AND q.seq > turn_input.seq AND q.type = 'question_request'
       WHERE tc.chat_id = c.id AND tc.finished_at IS NULL AND tc.status = 'running'
-        AND (tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%')
+        AND (tc.invocation_id LIKE 'inv_%' OR tc.invocation_id LIKE 'runtime:%' OR tc.invocation_id LIKE 'kagent:%' OR tc.runtime_run_id IS NOT NULL)
         AND NOT EXISTS (
           SELECT 1 FROM thread_events a
           WHERE a.chat_id = q.chat_id AND a.seq > q.seq AND a.type = 'question_answer'
             AND a.payload->>'request_id' = q.payload->>'request_id')
     ))) AS blocked`
 
-func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted bool) (*ChatRow, error) {
-	deletedClause := "AND c.deleted_at IS NULL"
-	if includeDeleted {
-		deletedClause = ""
+func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID string, includeDeleted, sidebarOnly bool) (*ChatRow, error) {
+	extraClause := ""
+	if sidebarOnly {
+		extraClause = "AND c.user_id = $3 AND c.deleted_at IS NULL AND c.internal = FALSE AND c.type = 'user' AND c.archived_at IS NULL AND c.parent_chat_id IS NULL AND c.subagent_run_id IS NULL"
+	} else if !includeDeleted {
+		extraClause = "AND c.deleted_at IS NULL"
 	}
 	query := fmt.Sprintf(`
 		SELECT c.id::text, c.org_id::text, c.user_id::text, c.title, c.created_at,
@@ -166,7 +184,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		LEFT JOIN projects p ON p.id = c.project_id
 		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
 		WHERE c.id = $1 AND c.org_id = $2 %s
-	`, chatBlockedSQL, deletedClause)
+	`, chatBlockedSQL, extraClause)
 
 	var r ChatRow
 	var createdAt, lastActivity time.Time
@@ -312,7 +330,15 @@ func (s *Store) UpdateChat(ctx context.Context, orgID, chatID string, user *auth
 		if archived != nil {
 			parts = append(parts, "archived")
 		}
-		return notifyWorkspaceTx(ctx, tx, orgID, user.ID, parts)
+		if err := notifyWorkspaceTx(ctx, tx, orgID, user.ID, parts); err != nil {
+			return err
+		}
+		if titleSet || archived != nil {
+			if err := notifyChatMetadataTx(ctx, tx, orgID, chatID, titleSet, archived != nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -343,7 +369,13 @@ func (s *Store) SetGeneratedTitle(ctx context.Context, orgID, chatID, title stri
 		}
 		updated = true
 		_, _ = tx.Exec(ctx, `UPDATE agent_threads SET title = $2 WHERE chat_id = $1 AND NOT title_locked`, chatID, title)
-		return notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"})
+		if err := notifyWorkspaceTx(ctx, tx, orgID, userID, []string{"chats"}); err != nil {
+			return err
+		}
+		if err := notifyChatMetadataTx(ctx, tx, orgID, chatID, true, false); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_chats", chatID)
 	})
 	return updated, err
 }
@@ -497,13 +529,33 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 		allChatIDs := make([]string, 0, 1+len(descendants))
 		allChatIDs = append(allChatIDs, chatID)
 		allChatIDs = append(allChatIDs, descendants...)
-		if _, err := tx.Exec(ctx,
+		type cancelledAgentRun struct {
+			runID     string
+			agentID   string
+			routineID string
+		}
+		var cancelledRuns []cancelledAgentRun
+		runRows, err := tx.Query(ctx,
 			`UPDATE agent_runs
 			 SET status = 'cancelled', finished_at = COALESCE(finished_at, now())
 			 WHERE (chat_id = ANY($1::uuid[]) OR (cardinality($2::uuid[]) > 0 AND thread_id = ANY($2::uuid[])))
-			   AND status IN ('queued', 'running')`,
+			   AND status IN ('queued', 'running')
+			 RETURNING id::text, COALESCE(agent_id::text, ''), COALESCE(routine_id::text, '')`,
 			allChatIDs, threadIDs,
-		); err != nil {
+		)
+		if err != nil {
+			return err
+		}
+		for runRows.Next() {
+			var cr cancelledAgentRun
+			if err := runRows.Scan(&cr.runID, &cr.agentID, &cr.routineID); err != nil {
+				runRows.Close()
+				return err
+			}
+			cancelledRuns = append(cancelledRuns, cr)
+		}
+		runRows.Close()
+		if err := runRows.Err(); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
@@ -581,8 +633,28 @@ func (s *Store) DeleteChat(ctx context.Context, orgID, chatID string, user *auth
 				return err
 			}
 		}
-		if len(threadIDs) > 0 || len(descendants) > 0 {
-			if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
+		for _, cr := range cancelledRuns {
+			runPayload, _ := json.Marshal(map[string]any{
+				"org_id":   orgID,
+				"agent_id": nullableJSONString(cr.agentID),
+				"run_id":   cr.runID,
+			})
+			if err := db.Notify(ctx, tx, "guild_agent_runs", string(runPayload)); err != nil {
+				return err
+			}
+			if cr.routineID != "" {
+				rtPayload, _ := json.Marshal(map[string]any{
+					"org_id":     orgID,
+					"agent_id":   nullableJSONString(cr.agentID),
+					"routine_id": cr.routineID,
+				})
+				if err := db.Notify(ctx, tx, "guild_agent_routines", string(rtPayload)); err != nil {
+					return err
+				}
+			}
+		}
+		for _, cid := range allChatIDs {
+			if err := notifyChatMetadataTx(ctx, tx, orgID, cid, false, true); err != nil {
 				return err
 			}
 		}
@@ -991,6 +1063,12 @@ func (s *Store) AppendEvent(ctx context.Context, chatID, eventID, eventType stri
 
 // AppendEventTx inserts an event inside an existing transaction and emits guild_thread_committed.
 func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType string, payload []byte) (*ThreadEventRow, bool, error) {
+	return AppendEventWithTurnTx(ctx, tx, chatID, eventID, eventType, "", payload)
+}
+
+// AppendEventWithTurnTx inserts an event inside an existing transaction and emits
+// guild_thread_committed with optional turn/step metadata for live-buffer clearing.
+func AppendEventWithTurnTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType, turnID string, payload []byte) (*ThreadEventRow, bool, error) {
 	if eventID == "" {
 		eventID = crypto.UUIDv7()
 	}
@@ -1025,11 +1103,29 @@ func AppendEventTx(ctx context.Context, tx pgx.Tx, chatID, eventID, eventType st
 		); err != nil {
 			return nil, false, err
 		}
-		if err := db.Notify(ctx, tx, "guild_thread_committed", chatID); err != nil {
+		if err := notifyThreadCommittedTx(ctx, tx, chatID, turnID, eventType, payload); err != nil {
 			return nil, false, err
 		}
 	}
 	return &out, inserted, nil
+}
+
+func notifyThreadCommittedTx(ctx context.Context, tx pgx.Tx, chatID, turnID, eventType string, payload []byte) error {
+	if turnID != "" && (eventType == "assistant_message" || eventType == "tool_result") {
+		var meta struct {
+			Step int `json:"step"`
+		}
+		if json.Unmarshal(payload, &meta) == nil && meta.Step > 0 {
+			body, _ := json.Marshal(map[string]any{
+				"chat_id":    chatID,
+				"turn_id":    turnID,
+				"step":       meta.Step,
+				"event_type": eventType,
+			})
+			return db.Notify(ctx, tx, "guild_thread_committed", string(body))
+		}
+	}
+	return db.Notify(ctx, tx, "guild_thread_committed", chatID)
 }
 
 // bindMachineApprovalTargetTx stamps the active Turn's immutable machine_binding
@@ -1065,6 +1161,11 @@ func bindMachineApprovalTargetTx(ctx context.Context, tx pgx.Tx, chatID string, 
 			if len(parts) == 3 {
 				runtimeRunID = parts[1]
 			}
+		}
+	}
+	if runtimeRunID == "" {
+		if rid, _ := body["run_id"].(string); strings.TrimSpace(rid) != "" {
+			runtimeRunID = strings.TrimSpace(rid)
 		}
 	}
 	var rawBinding []byte
@@ -1275,6 +1376,7 @@ func (s *Store) CaptureThreadState(
 		 WHERE tc.chat_id = $1 AND tc.org_id = $2
 		   AND tc.status IN ('pending', 'submitted', 'running')
 		   AND tc.finished_at IS NULL
+		   AND COALESCE(tc.kind, '') <> 'compaction'
 		   AND NOT EXISTS (
 		     SELECT 1 FROM thread_events te WHERE te.id = tc.id
 		   )
@@ -1816,6 +1918,13 @@ func (s *Store) SettleApproval(ctx context.Context, chatID, callID string, build
 		if err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE dispatch_approvals da SET approved=$3
+			WHERE da.consumed_at IS NULL AND da.request_event_id=(SELECT id FROM thread_events
+				WHERE chat_id=$1 AND type='approval_request'
+				AND payload->>'call_id'=$2 ORDER BY seq DESC LIMIT 1)`, chatID, callID, dec.Approved && !dec.Expired); err != nil {
+			return err
+		}
+
 		result = dec
 		appended = ins
 		return nil
@@ -1914,12 +2023,20 @@ func notifyWorkspaceTx(ctx context.Context, tx pgx.Tx, orgID, userID string, par
 }
 
 func notifyChatStatusTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string, generating bool) error {
-	body, _ := json.Marshal(map[string]any{
+	return notifyChatStatusSettledTx(ctx, tx, orgID, userID, chatID, generating, "")
+}
+
+func notifyChatStatusSettledTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID string, generating bool, settledTurnID string) error {
+	payload := map[string]any{
 		"org_id":     orgID,
 		"user_id":    userID,
 		"chat_id":    chatID,
 		"generating": generating,
-	})
+	}
+	if settledTurnID != "" {
+		payload["settled_turn_id"] = settledTurnID
+	}
+	body, _ := json.Marshal(payload)
 	return db.Notify(ctx, tx, "guild_chat_status", string(body))
 }
 
@@ -1937,4 +2054,141 @@ func notifyContextUsageTx(ctx context.Context, tx pgx.Tx, orgID, userID, chatID 
 		return err
 	}
 	return db.Notify(ctx, tx, "guild_compaction", chatID)
+}
+
+func nullableJSONString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func notifyChatMetadataTx(ctx context.Context, tx pgx.Tx, orgID, chatID string, titleMoved, flagsMoved bool) error {
+	var (
+		threadID      string
+		agentID       string
+		userID        string
+		threadType    string
+		execRole      string
+		parentID      string
+		parentAgentID string
+		parentRole    string
+		internal      bool
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT t.id::text, t.agent_id::text, t.user_id::text, t.type,
+		       COALESCE(t.execution_role, ''), COALESCE(t.parent_thread_id::text, ''),
+		       COALESCE(p.agent_id::text, ''), COALESCE(p.execution_role, ''),
+		       COALESCE(c.internal, false)
+		FROM agent_threads t
+		JOIN chats c ON c.id = t.chat_id
+		LEFT JOIN agent_threads p ON p.id = t.parent_thread_id
+		WHERE t.chat_id = $1::uuid
+		LIMIT 1
+	`, chatID).Scan(&threadID, &agentID, &userID, &threadType, &execRole, &parentID, &parentAgentID, &parentRole, &internal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := db.Notify(ctx, tx, "guild_subagent_tree", chatID); err != nil {
+			return err
+		}
+		return db.Notify(ctx, tx, "guild_activity_conversation", chatID)
+	}
+	if err != nil {
+		return err
+	}
+
+	if !internal && (threadType == "user" || parentRole == "coordinator") {
+		if flagsMoved || titleMoved {
+			atPayload, _ := json.Marshal(map[string]string{
+				"org_id":   orgID,
+				"user_id":  userID,
+				"agent_id": agentID,
+			})
+			if err := db.Notify(ctx, tx, "guild_agent_threads", string(atPayload)); err != nil {
+				return err
+			}
+			if parentRole == "coordinator" && parentAgentID != "" && parentAgentID != agentID {
+				parentPayload, _ := json.Marshal(map[string]string{
+					"org_id":   orgID,
+					"user_id":  userID,
+					"agent_id": parentAgentID,
+				})
+				if err := db.Notify(ctx, tx, "guild_agent_threads", string(parentPayload)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	treeChats := []string{chatID}
+	if titleMoved {
+		rows, qerr := tx.Query(ctx, `
+			WITH RECURSIVE up AS (
+				SELECT id, parent_thread_id, chat_id FROM agent_threads WHERE id = $1::uuid
+				UNION ALL
+				SELECT t.id, t.parent_thread_id, t.chat_id
+				FROM agent_threads t JOIN up ON t.id = up.parent_thread_id
+			)
+			SELECT DISTINCT chat_id::text FROM (
+				SELECT chat_id FROM up
+				UNION
+				SELECT chat_id FROM agent_threads WHERE parent_thread_id = $1::uuid
+				UNION
+				SELECT chat_id FROM agent_threads WHERE origin_thread_id = $1::uuid
+			) c
+			WHERE chat_id <> $2::uuid
+		`, threadID, chatID)
+		if qerr != nil {
+			return qerr
+		}
+		for rows.Next() {
+			var cid string
+			if err := rows.Scan(&cid); err != nil {
+				rows.Close()
+				return err
+			}
+			treeChats = append(treeChats, cid)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	for _, cid := range treeChats {
+		if err := db.Notify(ctx, tx, "guild_subagent_tree", cid); err != nil {
+			return err
+		}
+	}
+
+	activityChats := []string{chatID}
+	actRows, qerr := tx.Query(ctx, `
+		SELECT DISTINCT chat_id::text
+		FROM agent_threads
+		WHERE chat_id <> $1::uuid
+		  AND (
+		    ($2 <> '' AND id = $2::uuid)
+		    OR parent_thread_id = $3::uuid
+		    OR ($4 IN ('coordinator', 'reflection') AND agent_id = $5::uuid)
+		  )
+	`, chatID, parentID, threadID, execRole, agentID)
+	if qerr != nil {
+		return qerr
+	}
+	for actRows.Next() {
+		var cid string
+		if err := actRows.Scan(&cid); err != nil {
+			actRows.Close()
+			return err
+		}
+		activityChats = append(activityChats, cid)
+	}
+	actRows.Close()
+	if err := actRows.Err(); err != nil {
+		return err
+	}
+	for _, cid := range activityChats {
+		if err := db.Notify(ctx, tx, "guild_activity_conversation", cid); err != nil {
+			return err
+		}
+	}
+	return nil
 }

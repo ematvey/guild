@@ -135,7 +135,7 @@ describe("Control Center ProfilesSection lifecycle hook preservation", () => {
     expect(disabledDraft.inherit_org_hooks).toBe(false);
     expect(buildProfileUpsertPayload(disabledDraft, explicitDisabled).payload?.hooks_config).toEqual({ hooks: [] });
 
-    const fresh = emptyDraft("00000000-0000-4000-8000-000000000801", "gpt-5");
+    const fresh = emptyDraft();
     fresh.slug = "fresh-profile";
     fresh.label = "Fresh Profile";
     expect(fresh.inherit_org_hooks).toBe(true);

@@ -1,31 +1,9 @@
-// Control Center REST client for Guild v0.9 Runtime: Harnesses and Stateless Execution Profiles.
+// Control Center REST client for stateless execution profiles.
 // Paths use /api/v1/... which clientApiPath() rewrites to /api/v1/control/... in Control Center builds.
 
-import type { HarnessCapabilities, HarnessRow } from "@guild/wire/rest";
 import { request } from "../../../client/src/lib/api/request";
 
-export type { HarnessCapabilities, HarnessRow };
-
-export type SnapshotFidelity = "none" | "volumes" | "disk" | "memory";
-
 export type HookEvent = "on_session_start" | "before_turn" | "after_turn" | "on_subagent_complete" | "on_session_end";
-
-export interface UpsertHarnessInput {
-  slug: string;
-  label: string;
-  description: string;
-  image_ref: string;
-  capabilities: HarnessCapabilities;
-  default_cpu_millicores: number;
-  default_memory_bytes: number;
-  snapshot_fidelity: SnapshotFidelity;
-  wakeup_probe_port: number;
-  wakeup_probe_path: string;
-  worker_pool: string;
-  idle_timeout_seconds: number;
-  default_env?: Record<string, string>;
-  enabled: boolean;
-}
 
 export interface MCPPolicy {
   mode?: string;
@@ -101,7 +79,7 @@ export interface UpsertProfileInput {
   slug: string;
   label: string;
   description: string;
-  harness_id: string;
+  harness_id?: string;
   model_route: string;
   system_prompt: string;
   mcp_policy?: MCPPolicy;
@@ -121,33 +99,7 @@ export function normalizeLifecycleHooks(raw: ProfileRow["hooks_config"]): Lifecy
   return Array.isArray(raw.hooks) ? raw.hooks : [];
 }
 
-/** Validates that a container image reference is pinned to a 64-hex SHA-256 digest. */
-export function isDigestPinnedImage(ref: string): boolean {
-  const trimmed = ref.trim();
-  const idx = trimmed.lastIndexOf("@sha256:");
-  if (idx <= 0) return false;
-  const digest = trimmed.slice(idx + "@sha256:".length);
-  return /^[a-f0-9]{64}$/i.test(digest);
-}
-
-const HARNESSES_BASE = "/api/v1/org/harnesses";
 const PROFILES_BASE = "/api/v1/org/profiles";
-
-// ---- Harnesses ----
-
-export const listHarnesses = () => request<{ harnesses: HarnessRow[] }>("GET", HARNESSES_BASE);
-
-export const getHarness = (id: string) => request<HarnessRow>("GET", `${HARNESSES_BASE}/${encodeURIComponent(id)}`);
-
-export const createHarness = (body: UpsertHarnessInput) => request<HarnessRow>("POST", HARNESSES_BASE, body);
-
-export const updateHarness = (id: string, body: UpsertHarnessInput) =>
-  request<HarnessRow>("PUT", `${HARNESSES_BASE}/${encodeURIComponent(id)}`, body);
-
-export const deleteHarness = (id: string) =>
-  request<{ deleted: boolean }>("DELETE", `${HARNESSES_BASE}/${encodeURIComponent(id)}`);
-
-// ---- Profiles ----
 
 export const listProfiles = () => request<{ profiles: ProfileRow[] }>("GET", PROFILES_BASE);
 

@@ -11,11 +11,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/substrate"
@@ -530,7 +532,7 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 		_ = json.Unmarshal(egressRaw, &p.EgressProfile)
 	}
 	if len(hooksRaw) > 0 && string(hooksRaw) != "null" {
-		var hc HooksConfig
+		var hc agentloop.HooksConfig
 		if err := json.Unmarshal(hooksRaw, &hc); err == nil {
 			p.HooksConfig = &hc
 		}
@@ -635,6 +637,20 @@ func (s *Store) GetDefaultRoutineProfile(ctx context.Context, orgID string) (*Pr
 
 // UpsertProfile inserts a new Profile or updates an existing one (bumping revision monotonically).
 func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, error) {
+	if strings.TrimSpace(in.HarnessID) == "" {
+		harness, err := scanHarnessRow(s.pool.QueryRow(ctx, fmt.Sprintf(`
+			SELECT %s FROM harnesses
+			WHERE slug = 'general' AND builtin AND enabled AND (org_id = $1::uuid OR org_id IS NULL)
+			ORDER BY (org_id IS NOT NULL) DESC LIMIT 1
+		`, harnessSelectCols), in.OrgID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrBadRequest("a built-in general harness is required")
+		}
+		if err != nil {
+			return nil, err
+		}
+		in.HarnessID = harness.ID
+	}
 	if !crypto.IsUUID(in.OrgID) {
 		return nil, ErrBadRequest("valid org_id is required")
 	}
@@ -1876,6 +1892,7 @@ func (s *Store) HasConversationHistory(ctx context.Context, chatID string) (bool
 }
 
 type runtimeTurnPayload struct {
+	Principal      *PrincipalInfo          `json:"principal,omitempty"`
 	UserMessage    string                  `json:"user_message,omitempty"`
 	AttachmentIDs  []string                `json:"attachment_ids,omitempty"`
 	ProjectID      *string                 `json:"project_id,omitempty"`
@@ -2023,6 +2040,7 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 	}
 
 	p := runtimeTurnPayload{
+		Principal:      in.Principal,
 		UserMessage:    in.UserText,
 		AttachmentIDs:  in.AttachmentIDs,
 		ProjectID:      in.ProjectID,
@@ -2842,10 +2860,23 @@ func (s *Store) GetRunSummary(ctx context.Context, orgID, runID string) (*Headle
 		JOIN chats c ON c.id = tc.chat_id
 		LEFT JOIN agent_runs ar ON ar.id = tc.id
 		LEFT JOIN profiles p ON p.id = COALESCE(ar.profile_id, tc.profile_id, c.profile_id)
-		LEFT JOIN thread_events te
-		       ON te.id = $3
-		      AND te.chat_id = tc.chat_id
-		      AND te.type = 'assistant_message'
+		LEFT JOIN LATERAL (
+		 SELECT payload FROM thread_events
+		 WHERE chat_id = tc.chat_id AND type = 'assistant_message'
+		   AND (
+		    id = $3
+		    OR payload->>'run_id' = tc.id::text
+		    OR (
+		     tc.payload ? 'restate_start_seq'
+		     AND seq > COALESCE((tc.payload->>'restate_start_seq')::bigint, 0)
+		     AND (
+		      NOT (tc.payload ? 'restate_end_seq')
+		      OR seq <= COALESCE((tc.payload->>'restate_end_seq')::bigint, 0)
+		     )
+		    )
+		   )
+		 ORDER BY (id = $3) DESC, seq DESC LIMIT 1
+		) te ON true
 		WHERE tc.id = $1::uuid AND tc.org_id = $2::uuid
 	`, runID, orgID, resultEventID).Scan(
 		&view.RunID, &view.ThreadID, &ownerUserID,
@@ -2901,4 +2932,12 @@ func extractAssistantEventText(payload []byte) string {
 		}
 	}
 	return b.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }

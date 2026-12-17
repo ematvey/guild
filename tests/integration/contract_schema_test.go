@@ -369,7 +369,8 @@ func TestProtocolSchemaContracts(t *testing.T) {
 	subEnv := newMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	var srv *httptest.Server
@@ -380,7 +381,6 @@ func TestProtocolSchemaContracts(t *testing.T) {
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(&noopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
 	)
 	app := httpapi.NewApp(
 		cfg,

@@ -14,10 +14,8 @@ import (
 	"guild.dev/server/pkg/threads"
 )
 
-// Handler serves Control Center Harness/Profile CRUD, Thread steering & subagent controls,
-// and the Headless Run API (/api/v1/runs) with SSE streaming.
 type Handler struct {
-	runtime      *Runtime
+	runtime      ExecutionController
 	store        *Store
 	threadsStore *threads.Store
 	skipGetRun   bool
@@ -36,7 +34,7 @@ func (h *Handler) ServeGetRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // NewHandler constructs a runtime HTTP Handler.
-func NewHandler(rt *Runtime, store *Store, threadsStore *threads.Store) *Handler {
+func NewHandler(rt ExecutionController, store *Store, threadsStore *threads.Store) *Handler {
 	return &Handler{
 		runtime:      rt,
 		store:        store,
@@ -363,6 +361,11 @@ func (h *Handler) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 
 func (h *Handler) handleSteerThread(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -384,7 +387,7 @@ func (h *Handler) handleSteerThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid json body"))
 		return
 	}
-	if err := h.runtime.Steer(r.Context(), chatID, body.Text); err != nil {
+	if err := h.runtime.SteerThread(r.Context(), chatID, body.Text); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -392,6 +395,11 @@ func (h *Handler) handleSteerThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -406,7 +414,7 @@ func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Reque
 		writeErr(w, mapThreadsErr(err))
 		return
 	}
-	rows, err := h.store.ListSubagentRunsByParentChat(r.Context(), chatID)
+	rows, err := h.runtime.ListSubagents(r.Context(), chatID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -415,6 +423,11 @@ func (h *Handler) handleListThreadSubagents(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) handleSteerSubagent(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -453,6 +466,11 @@ func (h *Handler) handleSteerSubagent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCancelSubagent(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -507,6 +525,11 @@ type createRunBody struct {
 }
 
 func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -568,7 +591,17 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	if isBot {
 		principalKind = "workload"
 	}
+	resolved, err := h.store.ResolvePrincipal(r.Context(), user.OrgID, user.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	canonicalID := fmt.Sprintf("%s|%s|%s", principalKind, user.OrgID, user.ID)
+	if user.OIDCIssuer != nil && *user.OIDCIssuer != "" && user.OIDCSubject != nil && *user.OIDCSubject != "" {
+		canonicalID = fmt.Sprintf("%s|%s|%s", principalKind, *user.OIDCIssuer, *user.OIDCSubject)
+	}
 	principal := &PrincipalInfo{
+		IsBot: isBot, Teams: resolved.Teams, CanonicalID: canonicalID,
 		OrgID:         user.OrgID,
 		UserID:        user.ID,
 		PrincipalKind: principalKind,
@@ -577,7 +610,7 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		OIDCRoles:     append([]string(nil), user.OIDCRoles...),
 	}
 
-	cmd, profile, err := h.runtime.SubmitHeadlessRun(
+	cmd, profile, err := h.runtime.CreateRun(
 		r.Context(),
 		user.OrgID,
 		user.ID,
@@ -610,6 +643,11 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -620,7 +658,7 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid run id"))
 		return
 	}
-	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	view, ownerUserID, err := h.runtime.GetRun(r.Context(), user.OrgID, runID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -633,6 +671,11 @@ func (h *Handler) handleGetRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -643,7 +686,7 @@ func (h *Handler) handleStreamRunEvents(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, ErrBadRequest("invalid run id"))
 		return
 	}
-	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	view, ownerUserID, err := h.runtime.GetRun(r.Context(), user.OrgID, runID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -723,8 +766,15 @@ func (h *Handler) serveRunSSE(
 		return
 	}
 
-	backlog, ch, unsub, closed, found, generation, staleCursor, evicted := h.runtime.subscribeRunEventsWithStatus(runID, cursorGen, afterSeq, invalidCursor)
-	defer unsub()
+	user := auth.UserFromContext(r.Context())
+	orgID := ""
+	if user != nil {
+		orgID = user.OrgID
+	}
+	sub := h.runtime.StreamRunEvents(r.Context(), orgID, runID, cursorGen, afterSeq, invalidCursor)
+	defer sub.Close()
+	backlog, ch, closed, found := sub.Backlog, sub.Events, sub.Closed, sub.Found
+	generation, staleCursor, evicted := sub.Generation, sub.StaleCursor, sub.Evicted
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -752,7 +802,7 @@ func (h *Handler) serveRunSSE(
 	if !found {
 		if summary == nil {
 			if user := auth.UserFromContext(r.Context()); user != nil && h.store != nil {
-				if fetched, _, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID); err == nil {
+				if fetched, _, err := h.runtime.GetRun(r.Context(), user.OrgID, runID); err == nil {
 					summary = fetched
 				}
 			}
@@ -792,7 +842,7 @@ func (h *Handler) serveRunSSE(
 		if staleCursor && !hasTerminalRunStreamEvent(backlog) {
 			if summary == nil {
 				if user := auth.UserFromContext(r.Context()); user != nil && h.store != nil {
-					if fetched, _, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID); err == nil {
+					if fetched, _, err := h.runtime.GetRun(r.Context(), user.OrgID, runID); err == nil {
 						summary = fetched
 					}
 				}
@@ -839,6 +889,11 @@ func (h *Handler) serveRunSSE(
 }
 
 func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -849,7 +904,7 @@ func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid run id"))
 		return
 	}
-	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	view, ownerUserID, err := h.runtime.GetRun(r.Context(), user.OrgID, runID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -877,6 +932,11 @@ func (h *Handler) handleSteerRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	if h.runtime == nil {
+		writeErr(w, &APIError{Status: http.StatusServiceUnavailable, Code: "execution_unavailable", Message: "execution is unavailable"})
+		return
+	}
+
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		writeErr(w, ErrUnauthorized("authentication required"))
@@ -887,7 +947,7 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, ErrBadRequest("invalid run id"))
 		return
 	}
-	view, ownerUserID, err := h.store.GetRunSummary(r.Context(), user.OrgID, runID)
+	view, ownerUserID, err := h.runtime.GetRun(r.Context(), user.OrgID, runID)
 	if err != nil {
 		writeErr(w, err)
 		return

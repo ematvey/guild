@@ -29,7 +29,8 @@ func TestThreadSearchPreservesSourceThreadIdentity(t *testing.T) {
 	subEnv := newMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)

@@ -51,7 +51,7 @@ export type Uuid = string;
 export type RemoteImagesPolicy = "auto" | "click" | "never";
 
 /** Runtime execution phase of an active Turn. */
-export type TurnPhase = "starting" | "recalling_memory" | "working";
+export type TurnPhase = "starting" | "recalling_memory" | "working" | "compacting";
 
 /** The 12 stream event variants. `live_frame.event` carries one. */
 export type StreamEvent =

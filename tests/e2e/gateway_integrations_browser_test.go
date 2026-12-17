@@ -325,7 +325,8 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	subEnv := harness.NewMockSubstrateEnv(t)
 	defer subEnv.Close()
 
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+	t.Cleanup(db.BindBus(pool, subEnv.Bus))
+	notifyHub := db.NewNotifyHub(ctx, subEnv.Bus, nil)
 	defer notifyHub.Close()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -363,7 +364,6 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		httpapi.WithNotifyHub(notifyHub),
 		httpapi.WithMCPURLPolicy(mcp.URLPolicy{AllowPrivate: true}),
 		httpapi.WithPushSender(&harness.NoopPushSender{}),
-		httpapi.WithRoutinePollInterval(30*time.Second),
 	)
 	app := httpapi.NewApp(
 		cfg,

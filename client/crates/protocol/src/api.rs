@@ -712,6 +712,10 @@ pub enum ThreadEvent {
         call_id: String,
         name: String,
         arguments: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent_run_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child_chat_id: Option<String>,
         /// The approval judge's verdict on this call, when the judge ran
         /// (absent when the judge was skipped or unavailable).
         #[serde(default, skip_serializing_if = "Option::is_none")]

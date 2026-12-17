@@ -1246,14 +1246,14 @@ export function createThreadReducer(): ThreadReducer {
           }
           break;
         case "thinking_delta":
-          if (v.phase === "starting" || v.phase === "recalling_memory") {
+          if (v.phase === "starting" || v.phase === "recalling_memory" || v.phase === "compacting") {
             v.phase = "working";
             v.phaseStartedAt = Date.now();
           }
           v.blocks = upsertThinking(v.blocks, frame.content ?? "", false);
           break;
         case "delta": {
-          if (v.phase === "starting" || v.phase === "recalling_memory") {
+          if (v.phase === "starting" || v.phase === "recalling_memory" || v.phase === "compacting") {
             v.phase = "working";
             v.phaseStartedAt = Date.now();
           }

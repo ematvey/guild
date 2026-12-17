@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"guild.dev/server/pkg/analytics"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -184,27 +185,28 @@ func TestMigration0160DecouplesHostedRunsAndCleansRetiredAgents(t *testing.T) {
 		t.Fatalf("expected GetRun to resolve ConversationThread from chat_id=%s, got %+v", shadowChatID, gotThread)
 	}
 
-	// Verify guild_agent_runs NOTIFY fires for an inserted run with agent_id = NULL.
-	notifyHub := db.NewNotifyHub(ctx, connStr, nil)
-	defer notifyHub.Close()
-	notified := make(chan string, 4)
-	unsub := notifyHub.Subscribe("guild_agent_runs", func(_, payload string) {
-		notified <- payload
-	})
-	defer unsub()
-	time.Sleep(100 * time.Millisecond)
+	// Verify migration 0160's guild_notify_agent_run() PG trigger fires cleanly for an inserted run with agent_id = NULL.
+	listenConn, err := pgx.Connect(ctx, connStr)
+	if err != nil {
+		t.Fatalf("pgx connect for LISTEN: %v", err)
+	}
+	defer func() { _ = listenConn.Close(context.Background()) }()
+	if _, err := listenConn.Exec(ctx, `LISTEN guild_agent_runs`); err != nil {
+		t.Fatalf("LISTEN guild_agent_runs: %v", err)
+	}
 
 	newRunID := crypto.UUIDv7()
 	mustExec(`INSERT INTO agent_runs (id, org_id, chat_id, kagent_agent, user_id, trigger, status)
 		VALUES ($1, $2, $3, 'kagent/guild-managed', $4, 'message', 'running')`,
 		newRunID, orgID, shadowChatID, userID)
 
-	select {
-	case payload := <-notified:
-		if payload == "" {
-			t.Fatalf("expected non-empty guild_agent_runs payload")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for guild_agent_runs NOTIFY on decoupled run (agent_id IS NULL)")
+	waitCtx, waitCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer waitCancel()
+	notif, err := listenConn.WaitForNotification(waitCtx)
+	if err != nil {
+		t.Fatalf("timed out waiting for guild_agent_runs NOTIFY on decoupled run (agent_id IS NULL): %v", err)
+	}
+	if notif.Payload == "" {
+		t.Fatalf("expected non-empty guild_agent_runs payload")
 	}
 }

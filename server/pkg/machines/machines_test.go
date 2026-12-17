@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/machines"
@@ -338,7 +338,7 @@ func (r *staticActorResolver) ResolveActor(_ context.Context, _ string, authHead
 type callerCtxKey struct{}
 
 func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
-	pool, connStr := testutil.NewTestDB(t)
+	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
@@ -353,17 +353,28 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 		t.Fatalf("insert user: %v", err)
 	}
 
-	listenConn, err := pgx.Connect(ctx, connStr)
-	if err != nil {
-		t.Fatalf("listen connect: %v", err)
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	notifyHub := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(notifyHub.Close)
+	readyCtx, cancelReady := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReady()
+	if err := notifyHub.WaitReady(readyCtx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
 	}
-	defer listenConn.Close(ctx)
-	if _, err := listenConn.Exec(ctx, "LISTEN "+machines.NotifyChannelMachines); err != nil {
-		t.Fatalf("listen machines: %v", err)
+	type notif struct {
+		channel string
+		payload string
 	}
-	if _, err := listenConn.Exec(ctx, "LISTEN "+machines.NotifyChannelWorkspace); err != nil {
-		t.Fatalf("listen workspace: %v", err)
-	}
+	notifCh := make(chan notif, 32)
+	unsubMach := notifyHub.Subscribe(machines.NotifyChannelMachines, func(ch, payload string) {
+		notifCh <- notif{channel: ch, payload: payload}
+	})
+	defer unsubMach()
+	unsubWS := notifyHub.Subscribe(machines.NotifyChannelWorkspace, func(ch, payload string) {
+		notifCh <- notif{channel: ch, payload: payload}
+	})
+	defer unsubWS()
 
 	store := machines.NewStore(pool)
 	transport := &fakeMachineTransport{online: map[string]bool{"m-1": true}}
@@ -440,15 +451,16 @@ func TestMachineRegistryCRUDAndBoundProjectGuard(t *testing.T) {
 	machineNotifies := 0
 	var workspacePayloads []string
 	for machineNotifies < 3 || len(workspacePayloads) < 3 {
-		n, err := listenConn.WaitForNotification(waitCtx)
-		if err != nil {
-			t.Fatalf("missing notifications (machines=%d workspace=%d): %v", machineNotifies, len(workspacePayloads), err)
-		}
-		switch n.Channel {
-		case machines.NotifyChannelMachines:
-			machineNotifies++
-		case machines.NotifyChannelWorkspace:
-			workspacePayloads = append(workspacePayloads, n.Payload)
+		select {
+		case n := <-notifCh:
+			switch n.channel {
+			case machines.NotifyChannelMachines:
+				machineNotifies++
+			case machines.NotifyChannelWorkspace:
+				workspacePayloads = append(workspacePayloads, n.payload)
+			}
+		case <-waitCtx.Done():
+			t.Fatalf("missing notifications (machines=%d workspace=%d): %v", machineNotifies, len(workspacePayloads), waitCtx.Err())
 		}
 	}
 	for i, raw := range workspacePayloads {

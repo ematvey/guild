@@ -138,6 +138,10 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 	}
 
 	defaultsApplied := applyRouteDefaults(payload, endpointPath, route)
+	if endpointPath == "/messages" && proto == "anthropic" && caller.internalRunID != "" && payload["max_tokens"] == nil {
+		payload["max_tokens"] = 4096
+		defaultsApplied = true
+	}
 
 	var translateMode string
 	var injectedStreamUsage bool
@@ -192,6 +196,11 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 		return
 	}
 	upReq.Header.Set("Content-Type", "application/json")
+	for _, header := range []string{"Traceparent", "Tracestate"} {
+		if value := r.Header.Get(header); value != "" {
+			upReq.Header.Set(header, value)
+		}
+	}
 	if proto == "anthropic" {
 		if apiKey != "" {
 			upReq.Header.Set("x-api-key", apiKey)

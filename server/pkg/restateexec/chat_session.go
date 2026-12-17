@@ -1,0 +1,707 @@
+package restateexec
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/restatedev/sdk-go"
+	"guild.dev/server/pkg/agentloop"
+	"guild.dev/server/pkg/threads"
+)
+
+const chatService = "ChatSession"
+const turnService = "TurnWorkflow"
+const compactService = "CompactWorkflow"
+const chatStateKey = "chat"
+
+type ChatSession struct {
+	deps Deps
+	cfg  Config
+}
+
+func runWrite(ctx restate.Context, name string, fn func(restate.RunContext) error) error {
+	return restate.RunVoid(ctx, fn, restate.WithName(name), restate.WithMaxRetryAttempts(3))
+}
+
+func runDurableWrite(ctx restate.Context, name string, fn func(restate.RunContext) error) error {
+	return restate.RunVoid(ctx, fn,
+		restate.WithName(name),
+		restate.WithInitialRetryInterval(200*time.Millisecond),
+		restate.WithMaxRetryInterval(10*time.Second),
+	)
+}
+
+func badRequest(message string, code restate.Code) error {
+	return restate.ToTerminalError(fmt.Errorf("%s", message), restate.WithErrorCode(code))
+}
+
+func (s *ChatSession) GetState(ctx restate.ObjectSharedContext) (ChatState, error) {
+	return restate.Get[ChatState](ctx, chatStateKey)
+}
+
+func (s *ChatSession) hydrate(ctx restate.ObjectContext, state *ChatState) error {
+	if state.Hydrated {
+		return nil
+	}
+	id := restate.Key(ctx)
+	snapshot, err := restate.Run(ctx, func(rc restate.RunContext) (ColdState, error) {
+		if store, ok := s.deps.Store.(ColdStore); ok {
+			return store.ColdState(rc, id)
+		}
+		messages, err := s.deps.Store.Hydrate(rc, id)
+		return ColdState{Messages: messages}, err
+	}, restate.WithName("hydrate-thread-history"), restate.WithMaxRetryAttempts(3))
+	if err != nil {
+		return err
+	}
+	state.Hydrated, state.Messages = true, snapshot.Messages
+	state.Occupancy, state.Sandbox, state.TurnNumber = snapshot.Occupancy, snapshot.Sandbox, snapshot.TurnNumber
+	return nil
+}
+
+func remember(state *ChatState, id string) {
+	state.Seen = append(state.Seen, id)
+	if len(state.Seen) > 64 {
+		state.Seen = slices.Clone(state.Seen[len(state.Seen)-64:])
+	}
+}
+
+func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (threads.TurnCommand, error) {
+	var empty threads.TurnCommand
+	if input.MessageID == "" {
+		return empty, badRequest("message ID is required", 400)
+	}
+	input.ChatID = restate.Key(ctx)
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return empty, err
+	}
+	if input.Kind == "" {
+		input.Kind = "user_message"
+	}
+	cmd, runErr := restate.Run(ctx, func(rc restate.RunContext) (threads.TurnCommand, error) {
+		return s.deps.Store.Admit(rc, input)
+	}, restate.WithName("admit-turn-command"), restate.WithMaxRetryAttempts(3))
+	if runErr != nil {
+		return empty, runErr
+	}
+	if slices.Contains(state.Seen, input.MessageID) ||
+		state.ActiveTurnID == input.MessageID ||
+		slices.ContainsFunc(state.Queue, func(q SubmitRequest) bool { return q.MessageID == input.MessageID }) ||
+		cmd.Status != "pending" {
+		return cmd, nil
+	}
+	if err := s.hydrate(ctx, &state); err != nil {
+		return empty, err
+	}
+	state.SessionEnded = false
+	remember(&state, input.MessageID)
+	if state.ActiveTurnID == "" {
+		if err := s.dispatch(ctx, &state, input, false); err != nil {
+			return empty, err
+		}
+		cmd.Status, cmd.InvocationID = "running", &state.ActiveInvocationID
+	} else if input.Mode == "stop_and_send" {
+		state.Queue = append([]SubmitRequest{input}, state.Queue...)
+		if err := s.stop(ctx, &state, state.ActiveTurnID); err != nil {
+			return empty, err
+		}
+	} else {
+		state.Queue = append(state.Queue, input)
+	}
+	restate.Set(ctx, chatStateKey, state)
+	return cmd, nil
+}
+
+func (s *ChatSession) dispatch(ctx restate.ObjectContext, state *ChatState, input SubmitRequest, compact bool) error {
+	if err := runDurableWrite(ctx, "mark-turn-running", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Store.SetRunning(rc, input, "runtime:"+input.MessageID))
+	}); err != nil {
+		return err
+	}
+	workflow := turnService
+	if compact {
+		workflow = compactService
+	}
+	state.ActivitySeq = restate.UUID(ctx).String()
+	state.ActiveTurnID, state.Active, state.Compacting = input.MessageID, input, compact
+	state.TurnNumber++
+	req := TurnInput{Number: state.TurnNumber, SubmitRequest: input, Messages: state.Messages, Occupancy: state.Occupancy, Sandbox: state.Sandbox, StartSession: len(state.Messages) == 0}
+	restate.Set(ctx, chatStateKey, *state)
+	invocation := restate.WorkflowSend(ctx, workflow, input.MessageID, "Run").Send(req)
+	state.ActiveInvocationID = invocation.GetInvocationId()
+	restate.Set(ctx, chatStateKey, *state)
+	if !compact && input.TimeoutSeconds > 0 {
+		restate.ObjectSend(ctx, chatService, input.ChatID, "TimeoutTurn").Send(input.MessageID,
+			restate.WithDelay(time.Duration(input.TimeoutSeconds)*time.Second))
+	}
+	return nil
+}
+
+func (s *ChatSession) WithdrawQueued(ctx restate.ObjectContext, id string) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	chat := restate.Key(ctx)
+	if err := runWrite(ctx, "withdraw-queued-turn", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Store.Withdraw(rc, chat, id))
+	}); err != nil {
+		return err
+	}
+	state.Queue = slices.DeleteFunc(state.Queue, func(q SubmitRequest) bool { return q.MessageID == id })
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) EnqueueSteer(ctx restate.ObjectContext, steer SteerInput) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(state.Seen, steer.ID) {
+		return nil
+	}
+	if steer.ID == "" {
+		return badRequest("steer ID is required", 400)
+	}
+	if state.ActiveTurnID == "" || state.Compacting || state.StoppingTurnID != "" || (steer.TurnID != "" && steer.TurnID != state.ActiveTurnID) {
+		return badRequest("turn is unavailable for steering", 409)
+	}
+	remember(&state, steer.ID)
+	state.Steers = append(state.Steers, steer)
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) DrainSteers(ctx restate.ObjectContext, turnID string) (DrainResult, error) {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return DrainResult{}, err
+	}
+	if state.ActiveTurnID != turnID || state.StoppingTurnID == turnID {
+		return DrainResult{StopRequested: true}, nil
+	}
+	steers := state.Steers
+	state.Steers = nil
+	restate.Set(ctx, chatStateKey, state)
+	return DrainResult{Steers: steers}, nil
+}
+
+func (s *ChatSession) CancelRun(ctx restate.ObjectContext, target string) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if target == "" {
+		if len(state.Queue) > 0 {
+			chat := restate.Key(ctx)
+			for _, queued := range state.Queue {
+				msgID := queued.MessageID
+				if err := runWrite(ctx, "withdraw-queued-turn", func(rc restate.RunContext) error {
+					return pgTerminal(s.deps.Store.Withdraw(rc, chat, msgID))
+				}); err != nil {
+					return err
+				}
+			}
+			state.Queue = nil
+		}
+		if state.ActiveTurnID != "" {
+			if err := s.stop(ctx, &state, state.ActiveTurnID); err != nil {
+				return err
+			}
+		}
+		restate.Set(ctx, chatStateKey, state)
+		return nil
+	}
+	if state.ActiveTurnID == target {
+		if err := s.stop(ctx, &state, target); err != nil {
+			return err
+		}
+		restate.Set(ctx, chatStateKey, state)
+		return nil
+	}
+	for _, queued := range state.Queue {
+		if queued.MessageID == target {
+			return s.WithdrawQueued(ctx, target)
+		}
+	}
+	return nil
+}
+
+type stopRequest struct {
+	TurnID string `json:"turn_id"`
+	Reason string `json:"reason"`
+}
+
+// UnmarshalJSON also accepts the Turn ID sent by existing RequestStop callers.
+func (request *stopRequest) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, &request.TurnID)
+	}
+	type fields stopRequest
+	return json.Unmarshal(raw, (*fields)(request))
+}
+
+func (s *ChatSession) RequestStop(ctx restate.ObjectContext, request stopRequest) error {
+	target := request.TurnID
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if target == "" {
+		target = state.ActiveTurnID
+	}
+	if target != "" && target == state.ActiveTurnID && state.StoppingTurnID == "" {
+		state.StopReason = request.Reason
+	}
+	if err := s.stop(ctx, &state, target); err != nil {
+		return err
+	}
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) StopAndSend(ctx restate.ObjectContext, id string) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	for i, queued := range state.Queue {
+		if queued.MessageID == id {
+			if store, ok := s.deps.Store.(QueueStore); ok {
+				chat := restate.Key(ctx)
+				if err := runWrite(ctx, "prioritize-queued-turn", func(rc restate.RunContext) error { return store.Prioritize(rc, chat, id) }); err != nil {
+					return err
+				}
+			}
+			state.Queue = append([]SubmitRequest{queued}, slices.Delete(state.Queue, i, i+1)...)
+			if err := s.stop(ctx, &state, state.ActiveTurnID); err != nil {
+				return err
+			}
+			restate.Set(ctx, chatStateKey, state)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *ChatSession) stop(ctx restate.ObjectContext, state *ChatState, target string) error {
+	if target == "" || target != state.ActiveTurnID || state.StoppingTurnID == target {
+		return nil
+	}
+	state.StoppingTurnID = target
+	chat := restate.Key(ctx)
+	if err := runWrite(ctx, "request-durable-stop", func(rc restate.RunContext) error {
+		return s.deps.Store.SetStopping(rc, chat, target)
+	}); err != nil {
+		return err
+	}
+	if !state.Compacting {
+		restate.WorkflowSend(ctx, turnService, target, "SignalStop").Send(restate.Void{})
+	}
+	restate.ObjectSend(ctx, chatService, chat, "ForceCancelTurn").Send(target, restate.WithDelay(s.cfg.StopGrace))
+	return s.abortLiveTurn(ctx, target)
+}
+
+func (s *ChatSession) abortLiveTurn(ctx restate.ObjectContext, target string) error {
+	return restate.RunVoid(ctx, func(rc restate.RunContext) error {
+		if s.deps.Stops != nil {
+			_ = s.deps.Stops.Stop(rc, target)
+		}
+		if s.deps.StopPublisher != nil {
+			_ = s.deps.StopPublisher.Stop(rc, target)
+		}
+		return nil
+	}, restate.WithName("abort-live-turn"), restate.WithMaxRetryAttempts(1))
+}
+
+func (s *ChatSession) ForceCancelTurn(ctx restate.ObjectContext, target string) error {
+	state, err := s.GetState(ctx)
+	if err != nil || state.ActiveTurnID != target {
+		return err
+	}
+	s.cancelInvocation(ctx, state)
+	restate.ObjectSend(ctx, chatService, restate.Key(ctx), "FinalizeCancelledTurn").Send(target, restate.WithDelay(s.cfg.StopGrace))
+	return nil
+}
+
+func (s *ChatSession) cancelInvocation(ctx restate.ObjectContext, state ChatState) {
+	for _, child := range state.Children {
+		restate.ObjectSend(ctx, chatService, child.ChatID, "RequestStop").Send(child.MessageID)
+	}
+	if state.ActiveInvocationID != "" {
+		restate.CancelInvocation(ctx, state.ActiveInvocationID)
+	}
+}
+
+func (s *ChatSession) TimeoutTurn(ctx restate.ObjectContext, target string) error {
+	state, err := s.GetState(ctx)
+	if err != nil || state.ActiveTurnID != target {
+		return err
+	}
+	if state.StoppingTurnID == target {
+		return nil
+	}
+	_ = s.abortLiveTurn(ctx, target)
+	s.cancelInvocation(ctx, state)
+	return s.finalizeInterrupted(ctx, &state, target, "timed_out", "subagent execution timed out")
+}
+
+func (s *ChatSession) FinalizeCancelledTurn(ctx restate.ObjectContext, target string) error {
+	state, err := s.GetState(ctx)
+	if err != nil || state.ActiveTurnID != target {
+		return err
+	}
+	return s.finalizeInterrupted(ctx, &state, target, "cancelled", "")
+}
+
+func (s *ChatSession) finalizeInterrupted(ctx restate.ObjectContext, state *ChatState, target, status, message string) error {
+	if state.Sandbox.Ephemeral && state.Sandbox.ActorName != "" {
+		restate.WorkflowSend(ctx, turnService, target, "CleanupSandbox").Send(state.Sandbox)
+		state.Sandbox = SandboxRef{}
+	}
+	state.Hydrated = false
+	_, err := s.settle(ctx, state, TurnResult{TurnID: target, Status: status, Error: message, Sandbox: state.Sandbox})
+	return err
+}
+
+func (s *ChatSession) CommitTurnResult(ctx restate.ObjectContext, result TurnResult) (CommitResult, error) {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if state.ActiveTurnID != result.TurnID {
+		return CommitResult{Settled: true, Status: result.Status}, nil
+	}
+	if state.StoppingTurnID == result.TurnID {
+		result.Status = "cancelled"
+	}
+	if result.Status == "completed" && len(state.Steers) > 0 {
+		steers := state.Steers
+		state.Steers = nil
+		restate.Set(ctx, chatStateKey, state)
+		return CommitResult{Steers: steers}, nil
+	}
+	return s.settle(ctx, &state, result)
+}
+
+func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result TurnResult) (CommitResult, error) {
+	if result.Status == "cancelled" && state.StopReason != "" {
+		result.Error = state.StopReason
+	}
+	chat := restate.Key(ctx)
+	var undrained []Event
+	for _, steer := range state.Steers {
+		if steer.Internal {
+			undrained = append(undrained, systemEvent(steer.ID, steer.Text))
+		} else {
+			undrained = append(undrained, userEvent(steer.ID, steer.Text, steer.AttachmentIDs))
+		}
+	}
+	if len(undrained) > 0 {
+		if err := runDurableWrite(ctx, "persist-undrained-steers", func(rc restate.RunContext) error {
+			return pgTerminal(s.deps.Store.Events(rc, chat, undrained))
+		}); err != nil {
+			return CommitResult{}, err
+		}
+	}
+	if err := runDurableWrite(ctx, "finish-turn", func(rc restate.RunContext) error {
+		return pgTerminal(s.deps.Store.Finish(rc, state.Active, result))
+	}); err != nil {
+		return CommitResult{}, err
+	}
+	in := state.Active
+	delivery := result
+	delivery.Messages = nil
+	if in.ParentChatID != "" && in.SubagentID != "" && in.Kind == "async_subagent" && result.Status != "cancelled" {
+		parent := SubmitRequest{ChatID: in.ParentChatID, OrgID: in.OrgID, UserID: in.UserID,
+			ProfileID: in.ProfileID, Principal: in.Principal, Depth: in.Depth - 1,
+			Ephemeral: in.Depth > 1, Unattended: in.ParentUnattended,
+			RootTraceID: in.RootTraceID}
+		if in.ParentResume != nil {
+			parent = *in.ParentResume
+		}
+		restate.ObjectSend(ctx, chatService, in.ParentChatID, "DeliverSubagentResult").Send(SubagentDelivery{ID: in.SubagentID, Result: delivery, Parent: parent})
+	}
+	if s.deps.Hooks != nil && !state.Compacting {
+		post := PostTurnInput{Turn: in, Result: delivery}
+		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "after_turn"})
+		if in.SubagentID != "" && in.Kind != "subagent_result" {
+			restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "on_subagent_complete"})
+		}
+	}
+	ephemeral := in.Ephemeral
+	if state.HistoryStale {
+		state.Hydrated = false
+		state.Messages = nil
+		state.HistoryStale = false
+	} else {
+		if result.Messages != nil {
+			state.Messages = result.Messages
+		}
+		state.Messages = appendSteers(state.Messages, state.Steers)
+	}
+	if result.Occupancy.ContextLimit > 0 {
+		state.Occupancy = result.Occupancy
+	}
+	if ephemeral || state.Deleted {
+		state.Sandbox = SandboxRef{}
+	} else {
+		state.Sandbox = result.Sandbox
+	}
+	state.ActiveTurnID, state.ActiveInvocationID, state.StoppingTurnID, state.StopReason = "", "", "", ""
+	state.Active, state.Compacting, state.Steers, state.Children = SubmitRequest{}, false, nil, nil
+	// Persist cleared active state before dispatching any queued turn so a failure
+	// starting turn N+1 can never wedge turn N.
+	restate.Set(ctx, chatStateKey, *state)
+
+	if state.Deleted {
+		if result.Sandbox.ActorName != "" && s.deps.Sandbox != nil {
+			ref := result.Sandbox
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return s.deps.Sandbox.Delete(rc, ref) },
+				restate.WithName("delete-settled-deleted-thread-sandbox"), restate.WithMaxRetryAttempts(1))
+			if s.deps.Store != nil {
+				_ = runWrite(ctx, "clear-settled-deleted-thread-sandbox", func(rc restate.RunContext) error {
+					return s.deps.Store.SaveSandbox(rc, chat, SandboxRef{})
+				})
+			}
+		}
+		restate.ClearAll(ctx)
+		return CommitResult{Settled: true, Status: result.Status}, nil
+	}
+
+	for len(state.Queue) > 0 {
+		next := state.Queue[0]
+		state.Queue = state.Queue[1:]
+		restate.Set(ctx, chatStateKey, *state)
+		if err := s.hydrate(ctx, state); err != nil {
+			return CommitResult{}, err
+		}
+		if err := s.dispatch(ctx, state, next, false); err != nil {
+			if restate.IsTerminalError(err) {
+				continue
+			}
+			return CommitResult{}, err
+		}
+		break
+	}
+	if state.ActiveTurnID == "" {
+		if ephemeral {
+			restate.ClearAll(ctx)
+			return CommitResult{Settled: true, Status: result.Status}, nil
+		}
+		if state.Sandbox.ActorName != "" && !state.Sandbox.Ephemeral {
+			restate.ObjectSend(ctx, chatService, chat, "SuspendIdleSandbox").Send(state.Sandbox.ActivitySeq, restate.WithDelay(s.cfg.SandboxIdleTimeout))
+		}
+		restate.ObjectSend(ctx, chatService, chat, "EvictColdState").Send(state.ActivitySeq, restate.WithDelay(s.cfg.ColdStateTTL))
+	}
+	restate.Set(ctx, chatStateKey, *state)
+	return CommitResult{Settled: true, Status: result.Status}, nil
+}
+
+func (s *ChatSession) StartCompaction(ctx restate.ObjectContext, input SubmitRequest) (threads.TurnCommand, error) {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return threads.TurnCommand{}, err
+	}
+	if state.ActiveTurnID != "" {
+		return threads.TurnCommand{}, badRequest("thread is busy", 409)
+	}
+	if input.MessageID == "" {
+		input.MessageID = restate.UUID(ctx).String()
+	}
+	input.ChatID, input.Kind = restate.Key(ctx), "compaction"
+	if err := s.hydrate(ctx, &state); err != nil {
+		return threads.TurnCommand{}, err
+	}
+	cmd, runErr := restate.Run(ctx, func(rc restate.RunContext) (threads.TurnCommand, error) {
+		return s.deps.Store.Admit(rc, input)
+	}, restate.WithName("admit-compaction"), restate.WithMaxRetryAttempts(3))
+	if runErr != nil {
+		return cmd, runErr
+	}
+	if cmd.Status != "pending" {
+		return cmd, nil
+	}
+	if err := s.dispatch(ctx, &state, input, true); err != nil {
+		return cmd, err
+	}
+	restate.Set(ctx, chatStateKey, state)
+	return cmd, nil
+}
+
+func (s *ChatSession) ApplyCompaction(ctx restate.ObjectContext, result TurnResult) (CommitResult, error) {
+	return s.CommitTurnResult(ctx, result)
+}
+
+func (s *ChatSession) DeliverSubagentResult(ctx restate.ObjectContext, delivery SubagentDelivery) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(state.Seen, delivery.ID) || delivery.Result.Status == "cancelled" {
+		return nil
+	}
+	detail := delivery.Result.Text
+	if delivery.Result.Status != "completed" && delivery.Result.Error != "" {
+		if detail == "" {
+			detail = delivery.Result.Error
+		} else {
+			detail = detail + "\nError: " + delivery.Result.Error
+		}
+	}
+	text := fmt.Sprintf("Subagent %s %s: %s", delivery.ID, delivery.Result.Status, detail)
+	if state.ActiveTurnID != "" && !state.Compacting && state.StoppingTurnID == "" {
+		if err := s.EnqueueSteer(ctx, SteerInput{ID: delivery.ID, Text: text, Internal: true}); err != nil {
+			return err
+		}
+	} else {
+		input := delivery.Parent
+		input.MessageID, input.Kind, input.Text, input.DeliveringSubagentID = delivery.ID, "subagent_result", text, delivery.ID
+		if _, err := s.Submit(ctx, input); err != nil {
+			return err
+		}
+	}
+	if s.deps.Subagents == nil {
+		return nil
+	}
+	return runWrite(ctx, "mark-subagent-delivered", func(rc restate.RunContext) error {
+		return s.deps.Subagents.DeliverChild(rc, delivery.ID)
+	})
+}
+
+func (s *ChatSession) RecordSandboxActivity(ctx restate.ObjectContext, ref SandboxRef) (SandboxRef, error) {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return ref, err
+	}
+	ref.ActivitySeq = state.Sandbox.ActivitySeq + 1
+	chat := restate.Key(ctx)
+	if err := runWrite(ctx, "save-sandbox-binding", func(rc restate.RunContext) error {
+		if ref.Ephemeral {
+			return nil
+		}
+		return s.deps.Store.SaveSandbox(rc, chat, ref)
+	}); err != nil {
+		return ref, err
+	}
+	state.Sandbox = ref
+	restate.Set(ctx, chatStateKey, state)
+	return ref, nil
+}
+
+func (s *ChatSession) SuspendIdleSandbox(ctx restate.ObjectContext, seq uint64) error {
+	state, err := s.GetState(ctx)
+	if err != nil || state.ActiveTurnID != "" || state.Sandbox.ActivitySeq != seq || state.Sandbox.Ephemeral || state.Sandbox.ActorName == "" || s.deps.Sandbox == nil {
+		return err
+	}
+	return restate.RunVoid(ctx, func(rc restate.RunContext) error { return s.deps.Sandbox.Suspend(rc, state.Sandbox) }, restate.WithName("suspend-actor"), restate.WithMaxRetryAttempts(1))
+}
+
+func (s *ChatSession) EvictColdState(ctx restate.ObjectContext, expected string) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if state.ActiveTurnID == "" && len(state.Queue) == 0 && state.ActivitySeq == expected {
+		restate.ClearAll(ctx)
+	}
+	return nil
+}
+
+func (s *ChatSession) TrackChild(ctx restate.ObjectContext, child SubmitRequest) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if state.StoppingTurnID != "" || state.ActiveTurnID == "" {
+		restate.ObjectSend(ctx, chatService, child.ChatID, "RequestStop").Send(child.MessageID)
+		return nil
+	}
+	state.Children = append(state.Children, child)
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) InvalidateHistory(ctx restate.ObjectContext) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	if !state.Hydrated && state.ActiveTurnID == "" {
+		return nil
+	}
+	if state.ActiveTurnID != "" {
+		state.HistoryStale = true
+	} else {
+		state.Hydrated = false
+		state.Messages = nil
+		state.HistoryStale = false
+	}
+	restate.Set(ctx, chatStateKey, state)
+	return nil
+}
+
+func (s *ChatSession) EndSession(ctx restate.ObjectContext, req SessionEndRequest) error {
+	state, err := s.GetState(ctx)
+	if err != nil {
+		return err
+	}
+	chat := restate.Key(ctx)
+	sandbox := state.Sandbox
+	if sandbox.ActorName == "" && req.ActorName != "" {
+		sandbox = SandboxRef{ActorName: req.ActorName, ActorUID: req.ActorUID}
+	}
+	changed := false
+	if s.deps.Hooks != nil && !state.SessionEnded {
+		turn := SubmitRequest{OrgID: req.OrgID, UserID: req.UserID, ChatID: chat}
+		if state.Active.OrgID != "" {
+			turn.ProfileID = state.Active.ProfileID
+			turn.Principal = state.Active.Principal
+		}
+		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{
+			PostTurnInput: PostTurnInput{Turn: turn, Result: TurnResult{Status: req.Reason}},
+			Event:         agentloop.HookEventSessionEnd,
+			Metadata:      map[string]string{"reason": req.Reason, "actor_uid": sandbox.ActorUID},
+		})
+		state.SessionEnded = true
+		changed = true
+	}
+	if req.Reason == "thread_archived" || req.Reason == "thread_deleted" {
+		if len(state.Queue) > 0 {
+			state.Queue = nil
+			changed = true
+		}
+	}
+	if req.Reason == "thread_deleted" && !state.Deleted {
+		state.Deleted = true
+		changed = true
+	}
+	if req.Reason == "thread_deleted" && sandbox.ActorName != "" && s.deps.Sandbox != nil {
+		ref := sandbox
+		_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return s.deps.Sandbox.Delete(rc, ref) },
+			restate.WithName("delete-deleted-thread-sandbox"), restate.WithMaxRetryAttempts(1))
+		state.Sandbox = SandboxRef{}
+		changed = true
+		if s.deps.Store != nil {
+			_ = runWrite(ctx, "clear-deleted-thread-sandbox", func(rc restate.RunContext) error {
+				return s.deps.Store.SaveSandbox(rc, chat, SandboxRef{})
+			})
+		}
+	}
+	if req.Reason == "thread_deleted" && state.ActiveTurnID == "" && len(state.Queue) == 0 {
+		restate.ClearAll(ctx)
+		return nil
+	}
+	if changed {
+		if state.ActiveTurnID == "" && len(state.Queue) == 0 {
+			state.ActivitySeq = restate.UUID(ctx).String()
+			restate.ObjectSend(ctx, chatService, chat, "EvictColdState").Send(state.ActivitySeq, restate.WithDelay(s.cfg.ColdStateTTL))
+		}
+		restate.Set(ctx, chatStateKey, state)
+	}
+	return nil
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/httpapi"
@@ -82,7 +83,9 @@ func TestWSIDPRecheckSocketOnlyActivity(t *testing.T) {
 		oidcSrv := testutil.NewMockOIDCServer("guild-client", "guild-secret", profile)
 		defer oidcSrv.Close()
 
-		notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+		natsBus, _ := bustest.Start(t)
+		t.Cleanup(db.BindBus(pool, natsBus))
+		notifyHub := db.NewNotifyHub(ctx, natsBus, nil)
 		defer notifyHub.Close()
 
 		masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -99,6 +102,7 @@ func TestWSIDPRecheckSocketOnlyActivity(t *testing.T) {
 			s3.NewMemoryStore(),
 			masterKey,
 			nil,
+			httpapi.WithBus(natsBus),
 			httpapi.WithNotifyHub(notifyHub),
 			httpapi.WithWSRevalidateInterval(100*time.Millisecond),
 		)
@@ -207,7 +211,9 @@ func TestWSIDPRecheckSocketOnlyActivity(t *testing.T) {
 		})
 		defer oidcSrv.Close()
 
-		notifyHub := db.NewNotifyHub(ctx, connStr, nil)
+		natsBus, _ := bustest.Start(t)
+		t.Cleanup(db.BindBus(pool, natsBus))
+		notifyHub := db.NewNotifyHub(ctx, natsBus, nil)
 		defer notifyHub.Close()
 
 		masterKey, err := crypto.MasterKeyBytes(testMasterKeyHex)
@@ -224,6 +230,7 @@ func TestWSIDPRecheckSocketOnlyActivity(t *testing.T) {
 			s3.NewMemoryStore(),
 			masterKey,
 			nil,
+			httpapi.WithBus(natsBus),
 			httpapi.WithNotifyHub(notifyHub),
 			httpapi.WithWSRevalidateInterval(100*time.Millisecond),
 		)

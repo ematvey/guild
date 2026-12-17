@@ -32,6 +32,23 @@ func signCallerHeaders(secret, orgID, userID, email, role, teams, roles string) 
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// callerSignature accepts the original identity-only format when no extended claims are present.
+func callerSignature(secret string, h http.Header) string {
+	fields := []string{
+		h.Get("X-Guild-Org-ID"), h.Get("X-Guild-User-ID"), h.Get("X-Guild-User-Email"),
+		h.Get("X-Guild-User-Role"), h.Get("X-Guild-User-Teams"), h.Get("X-Guild-Roles"),
+	}
+	bot, chat, run := h.Get("X-Guild-Is-Bot"), h.Get("X-Guild-Chat-Id"), h.Get("X-Guild-Run-Id")
+	if bot == "" && chat == "" && run == "" {
+		return signCallerHeaders(secret, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5])
+	}
+	payload, _ := json.Marshal(append(fields, bot, chat, run))
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("guild-caller-v2\n"))
+	mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // Client is the thin HTTP client used by guild-server to talk to the separate guild-gateway
 // pod set. guild-server never decrypts provider keys, org connector secrets, or Member OAuth tokens.
 type Client struct {
@@ -64,8 +81,9 @@ func NewClient(baseURL, internalKey, publicOrigin string) *Client {
 }
 
 // StampCallerHeaders attaches authenticated internal gateway headers and HMAC signature
-// for caller onto h. Existing gateway caller headers are cleared first.
-func StampCallerHeaders(h http.Header, internalKey string, caller CallerIdentity) {
+// for caller onto h. Pass the optional run ID here so the signature binds it
+// with the caller's chat ID. Existing gateway caller headers are cleared first.
+func StampCallerHeaders(h http.Header, internalKey string, caller CallerIdentity, runID ...string) {
 	if h == nil {
 		return
 	}
@@ -77,6 +95,9 @@ func StampCallerHeaders(h http.Header, internalKey string, caller CallerIdentity
 	h.Del("X-Guild-User-Role")
 	h.Del("X-Guild-User-Teams")
 	h.Del("X-Guild-Roles")
+	h.Del("X-Guild-Is-Bot")
+	h.Del("X-Guild-Chat-Id")
+	h.Del("X-Guild-Run-Id")
 	if internalKey != "" {
 		h.Set("X-Guild-Gateway-Key", internalKey)
 	}
@@ -92,10 +113,17 @@ func StampCallerHeaders(h http.Header, internalKey string, caller CallerIdentity
 	if rolesHdr != "" {
 		h.Set("X-Guild-Roles", rolesHdr)
 	}
+	if caller.IsBot {
+		h.Set("X-Guild-Is-Bot", "true")
+	}
+	if caller.ChatID != "" {
+		h.Set("X-Guild-Chat-Id", caller.ChatID)
+	}
+	if len(runID) > 0 && runID[0] != "" {
+		h.Set("X-Guild-Run-Id", runID[0])
+	}
 	if internalKey != "" {
-		h.Set("X-Guild-Gateway-Sig", signCallerHeaders(
-			internalKey, caller.OrgID, caller.UserID, caller.Email, caller.Role, teamsHdr, rolesHdr,
-		))
+		h.Set("X-Guild-Gateway-Sig", callerSignature(internalKey, h))
 	}
 }
 
@@ -111,6 +139,9 @@ func (c *Client) ProxyRequest(w http.ResponseWriter, r *http.Request, targetPath
 	clone.Header.Del("X-Guild-User-Role")
 	clone.Header.Del("X-Guild-User-Teams")
 	clone.Header.Del("X-Guild-Roles")
+	clone.Header.Del("X-Guild-Is-Bot")
+	clone.Header.Del("X-Guild-Chat-Id")
+	clone.Header.Del("X-Guild-Run-Id")
 	clone.Header.Del("X-Guild-Public-Origin")
 	if c.publicOrigin != "" {
 		clone.Header.Set("X-Guild-Public-Origin", c.publicOrigin)

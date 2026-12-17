@@ -525,13 +525,31 @@ func TestRoutineMCPToolsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
-	gotTools := make(map[string]bool)
+	gotTools := make(map[string]mcp.Tool)
 	for _, tl := range tools {
-		gotTools[tl.Name] = true
+		gotTools[tl.Name] = tl
 	}
 	for _, want := range []string{"list_routines", "create_routine", "update_routine", "delete_routine"} {
-		if !gotTools[want] {
+		if _, ok := gotTools[want]; !ok {
 			t.Errorf("missing expected routine tool %q in tools/list", want)
+		}
+	}
+	for _, name := range []string{"create_routine", "update_routine"} {
+		tl := gotTools[name]
+		if !strings.Contains(tl.Description, "automatically delivered") {
+			t.Errorf("%s description should mention automatic delivery: %q", name, tl.Description)
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tl.InputSchema, &schema); err != nil {
+			t.Fatalf("unmarshal %s schema: %v", name, err)
+		}
+		promptDesc := schema.Properties["prompt"].Description
+		if !strings.Contains(promptDesc, "only the task itself") || strings.Contains(promptDesc, "NO_REPLY") {
+			t.Errorf("%s prompt description should keep prompts task-only without protocol tokens: %q", name, promptDesc)
 		}
 	}
 

@@ -54,6 +54,8 @@ spec:
           env:
             - name: GUILD_GATEWAY_BIND_ADDR
               value: "0.0.0.0:8081"
+            - name: GUILD_NATS_URL
+              value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
             {{- with .Values.publicOrigin }}
             - name: GUILD_GATEWAY_PUBLIC_ORIGIN
               value: {{ . | quote }}
@@ -159,6 +161,12 @@ spec:
               app: postgres
       ports:
         - {port: 5432, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild-nats
+      ports:
+        - {port: 4222, protocol: TCP}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

@@ -346,6 +346,7 @@ func (c *Client) postRPC(
 	if err != nil {
 		return nil, "", err
 	}
+	// #nosec G704 -- targetURL is validated by ValidateURL + cleanValidatedURL and dialed with SafeDialContext.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, "", err
@@ -359,6 +360,7 @@ func (c *Client) postRPC(
 		req.Header.Set(k, v)
 	}
 
+	// #nosec G704 -- c.httpClient() enforces SafeDialContext and redirect validation against c.policy.
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return nil, "", err
