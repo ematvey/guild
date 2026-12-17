@@ -401,7 +401,7 @@ export function ThreadPane({
           <div
             ref={scroll.setContentEl}
             className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-base text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
-            style={{ paddingBottom: scroll.composerH + 48 }}
+            style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (
               <div className="flex justify-start">

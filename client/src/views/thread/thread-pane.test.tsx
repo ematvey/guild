@@ -99,6 +99,7 @@ describe("ThreadPane turn folding", () => {
     expect(html).toContain("flex flex-col gap-6");
     expect(html).not.toContain("space-y-6");
     expect(html).toContain('data-agent-turn="true" class="flex flex-col gap-3');
+    expect(html).toContain("padding-bottom:8px");
   });
 
   it("gives only the settled turn's final message a copy button", () => {
