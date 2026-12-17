@@ -563,6 +563,24 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	return returnTo, st.IntegrationName, st.OrgID, st.UserID, nil
 }
 
+// memberCredentialVersion captures the encrypted credential bytes of the exact
+// member_integration_connections row used to build upstream headers so subsequent
+// probe writes can compare-and-swap without clobbering replaced credentials.
+type memberCredentialVersion struct {
+	oauthEnc   []byte
+	headersEnc []byte
+}
+
+func credentialVersionFromRow(conn *MemberConnectionRow) memberCredentialVersion {
+	if conn == nil {
+		return memberCredentialVersion{}
+	}
+	return memberCredentialVersion{
+		oauthEnc:   append([]byte(nil), conn.OAuthEnc...),
+		headersEnc: append([]byte(nil), conn.HeadersEnc...),
+	}
+}
+
 // ResolveMemberHeaders returns decrypted Authorization / custom headers for one Member's personal connection,
 // automatically refreshing expired OAuth access tokens under a per-(org, user, integration) lock
 // (in-process mutex plus PostgreSQL advisory lock when a DB pool is available).
@@ -571,6 +589,15 @@ func (m *OAuthManager) ResolveMemberHeaders(
 	orgID, userID, integrationName string,
 	forceRefresh bool,
 ) (map[string]string, error) {
+	headers, _, err := m.resolveMemberHeaders(ctx, orgID, userID, integrationName, forceRefresh, "")
+	return headers, err
+}
+
+func (m *OAuthManager) resolveMemberHeadersWithVersion(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	forceRefresh bool,
+) (map[string]string, memberCredentialVersion, error) {
 	return m.resolveMemberHeaders(ctx, orgID, userID, integrationName, forceRefresh, "")
 }
 
@@ -583,6 +610,15 @@ func (m *OAuthManager) ResolveMemberHeadersIfStale(
 	ctx context.Context,
 	orgID, userID, integrationName, failedAuthHeader string,
 ) (map[string]string, error) {
+	failedToken := extractAuthHeaderToken(failedAuthHeader)
+	headers, _, err := m.resolveMemberHeaders(ctx, orgID, userID, integrationName, true, failedToken)
+	return headers, err
+}
+
+func (m *OAuthManager) resolveMemberHeadersIfStaleWithVersion(
+	ctx context.Context,
+	orgID, userID, integrationName, failedAuthHeader string,
+) (map[string]string, memberCredentialVersion, error) {
 	failedToken := extractAuthHeaderToken(failedAuthHeader)
 	return m.resolveMemberHeaders(ctx, orgID, userID, integrationName, true, failedToken)
 }
@@ -603,7 +639,7 @@ func (m *OAuthManager) resolveMemberHeaders(
 	orgID, userID, integrationName string,
 	forceRefresh bool,
 	failedAccessToken string,
-) (map[string]string, error) {
+) (map[string]string, memberCredentialVersion, error) {
 	var (
 		conn *MemberConnectionRow
 		err  error
@@ -614,31 +650,32 @@ func (m *OAuthManager) resolveMemberHeaders(
 		conn, err = m.store.GetCachedMemberConnection(ctx, orgID, userID, integrationName)
 	}
 	if err != nil {
-		return nil, err
+		return nil, memberCredentialVersion{}, err
 	}
 	if conn == nil || conn.Status == "disconnected" {
-		return nil, fmt.Errorf("personal connection required for %s", integrationName)
+		return nil, memberCredentialVersion{}, fmt.Errorf("personal connection required for %s", integrationName)
 	}
 	if conn.Status == "expired" || conn.Status == "error" {
 		if len(conn.OAuthEnc) == 0 {
-			return nil, fmt.Errorf("reconnect personal %s", integrationName)
+			return nil, memberCredentialVersion{}, fmt.Errorf("reconnect personal %s", integrationName)
 		}
 	}
+	creds := credentialVersionFromRow(conn)
 
 	headers, err := m.decodeMemberHeaders(conn)
 	if err != nil {
-		return nil, err
+		return nil, memberCredentialVersion{}, err
 	}
 	if len(conn.OAuthEnc) == 0 {
 		if len(headers) == 0 {
-			return nil, fmt.Errorf("no credentials stored for %q", integrationName)
+			return nil, memberCredentialVersion{}, fmt.Errorf("no credentials stored for %q", integrationName)
 		}
-		return headers, nil
+		return headers, creds, nil
 	}
 
 	bundle, err := m.decodeMemberOAuthBundle(conn)
 	if err != nil {
-		return nil, err
+		return nil, memberCredentialVersion{}, err
 	}
 	origAccessToken := bundle.AccessToken
 	origRefreshToken := bundle.RefreshToken
@@ -654,7 +691,7 @@ func (m *OAuthManager) resolveMemberHeaders(
 	}
 	needsRefresh := forceRefresh || m.bundleExpiring(bundle)
 	if needsRefresh && bundle.RefreshToken != "" && bundle.TokenURL != "" {
-		refreshedHeaders, refreshedBundle, err := m.refreshMemberBundle(
+		refreshedHeaders, refreshedBundle, refreshedCreds, err := m.refreshMemberBundle(
 			ctx,
 			orgID,
 			userID,
@@ -664,22 +701,23 @@ func (m *OAuthManager) resolveMemberHeaders(
 			origRefreshToken,
 		)
 		if err != nil {
-			return nil, err
+			return nil, memberCredentialVersion{}, err
 		}
 		headers = refreshedHeaders
 		bundle = refreshedBundle
+		creds = refreshedCreds
 	}
 	if bundle == nil {
 		if len(headers) == 0 {
-			return nil, fmt.Errorf("no credentials stored for %q", integrationName)
+			return nil, memberCredentialVersion{}, fmt.Errorf("no credentials stored for %q", integrationName)
 		}
-		return headers, nil
+		return headers, creds, nil
 	}
 	if bundle.AccessToken == "" {
-		return nil, fmt.Errorf("personal connection for %q needs re-authorization", integrationName)
+		return nil, memberCredentialVersion{}, fmt.Errorf("personal connection for %q needs re-authorization", integrationName)
 	}
 	headers["Authorization"] = normalizeOAuthTokenType(bundle.TokenType) + " " + bundle.AccessToken
-	return headers, nil
+	return headers, creds, nil
 }
 
 func normalizeOAuthTokenType(tt string) string {
@@ -755,7 +793,7 @@ func (m *OAuthManager) refreshMemberBundle(
 	orgID, userID, integrationName string,
 	forceRefresh bool,
 	origAccessToken, origRefreshToken string,
-) (map[string]string, *MemberOAuthBundle, error) {
+) (map[string]string, *MemberOAuthBundle, memberCredentialVersion, error) {
 	key := orgID + ":" + userID + ":" + integrationName
 	mu := m.lockFor(key)
 	mu.Lock()
@@ -763,7 +801,7 @@ func (m *OAuthManager) refreshMemberBundle(
 
 	pgConn, unlockAdvisory, err := m.acquireRefreshAdvisoryLock(ctx, key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("acquire OAuth refresh lock: %w", err)
+		return nil, nil, memberCredentialVersion{}, fmt.Errorf("acquire OAuth refresh lock: %w", err)
 	}
 	defer unlockAdvisory()
 
@@ -773,27 +811,28 @@ func (m *OAuthManager) refreshMemberBundle(
 	// pool connection.
 	conn, err := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, memberCredentialVersion{}, err
 	}
 	if conn == nil || conn.Status == "disconnected" {
-		return nil, nil, fmt.Errorf("personal connection required for %s", integrationName)
+		return nil, nil, memberCredentialVersion{}, fmt.Errorf("personal connection required for %s", integrationName)
 	}
 	if (conn.Status == "expired" || conn.Status == "error") && len(conn.OAuthEnc) == 0 {
-		return nil, nil, fmt.Errorf("reconnect personal %s", integrationName)
+		return nil, nil, memberCredentialVersion{}, fmt.Errorf("reconnect personal %s", integrationName)
 	}
+	creds := credentialVersionFromRow(conn)
 
 	headers, err := m.decodeMemberHeaders(conn)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, memberCredentialVersion{}, err
 	}
 	if len(conn.OAuthEnc) == 0 {
-		return headers, nil, nil
+		return headers, nil, creds, nil
 	}
 	observedOAuthEnc := append([]byte(nil), conn.OAuthEnc...)
 
 	bundle, err := m.decodeMemberOAuthBundle(conn)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, memberCredentialVersion{}, err
 	}
 
 	latestExpiring := m.bundleExpiring(bundle)
@@ -808,7 +847,7 @@ func (m *OAuthManager) refreshMemberBundle(
 		if !stillNeedsRefresh {
 			m.store.InvalidateMemberConnections(orgID, userID)
 		}
-		return headers, bundle, nil
+		return headers, bundle, creds, nil
 	}
 
 	return m.executeRefreshLocked(ctx, pgConn, orgID, userID, integrationName, conn, headers, bundle, observedOAuthEnc)
@@ -825,9 +864,9 @@ func (m *OAuthManager) executeRefreshLocked(
 	headers map[string]string,
 	bundle *MemberOAuthBundle,
 	observedOAuthEnc []byte,
-) (map[string]string, *MemberOAuthBundle, error) {
+) (map[string]string, *MemberOAuthBundle, memberCredentialVersion, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, memberCredentialVersion{}, err
 	}
 	refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), oauthRefreshPersistTimeout)
 	defer cancelRefresh()
@@ -849,12 +888,13 @@ func (m *OAuthManager) executeRefreshLocked(
 				refreshCtx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
 				"expired", conn.AccountLabel, rerr.Error(), nil, nil,
 			)
-			return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
+			return nil, nil, memberCredentialVersion{}, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
 		}
 		// Keep status='connected' on transient provider/network errors (429, 5xx, timeouts)
 		// so subsequent tool calls retry token refresh automatically once the provider recovers.
-		return nil, nil, fmt.Errorf("OAuth token refresh temporarily failed for %q: %w", integrationName, rerr)
+		return nil, nil, memberCredentialVersion{}, fmt.Errorf("OAuth token refresh temporarily failed for %q: %w", integrationName, rerr)
 	}
+	creds := credentialVersionFromRow(conn)
 	if newAT, _ := tokResp["access_token"].(string); newAT != "" {
 		bundle.AccessToken = newAT
 		if newRT, _ := tokResp["refresh_token"].(string); newRT != "" {
@@ -874,28 +914,29 @@ func (m *OAuthManager) executeRefreshLocked(
 			"connected", conn.AccountLabel, "", raw, nil,
 		)
 		if uerr != nil {
-			return nil, nil, uerr
+			return nil, nil, memberCredentialVersion{}, uerr
 		}
+		latest, lerr := m.store.GetMemberConnectionOnConn(refreshCtx, pgConn, orgID, userID, integrationName)
+		if lerr != nil {
+			return nil, nil, memberCredentialVersion{}, lerr
+		}
+		if latest == nil || latest.Status == "disconnected" {
+			return nil, nil, memberCredentialVersion{}, fmt.Errorf("personal connection required for %s", integrationName)
+		}
+		creds = credentialVersionFromRow(latest)
 		if !updated {
-			latest, lerr := m.store.GetMemberConnectionOnConn(refreshCtx, pgConn, orgID, userID, integrationName)
-			if lerr != nil {
-				return nil, nil, lerr
-			}
-			if latest == nil || latest.Status == "disconnected" {
-				return nil, nil, fmt.Errorf("personal connection required for %s", integrationName)
-			}
 			latestHeaders, herr := m.decodeMemberHeaders(latest)
 			if herr != nil {
-				return nil, nil, herr
+				return nil, nil, memberCredentialVersion{}, herr
 			}
 			latestBundle, berr := m.decodeMemberOAuthBundle(latest)
 			if berr != nil {
-				return nil, nil, berr
+				return nil, nil, memberCredentialVersion{}, berr
 			}
-			return latestHeaders, latestBundle, nil
+			return latestHeaders, latestBundle, creds, nil
 		}
 	}
-	return headers, bundle, nil
+	return headers, bundle, creds, nil
 }
 
 // keepAliveMemberBundle refreshes one connected OAuth grant under the shared
@@ -933,7 +974,7 @@ func (m *OAuthManager) keepAliveMemberBundle(
 		return false, err
 	}
 	observedOAuthEnc := append([]byte(nil), conn.OAuthEnc...)
-	if _, _, err := m.executeRefreshLocked(ctx, pgConn, orgID, userID, integrationName, conn, headers, bundle, observedOAuthEnc); err != nil {
+	if _, _, _, err := m.executeRefreshLocked(ctx, pgConn, orgID, userID, integrationName, conn, headers, bundle, observedOAuthEnc); err != nil {
 		return false, err
 	}
 	return true, nil

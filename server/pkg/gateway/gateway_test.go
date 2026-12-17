@@ -6035,4 +6035,33 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 	if err != nil || chk == nil || chk.Available || !chk.NeedsConnection {
 		t.Fatalf("expected NeedsConnection=true for unconnected member on personal-only tool, got %+v err=%v", chk, err)
 	}
+
+	// 5. Delayed probe failure from superseded credentials must NOT expire or clear tools
+	//    after the member replaces credentials.
+	oldRow, err := store.GetMemberConnection(ctx, org.orgID, org.adminID, "crm")
+	if err != nil || oldRow == nil {
+		t.Fatalf("GetMemberConnection(old): %v", err)
+	}
+	newBundle, _ := json.Marshal(gateway.MemberOAuthBundle{
+		AccessToken: "tok-replacement",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err := store.UpsertMemberConnection(ctx, org.orgID, org.adminID, "crm", "connected", "", "", newBundle, nil); err != nil {
+		t.Fatalf("UpsertMemberConnection(replacement): %v", err)
+	}
+	if err := store.UpdateMemberConnectionTools(ctx, org.orgID, org.adminID, "crm", tools); err != nil {
+		t.Fatalf("UpdateMemberConnectionTools(replacement): %v", err)
+	}
+	if err := store.RecordMemberConnectionProbeError(
+		ctx, org.orgID, org.adminID, "crm",
+		oldRow.OAuthEnc, oldRow.HeadersEnc,
+		true, "stale 401 from old token",
+	); err != nil {
+		t.Fatalf("RecordMemberConnectionProbeError(stale): %v", err)
+	}
+	afterStale, err := store.GetMemberConnection(ctx, org.orgID, org.adminID, "crm")
+	if err != nil || afterStale == nil || afterStale.Status != "connected" || afterStale.LastError != "" || len(afterStale.DiscoveredTools) != 1 {
+		t.Fatalf("stale probe error clobbered replacement credentials: %+v err=%v", afterStale, err)
+	}
 }

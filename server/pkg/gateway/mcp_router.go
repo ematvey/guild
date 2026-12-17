@@ -308,7 +308,7 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
 		return nil, err
 	}
-	headers, err := r.oauth.ResolveMemberHeaders(ctx, it.OrgID, caller.UserID, it.Name, false)
+	headers, creds, err := r.oauth.resolveMemberHeadersWithVersion(ctx, it.OrgID, caller.UserID, it.Name, false)
 	if err != nil {
 		return nil, err
 	}
@@ -320,8 +320,9 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	if err != nil && it.MemberAuth.Method != "personal_token" {
 		var statusErr *mcp.HTTPStatusError
 		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
-			refreshed, rerr := r.oauth.ResolveMemberHeadersIfStale(probeCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"])
+			refreshed, refreshedCreds, rerr := r.oauth.resolveMemberHeadersIfStaleWithVersion(probeCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"])
 			if rerr == nil {
+				creds = refreshedCreds
 				if refreshed["Authorization"] != headers["Authorization"] {
 					_, tools, err = r.mcpClient.ListTools(probeCtx, targetURL, refreshed)
 				}
@@ -337,7 +338,11 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 		var statusErr *mcp.HTTPStatusError
 		markExpired := !transientRefreshErr &&
 			((errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized) || isTerminalOAuthRefreshError(err))
-		_ = r.store.RecordMemberConnectionProbeError(ctx, it.OrgID, caller.UserID, it.Name, markExpired, err.Error())
+		_ = r.store.RecordMemberConnectionProbeError(
+			ctx, it.OrgID, caller.UserID, it.Name,
+			creds.oauthEnc, creds.headersEnc,
+			markExpired, err.Error(),
+		)
 		return nil, err
 	}
 
@@ -350,7 +355,11 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 			InputSchema: t.InputSchema,
 		})
 	}
-	if err := r.store.UpdateMemberConnectionTools(ctx, it.OrgID, caller.UserID, it.Name, discovered); err != nil {
+	if err := r.store.UpdateMemberConnectionToolsIfUnchanged(
+		ctx, it.OrgID, caller.UserID, it.Name,
+		creds.oauthEnc, creds.headersEnc,
+		discovered,
+	); err != nil {
 		return discovered, err
 	}
 	// Personal-only integrations have no shared connection to probe; once any member

@@ -1544,6 +1544,28 @@ func (s *Store) DeleteMemberConnection(ctx context.Context, orgID, userID, integ
 // UpdateMemberConnectionTools persists the live MCP tools discovered on a Member's personal connection
 // and immediately invalidates the Member's RAM connection cache.
 func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, integrationName string, tools []DiscoveredTool) error {
+	return s.updateMemberConnectionTools(ctx, orgID, userID, integrationName, false, nil, nil, tools)
+}
+
+// UpdateMemberConnectionToolsIfUnchanged persists discovered tools only when the row's encrypted
+// credentials still match expectedOAuthEnc/expectedHeadersEnc so a delayed probe cannot overwrite
+// a replacement credential or disconnect.
+func (s *Store) UpdateMemberConnectionToolsIfUnchanged(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	expectedOAuthEnc, expectedHeadersEnc []byte,
+	tools []DiscoveredTool,
+) error {
+	return s.updateMemberConnectionTools(ctx, orgID, userID, integrationName, true, expectedOAuthEnc, expectedHeadersEnc, tools)
+}
+
+func (s *Store) updateMemberConnectionTools(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	checkCreds bool,
+	expectedOAuthEnc, expectedHeadersEnc []byte,
+	tools []DiscoveredTool,
+) error {
 	if tools == nil {
 		tools = []DiscoveredTool{}
 	}
@@ -1551,21 +1573,44 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE member_integration_connections
-		SET discovered_tools = $4::jsonb,
-		    status = 'connected',
-		    last_error = '',
-		    updated_at = now()
-		WHERE org_id = $1::uuid
-		  AND user_id = $2::uuid
-		  AND integration_name = $3
-		  AND (
-		      discovered_tools IS DISTINCT FROM $4::jsonb
-		      OR status IS DISTINCT FROM 'connected'
-		      OR COALESCE(last_error, '') <> ''
-		  )
-	`, orgID, userID, integrationName, toolsJSON)
+	var tag pgconn.CommandTag
+	if checkCreds {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET discovered_tools = $4::jsonb,
+			    status = 'connected',
+			    last_error = '',
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND COALESCE(oauth_enc, ''::bytea) = COALESCE($5::bytea, ''::bytea)
+			  AND COALESCE(headers_enc, ''::bytea) = COALESCE($6::bytea, ''::bytea)
+			  AND (
+			      discovered_tools IS DISTINCT FROM $4::jsonb
+			      OR status IS DISTINCT FROM 'connected'
+			      OR COALESCE(last_error, '') <> ''
+			  )
+		`, orgID, userID, integrationName, toolsJSON, expectedOAuthEnc, expectedHeadersEnc)
+	} else {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET discovered_tools = $4::jsonb,
+			    status = 'connected',
+			    last_error = '',
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND (
+			      discovered_tools IS DISTINCT FROM $4::jsonb
+			      OR status IS DISTINCT FROM 'connected'
+			      OR COALESCE(last_error, '') <> ''
+			  )
+		`, orgID, userID, integrationName, toolsJSON)
+	}
 	if err == nil && tag.RowsAffected() > 0 {
 		s.InvalidateMemberConnections(orgID, userID)
 		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
@@ -1574,14 +1619,21 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 }
 
 // RecordMemberConnectionProbeError persists a failed personal MCP probe's error
-// and notifies the Member's sockets.
+// and notifies the Member's sockets, guarded by expectedOAuthEnc/expectedHeadersEnc
+// so a delayed failure from superseded credentials never clobbers a newly saved token.
 //
 // When markExpired is true (e.g. HTTP 401 after refresh retry), status transitions
 // to "expired" and discovered_tools is cleared so the member is prompted to
 // re-authorize. When markExpired is false (transient network/5xx errors), status
 // and previously discovered tools are preserved so automatic retries and OAuth
 // keep-alive continue recovering without forcing re-authorization.
-func (s *Store) RecordMemberConnectionProbeError(ctx context.Context, orgID, userID, integrationName string, markExpired bool, errMsg string) error {
+func (s *Store) RecordMemberConnectionProbeError(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	expectedOAuthEnc, expectedHeadersEnc []byte,
+	markExpired bool,
+	errMsg string,
+) error {
 	errMsg = strings.TrimSpace(errMsg)
 	if len(errMsg) > 512 {
 		errMsg = errMsg[:512]
@@ -1601,12 +1653,14 @@ func (s *Store) RecordMemberConnectionProbeError(ctx context.Context, orgID, use
 			  AND user_id = $2::uuid
 			  AND integration_name = $3
 			  AND status <> 'disconnected'
+			  AND COALESCE(oauth_enc, ''::bytea) = COALESCE($5::bytea, ''::bytea)
+			  AND COALESCE(headers_enc, ''::bytea) = COALESCE($6::bytea, ''::bytea)
 			  AND (
 			      status IS DISTINCT FROM 'expired'
 			      OR COALESCE(last_error, '') IS DISTINCT FROM $4
 			      OR discovered_tools IS DISTINCT FROM '[]'::jsonb
 			  )
-		`, orgID, userID, integrationName, errMsg)
+		`, orgID, userID, integrationName, errMsg, expectedOAuthEnc, expectedHeadersEnc)
 	} else {
 		tag, err = s.pool.Exec(ctx, `
 			UPDATE member_integration_connections
@@ -1616,8 +1670,10 @@ func (s *Store) RecordMemberConnectionProbeError(ctx context.Context, orgID, use
 			  AND user_id = $2::uuid
 			  AND integration_name = $3
 			  AND status <> 'disconnected'
+			  AND COALESCE(oauth_enc, ''::bytea) = COALESCE($5::bytea, ''::bytea)
+			  AND COALESCE(headers_enc, ''::bytea) = COALESCE($6::bytea, ''::bytea)
 			  AND COALESCE(last_error, '') IS DISTINCT FROM $4
-		`, orgID, userID, integrationName, errMsg)
+		`, orgID, userID, integrationName, errMsg, expectedOAuthEnc, expectedHeadersEnc)
 	}
 	if err == nil && tag.RowsAffected() > 0 {
 		s.InvalidateMemberConnections(orgID, userID)
