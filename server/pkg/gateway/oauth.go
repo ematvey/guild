@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -30,6 +31,8 @@ const (
 	OAuthBrowserNonceCookiePrefix = OAuthBrowserNonceCookie + "_"
 	oauthCallbackPath             = "/oauth/mcp/callback"
 	oauthStartPath                = "/oauth/mcp/start"
+	DefaultOAuthKeepAliveInterval = 4 * time.Hour
+	oauthRefreshPersistTimeout    = 20 * time.Second
 )
 
 // MemberOAuthBundle is stored AES-256-GCM encrypted in member_integration_connections.oauth_enc.
@@ -802,6 +805,27 @@ func (m *OAuthManager) refreshMemberBundle(
 		return headers, bundle, nil
 	}
 
+	return m.executeRefreshLocked(ctx, pgConn, orgID, userID, integrationName, conn, headers, bundle, observedOAuthEnc)
+}
+
+// executeRefreshLocked performs the upstream refresh_token grant and persists the
+// rotated bundle under a detached timeout context so caller cancellation cannot
+// burn a single-use rotating refresh token (e.g. Atlassian, GitLab) mid-flight.
+func (m *OAuthManager) executeRefreshLocked(
+	ctx context.Context,
+	pgConn *pgxpool.Conn,
+	orgID, userID, integrationName string,
+	conn *MemberConnectionRow,
+	headers map[string]string,
+	bundle *MemberOAuthBundle,
+	observedOAuthEnc []byte,
+) (map[string]string, *MemberOAuthBundle, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), oauthRefreshPersistTimeout)
+	defer cancelRefresh()
+
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", bundle.RefreshToken)
@@ -812,11 +836,11 @@ func (m *OAuthManager) refreshMemberBundle(
 	if bundle.Resource != "" {
 		form.Set("resource", bundle.Resource)
 	}
-	tokResp, rerr := mcp.OAuthPostForm(ctx, bundle.TokenURL, form, m.httpClient, m.policy)
+	tokResp, rerr := mcp.OAuthPostForm(refreshCtx, bundle.TokenURL, form, m.httpClient, m.policy)
 	if rerr != nil {
 		if isTerminalOAuthRefreshError(rerr) {
 			_, _ = m.store.UpdateMemberConnectionIfUnchangedOnConn(
-				ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+				refreshCtx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
 				"expired", conn.AccountLabel, rerr.Error(), nil, nil,
 			)
 			return nil, nil, fmt.Errorf("OAuth token refresh failed for %q (reconnect required): %w", integrationName, rerr)
@@ -840,14 +864,14 @@ func (m *OAuthManager) refreshMemberBundle(
 		}
 		raw, _ := json.Marshal(bundle)
 		updated, uerr := m.store.UpdateMemberConnectionIfUnchangedOnConn(
-			ctx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
+			refreshCtx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
 			"connected", conn.AccountLabel, "", raw, nil,
 		)
 		if uerr != nil {
 			return nil, nil, uerr
 		}
 		if !updated {
-			latest, lerr := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
+			latest, lerr := m.store.GetMemberConnectionOnConn(refreshCtx, pgConn, orgID, userID, integrationName)
 			if lerr != nil {
 				return nil, nil, lerr
 			}
@@ -866,6 +890,131 @@ func (m *OAuthManager) refreshMemberBundle(
 		}
 	}
 	return headers, bundle, nil
+}
+
+// keepAliveMemberBundle refreshes one connected OAuth grant under the shared
+// advisory lock only if it is still expiring or older than maxAge after re-reading
+// from PostgreSQL, preventing duplicate rotations across replicas.
+func (m *OAuthManager) keepAliveMemberBundle(
+	ctx context.Context,
+	orgID, userID, integrationName string,
+	maxAge time.Duration,
+) (bool, error) {
+	key := orgID + ":" + userID + ":" + integrationName
+	mu := m.lockFor(key)
+	mu.Lock()
+	defer mu.Unlock()
+
+	pgConn, unlockAdvisory, err := m.acquireRefreshAdvisoryLock(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("acquire OAuth keep-alive lock: %w", err)
+	}
+	defer unlockAdvisory()
+
+	conn, err := m.store.GetMemberConnectionOnConn(ctx, pgConn, orgID, userID, integrationName)
+	if err != nil || conn == nil || conn.Status != "connected" || len(conn.OAuthEnc) == 0 {
+		return false, err
+	}
+	bundle, err := m.decodeMemberOAuthBundle(conn)
+	if err != nil || bundle == nil || bundle.RefreshToken == "" || bundle.TokenURL == "" {
+		return false, err
+	}
+	if !m.bundleExpiring(bundle) && m.nowTime().Sub(conn.UpdatedAt) < maxAge {
+		return false, nil
+	}
+	headers, err := m.decodeMemberHeaders(conn)
+	if err != nil {
+		return false, err
+	}
+	observedOAuthEnc := append([]byte(nil), conn.OAuthEnc...)
+	if _, _, err := m.executeRefreshLocked(ctx, pgConn, orgID, userID, integrationName, conn, headers, bundle, observedOAuthEnc); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// KeepAlivePass refreshes all connected OAuth member connections that have not
+// been refreshed within maxAge. Safe across multiple gateway replicas.
+func (m *OAuthManager) KeepAlivePass(ctx context.Context, maxAge time.Duration) (refreshed, failed int) {
+	if m == nil || m.store == nil || maxAge <= 0 {
+		return 0, 0
+	}
+	candidates, err := m.store.ListConnectedOAuthMemberConnections(ctx, maxAge)
+	if err != nil {
+		return 0, 1
+	}
+	for _, conn := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		bundle, berr := m.decodeMemberOAuthBundle(&conn)
+		if berr != nil || bundle == nil || bundle.RefreshToken == "" || bundle.TokenURL == "" {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, oauthRefreshPersistTimeout)
+		ok, rerr := m.keepAliveMemberBundle(callCtx, conn.OrgID, conn.UserID, conn.IntegrationName, maxAge)
+		cancel()
+		if rerr != nil {
+			failed++
+		} else if ok {
+			refreshed++
+		}
+		select {
+		case <-ctx.Done():
+			return refreshed, failed
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return refreshed, failed
+}
+
+// StartKeepAlive starts a background loop that keeps connected personal OAuth
+// grants refreshed at least once every interval (e.g. 4h), ticking frequently
+// enough (every 30m for a 4h window) that stale grants refresh promptly.
+func (m *OAuthManager) StartKeepAlive(ctx context.Context, interval time.Duration, logger *slog.Logger) {
+	if m == nil || m.store == nil || interval <= 0 {
+		return
+	}
+	tickInterval := interval / 8
+	if tickInterval > 30*time.Minute {
+		tickInterval = 30 * time.Minute
+	}
+	if tickInterval < 5*time.Minute && interval >= 5*time.Minute {
+		tickInterval = 5 * time.Minute
+	}
+	if tickInterval <= 0 {
+		tickInterval = interval
+	}
+	go func() {
+		initialDelay := time.Minute
+		if tickInterval < initialDelay {
+			initialDelay = tickInterval
+		}
+		timer := time.NewTimer(initialDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		run := func() {
+			refreshed, failed := m.KeepAlivePass(ctx, interval)
+			if logger != nil && (refreshed > 0 || failed > 0) {
+				logger.Info("oauth keep-alive pass complete", "refreshed", refreshed, "failed", failed, "max_age", interval)
+			}
+		}
+		run()
+		ticker := time.NewTicker(tickInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
 }
 
 func (m *OAuthManager) lockFor(key string) *sync.Mutex {

@@ -1389,3 +1389,165 @@ func TestProbeIntegrationRefreshesOn401AndSendsResource(t *testing.T) {
 		t.Fatalf("expected resource=%q on refresh, got %q", mcpSrv.URL, gotResource)
 	}
 }
+
+func TestRefreshPersistsRotatedTokenWhenCallerCancels(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	callerCtx, cancelCaller := context.WithCancel(ctx)
+	var refreshCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		rt := r.FormValue("refresh_token")
+		call := refreshCalls.Add(1)
+		if call == 1 {
+			if rt != "rt-single-use-1" {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unauthorized_client", "error_description": "refresh_token is invalid"})
+				return
+			}
+			// Simulate the caller cancelling mid-refresh AFTER the provider has consumed rt-single-use-1.
+			cancelCaller()
+			time.Sleep(50 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "at-2",
+				"refresh_token": "rt-single-use-2",
+				"token_type":    "Bearer",
+				"expires_in":    3600,
+			})
+			return
+		}
+		if rt != "rt-single-use-2" {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "unauthorized_client", "error_description": "refresh_token is invalid"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "at-3",
+			"refresh_token": "rt-single-use-3",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "atlassian-test",
+		Kind:    "custom",
+		Label:   "Atlassian Test",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	bundle1, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		Resource:     tokenSrv.URL + "/mcp",
+		AccessToken:  "at-1",
+		RefreshToken: "rt-single-use-1",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() - 120,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "atlassian-test", "connected", "alice@example.com", "", bundle1, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	hdrs, err := mgr.ResolveMemberHeaders(callerCtx, orgID, userID, "atlassian-test", false)
+	if err != nil {
+		t.Fatalf("expected detached refresh to persist despite caller cancel, got err: %v", err)
+	}
+	if hdrs["Authorization"] != "Bearer at-2" {
+		t.Fatalf("expected Bearer at-2, got %q", hdrs["Authorization"])
+	}
+
+	// Next refresh MUST present rt-single-use-2 (proving rt-single-use-2 was persisted to Postgres).
+	hdrs2, err := mgr.ResolveMemberHeaders(ctx, orgID, userID, "atlassian-test", true)
+	if err != nil {
+		t.Fatalf("second refresh failed (rotated token lost?): %v", err)
+	}
+	if hdrs2["Authorization"] != "Bearer at-3" {
+		t.Fatalf("expected Bearer at-3, got %q", hdrs2["Authorization"])
+	}
+}
+
+func TestOAuthKeepAliveRefreshesStaleAndSkipsFresh(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var refreshCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "keepalive-at-2",
+			"refresh_token": "keepalive-rt-2",
+			"token_type":    "Bearer",
+			"expires_in":    7200,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "keepalive-app",
+		Kind:    "custom",
+		Label:   "KeepAlive App",
+		Mode:    "per_user_oauth",
+		URL:     tokenSrv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	bundle1, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		AccessToken:  "keepalive-at-1",
+		RefreshToken: "keepalive-rt-1",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() + 7200,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "keepalive-app", "connected", "alice@example.com", "", bundle1, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+	// Backdate updated_at by 5 hours so it exceeds the 4h keep-alive threshold.
+	if _, err := store.Pool().Exec(ctx,
+		`UPDATE member_integration_connections SET updated_at = now() - interval '5 hours' WHERE org_id = $1::uuid AND user_id = $2::uuid AND integration_name = 'keepalive-app'`,
+		orgID, userID,
+	); err != nil {
+		t.Fatalf("backdate updated_at: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	refreshed, failed := mgr.KeepAlivePass(ctx, 4*time.Hour)
+	if refreshed != 1 || failed != 0 || refreshCalls.Load() != 1 {
+		t.Fatalf("first keep-alive pass: refreshed=%d failed=%d calls=%d", refreshed, failed, refreshCalls.Load())
+	}
+
+	// Second immediate pass must skip the freshly rotated row.
+	refreshed2, failed2 := mgr.KeepAlivePass(ctx, 4*time.Hour)
+	if refreshed2 != 0 || failed2 != 0 || refreshCalls.Load() != 1 {
+		t.Fatalf("second keep-alive pass should skip fresh row: refreshed=%d failed=%d calls=%d", refreshed2, failed2, refreshCalls.Load())
+	}
+}
