@@ -146,7 +146,27 @@ asset digests and sizes match the local files. Published versions are not replac
 
 ### Stable releases
 
-Title a promotion PR to `master` `Release X.Y.Z` using the target stable
+Always promote a stable release from a dedicated `release/X.Y.Z` branch in its
+own worktree — never open a promotion PR directly from `develop` to `master`.
+Cut `release/X.Y.Z` at the exact intended cutoff commit on `origin/develop` so
+concurrent merges to `develop` cannot leak into the release while checks and
+review run:
+
+```bash
+git fetch origin
+git worktree add -b release/X.Y.Z ../guild-release-X.Y.Z <cutoff-commit-or-origin/develop>
+git -C ../guild-release-X.Y.Z push -u origin release/X.Y.Z
+gh pr create --base master --head release/X.Y.Z --title "Release X.Y.Z" --body "<summary>"
+```
+
+Keep source version files unchanged on `release/X.Y.Z`. If review or CI requires
+a fix for `X.Y.Z`, land the fix through a normal PR to `develop` (branching the
+fix from the release cutoff when needed) and bring only that fix into
+`release/X.Y.Z` via merge or cherry-pick — do not blindly merge the moving tip
+of `origin/develop` if unrelated commits have landed since the cutoff. Retire
+the `release/X.Y.Z` worktree and branch after the PR merges.
+
+Title the promotion PR to `master` `Release X.Y.Z` using the target stable
 version. The merge starts **Release clients**, which reads the title of the PR
 associated with that commit and validates that its version is a stable semver
 triple greater than the current version. The workflow runs
