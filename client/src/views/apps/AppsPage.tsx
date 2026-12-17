@@ -357,11 +357,6 @@ function AppHeader({
           actions={actions || undefined}
         />
       )}
-      {work && (
-        <div className="work-page-content pb-2">
-          <p className="break-words">{metadata}</p>
-        </div>
-      )}
       {error !== null && (
         <div className={work ? "px-3 pb-2" : undefined}>
           <p role="alert" className="mt-2 text-xs text-destructive">

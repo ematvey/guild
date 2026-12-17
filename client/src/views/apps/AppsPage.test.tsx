@@ -10,6 +10,12 @@ vi.mock("./apps-store", () => ({
 vi.mock("../../lib/profile-store", () => ({
   useMemberProfile: () => ({ id: "u1", role: "member" }),
 }));
+const api = vi.hoisted(() => ({ getAppDetail: vi.fn() }));
+vi.mock("./apps-api", () => ({
+  getAppDetail: api.getAppDetail,
+  deleteApp: vi.fn(),
+}));
+vi.mock("./AppFrame", () => ({ AppFrame: () => <div>frame</div> }));
 
 import { AppsPage, appHasLiveTools, liveToolsLabel } from "./AppsPage";
 import { APPS_HOME } from "./apps-route";
@@ -84,5 +90,17 @@ describe("Apps list display", () => {
     expect(screen.getByRole("columnheader", { name: "Author" })).toBeTruthy();
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();
     expect(screen.getByText("1 live tool")).toBeTruthy();
+  });
+
+  it("keeps App header metadata in the options menu, not on the page", async () => {
+    vi.useRealTimers();
+    api.getAppDetail.mockResolvedValue({ app: base, functions: [] });
+    render(<AppsPage route={{ appId: base.id }} navigate={() => {}} onOpenChat={null} />);
+    expect(await screen.findByText("frame")).toBeTruthy();
+    expect(screen.queryByText("Ada Lovelace")).toBeNull();
+    expect(screen.queryByText(/updated/)).toBeNull();
+    expect(screen.queryByText(/live tool/)).toBeNull();
+    expect(screen.queryByText(/Private|Shared/)).toBeNull();
+    expect(screen.getByRole("button", { name: "App options" })).toBeTruthy();
   });
 });
