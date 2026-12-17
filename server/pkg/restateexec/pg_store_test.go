@@ -529,7 +529,7 @@ func testSandboxAttachmentRoundTrip(t *testing.T, store *PGStore, in SubmitReque
 		return result
 	}
 	const csv = "item,total\nfixture,42\n"
-	run("write_file", fmt.Sprintf(`{"path":"generated.csv","content":%q}`, csv))
+	run("write", fmt.Sprintf(`{"path":"generated.csv","content":%q}`, csv))
 	upload := run("upload_file", `{"path":"generated.csv","filename":"report.csv","content_type":"text/csv"}`)
 	require.Len(t, upload.Attachments, 1)
 	exported := upload.Attachments[0]

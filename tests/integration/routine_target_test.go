@@ -53,7 +53,7 @@ func TestRoutineRunUsesSelectedProfileAndReplacesArchivedDeliveryThread(t *testi
 			harness.WriteModelReply(w, "Routine delivery result")
 			return
 		}
-		harness.WriteModelToolCall(w, "routine-shell", "bash", json.RawMessage(`{"command":"printf routine-sandbox-result"}`))
+		harness.WriteModelToolCall(w, "routine-shell", "exec", json.RawMessage(`{"command":"printf routine-sandbox-result"}`))
 	})
 	sub.StartRestate(t, cfg, pool, server.Listener, model, restateexec.Config{})
 	key, _ := crypto.MasterKeyBytes(testMasterKeyHex)
