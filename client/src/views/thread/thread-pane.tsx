@@ -37,6 +37,7 @@ const TextBlock = memo(function TextBlock({
   showInterrupted,
   intermediate = false,
   showStamp = true,
+  liveFooter = null,
   origin,
   onOpenOrigin,
 }: {
@@ -53,6 +54,9 @@ const TextBlock = memo(function TextBlock({
   /** Show the timestamp and copy button. False on the still-running turn's
    *  last message until the turn settles and confirms it as final. */
   showStamp?: boolean;
+  /** Optional live phase indicator rendered in the MessageStamp footer slot
+   *  while this block is streaming so settling into MessageStamp has 0px shift. */
+  liveFooter?: React.ReactNode;
   /** The run this message was delivered from. Rendered in the body so the
    *  timestamp stays under the link. */
   origin?: { chat_id: string; title: string } | null;
@@ -108,7 +112,7 @@ const TextBlock = memo(function TextBlock({
         )}
         {b.interrupted && showInterrupted && <div className="text-xs text-muted-foreground">stopped</div>}
       </div>
-      {showStamp && !intermediate && <MessageStamp ts={b.ts} copyText={b.text} />}
+      {showStamp && !intermediate ? <MessageStamp ts={b.ts} copyText={b.text} /> : liveFooter}
     </div>
   );
 });
@@ -183,6 +187,13 @@ export function ThreadPane({
   const working = busy && !blocked;
   const hasActiveWorkTail =
     working && displayEntries.length > 0 && displayEntries[displayEntries.length - 1]?.kind === "work";
+  const lastDisplayEntry = displayEntries.length > 0 ? displayEntries[displayEntries.length - 1] : undefined;
+  const hasStreamingTextTail =
+    (working || isStopping) &&
+    !hasActiveWorkTail &&
+    lastDisplayEntry?.kind === "plain" &&
+    lastDisplayEntry.b.kind === "text" &&
+    !!lastDisplayEntry.unsettled;
   const activeTurnStart = useMemo(() => {
     for (let i = blocks.length - 1; i >= 0; i -= 1) {
       const b = blocks[i]!;
@@ -291,6 +302,17 @@ export function ThreadPane({
             showInterrupted={!busy}
             intermediate={e.intermediate}
             showStamp={!e.unsettled}
+            liveFooter={
+              hasStreamingTextTail && i === displayEntries.length - 1 ? (
+                <LivePhaseRow
+                  variant="footer"
+                  phase={phase}
+                  stopping={isStopping}
+                  turnStart={activeTurnStart}
+                  phaseStartedAt={phaseStartedAt}
+                />
+              ) : null
+            }
             origin={!originAsThreadLink && i === firstTextIndex ? originLink : null}
             onOpenOrigin={onOpenChat}
           />
@@ -304,6 +326,10 @@ export function ThreadPane({
       viewChatId,
       readOnly,
       isStopping,
+      hasStreamingTextTail,
+      phase,
+      activeTurnStart,
+      phaseStartedAt,
       lastBlockIndex,
       blocks,
       onOpenChildChat,
@@ -366,8 +392,9 @@ export function ThreadPane({
               </div>
             )}
             {transcriptEntries}
-            {(working || isStopping) && !hasActiveWorkTail && (
+            {(working || isStopping) && !hasActiveWorkTail && !hasStreamingTextTail && (
               <LivePhaseRow
+                variant="work"
                 phase={phase}
                 stopping={isStopping}
                 turnStart={activeTurnStart}

@@ -2550,7 +2550,21 @@ func TestFeedForwarderPublishesCompactingStateOnSyncAndPush(t *testing.T) {
 		var out []bool
 		for _, it := range items {
 			if it.Frame.Type == "thread_state" {
-				out = append(out, it.Frame.Compacting != nil && *it.Frame.Compacting)
+				if it.Frame.Compacting == nil {
+					t.Fatalf("expected explicit compacting boolean on thread_state frame, got nil")
+				}
+				raw, err := hub.SerializeServerFrame(it.Frame)
+				if err != nil {
+					t.Fatalf("SerializeServerFrame: %v", err)
+				}
+				var decoded map[string]any
+				if err := json.Unmarshal(raw, &decoded); err != nil {
+					t.Fatalf("unmarshal thread_state: %v", err)
+				}
+				if _, present := decoded["compacting"]; !present {
+					t.Fatalf("thread_state omitted compacting key when %v: %s", *it.Frame.Compacting, string(raw))
+				}
+				out = append(out, *it.Frame.Compacting)
 			}
 		}
 		return out

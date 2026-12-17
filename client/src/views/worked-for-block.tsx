@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { formatDuration } from "../lib/format";
-import { Frame } from "./frame";
+import { FRAME_ROW_CLASS, Frame } from "./frame";
 import type { TurnPhase } from "../lib/thread-events";
 import type { RenderBlock } from "../lib/thread-reducer";
 
@@ -235,11 +235,16 @@ export const LivePhaseRow = memo(function LivePhaseRow({
   stopping,
   turnStart,
   phaseStartedAt,
+  variant = "work",
 }: {
   phase: TurnPhase | null | undefined;
   stopping: boolean;
   turnStart?: string;
   phaseStartedAt?: number | null;
+  /** "work" matches WorkedForBlock's Frame geometry (0px shift when thinking/tools
+   *  replace it); "footer" matches MessageStamp inside a streaming TextBlock (0px
+   *  shift when the turn settles and the timestamp replaces it). */
+  variant?: "work" | "footer";
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
   useEffect(() => {
@@ -250,13 +255,26 @@ export const LivePhaseRow = memo(function LivePhaseRow({
   }, [phase, stopping]);
   const label = workPhaseLabel(phase, stopping, nowMs, turnStart, phaseStartedAt);
   if (label === null) return null;
+  if (variant === "footer") {
+    return (
+      <div
+        role="status"
+        data-live-phase={phase ?? "stopping"}
+        className="flex items-center gap-2 pt-3 text-base leading-none text-muted-foreground"
+      >
+        <span className="animate-pulse">{label}</span>
+      </div>
+    );
+  }
   return (
     <div
       role="status"
       data-live-phase={phase ?? "stopping"}
-      className="mt-0! mb-0! flex w-full items-center gap-2 pt-3! text-sm leading-none text-muted-foreground"
+      className="mt-0! mb-2.5! flex w-full flex-col pt-2! pb-0 text-sm"
     >
-      <span className="animate-pulse">{label}</span>
+      <div className={FRAME_ROW_CLASS}>
+        <span className="min-w-0 flex-1 truncate text-muted-foreground animate-pulse">{label}</span>
+      </div>
     </div>
   );
 });

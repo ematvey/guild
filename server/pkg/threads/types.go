@@ -125,8 +125,8 @@ type ThreadStateCapture struct {
 	ProjectName         *string          `json:"project_name,omitempty"`
 	ProjectMachineLabel *string          `json:"project_machine_label,omitempty"`
 	HasMoreEvents       bool             `json:"has_more_events"`
-	Compacting          bool             `json:"compacting,omitempty"`
-	CompactionAvailable bool             `json:"compaction_available,omitempty"`
+	Compacting          bool             `json:"compacting"`
+	CompactionAvailable bool             `json:"compaction_available"`
 	Queue               []QueuedInput    `json:"queue,omitempty"`
 }
 
