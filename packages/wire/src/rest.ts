@@ -552,6 +552,8 @@ export interface App {
   org_id: string;
   owner_user_id: string;
   owner_label: string;
+  /** The owner user's avatar; null when unset. */
+  owner_avatar_url: string | null;
   agent_id: string | null;
   agent_name: string | null;
   chat_id: string | null;
