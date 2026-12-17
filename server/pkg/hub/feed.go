@@ -491,6 +491,13 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			for _, p := range parts {
 				if p == "chats" || p == "member" {
 					f.refreshActivityListsForOrg(ctx, msg.OrgID)
+					if p == "member" && msg.OrgID != "" && f.providers.Apps != nil {
+						for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+							if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
+								f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+							}
+						}
+					}
 					break
 				}
 			}

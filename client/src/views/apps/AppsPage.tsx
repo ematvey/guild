@@ -17,7 +17,9 @@ import {
   ShieldCheck,
   Trash2,
   Users,
+  Zap,
 } from "lucide-react";
+import { Avatar } from "@guild/ui/components/avatar";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -42,6 +44,23 @@ import { AccessPanel } from "../access/AccessPanel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
+
+/** True when the App declares at least one live data function. */
+export function appHasLiveTools(app: Pick<App, "functions">): boolean {
+  return app.functions.length > 0;
+}
+
+/** "1 live tool" / "3 live tools". */
+export function liveToolsLabel(app: Pick<App, "functions">): string {
+  const n = app.functions.length;
+  return `${n} live ${n === 1 ? "tool" : "tools"}`;
+}
+
+/** Full timestamp tooltip for an updated_at stamp. */
+function fullTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+}
 
 function AccessStatusBadge({
   status,
@@ -137,19 +156,40 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
           selected ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"
         }`}
       >
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground">
-          <LayoutGrid className="size-4" />
-        </span>
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
             <span className="truncate text-sm font-medium">{app.name}</span>
             {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
+            {appHasLiveTools(app) && (
+              <Badge variant="outline" className="gap-1 text-muted-foreground">
+                <Zap className="size-3" /> {liveToolsLabel(app)}
+              </Badge>
+            )}
             {app.access_status && (
               <AccessStatusBadge status={app.access_status} missingConnections={app.missing_connections} />
             )}
           </span>
-          <span className="block truncate text-xs text-muted-foreground">
-            {stripMarkdown(app.description) || `by ${app.owner_label}`}
+          {stripMarkdown(app.description) !== "" && (
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+              {stripMarkdown(app.description)}
+            </span>
+          )}
+          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Avatar
+                src={app.owner_avatar_url}
+                name={app.owner_label}
+                alt={app.owner_label}
+                className="size-5 text-3xs"
+              />
+              <span className="truncate">{app.owner_label}</span>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>v{app.version}</span>
+            <span aria-hidden="true">·</span>
+            <time dateTime={app.updated_at} title={fullTime(app.updated_at)}>
+              updated {relativeTime(app.updated_at)}
+            </time>
           </span>
         </span>
       </button>
@@ -217,14 +257,25 @@ function AppHeader({
   const missingConnections = detail?.missing_connections ?? app.missing_connections ?? [];
   const work = import.meta.env.MODE !== "control";
   const metadata = (
-    <span
-      className={
-        work ? "whitespace-normal break-words text-muted-foreground" : "truncate text-xs text-muted-foreground"
-      }
-    >
-      {app.visibility === "org" ? "Shared with the org" : "Private"} · by {app.owner_label}
-      {app.agent_name !== null ? ` with ${app.agent_name}` : ""} · v{app.version} · updated{" "}
-      {relativeTime(app.updated_at)}
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-3xs" />
+        <span className="truncate font-medium text-foreground">{app.owner_label}</span>
+      </span>
+      {app.agent_name !== null && <span>with {app.agent_name}</span>}
+      <span aria-hidden="true">·</span>
+      <span>v{app.version}</span>
+      <span aria-hidden="true">·</span>
+      <time dateTime={app.updated_at} title={fullTime(app.updated_at)}>
+        updated {relativeTime(app.updated_at)}
+      </time>
+      {appHasLiveTools(app) && (
+        <Badge variant="outline" className="gap-1 text-muted-foreground">
+          <Zap className="size-3" /> {liveToolsLabel(app)}
+        </Badge>
+      )}
+      <span aria-hidden="true">·</span>
+      <span>{app.visibility === "org" ? "Shared with the org" : "Private"}</span>
     </span>
   );
   const hasActions = canShare || canDelete || canSimulateTeams || (onOpenChat !== null && app.chat_id !== null);
@@ -305,6 +356,11 @@ function AppHeader({
           back={{ label: "Apps", onClick: onBack }}
           actions={actions || undefined}
         />
+      )}
+      {work && (
+        <div className="work-page-content pb-2">
+          <p className="break-words">{metadata}</p>
+        </div>
       )}
       {error !== null && (
         <div className={work ? "px-3 pb-2" : undefined}>
@@ -483,7 +539,9 @@ export function AppsPage({
   if (!route.management) {
     if (route.appId !== null) return page;
     const needle = query.trim().toLowerCase();
-    const visible = apps?.filter((app) => `${app.name} ${app.description}`.toLowerCase().includes(needle));
+    const visible = apps?.filter((app) =>
+      `${app.name} ${app.description} ${app.owner_label}`.toLowerCase().includes(needle),
+    );
     const groups = [
       { label: "Your apps", items: visible?.filter((app) => app.owner_user_id === me?.id) ?? [] },
       { label: "Shared with you", items: visible?.filter((app) => app.owner_user_id !== me?.id) ?? [] },
@@ -553,13 +611,36 @@ export function AppsPage({
       header: "App",
       cell: ({ row }) => (
         <div className="min-w-0">
-          <span className="font-medium text-primary [overflow-wrap:anywhere]">{row.original.name}</span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-primary [overflow-wrap:anywhere]">{row.original.name}</span>
+            {appHasLiveTools(row.original) && (
+              <Badge variant="outline" className="gap-1 text-muted-foreground">
+                <Zap className="size-3" /> {liveToolsLabel(row.original)}
+              </Badge>
+            )}
+          </span>
           {row.original.description && (
             <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
               {stripMarkdown(row.original.description)}
             </p>
           )}
         </div>
+      ),
+    },
+    {
+      id: "author",
+      accessorKey: "owner_label",
+      header: "Author",
+      cell: ({ row }) => (
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Avatar
+            src={row.original.owner_avatar_url}
+            name={row.original.owner_label}
+            alt={row.original.owner_label}
+            className="size-5 text-3xs"
+          />
+          <span className="truncate">{row.original.owner_label}</span>
+        </span>
       ),
     },
     {
@@ -579,7 +660,7 @@ export function AppsPage({
       <DataTable
         columns={columns}
         data={apps}
-        search={(app) => `${app.name} ${app.description ?? ""}`}
+        search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
         searchPlaceholder="Search apps"
         onRowClick={(app) => navigate({ appId: app.id })}
         empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
