@@ -343,33 +343,33 @@ func roleAllowed(roles []string, principal gateway.CallerIdentity) bool {
 	return false
 }
 
-func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnCommand, error) {
+func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.RuntimeTurnInput, SubmitRequest, error) {
 	var owns bool
 	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chats c JOIN users u ON u.id=$2 AND u.org_id=c.org_id AND u.active
   WHERE c.id=$1 AND c.org_id=$3 AND c.user_id=u.id AND c.deleted_at IS NULL)`, in.ChatID, in.UserID, in.OrgID).Scan(&owns); err != nil {
-		return threads.TurnCommand{}, err
+		return runtime.RuntimeTurnInput{}, in, err
 	}
 	if !owns {
-		return threads.TurnCommand{}, badRequest("thread is unavailable", 404)
+		return runtime.RuntimeTurnInput{}, in, badRequest("thread is unavailable", 404)
 	}
 	profile, err := s.profile(ctx, in)
 	if err != nil {
-		return threads.TurnCommand{}, pgTerminal(err)
+		return runtime.RuntimeTurnInput{}, in, pgTerminal(err)
 	}
 	if profile == nil {
-		return threads.TurnCommand{}, badRequest("thread profile is unavailable", 422)
+		return runtime.RuntimeTurnInput{}, in, badRequest("thread profile is unavailable", 422)
 	}
 	principal, err := s.GatewayCaller(ctx, in)
 	if err != nil {
-		return threads.TurnCommand{}, err
+		return runtime.RuntimeTurnInput{}, in, err
 	}
 	if !roleAllowed(profile.AllowedRoles, principal) ||
 		(!in.Unattended && in.Kind != "headless_run" && in.Kind != "compaction" && in.Kind != "subagent_result" && in.SubagentID == "" && !profile.AvailableInWork) {
-		return threads.TurnCommand{}, badRequest("profile access denied", 403)
+		return runtime.RuntimeTurnInput{}, in, badRequest("profile access denied", 403)
 	}
 	in.ProfileID = &profile.ID
 	if err := s.Threads.ValidateThreadAttachments(ctx, in.OrgID, in.ChatID, in.AttachmentIDs); err != nil {
-		return threads.TurnCommand{}, pgTerminal(err)
+		return runtime.RuntimeTurnInput{}, in, pgTerminal(err)
 	}
 	kind := in.Kind
 	if kind == "async_subagent" || kind == "routine" {
@@ -385,10 +385,19 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 	} else if in.SubagentID != "" {
 		child = &in.SubagentID
 	}
-	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, runtime.RuntimeTurnInput{
+	return runtime.RuntimeTurnInput{
 		CommandID: in.MessageID, OrgID: in.OrgID, UserID: in.UserID, ChatID: in.ChatID, Kind: kind, ProfileID: in.ProfileID,
 		SubagentRunID: child, UserText: in.Text, AttachmentIDs: in.AttachmentIDs, ProjectID: in.ProjectID, Unattended: in.Unattended,
-		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Metadata: in.Metadata, Request: in, Principal: in.Principal})
+		StopAndSend: in.Mode == "stop_and_send", SendMode: in.Mode, Metadata: in.Metadata, Request: in, Principal: in.Principal,
+	}, in, nil
+}
+
+func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnCommand, error) {
+	rtIn, _, err := s.prepareAdmit(ctx, in)
+	if err != nil {
+		return threads.TurnCommand{}, err
+	}
+	cmd, err := s.Runtime.AcceptRuntimeTurnCommand(ctx, rtIn)
 	if err != nil {
 		var api interface{ HTTPStatus() int }
 		if errors.As(err, &api) {
@@ -398,13 +407,57 @@ func (s *PGStore) Admit(ctx context.Context, in SubmitRequest) (threads.TurnComm
 	}
 	return *cmd, nil
 }
+
+func (s *PGStore) AdmitAndStart(ctx context.Context, in SubmitRequest, invocation string) (threads.TurnCommand, bool, error) {
+	rtIn, prepared, err := s.prepareAdmit(ctx, in)
+	if err != nil {
+		return threads.TurnCommand{}, false, err
+	}
+	rtIn.SuppressQueueNotify = true
+	var out threads.TurnCommand
+	var started bool
+	err = db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		cmd, _, _, err := runtime.AcceptRuntimeTurnCommandTx(ctx, tx, rtIn)
+		if err != nil {
+			var api interface{ HTTPStatus() int }
+			if errors.As(err, &api) {
+				return restate.ToTerminalError(err, restate.WithErrorCode(restate.Code(api.HTTPStatus())))
+			}
+			return err
+		}
+		out = *cmd
+		if out.Status == "running" && out.InvocationID != nil && *out.InvocationID == invocation {
+			// Crash-recovery retry: PG committed AdmitAndStart before Restate journaled
+			// the step; signal started=true so ChatSession.Submit still launches TurnWorkflow.
+			started = true
+			return nil
+		}
+		if out.Status != "pending" {
+			return nil
+		}
+		if err := setRunningTx(ctx, tx, prepared, invocation, false); err != nil {
+			return err
+		}
+		out.Status = "running"
+		out.InvocationID = &invocation
+		started = true
+		return nil
+	})
+	return out, started, err
+}
+
 func (s *PGStore) Withdraw(ctx context.Context, chat, id string) error {
 	return s.Threads.WithdrawPending(ctx, chat, id)
 }
 
 func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation string) error {
 	return db.WithTx(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE turn_commands tc SET status='running',invocation_id=$3,runtime_run_id=tc.id::text,
+		return setRunningTx(ctx, tx, in, invocation, true)
+	})
+}
+
+func setRunningTx(ctx context.Context, tx pgx.Tx, in SubmitRequest, invocation string, notifyQueue bool) error {
+	tag, err := tx.Exec(ctx, `UPDATE turn_commands tc SET status='running',invocation_id=$3,runtime_run_id=tc.id::text,
    payload=(tc.payload-'machine_binding') || jsonb_build_object('restate_start_seq', COALESCE((SELECT max(seq) FROM thread_events WHERE chat_id=$1), 0)) || COALESCE(
     (SELECT jsonb_build_object('machine_binding',jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder))
     FROM projects p JOIN chats c2 ON c2.id=tc.chat_id
@@ -412,70 +465,83 @@ func (s *PGStore) SetRunning(ctx context.Context, in SubmitRequest, invocation s
    FROM chats c
    WHERE tc.chat_id=$1 AND tc.id=$2 AND tc.status='pending'
      AND c.id=tc.chat_id AND c.deleted_at IS NULL AND c.archived_at IS NULL`, in.ChatID, in.MessageID, invocation)
-		if err != nil {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		var alreadyRunning bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM turn_commands tc JOIN chats c ON c.id=tc.chat_id
+			WHERE tc.chat_id=$1 AND tc.id=$2 AND tc.status='running' AND tc.invocation_id=$3
+			  AND c.deleted_at IS NULL AND c.archived_at IS NULL)`,
+			in.ChatID, in.MessageID, invocation).Scan(&alreadyRunning); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			var alreadyRunning bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(
-				SELECT 1 FROM turn_commands tc JOIN chats c ON c.id=tc.chat_id
-				WHERE tc.chat_id=$1 AND tc.id=$2 AND tc.status='running' AND tc.invocation_id=$3
-				  AND c.deleted_at IS NULL AND c.archived_at IS NULL)`,
-				in.ChatID, in.MessageID, invocation).Scan(&alreadyRunning); err != nil {
-				return err
-			}
-			if alreadyRunning {
-				return nil
-			}
-			return badRequest("turn command is no longer pending", 409)
+		if alreadyRunning {
+			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE chats SET generating=true,
+		return badRequest("turn command is no longer pending", 409)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE chats SET generating=true,
   state_seq=GREATEST(state_seq, COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id=chats.id), 0)) + 1,
   profile_id=COALESCE((SELECT profile_id FROM turn_commands WHERE id=$2),profile_id) WHERE id=$1`, in.ChatID, in.MessageID); err != nil {
+		return err
+	}
+	if in.Kind != "compaction" && (in.Text != "" || len(in.AttachmentIDs) > 0) {
+		var ev Event
+		if in.Kind == "subagent_result" {
+			ev = systemEvent(in.MessageID, in.Text)
+		} else {
+			ev = userEvent(in.MessageID, in.Text, in.AttachmentIDs)
+		}
+		if err := appendEvents(ctx, tx, in.ChatID, []Event{ev}); err != nil {
 			return err
 		}
-		trigger := "message"
-		switch {
-		case in.ManualTrigger || in.Kind == "headless_run" || in.Kind == "compaction":
-			trigger = "manual"
-		case in.Kind == "routine":
-			trigger = "routine"
-		case in.SubagentID != "":
-			trigger = "delegation"
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,routine_id,trigger,status,started_at,agent_id,thread_id)
+	}
+	trigger := "message"
+	switch {
+	case in.ManualTrigger || in.Kind == "headless_run" || in.Kind == "compaction":
+		trigger = "manual"
+	case in.Kind == "routine":
+		trigger = "routine"
+	case in.SubagentID != "":
+		trigger = "delegation"
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO agent_runs(id,org_id,chat_id,user_id,profile_id,subagent_run_id,routine_id,trigger,status,started_at,agent_id,thread_id)
   SELECT $1,$2,$3,$4,COALESCE($5::uuid,(SELECT profile_id FROM turn_commands WHERE id=$1)),NULLIF($6,'')::uuid,NULLIF($7,'')::uuid,$8,'running',now(),at.agent_id,at.id
   FROM (SELECT $3::uuid AS chat_id) AS target
   LEFT JOIN agent_threads at ON at.chat_id=target.chat_id
   ON CONFLICT(id) DO NOTHING`,
-			in.MessageID, in.OrgID, in.ChatID, in.UserID, in.ProfileID, in.SubagentID, in.RoutineID, trigger); err != nil {
+		in.MessageID, in.OrgID, in.ChatID, in.UserID, in.ProfileID, in.SubagentID, in.RoutineID, trigger); err != nil {
+		return err
+	}
+	if err := notifyAgentRun(ctx, tx, in.OrgID, in.UserID, in.MessageID); err != nil {
+		return err
+	}
+	if in.SubagentID != "" {
+		query := `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),updated_at=now() WHERE id=$1 AND status='spawning'`
+		if in.Kind == "subagent_result" {
+			query = `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),completed_at=NULL,updated_at=now() WHERE id=$1 AND status IN ('spawning','completed','failed')`
+		}
+		if _, err := tx.Exec(ctx, query, in.SubagentID); err != nil {
 			return err
 		}
-		if err := notifyAgentRun(ctx, tx, in.OrgID, in.UserID, in.MessageID); err != nil {
+		if err := notifySubagentChange(ctx, tx, in.OrgID, in.ParentChatID, in.ChatID); err != nil {
 			return err
 		}
-		if in.SubagentID != "" {
-			query := `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),updated_at=now() WHERE id=$1 AND status='spawning'`
-			if in.Kind == "subagent_result" {
-				query = `UPDATE subagent_runs SET status='running',started_at=COALESCE(started_at,now()),completed_at=NULL,updated_at=now() WHERE id=$1 AND status IN ('spawning','completed','failed')`
-			}
-			if _, err := tx.Exec(ctx, query, in.SubagentID); err != nil {
-				return err
-			}
-			if err := notifySubagentChange(ctx, tx, in.OrgID, in.ParentChatID, in.ChatID); err != nil {
-				return err
-			}
-		}
-		if err := notifyJSON(ctx, tx, "guild_chat_status", map[string]any{"org_id": in.OrgID, "user_id": in.UserID, "chat_id": in.ChatID, "generating": true}); err != nil {
+	}
+	if err := notifyJSON(ctx, tx, "guild_chat_status", map[string]any{"org_id": in.OrgID, "user_id": in.UserID, "chat_id": in.ChatID, "generating": true}); err != nil {
+		return err
+	}
+	if in.Kind == "compaction" {
+		if err := db.Notify(ctx, tx, "guild_compaction", in.ChatID); err != nil {
 			return err
 		}
-		if in.Kind == "compaction" {
-			if err := db.Notify(ctx, tx, "guild_compaction", in.ChatID); err != nil {
-				return err
-			}
-		}
+	}
+	if notifyQueue {
 		return db.Notify(ctx, tx, "guild_turn_queue", in.ChatID)
-	})
+	}
+	return nil
 }
 func (s *PGStore) Prioritize(ctx context.Context, chat, id string) error {
 	_, err := s.Runtime.MarkStopAndSendTurn(ctx, chat, id)

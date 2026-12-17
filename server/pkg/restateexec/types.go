@@ -250,6 +250,13 @@ type QueueStore interface {
 type ColdStore interface {
 	ColdState(context.Context, string) (ColdState, error)
 }
+
+// DirectStarter atomically admits and starts a turn on an idle Thread in one
+// PostgreSQL transaction, avoiding a transient "pending" queue notification
+// and emitting user_message + generating=true together.
+type DirectStarter interface {
+	AdmitAndStart(ctx context.Context, in SubmitRequest, invocation string) (threads.TurnCommand, bool, error)
+}
 type ColdState struct {
 	Messages   []agentloop.ModelMessage   `json:"messages"`
 	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`

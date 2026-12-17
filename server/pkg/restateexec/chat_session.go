@@ -68,6 +68,11 @@ func remember(state *ChatState, id string) {
 	}
 }
 
+type directStartResult struct {
+	Command threads.TurnCommand `json:"command"`
+	Started bool                `json:"started"`
+}
+
 func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (threads.TurnCommand, error) {
 	var empty threads.TurnCommand
 	if input.MessageID == "" {
@@ -80,6 +85,32 @@ func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (th
 	}
 	if input.Kind == "" {
 		input.Kind = "user_message"
+	}
+	// Fast atomic path for an idle chat: hydrate history BEFORE admitting/starting
+	// so cold hydration does not double-count the new user_message, then admit +
+	// mark running + emit user_message in one PG transaction without flashing a
+	// transient "pending" queue notification to the client.
+	if state.ActiveTurnID == "" && !slices.Contains(state.Seen, input.MessageID) {
+		if starter, ok := s.deps.Store.(DirectStarter); ok {
+			if err := s.hydrate(ctx, &state); err != nil {
+				return empty, err
+			}
+			res, runErr := restate.Run(ctx, func(rc restate.RunContext) (directStartResult, error) {
+				cmd, started, err := starter.AdmitAndStart(rc, input, "runtime:"+input.MessageID)
+				return directStartResult{Command: cmd, Started: started}, err
+			}, restate.WithName("admit-and-start-turn"), restate.WithMaxRetryAttempts(3))
+			if runErr != nil {
+				return empty, runErr
+			}
+			if !res.Started {
+				return res.Command, nil
+			}
+			state.SessionEnded = false
+			remember(&state, input.MessageID)
+			s.launchWorkflow(ctx, &state, input, false)
+			res.Command.Status, res.Command.InvocationID = "running", &state.ActiveInvocationID
+			return res.Command, nil
+		}
 	}
 	cmd, runErr := restate.Run(ctx, func(rc restate.RunContext) (threads.TurnCommand, error) {
 		return s.deps.Store.Admit(rc, input)
@@ -121,6 +152,11 @@ func (s *ChatSession) dispatch(ctx restate.ObjectContext, state *ChatState, inpu
 	}); err != nil {
 		return err
 	}
+	s.launchWorkflow(ctx, state, input, compact)
+	return nil
+}
+
+func (s *ChatSession) launchWorkflow(ctx restate.ObjectContext, state *ChatState, input SubmitRequest, compact bool) {
 	workflow := turnService
 	if compact {
 		workflow = compactService
@@ -137,7 +173,6 @@ func (s *ChatSession) dispatch(ctx restate.ObjectContext, state *ChatState, inpu
 		restate.ObjectSend(ctx, chatService, input.ChatID, "TimeoutTurn").Send(input.MessageID,
 			restate.WithDelay(time.Duration(input.TimeoutSeconds)*time.Second))
 	}
-	return nil
 }
 
 func (s *ChatSession) WithdrawQueued(ctx restate.ObjectContext, id string) error {
