@@ -70,7 +70,7 @@ const TextBlock = memo(function TextBlock({
       className={
         intermediate
           ? "group"
-          : "group [&+[data-agent-message]]:border-t [&+[data-agent-message]]:border-border/70 [&+[data-agent-message]]:pt-5"
+          : "group [&+[data-agent-message]]:border-t [&+[data-agent-message]]:border-foreground/20 [&+[data-agent-message]]:pt-5"
       }
     >
       <div
