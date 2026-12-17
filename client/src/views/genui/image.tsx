@@ -9,7 +9,11 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ImageIcon, ImageOff } from "lucide-react";
-import { cachedAttachmentBlobUrl, peekCachedAttachmentBlobUrl } from "../../lib/api/chats";
+import {
+  cachedAttachmentBlobUrl,
+  peekCachedAttachmentBlobUrl,
+  retainCachedAttachmentBlobUrl,
+} from "../../lib/api/chats";
 import { useWorkspaceIdentity } from "../../lib/workspace-store";
 
 type Source =
@@ -46,10 +50,11 @@ function useImageUrl(src: string | undefined | null): { url: string | null; fail
   );
   useEffect(() => {
     if (attachmentId === null) return;
+    const release = retainCachedAttachmentBlobUrl(attachmentId);
     const hit = peekCachedAttachmentBlobUrl(attachmentId);
     if (hit !== null) {
       setBlob({ id: attachmentId, url: hit });
-      return;
+      return release;
     }
     let live = true;
     void cachedAttachmentBlobUrl(attachmentId).then((url) => {
@@ -57,6 +62,7 @@ function useImageUrl(src: string | undefined | null): { url: string | null; fail
     });
     return () => {
       live = false;
+      release();
     };
   }, [attachmentId]);
   if (source.kind === "inline" || source.kind === "remote") return { url: source.url, failed: false };

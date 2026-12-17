@@ -107,20 +107,71 @@ export function attachmentBlobUrl(id: string): Promise<string | null> {
 
 const ATTACHMENT_BLOB_CACHE_MAX = 64;
 const attachmentBlobCache = new Map<string, string>();
+const attachmentBlobRefs = new Map<string, number>();
+const attachmentBlobPendingRevoke = new Map<string, string>();
 const attachmentBlobInflight = new Map<string, Promise<string | null>>();
+
+function evictOldestAttachmentBlob(): void {
+  while (attachmentBlobCache.size >= ATTACHMENT_BLOB_CACHE_MAX) {
+    const oldest = attachmentBlobCache.keys().next().value;
+    if (oldest === undefined) break;
+    const stale = attachmentBlobCache.get(oldest);
+    attachmentBlobCache.delete(oldest);
+    if (stale) {
+      if ((attachmentBlobRefs.get(oldest) ?? 0) > 0) {
+        attachmentBlobPendingRevoke.set(oldest, stale);
+      } else {
+        URL.revokeObjectURL(stale);
+      }
+    }
+  }
+}
 
 /** Synchronous lookup of a cached attachment blob URL (null when not yet loaded). */
 export function peekCachedAttachmentBlobUrl(id: string): string | null {
   const hit = attachmentBlobCache.get(id);
-  if (hit === undefined) return null;
-  attachmentBlobCache.delete(id);
-  attachmentBlobCache.set(id, hit);
-  return hit;
+  if (hit !== undefined) {
+    attachmentBlobCache.delete(id);
+    attachmentBlobCache.set(id, hit);
+    return hit;
+  }
+  const deferred = attachmentBlobPendingRevoke.get(id);
+  if (deferred !== undefined) {
+    // Re-promote back into the LRU while still alive.
+    attachmentBlobPendingRevoke.delete(id);
+    evictOldestAttachmentBlob();
+    attachmentBlobCache.set(id, deferred);
+    return deferred;
+  }
+  return null;
+}
+
+/** Retains a cached attachment blob URL for a mounted consumer so LRU eviction
+ *  defers `URL.revokeObjectURL` until the last consumer unmounts. */
+export function retainCachedAttachmentBlobUrl(id: string): () => void {
+  attachmentBlobRefs.set(id, (attachmentBlobRefs.get(id) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (attachmentBlobRefs.get(id) ?? 1) - 1;
+    if (next > 0) {
+      attachmentBlobRefs.set(id, next);
+      return;
+    }
+    attachmentBlobRefs.delete(id);
+    const stale = attachmentBlobPendingRevoke.get(id);
+    if (stale !== undefined) {
+      attachmentBlobPendingRevoke.delete(id);
+      URL.revokeObjectURL(stale);
+    }
+  };
 }
 
 /** Fetches and caches an attachment blob URL (deduplicated across inline images
  *  and thumbnails, avoiding flicker/collapse when a streamed block commits).
- *  Callers must NOT revoke the returned URL — the cache owns its lifetime. */
+ *  Callers must use `retainCachedAttachmentBlobUrl` while rendering and must
+ *  NOT revoke the returned URL directly. */
 export function cachedAttachmentBlobUrl(id: string): Promise<string | null> {
   const hit = peekCachedAttachmentBlobUrl(id);
   if (hit !== null) return Promise.resolve(hit);
@@ -129,14 +180,7 @@ export function cachedAttachmentBlobUrl(id: string): Promise<string | null> {
   const req = attachmentBlobUrl(id)
     .then((url) => {
       if (url) {
-        if (attachmentBlobCache.size >= ATTACHMENT_BLOB_CACHE_MAX) {
-          const oldest = attachmentBlobCache.keys().next().value;
-          if (oldest !== undefined) {
-            const stale = attachmentBlobCache.get(oldest);
-            attachmentBlobCache.delete(oldest);
-            if (stale) URL.revokeObjectURL(stale);
-          }
-        }
+        evictOldestAttachmentBlob();
         attachmentBlobCache.set(id, url);
       }
       return url;
@@ -153,7 +197,12 @@ export function clearAttachmentBlobCache(): void {
   for (const url of attachmentBlobCache.values()) {
     URL.revokeObjectURL(url);
   }
+  for (const url of attachmentBlobPendingRevoke.values()) {
+    URL.revokeObjectURL(url);
+  }
   attachmentBlobCache.clear();
+  attachmentBlobPendingRevoke.clear();
+  attachmentBlobRefs.clear();
   attachmentBlobInflight.clear();
 }
 

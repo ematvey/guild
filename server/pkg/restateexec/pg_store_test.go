@@ -1286,15 +1286,24 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.NotEmpty(t, directNotifies["guild_chat_status"])
 	require.NotEmpty(t, directNotifies["guild_thread_committed"])
 
-	// Duplicate AdmitAndStart on the same MessageID returns started=false without re-emitting.
-	dupCmd, dupStarted, err := store.AdmitAndStart(ctx, directReq, "runtime:"+directReq.MessageID)
+	// Crash-recovery retry while running with same invocation returns started=true so
+	// ChatSession.Submit still launches TurnWorkflow, without emitting duplicate notifies.
+	retryCmd, retryStarted, err := store.AdmitAndStart(ctx, directReq, "runtime:"+directReq.MessageID)
 	require.NoError(t, err)
-	require.False(t, dupStarted)
-	require.Equal(t, "running", dupCmd.Status)
+	require.True(t, retryStarted)
+	require.Equal(t, "running", retryCmd.Status)
+	require.Empty(t, drainDirect()["guild_turn_queue"])
 
 	// Workflow-side user_message persist is idempotent (still exactly 1 row).
 	require.NoError(t, store.Events(ctx, directChat, []Event{userEvent(directReq.MessageID, directReq.Text, nil)}))
 	var directEvents int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM thread_events WHERE chat_id=$1 AND type='user_message'`, directChat).Scan(&directEvents))
 	require.Equal(t, 1, directEvents)
+
+	// Duplicate AdmitAndStart after the turn has settled returns started=false.
+	require.NoError(t, store.Finish(ctx, directReq, TurnResult{TurnID: directReq.MessageID, Status: "completed", Text: "ok"}))
+	settledCmd, settledStarted, err := store.AdmitAndStart(ctx, directReq, "runtime:"+directReq.MessageID)
+	require.NoError(t, err)
+	require.False(t, settledStarted)
+	require.Equal(t, "completed", settledCmd.Status)
 }

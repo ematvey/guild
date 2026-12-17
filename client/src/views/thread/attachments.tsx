@@ -4,7 +4,11 @@ import { useEffect, useState } from "react";
 import { FileText, Film, Image as ImageIcon, Music, X as XIcon } from "lucide-react";
 import { openExternal } from "../../lib/open-external";
 import { formatBytes } from "../../lib/format";
-import { cachedAttachmentBlobUrl, peekCachedAttachmentBlobUrl } from "../../lib/api/chats";
+import {
+  cachedAttachmentBlobUrl,
+  peekCachedAttachmentBlobUrl,
+  retainCachedAttachmentBlobUrl,
+} from "../../lib/api/chats";
 import { usePreview } from "./preview/PreviewContext";
 import type { MessageAttachmentMeta } from "../../lib/thread-events";
 
@@ -39,10 +43,11 @@ function useAttachmentPreview(att: MessageAttachmentMeta & { previewUrl?: string
       setUrl(null);
       return;
     }
+    const release = retainCachedAttachmentBlobUrl(att.id);
     const hit = peekCachedAttachmentBlobUrl(att.id);
     if (hit !== null) {
       setUrl(hit);
-      return;
+      return release;
     }
     let dead = false;
     void cachedAttachmentBlobUrl(att.id).then((u) => {
@@ -50,6 +55,7 @@ function useAttachmentPreview(att: MessageAttachmentMeta & { previewUrl?: string
     });
     return () => {
       dead = true;
+      release();
     };
   }, [att.id, att.modality, att.previewUrl]);
   return att.previewUrl ?? cached ?? url;

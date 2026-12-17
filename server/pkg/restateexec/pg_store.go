@@ -426,6 +426,12 @@ func (s *PGStore) AdmitAndStart(ctx context.Context, in SubmitRequest, invocatio
 			return err
 		}
 		out = *cmd
+		if out.Status == "running" && out.InvocationID != nil && *out.InvocationID == invocation {
+			// Crash-recovery retry: PG committed AdmitAndStart before Restate journaled
+			// the step; signal started=true so ChatSession.Submit still launches TurnWorkflow.
+			started = true
+			return nil
+		}
 		if out.Status != "pending" {
 			return nil
 		}
