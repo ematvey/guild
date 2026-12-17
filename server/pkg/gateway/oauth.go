@@ -909,7 +909,7 @@ func (m *OAuthManager) executeRefreshLocked(
 			bundle.ExpiresAt = 0
 		}
 		raw, _ := json.Marshal(bundle)
-		updated, uerr := m.store.UpdateMemberConnectionIfUnchangedOnConn(
+		_, uerr := m.store.UpdateMemberConnectionIfUnchangedOnConn(
 			refreshCtx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
 			"connected", conn.AccountLabel, "", raw, nil,
 		)
@@ -923,18 +923,15 @@ func (m *OAuthManager) executeRefreshLocked(
 		if latest == nil || latest.Status == "disconnected" {
 			return nil, nil, memberCredentialVersion{}, fmt.Errorf("personal connection required for %s", integrationName)
 		}
-		creds = credentialVersionFromRow(latest)
-		if !updated {
-			latestHeaders, herr := m.decodeMemberHeaders(latest)
-			if herr != nil {
-				return nil, nil, memberCredentialVersion{}, herr
-			}
-			latestBundle, berr := m.decodeMemberOAuthBundle(latest)
-			if berr != nil {
-				return nil, nil, memberCredentialVersion{}, berr
-			}
-			return latestHeaders, latestBundle, creds, nil
+		latestHeaders, herr := m.decodeMemberHeaders(latest)
+		if herr != nil {
+			return nil, nil, memberCredentialVersion{}, herr
 		}
+		latestBundle, berr := m.decodeMemberOAuthBundle(latest)
+		if berr != nil {
+			return nil, nil, memberCredentialVersion{}, berr
+		}
+		return latestHeaders, latestBundle, credentialVersionFromRow(latest), nil
 	}
 	return headers, bundle, creds, nil
 }
