@@ -9,18 +9,20 @@ export interface MemberConnectionsState {
   requiredMissingCount: number;
   connections: MemberConnection[];
   loaded: boolean;
+  revision: number;
 }
 
 const INITIAL: MemberConnectionsState = {
   requiredMissingCount: 0,
   connections: [],
   loaded: false,
+  revision: 0,
 };
 
 const store = createStore<MemberConnectionsState>(INITIAL);
 
 export const applyMemberConnections = (requiredMissingCount: number, connections: MemberConnection[]): void => {
-  store.set({ requiredMissingCount, connections, loaded: true });
+  store.set({ requiredMissingCount, connections, loaded: true, revision: store.get().revision + 1 });
 };
 
 export const resetMemberConnections = (): void => {

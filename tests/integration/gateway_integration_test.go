@@ -192,13 +192,13 @@ func startMockOAuth21DCR(t *testing.T, issuedAccessToken string) (*httptest.Serv
 		switch r.URL.Path {
 		case "/.well-known/oauth-authorization-server":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                            srvURL,
-				"authorization_endpoint":            srvURL + "/authorize",
-				"token_endpoint":                    srvURL + "/token",
-				"registration_endpoint":             srvURL + "/register",
-				"code_challenge_methods_supported":  []string{"S256"},
-				"response_types_supported":          []string{"code"},
-				"grant_types_supported":             []string{"authorization_code", "refresh_token"},
+				"issuer":                                srvURL,
+				"authorization_endpoint":                srvURL + "/authorize",
+				"token_endpoint":                        srvURL + "/token",
+				"registration_endpoint":                 srvURL + "/register",
+				"code_challenge_methods_supported":      []string{"S256"},
+				"response_types_supported":              []string{"code"},
+				"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
 				"token_endpoint_auth_methods_supported": []string{"none"},
 			})
 		case "/register":
@@ -669,12 +669,12 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	_ = json.Unmarshal(rawBytes, &startOut)
 	var oauthNonceCookie *http.Cookie
 	for _, c := range startCookies {
-		if c.Name == gateway.OAuthBrowserNonceCookie {
+		if gateway.IsOAuthBrowserNonceCookie(c.Name) {
 			oauthNonceCookie = c
 		}
 	}
-	if oauthNonceCookie == nil || oauthNonceCookie.Value == "" || !oauthNonceCookie.HttpOnly {
-		t.Fatalf("expected HttpOnly %s cookie from /api/v1/connections/gitlab/oauth/start, got %+v", gateway.OAuthBrowserNonceCookie, startCookies)
+	if oauthNonceCookie == nil || oauthNonceCookie.Value == "" || !oauthNonceCookie.HttpOnly || oauthNonceCookie.Name != gateway.OAuthBrowserNonceCookieName(oauthNonceCookie.Value) {
+		t.Fatalf("expected HttpOnly flow-scoped %s* cookie from /api/v1/connections/gitlab/oauth/start, got %+v", gateway.OAuthBrowserNonceCookiePrefix, startCookies)
 	}
 	if dcrRegistrations.Load() < 1 {
 		t.Fatalf("expected OAuth 2.1 DCR /register to be called, count=%d", dcrRegistrations.Load())

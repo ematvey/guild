@@ -67,6 +67,11 @@ export function writeAddress(
 }
 
 export type ChatOverlay = { kind: "device" } | { kind: "onboard" } | { kind: "install" } | null;
+/** Selected connection detail panel addressed under `/connections/<slug>` or `/connections/custom/<id>`. */
+export interface ConnectionDetailRef {
+  kind: "integration" | "custom";
+  id: string;
+}
 export interface ChatRoute {
   chatId: string | null;
   /** Project context (deep-linked /project/<id>). */
@@ -74,6 +79,7 @@ export interface ChatRoute {
   overlay: ChatOverlay;
   projectsPage?: boolean;
   connectionsPage?: boolean;
+  connectionDetail?: ConnectionDetailRef | null;
   searchOpen?: boolean;
   historyFilter?: "chats" | "tasks";
   /** The skills page route, or null when the URL is not a skills one. */
@@ -352,9 +358,34 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
   };
 };
 
+function parseConnectionsRoute(
+  pathname: string,
+): { matched: false } | { matched: true; detail: ConnectionDetailRef | null; invalid?: true } {
+  if (/^\/connections\/?$/.test(pathname)) {
+    return { matched: true, detail: null };
+  }
+  if (!pathname.startsWith("/connections/")) {
+    return { matched: false };
+  }
+  const rest = pathname.slice("/connections/".length).replace(/\/+$/, "");
+  const parts = rest.split("/").filter(Boolean);
+  if (parts.length === 1) {
+    const slug = decodeSegment(parts[0]!);
+    if (!slug) return { matched: true, detail: null, invalid: true };
+    return { matched: true, detail: { kind: "integration", id: slug } };
+  }
+  if (parts.length === 2 && parts[0] === "custom") {
+    const id = decodeSegment(parts[1]!);
+    if (!id) return { matched: true, detail: null, invalid: true };
+    return { matched: true, detail: { kind: "custom", id } };
+  }
+  return { matched: true, detail: null, invalid: true };
+}
+
 export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const projectsPage = /^\/projects\/?$/.test(pathname);
-  const connectionsPage = /^\/connections\/?$/.test(pathname);
+  const connRoute = parseConnectionsRoute(pathname);
+  const connectionsPage = connRoute.matched;
   const route = parseBaseChatRoute(projectsPage || connectionsPage ? "/chats" : pathname, search);
   const query = new URLSearchParams(search);
   const filter = query.get("history");
@@ -362,6 +393,8 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
     ...route,
     ...(projectsPage ? { projectsPage: true } : {}),
     ...(connectionsPage ? { connectionsPage: true } : {}),
+    ...(connRoute.matched && connRoute.detail ? { connectionDetail: connRoute.detail } : {}),
+    ...(connRoute.matched && connRoute.invalid ? { invalid: true as const } : {}),
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
   };
@@ -399,6 +432,7 @@ export function previewQuery(route: ChatRoute): string {
 export interface RoutePatch {
   projectsPage?: boolean;
   connectionsPage?: boolean;
+  connectionDetail?: ConnectionDetailRef | null;
   searchOpen?: boolean;
   historyFilter?: ChatRoute["historyFilter"] | null;
   chatId?: string | null;
@@ -519,6 +553,11 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     next.connectionsPage ??
     (route.connectionsPage &&
       !("chatId" in next || "tab" in next || opensOther || onSurface || ov !== null || next.projectsPage === true));
+  const connectionDetail = !connectionsPage
+    ? null
+    : "connectionDetail" in next
+      ? (next.connectionDetail ?? null)
+      : (route.connectionDetail ?? null);
   const searchOpen = next.searchOpen ?? (route.searchOpen && Object.keys(next).every((key) => key === "historyFilter"));
   const historyFilter = "historyFilter" in next ? next.historyFilter : route.historyFilter;
   return {
@@ -526,6 +565,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     projectId,
     ...(projectsPage ? { projectsPage: true } : {}),
     ...(connectionsPage ? { connectionsPage: true } : {}),
+    ...(connectionDetail ? { connectionDetail } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
     overlay: ov,

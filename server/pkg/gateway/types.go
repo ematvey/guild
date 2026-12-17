@@ -13,15 +13,15 @@ type CatalogToolPreview struct {
 
 // CatalogEntry describes one installable MCP integration from the embedded catalog.
 type CatalogEntry struct {
-	Key                 string               `json:"key"`
-	Name                string               `json:"name"`
-	ShortDescription    string               `json:"short_description"`
-	Category            string               `json:"category"`
-	Runtime             string               `json:"runtime"`
-	DefaultMode         string               `json:"default_mode"` // "shared" | "per_user_oauth"
-	FixedURL            string               `json:"fixed_url,omitempty"`
-	StaticOAuthRequired bool                 `json:"static_oauth_required"`
-	Headers             []string             `json:"headers,omitempty"`
+	Key                      string               `json:"key"`
+	Name                     string               `json:"name"`
+	ShortDescription         string               `json:"short_description"`
+	Category                 string               `json:"category"`
+	Runtime                  string               `json:"runtime"`
+	DefaultMode              string               `json:"default_mode"` // "shared" | "per_user_oauth"
+	FixedURL                 string               `json:"fixed_url,omitempty"`
+	StaticOAuthRequired      bool                 `json:"static_oauth_required"`
+	Headers                  []string             `json:"headers,omitempty"`
 	ToolPreview              []CatalogToolPreview `json:"tool_preview,omitempty"`
 	Source                   string               `json:"source"`
 	IconURL                  string               `json:"icon_url,omitempty"`
@@ -104,30 +104,30 @@ type MemberAuthConfig struct {
 
 // IntegrationRow represents one configured org-level Integration instance owned by guild-gateway.
 type IntegrationRow struct {
-	OrgID             string                  `json:"org_id"`
-	Name              string                  `json:"name"` // slug
-	Kind              string                  `json:"kind"` // catalog entry key
-	Label             string                  `json:"label"`
-	Mode              string                  `json:"mode"` // "shared" | "per_user_oauth" | "both"
-	URL               string                  `json:"url"`
-	Enabled           bool                    `json:"enabled"`
-	Config            map[string]any          `json:"config"`
-	OAuthConfig       OAuthClientConfig       `json:"oauth_config"`
-	AudienceMode      string                  `json:"audience_mode"`    // legacy: "admins" | "org" | "team"
-	AudienceCeiling   string                  `json:"audience_ceiling"` // legacy: "read" | "write"
-	TeamGrants        map[string]TeamGrant    `json:"team_grants"`      // legacy: keyed by Keycloak Team name
-	ToolCuration      map[string]ToolCuration `json:"tool_curation"`
-	DiscoveredTools   []DiscoveredTool        `json:"discovered_tools"`
-	SecretKeys        []string                `json:"secret_keys"` // names only, never values
+	OrgID                    string                  `json:"org_id"`
+	Name                     string                  `json:"name"` // slug
+	Kind                     string                  `json:"kind"` // catalog entry key
+	Label                    string                  `json:"label"`
+	Mode                     string                  `json:"mode"` // "shared" | "per_user_oauth" | "both"
+	URL                      string                  `json:"url"`
+	Enabled                  bool                    `json:"enabled"`
+	Config                   map[string]any          `json:"config"`
+	OAuthConfig              OAuthClientConfig       `json:"oauth_config"`
+	AudienceMode             string                  `json:"audience_mode"`    // legacy: "admins" | "org" | "team"
+	AudienceCeiling          string                  `json:"audience_ceiling"` // legacy: "read" | "write"
+	TeamGrants               map[string]TeamGrant    `json:"team_grants"`      // legacy: keyed by Keycloak Team name
+	ToolCuration             map[string]ToolCuration `json:"tool_curation"`
+	DiscoveredTools          []DiscoveredTool        `json:"discovered_tools"`
+	SecretKeys               []string                `json:"secret_keys"` // names only, never values
 	SharedConnections        []SharedConnectionRow   `json:"shared_connections"`
 	MemberAuth               MemberAuthConfig        `json:"member_auth"`
 	AllowMemberAuth          bool                    `json:"allow_member_auth"`
 	SupportedMemberAuthModes []string                `json:"supported_member_auth_modes,omitempty"`
 	AuthSummary              string                  `json:"auth_summary,omitempty"`
 	LastProbeStatus          string                  `json:"last_probe_status"`
-	LastProbeError    string                  `json:"last_probe_error,omitempty"`
-	LastProbedAt      *time.Time              `json:"last_probed_at,omitempty"`
-	UpdatedAt         time.Time               `json:"updated_at"`
+	LastProbeError           string                  `json:"last_probe_error,omitempty"`
+	LastProbedAt             *time.Time              `json:"last_probed_at,omitempty"`
+	UpdatedAt                time.Time               `json:"updated_at"`
 }
 
 // MemberConnectionRow stores one Member's personal connection state for a per-user Integration.
@@ -171,6 +171,21 @@ type MemberConnectionView struct {
 type MemberConnectionsSummary struct {
 	RequiredMissingCount int                    `json:"required_missing_count"`
 	Connections          []MemberConnectionView `json:"connections"`
+}
+
+// MemberConnectionTool describes one tool reachable by a Member on an Integration connection.
+type MemberConnectionTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Class       string `json:"class"`
+	AlwaysAsk   bool   `json:"always_ask,omitempty"`
+}
+
+// MemberConnectionDetail extends MemberConnectionView with the resolved tool list for one connection.
+type MemberConnectionDetail struct {
+	MemberConnectionView
+	ConnectionSource string                 `json:"connection_source,omitempty"`
+	Tools            []MemberConnectionTool `json:"tools"`
 }
 
 // AccessibleTool describes one tool reachable by a specific Member in the Access Matrix.

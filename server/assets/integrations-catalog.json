@@ -2288,6 +2288,25 @@
       "auth_summary": "Personal token"
     },
     {
+      "key": "gmail",
+      "name": "Gmail",
+      "short_description": "Search, read, and draft Gmail messages via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://gmailmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/gmail_2020q4_48dp.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
       "key": "godaddy",
       "name": "GoDaddy",
       "short_description": "Search domain ideas and check current registration availability with GoDaddy",
@@ -2337,6 +2356,44 @@
       "headers": [],
       "source": "builtin",
       "icon_url": "https://ssl.gstatic.com/images/branding/googleg/2x/googleg_standard_color_128dp.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-calendar",
+      "name": "Google Calendar",
+      "short_description": "List, inspect, and manage Google Calendar events via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://calendarmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "https://ssl.gstatic.com/calendar/images/dynamiclogo_2020q4/calendar_31_2x.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-chat",
+      "name": "Google Chat",
+      "short_description": "Read, search, and send Google Chat messages via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://chatmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/chat_2020q4_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"
@@ -2403,76 +2460,6 @@
       "auth_summary": "OAuth App required"
     },
     {
-      "key": "google-maps-grounding-lite",
-      "name": "Google Maps Grounding Lite",
-      "short_description": "Search places, routes, and location data on Google Maps",
-      "category": "Maps",
-      "runtime": "remote",
-      "default_mode": "shared",
-      "fixed_url": "https://mapstools.googleapis.com/mcp",
-      "static_oauth_required": false,
-      "headers": [
-        "X-Goog-Api-Key"
-      ],
-      "tool_preview": [
-        {
-          "name": "compute_routes",
-          "description": "Computes a travel route between a specified origin and destination. **Supported Travel Modes:** DRIVE (default), WALK.\n\n**Input Requirements (CRITICAL):**\nRequires both **origin** and **destination**."
-        },
-        {
-          "name": "lookup_weather",
-          "description": "Retrieves comprehensive weather data including current conditions, hourly, and daily forecasts.\n**Specific Data Available:** Temperature (Current, Feels Like, Max/Min, Heat Index), Wind (Speed, Gusts,"
-        },
-        {
-          "name": "search_places",
-          "description": "Call this tool when the user's request is to find places, businesses, addresses, locations, points of interest, or any other Google Maps related search.\n\n  **Input Requirements (CRITICAL):**\n\n  1.  **"
-        }
-      ],
-      "source": "obot-catalog/remotes",
-      "icon_url": "https://img.icons8.com/?size=100&id=DcygmpZqBEd9&format=png&color=000000",
-      "allow_member_auth": false,
-      "supported_member_auth_modes": [],
-      "auth_summary": "Shared only"
-    },
-    {
-      "key": "gmail",
-      "name": "Gmail",
-      "short_description": "Search, read, and draft Gmail messages via Google's official remote MCP",
-      "category": "Productivity",
-      "runtime": "remote",
-      "default_mode": "per_user_oauth",
-      "fixed_url": "https://gmailmcp.googleapis.com/mcp/v1",
-      "static_oauth_required": true,
-      "headers": [],
-      "tool_preview": [],
-      "source": "builtin",
-      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/gmail_2020q4_48dp.png",
-      "allow_member_auth": true,
-      "supported_member_auth_modes": [
-        "oauth_static"
-      ],
-      "auth_summary": "OAuth App required"
-    },
-    {
-      "key": "google-calendar",
-      "name": "Google Calendar",
-      "short_description": "List, inspect, and manage Google Calendar events via Google's official remote MCP",
-      "category": "Productivity",
-      "runtime": "remote",
-      "default_mode": "per_user_oauth",
-      "fixed_url": "https://calendarmcp.googleapis.com/mcp/v1",
-      "static_oauth_required": true,
-      "headers": [],
-      "tool_preview": [],
-      "source": "builtin",
-      "icon_url": "https://ssl.gstatic.com/calendar/images/dynamiclogo_2020q4/calendar_31_2x.png",
-      "allow_member_auth": true,
-      "supported_member_auth_modes": [
-        "oauth_static"
-      ],
-      "auth_summary": "OAuth App required"
-    },
-    {
       "key": "google-docs",
       "name": "Google Docs",
       "short_description": "Read and edit Google Docs documents via Google's official remote MCP",
@@ -2509,6 +2496,38 @@
         "oauth_static"
       ],
       "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-maps-grounding-lite",
+      "name": "Google Maps Grounding Lite",
+      "short_description": "Search places, routes, and location data on Google Maps",
+      "category": "Maps",
+      "runtime": "remote",
+      "default_mode": "shared",
+      "fixed_url": "https://mapstools.googleapis.com/mcp",
+      "static_oauth_required": false,
+      "headers": [
+        "X-Goog-Api-Key"
+      ],
+      "tool_preview": [
+        {
+          "name": "compute_routes",
+          "description": "Computes a travel route between a specified origin and destination. **Supported Travel Modes:** DRIVE (default), WALK.\n\n**Input Requirements (CRITICAL):**\nRequires both **origin** and **destination**."
+        },
+        {
+          "name": "lookup_weather",
+          "description": "Retrieves comprehensive weather data including current conditions, hourly, and daily forecasts.\n**Specific Data Available:** Temperature (Current, Feels Like, Max/Min, Heat Index), Wind (Speed, Gusts,"
+        },
+        {
+          "name": "search_places",
+          "description": "Call this tool when the user's request is to find places, businesses, addresses, locations, points of interest, or any other Google Maps related search.\n\n  **Input Requirements (CRITICAL):**\n\n  1.  **"
+        }
+      ],
+      "source": "obot-catalog/remotes",
+      "icon_url": "https://img.icons8.com/?size=100&id=DcygmpZqBEd9&format=png&color=000000",
+      "allow_member_auth": false,
+      "supported_member_auth_modes": [],
+      "auth_summary": "Shared only"
     },
     {
       "key": "google-people",
@@ -2549,6 +2568,44 @@
       "auth_summary": "OAuth App required"
     },
     {
+      "key": "google-slides",
+      "name": "Google Slides",
+      "short_description": "Read and edit Google Slides presentations via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://slidesmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/slides_2020q4_48dp.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-tasks",
+      "name": "Google Tasks",
+      "short_description": "Manage Google Tasks lists and tasks via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://tasksmcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/tasks_48dp.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
       "key": "google-workspace",
       "name": "Google Workspace",
       "short_description": "Work with Gmail, Drive, Calendar, and Directory",
@@ -2559,6 +2616,25 @@
       "static_oauth_required": true,
       "source": "builtin",
       "icon_url": "https://ssl.gstatic.com/images/branding/googleg/2x/googleg_standard_color_128dp.png",
+      "allow_member_auth": true,
+      "supported_member_auth_modes": [
+        "oauth_static"
+      ],
+      "auth_summary": "OAuth App required"
+    },
+    {
+      "key": "google-workspace-search",
+      "name": "Google Workspace Search",
+      "short_description": "Cross-product search across Gmail, Drive, Calendar, and Chat via Google's official remote MCP",
+      "category": "Productivity",
+      "runtime": "remote",
+      "default_mode": "per_user_oauth",
+      "fixed_url": "https://workspacemcp.googleapis.com/mcp/v1",
+      "static_oauth_required": true,
+      "headers": [],
+      "tool_preview": [],
+      "source": "builtin",
+      "icon_url": "https://ssl.gstatic.com/images/branding/product/2x/cloud_search_48dp.png",
       "allow_member_auth": true,
       "supported_member_auth_modes": [
         "oauth_static"

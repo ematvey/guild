@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	oauthStateVersion       = "v1."
-	oauthStartVersion       = "h1."
-	oauthStateTTL           = 10 * time.Minute
-	oauthStateClockSkew     = 10 * time.Second
-	OAuthBrowserNonceCookie = "guild_oauth_nonce"
-	oauthCallbackPath       = "/oauth/mcp/callback"
-	oauthStartPath          = "/oauth/mcp/start"
+	oauthStateVersion             = "v1."
+	oauthStartVersion             = "h1."
+	oauthStateTTL                 = 10 * time.Minute
+	oauthStateClockSkew           = 10 * time.Second
+	OAuthBrowserNonceCookie       = "guild_oauth_nonce"
+	OAuthBrowserNonceCookiePrefix = OAuthBrowserNonceCookie + "_"
+	oauthCallbackPath             = "/oauth/mcp/callback"
+	oauthStartPath                = "/oauth/mcp/start"
 )
 
 // MemberOAuthBundle is stored AES-256-GCM encrypted in member_integration_connections.oauth_enc.
@@ -269,6 +270,30 @@ func hashOAuthNonce(nonce string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// OAuthBrowserNonceCookieName returns the flow-scoped cookie name bound to nonce so parallel
+// authorization tabs do not overwrite each other's browser binding cookie.
+func OAuthBrowserNonceCookieName(nonce string) string {
+	if nonce == "" {
+		return OAuthBrowserNonceCookie
+	}
+	return OAuthBrowserNonceCookiePrefix + hashOAuthNonce(nonce)[:16]
+}
+
+// IsOAuthBrowserNonceCookie reports whether name is an OAuth browser nonce cookie.
+func IsOAuthBrowserNonceCookie(name string) bool {
+	return name == OAuthBrowserNonceCookie || strings.HasPrefix(name, OAuthBrowserNonceCookiePrefix)
+}
+
+// CallbackNonceCookieName derives the flow-scoped browser nonce cookie name from stateToken,
+// or returns "" if stateToken cannot be decrypted.
+func (m *OAuthManager) CallbackNonceCookieName(stateToken string) string {
+	st, err := m.decryptState(stateToken)
+	if err != nil || len(st.BrowserNonceHash) < 16 {
+		return ""
+	}
+	return OAuthBrowserNonceCookiePrefix + st.BrowserNonceHash[:16]
+}
+
 const oauthUserCodeAlphabet = "ABCDEFGH" + "JKLMNPQR" + "STUVWXYZ" + "23456789"
 
 func normalizeOAuthUserCode(code string) string {
@@ -366,7 +391,7 @@ func (m *OAuthManager) StartOAuth(
 			return "", "", errors.New("OAuth server does not advertise dynamic client registration; configure static client_id")
 		}
 		regResp, err := mcp.OAuthPostJSON(ctx, regEndpoint, map[string]any{
-			"client_name":                "Guild Gateway (" + it.Label + ")",
+			"client_name":                "Guild",
 			"redirect_uris":              []string{redirectURI},
 			"grant_types":                []string{"authorization_code", "refresh_token"},
 			"response_types":             []string{"code"},
