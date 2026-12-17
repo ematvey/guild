@@ -986,7 +986,11 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.Equal(t, "step:1:call_1", reqID1)
 	require.Equal(t, "step:2:call_1", reqID2)
 
-	// 2. BeginRoutine project inheritance from active project-bound delivery thread, preserved on retry.
+	// 2. BeginRoutine project and approval-policy inheritance from active delivery thread, preserved on retry.
+	_, err = pool.Exec(ctx, `UPDATE users SET approval = '{"default":"full_access"}'::jsonb WHERE id=$1`, user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE chats SET approval = '{"default":"deny"}'::jsonb WHERE id=$1`, chat)
+	require.NoError(t, err)
 	threadRoutineID := crypto.UUIDv7()
 	const routinePrompt = "Check open build failures"
 	_, err = pool.Exec(ctx, `INSERT INTO agent_routines(id,org_id,owner_user_id,created_by_user_id,delivery_chat_id,profile_id,name,kind,schedule,timezone,prompt,delivery)
@@ -1004,6 +1008,11 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.Equal(t, "Asia/Dubai", turn1.RoutineTimezone)
 	require.Equal(t, "thread", turn1.RoutineDelivery)
 	require.Equal(t, routinePrompt, turn1.Text)
+
+	routineSettings, err := store.Settings(ctx, turn1)
+	require.NoError(t, err)
+	require.Equal(t, "deny", routineSettings.Approval.ChatMode)
+	require.Equal(t, "full_access", routineSettings.Approval.UserDefault)
 
 	var runChatProject, runChatParent string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(project_id::text,''), COALESCE(parent_chat_id::text,'') FROM chats WHERE id=$1`, turn1.ChatID).Scan(&runChatProject, &runChatParent))
@@ -1170,12 +1179,30 @@ func testPGStoreStepScopedSubagentsAndRoutineDelivery(t *testing.T, pool *pgxpoo
 	require.Equal(t, gc1.SubagentID, subagentRunID1)
 	require.Equal(t, gc2.SubagentID, subagentRunID2)
 
-	// 6. ChildTarget resolves the live continuation turn ID rather than the stale initial child-turn ID.
+	// 6. ChildTarget resolves the live continuation turn ID rather than the stale initial child-turn ID,
+	// and SteerSubagent sends an empty TurnID so EnqueueSteer targets the active continuation turn.
 	require.NoError(t, store.SetRunning(ctx, req2, "runtime:"+req2.MessageID))
 	target, err := store.ChildTarget(ctx, parentBase, parentSubID)
 	require.NoError(t, err)
 	require.Equal(t, parentSubagentChat, target.ChatID)
 	require.Equal(t, req2.MessageID, target.TurnID)
+
+	var steerPath string
+	var steerBody SteerInput
+	steerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		steerPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &steerBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("null"))
+	}))
+	defer steerSrv.Close()
+	steerAdapter := &TurnRuntimeAdapter{Ingress: NewIngressClient(steerSrv.URL), Store: store}
+	require.NoError(t, steerAdapter.SteerSubagent(ctx, parentSubID, "adjust continuation"))
+	require.Equal(t, "/"+chatService+"/"+parentSubagentChat+"/EnqueueSteer", steerPath)
+	require.Empty(t, steerBody.TurnID)
+	require.Equal(t, "adjust continuation", steerBody.Text)
+
 	require.NoError(t, store.Finish(ctx, req2, TurnResult{TurnID: req2.MessageID, Status: "completed", Text: "done"}))
 
 	// 7. AnswerQuestion rejects already-settled (including timed-out) questions with 409 Conflict.
