@@ -95,9 +95,9 @@ name per installation.
 | `restate.clusterName` | `guild-restate` | Cluster resource name and operator-managed namespace |
 | `restate.image`, `restate.replicas` | `docker.io/restatedev/restate:1.8.0`, `1` | Restate server image and node count |
 | `restate.storageSize`, `restate.storageClassName` | `10Gi`, empty | Persistent volume size and StorageClass. Empty uses the cluster default. |
-| `restate.partitions` | `8` | Partition count applied when a new cluster is provisioned (`default-num-partitions`) |
-| `restate.memory.*` | `256 MiB` RocksDB, `32 MiB` record cache, `256 MiB` invoker, `64 MiB` data service, `128 MiB` query engine | Restate internal memory budgets in `config.toml` |
-| `restate.resources` | requests `250m/512Mi`, limits `2000m/1Gi` | Restate server CPU and memory per Pod |
+| `restate.partitions` | `4` | Partition count applied when a new cluster is provisioned (`default-num-partitions`) |
+| `restate.memory.*` | `256 MiB` RocksDB, `16 MiB` record cache, `128 MiB` invoker, `32 MiB` data service, `64 MiB` query engine | Restate internal memory budgets in `config.toml` |
+| `restate.resources` | requests `100m/256Mi`, limits `1000m/1Gi` | Restate server CPU and memory per Pod |
 | `restate.retention.{journal,idempotency,workflow}` | `1h` each | Restate defaults for journal, idempotency, and workflow completion retention |
 | `restate.worker.image`, `restate.worker.replicas` | empty, `1` | Worker image and replicas per active revision |
 | `restate.worker.port`, `restate.worker.internalPort` | `9080`, `9081` | SDK port and local healthcheck port |
