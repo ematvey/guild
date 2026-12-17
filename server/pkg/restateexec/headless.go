@@ -32,7 +32,9 @@ func (a *TurnRuntimeAdapter) SteerSubagent(ctx context.Context, id, text string)
 	if child.ChildChatID == nil {
 		return runtime.ErrConflict("subagent_not_active", "subagent is unavailable")
 	}
-	return a.steerText(ctx, *child.ChildChatID, eventID(id, "child-turn"), text)
+	// Pass empty TurnID so ChatSession.EnqueueSteer targets the subagent's currently
+	// active initial or continuation turn (and returns 409 when idle/stopping).
+	return a.steerText(ctx, *child.ChildChatID, "", text)
 }
 
 func (a *TurnRuntimeAdapter) CreateRun(ctx context.Context, org, user, chat, slug, text string, attachments []string, unattended bool, metadata map[string]string, principal *runtime.PrincipalInfo) (*threads.TurnCommand, *runtime.ProfileRow, error) {

@@ -1396,27 +1396,31 @@ func (s *PGStore) BeginRoutine(ctx context.Context, in RoutineInput, turnID stri
 		}
 		var delivery string
 		var activeChat, activeProject *string
-		err = tx.QueryRow(ctx, `SELECT r.delivery,c.id::text,c.project_id::text FROM agent_routines r
+		var activeApproval []byte
+		err = tx.QueryRow(ctx, `SELECT r.delivery,c.id::text,c.project_id::text,c.approval FROM agent_routines r
  LEFT JOIN chats c ON c.id=r.delivery_chat_id AND c.org_id=r.org_id AND c.user_id=r.owner_user_id
  AND c.archived_at IS NULL AND c.deleted_at IS NULL
- WHERE r.id=$1 FOR UPDATE OF r`, r.ID).Scan(&delivery, &activeChat, &activeProject)
+ WHERE r.id=$1 FOR UPDATE OF r`, r.ID).Scan(&delivery, &activeChat, &activeProject, &activeApproval)
 		if err != nil {
 			return err
 		}
 		// Only link an existing active delivery thread up front (inheriting its project
-		// binding so project-scoped routines can still access paired-Machine tools and
-		// AGENTS.md). New delivery threads are created lazily in FinishRoutine when the
-		// run actually posts output.
+		// binding and per-thread approval override so project-scoped routines keep
+		// paired-Machine tools/AGENTS.md and honor stricter delivery-thread policies).
+		// New delivery threads are created lazily in FinishRoutine when the run actually
+		// posts output.
 		var parentChatID *string
+		var runApproval []byte
 		if delivery == "thread" && activeChat != nil {
 			input.DeliveryChatID = *activeChat
 			parentChatID = activeChat
+			runApproval = activeApproval
 			if activeProject != nil {
 				input.ProjectID = activeProject
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,project_id,type,internal,title)
-   VALUES($1,$2,$3,$4,$5,$6,'routine',true,$7) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, parentChatID, input.ProjectID, r.Name); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO chats(id,org_id,user_id,profile_id,parent_chat_id,project_id,type,internal,title,approval)
+   VALUES($1,$2,$3,$4,$5,$6,'routine',true,$7,$8) ON CONFLICT(id) DO NOTHING`, chat, r.OrgID, r.OwnerUserID, profileID, parentChatID, input.ProjectID, r.Name, runApproval); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO routine_occurrences(id,routine_id,occurrence_key,scheduled_for,status,run_chat_id)

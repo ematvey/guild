@@ -42,6 +42,20 @@ restate:
   replicas: 1
   storageSize: 10Gi
   storageClassName: ""
+  partitions: 8
+  memory:
+    rocksdbTotal: "256 MiB"
+    recordCache: "32 MiB"
+    invokerLimit: "256 MiB"
+    dataServiceLimit: "64 MiB"
+    queryEngineSize: "128 MiB"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "1Gi"
   retention:
     journal: "1h"
     idempotency: "1h"

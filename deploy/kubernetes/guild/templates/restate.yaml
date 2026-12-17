@@ -15,9 +15,41 @@ spec:
     autoProvision: true
   config: |
     auto-provision = false
+    {{- with $restate.partitions }}
+    default-num-partitions = {{ . }}
+    {{- end }}
+    {{- with $restate.memory }}
+    {{- with .rocksdbTotal }}
+    rocksdb-total-memory-size = {{ . | quote }}
+    {{- end }}
+    {{- with .dataServiceLimit }}
+
+    [worker]
+    data-service-memory-limit = {{ . | quote }}
+    {{- end }}
+    {{- with .invokerLimit }}
+
+    [worker.invoker]
+    memory-limit = {{ . | quote }}
+    {{- end }}
+    {{- with .queryEngineSize }}
+
+    [admin.query-engine]
+    memory-size = {{ . | quote }}
+    {{- end }}
+    {{- with .recordCache }}
+
+    [bifrost]
+    record-cache-memory-size = {{ . | quote }}
+    {{- end }}
+    {{- end }}
   compute:
     image: {{ $restate.image | quote }}
     replicas: {{ $restate.replicas }}
+    {{- with $restate.resources }}
+    resources:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     env:
       - name: RESTATE_DEFAULT_JOURNAL_RETENTION
         value: {{ $restate.retention.journal | quote }}
