@@ -1422,6 +1422,9 @@
         "connected_at": { "oneOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] },
         "ceiling": { "type": "string" },
         "tool_count": { "type": "integer", "minimum": 0 },
+        "connection_name": { "type": "string" },
+        "connection_label": { "type": "string" },
+        "connection_source": { "type": "string" },
         "allow_member_auth": { "type": "boolean" },
         "static_oauth_required": { "type": "boolean" },
         "oauth_configured": { "type": "boolean" }

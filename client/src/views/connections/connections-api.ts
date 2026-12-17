@@ -37,8 +37,10 @@ export interface PersonalMcpProbeResult {
 
 export const getMemberConnections = () => request<MemberConnectionsSummary>("GET", "/api/v1/connections");
 
-export const getMemberConnectionDetail = (slug: string) =>
-  request<MemberConnectionDetail>("GET", `/api/v1/connections/${encodeURIComponent(slug)}`);
+export const getMemberConnectionDetail = (slug: string, scope?: string) => {
+  const qs = scope ? `?scope=${encodeURIComponent(scope)}` : "";
+  return request<MemberConnectionDetail>("GET", `/api/v1/connections/${encodeURIComponent(slug)}${qs}`);
+};
 
 export const startConnectionOAuth = (slug: string, returnTo = "/connections") =>
   request<{ authorize_url: string; browser_start_url?: string; user_code?: string }>(

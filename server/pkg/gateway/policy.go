@@ -514,7 +514,17 @@ func winningConnectionToolsForEval(it *IntegrationRow, win WinningConnection, mc
 		if mc != nil && len(mc.DiscoveredTools) > 0 {
 			return mc.DiscoveredTools
 		}
-		// Synthetic team / pre-probe evaluation falls back to integration summary tools.
+		// A real persisted member connection with 0 discovered tools (e.g. failed or empty probe)
+		// must NEVER fall back to shared/integration-level tools.
+		if mc != nil && (mc.UserID != "" || mc.ConnectedAt != nil) {
+			return nil
+		}
+		// Synthetic pre-connect / team-simulation fallback is only valid when personal auth
+		// targets the same MCP server as the integration summary (no distinct member_url_override
+		// backed by shared connections).
+		if strings.TrimSpace(it.MemberAuth.URLOverride) != "" && len(it.SharedConnections) > 0 {
+			return nil
+		}
 		return it.DiscoveredTools
 	}
 	if win.SharedConn != nil && len(win.SharedConn.DiscoveredTools) > 0 {

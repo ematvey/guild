@@ -538,10 +538,7 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 		return returnTo, st.IntegrationName, st.OrgID, st.UserID, errors.New("OAuth token response missing access_token")
 	}
 	refreshToken, _ := tokResp["refresh_token"].(string)
-	tokenType, _ := tokResp["token_type"].(string)
-	if tokenType == "" {
-		tokenType = "Bearer"
-	}
+	tokenType := normalizeOAuthTokenType(stringField(tokResp, "token_type"))
 	scope, _ := tokResp["scope"].(string)
 	var expiresAt int64
 	if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
@@ -681,12 +678,21 @@ func (m *OAuthManager) resolveMemberHeaders(
 	if bundle.AccessToken == "" {
 		return nil, fmt.Errorf("personal connection for %q needs re-authorization", integrationName)
 	}
-	tt := bundle.TokenType
-	if tt == "" {
-		tt = "Bearer"
-	}
-	headers["Authorization"] = tt + " " + bundle.AccessToken
+	headers["Authorization"] = normalizeOAuthTokenType(bundle.TokenType) + " " + bundle.AccessToken
 	return headers, nil
+}
+
+func normalizeOAuthTokenType(tt string) string {
+	tt = strings.TrimSpace(tt)
+	if tt == "" || strings.EqualFold(tt, "bearer") {
+		return "Bearer"
+	}
+	return tt
+}
+
+func stringField(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
 }
 
 func (m *OAuthManager) bundleExpiring(bundle *MemberOAuthBundle) bool {
@@ -855,7 +861,7 @@ func (m *OAuthManager) executeRefreshLocked(
 			bundle.RefreshToken = newRT
 		}
 		if newTT, _ := tokResp["token_type"].(string); newTT != "" {
-			bundle.TokenType = newTT
+			bundle.TokenType = normalizeOAuthTokenType(newTT)
 		}
 		if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
 			bundle.ExpiresAt = m.nowTime().Unix() + int64(expIn)

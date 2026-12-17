@@ -325,6 +325,12 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 		}
 	}
 	if err != nil {
+		status := "error"
+		var statusErr *mcp.HTTPStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
+			status = "expired"
+		}
+		_ = r.store.RecordMemberConnectionProbeError(ctx, it.OrgID, caller.UserID, it.Name, status, err.Error())
 		return nil, err
 	}
 
@@ -1070,6 +1076,12 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 		}
 	}
 	if found == nil {
+		if !win.HasWinner && (win.NeedsConnection || win.NeedsReconnect) {
+			return &AppToolCheckResult{
+				Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
+				Available: false, NeedsConnection: true, Reason: win.Reason,
+			}, nil
+		}
 		return &AppToolCheckResult{
 			Integration: integration, Tool: tool, RawName: tool, IntegrationLabel: it.Label,
 			Available: false, Reason: fmt.Sprintf("tool %q not found on %s", tool, it.Label),

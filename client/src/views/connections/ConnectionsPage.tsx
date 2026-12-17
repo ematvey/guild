@@ -237,6 +237,10 @@ function ConnectionRow({
 
   const personalCapable = isPersonalCapable(conn);
   const isPersonalTokenOnly = conn.auth_method === "personal_token";
+  const sharedConnTag =
+    !personalCapable && (conn.connection_label || (conn.connection_name && conn.connection_name !== "default"))
+      ? conn.connection_label || conn.connection_name
+      : null;
 
   const trailingMetaParts = [
     conn.ceiling,
@@ -252,6 +256,11 @@ function ConnectionRow({
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="truncate font-medium text-foreground">{conn.label}</span>
+              {sharedConnTag && (
+                <Badge variant="secondary" className="font-normal">
+                  {sharedConnTag}
+                </Badge>
+              )}
               <StatusIndicator conn={conn} />
             </div>
             {personalCapable && (
@@ -338,11 +347,13 @@ function ConnectionRow({
 
 function ConnectionDetailsDialog({
   slug,
+  scope,
   conn,
   revision,
   onClose,
 }: {
   slug: string | null;
+  scope?: string;
   conn: MemberConnectionWithPolicy | null;
   revision: number;
   onClose: () => void;
@@ -353,12 +364,12 @@ function ConnectionDetailsDialog({
   const [query, setQuery] = useState("");
   const reqSeqRef = useRef(0);
 
-  const loadDetail = useCallback(async (targetSlug: string, opts?: { silent?: boolean }) => {
+  const loadDetail = useCallback(async (targetSlug: string, targetScope?: string, opts?: { silent?: boolean }) => {
     const seq = ++reqSeqRef.current;
     if (!opts?.silent) setLoading(true);
     setError(null);
     try {
-      const res = await getMemberConnectionDetail(targetSlug);
+      const res = await getMemberConnectionDetail(targetSlug, targetScope);
       if (reqSeqRef.current !== seq) return;
       setDetail(res);
     } catch (e) {
@@ -375,18 +386,18 @@ function ConnectionDetailsDialog({
     setError(null);
     setQuery("");
     if (slug) {
-      void loadDetail(slug);
+      void loadDetail(slug, scope);
     }
-  }, [slug, loadDetail]);
+  }, [slug, scope, loadDetail]);
 
   const prevRevisionRef = useRef(revision);
   useEffect(() => {
     if (prevRevisionRef.current === revision) return;
     prevRevisionRef.current = revision;
     if (slug) {
-      void loadDetail(slug, { silent: true });
+      void loadDetail(slug, scope, { silent: true });
     }
-  }, [revision, slug, loadDetail]);
+  }, [revision, slug, scope, loadDetail]);
 
   const active = detail && conn ? { ...detail, ...conn } : (detail ?? conn);
   const tools = detail?.tools ?? [];
@@ -434,6 +445,14 @@ function ConnectionDetailsDialog({
                   <dt className="text-muted-foreground">Access level</dt>
                   <dd className="font-medium text-foreground capitalize">{active.ceiling}</dd>
                 </div>
+                {!isPersonalCapable(active) && (active.connection_label || active.connection_name) && (
+                  <div className="col-span-2">
+                    <dt className="text-muted-foreground">Connection</dt>
+                    <dd className="truncate font-medium text-foreground">
+                      {active.connection_label || active.connection_name}
+                    </dd>
+                  </div>
+                )}
                 {active.account_label && (
                   <div className="col-span-2">
                     <dt className="text-muted-foreground">Account</dt>
@@ -493,7 +512,7 @@ function ConnectionDetailsDialog({
                       size="sm"
                       variant="outline"
                       className="h-6 px-2 text-xs"
-                      onClick={() => void loadDetail(active.integration)}
+                      onClick={() => void loadDetail(active.integration, scope)}
                     >
                       Retry
                     </Button>
@@ -1370,11 +1389,29 @@ export function ConnectionsPage({
     [onSelectDetail],
   );
   const selectedIntegrationSlug = activeDetail?.kind === "integration" ? activeDetail.id : null;
-  const selectedIntegrationConn = useMemo(
-    () =>
-      selectedIntegrationSlug ? (connections.find((c) => c.integration === selectedIntegrationSlug) ?? null) : null,
-    [connections, selectedIntegrationSlug],
-  );
+  const selectedIntegrationScope = activeDetail?.kind === "integration" ? activeDetail.scope : undefined;
+  const selectedIntegrationConn = useMemo(() => {
+    if (!selectedIntegrationSlug) return null;
+    const matches = connections.filter((c) => c.integration === selectedIntegrationSlug);
+    if (matches.length === 0) return null;
+    if (selectedIntegrationScope === "shared") {
+      return matches.find((c) => !isPersonalCapable(c)) ?? null;
+    }
+    if (selectedIntegrationScope?.startsWith("shared:")) {
+      const targetName = selectedIntegrationScope.slice("shared:".length);
+      return (
+        matches.find(
+          (c) =>
+            !isPersonalCapable(c) &&
+            (c.connection_name === targetName || c.connection_source === selectedIntegrationScope),
+        ) ?? null
+      );
+    }
+    if (selectedIntegrationScope === "personal") {
+      return matches.find((c) => isPersonalCapable(c)) ?? null;
+    }
+    return matches.find((c) => isPersonalCapable(c)) ?? matches[0] ?? null;
+  }, [connections, selectedIntegrationSlug, selectedIntegrationScope]);
   const selectedCustomId = activeDetail?.kind === "custom" ? activeDetail.id : null;
   const selectedCustomServer = useMemo(
     () => (selectedCustomId ? (customServers.find((s) => s.id === selectedCustomId) ?? null) : null),
@@ -1528,10 +1565,21 @@ export function ConnectionsPage({
                 <ul className="divide-y divide-border border-y border-border">
                   {items.map((conn) => (
                     <ConnectionRow
-                      key={conn.integration}
+                      key={`${conn.integration}:${conn.connection_source ?? (isPersonalCapable(conn) ? "personal" : "shared")}`}
                       conn={conn}
                       onChanged={refresh}
-                      onInspect={(target) => selectDetail({ kind: "integration", id: target.integration })}
+                      onInspect={(target) => {
+                        if (!isPersonalCapable(target)) {
+                          const targetScope = target.connection_name
+                            ? `shared:${target.connection_name}`
+                            : target.connection_source?.startsWith("shared:")
+                              ? target.connection_source
+                              : "shared";
+                          selectDetail({ kind: "integration", id: target.integration, scope: targetScope });
+                          return;
+                        }
+                        selectDetail({ kind: "integration", id: target.integration });
+                      }}
                     />
                   ))}
                 </ul>
@@ -1594,6 +1642,7 @@ export function ConnectionsPage({
       <AddCustomIntegrationDialog open={addOpen} onOpenChange={setAddOpen} onCreated={handleCustomCreated} />
       <ConnectionDetailsDialog
         slug={selectedIntegrationSlug}
+        scope={selectedIntegrationScope}
         conn={selectedIntegrationConn}
         revision={revision}
         onClose={() => selectDetail(null)}

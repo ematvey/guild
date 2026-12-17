@@ -591,6 +591,9 @@ export interface MemberConnection {
   connected_at?: string | null;
   ceiling: string;
   tool_count: number;
+  connection_name?: string;
+  connection_label?: string;
+  connection_source?: string;
   allow_member_auth?: boolean;
   static_oauth_required?: boolean;
   oauth_configured: boolean;
@@ -606,7 +609,6 @@ export interface MemberConnectionTool {
 
 /** Detailed Member-facing connection view including its resolved tools. */
 export interface MemberConnectionDetail extends MemberConnection {
-  connection_source?: string;
   tools: MemberConnectionTool[];
 }
 

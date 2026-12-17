@@ -507,4 +507,105 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     await waitFor(() => expect(screen.queryByText("send_message")).toBeNull());
     expect(screen.getByText("list_messages")).toBeTruthy();
   });
+
+  it("renders personal and multiple shared connections of the same integration in separate sections with isolated detail scopes", async () => {
+    const personalHubspot = {
+      integration: "hubspot",
+      kind: "hubspot",
+      label: "HubSpot",
+      mode: "per_user_oauth" as const,
+      auth_method: "oauth_static" as const,
+      required: false,
+      status: "expired" as const,
+      last_error: "MCP endpoint returned HTTP 401",
+      ceiling: "write",
+      tool_count: 0,
+      connection_source: "personal",
+      oauth_configured: true,
+    };
+    const sharedDefault = {
+      integration: "hubspot",
+      kind: "hubspot",
+      label: "HubSpot",
+      mode: "shared" as const,
+      auth_method: "shared" as const,
+      required: false,
+      status: "org_managed" as const,
+      ceiling: "read",
+      tool_count: 3,
+      connection_name: "default",
+      connection_label: "Leadership fallback",
+      connection_source: "shared:default",
+      oauth_configured: true,
+    };
+    const sharedExtended = {
+      integration: "hubspot",
+      kind: "hubspot",
+      label: "HubSpot",
+      mode: "shared" as const,
+      auth_method: "shared" as const,
+      required: false,
+      status: "org_managed" as const,
+      ceiling: "write",
+      tool_count: 5,
+      connection_name: "extended",
+      connection_label: "Extended",
+      connection_source: "shared:extended",
+      oauth_configured: true,
+    };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({
+          required_missing_count: 0,
+          connections: [personalHubspot, sharedExtended, sharedDefault],
+        });
+      }
+      if (url === "/api/v1/connections/hubspot?scope=shared%3Adefault") {
+        return Response.json({
+          ...sharedDefault,
+          tools: [{ name: "default_tool", description: "Default shared tool", class: "read" }],
+        });
+      }
+      if (url === "/api/v1/connections/hubspot?scope=shared%3Aextended") {
+        return Response.json({
+          ...sharedExtended,
+          tools: [{ name: "extended_tool", description: "Extended shared tool", class: "write" }],
+        });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const onSelectDetail = vi.fn();
+    const { rerender } = render(<ConnectionsPage selectedDetail={null} onSelectDetail={onSelectDetail} />);
+    expect(await screen.findByText("MCP endpoint returned HTTP 401")).toBeTruthy();
+    expect(screen.getByText("Leadership fallback")).toBeTruthy();
+    expect(screen.getByText("Extended")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "3 tools" }));
+    expect(onSelectDetail).toHaveBeenCalledWith({
+      kind: "integration",
+      id: "hubspot",
+      scope: "shared:default",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "5 tools" }));
+    expect(onSelectDetail).toHaveBeenCalledWith({
+      kind: "integration",
+      id: "hubspot",
+      scope: "shared:extended",
+    });
+
+    rerender(
+      <ConnectionsPage
+        selectedDetail={{ kind: "integration", id: "hubspot", scope: "shared:extended" }}
+        onSelectDetail={onSelectDetail}
+      />,
+    );
+    expect(await screen.findByText("extended_tool")).toBeTruthy();
+    expect(screen.queryByText("Personal OAuth")).toBeNull();
+  });
 });

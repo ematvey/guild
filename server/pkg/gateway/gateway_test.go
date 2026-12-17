@@ -1241,8 +1241,10 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("client.MemberConnections(alice): %v", err)
 	}
-	if aliceConnSum.RequiredMissingCount != 1 || len(aliceConnSum.Connections) != 1 || aliceConnSum.Connections[0].AuthMethod != "personal_token" {
-		t.Fatalf("expected alice required_missing=1 & auth_method=personal_token, got %+v", aliceConnSum)
+	if aliceConnSum.RequiredMissingCount != 1 || len(aliceConnSum.Connections) != 2 ||
+		aliceConnSum.Connections[0].Mode != "per_user_oauth" || aliceConnSum.Connections[0].AuthMethod != "personal_token" || aliceConnSum.Connections[0].ToolCount != 0 ||
+		aliceConnSum.Connections[1].Mode != "shared" || aliceConnSum.Connections[1].AuthMethod != "shared" || aliceConnSum.Connections[1].ConnectionName != "basic" {
+		t.Fatalf("expected alice to see separate personal (expired, 0 tools) and shared:basic entries, got %+v", aliceConnSum)
 	}
 	bobConnSum, err := gwClient.MemberConnections(ctx, gateway.CallerIdentity{
 		OrgID:  org.orgID,
@@ -2009,10 +2011,35 @@ func TestPersonalConnectionDistinctToolsAndSchemas(t *testing.T) {
 		t.Fatalf("expected cached personal tools to avoid re-probing, got %d list calls", personalListCalls.Load())
 	}
 
-	// BuildMemberConnectionsSummaryForCaller reports ToolCount == 2 from personal discovered_tools.
+	// BuildMemberConnectionsSummaryForCaller reports separate isolated entries for personal
+	// and each qualified shared connection, each with its own ToolCount and Ceiling.
 	sum, err := store.BuildMemberConnectionsSummary(ctx, org.orgID, org.aliceID, "member", []string{"engineering"})
-	if err != nil || len(sum.Connections) != 1 || sum.Connections[0].ToolCount != 2 {
-		t.Fatalf("expected connection summary tool_count=2 from personal discovered_tools, got %+v err=%v", sum, err)
+	if err != nil || len(sum.Connections) != 3 {
+		t.Fatalf("expected 3 isolated connection entries (personal, shared:extended, shared:basic), got %+v err=%v", sum, err)
+	}
+	if sum.Connections[0].Mode != "per_user_oauth" || sum.Connections[0].ConnectionSource != "personal" || sum.Connections[0].ToolCount != 2 || sum.Connections[0].Ceiling != "write" {
+		t.Fatalf("expected personal connection with 2 tools & write ceiling, got %+v", sum.Connections[0])
+	}
+	if sum.Connections[1].Mode != "shared" || sum.Connections[1].ConnectionSource != "shared:extended" || sum.Connections[1].ConnectionName != "extended" || sum.Connections[1].ToolCount != 2 {
+		t.Fatalf("expected shared:extended entry in priority order, got %+v", sum.Connections[1])
+	}
+	if sum.Connections[2].Mode != "shared" || sum.Connections[2].ConnectionSource != "shared:basic" || sum.Connections[2].ConnectionName != "basic" || sum.Connections[2].ToolCount != 2 {
+		t.Fatalf("expected shared:basic entry in priority order, got %+v", sum.Connections[2])
+	}
+	// Detail endpoint isolates each scope cleanly without conflating tools across connections.
+	personalDetail, err := store.BuildMemberConnectionDetailForCaller(ctx, &gateway.CallerIdentity{
+		OrgID: org.orgID, UserID: org.aliceID, Role: "member", Teams: []string{"engineering"},
+		Roles: []string{"mcp:billing:personal", "mcp:billing:basic", "mcp:billing:extended"},
+	}, "billing", "personal")
+	if err != nil || personalDetail == nil || personalDetail.ConnectionSource != "personal" || len(personalDetail.Tools) != 2 {
+		t.Fatalf("expected isolated personal detail with 2 tools, got %+v err=%v", personalDetail, err)
+	}
+	basicDetail, err := store.BuildMemberConnectionDetailForCaller(ctx, &gateway.CallerIdentity{
+		OrgID: org.orgID, UserID: org.aliceID, Role: "member", Teams: []string{"engineering"},
+		Roles: []string{"mcp:billing:personal", "mcp:billing:basic", "mcp:billing:extended"},
+	}, "billing", "shared:basic")
+	if err != nil || basicDetail == nil || basicDetail.ConnectionSource != "shared:basic" || basicDetail.Ceiling != "read" || len(basicDetail.Tools) != 2 {
+		t.Fatalf("expected isolated shared:basic detail with read ceiling & 2 tools, got %+v err=%v", basicDetail, err)
 	}
 
 	// 4. Calling personal tools routes to personal and succeeds; calling ANY shared-only tool is strictly rejected!
@@ -5790,5 +5817,176 @@ func TestParallelOAuthFlowsDoNotCollideOnBrowserNonceCookie(t *testing.T) {
 	missingResp.Body.Close()
 	if missingResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown connection detail, got %d", missingResp.StatusCode)
+	}
+}
+
+func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var seenAuth atomic.Value
+	var returnUnauthorized atomic.Bool
+	returnUnauthorized.Store(true)
+
+	personalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth.Store(r.Header.Get("Authorization"))
+		if returnUnauthorized.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "serverInfo": map[string]any{"name": "crm-personal"}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": []map[string]any{
+					{"name": "search_crm_objects", "description": "Official search", "annotations": map[string]any{"readOnlyHint": true}},
+				}},
+			})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer personalSrv.Close()
+
+	sharedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "serverInfo": map[string]any{"name": "crm-shared"}},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"tools": []map[string]any{
+					{"name": "search_objects", "description": "Shared OpenAPI search", "annotations": map[string]any{"readOnlyHint": true}},
+					{"name": "list_owners", "description": "Shared OpenAPI owners", "annotations": map[string]any{"readOnlyHint": true}},
+				}},
+			})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer sharedSrv.Close()
+
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  "test-internal-key",
+		PublicOrigin: "https://guild.example.com",
+		DefaultOrgID: org.orgID,
+		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:  "test-state-secret",
+	})
+
+	p100 := 100
+	enabledTrue := true
+	// Integration has shared OpenAPI server (url) + distinct personal remote MCP (member_url_override).
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID: org.orgID, Name: "crm", Kind: "custom", Label: "CRM", Enabled: true, URL: sharedSrv.URL,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			URLOverride:  personalSrv.URL,
+			Ceiling:      "write",
+			AudienceMode: "org",
+			OAuthConfig:  &gateway.OAuthClientConfig{ClientID: "cid-1", AuthorizationURL: "https://idp.example.test/auth", TokenURL: "https://idp.example.test/token"},
+		},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{Name: "default", Label: "Leadership fallback", Enabled: &enabledTrue, Priority: &p100, Ceiling: "read", AudienceMode: "roles", AllowedRoles: []string{}},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertIntegration: %v", err)
+	}
+	if _, _, err := gw.MCPRouter().ProbeIntegration(ctx, org.orgID, "crm", "default", &gateway.CallerIdentity{
+		OrgID: org.orgID, UserID: org.adminID, Role: "admin",
+	}); err != nil {
+		t.Fatalf("ProbeIntegration(default): %v", err)
+	}
+
+	// Store an OAuth bundle with lowercase "bearer" token_type (as returned by providers like HubSpot).
+	rawBundle, _ := json.Marshal(gateway.MemberOAuthBundle{
+		AccessToken: "tok-lower-bearer",
+		TokenType:   "bearer",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err := store.UpsertMemberConnection(ctx, org.orgID, org.adminID, "crm", "connected", "", "", rawBundle, nil); err != nil {
+		t.Fatalf("UpsertMemberConnection: %v", err)
+	}
+
+	it, err := store.GetIntegration(ctx, org.orgID, "crm")
+	if err != nil || it == nil {
+		t.Fatalf("GetIntegration: %v", err)
+	}
+	adminCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.adminID, Role: "admin"}
+
+	// 1. Probe hits 401 -> must normalize Authorization to "Bearer tok-lower-bearer" AND persist status="expired" + last_error.
+	if _, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller); err == nil {
+		t.Fatal("expected 401 probe error")
+	}
+	if gotAuth, _ := seenAuth.Load().(string); gotAuth != "Bearer tok-lower-bearer" {
+		t.Fatalf("expected normalized capitalized Bearer header, got %q", gotAuth)
+	}
+
+	// 2. Connections summary for admin MUST separate personal (expired, write ceiling, 0 tools — NO shared leak, NO admin ceiling leak)
+	//    and shared:default (org_managed, 2 tools) into two distinct entries.
+	sum, err := store.BuildMemberConnectionsSummaryForCaller(ctx, adminCaller)
+	if err != nil || len(sum.Connections) != 2 {
+		t.Fatalf("expected 2 isolated connections (personal + shared:default), got %+v err=%v", sum, err)
+	}
+	pView, sView := sum.Connections[0], sum.Connections[1]
+	if pView.Mode != "per_user_oauth" || pView.Status != "expired" || pView.Ceiling != "write" || pView.ToolCount != 0 || !strings.Contains(pView.LastError, "401") {
+		t.Fatalf("personal view leaked shared tools/ceiling or missed probe error: %+v", pView)
+	}
+	if sView.Mode != "shared" || sView.ConnectionName != "default" || sView.ToolCount != 2 {
+		t.Fatalf("shared view missing expected shared tools: %+v", sView)
+	}
+
+	// 3. Once upstream accepts Bearer, probe recovers status="connected", clears last_error, and populates personal tool ONLY.
+	returnUnauthorized.Store(false)
+	tools, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller)
+	if err != nil || len(tools) != 1 || tools[0].Name != "search_crm_objects" {
+		t.Fatalf("expected recovered personal probe with search_crm_objects, got tools=%+v err=%v", tools, err)
+	}
+	pDetail, err := store.BuildMemberConnectionDetailForCaller(ctx, adminCaller, "crm", "personal")
+	if err != nil || pDetail == nil || pDetail.Status != "connected" || pDetail.LastError != "" || len(pDetail.Tools) != 1 || pDetail.Tools[0].Name != "search_crm_objects" {
+		t.Fatalf("unexpected personal detail after recovery: %+v err=%v", pDetail, err)
+	}
+	sDetail, err := store.BuildMemberConnectionDetailForCaller(ctx, adminCaller, "crm", "shared:default")
+	if err != nil || sDetail == nil || sDetail.ConnectionSource != "shared:default" || len(sDetail.Tools) != 2 {
+		t.Fatalf("unexpected shared detail: %+v err=%v", sDetail, err)
+	}
+
+	// 4. CheckAppTool for an unconnected non-admin member checking a personal-only tool not in it.DiscoveredTools
+	//    must return NeedsConnection=true instead of "tool not found".
+	aliceCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.aliceID, Role: "member"}
+	chk, err := gw.MCPRouter().CheckAppTool(ctx, aliceCaller, "crm", "search_crm_objects")
+	if err != nil || chk == nil || chk.Available || !chk.NeedsConnection {
+		t.Fatalf("expected NeedsConnection=true for unconnected member on personal-only tool, got %+v err=%v", chk, err)
 	}
 }
