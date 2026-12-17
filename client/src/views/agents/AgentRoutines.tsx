@@ -1,7 +1,7 @@
 import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Clock, Ellipsis, ExternalLink, Loader2, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Clock, Ellipsis, ExternalLink, Loader2, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
@@ -750,6 +750,7 @@ function RoutineDetail({
                   </DropdownMenuItem>
                   {routine.kind === "cron" && (
                     <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
+                      {routine.enabled ? <Pause /> : <Play />}
                       {routine.enabled ? "Pause schedule" : "Resume schedule"}
                     </DropdownMenuItem>
                   )}

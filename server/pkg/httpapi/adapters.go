@@ -1407,6 +1407,8 @@ func buildSnapshotProviders(
 				   WHERE ssr.id IS NULL
 				     AND c.subagent_run_id IS NULL
 				     AND c.deleted_at IS NULL
+				     AND NOT c.internal
+				     AND c.type <> 'routine'
 				     AND NOT EXISTS (SELECT 1 FROM subagent_runs srx WHERE srx.child_chat_id = c.id)
 				   UNION ALL
 				   SELECT c.id, c.parent_chat_id, c.title, c.generating, c.profile_id, cd.depth + 1
@@ -1414,6 +1416,8 @@ func buildSnapshotProviders(
 				   JOIN chat_desc cd ON c.parent_chat_id = cd.id
 				   WHERE c.subagent_run_id IS NULL
 				     AND c.deleted_at IS NULL
+				     AND NOT c.internal
+				     AND c.type <> 'routine'
 				     AND cd.depth < 8
 				     AND NOT EXISTS (SELECT 1 FROM subagent_runs srx WHERE srx.child_chat_id = c.id)
 				 )
@@ -1826,7 +1830,7 @@ func buildSnapshotProviders(
 			}
 			v09Rows, err := pool.Query(ctx,
 				`WITH RECURSIVE start_chat AS (
-				   SELECT c.id, c.parent_chat_id, c.subagent_run_id
+				   SELECT c.id, c.parent_chat_id, c.subagent_run_id, c.internal, c.type
 				   FROM chats c
 				   WHERE c.id = $1::uuid AND ($2::text = '' OR c.org_id = $2::uuid)
 				 ),
@@ -1851,10 +1855,14 @@ func buildSnapshotProviders(
 				   WHERE d.depth < 16
 				 ),
 				 v09_chats_up AS (
-				   SELECT sc.id, sc.parent_chat_id, 0 AS depth
+				   SELECT sc.id,
+				          CASE WHEN sc.internal AND sc.type = 'routine' THEN NULL::uuid ELSE sc.parent_chat_id END AS parent_chat_id,
+				          0 AS depth
 				   FROM start_chat sc
 				   UNION ALL
-				   SELECT pc.id, pc.parent_chat_id, cu.depth + 1
+				   SELECT pc.id,
+				          CASE WHEN pc.internal AND pc.type = 'routine' THEN NULL::uuid ELSE pc.parent_chat_id END,
+				          cu.depth + 1
 				   FROM chats pc
 				   JOIN v09_chats_up cu ON pc.id = cu.parent_chat_id
 				   WHERE cu.depth < 16
@@ -1867,6 +1875,8 @@ func buildSnapshotProviders(
 				   FROM chats cc
 				   JOIN v09_chats_down cd ON cc.parent_chat_id = cd.id
 				   WHERE cd.depth < 16
+				     AND NOT cc.internal
+				     AND cc.type <> 'routine'
 				 )
 				 SELECT DISTINCT chat_id::text
 				 FROM (

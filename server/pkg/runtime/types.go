@@ -441,7 +441,8 @@ type RuntimeTurnInput struct {
 	PrincipalKind  string
 	PrincipalRole  string
 	PrincipalEmail string
-	OIDCRoles      []string
+	OIDCRoles           []string
+	SuppressQueueNotify bool
 }
 
 // UsageCheckpoint persists accumulated harness usage alongside turn_commands replay checkpoints

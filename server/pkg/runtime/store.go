@@ -1974,6 +1974,13 @@ func (s *Store) DeliverAsyncSubagentWakeup(ctx context.Context, subagentRunID st
 	return out, delivered, nil
 }
 
+// AcceptRuntimeTurnCommandTx inserts a turn_commands row inside an existing
+// PostgreSQL transaction, validating thread ownership/archive status and
+// deduplicating retries by CommandID (or (chat_id, subagent_run_id) for wakeups).
+func AcceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnInput) (*threads.TurnCommand, bool, string, error) {
+	return acceptRuntimeTurnCommandTx(ctx, tx, in)
+}
+
 func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnInput) (*threads.TurnCommand, bool, string, error) {
 	if in.CommandID == "" {
 		in.CommandID = crypto.UUIDv7()
@@ -2113,7 +2120,7 @@ func acceptRuntimeTurnCommandTx(ctx context.Context, tx pgx.Tx, in RuntimeTurnIn
 		}
 	}
 
-	if inserted || out.Status == "pending" {
+	if !in.SuppressQueueNotify && (inserted || out.Status == "pending") {
 		if _, err := tx.Exec(ctx, `
 			UPDATE chats
 			SET state_seq = GREATEST(
