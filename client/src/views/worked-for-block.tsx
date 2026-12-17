@@ -270,7 +270,7 @@ export const LivePhaseRow = memo(function LivePhaseRow({
     <div
       role="status"
       data-live-phase={phase ?? "stopping"}
-      className="mt-0! mb-2.5! flex w-full flex-col pt-2! pb-0 text-sm"
+      className="flex w-full flex-col pt-2! pb-0 text-sm"
     >
       <div className={FRAME_ROW_CLASS}>
         <span className="min-w-0 flex-1 truncate text-muted-foreground animate-pulse">{label}</span>

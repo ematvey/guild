@@ -112,7 +112,11 @@ const TextBlock = memo(function TextBlock({
         )}
         {b.interrupted && showInterrupted && <div className="text-xs text-muted-foreground">stopped</div>}
       </div>
-      {showStamp && !intermediate ? <MessageStamp ts={b.ts} copyText={b.text} /> : liveFooter}
+      {showStamp && !intermediate ? (
+        <MessageStamp ts={b.ts} copyText={b.text} />
+      ) : liveFooter ? (
+        <div className="min-h-6.5">{liveFooter}</div>
+      ) : null}
     </div>
   );
 });
@@ -393,13 +397,15 @@ export function ThreadPane({
             )}
             {transcriptEntries}
             {(working || isStopping) && !hasActiveWorkTail && !hasStreamingTextTail && (
-              <LivePhaseRow
-                variant="work"
-                phase={phase}
-                stopping={isStopping}
-                turnStart={activeTurnStart}
-                phaseStartedAt={phaseStartedAt}
-              />
+              <div className="mt-0! mb-2.5! min-h-9">
+                <LivePhaseRow
+                  variant="work"
+                  phase={phase}
+                  stopping={isStopping}
+                  turnStart={activeTurnStart}
+                  phaseStartedAt={phaseStartedAt}
+                />
+              </div>
             )}
             {/* The running part of the chat's thread subtree; the nodes
                 arrive on the member socket. */}
