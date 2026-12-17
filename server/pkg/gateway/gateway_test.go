@@ -5906,6 +5906,20 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 
 	p100 := 100
 	enabledTrue := true
+	var tokenStatus atomic.Int32
+	tokenStatus.Store(http.StatusServiceUnavailable)
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code := int(tokenStatus.Load())
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		if code == http.StatusBadRequest {
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"refresh token revoked"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"error":"server_error"}`))
+	}))
+	defer tokenSrv.Close()
+
 	// Integration has shared OpenAPI server (url) + distinct personal remote MCP (member_url_override).
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
 		OrgID: org.orgID, Name: "crm", Kind: "custom", Label: "CRM", Enabled: true, URL: sharedSrv.URL,
@@ -5915,7 +5929,7 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 			URLOverride:  personalSrv.URL,
 			Ceiling:      "write",
 			AudienceMode: "org",
-			OAuthConfig:  &gateway.OAuthClientConfig{ClientID: "cid-1", AuthorizationURL: "https://idp.example.test/auth", TokenURL: "https://idp.example.test/token"},
+			OAuthConfig:  &gateway.OAuthClientConfig{ClientID: "cid-1", AuthorizationURL: "https://idp.example.test/auth", TokenURL: tokenSrv.URL},
 		},
 		SharedConnections: []gateway.UpsertSharedConnectionInput{
 			{Name: "default", Label: "Leadership fallback", Enabled: &enabledTrue, Priority: &p100, Ceiling: "read", AudienceMode: "roles", AllowedRoles: []string{}},
@@ -5931,9 +5945,12 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 
 	// Store an OAuth bundle with lowercase "bearer" token_type (as returned by providers like HubSpot).
 	rawBundle, _ := json.Marshal(gateway.MemberOAuthBundle{
-		AccessToken: "tok-lower-bearer",
-		TokenType:   "bearer",
-		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+		AccessToken:  "tok-lower-bearer",
+		RefreshToken: "rt-1",
+		TokenType:    "bearer",
+		TokenURL:     tokenSrv.URL,
+		ClientID:     "cid-1",
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 	})
 	if err := store.UpsertMemberConnection(ctx, org.orgID, org.adminID, "crm", "connected", "", "", rawBundle, nil); err != nil {
 		t.Fatalf("UpsertMemberConnection: %v", err)
@@ -5961,10 +5978,25 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 		t.Fatalf("transient 503 must keep status=connected with last_error and 0 tools: %+v", p)
 	}
 
-	// 1b. Auth 401 failure -> transitions status="expired" + last_error and clears discovered tools.
+	// 1b. MCP 401 + transient 503 on token refresh endpoint -> must preserve status="connected"
+	//     so automatic retries recover once the token endpoint is healthy again.
 	forcedStatus.Store(http.StatusUnauthorized)
+	tokenStatus.Store(http.StatusServiceUnavailable)
 	if _, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller); err == nil {
-		t.Fatal("expected 401 probe error")
+		t.Fatal("expected transient refresh probe error")
+	}
+	sumTransientRefresh, err := store.BuildMemberConnectionsSummaryForCaller(ctx, adminCaller)
+	if err != nil || len(sumTransientRefresh.Connections) != 2 {
+		t.Fatalf("expected 2 isolated connections on transient refresh error, got %+v err=%v", sumTransientRefresh, err)
+	}
+	if p := sumTransientRefresh.Connections[0]; p.Status != "connected" || p.ToolCount != 0 || !strings.Contains(p.LastError, "503") {
+		t.Fatalf("transient refresh 503 must preserve status=connected with last_error: %+v", p)
+	}
+
+	// 1c. MCP 401 + terminal invalid_grant on token refresh -> transitions status="expired" + last_error and clears discovered tools.
+	tokenStatus.Store(http.StatusBadRequest)
+	if _, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller); err == nil {
+		t.Fatal("expected terminal refresh probe error")
 	}
 
 	// 2. Connections summary for admin MUST separate personal (expired, write ceiling, 0 tools — NO shared leak, NO admin ceiling leak)
@@ -5974,7 +6006,7 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 		t.Fatalf("expected 2 isolated connections (personal + shared:default), got %+v err=%v", sum, err)
 	}
 	pView, sView := sum.Connections[0], sum.Connections[1]
-	if pView.Mode != "per_user_oauth" || pView.Status != "expired" || pView.Ceiling != "write" || pView.ToolCount != 0 || !strings.Contains(pView.LastError, "401") {
+	if pView.Mode != "per_user_oauth" || pView.Status != "expired" || pView.Ceiling != "write" || pView.ToolCount != 0 || !strings.Contains(pView.LastError, "invalid_grant") {
 		t.Fatalf("personal view leaked shared tools/ceiling or missed probe error: %+v", pView)
 	}
 	if sView.Mode != "shared" || sView.ConnectionName != "default" || sView.ToolCount != 2 {

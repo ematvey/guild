@@ -316,17 +316,27 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
+	transientRefreshErr := false
 	if err != nil && it.MemberAuth.Method != "personal_token" {
 		var statusErr *mcp.HTTPStatusError
 		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
-			if refreshed, rerr := r.oauth.ResolveMemberHeadersIfStale(probeCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"]); rerr == nil {
-				_, tools, err = r.mcpClient.ListTools(probeCtx, targetURL, refreshed)
+			refreshed, rerr := r.oauth.ResolveMemberHeadersIfStale(probeCtx, it.OrgID, caller.UserID, it.Name, headers["Authorization"])
+			if rerr == nil {
+				if refreshed["Authorization"] != headers["Authorization"] {
+					_, tools, err = r.mcpClient.ListTools(probeCtx, targetURL, refreshed)
+				}
+			} else if isTerminalOAuthRefreshError(rerr) {
+				err = rerr
+			} else {
+				transientRefreshErr = true
+				err = rerr
 			}
 		}
 	}
 	if err != nil {
 		var statusErr *mcp.HTTPStatusError
-		markExpired := errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized
+		markExpired := !transientRefreshErr &&
+			((errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized) || isTerminalOAuthRefreshError(err))
 		_ = r.store.RecordMemberConnectionProbeError(ctx, it.OrgID, caller.UserID, it.Name, markExpired, err.Error())
 		return nil, err
 	}
@@ -440,7 +450,7 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 		r.emptyProbeUntil[probeKey] = time.Now().Add(memberEmptyProbeCooldown)
 		r.probeMu.Unlock()
 		var statusErr *mcp.HTTPStatusError
-		if err != nil && errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
+		if err != nil && ((errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized) || isTerminalOAuthRefreshError(err)) {
 			cp := *mc
 			cp.Status = "expired"
 			cp.LastError = err.Error()
