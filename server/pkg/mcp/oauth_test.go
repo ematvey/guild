@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -51,6 +52,77 @@ func TestDiscoverOAuthFallbackRFC8414(t *testing.T) {
 	}
 	if meta.Resource != "" {
 		t.Fatalf("expected empty Resource on RFC 8414-only fallback, got %q", meta.Resource)
+	}
+}
+
+func TestDiscoverOAuthAcceptsOriginProtectedResource(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp/":
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", resource_metadata="`+srv.URL+`/.well-known/oauth-protected-resource"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL,
+				"authorization_servers": []string{srv.URL},
+			})
+		case "/.well-known/oauth-authorization-server":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                           srv.URL,
+				"authorization_endpoint":           srv.URL + "/oauth/authorize/",
+				"token_endpoint":                   srv.URL + "/oauth/token/",
+				"registration_endpoint":            srv.URL + "/oauth/register/mcp/",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	policy := URLPolicy{AllowPrivate: true}
+	client := NewClient(policy)
+	meta, err := DiscoverOAuth(context.Background(), srv.URL+"/mcp/", client, policy)
+	if err != nil {
+		t.Fatalf("DiscoverOAuth origin resource failed: %v", err)
+	}
+	if meta == nil {
+		t.Fatal("expected OAuthMetadata, got nil")
+	}
+	if meta.Resource != srv.URL {
+		t.Fatalf("unexpected resource: %q", meta.Resource)
+	}
+	if meta.RegistrationEndpoint != srv.URL+"/oauth/register/mcp/" {
+		t.Fatalf("unexpected registration_endpoint: %q", meta.RegistrationEndpoint)
+	}
+}
+
+func TestDiscoverOAuthRejectsUnrelatedProtectedResource(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp/":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp/":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL + "/other",
+				"authorization_servers": []string{srv.URL},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	policy := URLPolicy{AllowPrivate: true}
+	client := NewClient(policy)
+	_, err := DiscoverOAuth(context.Background(), srv.URL+"/mcp/", client, policy)
+	if err == nil || !strings.Contains(err.Error(), "did not publish matching protected resource metadata") {
+		t.Fatalf("expected protected resource mismatch error, got %v", err)
 	}
 }
 
