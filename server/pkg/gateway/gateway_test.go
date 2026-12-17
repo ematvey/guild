@@ -5835,13 +5835,13 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 	org := seedGatewayTestOrg(t, store)
 
 	var seenAuth atomic.Value
-	var returnUnauthorized atomic.Bool
-	returnUnauthorized.Store(true)
+	var forcedStatus atomic.Int32
+	forcedStatus.Store(http.StatusServiceUnavailable)
 
 	personalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seenAuth.Store(r.Header.Get("Authorization"))
-		if returnUnauthorized.Load() {
-			w.WriteHeader(http.StatusUnauthorized)
+		if code := int(forcedStatus.Load()); code != 0 {
+			w.WriteHeader(code)
 			return
 		}
 		var req struct {
@@ -5945,12 +5945,26 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 	}
 	adminCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.adminID, Role: "admin"}
 
-	// 1. Probe hits 401 -> must normalize Authorization to "Bearer tok-lower-bearer" AND persist status="expired" + last_error.
+	// 1a. Transient 503 failure -> must normalize Bearer header, record last_error,
+	//     and preserve status="connected" (zero shared tool leak) so automatic retries stay eligible.
 	if _, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller); err == nil {
-		t.Fatal("expected 401 probe error")
+		t.Fatal("expected 503 probe error")
 	}
 	if gotAuth, _ := seenAuth.Load().(string); gotAuth != "Bearer tok-lower-bearer" {
 		t.Fatalf("expected normalized capitalized Bearer header, got %q", gotAuth)
+	}
+	sumTransient, err := store.BuildMemberConnectionsSummaryForCaller(ctx, adminCaller)
+	if err != nil || len(sumTransient.Connections) != 2 {
+		t.Fatalf("expected 2 isolated connections on transient error, got %+v err=%v", sumTransient, err)
+	}
+	if p := sumTransient.Connections[0]; p.Status != "connected" || p.ToolCount != 0 || !strings.Contains(p.LastError, "503") {
+		t.Fatalf("transient 503 must keep status=connected with last_error and 0 tools: %+v", p)
+	}
+
+	// 1b. Auth 401 failure -> transitions status="expired" + last_error and clears discovered tools.
+	forcedStatus.Store(http.StatusUnauthorized)
+	if _, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller); err == nil {
+		t.Fatal("expected 401 probe error")
 	}
 
 	// 2. Connections summary for admin MUST separate personal (expired, write ceiling, 0 tools — NO shared leak, NO admin ceiling leak)
@@ -5968,7 +5982,7 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 	}
 
 	// 3. Once upstream accepts Bearer, probe recovers status="connected", clears last_error, and populates personal tool ONLY.
-	returnUnauthorized.Store(false)
+	forcedStatus.Store(0)
 	tools, err := gw.MCPRouter().ProbeMemberConnection(ctx, it, adminCaller)
 	if err != nil || len(tools) != 1 || tools[0].Name != "search_crm_objects" {
 		t.Fatalf("expected recovered personal probe with search_crm_objects, got tools=%+v err=%v", tools, err)

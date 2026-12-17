@@ -325,12 +325,9 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 		}
 	}
 	if err != nil {
-		status := "error"
 		var statusErr *mcp.HTTPStatusError
-		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
-			status = "expired"
-		}
-		_ = r.store.RecordMemberConnectionProbeError(ctx, it.OrgID, caller.UserID, it.Name, status, err.Error())
+		markExpired := errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized
+		_ = r.store.RecordMemberConnectionProbeError(ctx, it.OrgID, caller.UserID, it.Name, markExpired, err.Error())
 		return nil, err
 	}
 
@@ -442,6 +439,14 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 		}
 		r.emptyProbeUntil[probeKey] = time.Now().Add(memberEmptyProbeCooldown)
 		r.probeMu.Unlock()
+		var statusErr *mcp.HTTPStatusError
+		if err != nil && errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized {
+			cp := *mc
+			cp.Status = "expired"
+			cp.LastError = err.Error()
+			cp.DiscoveredTools = nil
+			return &cp
+		}
 		return mc
 	}
 	cp := *mc

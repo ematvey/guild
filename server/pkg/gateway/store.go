@@ -1573,32 +1573,52 @@ func (s *Store) UpdateMemberConnectionTools(ctx context.Context, orgID, userID, 
 	return err
 }
 
-// RecordMemberConnectionProbeError persists a failed personal MCP probe's status ("expired" or "error")
-// and error message, clears stale discovered_tools, and notifies the Member's sockets.
-func (s *Store) RecordMemberConnectionProbeError(ctx context.Context, orgID, userID, integrationName, status, errMsg string) error {
-	if status != "expired" && status != "error" {
-		status = "error"
-	}
+// RecordMemberConnectionProbeError persists a failed personal MCP probe's error
+// and notifies the Member's sockets.
+//
+// When markExpired is true (e.g. HTTP 401 after refresh retry), status transitions
+// to "expired" and discovered_tools is cleared so the member is prompted to
+// re-authorize. When markExpired is false (transient network/5xx errors), status
+// and previously discovered tools are preserved so automatic retries and OAuth
+// keep-alive continue recovering without forcing re-authorization.
+func (s *Store) RecordMemberConnectionProbeError(ctx context.Context, orgID, userID, integrationName string, markExpired bool, errMsg string) error {
 	errMsg = strings.TrimSpace(errMsg)
 	if len(errMsg) > 512 {
 		errMsg = errMsg[:512]
 	}
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE member_integration_connections
-		SET status = $4,
-		    last_error = $5,
-		    discovered_tools = '[]'::jsonb,
-		    updated_at = now()
-		WHERE org_id = $1::uuid
-		  AND user_id = $2::uuid
-		  AND integration_name = $3
-		  AND status <> 'disconnected'
-		  AND (
-		      status IS DISTINCT FROM $4
-		      OR COALESCE(last_error, '') IS DISTINCT FROM $5
-		      OR discovered_tools IS DISTINCT FROM '[]'::jsonb
-		  )
-	`, orgID, userID, integrationName, status, errMsg)
+	var (
+		tag pgconn.CommandTag
+		err error
+	)
+	if markExpired {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET status = 'expired',
+			    last_error = $4,
+			    discovered_tools = '[]'::jsonb,
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND (
+			      status IS DISTINCT FROM 'expired'
+			      OR COALESCE(last_error, '') IS DISTINCT FROM $4
+			      OR discovered_tools IS DISTINCT FROM '[]'::jsonb
+			  )
+		`, orgID, userID, integrationName, errMsg)
+	} else {
+		tag, err = s.pool.Exec(ctx, `
+			UPDATE member_integration_connections
+			SET last_error = $4,
+			    updated_at = now()
+			WHERE org_id = $1::uuid
+			  AND user_id = $2::uuid
+			  AND integration_name = $3
+			  AND status <> 'disconnected'
+			  AND COALESCE(last_error, '') IS DISTINCT FROM $4
+		`, orgID, userID, integrationName, errMsg)
+	}
 	if err == nil && tag.RowsAffected() > 0 {
 		s.InvalidateMemberConnections(orgID, userID)
 		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
