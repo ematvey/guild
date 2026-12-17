@@ -1301,3 +1301,91 @@ func TestStartOAuthAddsOfflineConsentForGoogle(t *testing.T) {
 		t.Fatalf("expected prompt=consent for Google OAuth, got %q (%s)", parsed.Query().Get("prompt"), authURL)
 	}
 }
+
+func TestProbeIntegrationRefreshesOn401AndSendsResource(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	ctx := context.Background()
+
+	var gotResource string
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotResource = r.FormValue("resource")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "fresh-token",
+			"refresh_token": "fresh-refresh",
+			"token_type":    "Bearer",
+			"expires_in":    3600,
+		})
+	}))
+	defer tokenSrv.Close()
+
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"id":1,"jsonrpc":"2.0","result":{"tools":[]}}`))
+			return
+		}
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "test"}}})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []map[string]any{{"name": "list_messages", "description": "List messages"}}}})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer mcpSrv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "gmail",
+		Kind:    "gmail",
+		Label:   "Gmail",
+		Mode:    "per_user_oauth",
+		URL:     mcpSrv.URL,
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+	staleBundle, _ := json.Marshal(MemberOAuthBundle{
+		ClientID:     "client-1",
+		TokenURL:     tokenSrv.URL + "/token",
+		Resource:     mcpSrv.URL,
+		AccessToken:  "stale-token",
+		RefreshToken: "old-refresh",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().Unix() + 3600,
+	})
+	if err := store.UpsertMemberConnection(ctx, orgID, userID, "gmail", "connected", "alice@example.com", "", staleBundle, nil); err != nil {
+		t.Fatalf("seed connection: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	client := mcp.NewClient(policy)
+	mgr := NewOAuthManager(store, client, policy, "test-state-secret", "https://guild.example.com")
+	router := NewMCPRouter(store, mgr, client, policy)
+
+	tools, conn, err := router.ProbeIntegration(ctx, orgID, "gmail", "", &CallerIdentity{OrgID: orgID, UserID: userID})
+	if err != nil {
+		t.Fatalf("ProbeIntegration failed after 401: %v", err)
+	}
+	if conn != "personal" || len(tools) != 1 || tools[0].Name != "list_messages" {
+		t.Fatalf("unexpected probe result: conn=%q tools=%+v", conn, tools)
+	}
+	if gotResource != mcpSrv.URL {
+		t.Fatalf("expected resource=%q on refresh, got %q", mcpSrv.URL, gotResource)
+	}
+}
