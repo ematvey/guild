@@ -1473,7 +1473,7 @@ func (s *Store) UpdateMemberConnectionIfUnchangedOnConn(
 	}
 	s.InvalidateMemberConnections(orgID, userID)
 	if statusChanged {
-		_ = notifyMemberConnections(ctx, s.memberConnExecer(conn), orgID, userID)
+		_ = notifyMemberConnections(ctx, s.pool, orgID, userID)
 	}
 	return true, nil
 }
