@@ -1377,13 +1377,14 @@
     "App": {
       "description": "One App as lists carry it: everything but the page. The `app_list` frame row and the GET /api/v1/apps row.",
       "type": "object",
-      "required": ["id", "org_id", "owner_user_id", "owner_label", "agent_id", "agent_name", "chat_id", "name", "description", "visibility", "can_edit", "version", "functions", "created_at", "updated_at"],
+      "required": ["id", "org_id", "owner_user_id", "owner_label", "owner_avatar_url", "agent_id", "agent_name", "chat_id", "name", "description", "visibility", "can_edit", "version", "functions", "created_at", "updated_at"],
       "additionalProperties": false,
       "properties": {
         "id": { "$ref": "#/$defs/Uuid" },
         "org_id": { "$ref": "#/$defs/Uuid" },
         "owner_user_id": { "$ref": "#/$defs/Uuid" },
         "owner_label": { "type": "string" },
+        "owner_avatar_url": { "type": ["string", "null"], "description": "The owner user's avatar; null when unset." },
         "agent_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
         "agent_name": { "type": ["string", "null"] },
         "chat_id": { "oneOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] },
@@ -1421,6 +1422,9 @@
         "connected_at": { "oneOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] },
         "ceiling": { "type": "string" },
         "tool_count": { "type": "integer", "minimum": 0 },
+        "connection_name": { "type": "string" },
+        "connection_label": { "type": "string" },
+        "connection_source": { "type": "string" },
         "allow_member_auth": { "type": "boolean" },
         "static_oauth_required": { "type": "boolean" },
         "oauth_configured": { "type": "boolean" }

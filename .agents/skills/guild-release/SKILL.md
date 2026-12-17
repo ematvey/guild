@@ -26,10 +26,13 @@ versions.
 
 ## 2. Open the release PR
 
-Create a release branch from `origin/develop` in a worktree:
+Always cut a dedicated `release/X.Y.Z` branch in its own worktree from the exact
+intended cutoff commit on `origin/develop` (default `origin/develop`, or an
+earlier commit on `origin/develop` when newer merges must stay out of `X.Y.Z`).
+Never open a promotion PR directly from `develop` to `master`:
 
 ```bash
-git worktree add -b release/X.Y.Z <worktree-path> origin/develop
+git worktree add -b release/X.Y.Z <worktree-path> <cutoff-commit-or-origin/develop>
 cd <worktree-path>
 git push -u origin release/X.Y.Z
 ```
@@ -41,9 +44,14 @@ gh pr create --base master --head release/X.Y.Z \
   --title "Release X.Y.Z" --body "<summary of included changes>"
 ```
 
-Confirm that the PR contains only the promotion from `develop` and no version
-bump. If a review asks for a code fix, make the fix through a normal PR to
-`develop`, then merge `origin/develop` into the release branch.
+Confirm that the PR contains only the intended changes from the cutoff and no
+version bump. Because `release/X.Y.Z` is isolated from the moving tip of
+`develop`, concurrent merges to `develop` do not leak into the release during
+review or CI. If a review or check asks for a code fix, land the fix through a
+normal PR to `develop` (branching the fix from the release base when needed),
+then merge or cherry-pick only that fix into `release/X.Y.Z` — do not blindly
+merge `origin/develop` if unrelated commits have landed since the cutoff. Retire
+the `release/X.Y.Z` worktree and branch once the release PR merges.
 
 ## 3. Wait for review and checks
 

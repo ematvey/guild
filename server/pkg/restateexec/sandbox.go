@@ -24,12 +24,10 @@ import (
 )
 
 var sandboxTools = []agentloop.ToolDef{
-	toolDefinition("bash", "Run a command in the isolated workspace.", `{"type":"object","properties":{"command":{"type":"string"},"workdir":{"type":"string"},"timeout_seconds":{"type":"integer"}},"required":["command"]}`),
-	toolDefinition("read_file", "Read text from a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}`),
-	toolDefinition("write_file", "Write text to a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}`),
-	toolDefinition("edit_file", "Replace text in a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}`),
-	toolDefinition("list_files", "List files in the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"max_depth":{"type":"integer"},"limit":{"type":"integer"}}}`),
-	toolDefinition("search_files", "Search for a pattern in workspace files.", `{"type":"object","properties":{"path":{"type":"string"},"pattern":{"type":"string"},"include_glob":{"type":"string"},"limit":{"type":"integer"}},"required":["pattern"]}`),
+	toolDefinition("exec", "Run a command in the isolated workspace.", `{"type":"object","properties":{"command":{"type":"string"},"workdir":{"type":"string"},"timeout_seconds":{"type":"integer"}},"required":["command"]}`),
+	toolDefinition("read", "Read text from a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}`),
+	toolDefinition("write", "Write text to a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}`),
+	toolDefinition("edit", "Replace text in a workspace file.", `{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_text","new_text"]}`),
 	toolDefinition("upload_file", "Export a generated workspace file as a downloadable Thread attachment.", `{"type":"object","properties":{"path":{"type":"string","description":"Workspace-relative file path"},"filename":{"type":"string"},"content_type":{"type":"string"}},"required":["path"]}`),
 	toolDefinition("stage_attachment", "Copy a Thread attachment into the workspace.", `{"type":"object","properties":{"path":{"type":"string"},"attachment_id":{"type":"string"}},"required":["path","attachment_id"]}`),
 }
@@ -127,7 +125,7 @@ func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest,
 		return agentloop.ToolResult{}, err
 	}
 	switch call.Name {
-	case "bash":
+	case "exec":
 		req := new(sandboxpb.ExecRequest)
 		return sandboxRPC(call, req, func(req *sandboxpb.ExecRequest) (proto.Message, error) {
 			req.IdempotencyKey = key
@@ -147,22 +145,18 @@ func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest,
 			}()
 			return client.Exec(ctx, req)
 		})
-	case "read_file":
+	case "read":
 		return sandboxRPC(call, new(sandboxpb.ReadFileRequest), func(req *sandboxpb.ReadFileRequest) (proto.Message, error) { return client.ReadFile(ctx, req) })
-	case "write_file":
+	case "write":
 		return sandboxRPC(call, new(sandboxpb.WriteFileRequest), func(req *sandboxpb.WriteFileRequest) (proto.Message, error) {
 			req.IdempotencyKey = key
 			return client.WriteFile(ctx, req)
 		})
-	case "edit_file":
+	case "edit":
 		return sandboxRPC(call, new(sandboxpb.EditFileRequest), func(req *sandboxpb.EditFileRequest) (proto.Message, error) {
 			req.IdempotencyKey = key
 			return client.EditFile(ctx, req)
 		})
-	case "list_files":
-		return sandboxRPC(call, new(sandboxpb.ListFilesRequest), func(req *sandboxpb.ListFilesRequest) (proto.Message, error) { return client.ListFiles(ctx, req) })
-	case "search_files":
-		return sandboxRPC(call, new(sandboxpb.SearchFilesRequest), func(req *sandboxpb.SearchFilesRequest) (proto.Message, error) { return client.SearchFiles(ctx, req) })
 	case "upload_file":
 		return m.uploadFile(ctx, client, in, call, key)
 	case "stage_attachment":

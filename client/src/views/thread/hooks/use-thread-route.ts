@@ -34,7 +34,11 @@ export function routePath(resolved: ChatRoute): string {
       ? resolved.connectionDetail?.kind === "custom"
         ? `/connections/custom/${encodeURIComponent(resolved.connectionDetail.id)}`
         : resolved.connectionDetail?.kind === "integration"
-          ? `/connections/${encodeURIComponent(resolved.connectionDetail.id)}`
+          ? resolved.connectionDetail.scope === "shared"
+            ? `/connections/shared/${encodeURIComponent(resolved.connectionDetail.id)}`
+            : resolved.connectionDetail.scope?.startsWith("shared:")
+              ? `/connections/shared/${encodeURIComponent(resolved.connectionDetail.id)}/${encodeURIComponent(resolved.connectionDetail.scope.slice("shared:".length))}`
+              : `/connections/${encodeURIComponent(resolved.connectionDetail.id)}`
           : "/connections"
       : chatRoutePath(
           resolved.chatId,

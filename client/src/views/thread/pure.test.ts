@@ -202,7 +202,11 @@ describe("toolKind / toolPreview", () => {
     expect(toolKind(tool({ kind: "web_browse", name: "whatever" }))).toBe("fetch");
   });
 
-  it("maps the legacy wire names to their widget", () => {
+  it("maps sandbox and legacy wire names to their widget", () => {
+    expect(toolKind(tool({ name: "exec" }))).toBe("terminal");
+    expect(toolKind(tool({ name: "read" }))).toBe("read");
+    expect(toolKind(tool({ name: "write" }))).toBe("diff");
+    expect(toolKind(tool({ name: "edit" }))).toBe("diff");
     expect(toolKind(tool({ name: "bash" }))).toBe("terminal");
     expect(toolKind(tool({ name: "read_file" }))).toBe("read");
     expect(toolKind(tool({ name: "edit_file" }))).toBe("diff");

@@ -584,7 +584,7 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	sections := settings.Sections
 	sections.DeferredTools = catalog.DeferredCatalogPrompt()
 	if w.deps.Sandbox != nil {
-		sections.SandboxGuidance = "You have an isolated sandbox workspace at `/data/workspace`. Use the sandbox tools (`bash`, `read_file`, `write_file`, `edit_file`, `list_files`, `search_files`, `stage_attachment`, `upload_file`) to work with files there. Call `upload_file` with a workspace-relative path to attach a generated file to your reply."
+		sections.SandboxGuidance = "You have an isolated sandbox workspace at `/data/workspace`. Use the sandbox tools (`exec`, `read`, `write`, `edit`, `stage_attachment`, `upload_file`) to work with files there. Call `upload_file` with a workspace-relative path to attach a generated file to your reply."
 	}
 	if in.Kind == "routine" {
 		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)

@@ -565,7 +565,7 @@ func localMCPServer(name string) string {
 
 func isSandboxTool(name string) bool {
 	switch name {
-	case "bash", "read_file", "write_file", "edit_file", "list_files", "search_files", "upload_file", "stage_attachment":
+	case "exec", "read", "write", "edit", "upload_file", "stage_attachment":
 		return true
 	}
 	return false

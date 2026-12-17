@@ -67,10 +67,12 @@ export function writeAddress(
 }
 
 export type ChatOverlay = { kind: "device" } | { kind: "onboard" } | { kind: "install" } | null;
-/** Selected connection detail panel addressed under `/connections/<slug>` or `/connections/custom/<id>`. */
+/** Selected connection detail panel addressed under `/connections/<slug>`, `/connections/shared/<slug>[/<name>]`, or `/connections/custom/<id>`. */
 export interface ConnectionDetailRef {
   kind: "integration" | "custom";
   id: string;
+  /** Optional connection scope for integrations: "personal", "shared", or "shared:<name>". */
+  scope?: string;
 }
 export interface ChatRoute {
   chatId: string | null;
@@ -378,6 +380,17 @@ function parseConnectionsRoute(
     const id = decodeSegment(parts[1]!);
     if (!id) return { matched: true, detail: null, invalid: true };
     return { matched: true, detail: { kind: "custom", id } };
+  }
+  if (parts.length === 2 && parts[0] === "shared") {
+    const slug = decodeSegment(parts[1]!);
+    if (!slug) return { matched: true, detail: null, invalid: true };
+    return { matched: true, detail: { kind: "integration", id: slug, scope: "shared" } };
+  }
+  if (parts.length === 3 && parts[0] === "shared") {
+    const slug = decodeSegment(parts[1]!);
+    const conn = decodeSegment(parts[2]!);
+    if (!slug || !conn) return { matched: true, detail: null, invalid: true };
+    return { matched: true, detail: { kind: "integration", id: slug, scope: `shared:${conn}` } };
   }
   return { matched: true, detail: null, invalid: true };
 }

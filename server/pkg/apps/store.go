@@ -43,6 +43,7 @@ type AppRow struct {
 	OrgID              string        `json:"org_id"`
 	OwnerUserID        string        `json:"owner_user_id"`
 	OwnerLabel         string        `json:"owner_label"`
+	OwnerAvatarURL     *string       `json:"owner_avatar_url"`
 	AgentID            *string       `json:"agent_id"`
 	AgentName          *string       `json:"agent_name"`
 	ChatID             *string       `json:"chat_id"`
@@ -135,6 +136,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 const appSelectColumns = `
 	a.id::text, a.org_id::text, a.owner_user_id::text,
 	COALESCE(NULLIF(u.display_name, ''), u.email) AS owner_label,
+	u.avatar_url AS owner_avatar_url,
 	a.agent_id::text, ag.name AS agent_name, a.chat_id::text,
 	a.name, a.description, a.visibility, a.version, v.functions,
 	to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
@@ -182,7 +184,7 @@ func scanAppRow(row pgx.Row) (AppRow, error) {
 	var vis string
 	var fnRaw []byte
 	err := row.Scan(
-		&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel,
+		&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel, &r.OwnerAvatarURL,
 		&r.AgentID, &r.AgentName, &r.ChatID,
 		&r.Name, &r.Description, &vis, &r.Version, &fnRaw,
 		&r.CreatedAt, &r.UpdatedAt, &r.CanEdit,
@@ -280,7 +282,7 @@ func (s *Store) ListVisibleForUsers(ctx context.Context, orgID string, userIDs [
 		var fnRaw []byte
 		var viewerID string
 		if err := rows.Scan(
-			&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel,
+			&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel, &r.OwnerAvatarURL,
 			&r.AgentID, &r.AgentName, &r.ChatID,
 			&r.Name, &r.Description, &vis, &r.Version, &fnRaw,
 			&r.CreatedAt, &r.UpdatedAt, &r.CanEdit, &viewerID,

@@ -71,7 +71,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
   // Shell-like tools get a terminal-style command line instead of the raw
   // JSON argument dump.
   let commandLine: string | null = null;
-  if (a.name === "execute" || a.name === "bash" || a.name === "shell") {
+  if (a.name === "execute" || a.name === "exec" || a.name === "bash" || a.name === "shell") {
     try {
       const parsed = JSON.parse(a.args);
       const cmd = parsed?.command ?? parsed?.cmd ?? parsed?.script;

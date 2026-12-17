@@ -162,6 +162,9 @@ type MemberConnectionView struct {
 	ConnectedAt         *time.Time `json:"connected_at,omitempty"`
 	Ceiling             string     `json:"ceiling"`
 	ToolCount           int        `json:"tool_count"`
+	ConnectionName      string     `json:"connection_name,omitempty"`
+	ConnectionLabel     string     `json:"connection_label,omitempty"`
+	ConnectionSource    string     `json:"connection_source,omitempty"`
 	StaticOAuthRequired bool       `json:"static_oauth_required,omitempty"`
 	OAuthConfigured     bool       `json:"oauth_configured"`
 }
@@ -184,8 +187,7 @@ type MemberConnectionTool struct {
 // MemberConnectionDetail extends MemberConnectionView with the resolved tool list for one connection.
 type MemberConnectionDetail struct {
 	MemberConnectionView
-	ConnectionSource string                 `json:"connection_source,omitempty"`
-	Tools            []MemberConnectionTool `json:"tools"`
+	Tools []MemberConnectionTool `json:"tools"`
 }
 
 // AccessibleTool describes one tool reachable by a specific Member in the Access Matrix.

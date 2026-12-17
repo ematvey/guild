@@ -699,7 +699,7 @@ func (s *Server) handleGetConnectionDetail(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized", "member identity required")
 		return
 	}
-	detail, err := s.store.BuildMemberConnectionDetailForCaller(r.Context(), c, r.PathValue("slug"))
+	detail, err := s.store.BuildMemberConnectionDetailForCaller(r.Context(), c, r.PathValue("slug"), r.URL.Query().Get("scope"))
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return

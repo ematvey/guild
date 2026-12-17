@@ -1020,6 +1020,9 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 		Agents: func(_ context.Context, _, _ string) (json.RawMessage, error) {
 			return json.RawMessage(`[{"id":"` + agentID + `","name":"researcher"}]`), nil
 		},
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"app-1","owner_avatar_url":null}]`), nil
+		},
 		MemberRoutines: func(_ context.Context, _, _ string) (json.RawMessage, error) {
 			return json.RawMessage(`[{"id":"r-1","name":"Daily Digest","enabled":true,"paused":false}]`), nil
 		},
@@ -1087,6 +1090,23 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 		if !wsSeen[want] {
 			t.Fatalf("guild_workspace without parts missed %q; saw=%v", want, wsSeen)
 		}
+	}
+
+	// A member profile change refreshes App rows for every member of the org
+	// so owner name and avatar stay current.
+	_ = db.Notify(ctx, pool, "guild_workspace", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","parts":["member"]}`)
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier member workspace: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	sawAppList := false
+	for _, it := range items {
+		if it.Frame.Type == "app_list" {
+			sawAppList = true
+		}
+	}
+	if !sawAppList {
+		t.Fatalf("guild_workspace member part did not push app_list")
 	}
 
 	// 3. Dedicated channels guild_projects, guild_machines, guild_machine_status (#13).

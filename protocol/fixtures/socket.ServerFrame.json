@@ -538,6 +538,7 @@
         "org_id": "0192f3a1-0000-7000-8000-000000000001",
         "owner_user_id": "0192f3a1-0000-7000-8000-000000000002",
         "owner_label": "Ada Lovelace",
+        "owner_avatar_url": null,
         "agent_id": null,
         "agent_name": null,
         "chat_id": null,

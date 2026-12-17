@@ -84,8 +84,7 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 	var issuerRaw string
 	if resMeta != nil {
 		advertisedRes, _ = resMeta["resource"].(string)
-		parsedRes, err := url.Parse(advertisedRes)
-		if err != nil || advertisedRes == "" || strings.TrimRight(parsedRes.String(), "/") != strings.TrimRight(resourceURL.String(), "/") {
+		if !protectedResourceMatches(advertisedRes, resourceURL) {
 			return nil, errors.New("MCP server did not publish matching protected resource metadata")
 		}
 		rawServers, _ := resMeta["authorization_servers"].([]any)
@@ -186,6 +185,26 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 		return nil, errors.New("MCP server did not publish OAuth protected resource or authorization server metadata")
 	}
 	return nil, errors.New("MCP authorization server did not publish OAuth metadata")
+}
+
+// protectedResourceMatches reports whether the server's advertised protected
+// resource identifies the requested MCP endpoint. It accepts the exact endpoint
+// URL and the origin of the endpoint, because some MCP servers publish an
+// origin-level resource while serving metadata and MCP at a path such as /mcp/.
+func protectedResourceMatches(advertised string, requested *url.URL) bool {
+	if advertised == "" || requested == nil {
+		return false
+	}
+	parsed, err := url.Parse(advertised)
+	if err != nil {
+		return false
+	}
+	normalized := strings.TrimRight(parsed.String(), "/")
+	if normalized == strings.TrimRight(requested.String(), "/") {
+		return true
+	}
+	origin := requested.Scheme + "://" + requested.Host
+	return parsed.Scheme == requested.Scheme && parsed.Host == requested.Host && normalized == origin
 }
 
 func fetchOAuthMetadata(ctx context.Context, rawURL string, httpClient *http.Client, policy URLPolicy) (map[string]any, error) {
