@@ -20,8 +20,8 @@ import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { PageHeader } from "../../../components/page-header";
+import { Field } from "../../settings/components/field";
 import { useAdminLLMConfig } from "../integrations/llm-config-store";
 import { useAdminProfiles } from "./profiles-store";
 import {
@@ -233,7 +233,7 @@ export function ProfilesSection({
             title={activeDetail === "new" ? "New execution profile" : "Edit profile"}
             description="Stateless execution profile with a model route, prompt, subagent policy, and MCP hooks."
           />
-          <div className="console-panel max-w-4xl p-5">
+          <div className="min-w-0 max-w-4xl rounded-xl border border-border bg-card p-5">
             <SkeletonForm />
           </div>
         </section>
@@ -282,7 +282,7 @@ export function ProfilesSection({
       />
 
       {!loaded && (
-        <div className="console-panel p-5">
+        <div className="min-w-0 rounded-xl border border-border bg-card p-5">
           <SkeletonRows rows={4} />
         </div>
       )}
@@ -302,7 +302,7 @@ export function ProfilesSection({
       )}
 
       {loaded && profiles.length > 0 && (
-        <div className="console-panel divide-y divide-border overflow-hidden">
+        <div className="min-w-0 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
           {profiles.map((profile) => {
             const hookCount = normalizeLifecycleHooks(profile.hooks_config).length;
             return (
@@ -584,8 +584,8 @@ function ProfileEditor({
         )}
 
         {/* Basics */}
-        <div className="console-panel">
-          <h2 className="console-panel-heading">Basics</h2>
+        <div className="min-w-0 rounded-xl border border-border bg-card">
+          <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Basics</h2>
           <fieldset disabled={saving} className="space-y-5 p-4 sm:p-5">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Label" hint="Display name shown in Control Center and Work.">
@@ -702,8 +702,8 @@ function ProfileEditor({
         </div>
 
         {/* System Prompt */}
-        <div className="console-panel">
-          <div className="console-panel-heading flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 rounded-xl border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 text-base font-semibold sm:px-5">
             <h2>System prompt</h2>
             <span className="text-xs font-normal tabular-nums text-muted-foreground">
               {draft.system_prompt.length.toLocaleString()} / {MAX_SYSTEM_PROMPT_CHARS.toLocaleString()} characters
@@ -724,8 +724,8 @@ function ProfileEditor({
         </div>
 
         {/* Native Subagents */}
-        <div className="console-panel">
-          <div className="console-panel-heading flex items-center justify-between gap-3">
+        <div className="min-w-0 rounded-xl border border-border bg-card">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 text-base font-semibold sm:px-5">
             <div>
               <h2>Native subagents</h2>
               <p className="mt-0.5 text-xs font-normal text-muted-foreground">
@@ -773,8 +773,8 @@ function ProfileEditor({
         </div>
 
         {/* Swappable MCP Lifecycle Hooks */}
-        <div className="console-panel">
-          <div className="console-panel-heading flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 rounded-xl border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 text-base font-semibold sm:px-5">
             <div>
               <h2>Lifecycle hooks (MCP)</h2>
               <p className="mt-0.5 text-xs font-normal text-muted-foreground">
@@ -895,7 +895,7 @@ function ProfileEditor({
         </div>
 
         {/* Egress & Access (collapsed details) */}
-        <details className="console-panel group">
+        <details className="group min-w-0 rounded-xl border border-border bg-card">
           <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold sm:px-5">
             <span className="flex items-center gap-2">
               <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
@@ -949,7 +949,7 @@ function ProfileEditor({
         </details>
 
         {/* Actions */}
-        <div className="console-panel-footer rounded-lg border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-end gap-2 rounded-xl border border-border bg-card px-4 py-3 sm:px-5">
           {existing && onDelete && (
             <Button
               type="button"

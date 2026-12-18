@@ -77,7 +77,7 @@ jobs:
         run: ./node_modules/.bin/biome ci . --colors=off
       - name: TypeScript typecheck
         run: |
-          for project in client controlcenter packages/wire packages/ui; do
+          for project in client packages/wire packages/ui; do
             echo "== tsc $project"
             npx tsc -p "$project/tsconfig.json" --noEmit
           done
@@ -90,12 +90,10 @@ jobs:
           node --test scripts/release.test.mjs
       - name: Vitest unit & component suite
         run: npm test --workspace client
-      - name: Production Vite builds (Work + Control Center)
+      - name: Production Vite build
         env:
           OPENUI_TELEMETRY_DISABLED: "1"
-        run: |
-          npm run build --workspace client
-          npm run build:control
+        run: npm run build --workspace client
 
   rust:
     name: Rust desktop, CLI, clippy & Windows cross-check

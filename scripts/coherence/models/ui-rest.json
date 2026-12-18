@@ -190,7 +190,7 @@
       "role": "domain"
     },
     {
-      "where": "controlcenter/src/agents/ActivityPage.tsx",
+      "where": "client/src/views/org/agents/ActivityPage.tsx",
       "concept": "agent-run",
       "role": "ui"
     },
@@ -260,7 +260,7 @@
       "role": "wire"
     },
     {
-      "where": "controlcenter/src/agents/ActivityPage.tsx",
+      "where": "client/src/views/org/agents/ActivityPage.tsx",
       "concept": "trace",
       "role": "ui"
     },
@@ -315,7 +315,7 @@
       "reason": "presentational"
     },
     {
-      "where": "controlcenter/src/agents/AgentsPanel.tsx",
+      "where": "client/src/views/org/agents/AgentsPanel.tsx",
       "reason": "infrastructure"
     },
     {

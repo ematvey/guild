@@ -31,7 +31,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { Field } from "../../settings/components/field";
 import { AccessTesterTab } from "./AccessTesterTab";
 import { AllowedTeamsEditor, CapabilityBadge, ConnectionsTab, CopyableCode, parseTeamsInput } from "./ConnectionsTab";
 import { useAdminIntegrations } from "./integrations-store";

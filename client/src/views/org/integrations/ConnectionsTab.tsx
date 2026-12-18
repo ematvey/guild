@@ -18,7 +18,7 @@ import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { Field } from "../../settings/components/field";
 import {
   deleteSharedConnection,
   getDefaultMemberAuthMethod,

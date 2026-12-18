@@ -239,7 +239,7 @@ export function SkillsPanel({
   const empty =
     skills === null ? null : skillsEmptyState(query, filtered.length, filterKind !== "all" || query.trim() !== "");
 
-  if (import.meta.env.MODE === "control" && editor !== null) {
+  if (route.management && editor !== null) {
     return (
       <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col">
         <SkillEditor
@@ -339,7 +339,7 @@ export function SkillsPanel({
 
   const header = (
     <PageHeader
-      variant={route.management ? "bar" : "work"}
+      variant="work"
       title={route.management ? "Skills" : "Customize"}
       actions={publishAction}
       tabs={
@@ -379,17 +379,22 @@ export function SkillsPanel({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {route.management && header}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-scrollable>
-        {!route.management && header}
+        {header}
         {workToolbar}
-        <div className={route.management ? "console-content" : "work-page-content pb-8 pt-3"}>
-          {import.meta.env.MODE === "control" && tab === "activity" && <ActivityFeed />}
+        <div className="work-page-content pb-8 pt-3">
+          {route.management && tab === "activity" && <ActivityFeed />}
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}
           {tab === "catalog" && (
-            <div className={route.management ? "console-panel divide-y divide-border" : "grid gap-3 lg:grid-cols-2"}>
+            <div
+              className={
+                route.management
+                  ? "min-w-0 divide-y divide-border rounded-xl border border-border bg-card"
+                  : "grid gap-3 lg:grid-cols-2"
+              }
+            >
               {route.management && (
-                <div className="console-toolbar border-b-0">
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3 sm:px-5">
                   {searchField}
                   {catalogFilters}
                 </div>

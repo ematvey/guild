@@ -1,5 +1,5 @@
 import {
-  ArrowUpRight,
+  Building2,
   CalendarClock,
   ArrowLeft,
   ArrowRight,
@@ -144,7 +144,7 @@ export function WorkNavigation({
 export function SidebarMenu({
   onOpenSettings,
   onSetupDevice,
-  onOpenControl,
+  onOpenOrgSettings,
   onOpenHelp,
   email,
   displayName,
@@ -155,7 +155,7 @@ export function SidebarMenu({
 }: {
   onOpenSettings: (section: string) => void;
   onSetupDevice: () => void;
-  onOpenControl?: () => void;
+  onOpenOrgSettings?: () => void;
   onOpenHelp: () => void;
   email: string;
   displayName?: string | null;
@@ -194,10 +194,10 @@ export function SidebarMenu({
             <MonitorSmartphone />
             Devices
           </DropdownMenuItem>
-          {onOpenControl && (
-            <DropdownMenuItem className="text-base" onSelect={onOpenControl}>
-              <ArrowUpRight />
-              Control Center
+          {onOpenOrgSettings && (
+            <DropdownMenuItem className="text-base" onSelect={onOpenOrgSettings}>
+              <Building2 />
+              Organization settings
             </DropdownMenuItem>
           )}
           <DropdownMenuItem className="text-base" onClick={onOpenHelp}>

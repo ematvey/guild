@@ -101,10 +101,16 @@ describe("canonicalRoute", () => {
   };
 
   it("leaves canonical addresses alone", () => {
-    for (const path of ["/chats", "/thread/c1", "/settings/account", "/agents/a1", "/activity", "/skills/machine"]) {
+    for (const path of [
+      "/chats",
+      "/thread/c1",
+      "/settings/account",
+      "/org/profiles",
+      "/org/activity",
+      "/skills/machine",
+    ]) {
       expect(fix(path)).toBeNull();
     }
-    expect(fix("/agents/a1", "member")).toBeNull();
   });
 
   it("lands a malformed address on the default route", () => {
@@ -112,10 +118,10 @@ describe("canonicalRoute", () => {
   });
 
   it("moves a member off the admin activity surfaces", () => {
-    expect(fix("/activity", "member")).toBe("/control/agents");
-    expect(fix("/runs/r1", "member")).toBe("/control/agents");
-    expect(fix("/sessions/c1", "member")).toBe("/control/agents");
-    expect(fix("/agents/a1/activity", "member")).toBe("/control/agents/a1");
+    expect(fix("/activity", "member")).toBe("/chats");
+    expect(fix("/runs/r1", "member")).toBe("/chats");
+    expect(fix("/sessions/c1", "member")).toBe("/chats");
+    expect(fix("/agents/a1/activity", "member")).toBe("/chats");
   });
 
   it("keeps the surface address while a surface opened from settings owns the URL", () => {
@@ -139,8 +145,8 @@ describe("canonicalRoute", () => {
   });
 
   it("rewrites a surface address the parser read past, and the old chat alias", () => {
-    expect(fix("/agents/a1/bogus")).toBe("/control/agents/a1");
-    expect(fix("/sessions/c1")).toBe("/control/chats/c1");
+    expect(fix("/agents/a1/bogus")).toBe("/org/profiles");
+    expect(fix("/sessions/c1")).toBe("/org/chats/c1");
   });
 
   it("is stable: a canonical result needs no second pass", () => {
@@ -206,28 +212,35 @@ describe("commitRoute (history entries per navigation)", () => {
   });
 });
 
-describe("work and Control Center addresses", () => {
-  const fixControlRole = (path: string) => {
+describe("unified app and Organization settings addresses", () => {
+  const fixOrgRole = (path: string) => {
     const route = parseChatRoute(path);
     const patch = canonicalRoute(route, { role: "member", hasEngine: false, pathname: withoutControlPrefix(path) });
     return patch ? routePath(applyRoutePatch(route, patch)) : routePath(route);
   };
 
-  it("keeps legacy management links and persists control subpages", () => {
-    expect(routePath(parseChatRoute("/settings/users/new"))).toBe("/control/settings/users/new");
-    expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/control/agents/a1/settings");
-    expect(isControlRoute(parseChatRoute("/control"))).toBe(false);
-    expect(isControlRoute(parseChatRoute("/control/"))).toBe(false);
+  it("normalizes legacy control and admin settings links into /org/*", () => {
+    expect(routePath(parseChatRoute("/settings/users/new"))).toBe("/org/users/new");
+    expect(routePath(parseChatRoute("/control/settings/users/new"))).toBe("/org/users/new");
+    expect(routePath(parseChatRoute("/control/agents/a1/settings"))).toBe("/org/profiles");
+    expect(isControlRoute(parseChatRoute("/control"))).toBe(true);
+    expect(routePath(parseChatRoute("/control"))).toBe("/org/profiles");
+    expect(routePath(parseChatRoute("/org"))).toBe("/org/profiles");
+    expect(routePath(parseChatRoute("/org/"))).toBe("/org/profiles");
     for (const name of ["models", "sso", "security", "assistant", "telemetry", "general", "registry"]) {
       const route = parseChatRoute(`/settings/${name}`);
       const patch = canonicalRoute(route, { role: "admin", hasEngine: false, pathname: `/settings/${name}` });
       expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/settings/account");
     }
-    expect(routePath(parseChatRoute("/skills/new"))).toBe("/control/skills/new");
-    expect(routePath(parseChatRoute("/control/skills"))).toBe("/control/skills");
+    expect(routePath(parseChatRoute("/skills/new"))).toBe("/org/skills/new");
+    expect(routePath(parseChatRoute("/control/skills"))).toBe("/org/skills");
+    expect(routePath(parseChatRoute("/org/skills"))).toBe("/org/skills");
     expect(routePath(parseChatRoute("/skills"))).toBe("/skills");
-    expect(routePath(parseChatRoute("/control/apps/app1"))).toBe("/control/apps/app1");
-    expect(fixControlRole("/control/apps/app1")).toBe("/apps/app1");
+    expect(routePath(parseChatRoute("/control/apps/app1"))).toBe("/org/apps/app1");
+    expect(routePath(parseChatRoute("/org/apps/app1"))).toBe("/org/apps/app1");
+    expect(fixOrgRole("/org/apps/app1")).toBe("/apps/app1");
+    expect(fixOrgRole("/org/skills/new")).toBe("/skills");
+    expect(fixOrgRole("/org/users")).toBe("/settings/account");
   });
 
   it("reloads device setup over Devices and closes back to the same page", () => {
@@ -237,10 +250,10 @@ describe("work and Control Center addresses", () => {
     expect(routePath(applyRoutePatch(route, { overlay: null }))).toBe("/settings/machine");
   });
 
-  it("keeps personal routines and member settings in the work app", () => {
+  it("keeps personal routines and member settings in the main app", () => {
     expect(routePath(parseChatRoute("/routines/a1/r1"))).toBe("/routines/a1/r1");
     expect(routePath(parseChatRoute("/routines/a1/r1/runs/run1"))).toBe("/routines/a1/r1/runs/run1");
-    expect(routePath(parseChatRoute("/agents/a1/routines/r1"))).toBe("/control/agents/a1/routines/r1");
+    expect(routePath(parseChatRoute("/agents/a1/routines/r1"))).toBe("/org/agents/a1/routines/r1");
     expect(routePath(parseChatRoute("/settings/appearance"))).toBe("/settings/appearance");
     expect(routePath(parseChatRoute("/settings/gateway"))).toBe("/settings/gateway");
     expect(

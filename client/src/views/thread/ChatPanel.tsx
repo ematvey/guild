@@ -39,10 +39,13 @@ export interface ChatBridge {
   focusComposer: () => void;
   /** Writes the creation prompt into the scratch draft and opens a new chat. */
   openCreationChat: (request: string) => void;
+  /** Requests a fresh WebSocket sync (used by Org Activity conversation views). */
+  resync: () => void;
 }
 
 export interface ChatPanelProps {
   email: string;
+  role: string;
   onSignOut: () => void;
   route: ChatRoute;
   pushRoute: PushRoute;
@@ -64,6 +67,7 @@ export interface ChatPanelProps {
 
 export const ChatPanel = memo(function ChatPanel({
   email,
+  role,
   onSignOut,
   route,
   pushRoute,
@@ -229,6 +233,8 @@ export const ChatPanel = memo(function ChatPanel({
     outgoing: { outgoingRef, observedUserIdsRef: composer.observedUserIdsRef, settleOutgoing: outgoing.settleOutgoing },
     recoverMissingChatRef,
     notificationScope: `${apiUrl("")}\n${email}`,
+    agentsRoute: route.agents,
+    role,
   });
   // A thread open that outlives the first wait asks the socket for one more
   // sync (see use-thread-store's state wait).
@@ -470,6 +476,7 @@ export const ChatPanel = memo(function ChatPanel({
       composer.setPrompt(prompt);
       onNewChat();
     },
+    resync: () => socketRef.current?.resync(),
   };
 
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;

@@ -3,8 +3,8 @@
 // reconnect, role change, and whenever providers or model routes change.
 
 import type { AdminLLMModelRouteRow, AdminLLMProviderRow } from "@guild/wire/rest";
-import { registerSessionReset } from "../../../client/src/lib/session-reset";
-import { createStore } from "../../../client/src/lib/store";
+import { registerSessionReset } from "../../../lib/session-reset";
+import { createStore } from "../../../lib/store";
 import type { LLMModelRouteRow, LLMProviderRow } from "./gateway-api";
 
 export interface AdminLLMConfigState {

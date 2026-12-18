@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the full automated Chromium E2E browser test suite against the built
-# Work client (client/dist), Control Center (controlcenter/dist), and Go
-# server with isolated PostgreSQL/S3 and test OIDC/Restate/Gateway/MCP backends.
+# Guild SPA (client/dist) and Go server with isolated PostgreSQL/S3 and test
+# OIDC/Restate/Gateway/MCP backends.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,9 +13,8 @@ if ! command -v agent-browser >/dev/null 2>&1; then
 fi
 
 if [[ "${GUILD_SKIP_WEB_BUILD:-0}" != "1" ]]; then
-  echo "==> Building Work client and Control Center bundles..."
+  echo "==> Building Guild SPA bundle..."
   npm run build --workspace client
-  npm run build:control
 fi
 
 echo "==> Running full Chromium E2E browser test suite..."

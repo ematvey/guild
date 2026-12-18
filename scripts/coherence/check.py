@@ -46,7 +46,7 @@ HERE = Path(__file__).resolve().parent
 FLOOR = HERE / "floor.json"
 MODELS = HERE / "models"
 
-SCAN_ROOTS = ("client", "controlcenter", "server", "packages")
+SCAN_ROOTS = ("client", "server", "packages")
 SKIP_DIRS = {
     ".git",
     ".next",

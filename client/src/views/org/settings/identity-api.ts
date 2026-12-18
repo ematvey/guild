@@ -1,4 +1,4 @@
-import { request } from "../../../client/src/lib/api/request";
+import { request } from "../../../lib/api/request";
 
 export type AuthProtocol = "oidc" | "saml";
 export type AuthProviderSource = "db" | "env";

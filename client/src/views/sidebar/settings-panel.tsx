@@ -1,34 +1,177 @@
+import { Activity, ArrowLeft, Bot, Cpu, LayoutGrid, Package, Plug } from "lucide-react";
+import { Button } from "@guild/ui/components/button";
+import { APPS_HOME } from "../apps/apps-route";
+import { AGENTS_ACTIVITY } from "../agents/agents-route";
+import { SKILLS_CATALOG } from "../skills/skills-route";
 import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
+import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
+import { CHAT_ROOT, type ChatRoute, type RoutePatch } from "../thread/route";
+
+const ORG_CATALOG = { ...SKILLS_CATALOG, management: true } as const;
+const ORG_APPS = { ...APPS_HOME, management: true } as const;
+
+const ORG_SECTIONS = [
+  ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
+  { id: "profiles" as const, label: "Profiles", icon: <Bot className="size-4" />, admin: true },
+  { id: "integrations" as const, label: "Integrations", icon: <Plug className="size-4" />, admin: true },
+  { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu className="size-4" />, admin: true },
+];
+
+function BackToAppButton({ onBackToApp }: { onBackToApp: () => void }) {
+  return (
+    <div className="shrink-0 pl-1.5 pr-0.5 pb-2 pt-1">
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-8 w-full justify-start px-2 text-base font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
+        onClick={onBackToApp}
+      >
+        <ArrowLeft aria-hidden="true" />
+        <span className="truncate">Back to app</span>
+      </Button>
+    </div>
+  );
+}
 
 export function SettingsPanel({
   activeSection,
   onSelectSection,
+  onBackToApp,
 }: {
-  /** The section rendered in the main pane (inline settings); null = none
-   * picked yet. */
+  /** The section rendered in the main pane; null = none picked yet. */
   activeSection: string | null;
-  /** A section pick renders that section inline in the main pane. */
+  /** A section pick renders that section in the main pane. */
   onSelectSection: (id: string) => void;
+  /** Returns from Settings mode back to the main app. */
+  onBackToApp?: () => void;
 }) {
   const visible = SETTINGS_SECTIONS.filter((section) => section.group === "user");
   return (
-    <nav aria-label="Settings sections" className="min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 text-base">
-      {visible.map((section) => (
-        <button
-          key={section.id}
-          type="button"
-          onClick={() => onSelectSection(section.id)}
-          aria-current={activeSection === section.id ? "page" : undefined}
-          className={`guild-sidebar-current flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-ring ${
-            activeSection === section.id
-              ? "bg-sidebar-accent text-sidebar-foreground"
-              : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
-          }`}
-        >
-          {section.icon}
-          {section.label}
-        </button>
-      ))}
-    </nav>
+    <div className="flex min-h-0 w-full flex-1 flex-col">
+      {onBackToApp && <BackToAppButton onBackToApp={onBackToApp} />}
+      <div className="px-3.5 pb-1.5 pt-2 font-medium text-muted-foreground">Settings</div>
+      <nav aria-label="Settings sections" className="min-h-0 w-full flex-1 space-y-0.5 pl-1.5 pr-0.5 pb-4">
+        {visible.map((section) => (
+          <Button
+            key={section.id}
+            variant="ghost"
+            size="sm"
+            onClick={() => onSelectSection(section.id)}
+            aria-current={activeSection === section.id ? "page" : undefined}
+            className="guild-sidebar-current h-8 w-full justify-start px-2 text-base font-normal pointer-coarse:h-10"
+          >
+            {section.icon}
+            <span className="truncate">{section.label}</span>
+          </Button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+export function OrgSettingsPanel({
+  route,
+  workspaceName,
+  onNavigate,
+  onBackToApp,
+}: {
+  route: ChatRoute;
+  workspaceName?: string;
+  onNavigate: (patch: RoutePatch) => void;
+  onBackToApp: () => void;
+}) {
+  const settingsItems = (ids: string[]) =>
+    ORG_SECTIONS.filter(({ id }) => ids.includes(id)).map(({ id, label, icon }) => ({
+      id,
+      label,
+      icon,
+      active:
+        route.tab === "settings" &&
+        (route.settingsSection === id ||
+          (id === "profiles" && route.settingsSection !== null && LEGACY_PROFILE_SECTIONS.has(route.settingsSection))),
+      destination: { ...CHAT_ROOT, tab: "settings", settingsSection: id, settingsDetail: null } satisfies RoutePatch,
+    }));
+
+  const isActivityRoute = route.agents !== null && ["activity", "run", "trace", "chat"].includes(route.agents.view);
+
+  const groups = [
+    {
+      label: "Runtime",
+      items: settingsItems(["profiles"]),
+    },
+    {
+      label: "Configuration",
+      items: settingsItems(["integrations", "llm-gateway"]),
+    },
+    {
+      label: "Organization",
+      items: settingsItems(["workspace", "identity", "users", "teams"]),
+    },
+    {
+      label: "Workspace",
+      items: [
+        {
+          id: "org-skills",
+          label: "Skills",
+          icon: <Package className="size-4" />,
+          active: route.skills?.management === true,
+          destination: { ...CHAT_ROOT, skills: ORG_CATALOG } satisfies RoutePatch,
+        },
+        {
+          id: "org-apps",
+          label: "Apps",
+          icon: <LayoutGrid className="size-4" />,
+          active: route.apps?.management === true,
+          destination: { ...CHAT_ROOT, apps: ORG_APPS } satisfies RoutePatch,
+        },
+      ],
+    },
+    {
+      label: "Monitoring",
+      items: [
+        {
+          id: "org-activity",
+          label: "Activity",
+          icon: <Activity className="size-4" />,
+          active: isActivityRoute,
+          destination: { ...CHAT_ROOT, agents: AGENTS_ACTIVITY } satisfies RoutePatch,
+        },
+        ...settingsItems(["usage"]),
+      ],
+    },
+  ];
+
+  return (
+    <div className="flex min-h-0 w-full flex-1 flex-col">
+      <BackToAppButton onBackToApp={onBackToApp} />
+      <div className="px-3.5 pb-2 pt-2">
+        <div className="truncate font-semibold text-sidebar-foreground">Organization settings</div>
+        {workspaceName && (
+          <div className="truncate text-muted-foreground" title={workspaceName}>
+            {workspaceName}
+          </div>
+        )}
+      </div>
+      <nav aria-label="Organization settings navigation" className="min-h-0 w-full flex-1 space-y-4 pl-1.5 pr-0.5 pb-4">
+        {groups.map(({ label, items }) => (
+          <section key={label} aria-label={label} className="space-y-0.5">
+            <h2 className="px-2 pb-1 font-medium text-muted-foreground">{label}</h2>
+            {items.map((item) => (
+              <Button
+                key={item.id}
+                variant="ghost"
+                size="sm"
+                onClick={() => onNavigate(item.destination)}
+                aria-current={item.active ? "page" : undefined}
+                className="guild-sidebar-current h-8 w-full justify-start px-2 text-base font-normal pointer-coarse:h-10"
+              >
+                {item.icon}
+                <span className="truncate">{item.label}</span>
+              </Button>
+            ))}
+          </section>
+        ))}
+      </nav>
+    </div>
   );
 }

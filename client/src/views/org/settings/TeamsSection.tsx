@@ -11,11 +11,11 @@ import { Button } from "@guild/ui/components/button";
 import { DataTable } from "@guild/ui/components/data-table";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { SETTINGS_PATHS, teamMembersPath } from "../../../client/src/lib/api/settings";
-import type { SectionDetailProps } from "../../../client/src/views/settings/section-nav";
-import { rowDetailCodec } from "../../../client/src/views/settings/section-nav";
-import { useCachedGet } from "../../../client/src/views/settings/use-cached-api";
+import { PageHeader } from "../../../components/page-header";
+import { SETTINGS_PATHS, teamMembersPath } from "../../../lib/api/settings";
+import type { SectionDetailProps } from "../../settings/section-nav";
+import { rowDetailCodec } from "../../settings/section-nav";
+import { useCachedGet } from "../../settings/use-cached-api";
 import {
   isMemberAuthAllowed,
   memberAuthMethodSummary,
@@ -210,7 +210,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
   };
 
   return (
-    <section className="console-panel max-w-2xl">
+    <section className="min-w-0 max-w-2xl rounded-xl border border-border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -298,8 +298,8 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
 
       <TeamOnboardingCard teamName={team.name} />
 
-      <section className="console-panel max-w-2xl">
-        <h2 className="console-panel-heading">Members</h2>
+      <section className="min-w-0 max-w-2xl rounded-xl border border-border bg-card">
+        <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Members</h2>
         {membersRes.error ? (
           <p role="alert" className="p-4 text-sm text-destructive">
             {membersRes.error}

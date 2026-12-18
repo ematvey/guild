@@ -8,7 +8,7 @@ import { UserIdentity } from "@guild/ui/components/avatar";
 import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { useMemo } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { quantizeIso, useCachedGet } from "../../../client/src/views/settings/use-cached-api";
+import { quantizeIso, useCachedGet } from "../../settings/use-cached-api";
 import {
   DEFAULT_USAGE,
   USAGE_GROUPS as GROUPS,
@@ -17,11 +17,11 @@ import {
   type UsageMetric as Metric,
   type UsagePeriod as Period,
   type UsageQuery,
-} from "../../../client/src/views/settings/usage-route";
-import { SETTINGS_PATHS, usageBreakdownPath, usageSeriesPath } from "../../../client/src/lib/api/settings";
-import type { SectionDetailProps } from "../../../client/src/views/settings/section-nav";
+} from "../../settings/usage-route";
+import { SETTINGS_PATHS, usageBreakdownPath, usageSeriesPath } from "../../../lib/api/settings";
+import type { SectionDetailProps } from "../../settings/section-nav";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@guild/ui/components/chart";
-import { PageHeader } from "../../../client/src/components/page-header";
+import { PageHeader } from "../../../components/page-header";
 
 interface UsageRow {
   group: string;
@@ -46,7 +46,7 @@ interface DirectoryUser {
   avatar_url?: string | null;
 }
 
-const card = "console-panel p-4 sm:p-5";
+const card = "min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5";
 const money = (v: number | undefined) => `$${(v ?? 0).toFixed(4)}`;
 const compact = (n: number) =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : String(n);
@@ -163,8 +163,8 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
     <div className="space-y-5">
       <PageHeader title="Usage" description="Model usage and spend across the organization." />
       {error && <p className="text-sm text-destructive">{error}</p>}
-      <div className="console-panel">
-        <div className="console-toolbar justify-between border-b-0">
+      <div className="min-w-0 rounded-xl border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
           <div className="flex items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">Period</span>
             <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
@@ -206,8 +206,8 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
       </div>
 
       {/* cost over time */}
-      <section className="console-panel">
-        <h2 className="console-panel-heading">Usage over time</h2>
+      <section className="min-w-0 rounded-xl border border-border bg-card">
+        <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Usage over time</h2>
         <div className="p-4">
           {timeline === null && seriesRes.error ? (
             <p role="alert" className="text-sm text-destructive">
@@ -231,8 +231,8 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
         </div>
       </section>
 
-      <section className="console-panel">
-        <div className="console-toolbar justify-between">
+      <section className="min-w-0 rounded-xl border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
           <h2 className="text-base font-semibold">Usage breakdown</h2>
           <div role="group" aria-label="Group usage by" className="flex flex-wrap items-center gap-1">
             {GROUPS.map((g) => (

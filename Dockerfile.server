@@ -1,15 +1,13 @@
-# Multi-stage build for guild-server: builds the Work SPA (client), Control
-# Center SPA (controlcenter), and static Go server binary into a minimal
-# runtime image serving / and /control on port 8080.
+# Multi-stage build for guild-server: builds the unified web SPA (client)
+# and static Go server binary into a minimal runtime image serving / on port 8080.
 
-# Stage 1: build Work and Control Center SPA bundles.
+# Stage 1: build the unified SPA bundle.
 FROM public.ecr.aws/docker/library/node:22-alpine AS webui
 WORKDIR /app
 ENV OPENUI_TELEMETRY_DISABLED=1
 
 COPY package.json package-lock.json ./
 COPY client/package.json ./client/
-COPY controlcenter/package.json ./controlcenter/
 COPY packages/ui/package.json ./packages/ui/
 COPY packages/wire/package.json ./packages/wire/
 
@@ -20,10 +18,8 @@ COPY packages/wire ./packages/wire
 COPY client/index.html client/tsconfig.json client/vite.config.ts ./client/
 COPY client/public ./client/public
 COPY client/src ./client/src
-COPY controlcenter/index.html controlcenter/tsconfig.json controlcenter/vite.config.ts ./controlcenter/
-COPY controlcenter/src ./controlcenter/src
 
-RUN npm run build --workspace client && npm run build:control
+RUN npm run build --workspace client
 
 # Stage 2: compile static Go guild-server binary with embedded SQL migrations.
 FROM public.ecr.aws/docker/library/golang:1.27-alpine AS gobuild
@@ -50,11 +46,9 @@ WORKDIR /app
 COPY --from=gobuild /out/guild-server /app/guild-server
 COPY --from=gobuild /src/server/assets /app/assets
 COPY --from=webui /app/client/dist /app/client/dist
-COPY --from=webui /app/controlcenter/dist /app/controlcenter/dist
 
 ENV GUILD_BIND_ADDR=0.0.0.0:8080 \
     GUILD_WEB_DIST=/app/client/dist \
-    GUILD_CONTROL_DIST=/app/controlcenter/dist \
     GUILD_EXEC_POLICY_RULES=/app/assets/exec_policy_base.rules
 
 USER 65532:65532

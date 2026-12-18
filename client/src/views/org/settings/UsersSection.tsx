@@ -3,10 +3,10 @@
 
 import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import type { SectionDetailProps } from "../../../client/src/views/settings/section-nav";
-import { rowDetailCodec } from "../../../client/src/views/settings/section-nav";
-import { quantizeIso, useCachedGet } from "../../../client/src/views/settings/use-cached-api";
-import { SETTINGS_PATHS, userUsageSeriesPath } from "../../../client/src/lib/api/settings";
+import type { SectionDetailProps } from "../../settings/section-nav";
+import { rowDetailCodec } from "../../settings/section-nav";
+import { quantizeIso, useCachedGet } from "../../settings/use-cached-api";
+import { SETTINGS_PATHS, userUsageSeriesPath } from "../../../lib/api/settings";
 import { Area, AreaChart } from "recharts";
 import { Info, Plug, Users } from "lucide-react";
 import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
@@ -15,7 +15,7 @@ import { DataTable } from "@guild/ui/components/data-table";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Skeleton, SkeletonForm } from "@guild/ui/components/skeleton";
-import { PageHeader } from "../../../client/src/components/page-header";
+import { PageHeader } from "../../../components/page-header";
 import { EmptyState } from "@guild/ui/components/empty-state";
 
 interface UserRow {
@@ -329,7 +329,6 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
       {error && <p className="text-sm text-destructive">{error}</p>}
       <DataTable
         columns={columns}
-        className="console-users-table"
         data={users}
         search={(u) =>
           `${u.display_name ?? ""} ${u.email} ${u.role} ${u.title ?? ""} ${u.department ?? ""} ${(u.teams ?? []).join(" ")}`
@@ -410,8 +409,8 @@ function UserDetail({
         </span>
       </div>
 
-      <section className="console-panel max-w-3xl">
-        <dl className="console-facts">
+      <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
+        <dl className="grid gap-x-6 gap-y-4 px-4 py-4 text-sm sm:grid-cols-2 sm:px-5 [&>div>dd]:mt-1 [&>div>dd]:break-words [&>div>dd]:font-medium [&>div>dt]:text-muted-foreground">
           <div>
             <dt>Email</dt>
             <dd>{user.email}</dd>
@@ -499,7 +498,7 @@ function UserDetail({
         </dl>
       </section>
 
-      <section className="console-panel max-w-3xl">
+      <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
           <h2 className="text-base font-semibold">Teams</h2>
           {teams.length > 0 && (
@@ -523,7 +522,7 @@ function UserDetail({
         </div>
       </section>
 
-      <section className="console-panel max-w-3xl">
+      <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
           <h2 className="text-base font-semibold">Identity Provider Roles</h2>
           <Badge variant="outline" className="tabular-nums text-xs font-normal text-muted-foreground">

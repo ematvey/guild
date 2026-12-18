@@ -1,7 +1,7 @@
 // Control Center REST client for stateless execution profiles.
 // Paths use /api/v1/... which clientApiPath() rewrites to /api/v1/control/... in Control Center builds.
 
-import { request } from "../../../client/src/lib/api/request";
+import { request } from "../../../lib/api/request";
 
 export type HookEvent = "on_session_start" | "before_turn" | "after_turn" | "on_subagent_complete" | "on_session_end";
 

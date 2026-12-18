@@ -7,7 +7,7 @@ function menu(extra: Partial<Parameters<typeof SidebarMenu>[0]> = {}) {
     <SidebarMenu
       onOpenSettings={() => {}}
       onSetupDevice={() => {}}
-      onOpenControl={() => {}}
+      onOpenOrgSettings={() => {}}
       onOpenHelp={() => {}}
       email="member@example.com"
       onSignOut={() => {}}

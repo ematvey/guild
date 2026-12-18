@@ -18,29 +18,25 @@ import {
   type ActivityFilters,
   type ActivityPeriod,
   type AgentsRoute,
-} from "../../../client/src/views/agents/agents-route";
-import { getConversation, getRun } from "../../../client/src/views/agents/agents-api";
+} from "../../agents/agents-route";
+import { getConversation, getRun } from "../../agents/agents-api";
 import {
   retryActivityList,
   useActivityConversationUpdates,
   useActivityList,
   useActivityListError,
-} from "../../../client/src/views/agents/agents-store";
-import { ErrorState, InlineLoading, PageBody } from "../../../client/src/views/agents/agent-ui";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { count } from "../../../client/src/lib/format";
-import { money, time } from "../../../client/src/views/agents/activity-format";
-import { eventsToBlocks } from "../../../client/src/lib/thread-reducer";
-import { ThreadPane } from "../../../client/src/views/thread/thread-pane";
-import {
-  captureEarlierAnchor,
-  type EarlierAnchor,
-  useScrollPin,
-} from "../../../client/src/views/thread/hooks/use-scroll-pin";
+} from "../../agents/agents-store";
+import { ErrorState, InlineLoading, PageBody } from "../../agents/agent-ui";
+import { PageHeader } from "../../../components/page-header";
+import { count } from "../../../lib/format";
+import { money, time } from "../../agents/activity-format";
+import { eventsToBlocks } from "../../../lib/thread-reducer";
+import { ThreadPane } from "../../thread/thread-pane";
+import { captureEarlierAnchor, type EarlierAnchor, useScrollPin } from "../../thread/hooks/use-scroll-pin";
 
-import { PreviewPane } from "../../../client/src/views/thread/preview/PreviewPane";
-import { PreviewProvider } from "../../../client/src/views/thread/preview/PreviewContext";
-import type { PreviewRef } from "../../../client/src/views/thread/route";
+import { PreviewPane } from "../../thread/preview/PreviewPane";
+import { PreviewProvider } from "../../thread/preview/PreviewContext";
+import type { PreviewRef } from "../../thread/route";
 
 const PERIODS: ActivityPeriod[] = ["24h", "7d", "30d"];
 /** How long typing pauses before the search moves the route. */
@@ -91,8 +87,11 @@ export function ActivityPage({
       {!embedded && (
         <PageHeader title="Activity" description="Inspect conversations, model calls, and tool activity." />
       )}
-      <section className="console-panel">
-        <div className="console-toolbar" aria-label="Activity filters">
+      <section className="min-w-0 rounded-xl border border-border bg-card">
+        <div
+          className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3 sm:px-5"
+          aria-label="Activity filters"
+        >
           <label className="flex min-w-0 items-center gap-2 rounded-md border px-3">
             <Search className="size-4 text-muted-foreground" />
             <input
@@ -214,7 +213,7 @@ export function ActivityPage({
     </div>
   );
 
-  return embedded ? content : <PageBody className="console-content">{content}</PageBody>;
+  return embedded ? content : <PageBody className="work-page-content py-6 sm:py-10">{content}</PageBody>;
 }
 
 export function ConversationPage({

@@ -3,11 +3,11 @@ import { parseServerFrame } from "@guild/wire/parse";
 import type { AdminAuthProviderRow, AdminSCIMTokenRow } from "@guild/wire/rest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import IdentitySection from "../../../controlcenter/src/settings/IdentitySection";
-import { applyAdminIdentity, resetAdminIdentity } from "../../../controlcenter/src/settings/identity-store";
-import TeamsSection from "../../../controlcenter/src/settings/TeamsSection";
-import UsersSection from "../../../controlcenter/src/settings/UsersSection";
-import type { AuthProvider, SCIMToken } from "../../../controlcenter/src/settings/identity-api";
+import IdentitySection from "./org/settings/IdentitySection";
+import { applyAdminIdentity, resetAdminIdentity } from "./org/settings/identity-store";
+import TeamsSection from "./org/settings/TeamsSection";
+import UsersSection from "./org/settings/UsersSection";
+import type { AuthProvider, SCIMToken } from "./org/settings/identity-api";
 import { routeMessage } from "../lib/socket-client";
 import { clearSettingsCaches } from "./settings/use-cached-api";
 

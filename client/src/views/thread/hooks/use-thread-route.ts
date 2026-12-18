@@ -2,14 +2,13 @@
 // single source of truth, and every navigation pushes history and route state
 // together.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { openExternal } from "../../../lib/open-external";
-import { HAS_ENGINE, HAS_SHELL, installState, installSurface, serverUrl } from "../../../lib/session";
+import { HAS_ENGINE } from "../../../lib/session";
 import {
   applyRoutePatch,
   canonicalRoute,
-  CONTROL_PREFIX,
-  isControlRoute,
-  withoutControlPrefix,
+  ORG_PREFIX,
+  isOrgRoute,
+  withoutOrgPrefix,
   chatRoutePath,
   parseChatRoute,
   previewQuery,
@@ -59,8 +58,8 @@ export function routePath(resolved: ChatRoute): string {
     query.set(key, value);
   }
   if (resolved.searchOpen) query.set("search", "1");
-  if (resolved.historyFilter && !isControlRoute(resolved)) query.set("history", resolved.historyFilter);
-  const surfacePath = isControlRoute(resolved) ? CONTROL_PREFIX + pathname : pathname;
+  if (resolved.historyFilter && !isOrgRoute(resolved)) query.set("history", resolved.historyFilter);
+  const surfacePath = isOrgRoute(resolved) ? ORG_PREFIX + pathname : pathname;
   return query.size === 0 ? surfacePath : `${surfacePath}?${query}`;
 }
 
@@ -100,25 +99,6 @@ export function useThreadRoute({ role }: { role: string }) {
   // stable, so callbacks built on it keep their identity across renders.
   const pushRoute = useCallback<PushRoute>((next, options) => {
     const resolved = applyRoutePatch(routeRef.current, next);
-    if (import.meta.env.MODE !== "control" && isControlRoute(resolved)) {
-      const path = routePath(resolved);
-      if (HAS_SHELL) {
-        if (!options?.replace) openExternal(serverUrl() + path);
-        return;
-      }
-      if (installState(installSurface()) === "installed") {
-        // Keep the handoff in the click gesture. Route normalization can
-        // show the explicit launch button when a management link lands here.
-        if (!options?.replace) openExternal(serverUrl() + path, { link: true });
-        return;
-      }
-      if (options?.replace) {
-        if (window.location.pathname + window.location.search !== path) window.location.replace(path);
-      } else {
-        window.location.assign(path);
-      }
-      return;
-    }
     commitRoute(window.history, `${window.location.pathname}${window.location.search}`, resolved, options);
     routeRef.current = resolved;
     setRoute(resolved);
@@ -129,10 +109,16 @@ export function useThreadRoute({ role }: { role: string }) {
   // on the non-canonical address again.
   useEffect(() => {
     const pathname = window.location.pathname;
-    const patch = canonicalRoute(route, { role, hasEngine: HAS_ENGINE, pathname: withoutControlPrefix(pathname) });
+    const patch = canonicalRoute(route, { role, hasEngine: HAS_ENGINE, pathname: withoutOrgPrefix(pathname) });
     if (patch !== null) {
       pushRoute(patch, { replace: true });
-    } else if (pathname.startsWith(CONTROL_PREFIX + "/") !== isControlRoute(route) || pathname === CONTROL_PREFIX) {
+    } else if (
+      pathname !== routePath(route).split("?")[0] &&
+      (pathname.startsWith(ORG_PREFIX + "/") ||
+        pathname === ORG_PREFIX ||
+        pathname.startsWith("/control") ||
+        isOrgRoute(route))
+    ) {
       pushRoute({}, { replace: true });
     }
   }, [route, role, pushRoute]);

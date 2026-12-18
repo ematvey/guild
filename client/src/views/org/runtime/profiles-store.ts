@@ -3,8 +3,8 @@
 // organization profiles change.
 
 import type { AdminProfileRow } from "@guild/wire/rest";
-import { registerSessionReset } from "../../../client/src/lib/session-reset";
-import { createStore } from "../../../client/src/lib/store";
+import { registerSessionReset } from "../../../lib/session-reset";
+import { createStore } from "../../../lib/store";
 import type { ProfileRow } from "./runtime-api";
 
 export interface AdminProfilesState {

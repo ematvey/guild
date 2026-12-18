@@ -1,5 +1,6 @@
-import type { PushRoute } from "../../client/src/views/thread/hooks/use-thread-route";
-import type { ChatRoute } from "../../client/src/views/thread/route";
+import type { PushRoute } from "../thread/hooks/use-thread-route";
+import type { ChatRoute } from "../thread/route";
+import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
 import { IntegrationsSection } from "./integrations/IntegrationsSection";
 import { LLMGatewaySection } from "./integrations/LLMGatewaySection";
 import { ProfilesSection } from "./runtime/ProfilesSection";
@@ -9,9 +10,9 @@ import UsageSection from "./settings/UsageSection";
 import UsersSection from "./settings/UsersSection";
 import WorkspaceSection from "./settings/WorkspaceSection";
 
-export const LEGACY_PROFILE_SECTIONS = new Set(["guild-agents", "kagent-registry", "managed-assistant", "harnesses"]);
+export { LEGACY_PROFILE_SECTIONS };
 
-export function ControlSettings({ route, pushRoute }: { route: ChatRoute; pushRoute: PushRoute }) {
+export function OrgSettings({ route, pushRoute }: { route: ChatRoute; pushRoute: PushRoute }) {
   const detail = route.settingsDetail;
   const onDetailChange = (settingsDetail: string | null) =>
     pushRoute({
@@ -23,9 +24,23 @@ export function ControlSettings({ route, pushRoute }: { route: ChatRoute; pushRo
     });
   const onOpenSection = (settingsSection: string, settingsDetail: string | null = null) =>
     pushRoute({ tab: "settings", settingsSection, settingsDetail });
+
+  if (route.settingsSection === "integrations") {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain" data-scrollable>
+        <IntegrationsSection
+          detail={detail}
+          onDetailChange={(settingsDetail) =>
+            pushRoute({ tab: "settings", settingsSection: "integrations", settingsDetail })
+          }
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-      <div className="console-content">
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background" data-scrollable>
+      <div className="work-page-content py-6 sm:py-10">
         <SettingsBody
           section={route.settingsSection}
           detail={detail}
@@ -38,6 +53,8 @@ export function ControlSettings({ route, pushRoute }: { route: ChatRoute; pushRo
     </div>
   );
 }
+
+export const ControlSettings = OrgSettings;
 
 function SettingsBody({
   section,

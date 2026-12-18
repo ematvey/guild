@@ -4,8 +4,8 @@
 // integration or shared-connection state changes.
 
 import type { AdminIntegrationRow } from "@guild/wire/rest";
-import { registerSessionReset } from "../../../client/src/lib/session-reset";
-import { createStore } from "../../../client/src/lib/store";
+import { registerSessionReset } from "../../../lib/session-reset";
+import { createStore } from "../../../lib/store";
 import type { IntegrationRow } from "./gateway-api";
 
 export interface AdminIntegrationsState {
