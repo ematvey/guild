@@ -50,9 +50,10 @@ Set `remoteImages` (`auto`, `click`, or `never`), `titleModel` (`url` and
 naming), `hostedFilesOrigin`, and `releaseRepository` as needed. Set
 `GUILD_APPROVAL_JUDGE_MODEL` in `secretName` to the Guild Gateway model alias
 for the hosted tool approval judge in `approve_for_me` mode. Set
-`telemetry.collector` to the OpenTelemetry Collector service name and
-`telemetry.captureContent` to control payload capture on both `guild` and
-`guild-worker`.
+`telemetry.collector` to the OpenTelemetry Collector service name.
+`telemetry.captureContent` defaults to `true` (passing `GUILD_TRACE_PAYLOADS=1`
+to both `guild` and `guild-worker`); set it to `false` to disable payload
+capture (`GUILD_TRACE_PAYLOADS=0`).
 
 Set `guild.replicas` (default `1`) to scale the Guild server horizontally with
 a `RollingUpdate` rollout strategy.
