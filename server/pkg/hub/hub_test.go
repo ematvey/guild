@@ -1,11 +1,15 @@
 package hub_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
@@ -25,6 +30,108 @@ import (
 	"guild.dev/server/pkg/testutil"
 	"guild.dev/server/pkg/threads"
 )
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestWebSocketLimitRejectsAndLogsSafely(t *testing.T) {
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	for i := 0; i < hub.MaxSocketsPerUser; i++ {
+		m := &hub.LiveMember{
+			ConnID: crypto.UUIDv7(),
+			UserID: user.ID,
+			OrgID:  user.OrgID,
+			Sink:   hub.NewSocketSink("work", nil),
+		}
+		m.SetUser(user)
+		require.True(t, liveHub.RegisterMember(m))
+	}
+
+	var logs syncLogBuffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	tickets := hub.NewTicketStore("test-secret", nil)
+	t.Cleanup(tickets.Close)
+
+	handler := hub.NewHandler(liveHub, tickets, nil, nil, logger)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux, nil)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws?ticket="
+
+	dial := func(ticket, extraQuery string) (*websocket.Conn, hub.ServerFrame) {
+		t.Helper()
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL+url.QueryEscape(ticket)+extraQuery, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
+		_, raw, err := conn.ReadMessage()
+		require.NoError(t, err)
+		var frame hub.ServerFrame
+		require.NoError(t, json.Unmarshal(raw, &frame))
+		return conn, frame
+	}
+
+	memberTicket := tickets.Mint(hub.TicketIdentity{
+		User:      user,
+		Surface:   "work",
+		ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	})
+	_, memberFrame := dial(memberTicket, "")
+	require.Equal(t, "error", memberFrame.Type)
+	require.Equal(t, "too many connections", memberFrame.Message)
+
+	logText := logs.String()
+	require.Contains(t, logText, "member websocket rejected: socket limit reached")
+	require.Contains(t, logText, "user_id="+user.ID)
+	require.Contains(t, logText, "org_id="+user.OrgID)
+	require.Contains(t, logText, "surface=work")
+	require.Contains(t, logText, "limit="+fmt.Sprint(hub.MaxSocketsPerUser))
+	require.NotContains(t, logText, user.Email)
+	require.NotContains(t, logText, memberTicket)
+	require.NotContains(t, logText, "gst_")
+	require.NotContains(t, logText, srv.URL)
+
+	machineTicket := tickets.Mint(hub.TicketIdentity{
+		User:      user,
+		Surface:   "work",
+		ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	})
+	_, machineFrame := dial(machineTicket, "&machine_id=machine-1&instance_id="+crypto.UUIDv7())
+	require.Equal(t, "error", machineFrame.Type)
+	require.Equal(t, "socket cap exceeded", machineFrame.Message)
+
+	logText = logs.String()
+	require.Contains(t, logText, "machine websocket rejected: socket limit reached")
+	require.Contains(t, logText, "machine_id=machine-1")
+	require.Contains(t, logText, "surface=work")
+	require.NotContains(t, logText, user.Email)
+	require.NotContains(t, logText, machineTicket)
+	require.NotContains(t, logText, "gst_")
+	require.NotContains(t, logText, srv.URL)
+}
 
 func fixturePath(t *testing.T, name string) string {
 	t.Helper()

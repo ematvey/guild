@@ -16,8 +16,10 @@ import (
 	"guild.dev/server/pkg/crypto"
 )
 
-// MaxSocketsPerUser caps simultaneous open WebSockets per Member.
-const MaxSocketsPerUser = 32
+// MaxSocketsPerUser caps simultaneous open WebSockets per Member. Concurrent
+// desktop restarts, reconnect storms, and multiple tabs can overlap sockets;
+// 128 admits those bursts while still bounding per-user fanout and memory.
+const MaxSocketsPerUser = 128
 
 const (
 	machinePresenceTTL             = 45 * time.Second

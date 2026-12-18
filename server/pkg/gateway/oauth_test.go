@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -52,6 +53,76 @@ func setupOAuthTestStore(t *testing.T) (*Store, string, string, []byte) {
 		t.Fatalf("insert user: %v", err)
 	}
 	return store, orgID, userID, masterKey
+}
+
+func TestStartOAuthDiscoveryFailureLogsSafeReason(t *testing.T) {
+	ctx := context.Background()
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL + "/different",
+				"authorization_servers": []string{srv.URL},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "bad-mcp",
+		Kind:    "custom",
+		Label:   "Bad MCP",
+		Mode:    "per_user_oauth",
+		URL:     srv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("upsert integration: %v", err)
+	}
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+	_, _, err := mgr.StartOAuth(ctx, orgID, userID, "bad-mcp", "https://guild.example.com", "/connections")
+	if err == nil || !strings.Contains(err.Error(), "did not publish matching protected resource metadata") {
+		t.Fatalf("expected protected resource mismatch, got %v", err)
+	}
+
+	logText := logs.String()
+	for _, want := range []string{
+		"oauth metadata discovery failed",
+		"integration=bad-mcp",
+		"reason=protected_resource_mismatch",
+		"org_id=" + orgID,
+		"user_id=" + userID,
+	} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("log missing %q: %s", want, logText)
+		}
+	}
+	for _, leak := range []string{srv.URL, "alice@example.com", "test-state-secret"} {
+		if strings.Contains(logText, leak) {
+			t.Fatalf("log leaked %q: %s", leak, logText)
+		}
+	}
 }
 
 func assertNoSecretInState(t *testing.T, rawAuthURL, state, secret string) {

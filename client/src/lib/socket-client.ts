@@ -452,12 +452,16 @@ export function startSocket(
       current.onmessage = (event) => {
         if (socket !== current || stopped || typeof event.data !== "string") return;
         noteFrame();
-        failures = 0;
         try {
           // An unknown frame tag is a newer server, not a broken one: ignore
           // it and keep the connection.
           const message = parseServerFrame(event.data);
           if (message === null) return;
+          // Terminal rejections (e.g. "too many connections", "socket overloaded")
+          // send an error frame immediately before closing: keep the reconnect
+          // failure counter intact so redials back off exponentially instead of
+          // hammering the server every second.
+          if (message.type !== "error") failures = 0;
           if (message.type === "auth_required") {
             connecting = true;
             needsRefresh = true;

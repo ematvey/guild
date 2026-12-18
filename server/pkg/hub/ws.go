@@ -281,6 +281,15 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 
 	if machineID != "" {
 		if _, err := h.hub.RegisterMachine(member, machineID, instanceID); err != nil {
+			if errors.Is(err, ErrSocketCap) {
+				h.logger.Warn("machine websocket rejected: socket limit reached",
+					"user_id", member.UserID,
+					"org_id", member.OrgID,
+					"surface", identity.Surface,
+					"machine_id", machineID,
+					"limit", MaxSocketsPerUser,
+				)
+			}
 			_ = writeFrameNow(conn, ServerFrame{Type: "error", Message: err.Error()})
 			_ = conn.Close()
 			return
@@ -288,6 +297,12 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		defer h.hub.UnregisterMachine(machineID, member.ConnID)
 	} else {
 		if !h.hub.RegisterMember(member) {
+			h.logger.Warn("member websocket rejected: socket limit reached",
+				"user_id", member.UserID,
+				"org_id", member.OrgID,
+				"surface", identity.Surface,
+				"limit", MaxSocketsPerUser,
+			)
 			_ = writeFrameNow(conn, ServerFrame{Type: "error", Message: "too many connections"})
 			_ = conn.Close()
 			return

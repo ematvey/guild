@@ -17,7 +17,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with an HMAC-SHA256 signed single-use connect ticket (30 s TTL, atomically claimed from its issuing replica over Core NATS). At most 32 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
+| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with an HMAC-SHA256 signed single-use connect ticket (30 s TTL, atomically claimed from its issuing replica over Core NATS). At most 128 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
 | Frame | One tagged message on a socket | Every tag is declared in `protocol/socket.schema.json` with a fixture. Readers ignore unknown tags and fields | A typed contract across Go, Rust, and TypeScript |
 | Sync | The bracket in which a client asks for one Thread (or Activity view) and receives its authoritative view | `sync_begin` … `sync_done`. Holds back deferred frames until the bracket closes | A first view consistent with what follows it |
 | Shown Thread | The Thread a socket's latest `sync` named | Thread-view frames go only to sockets showing that Thread | A socket gets only what it displays |

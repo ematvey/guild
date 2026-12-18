@@ -700,9 +700,10 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /oauth/mcp/callback (no cookie): %v", err)
 	}
+	unauthBody, _ := io.ReadAll(unauthCB.Body)
 	unauthCB.Body.Close()
-	if loc := unauthCB.Header.Get("Location"); !strings.Contains(loc, "oauth_error=session_mismatch") {
-		t.Fatalf("expected session_mismatch redirect without cookie, got %q", loc)
+	if unauthCB.StatusCode != http.StatusBadRequest || unauthCB.Header.Get("Location") != "" || !strings.Contains(string(unauthBody), "session_mismatch") {
+		t.Fatalf("expected 400 session_mismatch completion page without cookie, got status=%d Location=%q body=%q", unauthCB.StatusCode, unauthCB.Header.Get("Location"), string(unauthBody))
 	}
 
 	// Complete OAuth via public pass-through GET /oauth/mcp/callback WITH the initiating browser's cookie.
@@ -712,12 +713,16 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /oauth/mcp/callback: %v", err)
 	}
+	cbBody, _ := io.ReadAll(cbResp.Body)
 	cbResp.Body.Close()
-	if cbResp.StatusCode != http.StatusFound {
-		t.Fatalf("expected 302 from /oauth/mcp/callback, got %d", cbResp.StatusCode)
+	if cbResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from /oauth/mcp/callback, got %d", cbResp.StatusCode)
 	}
-	if loc := cbResp.Header.Get("Location"); !strings.Contains(loc, "connected=gitlab") {
-		t.Fatalf("expected callback redirect to contain connected=gitlab, got %q", loc)
+	if loc := cbResp.Header.Get("Location"); loc != "" {
+		t.Fatalf("expected no redirect from /oauth/mcp/callback, got %q", loc)
+	}
+	if !strings.Contains(string(cbBody), "Connected gitlab") {
+		t.Fatalf("expected callback completion page to contain Connected gitlab, got %q", string(cbBody))
 	}
 
 	// Once connected, Personal wins Priority #1 over extended (200) & basic (100)!

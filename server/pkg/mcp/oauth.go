@@ -187,6 +187,52 @@ func DiscoverOAuth(ctx context.Context, rawURL string, client *Client, policy UR
 	return nil, errors.New("MCP authorization server did not publish OAuth metadata")
 }
 
+// OAuthDiscoveryReason returns a bounded label for a discovery error. The label
+// is safe for logs and never includes error text, URLs, or response content.
+func OAuthDiscoveryReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return "request_failed"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "matching protected resource metadata"):
+		return "protected_resource_mismatch"
+	case strings.Contains(msg, "did not publish authorization servers"):
+		return "missing_authorization_servers"
+	case strings.Contains(msg, "did not publish OAuth protected resource or authorization server metadata"):
+		return "missing_oauth_metadata"
+	case strings.Contains(msg, "MCP authorization server did not publish OAuth metadata"):
+		return "missing_authorization_server_metadata"
+	case strings.Contains(msg, "OAuth metadata issuer does not match"):
+		return "issuer_mismatch"
+	case strings.Contains(msg, "OAuth metadata is missing authorization or token endpoint"):
+		return "missing_authorization_endpoints"
+	case strings.Contains(msg, "does not advertise S256 PKCE"):
+		return "missing_pkce_s256"
+	case strings.Contains(msg, "invalid OAuth issuer"):
+		return "invalid_issuer"
+	case strings.Contains(msg, "MCP initialization returned HTTP"):
+		return "initialize_http_status"
+	case strings.Contains(msg, "url must") || strings.Contains(msg, "url host") ||
+		strings.Contains(msg, "MCP OAuth requires HTTPS") ||
+		strings.Contains(msg, "invalid MCP endpoint URL") ||
+		strings.Contains(msg, "private and loopback"):
+		return "invalid_url"
+	default:
+		return "other"
+	}
+}
+
 // protectedResourceMatches reports whether the server's advertised protected
 // resource identifies the requested MCP endpoint. It accepts the exact endpoint
 // URL and the origin of the endpoint, because some MCP servers publish an
