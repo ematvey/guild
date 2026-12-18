@@ -24,6 +24,7 @@ export type DesktopNotificationKind = "run_finished" | "run_blocked" | "test";
 export interface DesktopNotificationEvent {
   kind: DesktopNotificationKind;
   chatId?: string | null;
+  scope?: string | null;
   title?: string | null;
 }
 
@@ -279,6 +280,7 @@ export interface DesktopNotificationTransport {
     title: string;
     body: string;
     chatId: string | null;
+    scope: string | null;
     osNotification: boolean;
     attention: boolean;
     osSound: boolean;
@@ -331,6 +333,7 @@ export async function dispatchDesktopNotification(
       title,
       body,
       chatId: event.chatId ?? null,
+      scope: event.scope ?? null,
       osNotification: sendOs,
       attention: sendAttention,
       osSound: fallbackOsSound,
@@ -366,14 +369,20 @@ export async function sendTestDesktopNotification(options?: {
 }
 
 /** Subscribes to clicks on native OS notifications so the UI can jump straight
- *  to the notification's thread. */
-export function listenDesktopNotificationClick(onClick: (chatId: string | null) => void): () => void {
+ *  to the notification's thread when its originating workspace/account matches. */
+export function listenDesktopNotificationClick(
+  onClick: (chatId: string | null, scope: string | null) => void,
+): () => void {
   if (!HAS_SHELL) return () => {};
   let unlisten: (() => void) | null = null;
   let cancelled = false;
-  void listen<{ chat_id?: string | null }>(NOTIFICATION_CLICK_EVENT, (event) => {
-    const raw = event.payload?.chat_id;
-    onClick(typeof raw === "string" && raw.trim() !== "" ? raw : null);
+  void listen<{ chat_id?: string | null; scope?: string | null }>(NOTIFICATION_CLICK_EVENT, (event) => {
+    const rawChat = event.payload?.chat_id;
+    const rawScope = event.payload?.scope;
+    onClick(
+      typeof rawChat === "string" && rawChat.trim() !== "" ? rawChat : null,
+      typeof rawScope === "string" && rawScope.trim() !== "" ? rawScope : null,
+    );
   })
     .then((fn) => {
       if (cancelled) fn();

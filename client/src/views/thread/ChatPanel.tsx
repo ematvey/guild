@@ -228,6 +228,7 @@ export const ChatPanel = memo(function ChatPanel({
     thread,
     outgoing: { outgoingRef, observedUserIdsRef: composer.observedUserIdsRef, settleOutgoing: outgoing.settleOutgoing },
     recoverMissingChatRef,
+    notificationScope: `${apiUrl("")}\n${email}`,
   });
   // A thread open that outlives the first wait asks the socket for one more
   // sync (see use-thread-store's state wait).

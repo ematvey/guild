@@ -87,6 +87,7 @@ describe("NotificationsSection (desktop)", () => {
         title: "Guild notifications are on",
         body: "This is a test notification.",
         chatId: null,
+        scope: null,
         osNotification: true,
         attention: true,
         osSound: false,

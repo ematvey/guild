@@ -188,6 +188,7 @@ describe("dispatchDesktopNotification", () => {
       title: "Guild notifications are on",
       body: "This is a test notification.",
       chatId: null,
+      scope: null,
       osNotification: true,
       attention: true,
       osSound: false,
@@ -197,13 +198,14 @@ describe("dispatchDesktopNotification", () => {
   it("respects independent channel toggles and falls back to OS sound only when web audio could not play", async () => {
     const transport = makeTransport({ playSound: vi.fn(async () => false) });
     await dispatchDesktopNotification(
-      { kind: "run_blocked", chatId: "c2", title: "Approval" },
+      { kind: "run_blocked", chatId: "c2", scope: "https://a.example\nalice@example.com", title: "Approval" },
       { prefs: { osNotification: true, sound: true, taskbarPulse: false }, transport },
     );
     expect(transport.sendNative).toHaveBeenCalledWith({
       title: "Approval",
       body: "Waiting for your approval or answer.",
       chatId: "c2",
+      scope: "https://a.example\nalice@example.com",
       osNotification: true,
       attention: false,
       osSound: true,

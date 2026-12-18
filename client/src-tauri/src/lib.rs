@@ -54,8 +54,8 @@ pub type Deliver = Box<dyn Fn(Value) + Send + Sync>;
 pub const RPC_EVENT: &str = "engine-rpc";
 
 /// The Tauri event emitted to the main window when the user clicks a native
-/// desktop notification. Carries `{ "chat_id": string | null }` so the UI can
-/// navigate directly to the thread.
+/// desktop notification. Carries `{ "chat_id": string | null, "scope": string | null }`
+/// so the UI navigates only when the originating workspace/account is active.
 pub const NOTIFICATION_CLICK_EVENT: &str = "desktop-notification-click";
 
 const TRAY_ID: &str = "guild-tray";
@@ -671,11 +671,13 @@ pub mod commands {
     /// consistent chime independently; `os_sound` is a fallback only when web
     /// audio could not play.
     #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
     pub fn desktop_notify(
         app: AppHandle,
         title: String,
         body: String,
         chat_id: Option<String>,
+        scope: Option<String>,
         os_notification: bool,
         attention: bool,
         os_sound: bool,
@@ -689,6 +691,9 @@ pub mod commands {
             let mut builder = app.notification().builder().title(&clean_title).body(&body);
             if let Some(cid) = chat_id.as_deref().filter(|s| !s.is_empty()) {
                 builder = builder.extra("chat_id", cid);
+            }
+            if let Some(scope) = scope.as_deref().filter(|s| !s.is_empty()) {
+                builder = builder.extra("scope", scope);
             }
             if os_sound {
                 builder = builder.sound(default_os_notification_sound());
@@ -906,10 +911,15 @@ pub fn run() {
                         .and_then(|n| n.extra().get("chat_id"))
                         .and_then(|v| v.as_str())
                         .map(str::to_owned);
+                    let scope = performed
+                        .notification()
+                        .and_then(|n| n.extra().get("scope"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
                     let _ = click_handle.emit_to(
                         "main",
                         NOTIFICATION_CLICK_EVENT,
-                        serde_json::json!({ "chat_id": chat_id }),
+                        serde_json::json!({ "chat_id": chat_id, "scope": scope }),
                     );
                 });
             }

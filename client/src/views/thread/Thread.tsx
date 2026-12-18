@@ -207,10 +207,13 @@ function ThreadView(props: ThreadProps) {
   openChatRef.current = openChat;
   useEffect(() => {
     if (!HAS_SHELL) return;
-    return listenDesktopNotificationClick((chatId) => {
-      if (chatId) openChatRef.current(chatId);
+    const currentScope = `${apiUrl("")}\n${email}`;
+    return listenDesktopNotificationClick((chatId, scope) => {
+      if (!chatId) return;
+      if (scope !== null && scope !== currentScope) return;
+      openChatRef.current(chatId);
     });
-  }, []);
+  }, [email]);
   const newChat = useCallback(() => {
     pushRoute({
       chatId: null,

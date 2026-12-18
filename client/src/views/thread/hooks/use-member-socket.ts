@@ -63,12 +63,15 @@ export interface MemberSocketDeps {
   outgoing: OutgoingSettle;
   /** The open chat no longer exists server-side. */
   recoverMissingChatRef: RefObject<() => void>;
+  /** Workspace/account scope attached to native desktop notifications so a
+   *  click after switching workspaces never opens a foreign chat id. */
+  notificationScope?: string;
 }
 
 /** Writes the chat-list stores from socket frames; the open view's thread
  *  store and send path come in as `deps`. */
 export function useMemberSocket(deps: MemberSocketDeps) {
-  const { signOut, thread, outgoing, recoverMissingChatRef } = deps;
+  const { signOut, thread, outgoing, recoverMissingChatRef, notificationScope } = deps;
   const { store, retireSendPending, openChatIdRef, onThreadStateApplied, applyChatTree, cancelPending } = thread;
   const { outgoingRef, observedUserIdsRef, settleOutgoing } = outgoing;
   const socketRef = useRef<ReturnType<typeof startSocket> | null>(null);
@@ -94,7 +97,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   const notifyDesktop = (events: DesktopNotificationEvent[]) => {
     if (!HAS_SHELL || events.length === 0) return;
     for (const ev of events) {
-      void dispatchDesktopNotification(ev).catch(() => {});
+      void dispatchDesktopNotification(notificationScope ? { ...ev, scope: notificationScope } : ev).catch(() => {});
     }
   };
 
