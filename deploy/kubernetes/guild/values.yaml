@@ -17,7 +17,7 @@ titleModel: {}
 hostedFilesOrigin: ""
 telemetry:
   collector: ""
-  captureContent: false
+  captureContent: true
 # Direct Agent Substrate integration (ate-api-server SPIFFE mTLS, atenet-router gRPC, ate-idp-server ES256 JWKS).
 substrate:
   enabled: false

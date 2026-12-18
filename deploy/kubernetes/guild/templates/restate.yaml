@@ -174,7 +174,7 @@ spec:
               value: {{ printf "http://%s:4318/v1/traces" . | quote }}
             {{- end }}
             - name: GUILD_TRACE_PAYLOADS
-              value: {{ ternary "1" "0" .Values.telemetry.captureContent | quote }}
+              value: {{ ternary "1" "0" (ne .Values.telemetry.captureContent false) | quote }}
             {{- if .Values.substrate.enabled }}
             - name: GUILD_SANDBOX_IMAGE
               value: {{ .Values.substrate.sandboxImage | quote }}
