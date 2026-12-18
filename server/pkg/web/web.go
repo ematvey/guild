@@ -36,9 +36,11 @@ const cspHeader = "default-src 'self'; " +
 	"script-src 'self'; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: blob: http: https:; " +
+	"media-src 'self' data: blob: http: https:; " +
 	"font-src 'self' data:; " +
-	"connect-src 'self' ws: wss:; " +
-	"frame-src 'self' blob:; " +
+	"connect-src 'self' data: blob: http: https: ws: wss:; " +
+	"frame-src 'self' data: blob: http: https:; " +
+	"worker-src 'self' blob:; " +
 	"object-src 'none'; " +
 	"base-uri 'self'; " +
 	"form-action 'self'; " +

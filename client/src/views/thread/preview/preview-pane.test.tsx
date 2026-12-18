@@ -21,7 +21,7 @@ vi.mock("../../../lib/session", () => ({
   serverBase: () => "",
 }));
 
-import { PreviewPane } from "./PreviewPane";
+import { PreviewBody, PreviewPane } from "./PreviewPane";
 import { PREVIEW_WIDTH_KEY } from "../../../lib/preview";
 
 const ID = "018f2c4e-0000-7000-8000-000000000001";
@@ -129,5 +129,29 @@ describe("PreviewPane", () => {
     localStorage.setItem(PREVIEW_WIDTH_KEY, "700");
     const doc = new DOMParser().parseFromString(renderToStaticMarkup(<PreviewPane {...PROPS} full />), "text/html");
     expect(doc.querySelector('[title="Drag to resize · double-click to reset"]')).toBeNull();
+  });
+});
+
+describe("PreviewBody", () => {
+  const source = {
+    kind: "artifact" as const,
+    id: ID,
+    filename: "notes.md",
+    contentType: "text/markdown",
+    url: "blob:mock",
+    text: "# Notes\n\nBody",
+    link: null,
+    failed: false,
+  };
+
+  it("shows a markdown file from the decoded text without fetching the blob", () => {
+    const html = renderToStaticMarkup(<PreviewBody source={source} />);
+    expect(html).toContain("# Notes");
+    expect(html).not.toContain("Opening…");
+  });
+
+  it("reports an unreadable file instead of loading forever", () => {
+    const html = renderToStaticMarkup(<PreviewBody source={{ ...source, failed: true, url: null, text: null }} />);
+    expect(html).toContain("The file could not be read.");
   });
 });

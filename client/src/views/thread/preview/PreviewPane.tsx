@@ -3,7 +3,7 @@
 // sandboxed frame (a hostile page gets an opaque origin, not this app's),
 // PDFs in a frame, images as images, and text as text; anything else offers
 // the download. On a narrow screen the pane is a full-window overlay.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { Download, ExternalLink, FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { openExternal } from "../../../lib/open-external";
@@ -17,7 +17,7 @@ import {
 } from "../../../lib/titlebar";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
-import { previewViewOf, usePreviewSource, type PreviewMeta } from "./use-preview-source";
+import { previewViewOf, usePreviewSource, type PreviewMeta, type PreviewSource } from "./use-preview-source";
 
 export interface PreviewTab {
   ref: PreviewRef;
@@ -39,8 +39,7 @@ const sameRef = (a: PreviewRef | null, b: PreviewRef | null): boolean =>
   a !== null && b !== null && a.kind === b.kind && a.id === b.id;
 
 /** One file, rendered by kind. */
-function PreviewBody({ tab }: { tab: PreviewTab }) {
-  const source = usePreviewSource(tab.ref, tab.meta);
+export function PreviewBody({ source }: { source: PreviewSource | null }) {
   const view = useMemo(
     () => previewViewOf(source?.contentType ?? "", source?.filename ?? ""),
     [source?.contentType, source?.filename],
@@ -48,28 +47,10 @@ function PreviewBody({ tab }: { tab: PreviewTab }) {
   // Text and HTML are read into the pane rather than pointed at a URL: a
   // sandboxed frame has an opaque origin, and Chrome refuses to load a
   // `blob:` URL minted by this document into such a frame (it renders blank).
-  // `srcdoc` carries the bytes instead, and the sandbox still holds.
-  const [text, setText] = useState<string | null>(null);
-  const readsText = view === "text" || view === "html";
-
-  useEffect(() => {
-    if (!readsText || source === null || source.url === null) {
-      setText(null);
-      return;
-    }
-    let dead = false;
-    void fetch(source.url)
-      .then((res) => res.text())
-      .then((body) => {
-        if (!dead) setText(body.slice(0, 2_000_000));
-      })
-      .catch(() => {
-        if (!dead) setText(null);
-      });
-    return () => {
-      dead = true;
-    };
-  }, [readsText, source?.url]);
+  // `srcdoc` carries the bytes instead, and the sandbox still holds. The body
+  // is decoded from the blob itself, never fetched: the app's CSP allows no
+  // `blob:` in `connect-src`.
+  const text = source?.text ?? null;
 
   if (source === null) return <PaneNote text="Opening…" />;
   if (source.failed) return <PaneNote text="The file could not be read." />;
@@ -251,7 +232,7 @@ export function PreviewPane(props: PreviewPaneProps) {
       </div>
       {shown.length > 1 && <PreviewTabs tabs={shown} active={tab.ref} onSelect={onSelect} onClose={onClose} />}
       <div className="min-h-0 flex-1">
-        <PreviewBody tab={tab} />
+        <PreviewBody source={source} />
       </div>
     </div>
   );
