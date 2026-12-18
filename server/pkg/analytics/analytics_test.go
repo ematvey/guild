@@ -438,10 +438,28 @@ func TestActivityConversationsFromPGAndRetiredCoordinator(t *testing.T) {
 		t.Fatalf("expected detail owner avatar_url, got %+v", detail.Conversation.Owner)
 	}
 
-	// 3. Runs history API returns run + thread linkage.
+	// 3. Runs history API returns run + thread linkage (both /api/v1/runs/{id} and /api/v1/activity/runs/{id}).
 	rec = doReq(alice, http.MethodGet, "/api/v1/runs/"+runID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get run: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(alice, http.MethodGet, "/api/v1/activity/runs/"+runID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get activity run: %d %s", rec.Code, rec.Body.String())
+	}
+	var activityRunBody struct {
+		Run *struct {
+			ID string `json:"id"`
+		} `json:"run"`
+		Thread *struct {
+			ChatID string `json:"chat_id"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &activityRunBody); err != nil {
+		t.Fatalf("decode activity run: %v", err)
+	}
+	if activityRunBody.Run == nil || activityRunBody.Run.ID != runID || activityRunBody.Thread == nil || activityRunBody.Thread.ChatID != chatID {
+		t.Fatalf("unexpected activity run payload: %+v", activityRunBody)
 	}
 
 	// 4. Historical coordinator records remain readable (G10).

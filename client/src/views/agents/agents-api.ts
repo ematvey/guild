@@ -157,7 +157,7 @@ export async function listAgentRuns(id: string): Promise<AgentRun[]> {
 export async function getRun(runId: string): Promise<{ run: AgentRun; thread: RunThread | null }> {
   const body = await request<{ run: AgentRun; thread?: RunThread | null }>(
     "GET",
-    `/api/v1/runs/${encodeURIComponent(runId)}`,
+    `/api/v1/activity/runs/${encodeURIComponent(runId)}`,
   );
   return { run: body.run, thread: body.thread ?? null };
 }
