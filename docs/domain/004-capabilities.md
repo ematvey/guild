@@ -10,7 +10,7 @@ Capabilities cover hosted model routing, paired-Machine Project tools, Guild Act
 | Model route | An Org model alias in Guild Gateway | Referenced by a Profile (`model_route`, or inherited from the Org default route) | Selects the model for hosted Turns, Subagents, and Routines |
 | Usage event | Token counts and spend attributed to work | Recorded authoritatively in PostgreSQL by Guild Gateway per Org, Member, Team, and model and projected for Guild Usage & Activity reporting | Spend enforcement, usage, and Activity reporting |
 | Tool | One capability an Agent can call | Built-in runtime tools, paired-Machine Project tools, Guild Actor tools, Shared Connection MCP tools, or Member personal MCP tools | Everything an Agent does outside the model |
-| Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, tool ceilings (`read`/`write`/`admin`), optional per-tool overrides, IdP role authorization, an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus optional role gate; per-group onboarding prompts drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
+| Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, tool ceilings (`read`/`write`/`admin`), optional per-tool overrides, IdP role or Guild Team authorization, an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus optional role or team gate; per-group onboarding prompts drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL `read_stats`, and synced to paired Machines | Reusable procedures with provenance |
 | Generated UI | Interactive components in an `openui` fenced block | OpenUI fence grammar and component guidance inject automatically per Turn via `{{GUILD_INSTRUCTIONS}}` when enabled | Rich structured replies and interactive forms |
 | App | A published HTML view with named safe (`read`-class) live data functions | Owned by the Member the publishing Thread acts for; functions execute only safe read-only tools via Guild Gateway under viewer reach with no confirmations; displays per-Member readiness and owner per-Team access simulation | Live views of org data that outlast a Thread |
@@ -56,26 +56,26 @@ An Integration row (`kind`, instance `name` slug, admin `label`, default upstrea
 - **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection has:
   - Its own encrypted credentials
   - A tool ceiling (`read`, `write`, or `admin`) and optional per-tool overrides
-  - IdP role authorization (default `mcp:<slug>` for `default`, `mcp:<slug>:<name>` for named shared connections — always overridable per connection, plus an **"Everyone in org"** option)
+  - IdP role or Guild Team authorization (default `mcp:<slug>` for `default`, `mcp:<slug>:<name>` for named shared connections — always overridable per connection with explicit IdP roles or Guild Team names, plus an **"Everyone in org"** option)
   - An explicit **"Allow autonomous agents"** toggle (**off by default**), governing whether non-human (`bot`) Actors may use this connection
   - An optional collapsed upstream URL override
 - **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three authentication methods:
   1. **Automatic OAuth (DCR):** OAuth 2.1 Dynamic Client Registration + PKCE with no manual OAuth app registration required; dynamically registered client credentials are stored encrypted per integration and redirect URI in Guild Gateway and reused across members until invalidated or expired
   2. **OAuth App (Static):** Admin-configured Client ID/Secret + callback URL + PKCE
   3. **Personal API token / header:** Member-supplied personal token or header stored encrypted in Guild Gateway's isolated vault
-  - Plus an optional IDP role gate (default `mcp:<slug>:personal` or open to org, always overridable)
+  - Plus an optional IdP role or Guild Team gate (default `mcp:<slug>:personal` or open to org, always overridable)
 
 ### Two Identity Planes and Deterministic Priority Resolution
 
 Access control and onboarding prompts stay cleanly separated:
 
-- **IdP Roles → Access control:** Upstream IdP roles (synced at login and OIDC refresh for Guild Web; verified live from JWT for Direct `/mcp`) decide which Shared Connections and Member Auth an identity may use.
-- **Guild Groups (synced from the IdP) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally (driving the Work onboarding modal and live notification badge).
+- **IdP Roles & Guild Teams → Access control:** Upstream IdP roles (synced at login and OIDC refresh for Guild Web; verified live from JWT for Direct `/mcp`) and, when explicitly listed in `allowed_roles`, synced Guild Teams decide which Shared Connections and Member Auth a human Member may use; autonomous (`bot`) Actors match only IdP roles.
+- **Guild Groups (synced from IdP/SCIM) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally (driving the Work onboarding modal and live notification badge).
 
 For each tool call, Guild Gateway resolves the executing connection deterministically per tool (served from its immutable `atomic.Pointer` RAM config cache without querying PostgreSQL for config):
 
 1. **Personal wins when connected & permitted:** If the Member has a connected, permitted personal connection that allows the tool, it runs on `personal`.
-2. **Strongest allowed Shared Connection:** Otherwise, the highest-priority Shared Connection authorized by the Member's IdP roles that permits that tool runs it (`shared:<name>`).
+2. **Strongest allowed Shared Connection:** Otherwise, the highest-priority Shared Connection authorized by the Member's IdP roles or Guild Teams that permits that tool runs it (`shared:<name>`).
 3. **Graceful fallback vs reconnect error:** When a Member's personal connection is expired or errored, shared-covered tools gracefully fall back to the strongest allowed Shared Connection, while personal-only tools return an explicit reconnect error.
 4. **Autonomous (`bot`) Actors:** Receive only Shared Connections with **"Allow autonomous agents"** enabled (off by default) and never personal connections.
 5. **Audit attribution:** Every `integration.tool_called` audit record captures the executing connection (`personal` or `shared:<name>`).
@@ -85,7 +85,7 @@ For each tool call, Guild Gateway resolves the executing connection deterministi
 Control Center hosts the **Admin Integrations UI** backed by Guild Gateway:
 
 - Admins browse the catalog, create Integration containers, manage priority-ordered Shared Connections and optional Member Auth (Automatic OAuth DCR, Static OAuth App, or Personal API token/header), test connections, and inspect `integration.tool_called` audit logs (including executing connection `personal` or `shared:<name>`).
-- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, per-connection ceilings and overrides), set IdP role authorization per connection (or "Everyone in org"), and configure per-group personal-connection onboarding prompts.
+- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, per-connection ceilings and overrides), set IdP role or Guild Team authorization per connection (or "Everyone in org"), and configure per-group personal-connection onboarding prompts.
 - **Control Center Access Tester:** Each Integration includes an interactive Access Tester (by User or Team) showing synced IdP roles, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
 
 The slugs `catalog`, `connect`, and `sources` are reserved addresses of the Control Center Integrations page.

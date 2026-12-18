@@ -119,15 +119,93 @@ export function parseRolesInput(raw: string): string[] {
     .filter(Boolean);
 }
 
+export function hasTeamInRolesInput(raw: string, teamName: string): boolean {
+  const target = teamName.trim().toLowerCase();
+  if (!target) return false;
+  return parseRolesInput(raw).some((entry) => entry.toLowerCase() === target);
+}
+
+export function toggleTeamInRolesInput(raw: string, teamName: string): string {
+  const cleanTeam = teamName.trim();
+  if (!cleanTeam) return raw;
+  const target = cleanTeam.toLowerCase();
+  const entries = parseRolesInput(raw);
+  if (entries.some((entry) => entry.toLowerCase() === target)) {
+    return entries.filter((entry) => entry.toLowerCase() !== target).join(", ");
+  }
+  return [...entries, cleanTeam].join(", ");
+}
+
+export function AllowedRolesEditor({
+  defaultRole,
+  defaultRoleLabel,
+  value,
+  onChange,
+  teams,
+}: {
+  defaultRole: string;
+  defaultRoleLabel: string;
+  value: string;
+  onChange: (next: string) => void;
+  teams: OrgTeamRow[];
+}) {
+  return (
+    <div className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>Default identity provider role:</span>
+        <CopyableCode value={defaultRole} label={defaultRoleLabel} />
+      </div>
+      {teams.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">Guild teams</div>
+          <div className="flex flex-wrap gap-1.5">
+            {teams.map((t) => {
+              const selected = hasTeamInRolesInput(value, t.name);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onChange(toggleTeamInRolesInput(value, t.name))}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                    selected
+                      ? "border-foreground bg-foreground text-background"
+                      : "border-border bg-background text-foreground hover:bg-accent"
+                  }`}
+                >
+                  {selected ? <Check className="size-3" /> : <Plus className="size-3 text-muted-foreground" />}
+                  <span>{t.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <Field
+        label="Allowed roles or Guild teams (optional)"
+        hint="Comma-separated IdP roles or Guild team names. Leave empty to use the default IdP role above."
+      >
+        <Input
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={defaultRole}
+          className="font-mono text-xs"
+        />
+      </Field>
+    </div>
+  );
+}
+
 function audienceLabel(mode: AudienceMode): string {
   if (mode === "org") return "Everyone in org";
   if (mode === "admins") return "Admins only";
-  return "Identity provider roles";
+  return "Roles & Guild teams";
 }
 
 function SharedConnectionCard({
   slug,
   rolePrefix,
+  teams,
   conn,
   index,
   total,
@@ -137,6 +215,7 @@ function SharedConnectionCard({
 }: {
   slug: string;
   rolePrefix: string;
+  teams: OrgTeamRow[];
   conn: SharedConnectionRow;
   index: number;
   total: number;
@@ -309,14 +388,14 @@ function SharedConnectionCard({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Access (IDP authorization)">
+            <Field label="Access (roles & teams)">
               <Select value={audienceMode} onValueChange={(v) => setAudienceMode(v as AudienceMode)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="org">Everyone in org</SelectItem>
-                  <SelectItem value="roles">Identity provider roles</SelectItem>
+                  <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
                   <SelectItem value="admins">Admins only</SelectItem>
                 </SelectContent>
               </Select>
@@ -339,23 +418,13 @@ function SharedConnectionCard({
           </div>
 
           {audienceMode === "roles" && (
-            <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span>Default identity provider role:</span>
-                <CopyableCode value={defRole} label="default identity provider role" />
-              </div>
-              <Field
-                label="Role override (optional)"
-                hint="Comma-separated identity provider roles. Leave empty to use the default role above."
-              >
-                <Input
-                  value={rolesText}
-                  onChange={(e) => setRolesText(e.target.value)}
-                  placeholder={defRole}
-                  className="font-mono text-xs"
-                />
-              </Field>
-            </div>
+            <AllowedRolesEditor
+              defaultRole={defRole}
+              defaultRoleLabel="default identity provider role"
+              value={rolesText}
+              onChange={setRolesText}
+              teams={teams}
+            />
           )}
 
           <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
@@ -426,12 +495,14 @@ function SharedConnectionCard({
 function AddSharedConnectionForm({
   slug,
   rolePrefix,
+  teams,
   existingNames,
   onCancel,
   onCreated,
 }: {
   slug: string;
   rolePrefix: string;
+  teams: OrgTeamRow[];
   existingNames: string[];
   onCancel: () => void;
   onCreated: () => Promise<void>;
@@ -518,14 +589,14 @@ function AddSharedConnectionForm({
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Access (IDP authorization)">
+        <Field label="Access (roles & teams)">
           <Select value={audienceMode} onValueChange={(v) => setAudienceMode(v as AudienceMode)}>
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="org">Everyone in org</SelectItem>
-              <SelectItem value="roles">Identity provider roles</SelectItem>
+              <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
               <SelectItem value="admins">Admins only</SelectItem>
             </SelectContent>
           </Select>
@@ -544,23 +615,13 @@ function AddSharedConnectionForm({
       </div>
 
       {audienceMode === "roles" && (
-        <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Default identity provider role:</span>
-            <CopyableCode value={defRole} label="default identity provider role" />
-          </div>
-          <Field
-            label="Role override (optional)"
-            hint="Comma-separated identity provider roles. Leave empty to use the default role above."
-          >
-            <Input
-              value={rolesText}
-              onChange={(e) => setRolesText(e.target.value)}
-              placeholder={defRole}
-              className="font-mono text-xs"
-            />
-          </Field>
-        </div>
+        <AllowedRolesEditor
+          defaultRole={defRole}
+          defaultRoleLabel="default identity provider role"
+          value={rolesText}
+          onChange={setRolesText}
+          teams={teams}
+        />
       )}
 
       <div className="grid gap-3 rounded-md border border-border bg-background/60 p-3.5 sm:grid-cols-2">
@@ -939,7 +1000,7 @@ export function ConnectionsTab({
               Shared connections (priority order — highest wins)
             </h2>
             <p className="text-xs text-muted-foreground">
-              Org-managed credentials gated by identity provider roles. When a member qualifies for multiple shared
+              Org-managed credentials gated by IdP roles or Guild teams. When a member qualifies for multiple shared
               tiers, the highest-ranked connection is tried first.
             </p>
           </div>
@@ -954,6 +1015,7 @@ export function ConnectionsTab({
           <AddSharedConnectionForm
             slug={row.name}
             rolePrefix={rolePrefix}
+            teams={teams}
             existingNames={sharedConnections.map((c) => c.name)}
             onCancel={() => setAddingShared(false)}
             onCreated={async () => {
@@ -975,6 +1037,7 @@ export function ConnectionsTab({
                 key={conn.name}
                 slug={row.name}
                 rolePrefix={rolePrefix}
+                teams={teams}
                 conn={conn}
                 index={idx}
                 total={sharedConnections.length}
@@ -1202,7 +1265,7 @@ export function ConnectionsTab({
                   </Select>
                 </Field>
 
-                <Field label="Who can connect (IDP role gate)">
+                <Field label="Who can connect (roles & teams)">
                   <Select
                     value={maAudienceMode}
                     onValueChange={(v) => {
@@ -1215,7 +1278,7 @@ export function ConnectionsTab({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="org">Everyone in org</SelectItem>
-                      <SelectItem value="roles">Identity provider roles</SelectItem>
+                      <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
                       <SelectItem value="admins">Admins only</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1223,26 +1286,16 @@ export function ConnectionsTab({
               </div>
 
               {maAudienceMode === "roles" && (
-                <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>Default identity provider role:</span>
-                    <CopyableCode value={memberDefRole} label="default Member Auth role" />
-                  </div>
-                  <Field
-                    label="Role override (optional)"
-                    hint="Comma-separated identity provider roles. Leave empty to use the default role above."
-                  >
-                    <Input
-                      value={maRolesText}
-                      onChange={(e) => {
-                        setMemberDirty(true);
-                        setMaRolesText(e.target.value);
-                      }}
-                      placeholder={memberDefRole}
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                </div>
+                <AllowedRolesEditor
+                  defaultRole={memberDefRole}
+                  defaultRoleLabel="default Member Auth role"
+                  value={maRolesText}
+                  onChange={(next) => {
+                    setMemberDirty(true);
+                    setMaRolesText(next);
+                  }}
+                  teams={teams}
+                />
               )}
 
               {/* Required for team onboarding */}

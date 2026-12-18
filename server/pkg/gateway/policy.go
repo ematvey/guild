@@ -211,6 +211,26 @@ func hasAnyRole(callerRoles []string, required []string) (bool, string) {
 	return false, ""
 }
 
+func hasAnyTeam(callerTeams []string, required []string) (bool, string) {
+	if len(callerTeams) == 0 || len(required) == 0 {
+		return false, ""
+	}
+	have := make(map[string]struct{}, len(callerTeams))
+	for _, t := range callerTeams {
+		if clean := strings.ToLower(strings.TrimSpace(t)); clean != "" {
+			have[clean] = struct{}{}
+		}
+	}
+	for _, req := range required {
+		if clean := strings.TrimSpace(req); clean != "" {
+			if _, ok := have[strings.ToLower(clean)]; ok {
+				return true, clean
+			}
+		}
+	}
+	return false, ""
+}
+
 func legacyTeamGrantCeiling(it *IntegrationRow, teams []string) (bool, string) {
 	if it.AudienceMode != "team" || len(it.TeamGrants) == 0 {
 		return false, ""
@@ -319,20 +339,29 @@ func EvaluateSharedConnection(
 		}
 		return false, "", "restricted to org admins", false
 	default: // "roles"
+		explicitRoles := cleanStringSlice(conn.AllowedRoles)
 		effRoles := EffectiveSharedRoles(rolePrefix, it.Name, conn)
 		if ok, matched := hasAnyRole(caller.Roles, effRoles); ok {
 			return true, connCeiling, fmt.Sprintf("matched role %q", matched), false
 		}
-		// Backward-compatible fallback for legacy team_grants integrations with default connection.
-		if conn.Name == DefaultSharedConnName && len(conn.AllowedRoles) == 0 {
+		if len(explicitRoles) > 0 {
+			if ok, matched := hasAnyTeam(caller.Teams, explicitRoles); ok {
+				return true, connCeiling, fmt.Sprintf("matched team %q", matched), false
+			}
+		} else if conn.Name == DefaultSharedConnName {
+			// Backward-compatible fallback for legacy team_grants integrations with default connection.
 			if ok, teamCeiling := legacyTeamGrantCeiling(it, caller.Teams); ok {
 				return true, teamCeiling, "matched legacy team grant", false
 			}
 		}
-		if caller.Role == "admin" {
-			return true, "admin", fmt.Sprintf("org admin override (missing role %s)", strings.Join(effRoles, " or ")), true
+		reqKind := "role"
+		if len(explicitRoles) > 0 {
+			reqKind = "role or team"
 		}
-		return false, "", fmt.Sprintf("requires role %s", strings.Join(effRoles, " or ")), false
+		if caller.Role == "admin" {
+			return true, "admin", fmt.Sprintf("org admin override (missing %s %s)", reqKind, strings.Join(effRoles, " or ")), true
+		}
+		return false, "", fmt.Sprintf("requires %s %s", reqKind, strings.Join(effRoles, " or ")), false
 	}
 }
 
@@ -359,20 +388,29 @@ func EvaluateMemberAuth(
 		}
 		return false, "", "personal auth restricted to org admins", false
 	default: // "roles"
+		explicitRoles := cleanStringSlice(it.MemberAuth.AllowedRoles)
 		effRoles := EffectiveMemberRoles(rolePrefix, it.Name, &it.MemberAuth)
 		if ok, matched := hasAnyRole(caller.Roles, effRoles); ok {
 			return true, maCeiling, fmt.Sprintf("matched role %q", matched), false
 		}
-		// Backward-compatible fallback for legacy per_user_oauth integrations using team_grants.
-		if len(it.MemberAuth.AllowedRoles) == 0 {
+		if len(explicitRoles) > 0 {
+			if ok, matched := hasAnyTeam(caller.Teams, explicitRoles); ok {
+				return true, maCeiling, fmt.Sprintf("matched team %q", matched), false
+			}
+		} else {
+			// Backward-compatible fallback for legacy per_user_oauth integrations using team_grants.
 			if ok, teamCeiling := legacyTeamGrantCeiling(it, caller.Teams); ok {
 				return true, teamCeiling, "matched legacy team grant", false
 			}
 		}
-		if caller.Role == "admin" {
-			return true, "admin", fmt.Sprintf("org admin override (missing role %s)", strings.Join(effRoles, " or ")), true
+		reqKind := "role"
+		if len(explicitRoles) > 0 {
+			reqKind = "role or team"
 		}
-		return false, "", fmt.Sprintf("requires role %s", strings.Join(effRoles, " or ")), false
+		if caller.Role == "admin" {
+			return true, "admin", fmt.Sprintf("org admin override (missing %s %s)", reqKind, strings.Join(effRoles, " or ")), true
+		}
+		return false, "", fmt.Sprintf("requires %s %s", reqKind, strings.Join(effRoles, " or ")), false
 	}
 }
 

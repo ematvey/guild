@@ -33,7 +33,7 @@ import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { AccessTesterTab } from "./AccessTesterTab";
-import { CapabilityBadge, ConnectionsTab, CopyableCode, parseRolesInput } from "./ConnectionsTab";
+import { AllowedRolesEditor, CapabilityBadge, ConnectionsTab, CopyableCode, parseRolesInput } from "./ConnectionsTab";
 import { useAdminIntegrations } from "./integrations-store";
 import {
   defaultMemberRole,
@@ -1431,7 +1431,7 @@ function CreateIntegrationForm({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="org">Everyone in org</SelectItem>
-                      <SelectItem value="roles">Identity provider roles</SelectItem>
+                      <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
                       <SelectItem value="admins">Admins only</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1439,18 +1439,13 @@ function CreateIntegrationForm({
               </div>
 
               {maAudienceMode === "roles" && (
-                <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                    <span>Default role:</span>
-                    <CopyableCode value={defMemberRole} label="default Member Auth role" />
-                  </div>
-                  <Input
-                    value={maRolesText}
-                    onChange={(e) => setMaRolesText(e.target.value)}
-                    placeholder={`Optional override (${defMemberRole})`}
-                    className="font-mono text-xs"
-                  />
-                </div>
+                <AllowedRolesEditor
+                  defaultRole={defMemberRole}
+                  defaultRoleLabel="default Member Auth role"
+                  value={maRolesText}
+                  onChange={setMaRolesText}
+                  teams={teams}
+                />
               )}
 
               {teams.length > 0 && (
@@ -1513,7 +1508,7 @@ function CreateIntegrationForm({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="org">Everyone in org</SelectItem>
-                    <SelectItem value="roles">Identity provider roles</SelectItem>
+                    <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
                     <SelectItem value="admins">Admins only</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1521,18 +1516,13 @@ function CreateIntegrationForm({
             </div>
 
             {sharedAudience === "roles" && (
-              <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3 text-xs">
-                <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-                  <span>Default identity provider role:</span>
-                  <CopyableCode value={defSharedRole} label="default shared role" />
-                </div>
-                <Input
-                  value={sharedRolesText}
-                  onChange={(e) => setSharedRolesText(e.target.value)}
-                  placeholder={`Optional comma-separated override (${defSharedRole})`}
-                  className="font-mono text-xs"
-                />
-              </div>
+              <AllowedRolesEditor
+                defaultRole={defSharedRole}
+                defaultRoleLabel="default shared role"
+                value={sharedRolesText}
+                onChange={setSharedRolesText}
+                teams={teams}
+              />
             )}
 
             <label className="flex items-center gap-2 text-xs text-foreground">

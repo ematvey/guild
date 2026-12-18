@@ -1121,8 +1121,8 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		Enabled           bool                          `json:"enabled"`
 		Config            map[string]any                `json:"config"`
 		OAuthConfig       OAuthClientConfig             `json:"oauth_config"`
-		AudienceMode      string                        `json:"audience_mode"`
-		AudienceCeiling   string                        `json:"audience_ceiling"`
+		AudienceMode      *string                       `json:"audience_mode"`
+		AudienceCeiling   *string                       `json:"audience_ceiling"`
 		TeamGrants        map[string]TeamGrant          `json:"team_grants"`
 		ToolCuration      map[string]ToolCuration       `json:"tool_curation"`
 		Secrets           map[string]string             `json:"secrets"`
@@ -1133,23 +1133,38 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
 	}
+	var audienceMode string
+	var hasAudienceMode bool
+	if body.AudienceMode != nil {
+		audienceMode = *body.AudienceMode
+		hasAudienceMode = true
+	}
+	var audienceCeiling string
+	var hasAudienceCeiling bool
+	if body.AudienceCeiling != nil {
+		audienceCeiling = *body.AudienceCeiling
+		hasAudienceCeiling = true
+	}
 	row, err := s.store.UpsertIntegration(r.Context(), UpsertIntegrationInput{
-		OrgID:             c.OrgID,
-		Name:              slug,
-		Kind:              body.Kind,
-		Label:             body.Label,
-		Mode:              body.Mode,
-		URL:               body.URL,
-		Enabled:           body.Enabled,
-		Config:            body.Config,
-		OAuthConfig:       body.OAuthConfig,
-		AudienceMode:      body.AudienceMode,
-		AudienceCeiling:   body.AudienceCeiling,
-		TeamGrants:        body.TeamGrants,
-		ToolCuration:      body.ToolCuration,
-		Secrets:           body.Secrets,
-		MemberAuth:        body.MemberAuth,
-		SharedConnections: body.SharedConnections,
+		OrgID:              c.OrgID,
+		Name:               slug,
+		Kind:               body.Kind,
+		Label:              body.Label,
+		Mode:               body.Mode,
+		URL:                body.URL,
+		Enabled:            body.Enabled,
+		Config:             body.Config,
+		OAuthConfig:        body.OAuthConfig,
+		AudienceMode:       audienceMode,
+		HasAudienceMode:    hasAudienceMode,
+		AudienceCeiling:    audienceCeiling,
+		HasAudienceCeiling: hasAudienceCeiling,
+		TeamGrants:         body.TeamGrants,
+		HasTeamGrants:      body.TeamGrants != nil,
+		ToolCuration:       body.ToolCuration,
+		Secrets:            body.Secrets,
+		MemberAuth:         body.MemberAuth,
+		SharedConnections:  body.SharedConnections,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
