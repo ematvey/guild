@@ -178,6 +178,8 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.False(t, restrictedSettings.Policy.Allows("guild-machine", "project_read"))
 	require.False(t, restrictedSettings.Policy.Allows("guild-tools", "app_publish"))
 	require.False(t, restrictedSettings.Policy.Allows("guild-tools", "thread_history"))
+	require.False(t, restrictedSettings.Policy.Allows("guild-tools", "thread_search"))
+	require.False(t, restrictedSettings.Policy.Allows("guild-tools", "recent_threads"))
 	_, err = pool.Exec(ctx, `UPDATE subagent_runs SET status='completed' WHERE id=$1`, restrictedChild.SubagentID)
 	require.NoError(t, err)
 	target, err := store.ChildTarget(ctx, input, narrowed.SubagentID)

@@ -2050,6 +2050,29 @@ func TestBuildRoutineGuidanceAndPromptAssembly(t *testing.T) {
 	require.NotContains(t, fallback, "Invalid/Zone")
 }
 
+func TestApplyHistoryGuidanceRespectsPolicy(t *testing.T) {
+	// Enabled by default when history tools are permitted.
+	var enabled agentloop.PromptSections
+	applyHistoryGuidance(&enabled, agentloop.ToolPolicy{})
+	require.Equal(t, agentloop.DefaultHistoryGuidance, enabled.HistoryGuidance)
+
+	// Omitted (and cleared) when DisableHistoryTools is set directly or inherited.
+	disabled := agentloop.PromptSections{HistoryGuidance: "stale"}
+	applyHistoryGuidance(&disabled, agentloop.ToolPolicy{DisableHistoryTools: true})
+	require.Empty(t, disabled.HistoryGuidance)
+
+	inheritedDisabled := agentloop.PromptSections{}
+	applyHistoryGuidance(&inheritedDisabled, agentloop.ToolPolicy{
+		Inherited: []agentloop.ToolPolicy{{DisableHistoryTools: true}},
+	})
+	require.Empty(t, inheritedDisabled.HistoryGuidance)
+
+	// Omitted when tool policy mode is none.
+	var noneMode agentloop.PromptSections
+	applyHistoryGuidance(&noneMode, agentloop.ToolPolicy{Mode: "none"})
+	require.Empty(t, noneMode.HistoryGuidance)
+}
+
 type spyPushNotifier struct {
 	mu    sync.Mutex
 	calls []PostTurnInput

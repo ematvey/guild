@@ -54,6 +54,29 @@ the Harness and model route. Per-Turn Agent overrides are refused; configure the
 organization's default Thread Profile in Control Center. For retries, send the
 same `user_message_id` and request body.
 
+## Thread search
+
+`GET /api/v1/threads/search` searches the authenticated Member's non-deleted,
+non-internal Threads and message text with indexed PostgreSQL full-text search
+(English and Russian stemming plus exact-identifier tokenization) and Thread
+title matching:
+
+```bash
+curl "http://localhost:8080/api/v1/threads/search?q=PROJ-263&limit=15" \
+  -H "authorization: Bearer $TOKEN"
+```
+
+Optional query parameters: `limit` (default 15, max 30), `project_id` (UUID),
+`after` (RFC 3339), and `before` (RFC 3339). Responses return
+`{"hits": [...], "truncated": bool}` where each hit carries `chat_id`,
+`chat_title`, `seq`, `type`, `ts`, `snippet`, `archived`, and `project_id`.
+
+## Conversation recall
+
+Hosted conversation recall is pull-only via `guild-tools` (`recent_threads`,
+`thread_search`, and `thread_history` supporting `before_seq`, `after_seq`,
+`around_seq`, and `role`) when enabled on the Profile.
+
 ## Routines
 
 Routines are Member-owned recurring cron schedules managed under

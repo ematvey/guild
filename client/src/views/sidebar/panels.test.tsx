@@ -195,7 +195,8 @@ describe("panels", () => {
     expect(history).not.toContain('aria-label="Projects"');
     expect(projects).toContain("New project");
     expect(projects).toContain('aria-label="Projects"');
-    expect(search).toContain('aria-label="Search chats by title"');
+    expect(search).toContain('aria-label="Search chats and messages"');
+    expect(search).toContain('placeholder="Search chats and messages"');
   });
 
   it("omits workspace administration from Work settings", () => {

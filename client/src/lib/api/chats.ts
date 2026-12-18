@@ -4,7 +4,15 @@
 import { HAS_ENGINE } from "../session";
 import { clientId, machineId } from "../machine-rpc";
 import type { MessageAttachmentMeta } from "../thread-events";
-import type { Chat, ChatTree, SubagentNode, ThreadType, UpdateChatRequest } from "@guild/wire/rest";
+import type {
+  Chat,
+  ChatTree,
+  SubagentNode,
+  ThreadSearchHit,
+  ThreadSearchResponse,
+  ThreadType,
+  UpdateChatRequest,
+} from "@guild/wire/rest";
 import { ApiError, request, requestResponse } from "./request";
 
 const thread = (chatId: string) => `/api/v1/threads/${encodeURIComponent(chatId)}`;
@@ -39,6 +47,36 @@ export type { ChatTree };
 
 /** One node of the chat's thread subtree, with its latest run status. */
 export type ChatSubagentNode = SubagentNode;
+
+/** One full-text or title hit returned by `GET /api/v1/threads/search`. */
+export type { ThreadSearchHit, ThreadSearchResponse };
+
+export interface SearchThreadsOptions {
+  limit?: number;
+  projectId?: string;
+  after?: string;
+  before?: string;
+  signal?: AbortSignal;
+}
+
+/** Full-text and title search across the caller's non-deleted threads. */
+export async function searchThreads(query: string, opts: SearchThreadsOptions = {}): Promise<ThreadSearchResponse> {
+  const params = new URLSearchParams({ q: query });
+  if (opts.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts.projectId) params.set("project_id", opts.projectId);
+  if (opts.after) params.set("after", opts.after);
+  if (opts.before) params.set("before", opts.before);
+  const res = await request<ThreadSearchResponse>(
+    "GET",
+    `/api/v1/threads/search?${params.toString()}`,
+    undefined,
+    opts.signal ? { signal: opts.signal } : {},
+  );
+  return {
+    hits: res?.hits ?? [],
+    truncated: Boolean(res?.truncated),
+  };
+}
 
 /** The caller's active chats; null when the list cannot be read (distinct
  *  from a legitimately empty list). */

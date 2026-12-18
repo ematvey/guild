@@ -58,6 +58,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, requireUser func(http.Handl
 	// Threads CRUD
 	mux.Handle("POST /api/v1/threads", wrap(h.handleCreateThread))
 	mux.Handle("GET /api/v1/threads", wrap(h.handleListThreads))
+	mux.Handle("GET /api/v1/threads/search", wrap(h.handleSearchThreads))
 	mux.Handle("GET /api/v1/threads/{id}", wrap(h.handleGetThread))
 	mux.Handle("GET /api/v1/threads/{id}/events", wrap(h.handleThreadEvents))
 	mux.Handle("GET /api/v1/threads/{id}/context", wrap(h.handleThreadContext))
@@ -294,6 +295,60 @@ func (h *Handler) handleListThreads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"chats": rows})
+}
+
+func (h *Handler) handleSearchThreads(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeErr(w, ErrUnauthorized("authentication required"))
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	var opts SearchOptions
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			writeErr(w, ErrBadRequest("invalid limit"))
+			return
+		}
+		opts.Limit = v
+	}
+	if pid := strings.TrimSpace(r.URL.Query().Get("project_id")); pid != "" {
+		if !crypto.IsUUID(pid) {
+			writeErr(w, ErrBadRequest("invalid project_id"))
+			return
+		}
+		opts.ProjectID = pid
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
+		t, err := parseRFC3339(raw)
+		if err != nil {
+			writeErr(w, ErrBadRequest("invalid after timestamp; expected RFC3339"))
+			return
+		}
+		opts.After = &t
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("before")); raw != "" {
+		t, err := parseRFC3339(raw)
+		if err != nil {
+			writeErr(w, ErrBadRequest("invalid before timestamp; expected RFC3339"))
+			return
+		}
+		opts.Before = &t
+	}
+	res, err := h.store.ThreadSearch(r.Context(), user.OrgID, user.ID, "", q, opts)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func parseRFC3339(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, raw)
 }
 
 func (h *Handler) handleGetThread(w http.ResponseWriter, r *http.Request) {

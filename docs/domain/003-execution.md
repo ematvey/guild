@@ -127,8 +127,14 @@ survive process restarts.
 ## Memory and files
 
 The agent loop adds the Member’s installed Skill catalog and matching Skill
-instructions, OpenUI guidance when App tools are enabled, and the bound
-Project’s `AGENTS.md` to the system prompt. Thread attachments and uploaded artifacts live
+instructions, OpenUI guidance when App tools are enabled, static pull-only
+conversation history guidance when history tools are enabled, and the bound
+Project’s `AGENTS.md` to the system prompt. Past-conversation recall is
+pull-only through PostgreSQL-backed `guild-tools` (`recent_threads`,
+`thread_search` over indexed multilingual full-text search on
+message text and Thread titles, and `thread_history` with backward, forward,
+and centered sequence pagination), and is disabled uniformly when a Profile
+disables Guild history tools. Thread attachments and uploaded artifacts live
 in S3-compatible storage under Thread authorization. The worker copies Thread attachments into the sandbox workspace
 with `stage_attachment` and exports generated workspace files as downloadable
 Thread attachments with `upload_file`. Each attachment may contain up to 64 MiB.

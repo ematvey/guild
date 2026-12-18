@@ -82,7 +82,7 @@ func (p ToolPolicy) Allows(server, tool string) bool {
 	if p.DisableAppTools && server == "guild-tools" && strings.HasPrefix(tool, "app_") {
 		return false
 	}
-	if p.DisableHistoryTools && server == "guild-tools" && (tool == "thread_history" || tool == "thread_search") {
+	if p.DisableHistoryTools && server == "guild-tools" && (tool == "thread_history" || tool == "thread_search" || tool == "recent_threads") {
 		return false
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))

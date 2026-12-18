@@ -1140,3 +1140,21 @@ export interface ChatCompletionRequest {
   /** `queue` (default) or `stop_and_send`. */
   send_mode?: string;
 }
+
+/** One full-text or title hit returned by `GET /api/v1/threads/search`. */
+export interface ThreadSearchHit {
+  chat_id: string;
+  chat_title: string | null;
+  seq: number;
+  type: "user_message" | "assistant_message" | "title";
+  ts: string;
+  snippet: string;
+  archived: boolean;
+  project_id: string | null;
+}
+
+/** `GET /api/v1/threads/search` response. */
+export interface ThreadSearchResponse {
+  hits: ThreadSearchHit[];
+  truncated: boolean;
+}

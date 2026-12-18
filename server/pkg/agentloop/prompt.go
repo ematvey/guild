@@ -9,9 +9,14 @@ const guildInstructionsToken = "{{GUILD_INSTRUCTIONS}}"
 
 var extraBlankLines = regexp.MustCompile(`\r?\n[\t ]*\r?\n(?:[\t ]*\r?\n)+`)
 
+// DefaultHistoryGuidance is the static, prompt-cache-safe instruction injected
+// when Profile policy enables Guild conversation history tools.
+const DefaultHistoryGuidance = "Past conversations are not preloaded; recall them on demand with `recent_threads`, `thread_search`, and `thread_history`. Check them whenever the user references earlier chats, prior decisions, or recent work not in the current thread. Use `recent_threads` to orient on recent chats, `thread_search` to find specific topics or identifiers, and `thread_history` (with `around_seq` or `after_seq`) to read surrounding context."
+
 type PromptSections struct {
 	SkillsCatalog       string
 	OpenUIGuidance      string
+	HistoryGuidance     string
 	MachineInstructions string
 	SandboxGuidance     string
 	RoutineGuidance     string
@@ -23,6 +28,7 @@ func AssembleSystemPrompt(base string, sections PromptSections) string {
 	for _, section := range []string{
 		sections.SkillsCatalog,
 		sections.OpenUIGuidance,
+		sections.HistoryGuidance,
 		sections.MachineInstructions,
 		sections.SandboxGuidance,
 		sections.RoutineGuidance,

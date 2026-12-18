@@ -366,7 +366,8 @@ and the package handlers:
   `/api/v1/admin/approval-policy-prompt`, read-only Identity-Provider-synced
   `/api/v1/admin/{users,teams,teams/{id}/members}`.
 - Profiles: `GET /api/v1/profiles` (Work Profile picker filtered by role).
-- Threads and Turns: `POST|GET /api/v1/threads`, `GET|PATCH|DELETE /api/v1/threads/{id}`,
+- Threads and Turns: `POST|GET /api/v1/threads`, `GET /api/v1/threads/search`,
+  `GET|PATCH|DELETE /api/v1/threads/{id}`,
   `POST /api/v1/threads/{id}/turns`, `GET /api/v1/threads/{id}/events`,
   `/threads/{id}/{context,project,approval,read,agent,compact,stop,steer,subagents,archive,unarchive}`,
   `/threads/{id}/pending/{messageId}` (`DELETE` remove, `POST .../stop-and-send`),
@@ -487,9 +488,11 @@ reads record directly in PostgreSQL `skill_read_events` for `read_stats`.
 **SRS-42 — Agent instructions.**
 A Profile's `system_prompt` supplies base hosted instructions and carries the
 `{{GUILD_INSTRUCTIONS}}` placeholder. Guild supplies per-Turn dynamic
-instructions containing Generated UI guidance, Skills discovery and matched
-`SKILL.md` content, paired-Machine Project `AGENTS.md` (for a Project-bound
-Thread), sandbox workspace guidance, and routine delivery guidance. Profiles are
+instructions containing Generated UI guidance, static pull-only conversation
+history guidance (when the Profile enables Guild history tools `recent_threads`,
+`thread_search`, and `thread_history`), Skills discovery and matched `SKILL.md`
+content, paired-Machine Project `AGENTS.md` (for a Project-bound Thread),
+sandbox workspace guidance, and routine delivery guidance. Profiles are
 stateless and hold no workspace, `AGENTS.md`, or `MEMORY.md`.
 
 ## 12. MCP and tool governance
