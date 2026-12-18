@@ -51,6 +51,7 @@ DECLARE
   rec RECORD;
   tier RECORD;
   src_rank INTEGER;
+  tier_count INTEGER;
   tier_idx INTEGER;
   conn_name TEXT;
   conn_label TEXT;
@@ -199,6 +200,32 @@ BEGIN
         AND i.team_grants <> '{}'::jsonb
     LOOP
       src_rank := CASE rec.src_ceiling WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END;
+      SELECT count(DISTINCT eff_rank) INTO tier_count
+      FROM (
+        SELECT
+          CASE
+            WHEN rec.src_mode = 'admins' THEN
+              CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
+            ELSE
+              LEAST(
+                src_rank,
+                CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
+              )
+          END AS eff_rank
+        FROM jsonb_each(rec.team_grants) AS kv(k, v)
+      ) distinct_tiers;
+
+      -- Reserve contiguous priority slots [rec.priority .. rec.priority + tier_count - 1]
+      -- by shifting higher-priority connections up, so split tiers never drop below
+      -- lower-priority connections that previously lost to default.
+      IF tier_count > 1 THEN
+        UPDATE integration_connections
+        SET priority = priority + (tier_count - 1)
+        WHERE org_id = rec.org_id
+          AND integration_name = rec.integration_name
+          AND priority > rec.priority;
+      END IF;
+
       tier_idx := 0;
       FOR tier IN
         SELECT
@@ -223,9 +250,11 @@ BEGIN
         ORDER BY eff_rank DESC
       LOOP
         tier_idx := tier_idx + 1;
+        conn_priority := rec.priority + (tier_count - tier_idx);
         IF tier_idx = 1 THEN
           UPDATE integration_connections
           SET audience_mode = 'teams',
+              priority = conn_priority,
               ceiling = tier.eff_ceiling,
               allowed_teams = tier.teams,
               updated_at = now()
@@ -241,7 +270,6 @@ BEGIN
             WHEN btrim(rec.label) <> '' THEN rec.label || ' (' || initcap(tier.eff_ceiling) || ')'
             ELSE 'Legacy ' || initcap(tier.eff_ceiling)
           END;
-          conn_priority := rec.priority - (tier_idx - 1) * 10;
 
           INSERT INTO integration_connections (
             org_id, integration_name, name, label, priority, enabled,

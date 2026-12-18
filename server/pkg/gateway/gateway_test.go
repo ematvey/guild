@@ -1402,7 +1402,8 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 		VALUES
 		  ($1, 'legacy-shared', 'default', 'Default', 100, true, 'write', 'roles', '{}'),
 		  ($1, 'legacy-shared', 'named-extra', 'Named Extra', 200, true, 'admin', 'roles', '{}'),
-		  ($1, 'legacy-mixed', 'default', 'Default', 100, true, 'write', 'roles', '{}')
+		  ($1, 'legacy-mixed', 'default', 'Default', 100, true, 'write', 'roles', '{}'),
+		  ($1, 'legacy-mixed', 'fallback-org', 'Fallback Org', 99, true, 'read', 'org', '{}')
 	`, org.orgID); err != nil {
 		t.Fatalf("insert legacy connection: %v", err)
 	}
@@ -1451,8 +1452,8 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 	}
 
 	mx, err := store.CachedIntegration(ctx, org.orgID, "legacy-mixed")
-	if err != nil || mx == nil || len(mx.SharedConnections) != 2 {
-		t.Fatalf("expected legacy-mixed to split into 2 priority-ordered connections, got %+v err=%v", mx, err)
+	if err != nil || mx == nil || len(mx.SharedConnections) != 3 {
+		t.Fatalf("expected legacy-mixed to split into 2 priority-ordered connections above fallback-org, got %+v err=%v", mx, err)
 	}
 	if mx.SharedConnections[0].Name != "default" || mx.SharedConnections[0].Ceiling != "write" ||
 		mx.SharedConnections[0].AudienceMode != "teams" ||
@@ -1462,8 +1463,12 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 	if mx.SharedConnections[1].Name != "legacy_read" || mx.SharedConnections[1].Ceiling != "read" ||
 		mx.SharedConnections[1].AudienceMode != "teams" ||
 		mx.SharedConnections[1].Priority >= mx.SharedConnections[0].Priority ||
+		mx.SharedConnections[1].Priority <= mx.SharedConnections[2].Priority ||
 		len(mx.SharedConnections[1].AllowedTeams) != 1 || mx.SharedConnections[1].AllowedTeams[0] != "support" {
-		t.Fatalf("unexpected secondary mixed connection: %+v", mx.SharedConnections[1])
+		t.Fatalf("unexpected secondary mixed connection: %+v (fallback=%+v)", mx.SharedConnections[1], mx.SharedConnections[2])
+	}
+	if mx.SharedConnections[2].Name != "fallback-org" || mx.SharedConnections[2].Priority != 99 {
+		t.Fatalf("expected fallback-org to stay below legacy_read at priority 99, got %+v", mx.SharedConnections[2])
 	}
 	mxReadSec, _ := store.CachedSharedSecrets(ctx, org.orgID, "legacy-mixed", "legacy_read")
 	if mxReadSec["Authorization"] != "Bearer legacy-mixed" {
