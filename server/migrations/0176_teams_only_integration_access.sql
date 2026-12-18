@@ -54,6 +54,8 @@ DECLARE
   tier_count INTEGER;
   tier_idx INTEGER;
   conn_name TEXT;
+  base_conn_name TEXT;
+  conn_suffix INTEGER;
   conn_label TEXT;
   conn_priority INTEGER;
 BEGIN
@@ -181,12 +183,13 @@ BEGIN
       END LOOP;
     END LOOP;
 
-    -- Backfill existing default shared connection when allowed_teams is still empty, splitting mixed
+    -- Backfill existing default shared connection that used legacy team_grants fallback
+    -- (audience_mode = 'teams' normalized from 'roles' with empty allowed_teams), splitting mixed
     -- team_grants ceilings into separate priority-ordered connections so read-only teams stay restricted.
-    -- Named non-default shared connections never inherited legacy team_grants and are left untouched.
+    -- Named non-default connections and explicitly admin-only ('admins') connections are left untouched.
     FOR rec IN
       SELECT ic.org_id, ic.integration_name, ic.name AS src_name, ic.label, ic.priority,
-             ic.enabled, ic.url_override, ic.ceiling AS src_ceiling, ic.audience_mode AS src_mode,
+             ic.enabled, ic.url_override, ic.ceiling AS src_ceiling,
              ic.allow_autonomous, ic.tool_overrides, ic.config,
              ic.discovered_tools, ic.last_probe_status, ic.last_probe_error, ic.last_probed_at,
              i.team_grants
@@ -194,7 +197,7 @@ BEGIN
       JOIN integrations i
         ON i.org_id = ic.org_id AND i.name = ic.integration_name
       WHERE ic.name = 'default'
-        AND ic.audience_mode IN ('teams', 'admins')
+        AND ic.audience_mode = 'teams'
         AND cardinality(ic.allowed_teams) = 0
         AND i.audience_mode = 'team'
         AND i.team_grants <> '{}'::jsonb
@@ -203,15 +206,10 @@ BEGIN
       SELECT count(DISTINCT eff_rank) INTO tier_count
       FROM (
         SELECT
-          CASE
-            WHEN rec.src_mode = 'admins' THEN
-              CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
-            ELSE
-              LEAST(
-                src_rank,
-                CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
-              )
-          END AS eff_rank
+          LEAST(
+            src_rank,
+            CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
+          ) AS eff_rank
         FROM jsonb_each(rec.team_grants) AS kv(k, v)
       ) distinct_tiers;
 
@@ -235,15 +233,10 @@ BEGIN
         FROM (
           SELECT
             kv.k,
-            CASE
-              WHEN rec.src_mode = 'admins' THEN
-                CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
-              ELSE
-                LEAST(
-                  src_rank,
-                  CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
-                )
-            END AS eff_rank
+            LEAST(
+              src_rank,
+              CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
+            ) AS eff_rank
           FROM jsonb_each(rec.team_grants) AS kv(k, v)
         ) per_team
         GROUP BY eff_rank
@@ -262,10 +255,18 @@ BEGIN
             AND integration_name = rec.integration_name
             AND name = rec.src_name;
         ELSE
-          conn_name := CASE
-            WHEN rec.src_name = 'default' THEN 'legacy_' || tier.eff_ceiling
-            ELSE left(rec.src_name, 50) || '_legacy_' || tier.eff_ceiling
-          END;
+          base_conn_name := 'legacy_' || tier.eff_ceiling;
+          conn_name := base_conn_name;
+          conn_suffix := 1;
+          WHILE EXISTS (
+            SELECT 1 FROM integration_connections
+            WHERE org_id = rec.org_id
+              AND integration_name = rec.integration_name
+              AND name = conn_name
+          ) LOOP
+            conn_suffix := conn_suffix + 1;
+            conn_name := base_conn_name || '_' || conn_suffix;
+          END LOOP;
           conn_label := CASE
             WHEN btrim(rec.label) <> '' THEN rec.label || ' (' || initcap(tier.eff_ceiling) || ')'
             ELSE 'Legacy ' || initcap(tier.eff_ceiling)
@@ -283,8 +284,7 @@ BEGIN
             rec.allow_autonomous, rec.tool_overrides, rec.config,
             rec.discovered_tools, rec.last_probe_status, rec.last_probe_error, rec.last_probed_at,
             now()
-          )
-          ON CONFLICT (org_id, integration_name, name) DO NOTHING;
+          );
 
           INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc, masked, updated_at)
           SELECT org_id, integration, conn_name, name, secret_enc, masked, now()
