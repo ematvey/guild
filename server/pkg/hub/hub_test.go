@@ -2531,7 +2531,7 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 	adminUser := &auth.User{ID: adminID, OrgID: orgID, Email: "admin@example.com", Role: "admin"}
 
 	var currentAdminProfiles atomic.Value
-	currentAdminProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default","hooks_config":{"hooks":[{"event":"before_turn"}]}}]`))
+	currentAdminProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default","system_prompt":"Be concise."}]`))
 	var currentWorkProfiles atomic.Value
 	currentWorkProfiles.Store(json.RawMessage(`[{"id":"p1","slug":"default","label":"Default"}]`))
 
@@ -2588,7 +2588,7 @@ func TestFeedForwarderPushesAdminProfilesToControlOnlyOnSyncNotifyRoleAndReconne
 		t.Fatalf("SyncMember(work): %v", err)
 	}
 	got := drainAdminProfiles(controlSink)
-	if len(got) != 1 || !strings.Contains(got[0], `"hooks_config"`) {
+	if len(got) != 1 || !strings.Contains(got[0], `"system_prompt"`) {
 		t.Fatalf("expected initial admin_profiles frame on Control socket, got %v", got)
 	}
 	if gotWork := drainAdminProfiles(workSink); len(gotWork) != 0 {

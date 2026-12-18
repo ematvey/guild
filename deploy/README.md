@@ -33,8 +33,7 @@ client credentials, admin role (`guild-admin` by default), and group claim
    initializes the organization (`GUILD_ORG_NAME`) and grants Control Center
    access at `https://guild.example.com/control`.
 2. Configure upstream LLM model providers, routes, quotas, and organization
-   Integrations in Guild Gateway, and configure Harnesses, Profiles, and
-   lifecycle hooks in Control Center.
+   Integrations in Guild Gateway, and configure Profiles in Control Center.
 3. In Control Center, verify the organization's default Thread Profile and
    default Routine Profile.
 

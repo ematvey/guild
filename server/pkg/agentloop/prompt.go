@@ -15,7 +15,6 @@ type PromptSections struct {
 	MachineInstructions string
 	SandboxGuidance     string
 	RoutineGuidance     string
-	RecalledMemory      string
 	DeferredTools       string
 }
 
@@ -27,7 +26,6 @@ func AssembleSystemPrompt(base string, sections PromptSections) string {
 		sections.MachineInstructions,
 		sections.SandboxGuidance,
 		sections.RoutineGuidance,
-		sections.RecalledMemory,
 		sections.DeferredTools,
 	} {
 		if section = strings.TrimSpace(section); section != "" {

@@ -21,7 +21,6 @@ const sampleAdminProfile = (overrides: Partial<AdminProfileRow> = {}): AdminProf
   system_prompt: "",
   mcp_policy: { mode: "all_allowed" },
   egress_profile: {},
-  hooks_config: null,
   subagent_policy: { enabled: true },
   allowed_teams: [],
   available_in_work: true,
@@ -107,6 +106,7 @@ describe("Control Center Profile configuration", () => {
     render(<ProfilesSection detail="new" onDetailChange={onDetailChange} />);
 
     expect(screen.queryByText(/harness|sandbox image/i)).toBeNull();
+    expect(screen.queryByText(/lifecycle hooks/i)).toBeNull();
     fireEvent.change(screen.getByPlaceholderText("e.g. Default Assistant"), { target: { value: "Research" } });
     fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
 

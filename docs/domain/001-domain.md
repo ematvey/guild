@@ -12,7 +12,6 @@ flowchart LR
   M -->|OAuth connect & direct MCP| GG[Guild Gateway]
   T -->|models & curated tools| GG
   T -->|SandboxService gRPC| S[Substrate Sandbox Actor]
-  T -->|optional lifecycle hooks| H[Lifecycle Hook MCP]
   T --> PG[PostgreSQL]
   T -->|Thread events and Run| C[Clients]
 ```
@@ -27,9 +26,8 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | Member | One person in an Org, authenticated through an upstream Identity Provider (OIDC 1.0 or SAML 2.0) and optionally pre-provisioned via SCIM 2.0 | Role (`admin` or `member`) is synced read-only from the IdP's configured admin role (`guild-admin` by default). Pre-provisioned `scim` users carry profile attributes and `active` status and link seamlessly on first OIDC or SAML sign-in. Deactivating a member or revoking their credentials revokes all Guild sessions, keys, pairing tokens, and gateway access at once (see 002) | Every action and every token is attributed to someone |
 | Team | A group of Members synced read-only from SSO group claims (OIDC `groups` or SAML group attributes) or provisioned via SCIM 2.0 (`scim_managed`) | Membership is owned upstream and not edited locally in Guild: SCIM is authoritative for `scim_managed` teams (neither removed nor re-added by SSO token claims), while non-SCIM teams follow SSO claims on sign-in and token refresh. Used for Integration audiences, required personal connections, sharing grants, App access simulation, Skill ownership, and usage attribution | Sharing, tool provisioning, and usage reporting at a group level |
 | Sandbox | An on-demand Substrate Actor running `guild-sandboxd` (`SandboxService`) | Isolates hosted file and shell calls on a persistent `/data` volume with deny-by-default egress | Isolated hosted tool execution |
-| Profile | An org-scoped agent configuration binding a model route, prompt, tool policy, egress profile, hooks, subagent policy, and team restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_teams` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
+| Profile | An org-scoped agent configuration binding a model route, prompt, tool policy, egress profile, subagent policy, and team restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_teams` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
 | Agent | A named, shareable agent record with its own instructions, model, tools and access list | Stored in `agents` with `agent_access` grants; legacy Agent routes stay for older records and sharing, while hosted execution uses Profiles | Shared agent records and compatibility |
-| Lifecycle hook | An optional Profile-configured MCP hook invoked at Turn or session boundaries | Invoked at `on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`, or `on_session_end`, scoped by Org, Profile, and verified Member principal | Pluggable external context or compliance hooks |
 | Thread | One conversation for a Member | Binds to a Profile, an on-demand Substrate sandbox Actor when sandbox tools run, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
 | Thread event | One row of a Thread's append-only log in PostgreSQL, with a sequence number | Never edited. Read state, unread state, session restoration notices, confirmed compactions, and the client's view are all derived from it | The durable record clients render and resume from |
 | Input | A queued Member message for a Thread | Admitted once per message ID. Waiting inputs remain visible in FIFO order until admitted, removed, or dispatched via Stop and send | Stable reference for execution and queue control |
@@ -57,7 +55,6 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | Threads, Turn queue, Profiles, Actor bindings, Subagents, Routines, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) and Restate worker (`guild-worker`) |
 | Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & signed worker `/v1/*` and `/mcp` dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
 | Isolated sandbox Actors (`guild-sandboxd`), `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
-| Optional external lifecycle hooks | Profile-configured MCP endpoints invoked by Guild Runtime with verified Org/Member principal headers |
 
 ## Glossary
 
@@ -74,7 +71,6 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Sandbox | An isolated Substrate Actor serving `SandboxService` (`guild-sandboxd`) | `GUILD_SANDBOX_IMAGE` + `actor_bindings` |
 | Profile | An org-scoped agent execution configuration | `profiles` |
 | Generated UI | Interactive components an Agent writes into a reply as an `openui` block | `server/pkg/apps/openui.go` |
-| Lifecycle hook | A Profile-configured MCP tool invoked at Turn/session boundaries | `profiles.hooks_config` |
 | Thread | A conversation of a Member | `chats` |
 | Thread event | One row of a Thread's append-only log | `thread_events` |
 | Input | Queued Member message for a Thread | `turn_commands` |

@@ -96,10 +96,9 @@ type TurnInput struct {
 	Number        int                         `json:"number"`
 	Step          int                         `json:"step,omitempty"`
 	SubmitRequest
-	Messages     []agentloop.ModelMessage   `json:"messages"`
-	Occupancy    agentloop.ContextOccupancy `json:"occupancy"`
-	Sandbox      SandboxRef                 `json:"sandbox"`
-	StartSession bool                       `json:"start_session"`
+	Messages  []agentloop.ModelMessage   `json:"messages"`
+	Occupancy agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox   SandboxRef                 `json:"sandbox"`
 }
 
 type SandboxRef struct {
@@ -128,7 +127,6 @@ type ChatState struct {
 	Seen               []string                   `json:"seen"`
 	Sandbox            SandboxRef                 `json:"sandbox"`
 	ActivitySeq        string                     `json:"activity_seq"`
-	SessionEnded       bool                       `json:"session_ended,omitempty"`
 	HistoryStale       bool                       `json:"history_stale,omitempty"`
 	Deleted            bool                       `json:"deleted,omitempty"`
 }
@@ -281,20 +279,6 @@ type AttachmentMetadataStore interface {
 
 type ToolArtifactStore interface {
 	SpillToolOutput(context.Context, SubmitRequest, agentloop.ToolCall, string, string) (agentloop.AttachmentRef, error)
-}
-
-type HookStore interface {
-	Hooks(context.Context, SubmitRequest) (agentloop.HooksConfig, error)
-}
-
-type HookContext struct {
-	Principal    *runtime.PrincipalInfo
-	ProfileSlug  string
-	SubagentRole string
-}
-
-type HookContextStore interface {
-	HookContext(context.Context, SubmitRequest) (HookContext, error)
 }
 
 type SubagentFailureStore interface {
@@ -458,7 +442,6 @@ type Deps struct {
 	StopPublisher      StopPublisher
 	LLM                *agentloop.LLMClient
 	MCP                *agentloop.MCPBridge
-	Hooks              *agentloop.HookRunner
 	GatewayKey         string
 	ApprovalJudgeModel string
 	TitleModel         *config.TitleModelConfig

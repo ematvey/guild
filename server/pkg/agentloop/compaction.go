@@ -38,6 +38,14 @@ func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
 	return s[:cut], true
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
+}
+
 // BoundToolResultForHistory ensures any tool response appended to history fits
 // within maxToolResultHistoryBytes on a valid UTF-8 boundary with a clear
 // omission notice.
