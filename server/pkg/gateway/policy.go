@@ -12,6 +12,8 @@ const (
 	DefaultRolePrefix = "mcp:"
 	// MemberSecretScope is the integration_secrets.connection_name used for per-user OAuth client secrets.
 	MemberSecretScope = "__member__"
+	// MemberDCRSecretScope is the integration_secrets.connection_name used for cached dynamic OAuth client registrations.
+	MemberDCRSecretScope = "__member_dcr__"
 	// DefaultSharedConnName is the default named shared connection created for single-tier shared integrations.
 	DefaultSharedConnName = "default"
 )
@@ -23,7 +25,7 @@ func ValidateConnectionName(name string) error {
 	if !reConnectionName.MatchString(name) {
 		return fmt.Errorf("connection name %q must match %s", name, reConnectionName.String())
 	}
-	if name == "personal" || name == MemberSecretScope {
+	if name == "personal" || name == MemberSecretScope || name == MemberDCRSecretScope {
 		return fmt.Errorf("connection name %q is reserved", name)
 	}
 	return nil

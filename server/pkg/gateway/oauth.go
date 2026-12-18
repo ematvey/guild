@@ -393,20 +393,9 @@ func (m *OAuthManager) StartOAuth(
 		if regEndpoint == "" {
 			return "", "", errors.New("OAuth server does not advertise dynamic client registration; configure static client_id")
 		}
-		regResp, err := mcp.OAuthPostJSON(ctx, regEndpoint, map[string]any{
-			"client_name":                "Guild",
-			"redirect_uris":              []string{redirectURI},
-			"grant_types":                []string{"authorization_code", "refresh_token"},
-			"response_types":             []string{"code"},
-			"token_endpoint_auth_method": "none",
-		}, m.httpClient, m.policy)
+		clientID, dcrClientSecret, err = m.resolveOrRegisterDCRClient(ctx, orgID, it.Name, regEndpoint, redirectURI)
 		if err != nil {
-			return "", "", fmt.Errorf("OAuth dynamic client registration failed: %w", err)
-		}
-		clientID, _ = regResp["client_id"].(string)
-		dcrClientSecret, _ = regResp["client_secret"].(string)
-		if clientID == "" {
-			return "", "", errors.New("OAuth registration response missing client_id")
+			return "", "", err
 		}
 	}
 
@@ -482,6 +471,9 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 		return returnTo, st.IntegrationName, "", "", errors.New("session_mismatch")
 	}
 	if oauthErr != "" {
+		if !st.StaticClient && isInvalidDCRClientOAuthCode(oauthErr) {
+			_ = m.store.DeleteDCRClientByClientID(ctx, st.OrgID, st.IntegrationName, st.ClientID)
+		}
 		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", oauthErr, nil, nil)
 		return returnTo, st.IntegrationName, st.OrgID, st.UserID, fmt.Errorf("OAuth provider rejected authorization: %s", oauthErr)
 	}
@@ -530,6 +522,9 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 
 	tokResp, err := mcp.OAuthPostForm(ctx, st.TokenURL, form, m.httpClient, m.policy)
 	if err != nil {
+		if !st.StaticClient && isInvalidDCRClientError(err) {
+			_ = m.store.DeleteDCRClientByClientID(ctx, st.OrgID, st.IntegrationName, clientID)
+		}
 		_ = m.store.UpsertMemberConnection(ctx, st.OrgID, st.UserID, st.IntegrationName, "error", "", err.Error(), nil, nil)
 		return returnTo, st.IntegrationName, st.OrgID, st.UserID, fmt.Errorf("OAuth token exchange failed: %w", err)
 	}
@@ -765,7 +760,7 @@ func (m *OAuthManager) decodeMemberOAuthBundle(conn *MemberConnectionRow) (*Memb
 	return &bundle, nil
 }
 
-func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key string) (*pgxpool.Conn, func(), error) {
+func (m *OAuthManager) acquireAdvisoryLock(ctx context.Context, prefix, key string) (*pgxpool.Conn, func(), error) {
 	if m.store == nil || m.store.Pool() == nil {
 		return nil, func() {}, nil
 	}
@@ -773,7 +768,7 @@ func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key strin
 	if err != nil {
 		return nil, nil, err
 	}
-	lockKey := "guild-gateway-oauth-refresh:" + key
+	lockKey := prefix + key
 	if _, err := pgConn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 0))", lockKey); err != nil {
 		pgConn.Release()
 		return nil, nil, err
@@ -786,6 +781,85 @@ func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key strin
 		}
 		pgConn.Release()
 	}, nil
+}
+
+func (m *OAuthManager) acquireRefreshAdvisoryLock(ctx context.Context, key string) (*pgxpool.Conn, func(), error) {
+	return m.acquireAdvisoryLock(ctx, "guild-gateway-oauth-refresh:", key)
+}
+
+func dcrClientCacheKey(regEndpoint, redirectURI string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(regEndpoint) + "\x00" + strings.TrimSpace(redirectURI)))
+	return "dcr:" + hex.EncodeToString(sum[:])
+}
+
+func (m *OAuthManager) dcrClientValid(c *CachedDCRClient, regEndpoint, redirectURI string) bool {
+	if c == nil || strings.TrimSpace(c.ClientID) == "" {
+		return false
+	}
+	if c.RegistrationEndpoint != regEndpoint || c.RedirectURI != redirectURI {
+		return false
+	}
+	if c.ClientSecretExpiresAt > 0 && m.nowTime().Unix() >= c.ClientSecretExpiresAt-60 {
+		return false
+	}
+	return true
+}
+
+// resolveOrRegisterDCRClient returns a cached RFC 7591 dynamic client registration for
+// (org, integration, registration_endpoint, redirect_uri), registering once under a
+// per-key mutex and PostgreSQL advisory lock when no valid cached registration exists.
+func (m *OAuthManager) resolveOrRegisterDCRClient(
+	ctx context.Context,
+	orgID, integrationName, regEndpoint, redirectURI string,
+) (string, string, error) {
+	cacheKey := dcrClientCacheKey(regEndpoint, redirectURI)
+	lockKey := orgID + ":" + integrationName + ":" + cacheKey
+	mu := m.lockFor("dcr:" + lockKey)
+	mu.Lock()
+	defer mu.Unlock()
+
+	pgConn, unlockAdvisory, err := m.acquireAdvisoryLock(ctx, "guild-gateway-oauth-dcr:", lockKey)
+	if err != nil {
+		return "", "", fmt.Errorf("acquire OAuth DCR lock: %w", err)
+	}
+	defer unlockAdvisory()
+
+	if cached, gerr := m.store.GetDCRClientOnConn(ctx, pgConn, orgID, integrationName, cacheKey); gerr == nil && m.dcrClientValid(cached, regEndpoint, redirectURI) {
+		return cached.ClientID, cached.ClientSecret, nil
+	}
+
+	regResp, err := mcp.OAuthPostJSON(ctx, regEndpoint, map[string]any{
+		"client_name":                "Guild",
+		"redirect_uris":              []string{redirectURI},
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": "none",
+	}, m.httpClient, m.policy)
+	if err != nil {
+		return "", "", fmt.Errorf("OAuth dynamic client registration failed: %w", err)
+	}
+	clientID, _ := regResp["client_id"].(string)
+	clientSecret, _ := regResp["client_secret"].(string)
+	if strings.TrimSpace(clientID) == "" {
+		return "", "", errors.New("OAuth registration response missing client_id")
+	}
+	var secretExpiresAt int64
+	if expVal, ok := regResp["client_secret_expires_at"].(float64); ok && expVal > 0 {
+		secretExpiresAt = int64(expVal)
+	}
+	record := CachedDCRClient{
+		ClientID:              clientID,
+		ClientSecret:          clientSecret,
+		ClientSecretExpiresAt: secretExpiresAt,
+		RegistrationEndpoint:  regEndpoint,
+		RedirectURI:           redirectURI,
+	}
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelPersist()
+	if perr := m.store.PutDCRClientOnConn(persistCtx, pgConn, orgID, integrationName, cacheKey, record); perr != nil {
+		slog.Warn("failed to persist cached OAuth DCR client", "integration", integrationName, "err", perr)
+	}
+	return clientID, clientSecret, nil
 }
 
 func (m *OAuthManager) refreshMemberBundle(
@@ -883,6 +957,9 @@ func (m *OAuthManager) executeRefreshLocked(
 	}
 	tokResp, rerr := mcp.OAuthPostForm(refreshCtx, bundle.TokenURL, form, m.httpClient, m.policy)
 	if rerr != nil {
+		if isInvalidDCRClientError(rerr) {
+			_ = m.store.DeleteDCRClientByClientIDOnConn(refreshCtx, pgConn, orgID, integrationName, bundle.ClientID)
+		}
 		if isTerminalOAuthRefreshError(rerr) {
 			_, _ = m.store.UpdateMemberConnectionIfUnchangedOnConn(
 				refreshCtx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
@@ -1098,4 +1175,24 @@ func isTerminalOAuthRefreshError(err error) bool {
 	return httpErr.StatusCode == http.StatusBadRequest ||
 		httpErr.StatusCode == http.StatusUnauthorized ||
 		httpErr.StatusCode == http.StatusForbidden
+}
+
+func isInvalidDCRClientOAuthCode(code string) bool {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "invalid_client", "unauthorized_client":
+		return true
+	default:
+		return false
+	}
+}
+
+func isInvalidDCRClientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *mcp.OAuthHTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	return isInvalidDCRClientOAuthCode(httpErr.OAuthError)
 }

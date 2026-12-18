@@ -285,6 +285,9 @@ func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]Integrati
 			if secRows.Scan(&slug, &connName, &k) != nil {
 				continue
 			}
+			if connName == MemberDCRSecretScope {
+				continue
+			}
 			if connName == MemberSecretScope {
 				memberKeys[slug] = append(memberKeys[slug], k)
 				continue
@@ -392,6 +395,9 @@ func (s *Store) GetIntegration(ctx context.Context, orgID, name string) (*Integr
 		for secRows.Next() {
 			var cname, k string
 			if secRows.Scan(&cname, &k) != nil {
+				continue
+			}
+			if cname == MemberDCRSecretScope {
 				continue
 			}
 			if cname == MemberSecretScope {
@@ -1202,6 +1208,166 @@ func (s *Store) LoadConnectionSecrets(ctx context.Context, orgID, integrationNam
 		out[k] = plain
 	}
 	return out, rows.Err()
+}
+
+// CachedDCRClient holds a dynamically registered OAuth 2.0 client (RFC 7591) cached per
+// (org, integration, registration_endpoint, redirect_uri) in integration_secrets under MemberDCRSecretScope.
+type CachedDCRClient struct {
+	ClientID              string `json:"client_id"`
+	ClientSecret          string `json:"client_secret,omitempty"`
+	ClientSecretExpiresAt int64  `json:"client_secret_expires_at,omitempty"`
+	RegistrationEndpoint  string `json:"registration_endpoint"`
+	RedirectURI           string `json:"redirect_uri"`
+}
+
+// GetDCRClientOnConn reads and decrypts one cached DCR client registration.
+// Returns (nil, nil) when no cached registration exists or the stored payload cannot be decoded.
+func (s *Store) GetDCRClientOnConn(
+	ctx context.Context,
+	pgConn *pgxpool.Conn,
+	orgID, integrationName, cacheKey string,
+) (*CachedDCRClient, error) {
+	const q = `
+		SELECT secret_enc
+		FROM integration_secrets
+		WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3 AND name = $4
+	`
+	var row pgx.Row
+	if pgConn != nil {
+		row = pgConn.QueryRow(ctx, q, orgID, integrationName, MemberDCRSecretScope, cacheKey)
+	} else {
+		if s.pool == nil {
+			return nil, nil
+		}
+		row = s.pool.QueryRow(ctx, q, orgID, integrationName, MemberDCRSecretScope, cacheKey)
+	}
+	var enc string
+	if err := row.Scan(&enc); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	plain, err := crypto.DecryptSecret(s.masterKey, enc)
+	if err != nil {
+		return nil, nil
+	}
+	var client CachedDCRClient
+	if err := json.Unmarshal([]byte(plain), &client); err != nil || strings.TrimSpace(client.ClientID) == "" {
+		return nil, nil
+	}
+	return &client, nil
+}
+
+// PutDCRClientOnConn encrypts and persists one cached DCR client registration in integration_secrets.
+func (s *Store) PutDCRClientOnConn(
+	ctx context.Context,
+	pgConn *pgxpool.Conn,
+	orgID, integrationName, cacheKey string,
+	client CachedDCRClient,
+) error {
+	raw, err := json.Marshal(client)
+	if err != nil {
+		return err
+	}
+	enc, err := crypto.EncryptSecret(s.masterKey, string(raw))
+	if err != nil {
+		return err
+	}
+	const q = `
+		INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc, updated_at)
+		VALUES ($1::uuid, $2, $3, $4, $5, now())
+		ON CONFLICT (org_id, integration, connection_name, name) DO UPDATE SET
+			secret_enc = EXCLUDED.secret_enc,
+			updated_at = now()
+	`
+	if pgConn != nil {
+		_, err = pgConn.Exec(ctx, q, orgID, integrationName, MemberDCRSecretScope, cacheKey, enc)
+		return err
+	}
+	if s.pool == nil {
+		return nil
+	}
+	_, err = s.pool.Exec(ctx, q, orgID, integrationName, MemberDCRSecretScope, cacheKey, enc)
+	return err
+}
+
+// DeleteDCRClientByClientID removes cached DCR registration rows for (orgID, integrationName)
+// whose stored client_id matches clientID using compare-and-delete on secret_enc so a concurrent
+// replacement registration is never clobbered.
+func (s *Store) DeleteDCRClientByClientID(ctx context.Context, orgID, integrationName, clientID string) error {
+	return s.DeleteDCRClientByClientIDOnConn(ctx, nil, orgID, integrationName, clientID)
+}
+
+// DeleteDCRClientByClientIDOnConn is like DeleteDCRClientByClientID but runs on pgConn when non-nil.
+func (s *Store) DeleteDCRClientByClientIDOnConn(
+	ctx context.Context,
+	pgConn *pgxpool.Conn,
+	orgID, integrationName, clientID string,
+) error {
+	if strings.TrimSpace(clientID) == "" {
+		return nil
+	}
+	const selectQ = `
+		SELECT name, secret_enc
+		FROM integration_secrets
+		WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3
+	`
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if pgConn != nil {
+		rows, err = pgConn.Query(ctx, selectQ, orgID, integrationName, MemberDCRSecretScope)
+	} else {
+		if s.pool == nil {
+			return nil
+		}
+		rows, err = s.pool.Query(ctx, selectQ, orgID, integrationName, MemberDCRSecretScope)
+	}
+	if err != nil {
+		return err
+	}
+	type match struct {
+		key string
+		enc string
+	}
+	var toDelete []match
+	for rows.Next() {
+		var key, enc string
+		if err := rows.Scan(&key, &enc); err != nil {
+			rows.Close()
+			return err
+		}
+		plain, derr := crypto.DecryptSecret(s.masterKey, enc)
+		if derr != nil {
+			continue
+		}
+		var client CachedDCRClient
+		if json.Unmarshal([]byte(plain), &client) == nil && client.ClientID == clientID {
+			toDelete = append(toDelete, match{key: key, enc: enc})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	const deleteQ = `
+		DELETE FROM integration_secrets
+		WHERE org_id = $1::uuid AND integration = $2 AND connection_name = $3 AND name = $4 AND secret_enc = $5
+	`
+	for _, m := range toDelete {
+		if pgConn != nil {
+			_, err = pgConn.Exec(ctx, deleteQ, orgID, integrationName, MemberDCRSecretScope, m.key, m.enc)
+		} else {
+			_, err = s.pool.Exec(ctx, deleteQ, orgID, integrationName, MemberDCRSecretScope, m.key, m.enc)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LoadIntegrationSecrets decrypts stored secrets for the 'default' connection (and oauth_client_secret from '__member__').

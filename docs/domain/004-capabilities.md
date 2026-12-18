@@ -60,7 +60,7 @@ An Integration row (`kind`, instance `name` slug, admin `label`, default upstrea
   - An explicit **"Allow autonomous agents"** toggle (**off by default**), governing whether non-human (`bot`) Actors may use this connection
   - An optional collapsed upstream URL override
 - **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three authentication methods:
-  1. **Automatic OAuth (DCR):** OAuth 2.1 Dynamic Client Registration + PKCE with no manual OAuth app registration required
+  1. **Automatic OAuth (DCR):** OAuth 2.1 Dynamic Client Registration + PKCE with no manual OAuth app registration required; dynamically registered client credentials are stored encrypted per integration and redirect URI in Guild Gateway and reused across members until invalidated or expired
   2. **OAuth App (Static):** Admin-configured Client ID/Secret + callback URL + PKCE
   3. **Personal API token / header:** Member-supplied personal token or header stored encrypted in Guild Gateway's isolated vault
   - Plus an optional IDP role gate (default `mcp:<slug>:personal` or open to org, always overridable)
