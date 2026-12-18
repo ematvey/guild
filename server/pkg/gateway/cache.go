@@ -238,6 +238,9 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		if err := sRows.Scan(&orgID, &slug, &connName, &key, &enc); err != nil {
 			return err
 		}
+		if connName == MemberDCRSecretScope {
+			continue
+		}
 		plain, derr := crypto.DecryptSecret(s.masterKey, enc)
 		if derr != nil {
 			slog.Warn("failed to decrypt integration secret during cache refresh", "integration", slug, "connection", connName, "key", key, "err", derr)
