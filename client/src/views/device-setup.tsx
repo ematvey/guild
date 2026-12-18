@@ -129,53 +129,6 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
             </div>
           </section>
 
-          {os === "mac" && (
-            <div className="space-y-3 rounded-lg border border-border bg-muted/60 p-3 text-base text-foreground">
-              <h2 className="font-semibold">First install on macOS</h2>
-              <ol className="list-decimal space-y-2 pl-5 text-muted-foreground">
-                <li>
-                  <span className="font-medium text-foreground">Download the right version.</span> Click the Apple menu
-                  in the top-left corner, then About This Mac. If the chip says Apple M1 or newer, download Apple
-                  Silicon. If it says Intel, download Intel.
-                </li>
-                <li>
-                  <span className="font-medium text-foreground">Move Guild to Applications.</span> Open Downloads and
-                  double-click the Guild .dmg file. Drag Guild into the Applications folder. Close the window.
-                </li>
-                <li>
-                  <span className="font-medium text-foreground">Open Terminal.</span> Press Command and Space at the
-                  same time. Type Terminal and press Enter.
-                </li>
-                <li>
-                  <span className="font-medium text-foreground">Remove the macOS block.</span> Copy the command below
-                  and paste it into Terminal. Press Enter. Close Terminal.
-                </li>
-                <li>
-                  <span className="font-medium text-foreground">Open Guild.</span> Open the Applications folder and
-                  double-click Guild.
-                </li>
-              </ol>
-              <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md bg-background px-2 py-1 font-mono text-base">
-                  xattr -dr com.apple.quarantine /Applications/Guild.app
-                </code>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText("xattr -dr com.apple.quarantine /Applications/Guild.app");
-                    flashCmdCopied();
-                  }}
-                >
-                  <Copy /> {cmdCopied ? "Copied" : "Copy"}
-                </Button>
-              </div>
-              <p className="text-muted-foreground">
-                You only need these steps once. In-app updates install without this command.
-              </p>
-            </div>
-          )}
-
           <section className="space-y-2 rounded-xl border border-border bg-card p-3 sm:p-4">
             <h2 className="text-sm font-semibold">Pair with your account</h2>
             {pairCode ? (
@@ -205,6 +158,55 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
               </Button>
             )}
           </section>
+
+          {os === "mac" && (
+            <div className="space-y-3 rounded-lg border border-primary/50 bg-primary/10 p-3 text-base text-foreground ring-1 ring-primary/20">
+              <h2 className="flex items-center gap-1.5 font-semibold text-primary">
+                <Download className="size-4" /> First install on macOS
+              </h2>
+              <ol className="list-decimal space-y-2 pl-5 text-muted-foreground">
+                <li>
+                  <span className="font-medium text-foreground">Download the right version.</span> Click the Apple menu
+                  in the top-left corner, then About This Mac. If the chip says Apple M1 or newer, download Apple
+                  Silicon. If it says Intel, download Intel.
+                </li>
+                <li>
+                  <span className="font-medium text-foreground">Move Guild to Applications.</span> Open Downloads and
+                  double-click the Guild .dmg file. Drag Guild into the Applications folder. Close the window.
+                </li>
+                <li>
+                  <span className="font-medium text-foreground">Open Terminal.</span> Press Command and Space at the
+                  same time. Type Terminal and press Enter.
+                </li>
+                <li>
+                  <span className="font-medium text-foreground">Remove the macOS block.</span> Copy the command below
+                  and paste it into Terminal. Press Enter. Close Terminal.
+                </li>
+                <li>
+                  <span className="font-medium text-foreground">Open Guild.</span> Open the Applications folder and
+                  double-click Guild.
+                </li>
+              </ol>
+              <div className="flex items-center gap-2">
+                <code className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-background px-2 py-1 font-mono text-base">
+                  xattr -dr com.apple.quarantine /Applications/Guild.app
+                </code>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText("xattr -dr com.apple.quarantine /Applications/Guild.app");
+                    flashCmdCopied();
+                  }}
+                >
+                  <Copy /> {cmdCopied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <p className="text-foreground/75">
+                You only need these steps once. In-app updates install without this command.
+              </p>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>
