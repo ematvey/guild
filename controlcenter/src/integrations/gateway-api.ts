@@ -6,7 +6,7 @@
 import { request } from "../../../client/src/lib/api/request";
 
 export type ToolCeiling = "read" | "write" | "admin";
-export type AudienceMode = "org" | "roles" | "admins";
+export type AudienceMode = "org" | "teams" | "admins";
 export type MemberAuthMethod = "oauth_dcr" | "oauth_static" | "personal_token";
 export type IntegrationMode = "shared" | "per_user_oauth" | "both";
 
@@ -31,11 +31,6 @@ export interface CatalogEntry {
   tool_preview?: CatalogToolPreview[];
   source: string;
   icon_url?: string;
-}
-
-export interface TeamGrant {
-  ceiling: "read" | "write";
-  required?: boolean;
 }
 
 export interface ToolCuration {
@@ -66,8 +61,7 @@ export interface SharedConnectionRow {
   url_override?: string;
   ceiling: ToolCeiling;
   audience_mode: AudienceMode;
-  allowed_roles: string[];
-  effective_roles: string[];
+  allowed_teams: string[];
   allow_autonomous: boolean;
   tool_overrides: Record<string, boolean>;
   config: Record<string, unknown>;
@@ -83,7 +77,7 @@ export interface UpsertSharedConnectionBody {
   url_override?: string;
   ceiling: ToolCeiling;
   audience_mode: AudienceMode;
-  allowed_roles: string[];
+  allowed_teams: string[];
   allow_autonomous: boolean;
   tool_overrides?: Record<string, boolean>;
   config?: Record<string, unknown>;
@@ -96,8 +90,7 @@ export interface MemberAuthConfig {
   url_override?: string;
   ceiling: ToolCeiling;
   audience_mode: AudienceMode;
-  allowed_roles: string[];
-  effective_roles: string[];
+  allowed_teams: string[];
   oauth_config: OAuthClientConfig;
   token_header?: string;
   token_prefix?: string;
@@ -111,7 +104,7 @@ export interface MemberAuthInput {
   url_override?: string;
   ceiling: ToolCeiling;
   audience_mode: AudienceMode;
-  allowed_roles: string[];
+  allowed_teams: string[];
   oauth_config?: OAuthClientConfig;
   token_header?: string;
   token_prefix?: string;
@@ -132,9 +125,6 @@ export interface IntegrationRow {
   auth_summary?: string;
   config: Record<string, unknown>;
   oauth_config?: OAuthClientConfig;
-  audience_mode?: "admins" | "org" | "team";
-  audience_ceiling?: "read" | "write";
-  team_grants?: Record<string, TeamGrant>;
   tool_curation: Record<string, ToolCuration>;
   discovered_tools: DiscoveredTool[];
   secret_keys?: string[];
@@ -154,9 +144,6 @@ export interface UpsertIntegrationBody {
   mode?: IntegrationMode;
   config?: Record<string, unknown>;
   oauth_config?: OAuthClientConfig;
-  audience_mode?: "admins" | "org" | "team";
-  audience_ceiling?: "read" | "write";
-  team_grants?: Record<string, TeamGrant>;
   tool_curation?: Record<string, ToolCuration>;
   member_auth?: MemberAuthInput;
   shared_connections?: UpsertSharedConnectionBody[];
@@ -180,7 +167,6 @@ export interface AccessMatrixEntry {
   avatar_url?: string;
   role: string;
   teams: string[];
-  oidc_roles?: string[];
   missing_required: string[];
   tools: AccessibleTool[];
 }
@@ -192,7 +178,6 @@ export interface AccessTestUser {
   avatar_url?: string;
   role: string;
   teams: string[];
-  oidc_roles: string[];
 }
 
 export interface AccessTestTeam {
@@ -203,7 +188,6 @@ export interface AccessTestTeam {
 
 export interface AccessTestDirectoryResponse {
   integration: string;
-  role_prefix: string;
   users: AccessTestUser[];
   teams: AccessTestTeam[];
 }
@@ -216,7 +200,7 @@ export interface AccessTestConnection {
   enabled: boolean;
   ceiling: ToolCeiling;
   audience_mode: AudienceMode;
-  effective_roles: string[];
+  allowed_teams: string[];
   allow_autonomous?: boolean;
   qualified: boolean;
   admin_override?: boolean;
@@ -245,12 +229,9 @@ export interface AccessTestMemberSummary {
 
 export interface AccessTestEvalResponse {
   integration: string;
-  role_prefix: string;
   subject_type: "user" | "team";
   user?: AccessTestUser;
   team?: AccessTestTeam;
-  roles: string[];
-  common_roles?: string[];
   teams: string[];
   onboarding_required: boolean;
   onboarding_required_teams?: string[];
@@ -349,22 +330,6 @@ export interface OrgTeamRow {
 }
 
 const BASE = "/api/v1/gateway";
-
-export function normalizeRolePrefix(rolePrefix?: string): string {
-  const trimmed = (rolePrefix ?? "").trim();
-  return trimmed || "mcp:";
-}
-
-export function defaultSharedRole(rolePrefix: string, slug: string, connName: string): string {
-  const prefix = normalizeRolePrefix(rolePrefix);
-  const cleanConn = connName.trim();
-  if (!cleanConn || cleanConn === "default") return `${prefix}${slug}`;
-  return `${prefix}${slug}:${cleanConn}`;
-}
-
-export function defaultMemberRole(rolePrefix: string, slug: string): string {
-  return `${normalizeRolePrefix(rolePrefix)}${slug}:personal`;
-}
 
 export const ALL_MEMBER_AUTH_METHODS: readonly MemberAuthMethod[] = ["oauth_dcr", "oauth_static", "personal_token"];
 
@@ -489,7 +454,7 @@ export function toMemberAuthInput(ma?: MemberAuthConfig): MemberAuthInput {
     url_override: ma?.url_override ?? "",
     ceiling: ma?.ceiling ?? "write",
     audience_mode: ma?.audience_mode ?? "org",
-    allowed_roles: ma?.allowed_roles ?? [],
+    allowed_teams: ma?.allowed_teams ?? [],
     oauth_config: ma?.oauth_config ?? {},
     ...(ma?.token_header !== undefined ? { token_header: ma.token_header } : {}),
     ...(ma?.token_prefix !== undefined ? { token_prefix: ma.token_prefix } : {}),
@@ -505,8 +470,7 @@ export const listCatalog = (q = "", category = "") => {
   return request<{ entries: CatalogEntry[] }>("GET", `${BASE}/catalog${qs ? `?${qs}` : ""}`);
 };
 
-export const listIntegrations = () =>
-  request<{ role_prefix?: string; integrations: IntegrationRow[] }>("GET", `${BASE}/integrations`);
+export const listIntegrations = () => request<{ integrations: IntegrationRow[] }>("GET", `${BASE}/integrations`);
 
 export const upsertIntegration = (slug: string, body: UpsertIntegrationBody) =>
   request<{ integration: IntegrationRow }>("PUT", `${BASE}/integrations/${encodeURIComponent(slug)}`, body);

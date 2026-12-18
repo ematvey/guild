@@ -40,7 +40,7 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 		id              string
 		orgID           string
 		slug            string
-		allowedRoles    []string
+		allowedTeams    []string
 		availableInWork bool
 	}{
 		{workProfID, f.orgID, "default-work", []string{}, true},
@@ -49,12 +49,20 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 		{otherOrgProfID, otherOrgID, "other-org", []string{}, true},
 	} {
 		if _, err := f.store.Pool().Exec(ctx,
-			`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_roles, available_in_work)
+			`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_teams, available_in_work)
 			 VALUES ($1, $2, $3, $3, $4, $5, $6)`,
-			p.id, p.orgID, p.slug, harnessID, p.allowedRoles, p.availableInWork,
+			p.id, p.orgID, p.slug, harnessID, p.allowedTeams, p.availableInWork,
 		); err != nil {
 			t.Fatalf("insert profile %s: %v", p.slug, err)
 		}
+	}
+
+	engTeamID := crypto.UUIDv7()
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'eng')`, engTeamID, f.orgID); err != nil {
+		t.Fatalf("insert eng team: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, engTeamID, f.alice.ID); err != nil {
+		t.Fatalf("add alice to eng team: %v", err)
 	}
 
 	var currentUser *auth.User
@@ -112,9 +120,8 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 	}
 	assertChatProfile(created.ID, &workProfID)
 
-	// 3. Explicit profile slug with matching OIDC role -> 200 and persisted.
+	// 3. Explicit profile slug with matching Guild Team membership -> 200 and persisted.
 	aliceEng := *f.alice
-	aliceEng.OIDCRoles = []string{"eng"}
 	rec = doCreate(&aliceEng, map[string]any{"title": "Eng slug", "profile": "eng-coder"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for authorized slug, got %d: %s", rec.Code, rec.Body.String())
@@ -131,7 +138,7 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 		t.Fatalf("expected 403 for unauthorized role, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Admin bypasses allowed_roles -> 200.
+	// 5. Admin bypasses allowed_teams -> 200.
 	adminUser := &auth.User{ID: f.alice.ID, OrgID: f.orgID, Email: f.alice.Email, Role: "admin"}
 	rec = doCreate(adminUser, map[string]any{"title": "Admin", "profile": "eng-coder"})
 	if rec.Code != http.StatusOK {
@@ -167,7 +174,7 @@ func TestCreateThreadProfileSelectionAndAuthorization(t *testing.T) {
 		}
 	}
 
-	// 9. When the org's default thread profile restricts allowed_roles, omitting profile/profile_id
+	// 9. When the org's default thread profile restricts allowed_teams, omitting profile/profile_id
 	// MUST return 403 for unauthorized members and 200 for authorized members/admins.
 	if _, err := f.store.Pool().Exec(ctx,
 		`UPDATE profiles SET is_default_thread = true WHERE id = $1::uuid`,

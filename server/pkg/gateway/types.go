@@ -30,13 +30,6 @@ type CatalogEntry struct {
 	AuthSummary              string               `json:"auth_summary,omitempty"`                // e.g. "App-less OAuth" | "OAuth App required" | "Personal token" | "Shared only"
 }
 
-// TeamGrant controls one Keycloak Team's access ceiling and whether Members of
-// that Team are required to connect their own personal OAuth account.
-type TeamGrant struct {
-	Ceiling  string `json:"ceiling"`            // "read" | "write"
-	Required bool   `json:"required,omitempty"` // true for required per-user OAuth onboarding
-}
-
 // ToolCuration holds admin curation overrides for one discovered tool.
 type ToolCuration struct {
 	Enabled   *bool  `json:"enabled,omitempty"`
@@ -70,10 +63,9 @@ type SharedConnectionRow struct {
 	Priority        int              `json:"priority"`
 	Enabled         bool             `json:"enabled"`
 	URLOverride     string           `json:"url_override,omitempty"`
-	Ceiling         string           `json:"ceiling"`         // "read" | "write" | "admin"
-	AudienceMode    string           `json:"audience_mode"`   // "org" | "roles" | "admins"
-	AllowedRoles    []string         `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
-	EffectiveRoles  []string         `json:"effective_roles"` // computed: AllowedRoles or default role when AudienceMode=="roles"
+	Ceiling         string           `json:"ceiling"`       // "read" | "write" | "admin"
+	AudienceMode    string           `json:"audience_mode"` // "org" | "teams" | "admins"
+	AllowedTeams    []string         `json:"allowed_teams"` // Guild Team names when AudienceMode == "teams"
 	AllowAutonomous bool             `json:"allow_autonomous"`
 	ToolOverrides   map[string]bool  `json:"tool_overrides"` // optional per-tool allow/deny overrides
 	Config          map[string]any   `json:"config"`
@@ -88,18 +80,17 @@ type SharedConnectionRow struct {
 // MemberAuthConfig configures optional per-user (Personal) authentication on an Integration.
 // When enabled and connected for a human caller, Personal always takes Priority #0 (highest).
 type MemberAuthConfig struct {
-	Enabled        bool              `json:"enabled"`
-	Method         string            `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
-	URLOverride    string            `json:"url_override,omitempty"`
-	Ceiling        string            `json:"ceiling"`         // "read" | "write" | "admin"
-	AudienceMode   string            `json:"audience_mode"`   // "org" | "roles" | "admins"
-	AllowedRoles   []string          `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
-	EffectiveRoles []string          `json:"effective_roles"` // computed: AllowedRoles or default mcp:<slug>:personal
-	OAuthConfig    OAuthClientConfig `json:"oauth_config"`
-	TokenHeader    string            `json:"token_header,omitempty"` // custom HTTP header for personal_token (default "Authorization")
-	TokenPrefix    *string           `json:"token_prefix,omitempty"` // custom value prefix for personal_token (default "Bearer " for Authorization, "" for custom header)
-	RequiredTeams  []string          `json:"required_teams"`
-	SecretKeys     []string          `json:"secret_keys"` // names only (e.g. "oauth_client_secret"), never values
+	Enabled       bool              `json:"enabled"`
+	Method        string            `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
+	URLOverride   string            `json:"url_override,omitempty"`
+	Ceiling       string            `json:"ceiling"`       // "read" | "write" | "admin"
+	AudienceMode  string            `json:"audience_mode"` // "org" | "teams" | "admins"
+	AllowedTeams  []string          `json:"allowed_teams"` // Guild Team names when AudienceMode == "teams"
+	OAuthConfig   OAuthClientConfig `json:"oauth_config"`
+	TokenHeader   string            `json:"token_header,omitempty"` // custom HTTP header for personal_token (default "Authorization")
+	TokenPrefix   *string           `json:"token_prefix,omitempty"` // custom value prefix for personal_token (default "Bearer " for Authorization, "" for custom header)
+	RequiredTeams []string          `json:"required_teams"`
+	SecretKeys    []string          `json:"secret_keys"` // names only (e.g. "oauth_client_secret"), never values
 }
 
 // IntegrationRow represents one configured org-level Integration instance owned by guild-gateway.
@@ -113,9 +104,6 @@ type IntegrationRow struct {
 	Enabled                  bool                    `json:"enabled"`
 	Config                   map[string]any          `json:"config"`
 	OAuthConfig              OAuthClientConfig       `json:"oauth_config"`
-	AudienceMode             string                  `json:"audience_mode"`    // legacy: "admins" | "org" | "team"
-	AudienceCeiling          string                  `json:"audience_ceiling"` // legacy: "read" | "write"
-	TeamGrants               map[string]TeamGrant    `json:"team_grants"`      // legacy: keyed by Keycloak Team name
 	ToolCuration             map[string]ToolCuration `json:"tool_curation"`
 	DiscoveredTools          []DiscoveredTool        `json:"discovered_tools"`
 	SecretKeys               []string                `json:"secret_keys"` // names only, never values
@@ -201,7 +189,7 @@ type AccessibleTool struct {
 	ConnectionStatus string `json:"connection_status"` // "connected" | "not_connected" | "expired" | "org_managed"
 }
 
-// AccessMatrixEntry displays one Member's Keycloak Teams/Role and every Tool they can access.
+// AccessMatrixEntry displays one Member's Guild Teams/Role and every Tool they can access.
 type AccessMatrixEntry struct {
 	UserID          string           `json:"user_id"`
 	Email           string           `json:"email"`
@@ -209,7 +197,6 @@ type AccessMatrixEntry struct {
 	AvatarURL       string           `json:"avatar_url,omitempty"`
 	Role            string           `json:"role"`
 	Teams           []string         `json:"teams"`
-	OIDCRoles       []string         `json:"oidc_roles"`
 	MissingRequired []string         `json:"missing_required"`
 	Tools           []AccessibleTool `json:"tools"`
 }
@@ -222,10 +209,9 @@ type AccessTestUser struct {
 	AvatarURL   string   `json:"avatar_url,omitempty"`
 	Role        string   `json:"role"`
 	Teams       []string `json:"teams"`
-	OIDCRoles   []string `json:"oidc_roles"`
 }
 
-// AccessTestTeam describes a selectable Keycloak team in the Access Tester directory.
+// AccessTestTeam describes a selectable Guild team in the Access Tester directory.
 type AccessTestTeam struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -236,7 +222,6 @@ type AccessTestTeam struct {
 // when neither user_id nor team is specified.
 type AccessTestDirectoryResponse struct {
 	Integration string           `json:"integration"`
-	RolePrefix  string           `json:"role_prefix"`
 	Users       []AccessTestUser `json:"users"`
 	Teams       []AccessTestTeam `json:"teams"`
 }
@@ -250,7 +235,7 @@ type AccessTestConnectionResult struct {
 	Enabled          bool     `json:"enabled"`
 	Ceiling          string   `json:"ceiling"`
 	AudienceMode     string   `json:"audience_mode"`
-	EffectiveRoles   []string `json:"effective_roles"`
+	AllowedTeams     []string `json:"allowed_teams"`
 	AllowAutonomous  bool     `json:"allow_autonomous,omitempty"`
 	Qualified        bool     `json:"qualified"`
 	AdminOverride    bool     `json:"admin_override,omitempty"`
@@ -283,12 +268,9 @@ type AccessTestMemberSummary struct {
 // when user_id or team is specified.
 type AccessTestEvalResponse struct {
 	Integration             string                       `json:"integration"`
-	RolePrefix              string                       `json:"role_prefix"`
 	SubjectType             string                       `json:"subject_type"` // "user" | "team"
 	User                    *AccessTestUser              `json:"user,omitempty"`
 	Team                    *AccessTestTeam              `json:"team,omitempty"`
-	Roles                   []string                     `json:"roles"`
-	CommonRoles             []string                     `json:"common_roles,omitempty"`
 	Teams                   []string                     `json:"teams"`
 	Connections             []AccessTestConnectionResult `json:"connections"`
 	OnboardingRequired      bool                         `json:"onboarding_required"`

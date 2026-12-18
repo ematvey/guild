@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +53,76 @@ func setupOAuthTestStore(t *testing.T) (*Store, string, string, []byte) {
 		t.Fatalf("insert user: %v", err)
 	}
 	return store, orgID, userID, masterKey
+}
+
+func TestStartOAuthDiscoveryFailureLogsSafeReason(t *testing.T) {
+	ctx := context.Background()
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/mcp":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL + "/different",
+				"authorization_servers": []string{srv.URL},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "bad-mcp",
+		Kind:    "custom",
+		Label:   "Bad MCP",
+		Mode:    "per_user_oauth",
+		URL:     srv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("upsert integration: %v", err)
+	}
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+	_, _, err := mgr.StartOAuth(ctx, orgID, userID, "bad-mcp", "https://guild.example.com", "/connections")
+	if err == nil || !strings.Contains(err.Error(), "did not publish matching protected resource metadata") {
+		t.Fatalf("expected protected resource mismatch, got %v", err)
+	}
+
+	logText := logs.String()
+	for _, want := range []string{
+		"oauth metadata discovery failed",
+		"integration=bad-mcp",
+		"reason=protected_resource_mismatch",
+		"org_id=" + orgID,
+		"user_id=" + userID,
+	} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("log missing %q: %s", want, logText)
+		}
+	}
+	for _, leak := range []string{srv.URL, "alice@example.com", "test-state-secret"} {
+		if strings.Contains(logText, leak) {
+			t.Fatalf("log leaked %q: %s", leak, logText)
+		}
+	}
 }
 
 func assertNoSecretInState(t *testing.T, rawAuthURL, state, secret string) {
@@ -1566,5 +1638,314 @@ func TestOAuthKeepAliveRefreshesStaleAndSkipsFresh(t *testing.T) {
 	refreshed3, failed3 := mgr.KeepAlivePass(ctx, 4*time.Hour)
 	if refreshed3 != 0 || failed3 != 0 || refreshCalls.Load() != 1 {
 		t.Fatalf("keep-alive must skip inactive users: refreshed=%d failed=%d calls=%d", refreshed3, failed3, refreshCalls.Load())
+	}
+}
+
+func TestOAuthDCRClientReusedAcrossUsersReplicasAndIsolatedFromSecretKeys(t *testing.T) {
+	ctx := context.Background()
+	store1, orgID, userID, masterKey := setupOAuthTestStore(t)
+	store2 := NewStore(store1.Pool(), masterKey)
+
+	var (
+		regCalls atomic.Int32
+		regMu    sync.Mutex
+		byRedir  = map[string]int{}
+	)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL + "/mcp",
+				"authorization_servers": []string{srv.URL},
+			})
+		case "/.well-known/oauth-authorization-server":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                           srv.URL,
+				"authorization_endpoint":           srv.URL + "/authorize",
+				"token_endpoint":                   srv.URL + "/token",
+				"registration_endpoint":            srv.URL + "/register",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		case "/register":
+			var body struct {
+				RedirectURIs []string `json:"redirect_uris"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			n := regCalls.Add(1)
+			redir := ""
+			if len(body.RedirectURIs) > 0 {
+				redir = body.RedirectURIs[0]
+			}
+			regMu.Lock()
+			byRedir[redir]++
+			regMu.Unlock()
+			time.Sleep(25 * time.Millisecond)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"client_id":     fmt.Sprintf("dcr-client-%d", n),
+				"client_secret": fmt.Sprintf("dcr-secret-%d", n),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if _, err := store1.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "dcr-cache-app",
+		Kind:    "gitlab",
+		Label:   "GitLab",
+		URL:     srv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr1 := NewOAuthManager(store1, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+	mgr2 := NewOAuthManager(store2, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	// 1. Concurrent StartOAuth calls across two gateway replicas for the same origin must register exactly once.
+	const workers = 6
+	clientIDs := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			mgr := mgr1
+			if idx%2 == 1 {
+				mgr = mgr2
+			}
+			authURL, _, err := mgr.StartOAuth(ctx, orgID, fmt.Sprintf("%s-%d", userID, idx), "dcr-cache-app", "https://guild.example.com", "/connections")
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			u, perr := url.Parse(authURL)
+			if perr != nil {
+				errs[idx] = perr
+				return
+			}
+			clientIDs[idx] = u.Query().Get("client_id")
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("worker %d StartOAuth failed: %v", i, err)
+		}
+		if clientIDs[i] != "dcr-client-1" {
+			t.Fatalf("worker %d got client_id=%q, want dcr-client-1", i, clientIDs[i])
+		}
+	}
+	if got := regCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 DCR registration across %d concurrent callers, got %d", workers, got)
+	}
+
+	// 2. Cached DCR secret rows must never leak into admin SecretKeys or SharedSecrets.
+	it, err := store1.GetIntegration(ctx, orgID, "dcr-cache-app")
+	if err != nil {
+		t.Fatalf("GetIntegration: %v", err)
+	}
+	if len(it.SecretKeys) != 0 || len(it.MemberAuth.SecretKeys) != 0 {
+		t.Fatalf("DCR cache leaked into SecretKeys: shared=%v member=%v", it.SecretKeys, it.MemberAuth.SecretKeys)
+	}
+	list, err := store1.ListIntegrations(ctx, orgID)
+	if err != nil {
+		t.Fatalf("ListIntegrations: %v", err)
+	}
+	for _, row := range list {
+		if row.Name == "dcr-cache-app" && (len(row.SecretKeys) != 0 || len(row.MemberAuth.SecretKeys) != 0) {
+			t.Fatalf("DCR cache leaked into ListIntegrations SecretKeys: shared=%v member=%v", row.SecretKeys, row.MemberAuth.SecretKeys)
+		}
+	}
+	if err := store1.RefreshCache(ctx); err != nil {
+		t.Fatalf("RefreshCache: %v", err)
+	}
+	snap, err := store1.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if _, leaked := snap.SharedSecrets[orgID]["dcr-cache-app"][MemberDCRSecretScope]; leaked {
+		t.Fatalf("DCR cache leaked into RuntimeSnapshot.SharedSecrets")
+	}
+
+	// 3. A different public origin (different redirect_uri) gets its own cached DCR registration and reuses it.
+	mgrAlt := NewOAuthManager(store1, mcp.NewClient(policy), policy, "test-state-secret", "https://alt.guild.example.com")
+	for attempt := 0; attempt < 2; attempt++ {
+		authURL, _, err := mgrAlt.StartOAuth(ctx, orgID, userID, "dcr-cache-app", "https://alt.guild.example.com", "/connections")
+		if err != nil {
+			t.Fatalf("StartOAuth alt origin attempt %d: %v", attempt, err)
+		}
+		u, _ := url.Parse(authURL)
+		if got := u.Query().Get("client_id"); got != "dcr-client-2" {
+			t.Fatalf("alt origin attempt %d got client_id=%q, want dcr-client-2", attempt, got)
+		}
+	}
+	if got := regCalls.Load(); got != 2 {
+		t.Fatalf("expected 2 total DCR registrations across 2 distinct origins, got %d", got)
+	}
+
+	// 4. Deleting the integration removes all cached DCR entries.
+	if err := store1.DeleteIntegration(ctx, orgID, "dcr-cache-app"); err != nil {
+		t.Fatalf("DeleteIntegration: %v", err)
+	}
+	var remaining int
+	if err := store1.Pool().QueryRow(ctx,
+		`SELECT count(*) FROM integration_secrets WHERE org_id = $1::uuid AND integration = 'dcr-cache-app'`, orgID,
+	).Scan(&remaining); err != nil {
+		t.Fatalf("count integration_secrets: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected 0 remaining integration_secrets after DeleteIntegration, got %d", remaining)
+	}
+}
+
+func TestOAuthDCRClientInvalidationAndExpiryReregisters(t *testing.T) {
+	ctx := context.Background()
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+
+	var (
+		regCalls        atomic.Int32
+		rejectFirstTok  atomic.Bool
+		secretExpiresAt atomic.Int64
+	)
+	rejectFirstTok.Store(true)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mcp":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL + "/mcp",
+				"authorization_servers": []string{srv.URL},
+			})
+		case "/.well-known/oauth-authorization-server":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                           srv.URL,
+				"authorization_endpoint":           srv.URL + "/authorize",
+				"token_endpoint":                   srv.URL + "/token",
+				"registration_endpoint":            srv.URL + "/register",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		case "/register":
+			n := regCalls.Add(1)
+			resp := map[string]any{
+				"client_id":     fmt.Sprintf("dcr-client-%d", n),
+				"client_secret": fmt.Sprintf("dcr-secret-%d", n),
+			}
+			if exp := secretExpiresAt.Load(); exp > 0 {
+				resp["client_secret_expires_at"] = exp
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
+		case "/token":
+			if rejectFirstTok.Swap(false) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error":             "invalid_client",
+					"error_description": "client was deleted on provider",
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "fresh-token",
+				"token_type":   "Bearer",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "dcr-heal-app",
+		Kind:    "gitlab",
+		Label:   "GitLab",
+		URL:     srv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_dcr",
+			AudienceMode: "org",
+			Ceiling:      "write",
+		},
+	}); err != nil {
+		t.Fatalf("seed integration: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+
+	// 1. Register client-1, then provider rejects token exchange with invalid_client -> cache self-heals.
+	authURL1, nonce1, err := mgr.StartOAuth(ctx, orgID, userID, "dcr-heal-app", "https://guild.example.com", "/connections")
+	if err != nil {
+		t.Fatalf("StartOAuth 1: %v", err)
+	}
+	u1, _ := url.Parse(authURL1)
+	if u1.Query().Get("client_id") != "dcr-client-1" {
+		t.Fatalf("expected dcr-client-1, got %q", u1.Query().Get("client_id"))
+	}
+	if _, _, _, _, err := mgr.CompleteOAuth(ctx, u1.Query().Get("state"), "code-1", "", nonce1); err == nil {
+		t.Fatal("expected invalid_client error from CompleteOAuth")
+	}
+
+	// Next StartOAuth must register dcr-client-2 instead of reusing invalidated dcr-client-1.
+	authURL2, nonce2, err := mgr.StartOAuth(ctx, orgID, userID, "dcr-heal-app", "https://guild.example.com", "/connections")
+	if err != nil {
+		t.Fatalf("StartOAuth 2: %v", err)
+	}
+	u2, _ := url.Parse(authURL2)
+	if u2.Query().Get("client_id") != "dcr-client-2" {
+		t.Fatalf("expected dcr-client-2 after invalid_client invalidation, got %q", u2.Query().Get("client_id"))
+	}
+
+	// 2. Authorize callback returning oauthErr=unauthorized_client also invalidates dcr-client-2.
+	if _, _, _, _, err := mgr.CompleteOAuth(ctx, u2.Query().Get("state"), "", "unauthorized_client", nonce2); err == nil {
+		t.Fatal("expected unauthorized_client error from CompleteOAuth")
+	}
+
+	// 3. Register dcr-client-3 with an already-expired client_secret_expires_at -> next StartOAuth re-registers dcr-client-4.
+	secretExpiresAt.Store(time.Now().Unix() - 10)
+	authURL3, _, err := mgr.StartOAuth(ctx, orgID, userID, "dcr-heal-app", "https://guild.example.com", "/connections")
+	if err != nil {
+		t.Fatalf("StartOAuth 3: %v", err)
+	}
+	u3, _ := url.Parse(authURL3)
+	if u3.Query().Get("client_id") != "dcr-client-3" {
+		t.Fatalf("expected dcr-client-3, got %q", u3.Query().Get("client_id"))
+	}
+	secretExpiresAt.Store(0)
+	authURL4, _, err := mgr.StartOAuth(ctx, orgID, userID, "dcr-heal-app", "https://guild.example.com", "/connections")
+	if err != nil {
+		t.Fatalf("StartOAuth 4: %v", err)
+	}
+	u4, _ := url.Parse(authURL4)
+	if u4.Query().Get("client_id") != "dcr-client-4" {
+		t.Fatalf("expected dcr-client-4 after expired client_secret_expires_at, got %q", u4.Query().Get("client_id"))
+	}
+	if regCalls.Load() != 4 {
+		t.Fatalf("expected 4 total registrations, got %d", regCalls.Load())
 	}
 }

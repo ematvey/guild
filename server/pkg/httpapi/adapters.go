@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1078,13 +1077,19 @@ func buildSnapshotProviders(
 			if err != nil {
 				return nil, err
 			}
+			userTeams := memberTeamsFromDB(ctx, pool, orgID, userID)
 			out := make([]runtime.MemberProfileView, 0, len(rows))
 			for _, p := range rows {
-				allowed := len(p.AllowedRoles) == 0 || u.Role == "admin"
+				allowed := len(p.AllowedTeams) == 0 || u.Role == "admin"
 				if !allowed {
-					for _, reqRole := range p.AllowedRoles {
-						if slices.Contains(u.OIDCRoles, reqRole) {
-							allowed = true
+					for _, reqTeam := range p.AllowedTeams {
+						for _, ut := range userTeams {
+							if strings.EqualFold(strings.TrimSpace(ut), strings.TrimSpace(reqTeam)) {
+								allowed = true
+								break
+							}
+						}
+						if allowed {
 							break
 						}
 					}
@@ -1129,15 +1134,15 @@ func buildSnapshotProviders(
 			}
 			return json.Marshal(rows)
 		},
-		AdminIntegrations: func(ctx context.Context, orgID, userID string) (string, json.RawMessage, error) {
+		AdminIntegrations: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if gwClient == nil || authStore == nil {
-				return "", json.RawMessage("[]"), nil
+				return json.RawMessage("[]"), nil
 			}
 			u, err := authStore.GetUser(ctx, userID)
 			if err != nil || u == nil || u.Role != "admin" {
-				return "", json.RawMessage("[]"), nil
+				return json.RawMessage("[]"), nil
 			}
-			rolePrefix, raw, err := gwClient.AdminIntegrations(ctx, gateway.CallerIdentity{
+			raw, err := gwClient.AdminIntegrations(ctx, gateway.CallerIdentity{
 				OrgID:  orgID,
 				UserID: userID,
 				Email:  u.Email,
@@ -1146,9 +1151,9 @@ func buildSnapshotProviders(
 				Roles:  u.OIDCRoles,
 			})
 			if err != nil {
-				return "", nil, err
+				return nil, err
 			}
-			return rolePrefix, raw, nil
+			return raw, nil
 		},
 		AdminLLMConfig: func(ctx context.Context, orgID, userID string) (json.RawMessage, json.RawMessage, error) {
 			if gwClient == nil || authStore == nil {

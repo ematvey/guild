@@ -13,6 +13,7 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "core:window:allow-is-maximized",
+    "core:window:allow-request-user-attention",
     "dialog:default",
     "opener:default",
     "updater:default",
@@ -29,6 +30,11 @@
     "allow-daemon-trace-state",
     "allow-set-daemon-trace",
     "allow-install-update",
-    "allow-pending-update-version"
+    "allow-pending-update-version",
+    "allow-desktop-notify",
+    "allow-clear-desktop-attention",
+    "allow-desktop-window-focused",
+    "allow-desktop-notification-permission",
+    "allow-request-desktop-notification-permission"
   ]
 }

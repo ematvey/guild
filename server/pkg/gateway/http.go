@@ -35,7 +35,6 @@ type ServerConfig struct {
 	ActorJWTJWKSFile string
 	ActorJWTCAFile   string
 	ActorJWTAudience string // default "guild-gateway"
-	RolePrefix       string // default Keycloak role prefix ("mcp:")
 	DefaultOrgID     string
 	URLPolicy        mcp.URLPolicy
 	StateSecret      string
@@ -70,9 +69,6 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	}
 	if cfg.StateSecret == "" {
 		cfg.StateSecret = cfg.InternalKey
-	}
-	if cfg.RolePrefix != "" {
-		store.SetRolePrefix(cfg.RolePrefix)
 	}
 	mcpClient := mcp.NewClient(cfg.URLPolicy)
 	oauthMgr := NewOAuthManager(store, mcpClient, cfg.URLPolicy, cfg.StateSecret, cfg.PublicOrigin)
@@ -590,6 +586,7 @@ func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) 
 		email = strings.TrimSpace(r.Header.Get("X-Verified-Workspace-Account"))
 	}
 	headerRoles := parseCommaHeader(r.Header.Get("X-Verified-Roles"))
+	headerTeams := parseCommaHeader(r.Header.Get("X-Verified-Teams"))
 	orgID := s.defaultOrgID(r.Context())
 
 	if kind == "human" && (sub != "" || email != "") {
@@ -629,10 +626,11 @@ func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) 
 				}
 			}
 		}
-		var teams []string
+		var dbTeams []string
 		if userID != "" && orgID != "" {
-			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
+			dbTeams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
 		}
+		teams := mergeUniqueStrings(headerTeams, dbTeams)
 		return &CallerIdentity{
 			OrgID:  orgID,
 			UserID: userID,
@@ -647,6 +645,7 @@ func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) 
 	return &CallerIdentity{
 		OrgID: orgID,
 		Role:  "bot",
+		Teams: headerTeams,
 		Roles: headerRoles,
 		IsBot: true,
 	}, nil
@@ -903,11 +902,81 @@ func (s *Server) renderOAuthBrowserStartPage(w http.ResponseWriter, token string
 </html>`, integration, errHTML, integration, scriptNonce, string(slugJSON))
 }
 
+func sanitizeOAuthReturnTo(returnTo string) string {
+	returnTo = strings.TrimSpace(returnTo)
+	if returnTo == "" || !strings.HasPrefix(returnTo, "/") || (len(returnTo) > 1 && (returnTo[1] == '/' || returnTo[1] == '\\')) {
+		return "/connections"
+	}
+	return returnTo
+}
+
+func (s *Server) renderOAuthCallbackPage(w http.ResponseWriter, returnTo, slug, errMsg string, status int) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Frame-Options", "DENY")
+	scriptNonce := randomURLToken(16)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"+scriptNonce+"'")
+	w.WriteHeader(status)
+
+	safeReturnTo := html.EscapeString(sanitizeOAuthReturnTo(returnTo))
+	if errMsg != "" {
+		heading := "Connection failed"
+		if slug != "" {
+			heading = "Could not connect " + html.EscapeString(slug)
+		}
+		_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connection failed — Guild</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5">
+<h1>%s</h1>
+<p role="alert" style="color:#b91c1c">%s</p>
+<p>Return to Guild and try connecting again.</p>
+<p style="display:flex;gap:0.75rem;align-items:center;margin-top:1.5rem">
+<button id="close-tab" type="button" style="padding:0.5rem 1rem;border:1px solid #d4d4d8;border-radius:0.375rem;background:#fff;cursor:pointer;font:inherit">Close tab</button>
+<a href="%s" style="color:inherit">Open Guild</a>
+</p>
+<script nonce="%s">
+(function () {
+  var btn = document.getElementById('close-tab');
+  if (btn) btn.addEventListener('click', function () { window.close(); });
+})();
+</script>
+</body>
+</html>`, heading, html.EscapeString(errMsg), safeReturnTo, scriptNonce)
+		return
+	}
+
+	heading := "Connection complete"
+	if slug != "" {
+		heading = "Connected " + html.EscapeString(slug)
+	}
+	_, _ = fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connected — Guild</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5">
+<h1>%s</h1>
+<p role="status">Your connection is active in Guild. You can close this tab.</p>
+<p style="display:flex;gap:0.75rem;align-items:center;margin-top:1.5rem">
+<button id="close-tab" type="button" style="padding:0.5rem 1rem;border:1px solid #d4d4d8;border-radius:0.375rem;background:#fff;cursor:pointer;font:inherit">Close tab</button>
+<a href="%s" style="color:inherit">Open Guild</a>
+</p>
+<script nonce="%s">
+(function () {
+  var btn = document.getElementById('close-tab');
+  if (btn) btn.addEventListener('click', function () { window.close(); });
+  try { window.close(); } catch (e) {}
+})();
+</script>
+</body>
+</html>`, heading, safeReturnTo, scriptNonce)
+}
+
 func (s *Server) handleOAuthBrowserStartPage(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	st, err := s.oauth.decryptBrowserStart(token)
 	if err != nil {
-		http.Redirect(w, r, "/connections?oauth_error=invalid_or_expired_start", http.StatusFound)
+		s.renderOAuthCallbackPage(w, "/connections", "", "invalid_or_expired_start", http.StatusBadRequest)
 		return
 	}
 	s.renderOAuthBrowserStartPage(w, token, st, "", http.StatusOK)
@@ -923,7 +992,7 @@ func (s *Server) handleOAuthBrowserStartConfirm(w http.ResponseWriter, r *http.R
 	token := r.FormValue("token")
 	st, err := s.oauth.decryptBrowserStart(token)
 	if err != nil {
-		http.Redirect(w, r, "/connections?oauth_error=invalid_or_expired_start", http.StatusFound)
+		s.renderOAuthCallbackPage(w, "/connections", "", "invalid_or_expired_start", http.StatusBadRequest)
 		return
 	}
 	code := r.FormValue("code")
@@ -1076,13 +1145,9 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if returnTo == "" {
 		returnTo = "/connections"
 	}
-	sep := "?"
-	if strings.Contains(returnTo, "?") {
-		sep = "&"
-	}
 	if err != nil {
 		slog.Warn("oauth callback failed", "reason", classifyOAuthCallbackError(oauthErr, err))
-		http.Redirect(w, r, returnTo+sep+"oauth_error="+url.QueryEscape(err.Error())+"&integration="+url.QueryEscape(slug), http.StatusFound)
+		s.renderOAuthCallbackPage(w, returnTo, slug, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if orgID != "" && userID != "" && slug != "" {
@@ -1092,7 +1157,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			cancel()
 		}
 	}
-	http.Redirect(w, r, returnTo+sep+"connected="+url.QueryEscape(slug), http.StatusFound)
+	s.renderOAuthCallbackPage(w, returnTo, slug, "", http.StatusOK)
 }
 
 // --- Admin Control Center handlers ---
@@ -1108,7 +1173,7 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"integrations": rows, "role_prefix": s.store.RolePrefix()})
+	writeJSON(w, http.StatusOK, map[string]any{"integrations": rows})
 }
 
 func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
@@ -1121,9 +1186,6 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		Enabled           bool                          `json:"enabled"`
 		Config            map[string]any                `json:"config"`
 		OAuthConfig       OAuthClientConfig             `json:"oauth_config"`
-		AudienceMode      string                        `json:"audience_mode"`
-		AudienceCeiling   string                        `json:"audience_ceiling"`
-		TeamGrants        map[string]TeamGrant          `json:"team_grants"`
 		ToolCuration      map[string]ToolCuration       `json:"tool_curation"`
 		Secrets           map[string]string             `json:"secrets"`
 		MemberAuth        *MemberAuthInput              `json:"member_auth"`
@@ -1143,9 +1205,6 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		Enabled:           body.Enabled,
 		Config:            body.Config,
 		OAuthConfig:       body.OAuthConfig,
-		AudienceMode:      body.AudienceMode,
-		AudienceCeiling:   body.AudienceCeiling,
-		TeamGrants:        body.TeamGrants,
 		ToolCuration:      body.ToolCuration,
 		Secrets:           body.Secrets,
 		MemberAuth:        body.MemberAuth,

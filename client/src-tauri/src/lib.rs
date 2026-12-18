@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 
 mod updates;
 use updates::{start_update_checker, UpdateState};
@@ -51,6 +52,14 @@ pub type Deliver = Box<dyn Fn(Value) + Send + Sync>;
 /// The Tauri event that carries each finished engine reply to the main
 /// window. The webview listens once and routes replies to callers by `id`.
 pub const RPC_EVENT: &str = "engine-rpc";
+
+/// The Tauri event emitted to the main window when the user clicks a native
+/// desktop notification. Carries `{ "chat_id": string | null, "scope": string | null }`
+/// so the UI navigates only when the originating workspace/account is active.
+pub const NOTIFICATION_CLICK_EVENT: &str = "desktop-notification-click";
+
+const TRAY_ID: &str = "guild-tray";
+const DEFAULT_TRAY_TOOLTIP: &str = "Guild";
 
 pub struct Engine {
     /// Client→engine write half (std pipe writer; sync writes are fine —
@@ -618,6 +627,128 @@ pub mod commands {
         });
         Ok(id)
     }
+
+    fn permission_state_str(state: tauri_plugin_notification::PermissionState) -> &'static str {
+        match state {
+            tauri_plugin_notification::PermissionState::Granted => "granted",
+            tauri_plugin_notification::PermissionState::Denied => "denied",
+            tauri_plugin_notification::PermissionState::Prompt
+            | tauri_plugin_notification::PermissionState::PromptWithRationale => "default",
+        }
+    }
+
+    fn default_os_notification_sound() -> &'static str {
+        #[cfg(windows)]
+        {
+            "Default"
+        }
+        #[cfg(target_os = "macos")]
+        {
+            "default"
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            "message-new-instant"
+        }
+    }
+
+    pub(super) fn tray_alert_tooltip(title: &str) -> String {
+        let trimmed = title.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_TRAY_TOOLTIP) {
+            return format!("{DEFAULT_TRAY_TOOLTIP} — New notification");
+        }
+        let max_chars = 64;
+        let snippet: String = trimmed.chars().take(max_chars).collect();
+        if trimmed.chars().count() > max_chars {
+            format!("{DEFAULT_TRAY_TOOLTIP} — {snippet}…")
+        } else {
+            format!("{DEFAULT_TRAY_TOOLTIP} — {snippet}")
+        }
+    }
+
+    /// Shows a native OS notification and/or pulses the taskbar/Dock icon.
+    /// Audio defaults to silent on the OS toast because the webview plays a
+    /// consistent chime independently; `os_sound` is a fallback only when web
+    /// audio could not play.
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
+    pub fn desktop_notify(
+        app: AppHandle,
+        title: String,
+        body: String,
+        chat_id: Option<String>,
+        scope: Option<String>,
+        os_notification: bool,
+        attention: bool,
+        os_sound: bool,
+    ) -> Result<(), String> {
+        let clean_title = if title.trim().is_empty() {
+            DEFAULT_TRAY_TOOLTIP.to_string()
+        } else {
+            title
+        };
+        if os_notification {
+            let mut builder = app.notification().builder().title(&clean_title).body(&body);
+            if let Some(cid) = chat_id.as_deref().filter(|s| !s.is_empty()) {
+                builder = builder.extra("chat_id", cid);
+            }
+            if let Some(scope) = scope.as_deref().filter(|s| !s.is_empty()) {
+                builder = builder.extra("scope", scope);
+            }
+            if os_sound {
+                builder = builder.sound(default_os_notification_sound());
+            }
+            builder.show().map_err(|e| e.to_string())?;
+        }
+        if attention {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.request_user_attention(Some(tauri::UserAttentionType::Critical));
+            }
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                let _ = tray.set_tooltip(Some(tray_alert_tooltip(&clean_title)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops any active taskbar/Dock attention pulse and resets the tray tooltip.
+    #[tauri::command]
+    pub fn clear_desktop_attention(app: AppHandle) -> Result<(), String> {
+        clear_window_attention(&app);
+        Ok(())
+    }
+
+    /// True only when the main desktop window is visible, not minimized, and
+    /// holds OS focus. More reliable than `document.hasFocus()` across tray
+    /// hides and minimized states.
+    #[tauri::command]
+    pub fn desktop_window_focused(app: AppHandle) -> bool {
+        let Some(win) = app.get_webview_window("main") else {
+            return false;
+        };
+        let focused = win.is_focused().unwrap_or(false);
+        let visible = win.is_visible().unwrap_or(false);
+        let minimized = win.is_minimized().unwrap_or(false);
+        focused && visible && !minimized
+    }
+
+    #[tauri::command]
+    pub fn desktop_notification_permission(app: AppHandle) -> Result<String, String> {
+        let state = app
+            .notification()
+            .permission_state()
+            .map_err(|e| e.to_string())?;
+        Ok(permission_state_str(state).to_string())
+    }
+
+    #[tauri::command]
+    pub fn request_desktop_notification_permission(app: AppHandle) -> Result<String, String> {
+        let state = app
+            .notification()
+            .request_permission()
+            .map_err(|e| e.to_string())?;
+        Ok(permission_state_str(state).to_string())
+    }
 } // commands module
 
 /// Restores the persisted session, hosts the CLI socket on it, builds the
@@ -676,11 +807,22 @@ async fn boot_engine(app: AppHandle) {
     state.shared.send_replace(Some(shared));
 }
 
+fn clear_window_attention(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.request_user_attention(None);
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(DEFAULT_TRAY_TOOLTIP));
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
     }
+    clear_window_attention(app);
 }
 
 pub fn run() {
@@ -692,6 +834,7 @@ pub fn run() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -711,7 +854,12 @@ pub fn run() {
             commands::daemon_trace_state,
             commands::set_daemon_trace,
             updates::install_update,
-            updates::pending_update_version
+            updates::pending_update_version,
+            commands::desktop_notify,
+            commands::clear_desktop_attention,
+            commands::desktop_window_focused,
+            commands::desktop_notification_permission,
+            commands::request_desktop_notification_permission
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -736,13 +884,43 @@ pub fn run() {
 
             // Window close → collapse to tray (the process keeps executing
             // tools and holding presence). Real exit only from the tray.
+            // Focusing the window clears any pending taskbar/Dock attention.
             if let Some(win) = app.get_webview_window("main") {
                 let win2 = win.clone();
-                win.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let focus_handle = handle.clone();
+                win.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = win2.hide();
                     }
+                    tauri::WindowEvent::Focused(true) => {
+                        clear_window_attention(&focus_handle);
+                    }
+                    _ => {}
+                });
+            }
+
+            // Clicking a native desktop notification restores the window and
+            // asks the webview to open the notification's thread.
+            {
+                let click_handle = handle.clone();
+                let _ = app.notification().on_action(move |performed| {
+                    show_main_window(&click_handle);
+                    let chat_id = performed
+                        .notification()
+                        .and_then(|n| n.extra().get("chat_id"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    let scope = performed
+                        .notification()
+                        .and_then(|n| n.extra().get("scope"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    let _ = click_handle.emit_to(
+                        "main",
+                        NOTIFICATION_CLICK_EVENT,
+                        serde_json::json!({ "chat_id": chat_id, "scope": scope }),
+                    );
                 });
             }
 
@@ -754,9 +932,9 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&open, &quit])?;
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))
                 .map_err(|e| e.to_string())?;
-            TrayIconBuilder::with_id("guild-tray")
+            TrayIconBuilder::with_id(TRAY_ID)
                 .icon(icon)
-                .tooltip("Guild")
+                .tooltip(DEFAULT_TRAY_TOOLTIP)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -955,5 +1133,22 @@ mod tests {
         );
         assert_eq!(parse_pretty_name("ID=arch\n"), None);
         assert_eq!(parse_pretty_name("PRETTY_NAME=\n"), None);
+    }
+
+    #[test]
+    fn tray_alert_tooltip_formats_and_clamps() {
+        assert_eq!(commands::tray_alert_tooltip(""), "Guild — New notification");
+        assert_eq!(
+            commands::tray_alert_tooltip("Guild"),
+            "Guild — New notification"
+        );
+        assert_eq!(
+            commands::tray_alert_tooltip("Build check"),
+            "Guild — Build check"
+        );
+        let long = "a".repeat(80);
+        let formatted = commands::tray_alert_tooltip(&long);
+        assert!(formatted.starts_with("Guild — "));
+        assert!(formatted.ends_with('…'));
     }
 }

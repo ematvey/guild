@@ -281,6 +281,15 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 
 	if machineID != "" {
 		if _, err := h.hub.RegisterMachine(member, machineID, instanceID); err != nil {
+			if errors.Is(err, ErrSocketCap) {
+				h.logger.Warn("machine websocket rejected: socket limit reached",
+					"user_id", sanitizeLogField(member.UserID),
+					"org_id", sanitizeLogField(member.OrgID),
+					"surface", sanitizeLogField(identity.Surface),
+					"machine_id", sanitizeLogField(machineID),
+					"limit", MaxSocketsPerUser,
+				)
+			}
 			_ = writeFrameNow(conn, ServerFrame{Type: "error", Message: err.Error()})
 			_ = conn.Close()
 			return
@@ -288,6 +297,12 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		defer h.hub.UnregisterMachine(machineID, member.ConnID)
 	} else {
 		if !h.hub.RegisterMember(member) {
+			h.logger.Warn("member websocket rejected: socket limit reached",
+				"user_id", sanitizeLogField(member.UserID),
+				"org_id", sanitizeLogField(member.OrgID),
+				"surface", sanitizeLogField(identity.Surface),
+				"limit", MaxSocketsPerUser,
+			)
 			_ = writeFrameNow(conn, ServerFrame{Type: "error", Message: "too many connections"})
 			_ = conn.Close()
 			return
@@ -526,6 +541,11 @@ func (h *Handler) readerLoop(
 			}
 		}
 	}
+}
+
+func sanitizeLogField(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	return strings.ReplaceAll(s, "\n", "")
 }
 
 func firstNonEmpty(vals ...string) string {

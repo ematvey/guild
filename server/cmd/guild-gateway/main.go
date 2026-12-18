@@ -97,8 +97,6 @@ func main() {
 	}
 
 	store := gateway.NewStore(pool, masterKey)
-	rolePrefix := envOr("GUILD_GATEWAY_ROLE_PREFIX", gateway.DefaultRolePrefix)
-	store.SetRolePrefix(rolePrefix)
 	store.StartCacheRefresh(rootCtx, cacheRefresh)
 
 	srvHandler := gateway.NewServer(store, gateway.ServerConfig{
@@ -114,7 +112,6 @@ func main() {
 		ActorJWTJWKSFile: envOr("GUILD_ACTOR_JWT_JWKS_FILE", ""),
 		ActorJWTCAFile:   envOr("GUILD_ACTOR_JWT_CA_FILE", os.Getenv("GUILD_SUBSTRATE_CA_FILE")),
 		ActorJWTAudience: envOr("GUILD_ACTOR_JWT_AUDIENCE", "guild-gateway"),
-		RolePrefix:       rolePrefix,
 		URLPolicy: mcp.URLPolicy{
 			AllowedHosts: allowedHosts,
 			AllowPrivate: allowPrivate,

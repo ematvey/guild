@@ -295,3 +295,35 @@ func TestLiveSequenceGapRequestsSnapshotAndReconnectInvalidatesBuffer(t *testing
 	h.invalidateLiveBuffersOnReconnect()
 	require.Empty(t, h.LiveBuffers(chatID))
 }
+
+func TestMaxSocketsPerUserGuardrail(t *testing.T) {
+	h := NewLiveHub()
+	userID := crypto.UUIDv7()
+	orgID := crypto.UUIDv7()
+	user := &auth.User{ID: userID, OrgID: orgID, Role: "member"}
+
+	members := make([]*LiveMember, 0, MaxSocketsPerUser)
+	for i := 0; i < MaxSocketsPerUser; i++ {
+		m := &LiveMember{
+			ConnID: crypto.UUIDv7(),
+			UserID: userID,
+			OrgID:  orgID,
+			Sink:   NewSocketSink("work", nil),
+		}
+		m.SetUser(user)
+		require.True(t, h.RegisterMember(m))
+		members = append(members, m)
+	}
+
+	extra := &LiveMember{
+		ConnID: crypto.UUIDv7(),
+		UserID: userID,
+		OrgID:  orgID,
+		Sink:   NewSocketSink("work", nil),
+	}
+	extra.SetUser(user)
+	require.False(t, h.RegisterMember(extra), "cap must reject an over-limit member socket")
+
+	h.UnregisterMember(userID, members[0].ConnID)
+	require.True(t, h.RegisterMember(extra), "a freed slot must admit a new member socket")
+}

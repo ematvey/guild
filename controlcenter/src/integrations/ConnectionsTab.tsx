@@ -20,8 +20,6 @@ import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { Field } from "../../../client/src/views/settings/components/field";
 import {
-  defaultMemberRole,
-  defaultSharedRole,
   deleteSharedConnection,
   getDefaultMemberAuthMethod,
   getMemberAuthCapabilityLabel,
@@ -112,22 +110,98 @@ export function CopyableCode({ value, label }: { value: string; label?: string }
   );
 }
 
-export function parseRolesInput(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+export function parseTeamsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function hasTeamInInput(raw: string, teamName: string): boolean {
+  const target = teamName.trim().toLowerCase();
+  if (!target) return false;
+  return parseTeamsInput(raw).some((entry) => entry.toLowerCase() === target);
+}
+
+export function toggleTeamInInput(raw: string, teamName: string): string {
+  const cleanTeam = teamName.trim();
+  if (!cleanTeam) return raw;
+  const target = cleanTeam.toLowerCase();
+  const entries = parseTeamsInput(raw);
+  if (entries.some((entry) => entry.toLowerCase() === target)) {
+    return entries.filter((entry) => entry.toLowerCase() !== target).join(", ");
+  }
+  return [...entries, cleanTeam].join(", ");
+}
+
+export function AllowedTeamsEditor({
+  value,
+  onChange,
+  teams,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  teams: OrgTeamRow[];
+}) {
+  return (
+    <div className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3">
+      {teams.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">Allowed Guild teams</div>
+          <div className="flex flex-wrap gap-1.5">
+            {teams.map((t) => {
+              const selected = hasTeamInInput(value, t.name);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onChange(toggleTeamInInput(value, t.name))}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                    selected
+                      ? "border-foreground bg-foreground text-background"
+                      : "border-border bg-background text-foreground hover:bg-accent"
+                  }`}
+                >
+                  {selected ? <Check className="size-3" /> : <Plus className="size-3 text-muted-foreground" />}
+                  <span>{t.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <Field
+        label="Allowed teams"
+        hint="Select Guild teams above or enter comma-separated team names. Leave empty to block non-admin members."
+      >
+        <Input
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="e.g. Engineering, Leadership"
+          className="font-mono text-xs"
+        />
+      </Field>
+    </div>
+  );
 }
 
 function audienceLabel(mode: AudienceMode): string {
   if (mode === "org") return "Everyone in org";
   if (mode === "admins") return "Admins only";
-  return "Identity provider roles";
+  return "Specific teams";
 }
 
 function SharedConnectionCard({
   slug,
-  rolePrefix,
+  teams,
   conn,
   index,
   total,
@@ -136,7 +210,7 @@ function SharedConnectionCard({
   onChanged,
 }: {
   slug: string;
-  rolePrefix: string;
+  teams: OrgTeamRow[];
   conn: SharedConnectionRow;
   index: number;
   total: number;
@@ -149,7 +223,7 @@ function SharedConnectionCard({
   const [enabled, setEnabled] = useState(conn.enabled);
   const [ceiling, setCeiling] = useState<ToolCeiling>(conn.ceiling);
   const [audienceMode, setAudienceMode] = useState<AudienceMode>(conn.audience_mode);
-  const [rolesText, setRolesText] = useState((conn.allowed_roles ?? []).join(", "));
+  const [teamsText, setTeamsText] = useState((conn.allowed_teams ?? []).join(", "));
   const [allowAutonomous, setAllowAutonomous] = useState(conn.allow_autonomous);
   const [urlOverride, setUrlOverride] = useState(conn.url_override ?? "");
   const [headerName, setHeaderName] = useState("Authorization");
@@ -166,12 +240,10 @@ function SharedConnectionCard({
     setEnabled(conn.enabled);
     setCeiling(conn.ceiling);
     setAudienceMode(conn.audience_mode);
-    setRolesText((conn.allowed_roles ?? []).join(", "));
+    setTeamsText((conn.allowed_teams ?? []).join(", "));
     setAllowAutonomous(conn.allow_autonomous);
     setUrlOverride(conn.url_override ?? "");
   }, [conn, expanded]);
-
-  const defRole = defaultSharedRole(rolePrefix, slug, conn.name);
 
   const save = async () => {
     setSaving(true);
@@ -187,7 +259,7 @@ function SharedConnectionCard({
         url_override: urlOverride.trim(),
         ceiling,
         audience_mode: audienceMode,
-        allowed_roles: audienceMode === "roles" ? parseRolesInput(rolesText) : [],
+        allowed_teams: audienceMode === "teams" ? parseTeamsInput(teamsText) : [],
         allow_autonomous: allowAutonomous,
         tool_overrides: conn.tool_overrides ?? {},
         config: conn.config ?? {},
@@ -217,7 +289,7 @@ function SharedConnectionCard({
     }
   };
 
-  const effRoles = conn.effective_roles?.length ? conn.effective_roles : [defRole];
+  const allowedTeams = conn.allowed_teams ?? [];
 
   return (
     <div className="rounded-lg border border-border bg-card">
@@ -248,7 +320,11 @@ function SharedConnectionCard({
             {conn.ceiling}
           </Badge>
           <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-            {conn.audience_mode === "roles" ? effRoles.join(", ") : audienceLabel(conn.audience_mode)}
+            {conn.audience_mode === "teams"
+              ? allowedTeams.length > 0
+                ? allowedTeams.join(", ")
+                : "No teams selected"
+              : audienceLabel(conn.audience_mode)}
           </span>
           {conn.allow_autonomous && (
             <Badge variant="outline" className="gap-1 text-[11px]">
@@ -309,14 +385,14 @@ function SharedConnectionCard({
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Access (IDP authorization)">
+            <Field label="Access">
               <Select value={audienceMode} onValueChange={(v) => setAudienceMode(v as AudienceMode)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="org">Everyone in org</SelectItem>
-                  <SelectItem value="roles">Identity provider roles</SelectItem>
+                  <SelectItem value="teams">Specific teams</SelectItem>
                   <SelectItem value="admins">Admins only</SelectItem>
                 </SelectContent>
               </Select>
@@ -338,25 +414,7 @@ function SharedConnectionCard({
             </div>
           </div>
 
-          {audienceMode === "roles" && (
-            <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <span>Default identity provider role:</span>
-                <CopyableCode value={defRole} label="default identity provider role" />
-              </div>
-              <Field
-                label="Role override (optional)"
-                hint="Comma-separated identity provider roles. Leave empty to use the default role above."
-              >
-                <Input
-                  value={rolesText}
-                  onChange={(e) => setRolesText(e.target.value)}
-                  placeholder={defRole}
-                  className="font-mono text-xs"
-                />
-              </Field>
-            </div>
-          )}
+          {audienceMode === "teams" && <AllowedTeamsEditor value={teamsText} onChange={setTeamsText} teams={teams} />}
 
           <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -425,13 +483,13 @@ function SharedConnectionCard({
 
 function AddSharedConnectionForm({
   slug,
-  rolePrefix,
+  teams,
   existingNames,
   onCancel,
   onCreated,
 }: {
   slug: string;
-  rolePrefix: string;
+  teams: OrgTeamRow[];
   existingNames: string[];
   onCancel: () => void;
   onCreated: () => Promise<void>;
@@ -441,8 +499,8 @@ function AddSharedConnectionForm({
   const [label, setLabel] = useState(defaultName ? "Default" : "");
   const [enabled, setEnabled] = useState(true);
   const [ceiling, setCeiling] = useState<ToolCeiling>("read");
-  const [audienceMode, setAudienceMode] = useState<AudienceMode>("roles");
-  const [rolesText, setRolesText] = useState("");
+  const [audienceMode, setAudienceMode] = useState<AudienceMode>("teams");
+  const [teamsText, setTeamsText] = useState("");
   const [allowAutonomous, setAllowAutonomous] = useState(false);
   const [urlOverride, setUrlOverride] = useState("");
   const [headerName, setHeaderName] = useState("Authorization");
@@ -450,7 +508,6 @@ function AddSharedConnectionForm({
   const [saving, setSaving] = useState(false);
 
   const cleanName = name.trim().toLowerCase();
-  const defRole = defaultSharedRole(rolePrefix, slug, cleanName || "default");
 
   const create = async () => {
     if (!cleanName) {
@@ -469,7 +526,7 @@ function AddSharedConnectionForm({
         url_override: urlOverride.trim(),
         ceiling,
         audience_mode: audienceMode,
-        allowed_roles: audienceMode === "roles" ? parseRolesInput(rolesText) : [],
+        allowed_teams: audienceMode === "teams" ? parseTeamsInput(teamsText) : [],
         allow_autonomous: allowAutonomous,
         secrets: Object.keys(secrets).length > 0 ? secrets : undefined,
       });
@@ -518,14 +575,14 @@ function AddSharedConnectionForm({
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Access (IDP authorization)">
+        <Field label="Access">
           <Select value={audienceMode} onValueChange={(v) => setAudienceMode(v as AudienceMode)}>
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="org">Everyone in org</SelectItem>
-              <SelectItem value="roles">Identity provider roles</SelectItem>
+              <SelectItem value="teams">Specific teams</SelectItem>
               <SelectItem value="admins">Admins only</SelectItem>
             </SelectContent>
           </Select>
@@ -543,25 +600,7 @@ function AddSharedConnectionForm({
         </div>
       </div>
 
-      {audienceMode === "roles" && (
-        <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>Default identity provider role:</span>
-            <CopyableCode value={defRole} label="default identity provider role" />
-          </div>
-          <Field
-            label="Role override (optional)"
-            hint="Comma-separated identity provider roles. Leave empty to use the default role above."
-          >
-            <Input
-              value={rolesText}
-              onChange={(e) => setRolesText(e.target.value)}
-              placeholder={defRole}
-              className="font-mono text-xs"
-            />
-          </Field>
-        </div>
-      )}
+      {audienceMode === "teams" && <AllowedTeamsEditor value={teamsText} onChange={setTeamsText} teams={teams} />}
 
       <div className="grid gap-3 rounded-md border border-border bg-background/60 p-3.5 sm:grid-cols-2">
         <Field label="Credential header name">
@@ -606,12 +645,10 @@ function AddSharedConnectionForm({
 
 export function ConnectionsTab({
   row,
-  rolePrefix,
   teams,
   onChanged,
 }: {
   row: IntegrationRow;
-  rolePrefix: string;
   teams: OrgTeamRow[];
   onChanged: () => Promise<void>;
 }) {
@@ -649,7 +686,7 @@ export function ConnectionsTab({
   const [maMethod, setMaMethod] = useState<MemberAuthMethod>(() => resolveInitialMethod(row));
   const [maCeiling, setMaCeiling] = useState<ToolCeiling>(ma?.ceiling ?? "write");
   const [maAudienceMode, setMaAudienceMode] = useState<AudienceMode>(ma?.audience_mode ?? "org");
-  const [maRolesText, setMaRolesText] = useState((ma?.allowed_roles ?? []).join(", "));
+  const [maTeamsText, setMaTeamsText] = useState((ma?.allowed_teams ?? []).join(", "));
   const [maRequiredTeams, setMaRequiredTeams] = useState<string[]>(ma?.required_teams ?? []);
   const [maUrlOverride, setMaUrlOverride] = useState(ma?.url_override ?? "");
   const [maTokenHeader, setMaTokenHeader] = useState(ma?.token_header ?? "");
@@ -679,7 +716,7 @@ export function ConnectionsTab({
     );
     setMaCeiling(nextMa?.ceiling ?? "write");
     setMaAudienceMode(nextMa?.audience_mode ?? "org");
-    setMaRolesText((nextMa?.allowed_roles ?? []).join(", "));
+    setMaTeamsText((nextMa?.allowed_teams ?? []).join(", "));
     setMaRequiredTeams(nextMa?.required_teams ?? []);
     setMaUrlOverride(nextMa?.url_override ?? "");
     setMaTokenHeader(nextMa?.token_header ?? "");
@@ -714,7 +751,7 @@ export function ConnectionsTab({
     );
     setMaCeiling(nextMa?.ceiling ?? "write");
     setMaAudienceMode(nextMa?.audience_mode ?? "org");
-    setMaRolesText((nextMa?.allowed_roles ?? []).join(", "));
+    setMaTeamsText((nextMa?.allowed_teams ?? []).join(", "));
     setMaRequiredTeams(nextMa?.required_teams ?? []);
     setMaUrlOverride(nextMa?.url_override ?? "");
     setMaTokenHeader(nextMa?.token_header ?? "");
@@ -727,7 +764,6 @@ export function ConnectionsTab({
 
   const sharedConnections = row.shared_connections ?? [];
   const callbackUrl = `${window.location.origin}/oauth/mcp/callback`;
-  const memberDefRole = defaultMemberRole(rolePrefix, row.name);
   const hasStoredClientSecret = Boolean(ma?.secret_keys?.includes("oauth_client_secret"));
 
   const saveBase = async () => {
@@ -807,7 +843,7 @@ export function ConnectionsTab({
           url_override: maUrlOverride.trim(),
           ceiling: maCeiling,
           audience_mode: maAudienceMode,
-          allowed_roles: maAudienceMode === "roles" ? parseRolesInput(maRolesText) : [],
+          allowed_teams: maAudienceMode === "teams" ? parseTeamsInput(maTeamsText) : [],
           required_teams: maRequiredTeams,
           token_header: maMethod === "personal_token" ? maTokenHeader.trim() || undefined : undefined,
           token_prefix:
@@ -939,8 +975,8 @@ export function ConnectionsTab({
               Shared connections (priority order — highest wins)
             </h2>
             <p className="text-xs text-muted-foreground">
-              Org-managed credentials gated by identity provider roles. When a member qualifies for multiple shared
-              tiers, the highest-ranked connection is tried first.
+              Org-managed credentials gated by Guild teams. When a member qualifies for multiple shared tiers, the
+              highest-ranked connection is tried first.
             </p>
           </div>
           {!addingShared && (
@@ -953,7 +989,7 @@ export function ConnectionsTab({
         {addingShared && (
           <AddSharedConnectionForm
             slug={row.name}
-            rolePrefix={rolePrefix}
+            teams={teams}
             existingNames={sharedConnections.map((c) => c.name)}
             onCancel={() => setAddingShared(false)}
             onCreated={async () => {
@@ -974,7 +1010,7 @@ export function ConnectionsTab({
               <SharedConnectionCard
                 key={conn.name}
                 slug={row.name}
-                rolePrefix={rolePrefix}
+                teams={teams}
                 conn={conn}
                 index={idx}
                 total={sharedConnections.length}
@@ -1202,7 +1238,7 @@ export function ConnectionsTab({
                   </Select>
                 </Field>
 
-                <Field label="Who can connect (IDP role gate)">
+                <Field label="Who can connect">
                   <Select
                     value={maAudienceMode}
                     onValueChange={(v) => {
@@ -1215,34 +1251,22 @@ export function ConnectionsTab({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="org">Everyone in org</SelectItem>
-                      <SelectItem value="roles">Identity provider roles</SelectItem>
+                      <SelectItem value="teams">Specific teams</SelectItem>
                       <SelectItem value="admins">Admins only</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
               </div>
 
-              {maAudienceMode === "roles" && (
-                <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>Default identity provider role:</span>
-                    <CopyableCode value={memberDefRole} label="default Member Auth role" />
-                  </div>
-                  <Field
-                    label="Role override (optional)"
-                    hint="Comma-separated identity provider roles. Leave empty to use the default role above."
-                  >
-                    <Input
-                      value={maRolesText}
-                      onChange={(e) => {
-                        setMemberDirty(true);
-                        setMaRolesText(e.target.value);
-                      }}
-                      placeholder={memberDefRole}
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                </div>
+              {maAudienceMode === "teams" && (
+                <AllowedTeamsEditor
+                  value={maTeamsText}
+                  onChange={(next) => {
+                    setMemberDirty(true);
+                    setMaTeamsText(next);
+                  }}
+                  teams={teams}
+                />
               )}
 
               {/* Required for team onboarding */}

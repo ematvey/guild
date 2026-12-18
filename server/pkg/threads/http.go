@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -177,17 +176,17 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 			return "", nil
 		}
 		var (
-			allowedRoles    []string
+			allowedTeams    []string
 			availableInWork bool
 		)
 		err := h.store.Pool().QueryRow(ctx,
-			`SELECT COALESCE(allowed_roles, '{}'), available_in_work
+			`SELECT COALESCE(allowed_teams, '{}'), available_in_work
 			 FROM profiles
 			 WHERE org_id = $1::uuid
 			 ORDER BY is_default_thread DESC, available_in_work DESC, created_at ASC
 			 LIMIT 1`,
 			user.OrgID,
-		).Scan(&allowedRoles, &availableInWork)
+		).Scan(&allowedTeams, &availableInWork)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}
@@ -197,7 +196,7 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 		if !availableInWork {
 			return "", ErrForbidden("default profile is not available in Work")
 		}
-		if !userAllowedForProfile(user, allowedRoles) {
+		if !h.userAllowedForProfile(ctx, user, allowedTeams) {
 			return "", ErrForbidden("caller is not authorized for the default profile")
 		}
 		return "", nil
@@ -212,24 +211,24 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 	var (
 		foundID         string
 		foundSlug       string
-		allowedRoles    []string
+		allowedTeams    []string
 		availableInWork bool
 		err             error
 	)
 	if pid != "" {
 		err = h.store.Pool().QueryRow(ctx,
-			`SELECT id::text, slug, COALESCE(allowed_roles, '{}'), available_in_work
+			`SELECT id::text, slug, COALESCE(allowed_teams, '{}'), available_in_work
 			 FROM profiles
 			 WHERE org_id = $1::uuid AND id = $2::uuid`,
 			user.OrgID, pid,
-		).Scan(&foundID, &foundSlug, &allowedRoles, &availableInWork)
+		).Scan(&foundID, &foundSlug, &allowedTeams, &availableInWork)
 	} else {
 		err = h.store.Pool().QueryRow(ctx,
-			`SELECT id::text, slug, COALESCE(allowed_roles, '{}'), available_in_work
+			`SELECT id::text, slug, COALESCE(allowed_teams, '{}'), available_in_work
 			 FROM profiles
 			 WHERE org_id = $1::uuid AND slug = $2`,
 			user.OrgID, slug,
-		).Scan(&foundID, &foundSlug, &allowedRoles, &availableInWork)
+		).Scan(&foundID, &foundSlug, &allowedTeams, &availableInWork)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound("no such profile")
@@ -243,19 +242,39 @@ func (h *Handler) resolveThreadProfile(ctx context.Context, user *auth.User, pro
 	if !availableInWork {
 		return "", ErrForbidden("profile is not available in Work")
 	}
-	if !userAllowedForProfile(user, allowedRoles) {
+	if !h.userAllowedForProfile(ctx, user, allowedTeams) {
 		return "", ErrForbidden("caller is not authorized for this profile")
 	}
 	return foundID, nil
 }
 
-func userAllowedForProfile(u *auth.User, allowedRoles []string) bool {
-	if len(allowedRoles) == 0 || u.Role == "admin" {
+func (h *Handler) userAllowedForProfile(ctx context.Context, u *auth.User, allowedTeams []string) bool {
+	if len(allowedTeams) == 0 || u.Role == "admin" {
 		return true
 	}
-	for _, req := range allowedRoles {
-		if slices.Contains(u.OIDCRoles, req) {
-			return true
+	if h.store == nil || h.store.Pool() == nil || u.ID == "" {
+		return false
+	}
+	rows, err := h.store.Pool().Query(ctx,
+		`SELECT t.name
+		 FROM team_members tm
+		 JOIN teams t ON t.id = tm.team_id
+		 WHERE t.org_id = $1::uuid AND tm.user_id = $2::uuid`,
+		u.OrgID, u.ID,
+	)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var teamName string
+		if rows.Scan(&teamName) != nil {
+			continue
+		}
+		for _, req := range allowedTeams {
+			if strings.EqualFold(strings.TrimSpace(teamName), strings.TrimSpace(req)) {
+				return true
+			}
 		}
 	}
 	return false

@@ -17,7 +17,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with an HMAC-SHA256 signed single-use connect ticket (30 s TTL, atomically claimed from its issuing replica over Core NATS). At most 32 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
+| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with an HMAC-SHA256 signed single-use connect ticket (30 s TTL, atomically claimed from its issuing replica over Core NATS). At most 128 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
 | Frame | One tagged message on a socket | Every tag is declared in `protocol/socket.schema.json` with a fixture. Readers ignore unknown tags and fields | A typed contract across Go, Rust, and TypeScript |
 | Sync | The bracket in which a client asks for one Thread (or Activity view) and receives its authoritative view | `sync_begin` … `sync_done`. Holds back deferred frames until the bracket closes | A first view consistent with what follows it |
 | Shown Thread | The Thread a socket's latest `sync` named | Thread-view frames go only to sockets showing that Thread | A socket gets only what it displays |
@@ -90,6 +90,8 @@ A Thread's list row shows **Blocked** when an approval or unanswered `ask_user` 
 A Thread is unread when it is not generating and has an assistant message past the Member's read marker. Moving the marker re-pushes the Member's Thread lists.
 
 When a Turn ends, the server waits through a short read grace period. If the read marker has not reached the Turn's last event, it sends one Web Push per registered device (at most one per Thread every 20 seconds, keyed by Thread topic). The push names the Thread and outcome, never message content.
+
+The desktop shell delivers native OS notifications, an audio chime, and continuous taskbar/Dock attention pulsing (`request_user_attention`) directly from member-socket updates when a Turn finishes, a routine delivers an unread Thread, or a Turn blocks waiting for approval or user input while the desktop window is unfocused, minimized, or hidden in the tray. Each channel is toggled independently in Settings → Notifications. Focusing the window clears attention, and clicking a native notification restores the window and opens the Thread.
 
 ## Machines on the socket
 

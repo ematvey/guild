@@ -705,7 +705,7 @@
         "egress_profile": {},
         "hooks_config": null,
         "subagent_policy": { "enabled": true },
-        "allowed_roles": [],
+        "allowed_teams": [],
         "available_in_work": true,
         "is_default_thread": true,
         "is_default_routine": true,
@@ -755,7 +755,6 @@
   },
   {
     "type": "admin_integrations",
-    "role_prefix": "mcp:",
     "integrations": [
       {
         "org_id": "018f0b7c-0000-7000-8000-000000000001",
@@ -778,8 +777,7 @@
             "enabled": true,
             "ceiling": "read",
             "audience_mode": "org",
-            "allowed_roles": [],
-            "effective_roles": [],
+            "allowed_teams": [],
             "allow_autonomous": true,
             "tool_overrides": {},
             "config": {},
@@ -794,8 +792,7 @@
           "method": "oauth_dcr",
           "ceiling": "write",
           "audience_mode": "org",
-          "allowed_roles": [],
-          "effective_roles": [],
+          "allowed_teams": [],
           "oauth_config": {},
           "required_teams": [],
           "secret_keys": []

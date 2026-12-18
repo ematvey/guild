@@ -27,6 +27,14 @@ import {
 import type { ThreadStoreHandle } from "./use-thread-store";
 import { applyWindowTitle } from "../../../lib/window-title";
 import { applyTelemetrySetting, traceEvent } from "../../../lib/telemetry";
+import { HAS_SHELL } from "../../../lib/session";
+import {
+  clearDesktopAttention,
+  DesktopNotificationTracker,
+  dispatchDesktopNotification,
+  installDesktopAudioUnlock,
+  type DesktopNotificationEvent,
+} from "../../../lib/desktop-notifications";
 import {
   applyAgentList,
   applyAgentRoutines,
@@ -55,12 +63,15 @@ export interface MemberSocketDeps {
   outgoing: OutgoingSettle;
   /** The open chat no longer exists server-side. */
   recoverMissingChatRef: RefObject<() => void>;
+  /** Workspace/account scope attached to native desktop notifications so a
+   *  click after switching workspaces never opens a foreign chat id. */
+  notificationScope?: string;
 }
 
 /** Writes the chat-list stores from socket frames; the open view's thread
  *  store and send path come in as `deps`. */
 export function useMemberSocket(deps: MemberSocketDeps) {
-  const { signOut, thread, outgoing, recoverMissingChatRef } = deps;
+  const { signOut, thread, outgoing, recoverMissingChatRef, notificationScope } = deps;
   const { store, retireSendPending, openChatIdRef, onThreadStateApplied, applyChatTree, cancelPending } = thread;
   const { outgoingRef, observedUserIdsRef, settleOutgoing } = outgoing;
   const socketRef = useRef<ReturnType<typeof startSocket> | null>(null);
@@ -80,6 +91,15 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   // Chats whose read already went out inside the current sync bracket, so
   // the done phase does not send it a second time.
   const syncedReadRef = useRef(new Set<string>());
+  // Tracks thread status transitions for desktop notifications (Tauri shell).
+  const desktopNotificationsRef = useRef(new DesktopNotificationTracker());
+
+  const notifyDesktop = (events: DesktopNotificationEvent[]) => {
+    if (!HAS_SHELL || events.length === 0) return;
+    for (const ev of events) {
+      void dispatchDesktopNotification(notificationScope ? { ...ev, scope: notificationScope } : ev).catch(() => {});
+    }
+  };
 
   /** Someone is plausibly looking at this client: the page is visible and
    *  its window has focus. Only then does the open chat count as read. A
@@ -143,6 +163,8 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     if (applied.stale) return;
     onThreadStateApplied(cid);
     settleEchoes(cid, state.events);
+    const resyncing = syncingChatsRef.current.has(cid);
+    notifyDesktop(desktopNotificationsRef.current.onThreadState(cid, state.generating, resyncing));
     const watching = cid === openChatIdRef.current && isVisible();
     chatStatusStore.update((prev) => ({
       ...prev,
@@ -244,6 +266,9 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         const open = openChatIdRef.current;
         const rows = live().pushedRows(nextChats);
         applyChatList(rows);
+        // Feed unmasked server rows so routine deliveries to the open chat
+        // still register as unread when the window is unfocused or minimized.
+        notifyDesktop(desktopNotificationsRef.current.onThreadList(nextChats));
         traceEvent("thread.list", {
           chats: rows.length,
           open: open ?? "-",
@@ -253,13 +278,17 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       },
       // One row changed in place: it replaces its own entry, read through
       // the same masks as a whole list.
-      onChatRow: (chat) => applyChatRow(live().pushedRows([chat])[0]!),
+      onChatRow: (chat) => {
+        applyChatRow(live().pushedRows([chat])[0]!);
+        notifyDesktop(desktopNotificationsRef.current.onChatRow(chat));
+      },
       // A chat_status frame moves the spinner and the unread dot of every
       // chat but the open one. The open chat's turn belongs to its sequenced
       // ThreadState: the frame carries no seq, so it never retires a pending
       // send (that would drop `busy` before the state saying the turn is live
       // arrives) and never overrides a newer state's flag.
       onChatStatus: ({ chat_id, generating }) => {
+        notifyDesktop(desktopNotificationsRef.current.onChatStatus(chat_id, generating));
         if (chat_id === openChatIdRef.current) return;
         chatStatusStore.update((prev) => ({
           ...prev,
@@ -306,6 +335,11 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       // within a live turn the cheap frames render the stream (deltas, tool
       // status) through the reducer's frame merge.
       onFrame: (frame) => {
+        if (frame.event.type === "approval_requested") {
+          notifyDesktop(desktopNotificationsRef.current.onApprovalRequested(frame.chat_id));
+        } else if (frame.event.type === "approval_resolved") {
+          desktopNotificationsRef.current.onApprovalResolved(frame.chat_id);
+        }
         if (frame.chat_id === openChatIdRef.current) {
           store.mutate((r) => r.applyFrame(frame.event));
           if (frame.event.type === "error") {
@@ -335,8 +369,10 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       getOpenChatId: () => openChatIdRef.current,
     });
     socketRef.current = connection;
+    const tracker = desktopNotificationsRef.current;
     return () => {
       if (socketRef.current === connection) socketRef.current = null;
+      tracker.reset();
       connection.stop();
     };
     // One socket per mount: the handlers read the latest callbacks through
@@ -347,16 +383,21 @@ export function useMemberSocket(deps: MemberSocketDeps) {
   // Coming back to the window reads the open chat: the read was withheld
   // while the window had no focus, so its dot clears now, and a turn that
   // ends while the member looks elsewhere still pushes to their phone.
+  // On desktop, regaining focus also clears any active taskbar/Dock pulse.
   useEffect(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
+    const uninstallAudioUnlock = HAS_SHELL ? installDesktopAudioUnlock() : () => {};
     const onAttention = () => {
+      if (!isVisible()) return;
+      clearDesktopAttention();
       const cid = openChatIdRef.current;
-      if (cid === null || !isVisible()) return;
+      if (cid === null) return;
       live().sendRead(cid);
     };
     window.addEventListener("focus", onAttention);
     document.addEventListener("visibilitychange", onAttention);
     return () => {
+      uninstallAudioUnlock();
       window.removeEventListener("focus", onAttention);
       document.removeEventListener("visibilitychange", onAttention);
     };

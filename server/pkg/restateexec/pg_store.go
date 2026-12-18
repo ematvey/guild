@@ -230,7 +230,7 @@ func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings,
 	if err != nil {
 		return TurnSettings{}, err
 	}
-	if !roleAllowed(profile.AllowedRoles, principal) {
+	if !teamAllowed(profile.AllowedTeams, principal) {
 		return TurnSettings{}, badRequest("profile access denied", 403)
 	}
 	subagentRole := in.SubagentRole
@@ -331,13 +331,19 @@ func toolDefinition(name, description, schema string) agentloop.ToolDef {
 	return agentloop.ToolDef{Name: name, Description: description, InputSchema: json.RawMessage(schema)}
 }
 
-func roleAllowed(roles []string, principal gateway.CallerIdentity) bool {
-	if len(roles) == 0 || principal.Role == "admin" {
+func teamAllowed(allowedTeams []string, principal gateway.CallerIdentity) bool {
+	if len(allowedTeams) == 0 || principal.Role == "admin" {
 		return true
 	}
-	for _, role := range principal.Roles {
-		if slices.Contains(roles, role) {
-			return true
+	for _, team := range principal.Teams {
+		teamClean := strings.TrimSpace(team)
+		if teamClean == "" {
+			continue
+		}
+		for _, allowed := range allowedTeams {
+			if strings.EqualFold(teamClean, strings.TrimSpace(allowed)) {
+				return true
+			}
 		}
 	}
 	return false
@@ -363,7 +369,7 @@ func (s *PGStore) prepareAdmit(ctx context.Context, in SubmitRequest) (runtime.R
 	if err != nil {
 		return runtime.RuntimeTurnInput{}, in, err
 	}
-	if !roleAllowed(profile.AllowedRoles, principal) ||
+	if !teamAllowed(profile.AllowedTeams, principal) ||
 		(!in.Unattended && in.Kind != "headless_run" && in.Kind != "compaction" && in.Kind != "subagent_result" && in.SubagentID == "" && !profile.AvailableInWork) {
 		return runtime.RuntimeTurnInput{}, in, badRequest("profile access denied", 403)
 	}
@@ -1099,7 +1105,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 			if err != nil {
 				return SubmitRequest{}, false, err
 			}
-			if !roleAllowed(target.AllowedRoles, verified) {
+			if !teamAllowed(target.AllowedTeams, verified) {
 				return SubmitRequest{}, false, badRequest("caller is not authorized for the subagent profile", 403)
 			}
 		} else {
@@ -1109,10 +1115,10 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 			if err != nil {
 				return SubmitRequest{}, false, err
 			}
-			if !roleAllowed(target.AllowedRoles, caller) {
+			if !teamAllowed(target.AllowedTeams, caller) {
 				return SubmitRequest{}, false, badRequest("caller is not authorized for the subagent profile", 403)
 			}
-			// Resolve the Member's current roles again when admitting the child.
+			// Resolve the Member's current teams again when admitting the child.
 			principal = nil
 		}
 		profile = target

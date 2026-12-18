@@ -325,16 +325,19 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 	store := gateway.NewStore(pool, masterKey)
 	org := seedGatewayTestOrg(t, store)
 
-	// Give Alice a DB role for personal auth + grafana read/write tests.
-	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`,
-		[]string{"mcp:grafana:personal", "mcp:docs"}, org.aliceID); err != nil {
-		t.Fatalf("update alice oidc_roles: %v", err)
+	// Give Alice membership in the "sre" Guild Team for personal auth + grafana read/write tests.
+	sreTeamID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'sre')`, sreTeamID, org.orgID); err != nil {
+		t.Fatalf("insert sre team: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, sreTeamID, org.aliceID); err != nil {
+		t.Fatalf("add alice to sre team: %v", err)
 	}
 
 	// Upstream MCP mocks:
-	// - grafanaSharedMCP: role-gated autonomous shared connection (audience_mode: "roles", allowed_roles: ["mcp:grafana"], allow_autonomous: true)
+	// - grafanaSharedMCP: team-gated autonomous shared connection (audience_mode: "teams", allowed_teams: ["sre"], allow_autonomous: true)
 	// - grafanaAdminOnlyMCP: admin-only connection (audience_mode: "admins", allow_autonomous: true -> bots still denied!)
-	// - grafanaManualMCP: non-autonomous connection (audience_mode: "roles", allowed_roles: ["mcp:grafana"], allow_autonomous: false)
+	// - grafanaManualMCP: non-autonomous connection (audience_mode: "teams", allowed_teams: ["sre"], allow_autonomous: false)
 	// - grafanaPersonalMCP: personal connection (bots must NEVER access!)
 	// - docsSharedMCP: org-wide autonomous connection (audience_mode: "org", allow_autonomous: true)
 	grafanaSharedMCP, grafanaSharedCalls := startMockUpstreamMCP(t, "Authorization", "Bearer grafana-shared-tok")
@@ -347,9 +350,9 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 
 	// Integration 1: "grafana"
 	// - Priority 300 "admin_only": audience_mode="admins", allow_autonomous=true (bots MUST still be denied!)
-	// - Priority 200 "manual_write": audience_mode="roles" (mcp:grafana), allow_autonomous=false, ceiling="write"
-	// - Priority 100 "auto_role": audience_mode="roles" (mcp:grafana), allow_autonomous=true, ceiling="read"
-	// - MemberAuth: personal_token, audience_mode="roles" (mcp:grafana:personal), ceiling="write"
+	// - Priority 200 "manual_write": audience_mode="teams" (sre), allow_autonomous=false, ceiling="write"
+	// - Priority 100 "auto_team": audience_mode="teams" (sre), allow_autonomous=true, ceiling="read"
+	// - MemberAuth: personal_token, audience_mode="teams" (sre), ceiling="write"
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
 		OrgID:   org.orgID,
 		Name:    "grafana",
@@ -362,8 +365,8 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 			Method:       "personal_token",
 			URLOverride:  grafanaPersonalMCP.URL,
 			Ceiling:      "write",
-			AudienceMode: "roles",
-			AllowedRoles: []string{"mcp:grafana:personal"},
+			AudienceMode: "teams",
+			AllowedTeams: []string{"sre"},
 		},
 		ToolCuration: map[string]gateway.ToolCuration{
 			"delete_item": {Class: "write"},
@@ -387,20 +390,20 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 				Enabled:         &enabledTrue,
 				URLOverride:     grafanaManualMCP.URL,
 				Ceiling:         "write",
-				AudienceMode:    "roles",
-				AllowedRoles:    []string{"mcp:grafana"},
+				AudienceMode:    "teams",
+				AllowedTeams:    []string{"sre"},
 				AllowAutonomous: false,
 				Secrets:         map[string]string{"Authorization": "Bearer grafana-manual-tok"},
 			},
 			{
-				Name:            "auto_role",
-				Label:           "Autonomous Role",
+				Name:            "auto_team",
+				Label:           "Autonomous Team",
 				Priority:        &p100,
 				Enabled:         &enabledTrue,
 				URLOverride:     grafanaSharedMCP.URL,
 				Ceiling:         "read",
-				AudienceMode:    "roles",
-				AllowedRoles:    []string{"mcp:grafana"},
+				AudienceMode:    "teams",
+				AllowedTeams:    []string{"sre"},
 				AllowAutonomous: true,
 				Secrets:         map[string]string{"Authorization": "Bearer grafana-shared-tok"},
 			},
@@ -486,7 +489,6 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 		ActorJWTIssuer:   ateIDP.issuer,
 		ActorJWTJWKSURL:  ateIDP.jwksURL,
 		ActorJWTAudience: "guild-gateway",
-		RolePrefix:       "mcp:",
 		URLPolicy:        mcp.URLPolicy{AllowPrivate: true},
 		StateSecret:      "test-state-secret",
 	})
@@ -707,24 +709,23 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 	// 3. Autonomous ActorJWT (principal_kind='bot') + Keycloak client_credentials RBAC
 	// =========================================================================
 
-	// 3a. Bot ActorJWT WITH mcp:grafana role (and even guild-admin):
-	//     - Wins shared:auto_role (allow_autonomous=true, audience_mode="roles", ceiling="read")
-	//     - NEVER gets admin_only (audience_mode="admins"), manual_write (allow_autonomous=false), or personal!
+	// 3a. Bot ActorJWT (principal_kind='bot', even with guild-admin oidc_roles in binding):
+	//     - Receives ONLY org-wide autonomous connections (docs shared:default)
+	//     - NEVER gets admin_only (audience_mode="admins"), manual_write (allow_autonomous=false), team-scoped auto_team, or personal!
 	botWithRoleJWT := makeActorJWT("actor/guild/routine-incident-1", botWithRoleUID, []string{"guild-gateway"}, time.Now().Add(5*time.Minute))
 	st, botList := postMCP("/mcp", botWithRoleJWT, "tools/list", map[string]any{})
 	if st != http.StatusOK {
 		t.Fatalf("botWithRole /mcp tools/list failed: %d %+v", st, botList)
 	}
 	botTools := toolNames(botList)
-	if botTools["grafana_list_items"] != "shared:auto_role" || botTools["docs_list_items"] != "shared:default" {
-		t.Fatalf("expected botWithRole to get grafana_list_items via shared:auto_role and docs_list_items via shared:default, got %+v", botTools)
+	if botTools["docs_list_items"] != "shared:default" {
+		t.Fatalf("expected botWithRole to get org-wide docs_list_items via shared:default, got %+v", botTools)
+	}
+	if _, hasGrafana := botTools["grafana_list_items"]; hasGrafana {
+		t.Fatalf("bot actor without team membership must NOT see team-scoped grafana_list_items: %+v", botTools)
 	}
 	if _, hasWrite := botTools["grafana_delete_item"]; hasWrite {
 		t.Fatalf("botWithRole must NOT see write tool grafana_delete_item: %+v", botTools)
-	}
-	st, botCall := postMCP("/mcp", botWithRoleJWT, "tools/call", map[string]any{"name": "grafana_list_items"})
-	if st != http.StatusOK || botCall["error"] != nil || grafanaSharedCalls.Load() != 1 {
-		t.Fatalf("botWithRole call grafana_list_items failed: st=%d out=%+v calls=%d", st, botCall, grafanaSharedCalls.Load())
 	}
 	// Write call rejected (manual_write has allow_autonomous=false, admin_only is human-admins-only, personal is human-only).
 	st, botWriteCall := postMCP("/mcp", botWithRoleJWT, "tools/call", map[string]any{"name": "grafana_delete_item"})
@@ -735,8 +736,8 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 		t.Fatalf("bot must never hit manual (%d) or personal (%d) upstreams", grafanaManualCalls.Load(), grafanaPersonalCalls.Load())
 	}
 
-	// 3b. Bot ActorJWT WITHOUT mcp:grafana role:
-	//     - Denied on grafana (missing role mcp:grafana), still allowed on org-wide docs!
+	// 3b. Bot ActorJWT WITHOUT any roles/teams:
+	//     - Denied on grafana (team-scoped), still allowed on org-wide docs!
 	botNoRoleJWT := makeActorJWT("actor/guild/routine-empty-1", botNoRoleUID, []string{"guild-gateway"}, time.Now().Add(5*time.Minute))
 	st, botNoRoleList := postMCP("/mcp", botNoRoleJWT, "tools/list", map[string]any{})
 	if st != http.StatusOK {
@@ -744,55 +745,56 @@ func TestActorJWTWorkloadRBACAndSubagentToolAllowlist(t *testing.T) {
 	}
 	botNoRoleTools := toolNames(botNoRoleList)
 	if _, hasGrafana := botNoRoleTools["grafana_list_items"]; hasGrafana {
-		t.Fatalf("bot without mcp:grafana role must NOT see grafana tools, got %+v", botNoRoleTools)
+		t.Fatalf("bot without sre team must NOT see grafana tools, got %+v", botNoRoleTools)
 	}
 	if botNoRoleTools["docs_list_items"] != "shared:default" {
 		t.Fatalf("expected botNoRole to still see org-wide docs_list_items, got %+v", botNoRoleTools)
 	}
 	st, botNoRoleCall := postMCP("/mcp", botNoRoleJWT, "tools/call", map[string]any{"name": "grafana_list_items"})
-	if st != http.StatusOK || botNoRoleCall["error"] == nil || grafanaSharedCalls.Load() != 1 {
+	if st != http.StatusOK || botNoRoleCall["error"] == nil || grafanaSharedCalls.Load() != 0 {
 		t.Fatalf("expected botNoRole grafana call denied, got st=%d out=%+v calls=%d", st, botNoRoleCall, grafanaSharedCalls.Load())
 	}
 
-	// 3c. Keycloak client_credentials workload JWT (service-account-incident-bot, no email) WITH mcp:grafana role:
-	kcWorkloadWithRole := signKeycloakJWT(map[string]any{
+	// 3c. Keycloak client_credentials workload JWT (service-account-incident-bot, no email) WITH sre group:
+	kcWorkloadWithTeam := signKeycloakJWT(map[string]any{
 		"sub":                "sa-sub-incident-bot",
 		"preferred_username": "service-account-incident-bot",
 		"client_id":          "incident-bot",
-		"realm_access":       map[string]any{"roles": []string{"mcp:grafana", "mcp:grafana:personal", "guild-admin"}},
+		"groups":             []string{"sre"},
+		"realm_access":       map[string]any{"roles": []string{"guild-admin"}},
 	})
-	st, kcBotList := postMCP("/mcp", kcWorkloadWithRole, "tools/list", map[string]any{})
+	st, kcBotList := postMCP("/mcp", kcWorkloadWithTeam, "tools/list", map[string]any{})
 	if st != http.StatusOK {
 		t.Fatalf("Keycloak workload /mcp tools/list failed: %d %+v", st, kcBotList)
 	}
 	kcBotTools := toolNames(kcBotList)
-	if kcBotTools["grafana_list_items"] != "shared:auto_role" {
-		t.Fatalf("expected Keycloak workload with mcp:grafana to win shared:auto_role, got %+v", kcBotTools)
+	if kcBotTools["grafana_list_items"] != "shared:auto_team" {
+		t.Fatalf("expected Keycloak workload with sre group to win shared:auto_team, got %+v", kcBotTools)
 	}
 	if _, hasWrite := kcBotTools["grafana_delete_item"]; hasWrite {
 		t.Fatalf("Keycloak workload must NOT get manual_write, admin_only, or personal tools: %+v", kcBotTools)
 	}
-	st, kcBotCall := postMCP("/mcp", kcWorkloadWithRole, "tools/call", map[string]any{"name": "grafana_list_items"})
-	if st != http.StatusOK || kcBotCall["error"] != nil || grafanaSharedCalls.Load() != 2 {
+	st, kcBotCall := postMCP("/mcp", kcWorkloadWithTeam, "tools/call", map[string]any{"name": "grafana_list_items"})
+	if st != http.StatusOK || kcBotCall["error"] != nil || grafanaSharedCalls.Load() != 1 {
 		t.Fatalf("Keycloak workload grafana_list_items call failed: st=%d out=%+v calls=%d", st, kcBotCall, grafanaSharedCalls.Load())
 	}
 
-	// 3d. Keycloak client_credentials workload JWT WITHOUT mcp:grafana role -> denied on grafana!
-	kcWorkloadNoRole := signKeycloakJWT(map[string]any{
+	// 3d. Keycloak client_credentials workload JWT WITHOUT sre group -> denied on grafana!
+	kcWorkloadNoTeam := signKeycloakJWT(map[string]any{
 		"sub":                "sa-sub-idle-bot",
 		"preferred_username": "service-account-idle-bot",
-		"realm_access":       map[string]any{"roles": []string{}},
+		"groups":             []string{},
 	})
-	st, kcNoRoleList := postMCP("/mcp", kcWorkloadNoRole, "tools/list", map[string]any{})
+	st, kcNoTeamList := postMCP("/mcp", kcWorkloadNoTeam, "tools/list", map[string]any{})
 	if st != http.StatusOK {
-		t.Fatalf("Keycloak workload (no role) tools/list failed: %d %+v", st, kcNoRoleList)
+		t.Fatalf("Keycloak workload (no group) tools/list failed: %d %+v", st, kcNoTeamList)
 	}
-	if _, hasGrafana := toolNames(kcNoRoleList)["grafana_list_items"]; hasGrafana {
-		t.Fatalf("Keycloak workload without mcp:grafana must NOT see grafana tools, got %+v", kcNoRoleList)
+	if _, hasGrafana := toolNames(kcNoTeamList)["grafana_list_items"]; hasGrafana {
+		t.Fatalf("Keycloak workload without sre group must NOT see grafana tools, got %+v", kcNoTeamList)
 	}
-	st, kcNoRoleCall := postMCP("/mcp", kcWorkloadNoRole, "tools/call", map[string]any{"name": "grafana_list_items"})
-	if st != http.StatusOK || kcNoRoleCall["error"] == nil || grafanaSharedCalls.Load() != 2 {
-		t.Fatalf("expected Keycloak workload without role denied on grafana, got st=%d out=%+v calls=%d", st, kcNoRoleCall, grafanaSharedCalls.Load())
+	st, kcNoTeamCall := postMCP("/mcp", kcWorkloadNoTeam, "tools/call", map[string]any{"name": "grafana_list_items"})
+	if st != http.StatusOK || kcNoTeamCall["error"] == nil || grafanaSharedCalls.Load() != 1 {
+		t.Fatalf("expected Keycloak workload without group denied on grafana, got st=%d out=%+v calls=%d", st, kcNoTeamCall, grafanaSharedCalls.Load())
 	}
 
 	// =========================================================================

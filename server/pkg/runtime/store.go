@@ -510,7 +510,7 @@ func (s *Store) EnsureBuiltinHarnesses(ctx context.Context, orgID *string, defau
 const profileSelectCols = `
 	id::text, org_id::text, slug, label, description, harness_id::text,
 	model_route, system_prompt, mcp_policy, egress_profile, hooks_config,
-	subagent_policy, COALESCE(allowed_roles, '{}'), available_in_work,
+	subagent_policy, COALESCE(allowed_teams, '{}'), available_in_work,
 	is_default_thread, is_default_routine, revision, created_at, updated_at`
 
 func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
@@ -519,7 +519,7 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.Slug, &p.Label, &p.Description, &p.HarnessID,
 		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw, &hooksRaw,
-		&subRaw, &p.AllowedRoles, &p.AvailableInWork,
+		&subRaw, &p.AllowedTeams, &p.AvailableInWork,
 		&p.IsDefaultThread, &p.IsDefaultRoutine, &p.Revision, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -540,8 +540,8 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	if len(subRaw) > 0 && string(subRaw) != "null" {
 		_ = json.Unmarshal(subRaw, &p.SubagentPolicy)
 	}
-	if p.AllowedRoles == nil {
-		p.AllowedRoles = []string{}
+	if p.AllowedTeams == nil {
+		p.AllowedTeams = []string{}
 	}
 	return &p, nil
 }
@@ -675,8 +675,8 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	} else if !crypto.IsUUID(in.ID) {
 		return nil, ErrBadRequest("invalid profile id")
 	}
-	if in.AllowedRoles == nil {
-		in.AllowedRoles = []string{}
+	if in.AllowedTeams == nil {
+		in.AllowedTeams = []string{}
 	}
 
 	mcpBytes, err := json.Marshal(in.MCPPolicy)
@@ -788,7 +788,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				    egress_profile = $10::jsonb,
 				    hooks_config = $11::jsonb,
 				    subagent_policy = $12::jsonb,
-				    allowed_roles = $13,
+				    allowed_teams = $13,
 				    available_in_work = $14,
 				    is_default_thread = $15,
 				    is_default_routine = $16,
@@ -799,7 +799,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			`, profileSelectCols),
 				existingID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
 				in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes), hooksParam,
-				string(subBytes), in.AllowedRoles, in.AvailableInWork,
+				string(subBytes), in.AllowedTeams, in.AvailableInWork,
 				in.IsDefaultThread, in.IsDefaultRoutine,
 			))
 			if err != nil {
@@ -817,7 +817,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			INSERT INTO profiles (
 				id, org_id, slug, label, description, harness_id,
 				model_route, system_prompt, mcp_policy, egress_profile, hooks_config,
-				subagent_policy, allowed_roles, available_in_work,
+				subagent_policy, allowed_teams, available_in_work,
 				is_default_thread, is_default_routine, revision
 			)
 			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14, $15, $16, 1)
@@ -825,7 +825,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
 			in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes), hooksParam,
-			string(subBytes), in.AllowedRoles, in.AvailableInWork,
+			string(subBytes), in.AllowedTeams, in.AvailableInWork,
 			in.IsDefaultThread, in.IsDefaultRoutine,
 		))
 		if err != nil {

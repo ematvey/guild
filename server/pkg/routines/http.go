@@ -121,7 +121,7 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	isAdmin, oidcRoles, authKnown := callerAuthContext(r.Context(), c)
+	isAdmin, authKnown := callerAuthContext(r.Context(), c)
 	created, err := h.store.Create(r.Context(), c.OrgID, c.UserID, CreateInput{
 		Name:            body.Name,
 		Kind:            body.Kind,
@@ -135,7 +135,6 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Profile:         body.Profile,
 		Enabled:         body.Enabled,
 		CallerIsAdmin:   isAdmin,
-		CallerOIDCRoles: oidcRoles,
 		CallerAuthKnown: authKnown,
 	})
 	if err != nil {
@@ -193,7 +192,7 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	isAdmin, oidcRoles, authKnown := callerAuthContext(r.Context(), c)
+	isAdmin, authKnown := callerAuthContext(r.Context(), c)
 	updated, err := h.store.Update(r.Context(), c.OrgID, c.UserID, id, UpdateInput{
 		Name:            body.Name,
 		Kind:            body.Kind,
@@ -208,7 +207,6 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		Enabled:         body.Enabled,
 		Paused:          body.Paused,
 		CallerIsAdmin:   isAdmin,
-		CallerOIDCRoles: oidcRoles,
 		CallerAuthKnown: authKnown,
 	})
 	if err != nil {
@@ -477,11 +475,11 @@ func (h *Handler) handleDeliveryChatByAgent(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"chat_id": routine.DeliveryChatID})
 }
 
-func callerAuthContext(ctx context.Context, c Caller) (bool, []string, bool) {
+func callerAuthContext(ctx context.Context, c Caller) (bool, bool) {
 	if u := auth.UserFromContext(ctx); u != nil {
-		return c.IsAdmin || u.Role == "admin", u.OIDCRoles, true
+		return c.IsAdmin || u.Role == "admin", true
 	}
-	return c.IsAdmin, nil, false
+	return c.IsAdmin, false
 }
 
 func parseRunsQuery(r *http.Request) (int, *time.Time, error) {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -259,9 +258,13 @@ func (h *Handler) handleListWorkProfiles(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	var userTeams []string
+	if resolved, rErr := h.store.ResolvePrincipal(r.Context(), user.OrgID, user.ID); rErr == nil && resolved != nil {
+		userTeams = resolved.Teams
+	}
 	filtered := make([]MemberProfileView, 0, len(rows))
 	for _, p := range rows {
-		if userAllowedForProfile(user, p.AllowedRoles) {
+		if userAllowedForProfile(user.Role, userTeams, p.AllowedTeams) {
 			filtered = append(filtered, p.MemberView())
 		}
 	}
@@ -565,7 +568,7 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resolve the effective Profile (explicit slug or org default) and enforce
-	// allowed_roles unconditionally before creating Thread/Run.
+	// allowed_teams unconditionally before creating Thread/Run.
 	var prof *ProfileRow
 	var err error
 	if slug := strings.TrimSpace(body.Profile); slug != "" {
@@ -577,7 +580,12 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if !userAllowedForProfile(user, prof.AllowedRoles) {
+	resolved, err := h.store.ResolvePrincipal(r.Context(), user.OrgID, user.ID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if !userAllowedForProfile(user.Role, resolved.Teams, prof.AllowedTeams) {
 		writeErr(w, ErrForbidden("caller is not authorized for this profile"))
 		return
 	}
@@ -590,11 +598,6 @@ func (h *Handler) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	principalKind := "human"
 	if isBot {
 		principalKind = "workload"
-	}
-	resolved, err := h.store.ResolvePrincipal(r.Context(), user.OrgID, user.ID)
-	if err != nil {
-		writeErr(w, err)
-		return
 	}
 	canonicalID := fmt.Sprintf("%s|%s|%s", principalKind, user.OrgID, user.ID)
 	if user.OIDCIssuer != nil && *user.OIDCIssuer != "" && user.OIDCSubject != nil && *user.OIDCSubject != "" {
@@ -967,13 +970,19 @@ func (h *Handler) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
 }
 
-func userAllowedForProfile(u *auth.User, allowedRoles []string) bool {
-	if len(allowedRoles) == 0 || u.Role == "admin" {
+func userAllowedForProfile(role string, userTeams, allowedTeams []string) bool {
+	if len(allowedTeams) == 0 || role == "admin" {
 		return true
 	}
-	for _, req := range allowedRoles {
-		if slices.Contains(u.OIDCRoles, req) {
-			return true
+	for _, req := range allowedTeams {
+		reqClean := strings.TrimSpace(req)
+		if reqClean == "" {
+			continue
+		}
+		for _, ut := range userTeams {
+			if strings.EqualFold(strings.TrimSpace(ut), reqClean) {
+				return true
+			}
 		}
 	}
 	return false
