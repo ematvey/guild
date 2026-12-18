@@ -305,8 +305,8 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		Email:         "alice@example.com",
 		EmailVerified: true,
 		Name:          "Alice Admin",
-		Roles:         []string{"guild-admin", "mcp:gitlab:extended"},
-		Groups:        []string{"/engineering"},
+		Roles:         []string{"guild-admin"},
+		Groups:        []string{"/engineering", "/platform"},
 	}
 	bobProfile := testutil.MockOIDCProfile{
 		Subject:       "kc-gw-browser-bob",
@@ -345,7 +345,6 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		OIDCRolesClaim:  "realm_access.roles",
 		OIDCAdminRole:   "guild-admin",
 		OIDCGroupsClaim: "groups",
-		RolePrefix:      "mcp:",
 		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
 		StateSecret:     "e2e-oauth-state-secret",
 	})
@@ -402,7 +401,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 
-	// Seed Alice (admin, mcp:gitlab:extended, /engineering) and Bob (member, no extra roles, /engineering).
+	// Seed Alice (admin, /engineering + /platform) and Bob (member, /engineering only).
 	oidcSrv.SetProfile(aliceProfile)
 	adminTok, resp, rawBody := harness.PerformOIDCLogin(t, baseURL, orgID)
 	if resp.StatusCode != http.StatusFound || adminTok == "" {
@@ -443,8 +442,8 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		"enabled":          true,
 		"url_override":     extendedMCP.URL,
 		"ceiling":          "write",
-		"audience_mode":    "roles",
-		"allowed_roles":    []string{"mcp:gitlab:extended"},
+		"audience_mode":    "teams",
+		"allowed_teams":    []string{"platform"},
 		"allow_autonomous": false,
 		"secrets":          map[string]string{"Authorization": "Bearer " + extendedToken},
 	})
@@ -481,8 +480,8 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	aliceJWT := signDirectJWT(map[string]any{
 		"sub":          aliceProfile.Subject,
 		"email":        aliceProfile.Email,
-		"realm_access": map[string]any{"roles": []string{"guild-admin", "mcp:gitlab:extended"}},
-		"groups":       []string{"/engineering"},
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+		"groups":       []string{"/engineering", "/platform"},
 	})
 	for _, call := range []struct {
 		jwt  string
@@ -694,7 +693,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		s.assertClean("cc gitlab connections tab & reorder")
 
 		// 1f. Access tab (Interactive Access Tester):
-		// - Alice: mcp:gitlab:extended role chip, Extended Write winner, list_projects & create_issue Allowed via shared:extended
+		// - Alice: platform team chip, Extended Write winner, list_projects & create_issue Allowed via shared:extended
 		// - Bob: Basic Read winner, list_projects Allowed via shared:basic, create_issue Blocked
 		// - Team `engineering`: team evaluation renders cleanly
 		s.resetAudit()
@@ -719,10 +718,10 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		}
 
 		filterSubject("alice@example.com")
-		aliceAccess := s.waitForText("mcp:gitlab:extended", 8*time.Second)
+		aliceAccess := s.waitForText("platform", 8*time.Second)
 		s.waitForText("Winner (2)", 8*time.Second)
 		aliceAccess = s.bodyText()
-		for _, want := range []string{"Alice Admin", "mcp:gitlab:extended", "shared:extended", "list_projects", "create_issue"} {
+		for _, want := range []string{"Alice Admin", "platform", "shared:extended", "list_projects", "create_issue"} {
 			if !strings.Contains(aliceAccess, want) {
 				t.Fatalf("Access Tester for alice missing %q:\n%s", want, aliceAccess)
 			}

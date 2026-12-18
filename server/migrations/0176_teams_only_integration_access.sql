@@ -48,6 +48,13 @@ DECLARE
   has_int_member_allowed_roles BOOLEAN;
   has_int_team_grants BOOLEAN;
   has_int_audience_mode BOOLEAN;
+  rec RECORD;
+  tier RECORD;
+  src_rank INTEGER;
+  tier_idx INTEGER;
+  conn_name TEXT;
+  conn_label TEXT;
+  conn_priority INTEGER;
 BEGIN
   SELECT EXISTS (
     SELECT 1 FROM information_schema.columns
@@ -105,71 +112,160 @@ BEGIN
 
   -- Migrate legacy integrations.team_grants into shared connections, member_allowed_teams, and required_teams.
   IF has_int_team_grants AND has_int_audience_mode THEN
-    -- Ensure every legacy shared team-scoped integration with team_grants has a default shared connection
-    -- (covers rows whose team_grants were repaired by 0167 after 0162).
-    INSERT INTO integration_connections (
-      org_id, integration_name, name, label, priority, enabled,
-      ceiling, audience_mode, allowed_teams, updated_at
-    )
-    SELECT
-      i.org_id,
-      i.name,
-      'default',
-      'Default',
-      100,
-      true,
-      CASE
-        WHEN EXISTS (
-          SELECT 1 FROM jsonb_each(i.team_grants) AS kv(k, v)
-          WHERE COALESCE(v->>'ceiling', 'read') = 'admin'
-        ) THEN 'admin'
-        WHEN EXISTS (
-          SELECT 1 FROM jsonb_each(i.team_grants) AS kv(k, v)
-          WHERE COALESCE(v->>'ceiling', 'read') = 'write'
-        ) THEN 'write'
-        ELSE 'read'
-      END,
-      'teams',
-      COALESCE((
-        SELECT array_agg(k ORDER BY k)
-        FROM jsonb_object_keys(i.team_grants) AS k
-      ), '{}'),
-      now()
-    FROM integrations i
-    WHERE i.mode = 'shared'
-      AND i.audience_mode = 'team'
-      AND i.team_grants <> '{}'::jsonb
-      AND NOT EXISTS (
-        SELECT 1 FROM integration_connections ic
-        WHERE ic.org_id = i.org_id AND ic.integration_name = i.name
-      );
+    -- Ensure every legacy shared team-scoped integration with team_grants has priority-ordered shared
+    -- connections preserving per-team ceilings (covers rows repaired by 0167 after 0162).
+    FOR rec IN
+      SELECT i.org_id, i.name AS integration_name, i.team_grants,
+             i.discovered_tools, i.last_probe_status, i.last_probe_error, i.last_probed_at
+      FROM integrations i
+      WHERE i.mode = 'shared'
+        AND i.audience_mode = 'team'
+        AND i.team_grants <> '{}'::jsonb
+        AND NOT EXISTS (
+          SELECT 1 FROM integration_connections ic
+          WHERE ic.org_id = i.org_id AND ic.integration_name = i.name
+        )
+    LOOP
+      tier_idx := 0;
+      FOR tier IN
+        SELECT
+          CASE COALESCE(kv.v->>'ceiling', 'read')
+            WHEN 'admin' THEN 'admin'
+            WHEN 'write' THEN 'write'
+            ELSE 'read'
+          END AS eff_ceiling,
+          CASE COALESCE(kv.v->>'ceiling', 'read')
+            WHEN 'admin' THEN 3
+            WHEN 'write' THEN 2
+            ELSE 1
+          END AS ceil_rank,
+          array_agg(kv.k ORDER BY kv.k) AS teams
+        FROM jsonb_each(rec.team_grants) AS kv(k, v)
+        GROUP BY 1, 2
+        ORDER BY 2 DESC
+      LOOP
+        tier_idx := tier_idx + 1;
+        IF tier_idx = 1 THEN
+          conn_name := 'default';
+          conn_label := 'Default';
+          conn_priority := 100;
+        ELSE
+          conn_name := 'legacy_' || tier.eff_ceiling;
+          conn_label := 'Legacy ' || initcap(tier.eff_ceiling);
+          conn_priority := 100 - (tier_idx - 1) * 10;
+        END IF;
 
-    -- Backfill existing default shared connection when allowed_teams is still empty.
-    UPDATE integration_connections ic
-    SET audience_mode = 'teams',
-        ceiling = CASE
-          WHEN ic.audience_mode = 'admins' AND EXISTS (
-            SELECT 1 FROM jsonb_each(i.team_grants) AS kv(k, v)
-            WHERE COALESCE(v->>'ceiling', 'read') = 'admin'
-          ) THEN 'admin'
-          WHEN ic.audience_mode = 'admins' AND EXISTS (
-            SELECT 1 FROM jsonb_each(i.team_grants) AS kv(k, v)
-            WHERE COALESCE(v->>'ceiling', 'read') = 'write'
-          ) THEN 'write'
-          ELSE ic.ceiling
-        END,
-        allowed_teams = COALESCE((
-          SELECT array_agg(k ORDER BY k)
-          FROM jsonb_object_keys(i.team_grants) AS k
-        ), '{}')
-    FROM integrations i
-    WHERE ic.org_id = i.org_id
-      AND ic.integration_name = i.name
-      AND ic.name = 'default'
-      AND ic.audience_mode IN ('teams', 'admins')
-      AND cardinality(ic.allowed_teams) = 0
-      AND i.audience_mode = 'team'
-      AND i.team_grants <> '{}'::jsonb;
+        INSERT INTO integration_connections (
+          org_id, integration_name, name, label, priority, enabled,
+          ceiling, audience_mode, allowed_teams,
+          discovered_tools, last_probe_status, last_probe_error, last_probed_at,
+          updated_at
+        ) VALUES (
+          rec.org_id, rec.integration_name, conn_name, conn_label, conn_priority, true,
+          tier.eff_ceiling, 'teams', tier.teams,
+          rec.discovered_tools, rec.last_probe_status, rec.last_probe_error, rec.last_probed_at,
+          now()
+        )
+        ON CONFLICT (org_id, integration_name, name) DO NOTHING;
+
+        IF conn_name <> 'default' THEN
+          INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc, masked, updated_at)
+          SELECT org_id, integration, conn_name, name, secret_enc, masked, now()
+          FROM integration_secrets
+          WHERE org_id = rec.org_id
+            AND integration = rec.integration_name
+            AND connection_name = 'default'
+          ON CONFLICT (org_id, integration, connection_name, name) DO NOTHING;
+        END IF;
+      END LOOP;
+    END LOOP;
+
+    -- Backfill existing shared connections when allowed_teams is still empty, splitting mixed
+    -- team_grants ceilings into separate priority-ordered connections so read-only teams stay restricted.
+    FOR rec IN
+      SELECT ic.org_id, ic.integration_name, ic.name AS src_name, ic.label, ic.priority,
+             ic.enabled, ic.url_override, ic.ceiling AS src_ceiling, ic.audience_mode AS src_mode,
+             ic.allow_autonomous, ic.tool_overrides, ic.config,
+             ic.discovered_tools, ic.last_probe_status, ic.last_probe_error, ic.last_probed_at,
+             i.team_grants
+      FROM integration_connections ic
+      JOIN integrations i
+        ON i.org_id = ic.org_id AND i.name = ic.integration_name
+      WHERE (ic.audience_mode = 'teams' OR (ic.name = 'default' AND ic.audience_mode = 'admins'))
+        AND cardinality(ic.allowed_teams) = 0
+        AND i.audience_mode = 'team'
+        AND i.team_grants <> '{}'::jsonb
+    LOOP
+      src_rank := CASE rec.src_ceiling WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END;
+      tier_idx := 0;
+      FOR tier IN
+        SELECT
+          CASE eff_rank WHEN 3 THEN 'admin' WHEN 2 THEN 'write' ELSE 'read' END AS eff_ceiling,
+          eff_rank AS ceil_rank,
+          array_agg(k ORDER BY k) AS teams
+        FROM (
+          SELECT
+            kv.k,
+            CASE
+              WHEN rec.src_mode = 'admins' THEN
+                CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
+              ELSE
+                LEAST(
+                  src_rank,
+                  CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END
+                )
+            END AS eff_rank
+          FROM jsonb_each(rec.team_grants) AS kv(k, v)
+        ) per_team
+        GROUP BY eff_rank
+        ORDER BY eff_rank DESC
+      LOOP
+        tier_idx := tier_idx + 1;
+        IF tier_idx = 1 THEN
+          UPDATE integration_connections
+          SET audience_mode = 'teams',
+              ceiling = tier.eff_ceiling,
+              allowed_teams = tier.teams,
+              updated_at = now()
+          WHERE org_id = rec.org_id
+            AND integration_name = rec.integration_name
+            AND name = rec.src_name;
+        ELSE
+          conn_name := CASE
+            WHEN rec.src_name = 'default' THEN 'legacy_' || tier.eff_ceiling
+            ELSE left(rec.src_name, 50) || '_legacy_' || tier.eff_ceiling
+          END;
+          conn_label := CASE
+            WHEN btrim(rec.label) <> '' THEN rec.label || ' (' || initcap(tier.eff_ceiling) || ')'
+            ELSE 'Legacy ' || initcap(tier.eff_ceiling)
+          END;
+          conn_priority := rec.priority - (tier_idx - 1) * 10;
+
+          INSERT INTO integration_connections (
+            org_id, integration_name, name, label, priority, enabled,
+            url_override, ceiling, audience_mode, allowed_teams,
+            allow_autonomous, tool_overrides, config,
+            discovered_tools, last_probe_status, last_probe_error, last_probed_at,
+            updated_at
+          ) VALUES (
+            rec.org_id, rec.integration_name, conn_name, conn_label, conn_priority, rec.enabled,
+            rec.url_override, tier.eff_ceiling, 'teams', tier.teams,
+            rec.allow_autonomous, rec.tool_overrides, rec.config,
+            rec.discovered_tools, rec.last_probe_status, rec.last_probe_error, rec.last_probed_at,
+            now()
+          )
+          ON CONFLICT (org_id, integration_name, name) DO NOTHING;
+
+          INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc, masked, updated_at)
+          SELECT org_id, integration, conn_name, name, secret_enc, masked, now()
+          FROM integration_secrets
+          WHERE org_id = rec.org_id
+            AND integration = rec.integration_name
+            AND connection_name = rec.src_name
+          ON CONFLICT (org_id, integration, connection_name, name) DO NOTHING;
+        END IF;
+      END LOOP;
+    END LOOP;
 
     -- Backfill member_allowed_teams for team-scoped Member Auth when still empty.
     UPDATE integrations i

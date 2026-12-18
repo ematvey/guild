@@ -1381,12 +1381,15 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 
 	// Simulate pre-0176 rows using legacy audience_mode / team_grants / allowed_roles.
 	encShared, _ := crypto.EncryptSecret(masterKey, "Bearer legacy-shared")
+	encMixed, _ := crypto.EncryptSecret(masterKey, "Bearer legacy-mixed")
 	encOAuth, _ := crypto.EncryptSecret(masterKey, "legacy-oauth-secret")
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO integrations (org_id, name, kind, label, mode, url, enabled, audience_mode, audience_ceiling, team_grants, oauth_config, member_auth_enabled, member_auth_method, member_audience_mode, member_allowed_roles)
 		VALUES
 		  ($1, 'legacy-shared', 'custom', 'Legacy Shared', 'shared', 'https://example.com/s', true, 'team', 'write',
 		   '{"engineering":{"ceiling":"write"}}'::jsonb, '{}'::jsonb, false, 'oauth_dcr', 'org', '{}'),
+		  ($1, 'legacy-mixed', 'custom', 'Legacy Mixed', 'shared', 'https://example.com/m', true, 'team', 'read',
+		   '{"engineering":{"ceiling":"write"},"support":{"ceiling":"read"}}'::jsonb, '{}'::jsonb, false, 'oauth_dcr', 'org', '{}'),
 		  ($1, 'legacy-oauth', 'custom', 'Legacy OAuth', 'per_user_oauth', 'https://example.com/o', true, 'team', 'write',
 		   '{"engineering":{"ceiling":"write","required":true}}'::jsonb, '{"static_oauth_required":true,"client_id":"cid"}'::jsonb, true, 'oauth_static', 'roles', '{}')
 	`, org.orgID); err != nil {
@@ -1394,7 +1397,9 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO integration_connections (org_id, integration_name, name, label, priority, enabled, ceiling, audience_mode, allowed_roles)
-		VALUES ($1, 'legacy-shared', 'default', 'Default', 100, true, 'write', 'roles', '{}')
+		VALUES
+		  ($1, 'legacy-shared', 'default', 'Default', 100, true, 'write', 'roles', '{}'),
+		  ($1, 'legacy-mixed', 'default', 'Default', 100, true, 'write', 'roles', '{}')
 	`, org.orgID); err != nil {
 		t.Fatalf("insert legacy connection: %v", err)
 	}
@@ -1402,8 +1407,9 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 		INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc)
 		VALUES
 		  ($1, 'legacy-shared', 'default', 'Authorization', $2),
-		  ($1, 'legacy-oauth', '__member__', 'oauth_client_secret', $3)
-	`, org.orgID, encShared, encOAuth); err != nil {
+		  ($1, 'legacy-mixed', 'default', 'Authorization', $3),
+		  ($1, 'legacy-oauth', '__member__', 'oauth_client_secret', $4)
+	`, org.orgID, encShared, encMixed, encOAuth); err != nil {
 		t.Fatalf("insert legacy secrets: %v", err)
 	}
 
@@ -1430,6 +1436,34 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 	shSec, _ := store.CachedSharedSecrets(ctx, org.orgID, "legacy-shared", "default")
 	if shSec["Authorization"] != "Bearer legacy-shared" {
 		t.Fatalf("expected legacy shared secret preserved, got %+v", shSec)
+	}
+
+	mx, err := store.CachedIntegration(ctx, org.orgID, "legacy-mixed")
+	if err != nil || mx == nil || len(mx.SharedConnections) != 2 {
+		t.Fatalf("expected legacy-mixed to split into 2 priority-ordered connections, got %+v err=%v", mx, err)
+	}
+	if mx.SharedConnections[0].Name != "default" || mx.SharedConnections[0].Ceiling != "write" ||
+		mx.SharedConnections[0].AudienceMode != "teams" ||
+		len(mx.SharedConnections[0].AllowedTeams) != 1 || mx.SharedConnections[0].AllowedTeams[0] != "engineering" {
+		t.Fatalf("unexpected primary mixed connection: %+v", mx.SharedConnections[0])
+	}
+	if mx.SharedConnections[1].Name != "legacy_read" || mx.SharedConnections[1].Ceiling != "read" ||
+		mx.SharedConnections[1].AudienceMode != "teams" ||
+		mx.SharedConnections[1].Priority >= mx.SharedConnections[0].Priority ||
+		len(mx.SharedConnections[1].AllowedTeams) != 1 || mx.SharedConnections[1].AllowedTeams[0] != "support" {
+		t.Fatalf("unexpected secondary mixed connection: %+v", mx.SharedConnections[1])
+	}
+	mxReadSec, _ := store.CachedSharedSecrets(ctx, org.orgID, "legacy-mixed", "legacy_read")
+	if mxReadSec["Authorization"] != "Bearer legacy-mixed" {
+		t.Fatalf("expected legacy_read sibling to inherit default secret, got %+v", mxReadSec)
+	}
+	supportCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.bobID, Role: "member", Teams: []string{"support"}}
+	if w := gateway.SelectWinningConnection(mx, supportCaller, nil); !w.HasWinner || w.SharedConn == nil || w.SharedConn.Name != "legacy_read" || w.Ceiling != "read" {
+		t.Fatalf("expected support-only caller to stay capped at read via legacy_read, got %+v", w)
+	}
+	bothCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.aliceID, Role: "member", Teams: []string{"engineering", "support"}}
+	if w := gateway.SelectWinningConnection(mx, bothCaller, nil); !w.HasWinner || w.SharedConn == nil || w.SharedConn.Name != "default" || w.Ceiling != "write" {
+		t.Fatalf("expected engineering+support caller to win default write connection, got %+v", w)
 	}
 
 	oa, err := store.CachedIntegration(ctx, org.orgID, "legacy-oauth")
