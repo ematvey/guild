@@ -363,17 +363,20 @@ export const ChatsPanel = memo(function ChatsPanel({
   };
   const archivedThreads = archivedChats?.filter((chat) => !chat.project_id || !archivedProjectIds.has(chat.project_id));
   const query = trimmedSearch.toLocaleLowerCase();
-  const seenLocalIds = new Set<string>();
+  const liveChatsById = new Map<string, ChatSummary>();
+  for (const chat of [
+    ...grouping.visible,
+    ...Object.values(grouping.chatsByProject).flat(),
+    ...(archivedChats ?? []),
+  ]) {
+    if (!liveChatsById.has(chat.id)) liveChatsById.set(chat.id, chat);
+  }
+  const archivedLoaded = Array.isArray(archivedChats);
   const matches =
     query === ""
       ? []
-      : [...grouping.visible, ...Object.values(grouping.chatsByProject).flat(), ...(archivedChats ?? [])]
-          .filter((chat) => {
-            if (seenLocalIds.has(chat.id)) return false;
-            if (!(chat.title ?? "").toLocaleLowerCase().includes(query)) return false;
-            seenLocalIds.add(chat.id);
-            return true;
-          })
+      : [...liveChatsById.values()]
+          .filter((chat) => (chat.title ?? "").toLocaleLowerCase().includes(query))
           .sort(byRecentActivity);
   if (mode === "projects") {
     const project = activeProject ?? archivedProject;
@@ -463,9 +466,28 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   }
   if (mode === "search") {
-    const serverChatIds = new Set(serverHits.map((hit) => hit.chat_id));
+    const reconciledHits = serverHits.flatMap((hit) => {
+      const live = liveChatsById.get(hit.chat_id);
+      if (live) {
+        return [
+          {
+            ...hit,
+            chat_title: live.title ?? null,
+            archived: Boolean(live.archived),
+            project_id: live.project_id ?? null,
+          },
+        ];
+      }
+      // Once the socket-backed chat stores are loaded, any hit whose chat is
+      // missing from both active and archived stores was deleted remotely.
+      if (!loadingChats && (!hit.archived || archivedLoaded)) {
+        return [];
+      }
+      return [hit];
+    });
+    const serverChatIds = new Set(reconciledHits.map((hit) => hit.chat_id));
     const localOnlyMatches = matches.filter((chat) => !serverChatIds.has(chat.id));
-    const hasResults = localOnlyMatches.length > 0 || serverHits.length > 0;
+    const hasResults = localOnlyMatches.length > 0 || reconciledHits.length > 0;
     return (
       <>
         <div className="relative">
@@ -485,7 +507,7 @@ export const ChatsPanel = memo(function ChatsPanel({
         <section aria-label="Chat search results" className="max-h-[55dvh] space-y-0.5 overflow-y-auto">
           {loadingChats && <SkeletonRows rows={3} />}
           {localOnlyMatches.map((chat) => renderChat(chat, { restricted: true }))}
-          {serverHits.map((hit) => {
+          {reconciledHits.map((hit) => {
             const displayTitle = stripMarkdown(hit.chat_title ?? "");
             const isActive = hit.chat_id === chatId;
             const timestamp = formatSearchTimestamp(hit.ts);

@@ -207,6 +207,12 @@ func (s *Store) ThreadHistory(ctx context.Context, orgID, userID, chatID string,
 		events = append(events, beforeEvents...)
 		events = append(events, afterEvents...)
 
+		if len(events) == 0 {
+			if legacy, lerr := s.legacyPiHistoryAround(ctx, targetID, opts.Role, textFilter, *opts.AroundSeq, limit); lerr == nil && legacy != nil {
+				return legacy, nil
+			}
+		}
+
 		var nextBeforeSeq, nextAfterSeq *int64
 		if hasBefore && len(events) > 0 {
 			first := events[0].Seq
@@ -228,6 +234,16 @@ func (s *Store) ThreadHistory(ctx context.Context, orgID, userID, chatID string,
 		events, err := s.queryHistoryEvents(ctx, targetID, types, likePattern, ">", *opts.AfterSeq, true, limit+1)
 		if err != nil {
 			return nil, err
+		}
+		if len(events) == 0 {
+			if legacy, legacyMore, lerr := s.legacyPiHistoryRange(ctx, targetID, opts.Role, textFilter, ">", *opts.AfterSeq, true, limit); lerr == nil && len(legacy) > 0 {
+				var next *int64
+				if legacyMore {
+					last := legacy[len(legacy)-1].Seq
+					next = &last
+				}
+				return &HistoryResult{Events: legacy, NextAfterSeq: next}, nil
+			}
 		}
 		more := len(events) > limit
 		if more {
@@ -421,11 +437,7 @@ func (s *Store) ThreadSearch(ctx context.Context, orgID, userID, chatID, query s
 	if len(hits) == 0 {
 		var hasFTS bool
 		if qerr := s.pool.QueryRow(ctx,
-			`SELECT numnode(
-			   websearch_to_tsquery('pg_catalog.simple'::regconfig, $1)
-			   || websearch_to_tsquery('pg_catalog.english'::regconfig, $1)
-			   || websearch_to_tsquery('pg_catalog.russian'::regconfig, $1)
-			 ) > 0`,
+			`SELECT numnode(websearch_to_tsquery('public.guild_fts'::regconfig, $1)) > 0`,
 			q,
 		).Scan(&hasFTS); qerr == nil && !hasFTS {
 			likePattern := "%" + escapeLike(lowerQ) + "%"
@@ -462,11 +474,7 @@ func (s *Store) ftsSearch(
 ) ([]SearchHit, error) {
 	rows, err := s.pool.Query(ctx,
 		`WITH tsq AS (
-		   SELECT (
-		     websearch_to_tsquery('pg_catalog.simple'::regconfig, $3)
-		     || websearch_to_tsquery('pg_catalog.english'::regconfig, $3)
-		     || websearch_to_tsquery('pg_catalog.russian'::regconfig, $3)
-		   ) AS q
+		   SELECT websearch_to_tsquery('public.guild_fts'::regconfig, $3) AS q
 		 ),
 		 event_hits AS (
 		   SELECT
@@ -849,8 +857,7 @@ func (s *Store) sameOwner(ctx context.Context, orgID, userID, ownChatID, targetC
 	return ok, err
 }
 
-// legacyPiHistory reads historical imported Pi durable entries when a chat has no thread_events.
-func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter string, beforeSeq *int64, limit int) ([]HistoryEvent, bool, error) {
+func (s *Store) legacyPiConversationID(ctx context.Context, chatID string) (int64, bool, error) {
 	var convID int64
 	err := s.pool.QueryRow(ctx,
 		`SELECT conversation_id
@@ -860,55 +867,64 @@ func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter st
 		chatID,
 	).Scan(&convID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return nil, false, err
+		return 0, false, err
 	}
-	kinds := []string{"pi.user", "pi.assistant"}
-	if role == "user" {
-		kinds = []string{"pi.user"}
-	} else if role == "assistant" {
-		kinds = []string{"pi.assistant"}
+	return convID, true, nil
+}
+
+func legacyPiKinds(role string) []string {
+	switch role {
+	case "user":
+		return []string{"pi.user"}
+	case "assistant":
+		return []string{"pi.assistant"}
+	default:
+		return []string{"pi.user", "pi.assistant"}
+	}
+}
+
+func (s *Store) queryLegacyPiEntries(
+	ctx context.Context,
+	convID int64,
+	kinds []string,
+	textFilter string,
+	seqOp string,
+	seqBound int64,
+	asc bool,
+	limit int,
+) ([]HistoryEvent, bool, error) {
+	order := "DESC"
+	if asc {
+		order = "ASC"
+	}
+	args := []any{convID, kinds}
+	var sb strings.Builder
+	sb.WriteString(`SELECT id, kind, record FROM entries WHERE conversation_id = $1 AND kind = ANY($2::text[])`)
+	if seqOp != "" {
+		args = append(args, seqBound)
+		sb.WriteString(" AND id ")
+		sb.WriteString(seqOp)
+		sb.WriteString(" $")
+		sb.WriteString(intArgNum(len(args)))
+	}
+	if textFilter != "" {
+		args = append(args, "%"+escapeLike(strings.ToLower(textFilter))+"%")
+		sb.WriteString(" AND lower(record) LIKE $")
+		sb.WriteString(intArgNum(len(args)))
+		sb.WriteString(` ESCAPE '\'`)
+	}
+	sb.WriteString(" ORDER BY id ")
+	sb.WriteString(order)
+	if textFilter == "" {
+		args = append(args, limit+1)
+		sb.WriteString(" LIMIT $")
+		sb.WriteString(intArgNum(len(args)))
 	}
 
-	var rows pgx.Rows
-	if textFilter != "" {
-		likePattern := "%" + escapeLike(strings.ToLower(textFilter)) + "%"
-		if beforeSeq != nil {
-			rows, err = s.pool.Query(ctx,
-				`SELECT id, kind, record FROM entries
-				 WHERE conversation_id = $1 AND kind = ANY($2::text[]) AND id < $3
-				   AND lower(record) LIKE $4 ESCAPE '\'
-				 ORDER BY id DESC`,
-				convID, kinds, *beforeSeq, likePattern,
-			)
-		} else {
-			rows, err = s.pool.Query(ctx,
-				`SELECT id, kind, record FROM entries
-				 WHERE conversation_id = $1 AND kind = ANY($2::text[])
-				   AND lower(record) LIKE $3 ESCAPE '\'
-				 ORDER BY id DESC`,
-				convID, kinds, likePattern,
-			)
-		}
-	} else {
-		if beforeSeq != nil {
-			rows, err = s.pool.Query(ctx,
-				`SELECT id, kind, record FROM entries
-				 WHERE conversation_id = $1 AND kind = ANY($2::text[]) AND id < $3
-				 ORDER BY id DESC LIMIT $4`,
-				convID, kinds, *beforeSeq, limit+1,
-			)
-		} else {
-			rows, err = s.pool.Query(ctx,
-				`SELECT id, kind, record FROM entries
-				 WHERE conversation_id = $1 AND kind = ANY($2::text[])
-				 ORDER BY id DESC LIMIT $3`,
-				convID, kinds, limit+1,
-			)
-		}
-	}
+	rows, err := s.pool.Query(ctx, sb.String(), args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -945,6 +961,67 @@ func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter st
 		out = out[:limit]
 	}
 	return out, more, rows.Err()
+}
+
+// legacyPiHistory reads historical imported Pi durable entries when a chat has no thread_events.
+func (s *Store) legacyPiHistory(ctx context.Context, chatID, role, textFilter string, beforeSeq *int64, limit int) ([]HistoryEvent, bool, error) {
+	if beforeSeq != nil {
+		return s.legacyPiHistoryRange(ctx, chatID, role, textFilter, "<", *beforeSeq, false, limit)
+	}
+	return s.legacyPiHistoryRange(ctx, chatID, role, textFilter, "", 0, false, limit)
+}
+
+func (s *Store) legacyPiHistoryRange(ctx context.Context, chatID, role, textFilter, seqOp string, seqBound int64, asc bool, limit int) ([]HistoryEvent, bool, error) {
+	convID, ok, err := s.legacyPiConversationID(ctx, chatID)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	return s.queryLegacyPiEntries(ctx, convID, legacyPiKinds(role), textFilter, seqOp, seqBound, asc, limit)
+}
+
+func (s *Store) legacyPiHistoryAround(ctx context.Context, chatID, role, textFilter string, aroundSeq int64, limit int) (*HistoryResult, error) {
+	convID, ok, err := s.legacyPiConversationID(ctx, chatID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	kinds := legacyPiKinds(role)
+	beforeBudget := limit / 2
+	var beforeEvents []HistoryEvent
+	hasBefore := false
+	if beforeBudget > 0 {
+		beforeEvents, hasBefore, err = s.queryLegacyPiEntries(ctx, convID, kinds, textFilter, "<", aroundSeq, false, beforeBudget)
+		if err != nil {
+			return nil, err
+		}
+		for i, j := 0, len(beforeEvents)-1; i < j; i, j = i+1, j-1 {
+			beforeEvents[i], beforeEvents[j] = beforeEvents[j], beforeEvents[i]
+		}
+	}
+	afterBudget := limit - len(beforeEvents)
+	afterEvents, hasAfter, err := s.queryLegacyPiEntries(ctx, convID, kinds, textFilter, ">=", aroundSeq, true, afterBudget)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]HistoryEvent, 0, len(beforeEvents)+len(afterEvents))
+	events = append(events, beforeEvents...)
+	events = append(events, afterEvents...)
+	if len(events) == 0 {
+		return nil, nil
+	}
+	var nextBeforeSeq, nextAfterSeq *int64
+	if hasBefore {
+		first := events[0].Seq
+		nextBeforeSeq = &first
+	}
+	if hasAfter {
+		last := events[len(events)-1].Seq
+		nextAfterSeq = &last
+	}
+	return &HistoryResult{
+		Events:        events,
+		NextBeforeSeq: nextBeforeSeq,
+		NextAfterSeq:  nextAfterSeq,
+	}, nil
 }
 
 func (s *Store) legacyPiSearch(

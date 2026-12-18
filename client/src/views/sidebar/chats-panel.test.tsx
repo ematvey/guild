@@ -347,4 +347,87 @@ describe("ChatsPanel full-text search", () => {
     expect(searchSpy).toHaveBeenCalledTimes(2);
     expect(screen.getByText("No matching chats or messages.")).toBeDefined();
   });
+
+  it("reconciles server search hits with live socket updates (rename, archive, delete)", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(chatsApi, "searchThreads").mockResolvedValue({
+      hits: [
+        {
+          chat_id: "c-live",
+          chat_title: "Original title",
+          seq: 4,
+          type: "user_message",
+          ts: "2026-04-01T10:00:00Z",
+          snippet: "Deploy checklist details",
+          archived: false,
+          project_id: null,
+        },
+        {
+          chat_id: "c-arch",
+          chat_title: "Archived notes",
+          seq: 7,
+          type: "assistant_message",
+          ts: "2026-03-10T09:00:00Z",
+          snippet: "Deploy finished",
+          archived: true,
+          project_id: null,
+        },
+      ],
+      truncated: false,
+    });
+
+    const activeChat = { ...chat("c-live", "Original title", null), archived: false };
+    const archivedChat = { ...chat("c-arch", "Archived notes", null), archived: true };
+    const { rerender } = render(
+      <ChatsPanel
+        mode="search"
+        grouping={sidebarGrouping([activeChat])}
+        archivedChats={[archivedChat]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+      />,
+    );
+
+    const input = screen.getByRole("searchbox", { name: "Search chats and messages" });
+    fireEvent.change(input, { target: { value: "deploy" } });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Original title")).toBeDefined();
+    expect(screen.getByText("Archived notes")).toBeDefined();
+
+    // Another client renames c-live and archives it; c-arch is deleted.
+    const renamedArchived = { ...activeChat, title: "Renamed live title", archived: true };
+    rerender(
+      <ChatsPanel
+        mode="search"
+        grouping={sidebarGrouping([])}
+        archivedChats={[renamedArchived]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+      />,
+    );
+
+    expect(screen.queryByText("Original title")).toBeNull();
+    expect(screen.getByText("Renamed live title")).toBeDefined();
+    expect(screen.getByLabelText("Archived chat")).toBeDefined();
+    expect(screen.queryByText("Archived notes")).toBeNull();
+
+    // Deleting the remaining chat removes it from search results immediately.
+    rerender(
+      <ChatsPanel
+        mode="search"
+        grouping={sidebarGrouping([])}
+        archivedChats={[]}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+      />,
+    );
+    expect(screen.queryByText("Renamed live title")).toBeNull();
+    expect(screen.getByText("No matching chats or messages.")).toBeDefined();
+  });
 });

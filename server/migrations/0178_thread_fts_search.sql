@@ -1,6 +1,44 @@
 -- Full-text search index for durable Thread messages and Thread titles.
--- Combines simple (exact identifiers, env vars, hostnames), english, and
--- russian dictionaries so multilingual and code-heavy conversations match.
+-- Defines a single position-preserving multilingual configuration (`guild_fts`):
+--   - ASCII words use English Snowball stemming (without dropping stop words so
+--     exact phrases and negations preserve original word positions).
+--   - Non-ASCII words (e.g. Cyrillic) use Russian Snowball stemming.
+--   - Identifiers, emails, URLs, numbers, and hosts inherit `pg_catalog.simple`.
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_ts_dict
+    WHERE dictname = 'guild_english_stem' AND dictnamespace = 'public'::regnamespace
+  ) THEN
+    CREATE TEXT SEARCH DICTIONARY public.guild_english_stem (
+      TEMPLATE = pg_catalog.snowball,
+      Language = english
+    );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_ts_dict
+    WHERE dictname = 'guild_russian_stem' AND dictnamespace = 'public'::regnamespace
+  ) THEN
+    CREATE TEXT SEARCH DICTIONARY public.guild_russian_stem (
+      TEMPLATE = pg_catalog.snowball,
+      Language = russian
+    );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_ts_config
+    WHERE cfgname = 'guild_fts' AND cfgnamespace = 'public'::regnamespace
+  ) THEN
+    CREATE TEXT SEARCH CONFIGURATION public.guild_fts (COPY = pg_catalog.simple);
+    ALTER TEXT SEARCH CONFIGURATION public.guild_fts
+      ALTER MAPPING FOR asciiword, asciihword, hword_asciipart WITH public.guild_english_stem;
+    ALTER TEXT SEARCH CONFIGURATION public.guild_fts
+      ALTER MAPPING FOR word, hword, hword_part WITH public.guild_russian_stem;
+  END IF;
+END
+$$;
 
 CREATE OR REPLACE FUNCTION guild_fts_tsv(txt TEXT) RETURNS tsvector
 LANGUAGE SQL
@@ -9,10 +47,7 @@ PARALLEL SAFE
 AS $$
   SELECT CASE
     WHEN txt IS NULL OR btrim(txt) = '' THEN NULL::tsvector
-    ELSE
-      to_tsvector('pg_catalog.simple'::regconfig, left(txt, 65536))
-      || to_tsvector('pg_catalog.english'::regconfig, left(txt, 65536))
-      || to_tsvector('pg_catalog.russian'::regconfig, left(txt, 65536))
+    ELSE to_tsvector('public.guild_fts'::regconfig, left(txt, 65536))
   END
 $$;
 

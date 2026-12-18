@@ -439,3 +439,125 @@ func TestHTTPThreadsSearchEndpoint(t *testing.T) {
 		t.Fatalf("expected 400 for invalid after timestamp, got %d", badAfterRec.Code)
 	}
 }
+
+func TestThreadSearchPhrasePositionsAndStemmedNegation(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	title := "alpha beta title"
+	chat1, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title, nil)
+	appendUserMsg(t, f, chat1.ID, "alpha beta")
+
+	title2 := "Deploy status"
+	chat2, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &title2, nil)
+	appendUserMsg(t, f, chat2.ID, "deploy runs cleanly")
+	appendAssistantMsg(t, f, chat2.ID, "нашли ошибку в базе данных")
+
+	// 1. Exact phrase order preserved: "alpha beta" matches, reversed "beta alpha" must NOT match
+	// (neither message body nor title).
+	fwd, err := f.store.ThreadSearch(ctx, f.orgID, f.alice.ID, "", `"alpha beta"`, threads.SearchOptions{})
+	if err != nil {
+		t.Fatalf("ThreadSearch(\"alpha beta\"): %v", err)
+	}
+	if len(fwd.Hits) != 1 || fwd.Hits[0].ChatID != chat1.ID {
+		t.Fatalf("expected exact phrase hit on chat1, got %+v", fwd.Hits)
+	}
+	rev, err := f.store.ThreadSearch(ctx, f.orgID, f.alice.ID, "", `"beta alpha"`, threads.SearchOptions{})
+	if err != nil {
+		t.Fatalf("ThreadSearch(\"beta alpha\"): %v", err)
+	}
+	if len(rev.Hits) != 0 {
+		t.Fatalf("expected 0 hits for reversed phrase \"beta alpha\", got %+v", rev.Hits)
+	}
+
+	// 2. Stemmed negation applies across all dictionary forms:
+	// "deploy -running" must exclude "deploy runs cleanly" (both stem to "run").
+	negEn, err := f.store.ThreadSearch(ctx, f.orgID, f.alice.ID, "", "deploy -running", threads.SearchOptions{})
+	if err != nil {
+		t.Fatalf("ThreadSearch(deploy -running): %v", err)
+	}
+	for _, h := range negEn.Hits {
+		if h.ChatID == chat2.ID && h.Type != "title" {
+			t.Fatalf("expected deploy -running to exclude 'deploy runs cleanly', got %+v", h)
+		}
+	}
+
+	// Russian stemmed negation: "база -ошибки" must exclude "нашли ошибку в базе данных".
+	negRu, err := f.store.ThreadSearch(ctx, f.orgID, f.alice.ID, "", "база -ошибки", threads.SearchOptions{})
+	if err != nil {
+		t.Fatalf("ThreadSearch(база -ошибки): %v", err)
+	}
+	if len(negRu.Hits) != 0 {
+		t.Fatalf("expected 0 hits for Russian stemmed negation, got %+v", negRu.Hits)
+	}
+}
+
+func TestThreadHistoryLegacyPiAroundAndAfterSeq(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+
+	legacyTitle := "Legacy Pi imported chat"
+	legacyChat, _ := f.store.CreateChat(ctx, f.orgID, f.alice.ID, &legacyTitle, nil)
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO conversations (id, record) VALUES (9201, '{}')`); err != nil {
+		t.Fatalf("insert conversation: %v", err)
+	}
+	if _, err := f.store.Pool().Exec(ctx, `INSERT INTO chat_conversations (chat_id, conversation_id) VALUES ($1, 9201)`, legacyChat.ID); err != nil {
+		t.Fatalf("insert chat_conversations: %v", err)
+	}
+	for i := 1; i <= 6; i++ {
+		kind := "pi.user"
+		if i%2 == 0 {
+			kind = "pi.assistant"
+		}
+		rec := fmt.Sprintf(`{"text":"legacy-msg-%d specialtoken"}`, i)
+		if i != 4 {
+			rec = fmt.Sprintf(`{"text":"legacy-msg-%d"}`, i)
+		}
+		if _, err := f.store.Pool().Exec(ctx,
+			`INSERT INTO entries (id, conversation_id, commit_seq, kind, record) VALUES ($1, 9201, $1, $2, $3)`,
+			i, kind, rec,
+		); err != nil {
+			t.Fatalf("insert entry %d: %v", i, err)
+		}
+	}
+
+	// Follow a ThreadSearch hit on seq=4 using AroundSeq and AfterSeq.
+	search, err := f.store.ThreadSearch(ctx, f.orgID, f.alice.ID, "", "specialtoken", threads.SearchOptions{})
+	if err != nil || len(search.Hits) != 1 || search.Hits[0].Seq != 4 {
+		t.Fatalf("expected legacy Pi search hit at seq=4, got %+v err=%v", search, err)
+	}
+	hitSeq := search.Hits[0].Seq
+	around, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		AroundSeq: &hitSeq,
+		Limit:     4,
+	})
+	if err != nil {
+		t.Fatalf("legacy ThreadHistory around_seq: %v", err)
+	}
+	wantAround := []int64{2, 3, 4, 5}
+	if len(around.Events) != len(wantAround) {
+		t.Fatalf("expected %d around events, got %+v", len(wantAround), around.Events)
+	}
+	for i, w := range wantAround {
+		if around.Events[i].Seq != w {
+			t.Fatalf("around[%d].Seq = %d, want %d", i, around.Events[i].Seq, w)
+		}
+	}
+	if around.NextBeforeSeq == nil || *around.NextBeforeSeq != 2 {
+		t.Fatalf("expected NextBeforeSeq=2, got %v", around.NextBeforeSeq)
+	}
+	if around.NextAfterSeq == nil || *around.NextAfterSeq != 5 {
+		t.Fatalf("expected NextAfterSeq=5, got %v", around.NextAfterSeq)
+	}
+
+	after, err := f.store.ThreadHistory(ctx, f.orgID, f.alice.ID, legacyChat.ID, threads.HistoryOptions{
+		AfterSeq: around.NextAfterSeq,
+		Limit:    5,
+	})
+	if err != nil {
+		t.Fatalf("legacy ThreadHistory after_seq: %v", err)
+	}
+	if len(after.Events) != 1 || after.Events[0].Seq != 6 || after.NextAfterSeq != nil {
+		t.Fatalf("unexpected legacy after_seq result: %+v", after)
+	}
+}
