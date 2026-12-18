@@ -284,6 +284,10 @@
           "role": "ui"
         },
         {
+          "where": "client/src/lib/desktop-notifications.ts",
+          "role": "ui"
+        },
+        {
           "where": "client/src/views/settings/sections/NotificationsSection.tsx",
           "role": "ui"
         },

@@ -91,6 +91,8 @@ A Thread is unread when it is not generating and has an assistant message past t
 
 When a Turn ends, the server waits through a short read grace period. If the read marker has not reached the Turn's last event, it sends one Web Push per registered device (at most one per Thread every 20 seconds, keyed by Thread topic). The push names the Thread and outcome, never message content.
 
+The desktop shell delivers native OS notifications, an audio chime, and continuous taskbar/Dock attention pulsing (`request_user_attention`) directly from member-socket updates when a Turn finishes, a routine delivers an unread Thread, or a Turn blocks waiting for approval or user input while the desktop window is unfocused, minimized, or hidden in the tray. Each channel is toggled independently in Settings → Notifications. Focusing the window clears attention, and clicking a native notification restores the window and opens the Thread.
+
 ## Machines on the socket
 
 A paired Machine connects to any `guild-server` replica on `/api/v1/ws` with its machine ID and instance ID. It is online exactly while it holds its cluster-wide singleton slot, coordinated across replicas over Core NATS (`guild.machine.presence`, `guild.machine.presence.sync`, `guild.machine.<machine_id>.displace`):
