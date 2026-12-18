@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -212,5 +214,43 @@ func TestSafeHTTPClientSetsUserAgent(t *testing.T) {
 	resp.Body.Close()
 	if got != "custom-agent" {
 		t.Fatalf("custom User-Agent = %q, want custom-agent", got)
+	}
+}
+
+func TestOAuthDiscoveryReason(t *testing.T) {
+	secretURL := "https://secret.example.com/path?token=abc"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"mismatch", errors.New("MCP server did not publish matching protected resource metadata"), "protected_resource_mismatch"},
+		{"wrapped mismatch", fmt.Errorf("discover OAuth metadata: %w", errors.New("MCP server did not publish matching protected resource metadata")), "protected_resource_mismatch"},
+		{"missing authorization servers", errors.New("MCP server did not publish authorization servers"), "missing_authorization_servers"},
+		{"missing metadata", errors.New("MCP server did not publish OAuth protected resource or authorization server metadata"), "missing_oauth_metadata"},
+		{"issuer mismatch", errors.New("OAuth metadata issuer does not match"), "issuer_mismatch"},
+		{"missing endpoints", errors.New("OAuth metadata is missing authorization or token endpoint"), "missing_authorization_endpoints"},
+		{"missing pkce", errors.New("authorization server does not advertise S256 PKCE"), "missing_pkce_s256"},
+		{"initialize status", errors.New("MCP initialization returned HTTP 500"), "initialize_http_status"},
+		{"invalid url", errors.New("url must use https"), "invalid_url"},
+		{"canceled", context.Canceled, "canceled"},
+		{"timeout", context.DeadlineExceeded, "timeout"},
+		{"wrapped timeout", fmt.Errorf("probe: %w", context.DeadlineExceeded), "timeout"},
+		{"request failed", &url.Error{Op: "Get", URL: secretURL, Err: errors.New("boom")}, "request_failed"},
+		{"wrapped request failed", fmt.Errorf("probe: %w", &url.Error{Op: "Get", URL: secretURL, Err: errors.New("boom")}), "request_failed"},
+		{"other", errors.New("dial " + secretURL + " failed"), "other"},
+		{"wrapped other", fmt.Errorf("probe %s: %w", secretURL, errors.New("boom")), "other"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := OAuthDiscoveryReason(tc.err)
+			if got != tc.want {
+				t.Fatalf("OAuthDiscoveryReason() = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "secret") || strings.Contains(got, "token") {
+				t.Fatalf("reason leaked error data: %q", got)
+			}
+		})
 	}
 }

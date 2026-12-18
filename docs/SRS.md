@@ -212,8 +212,8 @@ Request-Reply (`guild.ws.ticket.claim.<pod_id>`, `server/pkg/hub/tickets.go`). S
 mid-connection sends `auth_required` and closes.
 
 **SRS-22 — Sanity cap.**
-At most 32 sockets per user (`server/pkg/hub/live.go`,
-`MAX_SOCKETS_PER_USER`); over-limit upgrades are rejected with an explicit
+At most 128 sockets per user (`server/pkg/hub/live.go`,
+`MaxSocketsPerUser`); over-limit upgrades are rejected with an explicit
 error.
 
 **SRS-23 — Liveness is the socket.**

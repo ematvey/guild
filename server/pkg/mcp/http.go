@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -432,6 +433,11 @@ func (h *Handler) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 
 	meta, err := DiscoverOAuth(ctx, rawURL, h.client, h.policy)
 	if err != nil {
+		slog.Warn("personal mcp oauth metadata discovery failed",
+			"org_id", u.OrgID,
+			"user_id", u.ID,
+			"reason", OAuthDiscoveryReason(err),
+		)
 		writeError(w, errBadRequest(err.Error()))
 		return
 	}

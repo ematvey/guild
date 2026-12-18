@@ -365,6 +365,12 @@ func (m *OAuthManager) StartOAuth(
 	if authEndpoint == "" || tokenEndpoint == "" {
 		meta, derr := mcp.DiscoverOAuth(ctx, targetURL, m.mcpClient, m.policy)
 		if derr != nil {
+			slog.Warn("oauth metadata discovery failed",
+				"integration", integrationName,
+				"org_id", orgID,
+				"user_id", userID,
+				"reason", mcp.OAuthDiscoveryReason(derr),
+			)
 			return "", "", fmt.Errorf("discover OAuth metadata: %w", derr)
 		}
 		if meta == nil {

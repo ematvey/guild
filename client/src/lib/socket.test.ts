@@ -734,6 +734,84 @@ describe("startSocket", () => {
     });
   });
 
+  it("preserves exponential backoff when the server rejects with an error frame before closing", async () => {
+    vi.useFakeTimers();
+    const storage = new Map<string, string>([["guild_client_id", "client-1"]]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ticket: "one-use" }),
+      })),
+    );
+    const sockets: FakeSocket[] = [];
+    const errors: string[] = [];
+    const connection = startSocket({
+      onThreadList: () => {},
+      onChatStatus: () => {},
+      onFrame: () => {},
+      onSync: () => {},
+      onError: (msg) => errors.push(msg),
+      getOpenChatId: () => null,
+      socketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(1);
+
+    // Server sends {"type":"error","message":"too many connections"} and closes immediately.
+    const rejectLatest = () => {
+      const s = sockets[sockets.length - 1]!;
+      s.open();
+      s.onmessage?.({ data: JSON.stringify({ type: "error", message: "too many connections" }) });
+      s.close();
+    };
+
+    // Failure 0 -> cap 1000ms * 0.75 = 750ms
+    rejectLatest();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sockets).toHaveLength(2);
+
+    // Failure 1 -> cap 2000ms * 0.75 = 1500ms (must NOT have reset back to 750ms)
+    rejectLatest();
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sockets).toHaveLength(3);
+
+    // Failure 2 -> cap 4000ms * 0.75 = 3000ms
+    rejectLatest();
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(sockets).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sockets).toHaveLength(4);
+
+    // Once a non-error frame ("hello") arrives, backoff resets to failure 0 (750ms).
+    const healthy = sockets[sockets.length - 1]!;
+    healthy.open();
+    healthy.onmessage?.({ data: JSON.stringify({ type: "hello" }) });
+    healthy.close();
+    await vi.advanceTimersByTimeAsync(800);
+    expect(sockets).toHaveLength(5);
+
+    expect(errors).toEqual(["too many connections", "too many connections", "too many connections"]);
+    connection.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it("routes liveness and machine-socket frames to no handler", () => {
     const handlers = {
       onThreadList: vi.fn(),

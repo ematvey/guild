@@ -508,9 +508,13 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("invalid oauth browser start: %v", err)
 	}
+	badStartBody, _ := io.ReadAll(badStartResp.Body)
 	badStartResp.Body.Close()
-	if !strings.Contains(badStartResp.Header.Get("Location"), "oauth_error=invalid_or_expired_start") {
-		t.Fatalf("expected invalid_or_expired_start redirect for bad handoff token, got Location=%q", badStartResp.Header.Get("Location"))
+	if badStartResp.StatusCode != http.StatusBadRequest || badStartResp.Header.Get("Location") != "" {
+		t.Fatalf("expected 400 HTML error page without redirect for bad handoff token, got status=%d Location=%q", badStartResp.StatusCode, badStartResp.Header.Get("Location"))
+	}
+	if !strings.Contains(string(badStartBody), "invalid_or_expired_start") {
+		t.Fatalf("expected invalid_or_expired_start in error page body, got %q", string(badStartBody))
 	}
 
 	// Callback without the browser nonce cookie MUST be rejected with session_mismatch.
@@ -518,12 +522,17 @@ func TestGatewayEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("oauth callback without cookie: %v", err)
 	}
+	badCbBody, _ := io.ReadAll(badCbResp.Body)
 	badCbResp.Body.Close()
-	if !strings.Contains(badCbResp.Header.Get("Location"), "oauth_error=session_mismatch") {
-		t.Fatalf("expected session_mismatch redirect without cookie, got Location=%q", badCbResp.Header.Get("Location"))
+	if badCbResp.StatusCode != http.StatusBadRequest || badCbResp.Header.Get("Location") != "" {
+		t.Fatalf("expected 400 HTML error page without redirect without cookie, got status=%d Location=%q", badCbResp.StatusCode, badCbResp.Header.Get("Location"))
+	}
+	if !strings.Contains(string(badCbBody), "session_mismatch") {
+		t.Fatalf("expected session_mismatch in error page body, got %q", string(badCbBody))
 	}
 
-	// Callback WITH the initiating browser's nonce cookie succeeds and clears the cookie.
+	// Callback WITH the initiating browser's nonce cookie succeeds, clears the cookie,
+	// and renders a standalone HTML completion page without redirecting into the Work SPA.
 	cbReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, gwSrv.URL+"/oauth/mcp/callback?code=auth-code-xyz&state="+url.QueryEscape(state), nil)
 	cbReq.AddCookie(browserNonceCookie)
 	cbResp, err := noRedirectClient.Do(cbReq)
@@ -531,12 +540,23 @@ func TestGatewayEndToEnd(t *testing.T) {
 		t.Fatalf("oauth callback: %v", err)
 	}
 	cbCookies := cbResp.Cookies()
+	cbBodyBytes, _ := io.ReadAll(cbResp.Body)
 	cbResp.Body.Close()
-	if cbResp.StatusCode != http.StatusFound {
-		t.Fatalf("expected 302 from oauth callback, got %d", cbResp.StatusCode)
+	cbBody := string(cbBodyBytes)
+	if cbResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from oauth callback, got %d", cbResp.StatusCode)
 	}
-	if !strings.Contains(cbResp.Header.Get("Location"), "connected=tracker") {
-		t.Fatalf("expected connected=tracker redirect, got Location=%q", cbResp.Header.Get("Location"))
+	if cbResp.Header.Get("Location") != "" {
+		t.Fatalf("expected no redirect from oauth callback, got Location=%q", cbResp.Header.Get("Location"))
+	}
+	if !strings.Contains(cbResp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("expected text/html content-type, got %q", cbResp.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(cbResp.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Fatalf("expected strict CSP header, got %q", cbResp.Header.Get("Content-Security-Policy"))
+	}
+	if !strings.Contains(cbBody, "Connected tracker") || !strings.Contains(cbBody, "window.close()") {
+		t.Fatalf("expected standalone completion page for tracker, got %q", cbBody)
 	}
 	cleared := false
 	for _, c := range cbCookies {
@@ -3844,9 +3864,10 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 			t.Fatalf("victim callback: %v", err)
 		}
 		respCookies := resp.Cookies()
+		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if !strings.Contains(resp.Header.Get("Location"), "oauth_error=session_mismatch") {
-			t.Fatalf("expected session_mismatch redirect for victim cookie=%v, got Location=%q", cookie, resp.Header.Get("Location"))
+		if resp.StatusCode != http.StatusBadRequest || resp.Header.Get("Location") != "" || !strings.Contains(string(respBody), "session_mismatch") {
+			t.Fatalf("expected 400 session_mismatch error page for victim cookie=%v, got status=%d Location=%q body=%q", cookie, resp.StatusCode, resp.Header.Get("Location"), string(respBody))
 		}
 		for _, clearedCookie := range respCookies {
 			if clearedCookie.Name == otherFlowCookie.Name && clearedCookie.MaxAge < 0 {
@@ -3873,9 +3894,10 @@ func TestOAuthBrowserBindingBlocksLoginCSRFViaProxy(t *testing.T) {
 		t.Fatalf("valid callback: %v", err)
 	}
 	okCookies := okResp.Cookies()
+	okBody, _ := io.ReadAll(okResp.Body)
 	okResp.Body.Close()
-	if !strings.Contains(okResp.Header.Get("Location"), "connected=crm") {
-		t.Fatalf("expected connected=crm redirect, got Location=%q", okResp.Header.Get("Location"))
+	if okResp.StatusCode != http.StatusOK || okResp.Header.Get("Location") != "" || !strings.Contains(string(okBody), "Connected crm") {
+		t.Fatalf("expected 200 standalone completion page for crm, got status=%d Location=%q body=%q", okResp.StatusCode, okResp.Header.Get("Location"), string(okBody))
 	}
 	if tokenCalls.Load() != 1 {
 		t.Fatalf("expected 1 token exchange call for valid browser, got %d", tokenCalls.Load())
@@ -5766,9 +5788,10 @@ func TestParallelOAuthFlowsDoNotCollideOnBrowserNonceCookie(t *testing.T) {
 			t.Fatalf("callback %s: %v", fl.slug, err)
 		}
 		respCookies := resp.Cookies()
+		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if !strings.Contains(resp.Header.Get("Location"), "connected="+fl.slug) {
-			t.Fatalf("expected connected=%s, got Location=%q", fl.slug, resp.Header.Get("Location"))
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("Location") != "" || !strings.Contains(string(respBody), "Connected "+fl.slug) {
+			t.Fatalf("expected 200 standalone completion page for %s, got status=%d Location=%q body=%q", fl.slug, resp.StatusCode, resp.Header.Get("Location"), string(respBody))
 		}
 		clearedOwn := false
 		for _, c := range respCookies {
