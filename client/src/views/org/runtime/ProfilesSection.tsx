@@ -588,7 +588,7 @@ function ProfileEditor({
           <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Basics</h2>
           <fieldset disabled={saving} className="space-y-5 p-4 sm:p-5">
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Label" hint="Display name shown in Control Center and Work.">
+              <Field label="Label" hint="Display name shown across the organization.">
                 <Input
                   required
                   maxLength={120}

@@ -49,7 +49,9 @@ export function SettingsPanel({
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
       {onBackToApp && <BackToAppButton onBackToApp={onBackToApp} />}
-      <div className="px-3.5 pb-1.5 pt-2 font-medium text-muted-foreground">Settings</div>
+      <div className="mx-1.5 mb-2 border-b border-border/60 px-2 pb-2.5 pt-2 font-semibold text-sidebar-foreground">
+        Settings
+      </div>
       <nav aria-label="Settings sections" className="min-h-0 w-full flex-1 space-y-0.5 pl-1.5 pr-0.5 pb-4">
         {visible.map((section) => (
           <Button
@@ -144,7 +146,7 @@ export function OrgSettingsPanel({
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <BackToAppButton onBackToApp={onBackToApp} />
-      <div className="px-3.5 pb-2 pt-2">
+      <div className="mx-1.5 mb-3 border-b border-border/60 px-2 pb-2.5 pt-2">
         <div className="truncate font-semibold text-sidebar-foreground">Organization settings</div>
         {workspaceName && (
           <div className="truncate text-muted-foreground" title={workspaceName}>

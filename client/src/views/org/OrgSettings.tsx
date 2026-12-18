@@ -27,7 +27,7 @@ export function OrgSettings({ route, pushRoute }: { route: ChatRoute; pushRoute:
 
   if (route.settingsSection === "integrations") {
     return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain" data-scrollable>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <IntegrationsSection
           detail={detail}
           onDetailChange={(settingsDetail) =>

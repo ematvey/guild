@@ -281,7 +281,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           <div>
             <h2 className="text-base font-semibold">Workspace identity</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Shown in Work and Control Center headers across the organization.
+              Shown across the organization in app headers and menus.
             </p>
           </div>
 
