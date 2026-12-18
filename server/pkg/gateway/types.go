@@ -72,7 +72,7 @@ type SharedConnectionRow struct {
 	URLOverride     string           `json:"url_override,omitempty"`
 	Ceiling         string           `json:"ceiling"`         // "read" | "write" | "admin"
 	AudienceMode    string           `json:"audience_mode"`   // "org" | "roles" | "admins"
-	AllowedRoles    []string         `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
+	AllowedRoles    []string         `json:"allowed_roles"`   // explicit IdP roles or Guild Team names; empty uses default role
 	EffectiveRoles  []string         `json:"effective_roles"` // computed: AllowedRoles or default role when AudienceMode=="roles"
 	AllowAutonomous bool             `json:"allow_autonomous"`
 	ToolOverrides   map[string]bool  `json:"tool_overrides"` // optional per-tool allow/deny overrides
@@ -93,7 +93,7 @@ type MemberAuthConfig struct {
 	URLOverride    string            `json:"url_override,omitempty"`
 	Ceiling        string            `json:"ceiling"`         // "read" | "write" | "admin"
 	AudienceMode   string            `json:"audience_mode"`   // "org" | "roles" | "admins"
-	AllowedRoles   []string          `json:"allowed_roles"`   // explicit Keycloak roles; empty uses default role
+	AllowedRoles   []string          `json:"allowed_roles"`   // explicit IdP roles or Guild Team names; empty uses default role
 	EffectiveRoles []string          `json:"effective_roles"` // computed: AllowedRoles or default mcp:<slug>:personal
 	OAuthConfig    OAuthClientConfig `json:"oauth_config"`
 	TokenHeader    string            `json:"token_header,omitempty"` // custom HTTP header for personal_token (default "Authorization")

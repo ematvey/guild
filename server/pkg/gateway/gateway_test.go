@@ -6065,3 +6065,449 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 		t.Fatalf("stale probe error clobbered replacement credentials: %+v err=%v", afterStale, err)
 	}
 }
+
+func TestUpsertIntegrationPreservesLegacyAudienceAndTeamGrants(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	store := gateway.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
+	org := seedGatewayTestOrg(t, store)
+
+	issuer, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE org_id = $2::uuid`, issuer, org.orgID); err != nil {
+		t.Fatalf("update oidc_issuer: %v", err)
+	}
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:     "test-internal-key",
+		PublicOrigin:    "https://guild.example.com",
+		DefaultOrgID:    org.orgID,
+		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:     "test-state-secret",
+		OIDCIssuer:      issuer,
+		OIDCJWKSURL:     jwksURL,
+		OIDCRolesClaim:  "realm_access.roles",
+		OIDCGroupsClaim: "groups",
+		OIDCAdminRole:   "guild-admin",
+	})
+	gwSrv := httptest.NewServer(gw)
+	defer gwSrv.Close()
+
+	adminJWT := signToken(map[string]any{
+		"sub":          "sub-admin",
+		"email":        "admin@example.com",
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+	})
+	putIntegration := func(slug string, payload map[string]any) (int, *gateway.IntegrationRow) {
+		raw, _ := json.Marshal(payload)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPut, gwSrv.URL+"/api/v1/gateway/integrations/"+slug, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("PUT %s: %v", slug, err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Integration *gateway.IntegrationRow `json:"integration"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out.Integration
+	}
+
+	// 1. Seed a legacy integration with audience_mode="team", audience_ceiling="write", and team_grants.
+	status, created := putIntegration("legacy-crm", map[string]any{
+		"kind":             "custom",
+		"label":            "Legacy CRM",
+		"url":              "https://mcp.example.com/crm",
+		"enabled":          true,
+		"audience_mode":    "team",
+		"audience_ceiling": "write",
+		"team_grants": map[string]any{
+			"engineering": map[string]any{"ceiling": "write", "required": true},
+		},
+	})
+	if status != http.StatusOK || created == nil {
+		t.Fatalf("seed legacy-crm: status=%d row=%+v", status, created)
+	}
+	if created.AudienceMode != "team" || created.AudienceCeiling != "write" || created.TeamGrants["engineering"].Ceiling != "write" || !created.TeamGrants["engineering"].Required {
+		t.Fatalf("unexpected initial legacy fields: mode=%q ceiling=%q grants=%+v", created.AudienceMode, created.AudienceCeiling, created.TeamGrants)
+	}
+
+	// 2. Control Center save omits audience_mode, audience_ceiling, and team_grants -> must preserve them!
+	status, updated := putIntegration("legacy-crm", map[string]any{
+		"kind":    "custom",
+		"label":   "Legacy CRM Updated",
+		"url":     "https://mcp.example.com/crm-v2",
+		"enabled": true,
+		"tool_curation": map[string]any{
+			"list_items": map[string]any{"enabled": true, "class": "read"},
+		},
+		"member_auth": map[string]any{
+			"enabled":        true,
+			"method":         "personal_token",
+			"ceiling":        "write",
+			"audience_mode":  "roles",
+			"allowed_roles":  []string{"engineering"},
+			"required_teams": []string{"engineering"},
+		},
+	})
+	if status != http.StatusOK || updated == nil {
+		t.Fatalf("partial PUT legacy-crm: status=%d row=%+v", status, updated)
+	}
+	if updated.Label != "Legacy CRM Updated" {
+		t.Fatalf("expected updated label, got %q", updated.Label)
+	}
+	if updated.AudienceMode != "team" {
+		t.Fatalf("partial save wiped audience_mode: got %q, want %q", updated.AudienceMode, "team")
+	}
+	if updated.AudienceCeiling != "write" {
+		t.Fatalf("partial save wiped audience_ceiling: got %q, want %q", updated.AudienceCeiling, "write")
+	}
+	grant, ok := updated.TeamGrants["engineering"]
+	if !ok || grant.Ceiling != "write" || !grant.Required {
+		t.Fatalf("partial save wiped team_grants: got %+v", updated.TeamGrants)
+	}
+
+	// 3. Explicit update of audience_mode / audience_ceiling / team_grants DOES replace them.
+	status, cleared := putIntegration("legacy-crm", map[string]any{
+		"kind":             "custom",
+		"label":            "Legacy CRM Cleared",
+		"url":              "https://mcp.example.com/crm-v2",
+		"enabled":          true,
+		"audience_mode":    "org",
+		"audience_ceiling": "read",
+		"team_grants":      map[string]any{},
+	})
+	if status != http.StatusOK || cleared == nil {
+		t.Fatalf("explicit clear PUT legacy-crm: status=%d row=%+v", status, cleared)
+	}
+	if cleared.AudienceMode != "org" || cleared.AudienceCeiling != "read" || len(cleared.TeamGrants) != 0 {
+		t.Fatalf("explicit clear did not apply: mode=%q ceiling=%q grants=%+v", cleared.AudienceMode, cleared.AudienceCeiling, cleared.TeamGrants)
+	}
+
+	// 4. Creating a brand-new integration without audience_mode / team_grants still defaults to admins / read / {}.
+	status, fresh := putIntegration("fresh-crm", map[string]any{
+		"kind":    "custom",
+		"label":   "Fresh CRM",
+		"url":     "https://mcp.example.com/fresh",
+		"enabled": true,
+	})
+	if status != http.StatusOK || fresh == nil {
+		t.Fatalf("create fresh-crm: status=%d row=%+v", status, fresh)
+	}
+	if fresh.AudienceMode != "admins" || fresh.AudienceCeiling != "read" || len(fresh.TeamGrants) != 0 {
+		t.Fatalf("unexpected defaults for new integration: mode=%q ceiling=%q grants=%+v", fresh.AudienceMode, fresh.AudienceCeiling, fresh.TeamGrants)
+	}
+}
+
+func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testutil.NewTestDB(t)
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	store := gateway.NewStore(pool, []byte("0123456789abcdef0123456789abcdef"))
+	org := seedGatewayTestOrg(t, store)
+
+	upstreamSrv, upstreamCalls := startMockUpstreamMCP(t, "", "")
+	defer upstreamSrv.Close()
+
+	issuer, jwksURL, signToken := startMockOIDCAndJWKS(t)
+	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_issuer = $1 WHERE org_id = $2::uuid`, issuer, org.orgID); err != nil {
+		t.Fatalf("update oidc_issuer: %v", err)
+	}
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:     "test-internal-key",
+		PublicOrigin:    "https://guild.example.com",
+		DefaultOrgID:    org.orgID,
+		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
+		StateSecret:     "test-state-secret",
+		OIDCIssuer:      issuer,
+		OIDCJWKSURL:     jwksURL,
+		OIDCRolesClaim:  "realm_access.roles",
+		OIDCGroupsClaim: "groups",
+		OIDCAdminRole:   "guild-admin",
+	})
+	gwSrv := httptest.NewServer(gw)
+	defer gwSrv.Close()
+
+	// Create integration "dev-hub" allowing Guild Team "Engineering" (mixed case) and IdP role "Leadership"
+	// on both the shared connection and member_auth.
+	p100 := 100
+	enabledTrue := true
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "dev-hub",
+		Kind:    "custom",
+		Label:   "Dev Hub",
+		URL:     upstreamSrv.URL,
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "personal_token",
+			Ceiling:      "write",
+			AudienceMode: "roles",
+			AllowedRoles: []string{"Engineering"},
+		},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{
+				Name:            "default",
+				Label:           "Default Shared",
+				Priority:        &p100,
+				Enabled:         &enabledTrue,
+				Ceiling:         "read",
+				AudienceMode:    "roles",
+				AllowedRoles:    []string{"Engineering", "Leadership"},
+				AllowAutonomous: true,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertIntegration(dev-hub): %v", err)
+	}
+	if _, _, err := gw.MCPRouter().ProbeIntegration(ctx, org.orgID, "dev-hub", "default", &gateway.CallerIdentity{
+		OrgID: org.orgID, UserID: org.adminID, Role: "admin",
+	}); err != nil {
+		t.Fatalf("ProbeIntegration(dev-hub): %v", err)
+	}
+
+	// Create a personal-only integration gated by Guild Team "Engineering" for SimulateAppTeams check.
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "dev-personal",
+		Kind:    "custom",
+		Label:   "Dev Personal",
+		URL:     upstreamSrv.URL,
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:      true,
+			Method:       "personal_token",
+			Ceiling:      "read",
+			AudienceMode: "roles",
+			AllowedRoles: []string{"Engineering"},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertIntegration(dev-personal): %v", err)
+	}
+	if err := store.UpdateProbeResult(ctx, org.orgID, "dev-personal", "ok", "", []gateway.DiscoveredTool{
+		{Name: "list_items", Description: "List items", Class: "read"},
+	}); err != nil {
+		t.Fatalf("UpdateProbeResult(dev-personal): %v", err)
+	}
+
+	// Create a legacy integration with empty AllowedRoles + legacy team_grants for backward-compat check.
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:           org.orgID,
+		Name:            "legacy-sales",
+		Kind:            "custom",
+		Label:           "Legacy Sales",
+		URL:             upstreamSrv.URL,
+		Enabled:         true,
+		AudienceMode:    "team",
+		AudienceCeiling: "read",
+		TeamGrants:      map[string]gateway.TeamGrant{"sales": {Ceiling: "read"}},
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{
+				Name:         "default",
+				Label:        "Default",
+				Priority:     &p100,
+				Enabled:      &enabledTrue,
+				Ceiling:      "read",
+				AudienceMode: "roles",
+				AllowedRoles: []string{},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertIntegration(legacy-sales): %v", err)
+	}
+
+	it, err := store.GetIntegration(ctx, org.orgID, "dev-hub")
+	if err != nil || it == nil {
+		t.Fatalf("GetIntegration(dev-hub): %v", err)
+	}
+
+	// 1. Policy checks: Guild Team matches case-insensitively on shared + member_auth; IdP role stays exact-case.
+	aliceCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.aliceID, Role: "member", Teams: []string{"engineering"}}
+	bobCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.bobID, Role: "member", Teams: []string{"sales"}}
+	roleExactCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-lead", Role: "member", Roles: []string{"Leadership"}}
+	roleWrongCaseCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-lead-low", Role: "member", Roles: []string{"leadership"}}
+	botWithTeamOnly := &gateway.CallerIdentity{OrgID: org.orgID, Role: "bot", IsBot: true, Teams: []string{"engineering"}}
+	botWithRole := &gateway.CallerIdentity{OrgID: org.orgID, Role: "bot", IsBot: true, Roles: []string{"Engineering"}}
+
+	if qual, ceil, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], aliceCaller, "mcp:"); !qual || ceil != "read" || !strings.Contains(reason, `matched team "Engineering"`) {
+		t.Fatalf("expected alice (team engineering) to qualify for shared:default, got qual=%v ceil=%q reason=%q", qual, ceil, reason)
+	}
+	if qual, ceil, reason, _ := gateway.EvaluateMemberAuth(it, aliceCaller, "mcp:"); !qual || ceil != "write" || !strings.Contains(reason, `matched team "Engineering"`) {
+		t.Fatalf("expected alice (team engineering) to qualify for member_auth, got qual=%v ceil=%q reason=%q", qual, ceil, reason)
+	}
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], bobCaller, "mcp:"); qual {
+		t.Fatal("expected bob (team sales) to be denied shared:default")
+	}
+	if qual, _, _, _ := gateway.EvaluateMemberAuth(it, bobCaller, "mcp:"); qual {
+		t.Fatal("expected bob (team sales) to be denied member_auth")
+	}
+	if qual, _, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], roleExactCaller, "mcp:"); !qual || !strings.Contains(reason, `matched role "Leadership"`) {
+		t.Fatalf("expected exact-case IdP role Leadership to qualify, got qual=%v reason=%q", qual, reason)
+	}
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], roleWrongCaseCaller, "mcp:"); qual {
+		t.Fatal("expected lowercase IdP role 'leadership' to stay denied (case-sensitive role matching)")
+	}
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], botWithTeamOnly, "mcp:"); qual {
+		t.Fatal("bot caller MUST NOT match human Guild Teams in allowed_roles")
+	}
+	if qual, _, _, _ := gateway.EvaluateMemberAuth(it, botWithTeamOnly, "mcp:"); qual {
+		t.Fatal("bot caller MUST NOT qualify for member_auth")
+	}
+	if qual, _, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], botWithRole, "mcp:"); !qual || !strings.Contains(reason, `autonomous matched role "Engineering"`) {
+		t.Fatalf("expected bot with explicit IdP role to qualify, got qual=%v reason=%q", qual, reason)
+	}
+
+	// Backward compatibility: legacy team_grants works when allowed_roles is empty, and synthetic default role does NOT match caller.Teams.
+	legacyIt, err := store.GetIntegration(ctx, org.orgID, "legacy-sales")
+	if err != nil || legacyIt == nil {
+		t.Fatalf("GetIntegration(legacy-sales): %v", err)
+	}
+	if qual, _, reason, _ := gateway.EvaluateSharedConnection(legacyIt, &legacyIt.SharedConnections[0], bobCaller, "mcp:"); !qual || reason != "matched legacy team grant" {
+		t.Fatalf("expected legacy team_grants to grant bob access, got qual=%v reason=%q", qual, reason)
+	}
+	syntheticTeamCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-syn", Role: "member", Teams: []string{"mcp:legacy-sales"}}
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(legacyIt, &legacyIt.SharedConnections[0], syntheticTeamCaller, "mcp:"); qual {
+		t.Fatal("empty allowed_roles default role must not match caller.Teams")
+	}
+
+	// 2. ServeMCP end-to-end: Alice (team=engineering, no roles) lists & invokes dev-hub_list_items; Bob sees no dev-hub tools.
+	mcpRPC := func(token string, method string, params map[string]any) map[string]any {
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/mcp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("MCP %s: %v", method, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	aliceJWT := signToken(map[string]any{
+		"sub":          "sub-alice",
+		"email":        "alice@example.com",
+		"realm_access": map[string]any{"roles": []string{}},
+		"groups":       []string{"/engineering"},
+	})
+	bobJWT := signToken(map[string]any{
+		"sub":          "sub-bob",
+		"email":        "bob@example.com",
+		"realm_access": map[string]any{"roles": []string{}},
+		"groups":       []string{"/sales"},
+	})
+
+	aliceList := mcpRPC(aliceJWT, "tools/list", map[string]any{})
+	aliceToolsRaw, _ := aliceList["result"].(map[string]any)["tools"].([]any)
+	foundDevHub := false
+	for _, item := range aliceToolsRaw {
+		if m, ok := item.(map[string]any); ok && m["name"] == "dev-hub_list_items" {
+			foundDevHub = true
+		}
+	}
+	if !foundDevHub {
+		t.Fatalf("expected alice (via Guild Team engineering) to discover dev-hub_list_items, got %+v", aliceList)
+	}
+	aliceCall := mcpRPC(aliceJWT, "tools/call", map[string]any{"name": "dev-hub_list_items", "arguments": map[string]any{}})
+	if aliceCall["error"] != nil || upstreamCalls.Load() < 1 {
+		t.Fatalf("expected alice to invoke dev-hub_list_items, got resp=%+v calls=%d", aliceCall, upstreamCalls.Load())
+	}
+
+	bobList := mcpRPC(bobJWT, "tools/list", map[string]any{})
+	bobToolsRaw, _ := bobList["result"].(map[string]any)["tools"].([]any)
+	for _, item := range bobToolsRaw {
+		if m, ok := item.(map[string]any); ok && strings.HasPrefix(fmt.Sprint(m["name"]), "dev-hub_") {
+			t.Fatalf("expected bob (team sales) to have zero dev-hub tools, got %+v", bobList)
+		}
+	}
+
+	// 3. Access Tester API (user + team evaluation).
+	adminJWT := signToken(map[string]any{
+		"sub":          "sub-admin",
+		"email":        "admin@example.com",
+		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
+	})
+	getAccessTest := func(qs string) gateway.AccessTestEvalResponse {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, gwSrv.URL+"/api/v1/gateway/integrations/dev-hub/access-test?"+qs, nil)
+		req.Header.Set("Authorization", "Bearer "+adminJWT)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET access-test?%s: %v", qs, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("GET access-test?%s status=%d body=%s", qs, resp.StatusCode, string(b))
+		}
+		var out gateway.AccessTestEvalResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode access-test: %v", err)
+		}
+		return out
+	}
+
+	aliceTest := getAccessTest("user_id=" + org.aliceID)
+	if len(aliceTest.Connections) != 2 || !aliceTest.Connections[0].Qualified || !aliceTest.Connections[1].Qualified || !aliceTest.Connections[1].IsWinner {
+		t.Fatalf("expected alice access-test to qualify for personal + shared:default (winner), got %+v", aliceTest.Connections)
+	}
+	bobTest := getAccessTest("user_id=" + org.bobID)
+	if len(bobTest.Connections) != 2 || bobTest.Connections[0].Qualified || bobTest.Connections[1].Qualified {
+		t.Fatalf("expected bob access-test to be blocked on both connections, got %+v", bobTest.Connections)
+	}
+	engTest := getAccessTest("team=engineering")
+	if len(engTest.Connections) != 2 || !engTest.Connections[0].Qualified || !engTest.Connections[1].Qualified || !engTest.Connections[1].IsWinner {
+		t.Fatalf("expected engineering team access-test to qualify for personal + shared:default, got %+v", engTest.Connections)
+	}
+	salesTest := getAccessTest("team=sales")
+	if len(salesTest.Connections) != 2 || salesTest.Connections[0].Qualified || salesTest.Connections[1].Qualified {
+		t.Fatalf("expected sales team access-test to be blocked, got %+v", salesTest.Connections)
+	}
+
+	// 4. SimulateAppTeams (both shared-backed and member_auth-only).
+	sims, err := store.SimulateAppTeams(ctx, org.orgID, []gateway.AppToolRequirement{
+		{Integration: "dev-hub", Tool: "list_items"},
+		{Integration: "dev-personal", Tool: "list_items"},
+	})
+	if err != nil {
+		t.Fatalf("SimulateAppTeams: %v", err)
+	}
+	simByName := map[string]gateway.TeamAppSimulation{}
+	for _, sim := range sims {
+		simByName[sim.TeamName] = sim
+	}
+	if s := simByName["engineering"]; s.Status != "requires_user_connection" || len(s.BlockingTools) != 0 || len(s.RequiredConnections) != 1 || s.RequiredConnections[0] != "dev-personal" {
+		t.Fatalf("expected engineering to pass dev-hub via shared team match and require personal on dev-personal, got %+v", s)
+	}
+	if s := simByName["sales"]; s.Status != "blocked" || len(s.BlockingTools) != 2 {
+		t.Fatalf("expected sales to be blocked on both dev-hub and dev-personal, got %+v", s)
+	}
+
+	// 5. ComputeAccessMatrix shows dev-hub for alice and not for bob.
+	matrix, err := store.ComputeAccessMatrix(ctx, org.orgID)
+	if err != nil {
+		t.Fatalf("ComputeAccessMatrix: %v", err)
+	}
+	var aliceHasDevHub, bobHasDevHub bool
+	for _, m := range matrix {
+		for _, tl := range m.Tools {
+			if tl.Integration == "dev-hub" && tl.Tool == "list_items" {
+				if m.UserID == org.aliceID {
+					aliceHasDevHub = true
+				}
+				if m.UserID == org.bobID {
+					bobHasDevHub = true
+				}
+			}
+		}
+	}
+	if !aliceHasDevHub || bobHasDevHub {
+		t.Fatalf("unexpected access matrix visibility: aliceHasDevHub=%v bobHasDevHub=%v", aliceHasDevHub, bobHasDevHub)
+	}
+}

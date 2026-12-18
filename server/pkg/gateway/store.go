@@ -608,22 +608,25 @@ type UpsertSharedConnectionInput struct {
 
 // UpsertIntegrationInput defines fields editable by an Org admin.
 type UpsertIntegrationInput struct {
-	OrgID             string
-	Name              string
-	Kind              string
-	Label             string
-	Mode              string
-	URL               string
-	Enabled           bool
-	Config            map[string]any
-	OAuthConfig       OAuthClientConfig
-	AudienceMode      string
-	AudienceCeiling   string
-	TeamGrants        map[string]TeamGrant
-	ToolCuration      map[string]ToolCuration
-	Secrets           map[string]string // write-only legacy/default secret updates
-	MemberAuth        *MemberAuthInput
-	SharedConnections []UpsertSharedConnectionInput // optional initial/bulk shared connections
+	OrgID              string
+	Name               string
+	Kind               string
+	Label              string
+	Mode               string
+	URL                string
+	Enabled            bool
+	Config             map[string]any
+	OAuthConfig        OAuthClientConfig
+	AudienceMode       string
+	HasAudienceMode    bool
+	AudienceCeiling    string
+	HasAudienceCeiling bool
+	TeamGrants         map[string]TeamGrant
+	HasTeamGrants      bool
+	ToolCuration       map[string]ToolCuration
+	Secrets            map[string]string // write-only legacy/default secret updates
+	MemberAuth         *MemberAuthInput
+	SharedConnections  []UpsertSharedConnectionInput // optional initial/bulk shared connections
 }
 
 func upsertScopedSecretsTx(
@@ -762,6 +765,10 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 	if dbMode != "shared" && dbMode != "per_user_oauth" {
 		return nil, fmt.Errorf("invalid mode %q", in.Mode)
 	}
+
+	updateAudienceMode := in.HasAudienceMode || in.AudienceMode != ""
+	updateAudienceCeiling := in.HasAudienceCeiling || in.AudienceCeiling != ""
+	updateTeamGrants := in.HasTeamGrants || in.TeamGrants != nil
 
 	if in.AudienceMode == "" {
 		in.AudienceMode = "admins"
@@ -911,9 +918,9 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			enabled = EXCLUDED.enabled,
 			config = EXCLUDED.config,
 			oauth_config = EXCLUDED.oauth_config,
-			audience_mode = EXCLUDED.audience_mode,
-			audience_ceiling = EXCLUDED.audience_ceiling,
-			team_grants = EXCLUDED.team_grants,
+			audience_mode = CASE WHEN $21 THEN EXCLUDED.audience_mode ELSE integrations.audience_mode END,
+			audience_ceiling = CASE WHEN $22 THEN EXCLUDED.audience_ceiling ELSE integrations.audience_ceiling END,
+			team_grants = CASE WHEN $23 THEN EXCLUDED.team_grants ELSE integrations.team_grants END,
 			tool_curation = EXCLUDED.tool_curation,
 			member_auth_enabled = EXCLUDED.member_auth_enabled,
 			member_auth_method = EXCLUDED.member_auth_method,
@@ -925,7 +932,8 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			updated_at = now()
 	`, in.OrgID, in.Name, in.Kind, in.Label, dbMode, strings.TrimSpace(in.URL), in.Enabled,
 			cfgJSON, oauthJSON, in.AudienceMode, in.AudienceCeiling, teamJSON, curJSON,
-			maEnabled, maMethod, maURLOverride, maCeiling, maAudMode, maAllowedRoles, maRequiredTeams)
+			maEnabled, maMethod, maURLOverride, maCeiling, maAudMode, maAllowedRoles, maRequiredTeams,
+			updateAudienceMode, updateAudienceCeiling, updateTeamGrants)
 		if err != nil {
 			return err
 		}

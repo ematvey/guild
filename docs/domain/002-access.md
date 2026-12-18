@@ -11,7 +11,7 @@ Sign-in is SSO-only through configured upstream Identity Providers. Guild suppor
 On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified issuer and subject (`oidc_issuer`, `oidc_subject`; SAML issuer and `NameID` for SAML 2.0) to the Member. On every sign-in and background OIDC token refresh, Guild syncs read-only from the upstream Identity Provider:
 
 - **Roles:** Extracts all roles from the provider's configured roles claim/attribute (`GUILD_OIDC_ROLES_CLAIM`, default `realm_access.roles`, for OIDC; configured role attribute for SAML). Members holding the configured admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) receive Guild `admin`; all others receive `member`. All synced IdP roles are retained on the Member and used for Integration connection authorization.
-- **Teams (Guild Groups):** Syncs non-SCIM `teams` and `team_members` from the provider's configured groups claim/attribute (`GUILD_OIDC_GROUPS_CLAIM`, default `groups`, for OIDC; configured group attribute for SAML). Guild Groups drive App/Agent Access lists and Integration personal-connection onboarding prompts.
+- **Teams (Guild Groups):** Syncs non-SCIM `teams` and `team_members` from the provider's configured groups claim/attribute (`GUILD_OIDC_GROUPS_CLAIM`, default `groups`, for OIDC; configured group attribute for SAML). Guild Groups drive App/Agent Access lists, explicit Integration connection allow-lists, and Integration personal-connection onboarding prompts.
 
 ### SCIM 2.0 Directory Provisioning (`/scim/v2/*`)
 
@@ -40,7 +40,7 @@ OIDC providers that issue refresh tokens remain subject to periodic background I
 
 | Role | May |
 | --- | --- |
-| member | Use the Work client: start and own Threads, connect their own accounts for Integrations permitted by their IdP roles or prompted for their Guild Groups, own Routines, Machines, Projects, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members are not allowed to access Control Center |
+| member | Use the Work client: start and own Threads, connect their own accounts for Integrations permitted by their IdP roles or Guild Teams or prompted for their Guild Groups, own Routines, Machines, Projects, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members are not allowed to access Control Center |
 | admin | Also access Control Center (`/control`, `/api/v1/control/*`, and Control Center WebSockets), configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, IdP role authorization and per-group onboarding prompts (backed by Guild Gateway), run the Control Center Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
 Control Center is strictly admin-only. Only Members holding the configured admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) may enter `/control`, call `/api/v1/control/*` endpoints (outside SSO sign-in, provider discovery, SAML metadata/ACS, session check, logout, and health), or open a Control Center socket (`/api/v1/ws` with `surface=control`). Non-admin requests receive `403 Forbidden`, the Control Center SPA displays an access-denied screen with a link back to Work, and the Work client hides Control Center entry points from non-admins.
@@ -95,22 +95,22 @@ In an interactive Thread, a tool call that requires approval pauses the active T
 
 ## Integration Authorization, Priority Resolution, and Hosted Execution Authority
 
-Integrations separate **access control** from **onboarding prompts** across two identity planes:
+Integrations separate **access control** from **onboarding prompts** across synced identity attributes:
 
-- **IdP Roles → Access control:** Upstream IdP roles authorize which connections of an Integration a Member may access. For Guild Web and hosted Agent Turns, roles are synced from the IdP at login and on OIDC token refresh. For Direct `/mcp` clients, roles are verified live from the caller's OIDC JWT. Default role conventions are `mcp:<slug>` for the `default` shared connection, `mcp:<slug>:<name>` for named shared connections, and `mcp:<slug>:personal` (or open to org) for Member Auth — always overridable per connection, plus an **"Everyone in org"** option.
-- **Guild Groups (synced from IdP/SCIM) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally. These per-group prompts drive the Work onboarding modal and live notification badge; groups do not grant or gate MCP connection access.
+- **IdP Roles & Guild Teams → Access control:** Upstream IdP roles and (when explicitly listed in a connection's `allowed_roles`) synced Guild Teams authorize which connections of an Integration a human Member may access. For Guild Web and hosted Agent Turns, roles and teams are synced from the IdP/SCIM directory. For Direct `/mcp` clients, roles and groups are verified live from the caller's OIDC JWT (falling back to synced memberships only when the claim is omitted). Default role conventions are `mcp:<slug>` for the `default` shared connection, `mcp:<slug>:<name>` for named shared connections, and `mcp:<slug>:personal` (or open to org) for Member Auth — always overridable per connection with explicit IdP roles or Guild Team names (matched case-insensitively for human Members; autonomous `bot` Actors match only IdP roles), plus an **"Everyone in org"** option.
+- **Guild Groups (synced from IdP/SCIM) → Onboarding prompts:** Within Guild, admins configure per group/team which Integrations members are expected/prompted to connect personally. These per-group prompts drive the Work onboarding modal and live notification badge independently of connection access lists.
 
 One Integration (for example, `slack` or `gitlab`) is a container holding:
 
-- **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection carries its own encrypted credentials, tool ceiling (`read`, `write`, or `admin`), optional per-tool overrides, IDP role authorization (or "Everyone in org"), an explicit **"Allow autonomous agents"** toggle (**off by default**), and an optional collapsed upstream URL override.
-- **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three methods — **Automatic OAuth (DCR)** (no OAuth app registration required), **OAuth App (Static)** (Client ID/Secret + callback), or **Personal API token / header** — plus an optional IDP role gate (default `mcp:<slug>:personal` or open to org, overridable).
+- **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection carries its own encrypted credentials, tool ceiling (`read`, `write`, or `admin`), optional per-tool overrides, IdP role or Guild Team authorization (or "Everyone in org"), an explicit **"Allow autonomous agents"** toggle (**off by default**), and an optional collapsed upstream URL override.
+- **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three methods — **Automatic OAuth (DCR)** (no OAuth app registration required), **OAuth App (Static)** (Client ID/Secret + callback), or **Personal API token / header** — plus an optional IdP role or Guild Team gate (default `mcp:<slug>:personal` or open to org, overridable).
 
 ### Deterministic Priority Resolution (per tool)
 
 When evaluating or executing a tool on an Integration for a Member, Guild Gateway resolves the executing connection deterministically per tool:
 
 1. **Personal connection first:** If the Member has a connected, healthy, and permitted personal connection that allows the tool, it always wins.
-2. **Strongest allowed Shared Connection:** Otherwise, Guild Gateway selects the highest-priority Shared Connection the Member's IdP roles authorize that permits the tool (respecting its tool ceiling and per-tool overrides).
+2. **Strongest allowed Shared Connection:** Otherwise, Guild Gateway selects the highest-priority Shared Connection the Member's IdP roles or Guild Teams authorize that permits the tool (respecting its tool ceiling and per-tool overrides).
 3. **Expired/errored personal fallback:** If the Member's personal connection is expired or errored, tools covered by an allowed Shared Connection gracefully fall back to the strongest allowed Shared Connection; personal-only tools return an explicit reconnect error.
 4. **Audit attribution:** Every `integration.tool_called` audit record logs the exact executing connection (`personal` or `shared:<name>`).
 
