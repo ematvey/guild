@@ -1391,7 +1391,9 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 		  ($1, 'legacy-mixed', 'custom', 'Legacy Mixed', 'shared', 'https://example.com/m', true, 'team', 'read',
 		   '{"engineering":{"ceiling":"write"},"support":{"ceiling":"read"}}'::jsonb, '{}'::jsonb, false, 'oauth_dcr', 'org', '{}'),
 		  ($1, 'legacy-oauth', 'custom', 'Legacy OAuth', 'per_user_oauth', 'https://example.com/o', true, 'team', 'write',
-		   '{"engineering":{"ceiling":"write","required":true}}'::jsonb, '{"static_oauth_required":true,"client_id":"cid"}'::jsonb, true, 'oauth_static', 'roles', '{}')
+		   '{"engineering":{"ceiling":"write","required":true}}'::jsonb, '{"static_oauth_required":true,"client_id":"cid"}'::jsonb, true, 'oauth_static', 'roles', '{}'),
+		  ($1, 'legacy-oauth-mixed', 'custom', 'Legacy OAuth Mixed', 'per_user_oauth', 'https://example.com/om', true, 'team', 'write',
+		   '{"engineering":{"ceiling":"write"},"support":{"ceiling":"read"}}'::jsonb, '{}'::jsonb, true, 'oauth_dcr', 'roles', '{}')
 	`, org.orgID); err != nil {
 		t.Fatalf("insert legacy rows: %v", err)
 	}
@@ -1399,6 +1401,7 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 		INSERT INTO integration_connections (org_id, integration_name, name, label, priority, enabled, ceiling, audience_mode, allowed_roles)
 		VALUES
 		  ($1, 'legacy-shared', 'default', 'Default', 100, true, 'write', 'roles', '{}'),
+		  ($1, 'legacy-shared', 'named-extra', 'Named Extra', 200, true, 'admin', 'roles', '{}'),
 		  ($1, 'legacy-mixed', 'default', 'Default', 100, true, 'write', 'roles', '{}')
 	`, org.orgID); err != nil {
 		t.Fatalf("insert legacy connection: %v", err)
@@ -1428,10 +1431,19 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 		t.Fatalf("RefreshCache: %v", err)
 	}
 	sh, err := store.CachedIntegration(ctx, org.orgID, "legacy-shared")
-	if err != nil || sh == nil || len(sh.SharedConnections) != 1 || sh.SharedConnections[0].Name != "default" ||
-		sh.SharedConnections[0].AudienceMode != "teams" || sh.SharedConnections[0].Ceiling != "write" ||
-		len(sh.SharedConnections[0].AllowedTeams) != 1 || sh.SharedConnections[0].AllowedTeams[0] != "engineering" {
+	if err != nil || sh == nil || len(sh.SharedConnections) != 2 {
 		t.Fatalf("unexpected migrated legacy-shared: %+v err=%v", sh, err)
+	}
+	// Named non-default connection ("named-extra", priority 200) must NOT inherit legacy team_grants.
+	if sh.SharedConnections[0].Name != "named-extra" || sh.SharedConnections[0].AudienceMode != "teams" ||
+		len(sh.SharedConnections[0].AllowedTeams) != 0 {
+		t.Fatalf("expected named-extra to keep empty allowed_teams, got %+v", sh.SharedConnections[0])
+	}
+	// Default connection (priority 100) inherits legacy team_grants.
+	if sh.SharedConnections[1].Name != "default" ||
+		sh.SharedConnections[1].AudienceMode != "teams" || sh.SharedConnections[1].Ceiling != "write" ||
+		len(sh.SharedConnections[1].AllowedTeams) != 1 || sh.SharedConnections[1].AllowedTeams[0] != "engineering" {
+		t.Fatalf("unexpected migrated legacy-shared default conn: %+v", sh.SharedConnections[1])
 	}
 	shSec, _ := store.CachedSharedSecrets(ctx, org.orgID, "legacy-shared", "default")
 	if shSec["Authorization"] != "Bearer legacy-shared" {
@@ -1468,9 +1480,16 @@ func TestMigration0176IdempotentAndLossless(t *testing.T) {
 
 	oa, err := store.CachedIntegration(ctx, org.orgID, "legacy-oauth")
 	if err != nil || oa == nil || !oa.MemberAuth.Enabled || oa.MemberAuth.Method != "oauth_static" ||
+		oa.MemberAuth.Ceiling != "write" ||
 		oa.MemberAuth.AudienceMode != "teams" || len(oa.MemberAuth.AllowedTeams) != 1 || oa.MemberAuth.AllowedTeams[0] != "engineering" ||
 		len(oa.MemberAuth.RequiredTeams) != 1 || oa.MemberAuth.RequiredTeams[0] != "engineering" {
 		t.Fatalf("unexpected migrated legacy-oauth: %+v err=%v", oa, err)
+	}
+	oaMixed, err := store.CachedIntegration(ctx, org.orgID, "legacy-oauth-mixed")
+	if err != nil || oaMixed == nil || !oaMixed.MemberAuth.Enabled ||
+		oaMixed.MemberAuth.AudienceMode != "teams" || oaMixed.MemberAuth.Ceiling != "read" ||
+		len(oaMixed.MemberAuth.AllowedTeams) != 2 {
+		t.Fatalf("expected legacy-oauth-mixed to cap member_ceiling fail-closed to read, got %+v err=%v", oaMixed, err)
 	}
 	oaSec, _ := store.CachedMemberOAuthSecret(ctx, org.orgID, "legacy-oauth")
 	if oaSec != "legacy-oauth-secret" {

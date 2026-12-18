@@ -180,8 +180,9 @@ BEGIN
       END LOOP;
     END LOOP;
 
-    -- Backfill existing shared connections when allowed_teams is still empty, splitting mixed
+    -- Backfill existing default shared connection when allowed_teams is still empty, splitting mixed
     -- team_grants ceilings into separate priority-ordered connections so read-only teams stay restricted.
+    -- Named non-default shared connections never inherited legacy team_grants and are left untouched.
     FOR rec IN
       SELECT ic.org_id, ic.integration_name, ic.name AS src_name, ic.label, ic.priority,
              ic.enabled, ic.url_override, ic.ceiling AS src_ceiling, ic.audience_mode AS src_mode,
@@ -191,7 +192,8 @@ BEGIN
       FROM integration_connections ic
       JOIN integrations i
         ON i.org_id = ic.org_id AND i.name = ic.integration_name
-      WHERE (ic.audience_mode = 'teams' OR (ic.name = 'default' AND ic.audience_mode = 'admins'))
+      WHERE ic.name = 'default'
+        AND ic.audience_mode IN ('teams', 'admins')
         AND cardinality(ic.allowed_teams) = 0
         AND i.audience_mode = 'team'
         AND i.team_grants <> '{}'::jsonb
@@ -267,9 +269,22 @@ BEGIN
       END LOOP;
     END LOOP;
 
-    -- Backfill member_allowed_teams for team-scoped Member Auth when still empty.
+    -- Backfill member_allowed_teams for team-scoped Member Auth when still empty,
+    -- capping member_ceiling fail-closed at the lowest granted team ceiling so no
+    -- formerly read-only team is escalated to write/admin.
     UPDATE integrations i
     SET member_audience_mode = 'teams',
+        member_ceiling = CASE LEAST(
+          CASE i.member_ceiling WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END,
+          COALESCE((
+            SELECT MIN(CASE COALESCE(kv.v->>'ceiling', 'read') WHEN 'admin' THEN 3 WHEN 'write' THEN 2 ELSE 1 END)
+            FROM jsonb_each(i.team_grants) AS kv(k, v)
+          ), 1)
+        )
+          WHEN 3 THEN 'admin'
+          WHEN 2 THEN 'write'
+          ELSE 'read'
+        END,
         member_allowed_teams = COALESCE((
           SELECT array_agg(k ORDER BY k)
           FROM jsonb_object_keys(i.team_grants) AS k
