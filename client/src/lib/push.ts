@@ -2,8 +2,8 @@
 // subscribe, and hand the subscription to the server. The server decides what
 // is worth a notification; this module only owns the device side.
 //
-// Not available in the desktop shell: a Tauri webview has no push service,
-// and the desktop client is already open when it matters.
+// Not available in the desktop shell: a Tauri webview has no push service;
+// the desktop app uses native notifications in `desktop-notifications.ts`.
 
 import { getPushConfig, postPushSubscribe, postPushUnsubscribe, postPushTest } from "./api/settings";
 import { HAS_SHELL } from "./session";

@@ -16,6 +16,11 @@ fn main() {
         "set_daemon_trace",
         "install_update",
         "pending_update_version",
+        "desktop_notify",
+        "clear_desktop_attention",
+        "desktop_window_focused",
+        "desktop_notification_permission",
+        "request_desktop_notification_permission",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()

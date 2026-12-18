@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog"
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { SettingsPanel } from "../sidebar/settings-panel";
 import { HAS_SHELL, apiUrl, serverUrl } from "../../lib/session";
+import { listenDesktopNotificationClick } from "../../lib/desktop-notifications";
 import { openExternal } from "../../lib/open-external";
 import { useMemberProfile } from "../../lib/profile-store";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
@@ -202,6 +203,14 @@ function ThreadView(props: ThreadProps) {
     },
     [pushRoute],
   );
+  const openChatRef = useRef(openChat);
+  openChatRef.current = openChat;
+  useEffect(() => {
+    if (!HAS_SHELL) return;
+    return listenDesktopNotificationClick((chatId) => {
+      if (chatId) openChatRef.current(chatId);
+    });
+  }, []);
   const newChat = useCallback(() => {
     pushRoute({
       chatId: null,
