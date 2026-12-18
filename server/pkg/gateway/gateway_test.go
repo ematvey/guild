@@ -6170,6 +6170,36 @@ func TestUpsertIntegrationPreservesLegacyAudienceAndTeamGrants(t *testing.T) {
 		t.Fatalf("partial save wiped team_grants: got %+v", updated.TeamGrants)
 	}
 
+	// 2b. Unchecking a required onboarding team in member_auth.required_teams (while omitting team_grants)
+	//     reconciles legacy team_grants[*].required to false while preserving ceiling and audience_mode.
+	status, unchecked := putIntegration("legacy-crm", map[string]any{
+		"kind":    "custom",
+		"label":   "Legacy CRM Updated",
+		"url":     "https://mcp.example.com/crm-v2",
+		"enabled": true,
+		"member_auth": map[string]any{
+			"enabled":        true,
+			"method":         "personal_token",
+			"ceiling":        "write",
+			"audience_mode":  "roles",
+			"allowed_roles":  []string{"engineering"},
+			"required_teams": []string{},
+		},
+	})
+	if status != http.StatusOK || unchecked == nil {
+		t.Fatalf("uncheck onboarding PUT legacy-crm: status=%d row=%+v", status, unchecked)
+	}
+	if unchecked.AudienceMode != "team" || unchecked.AudienceCeiling != "write" {
+		t.Fatalf("uncheck onboarding clobbered legacy audience: mode=%q ceiling=%q", unchecked.AudienceMode, unchecked.AudienceCeiling)
+	}
+	grantAfterUncheck, ok := unchecked.TeamGrants["engineering"]
+	if !ok || grantAfterUncheck.Ceiling != "write" || grantAfterUncheck.Required {
+		t.Fatalf("uncheck onboarding must clear legacy required while preserving ceiling: got %+v", unchecked.TeamGrants)
+	}
+	if req, reqTeams := gateway.RequiredTeamsForMember(unchecked, []string{"engineering"}); req || len(reqTeams) != 0 {
+		t.Fatalf("expected onboarding requirement to be cleared after unchecking, got req=%v teams=%+v", req, reqTeams)
+	}
+
 	// 3. Explicit update of audience_mode / audience_ceiling / team_grants DOES replace them.
 	status, cleared := putIntegration("legacy-crm", map[string]any{
 		"kind":             "custom",

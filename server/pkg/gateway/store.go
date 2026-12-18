@@ -938,6 +938,44 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			return err
 		}
 
+		// When an explicit member_auth.required_teams list is saved without replacing team_grants,
+		// keep legacy team_grants[*].required flags in sync while preserving their access ceilings.
+		if in.MemberAuth != nil && in.MemberAuth.RequiredTeams != nil && !updateTeamGrants {
+			var tgRaw []byte
+			if err := tx.QueryRow(ctx, `
+				SELECT team_grants FROM integrations WHERE org_id = $1::uuid AND name = $2
+			`, in.OrgID, in.Name).Scan(&tgRaw); err != nil {
+				return err
+			}
+			if len(tgRaw) > 0 {
+				var existingGrants map[string]TeamGrant
+				if err := json.Unmarshal(tgRaw, &existingGrants); err == nil && len(existingGrants) > 0 {
+					reqSet := make(map[string]bool, len(maRequiredTeams))
+					for _, rt := range maRequiredTeams {
+						reqSet[strings.ToLower(strings.TrimSpace(rt))] = true
+					}
+					changed := false
+					for k, g := range existingGrants {
+						wantReq := reqSet[strings.ToLower(strings.TrimSpace(k))]
+						if g.Required != wantReq {
+							g.Required = wantReq
+							existingGrants[k] = g
+							changed = true
+						}
+					}
+					if changed {
+						reconciledJSON, _ := json.Marshal(existingGrants)
+						if _, err := tx.Exec(ctx, `
+							UPDATE integrations SET team_grants = $3::jsonb
+							WHERE org_id = $1::uuid AND name = $2
+						`, in.OrgID, in.Name, reconciledJSON); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+
 		// Upsert member auth secrets under '__member__'.
 		if len(memberSecrets) > 0 {
 			if err := upsertScopedSecretsTx(ctx, tx, s.masterKey, in.OrgID, in.Name, MemberSecretScope, memberSecrets); err != nil {
