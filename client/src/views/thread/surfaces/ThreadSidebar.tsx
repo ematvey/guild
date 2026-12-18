@@ -170,6 +170,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     onBackToApp();
   };
 
+  const closeDrawer = isMobile ? () => onMobileOpenChange(false) : undefined;
+
   const sidebarBody = (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
@@ -185,6 +187,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               onOpenSettings(section);
             }}
             onBackToApp={handleBackToApp}
+            onClose={closeDrawer}
           />
         ) : sidebarMode === "org" ? (
           <OrgSettingsPanel
@@ -195,6 +198,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
               pushRoute(patch);
             }}
             onBackToApp={handleBackToApp}
+            onClose={closeDrawer}
           />
         ) : (
           <>
@@ -268,14 +272,16 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             hideClose
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>
-            <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+            {sidebarMode === "main" && (
+              <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+            )}
             {sidebarBody}
             {menu}
           </SheetContent>
         </Sheet>
       ) : (
         <Sidebar
-          collapsed={sidebar.collapsed}
+          collapsed={sidebarMode !== "main" ? false : sidebar.collapsed}
           width={sidebar.width}
           resizing={sidebar.resizing}
           startDrag={sidebar.startDrag}

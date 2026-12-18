@@ -1,11 +1,13 @@
 import { Activity, ArrowLeft, Bot, Cpu, LayoutGrid, Package, Plug } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
+import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import { APPS_HOME } from "../apps/apps-route";
 import { AGENTS_ACTIVITY } from "../agents/agents-route";
 import { SKILLS_CATALOG } from "../skills/skills-route";
 import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
 import { CHAT_ROOT, type ChatRoute, type RoutePatch } from "../thread/route";
+import { CloseSidebarButton } from "./chrome";
 
 const ORG_CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const ORG_APPS = { ...APPS_HOME, management: true } as const;
@@ -17,18 +19,22 @@ const ORG_SECTIONS = [
   { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu className="size-4" />, admin: true },
 ];
 
-function BackToAppButton({ onBackToApp }: { onBackToApp: () => void }) {
+function BackToAppButton({ onBackToApp, onClose }: { onBackToApp: () => void; onClose?: () => void }) {
   return (
-    <div className="shrink-0 pl-1.5 pr-0.5 pb-2 pt-1">
+    <div
+      {...titleBarDragDeep}
+      className={`flex shrink-0 items-center gap-1 pl-1.5 pr-1.5 pb-1 ${OVERLAY_TITLE_BAR ? "pt-11" : "pt-2"}`}
+    >
       <Button
         variant="ghost"
         size="sm"
-        className="h-8 w-full justify-start px-2 text-base font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
+        className="h-8 min-w-0 flex-1 justify-start px-2 text-base font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
         onClick={onBackToApp}
       >
         <ArrowLeft aria-hidden="true" />
         <span className="truncate">Back to app</span>
       </Button>
+      {onClose && <CloseSidebarButton onClose={onClose} />}
     </div>
   );
 }
@@ -37,6 +43,7 @@ export function SettingsPanel({
   activeSection,
   onSelectSection,
   onBackToApp,
+  onClose,
 }: {
   /** The section rendered in the main pane; null = none picked yet. */
   activeSection: string | null;
@@ -44,11 +51,13 @@ export function SettingsPanel({
   onSelectSection: (id: string) => void;
   /** Returns from Settings mode back to the main app. */
   onBackToApp?: () => void;
+  /** Mobile drawer close action, placed alongside Back to app. */
+  onClose?: () => void;
 }) {
   const visible = SETTINGS_SECTIONS.filter((section) => section.group === "user");
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {onBackToApp && <BackToAppButton onBackToApp={onBackToApp} />}
+      {onBackToApp && <BackToAppButton onBackToApp={onBackToApp} onClose={onClose} />}
       <div className="mx-1.5 mb-2 border-b border-border/60 px-2 pb-2.5 pt-2 font-semibold text-sidebar-foreground">
         Settings
       </div>
@@ -76,11 +85,13 @@ export function OrgSettingsPanel({
   workspaceName,
   onNavigate,
   onBackToApp,
+  onClose,
 }: {
   route: ChatRoute;
   workspaceName?: string;
   onNavigate: (patch: RoutePatch) => void;
   onBackToApp: () => void;
+  onClose?: () => void;
 }) {
   const settingsItems = (ids: string[]) =>
     ORG_SECTIONS.filter(({ id }) => ids.includes(id)).map(({ id, label, icon }) => ({
@@ -145,7 +156,7 @@ export function OrgSettingsPanel({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <BackToAppButton onBackToApp={onBackToApp} />
+      <BackToAppButton onBackToApp={onBackToApp} onClose={onClose} />
       <div className="mx-1.5 mb-3 border-b border-border/60 px-2 pb-2.5 pt-2">
         <div className="truncate font-semibold text-sidebar-foreground">Organization settings</div>
         {workspaceName && (

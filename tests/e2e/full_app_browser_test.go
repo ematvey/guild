@@ -1114,6 +1114,9 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		if hasDialog := s.evalString(`String(Boolean(document.querySelector('[role="dialog"]')))`); hasDialog == "true" {
 			t.Fatalf("Settings must open as sidebar mode, not a modal dialog")
 		}
+		if hasTopBar := s.evalString(`String(Boolean(document.querySelector('button[aria-label="Toggle sidebar"], button[aria-label="Go back"], button[aria-label="Go forward"]')))`); hasTopBar == "true" {
+			t.Fatalf("Settings page must not render top sidebar-toggle / back / forward bar")
+		}
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav button, aside button')].find(x => (x.textContent || '').trim() === 'Appearance');
 			if (el) el.click();
@@ -1134,6 +1137,9 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.ab("find", "role", "menuitem", "click", "--name", "Organization settings")
 		s.waitForURLContains("/org/profiles", 8*time.Second)
 		s.waitForText("Back to app", 8*time.Second)
+		if hasTopBar := s.evalString(`String(Boolean(document.querySelector('button[aria-label="Toggle sidebar"], button[aria-label="Go back"], button[aria-label="Go forward"]')))`); hasTopBar == "true" {
+			t.Fatalf("Organization settings page must not render top sidebar-toggle / back / forward bar")
+		}
 		s.maybeScreenshot("03_org_profiles")
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Activity');

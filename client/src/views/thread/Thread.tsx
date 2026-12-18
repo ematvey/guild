@@ -103,13 +103,14 @@ function ThreadView(props: ThreadProps) {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const openDrawer = useCallback(() => setOpen(true), []);
-  const openDrawerFromContent = isMobile && !OVERLAY_TITLE_BAR ? openDrawer : undefined;
   useMobileGestures({ isMobile, shell, onEdgeSwipe: openDrawer });
   const sidebarState = useSidebar();
   const chatBridgeRef = useRef<ChatBridge | null>(null);
 
   const orgRoute = isOrgRoute(route);
   const personalSettingsRoute = isPersonalSettingsRoute(route);
+  const inSettingsMode = personalSettingsRoute || (orgRoute && role === "admin");
+  const openDrawerFromContent = isMobile && (inSettingsMode || !OVERLAY_TITLE_BAR) ? openDrawer : undefined;
   const paneLayout = tabPaneLayout(route, isMobile);
   const settingsSection = route.settingsSection;
   const projectsDestination =
@@ -282,7 +283,7 @@ function ThreadView(props: ThreadProps) {
       if (e.code === "KeyB" && !e.altKey) {
         e.preventDefault();
         if (isMobile) setOpen((value) => !value);
-        else sidebarState.toggleCollapsed();
+        else if (!inSettingsMode) sidebarState.toggleCollapsed();
       } else if (e.code === "KeyN" && (HAS_SHELL ? true : e.altKey)) {
         e.preventDefault();
         newChatRef.current();
@@ -290,7 +291,7 @@ function ThreadView(props: ThreadProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isMobile, sidebarState.toggleCollapsed]);
+  }, [isMobile, inSettingsMode, sidebarState.toggleCollapsed]);
 
   const openCreationChat = useCallback((request: string) => {
     chatBridgeRef.current?.openCreationChat(request);
@@ -437,7 +438,7 @@ function ThreadView(props: ThreadProps) {
       data-shell
       className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground"
     >
-      {(!isMobile || OVERLAY_TITLE_BAR) && (
+      {!inSettingsMode && (!isMobile || OVERLAY_TITLE_BAR) && (
         <header {...titleBarDragDeep} className="relative shrink-0">
           {!isMobile && (
             <div
@@ -496,6 +497,7 @@ function ThreadView(props: ThreadProps) {
           route={route}
           pushRoute={pushRoute}
           routePage={routePage}
+          hasTopHeader={!inSettingsMode}
           sidebarCollapsed={sidebarState.collapsed}
           isMobile={isMobile}
           openDrawerFromContent={openDrawerFromContent}

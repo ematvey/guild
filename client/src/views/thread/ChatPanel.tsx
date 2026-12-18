@@ -51,6 +51,7 @@ export interface ChatPanelProps {
   pushRoute: PushRoute;
   /** A non-chat route page in the main column, or null for the chat surface. */
   routePage: ReactNode | null;
+  hasTopHeader?: boolean;
   sidebarCollapsed: boolean;
   isMobile: boolean;
   openDrawerFromContent?: () => void;
@@ -72,6 +73,7 @@ export const ChatPanel = memo(function ChatPanel({
   route,
   pushRoute,
   routePage,
+  hasTopHeader = true,
   sidebarCollapsed,
   isMobile,
   openDrawerFromContent,
@@ -507,7 +509,7 @@ export const ChatPanel = memo(function ChatPanel({
     <>
       <div
         {...titleBarDrag}
-        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${!isMobile && !sidebarCollapsed ? "-mt-11" : ""}`}
+        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-11" : ""}`}
         onDragOver={(e) => {
           if (![...e.dataTransfer.types].includes("Files")) return;
           e.preventDefault();

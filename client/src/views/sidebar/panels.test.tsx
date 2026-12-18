@@ -210,8 +210,14 @@ describe("panels", () => {
     );
     expect(html).not.toContain("Workspace");
     expect(html).toContain("Back to app");
+    expect(html).not.toContain('aria-label="Close sidebar"');
     expect(html).toContain('aria-current="page"');
     expect(html).toContain("guild-sidebar-current");
+
+    const mobileHtml = renderToStaticMarkup(
+      <SettingsPanel activeSection="appearance" onSelectSection={() => {}} onBackToApp={() => {}} onClose={() => {}} />,
+    );
+    expect(mobileHtml).toContain('aria-label="Close sidebar"');
   });
 
   it("renders Organization settings sidebar with Back to app and grouped org sections", () => {
@@ -220,6 +226,7 @@ describe("panels", () => {
       <OrgSettingsPanel route={route} workspaceName="Acme Corp" onNavigate={() => {}} onBackToApp={() => {}} />,
     );
     expect(html).toContain("Back to app");
+    expect(html).not.toContain('aria-label="Close sidebar"');
     expect(html).toContain("Organization settings");
     expect(html).toContain("Acme Corp");
     expect(html).toContain("Profiles");
@@ -234,5 +241,16 @@ describe("panels", () => {
     expect(html).toContain("Activity");
     expect(html).toContain("Usage");
     expect(html).toContain('aria-current="page"');
+
+    const mobileHtml = renderToStaticMarkup(
+      <OrgSettingsPanel
+        route={route}
+        workspaceName="Acme Corp"
+        onNavigate={() => {}}
+        onBackToApp={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(mobileHtml).toContain('aria-label="Close sidebar"');
   });
 });
