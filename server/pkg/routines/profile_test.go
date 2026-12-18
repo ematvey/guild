@@ -27,8 +27,12 @@ func TestRoutinesProfileSelectionAndAuthorization(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert extra users: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = $1 WHERE id = $2`, []string{"eng"}, userID); err != nil {
-		t.Fatalf("update alice oidc_roles: %v", err)
+	engTeamID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'eng')`, engTeamID, orgID); err != nil {
+		t.Fatalf("insert eng team: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, engTeamID, userID); err != nil {
+		t.Fatalf("add alice to eng team: %v", err)
 	}
 
 	harnessID := crypto.UUIDv7()
@@ -52,16 +56,16 @@ func TestRoutinesProfileSelectionAndAuthorization(t *testing.T) {
 		id           string
 		orgID        string
 		slug         string
-		allowedRoles []string
+		allowedTeams []string
 	}{
 		{defaultProfID, orgID, "default-routine", []string{}},
 		{engProfID, orgID, "eng-runner", []string{"eng"}},
 		{otherOrgProfID, otherOrgID, "other-org", []string{}},
 	} {
 		if _, err := pool.Exec(ctx,
-			`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_roles, available_in_work)
+			`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_teams, available_in_work)
 			 VALUES ($1, $2, $3, $3, $4, $5, true)`,
-			p.id, p.orgID, p.slug, harnessID, p.allowedRoles,
+			p.id, p.orgID, p.slug, harnessID, p.allowedTeams,
 		); err != nil {
 			t.Fatalf("insert profile %s: %v", p.slug, err)
 		}
@@ -212,8 +216,12 @@ func TestCreateRoutineEnforcesDefaultProfileAllowedRoles(t *testing.T) {
 	); err != nil {
 		t.Fatalf("insert extra users: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE users SET oidc_roles = ARRAY['routine-runner'] WHERE id = $1`, aliceID); err != nil {
-		t.Fatalf("update alice oidc_roles: %v", err)
+	runnerTeamID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'routine-runner')`, runnerTeamID, orgID); err != nil {
+		t.Fatalf("insert routine-runner team: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, runnerTeamID, aliceID); err != nil {
+		t.Fatalf("add alice to routine-runner team: %v", err)
 	}
 
 	harnessID := crypto.UUIDv7()
@@ -225,7 +233,7 @@ func TestCreateRoutineEnforcesDefaultProfileAllowedRoles(t *testing.T) {
 		t.Fatalf("insert harness: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_roles, available_in_work, is_default_routine)
+		`INSERT INTO profiles (id, org_id, slug, label, harness_id, allowed_teams, available_in_work, is_default_routine)
 		 VALUES ($1, $2, 'restricted-default', 'Restricted Default', $3, ARRAY['routine-runner'], false, true)`,
 		crypto.UUIDv7(), orgID, harnessID,
 	); err != nil {
@@ -233,26 +241,26 @@ func TestCreateRoutineEnforcesDefaultProfileAllowedRoles(t *testing.T) {
 	}
 
 	store := routines.NewStore(pool)
-	// Bob lacks 'routine-runner' -> creating a routine omitting profile MUST fail with 403.
+	// Bob lacks 'routine-runner' team -> creating a routine omitting profile MUST fail with 403.
 	if _, err := store.Create(ctx, orgID, bobID, routines.CreateInput{
 		Name:            "Unauthorized default",
 		Schedule:        "0 9 * * *",
 		Prompt:          "run daily",
 		CallerAuthKnown: true,
 		CallerIsAdmin:   false,
-		CallerOIDCRoles: []string{},
+		CallerTeams:     []string{},
 	}); err == nil {
-		t.Fatal("expected routine creation without profile to fail when caller lacks default routine profile's allowed_roles")
+		t.Fatal("expected routine creation without profile to fail when caller lacks default routine profile's allowed_teams")
 	}
 
-	// Alice has 'routine-runner' -> creating a routine omitting profile succeeds.
+	// Alice is in 'routine-runner' team -> creating a routine omitting profile succeeds.
 	if _, err := store.Create(ctx, orgID, aliceID, routines.CreateInput{
 		Name:            "Authorized default",
 		Schedule:        "0 9 * * *",
 		Prompt:          "run daily",
 		CallerAuthKnown: true,
 		CallerIsAdmin:   false,
-		CallerOIDCRoles: []string{"routine-runner"},
+		CallerTeams:     []string{"routine-runner"},
 	}); err != nil {
 		t.Fatalf("expected authorized routine creation without profile to succeed, got %v", err)
 	}

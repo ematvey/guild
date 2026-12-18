@@ -71,7 +71,7 @@ interface ProfileDraft {
   subagents_timeout_seconds: string;
   inherit_org_hooks: boolean;
   hooks: HookDraft[];
-  allowed_roles_csv: string;
+  allowed_teams_csv: string;
   egress_name: string;
   https_allowlist_text: string;
 }
@@ -104,7 +104,7 @@ export function emptyDraft(): ProfileDraft {
     subagents_timeout_seconds: "300",
     inherit_org_hooks: true,
     hooks: [],
-    allowed_roles_csv: "",
+    allowed_teams_csv: "",
     egress_name: "",
     https_allowlist_text: "",
   };
@@ -136,7 +136,7 @@ export function draftFromProfile(profile: ProfileRow): ProfileDraft {
     subagents_timeout_seconds: String(profile.subagent_policy?.default_timeout_seconds ?? 300),
     inherit_org_hooks: inheritOrgHooks,
     hooks,
-    allowed_roles_csv: (profile.allowed_roles ?? []).join(", "),
+    allowed_teams_csv: (profile.allowed_teams ?? []).join(", "),
     egress_name: profile.egress_profile?.name ?? "",
     https_allowlist_text: (profile.egress_profile?.https_allowlist ?? []).join("\n"),
   };
@@ -457,7 +457,7 @@ export function buildProfileUpsertPayload(
         max_concurrent: clampInt(draft.subagents_max_concurrent, 4, 1, 32),
         default_timeout_seconds: clampInt(draft.subagents_timeout_seconds, 300, 30, 900),
       },
-      allowed_roles: parseList(draft.allowed_roles_csv),
+      allowed_teams: parseList(draft.allowed_teams_csv),
       available_in_work: draft.available_in_work,
       is_default_thread: draft.is_default_thread,
       is_default_routine: draft.is_default_routine,
@@ -902,8 +902,8 @@ function ProfileEditor({
               Egress &amp; access control
             </span>
             <span className="text-xs font-normal text-muted-foreground">
-              {parseList(draft.allowed_roles_csv).length > 0
-                ? `${parseList(draft.allowed_roles_csv).length} role(s)`
+              {parseList(draft.allowed_teams_csv).length > 0
+                ? `${parseList(draft.allowed_teams_csv).length} team(s)`
                 : "All members"}
               {parseList(draft.https_allowlist_text).length > 0
                 ? ` · ${parseList(draft.https_allowlist_text).length} HTTPS host(s)`
@@ -912,14 +912,14 @@ function ProfileEditor({
           </summary>
           <fieldset disabled={saving} className="space-y-4 border-t border-border p-4 sm:p-5">
             <Field
-              label="Allowed OIDC / identity provider roles (optional)"
-              hint="Comma-separated role names allowed to use this profile. Leave empty to allow all workspace members."
+              label="Allowed Guild teams (optional)"
+              hint="Comma-separated Guild team names allowed to use this profile. Leave empty to allow all workspace members."
             >
               <Input
                 className="font-mono text-sm"
-                placeholder="e.g. engineering, platform-ops"
-                value={draft.allowed_roles_csv}
-                onChange={(e) => update("allowed_roles_csv", e.currentTarget.value)}
+                placeholder="e.g. Engineering, DevOps"
+                value={draft.allowed_teams_csv}
+                onChange={(e) => update("allowed_teams_csv", e.currentTarget.value)}
               />
             </Field>
             <Field

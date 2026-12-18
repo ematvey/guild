@@ -36,7 +36,7 @@ type SnapshotProviders struct {
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
-	AdminIntegrations    func(ctx context.Context, orgID, userID string) (rolePrefix string, integrations json.RawMessage, err error)
+	AdminIntegrations    func(ctx context.Context, orgID, userID string) (integrations json.RawMessage, err error)
 	AdminLLMConfig       func(ctx context.Context, orgID, userID string) (providers json.RawMessage, routes json.RawMessage, err error)
 	AdminIdentity        func(ctx context.Context, orgID, userID string) (providers json.RawMessage, scimTokens json.RawMessage, scimBaseURL string, err error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -294,14 +294,14 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 	// Refresh Control Center admin integrations registry on admin promotion or demotion.
 	if f.providers.AdminIntegrations != nil && sinkAllows(member.Sink, "admin_integrations") {
 		if newUser.Role == "admin" {
-			if rolePrefix, raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
+			if raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
 				if len(raw) == 0 {
 					raw = json.RawMessage("[]")
 				}
-				member.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
+				member.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
 			}
 		} else {
-			member.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: "", Integrations: json.RawMessage("[]")})
+			member.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: json.RawMessage("[]")})
 		}
 	}
 	// Refresh Control Center admin LLM Gateway configuration on admin promotion or demotion.
@@ -718,11 +718,11 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				if m == nil || m.Sink == nil || !sinkAllows(m.Sink, "admin_integrations") {
 					continue
 				}
-				if rolePrefix, raw, err := f.providers.AdminIntegrations(ctx, m.OrgID, m.UserID); err == nil {
+				if raw, err := f.providers.AdminIntegrations(ctx, m.OrgID, m.UserID); err == nil {
 					if len(raw) == 0 {
 						raw = json.RawMessage("[]")
 					}
-					m.Sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
+					m.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
 				}
 			}
 		}
@@ -1303,11 +1303,11 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 		}
 	}
 	if f.providers.AdminIntegrations != nil && sinkAllows(sink, "admin_integrations") {
-		if rolePrefix, raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
+		if raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
 			if len(raw) == 0 {
 				raw = json.RawMessage("[]")
 			}
-			sink.Send(ServerFrame{Type: "admin_integrations", RolePrefix: rolePrefix, Integrations: raw})
+			sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
 		}
 	}
 	if f.providers.AdminLLMConfig != nil && sinkAllows(sink, "admin_llm_config") {

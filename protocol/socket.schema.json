@@ -727,11 +727,10 @@
     "AdminIntegrations": {
       "description": "Organization integrations (including shared connections, priority order, Member Auth config, tool curation, and probe status) visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever integrations or shared connections change.",
       "type": "object",
-      "required": ["type", "role_prefix", "integrations"],
+      "required": ["type", "integrations"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "admin_integrations" },
-        "role_prefix": { "type": "string" },
         "integrations": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminIntegrationRow" }

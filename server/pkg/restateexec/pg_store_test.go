@@ -121,13 +121,16 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	require.NoError(t, err)
 
 	specialist, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "specialist",
-		Label: "Specialist", HarnessID: harnesses[0].ID, ModelRoute: "specialist-model", AllowedRoles: []string{"specialist"},
+		Label: "Specialist", HarnessID: harnesses[0].ID, ModelRoute: "specialist-model", AllowedTeams: []string{"specialist"},
 		SubagentPolicy: runtime.SubagentPolicy{Enabled: true, MaxDepth: 3, MaxConcurrent: 8, MaxTotalPerTurn: 20}})
 	require.NoError(t, err)
 	spawn := agentloop.ToolCall{ID: "spawn-specialist", Arguments: `{"prompt":"check","role":"reviewer","profile_override":"specialist","model_override":"fixture-override","tool_allowlist":["docs/list","other/read"],"timeout_seconds":1}`}
 	_, _, err = store.ReserveChild(ctx, TurnInput{SubmitRequest: input}, spawn, crypto.UUIDv7())
 	require.ErrorContains(t, err, "caller is not authorized")
-	_, err = pool.Exec(ctx, `UPDATE users SET oidc_roles=ARRAY['specialist'] WHERE id=$1`, user)
+	specialistTeamID := crypto.UUIDv7()
+	_, err = pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'specialist')`, specialistTeamID, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, specialistTeamID, user)
 	require.NoError(t, err)
 	narrowed, _, err := store.ReserveChild(ctx, TurnInput{SubmitRequest: input}, spawn, crypto.UUIDv7())
 	require.NoError(t, err)
@@ -318,8 +321,8 @@ func TestPGStoreExistingSchema(t *testing.T) {
 		}
 	})
 
-	t.Run("headless workload keeps verified roles", func(t *testing.T) {
-		profile.AllowedRoles = []string{"mcp:crm:readonly"}
+	t.Run("headless workload keeps verified teams", func(t *testing.T) {
+		profile.AllowedTeams = []string{"automation"}
 		_, err := store.Runtime.UpsertProfile(ctx, *profile)
 		require.NoError(t, err)
 		workload := input
@@ -328,7 +331,7 @@ func TestPGStoreExistingSchema(t *testing.T) {
 		_, err = store.Admit(ctx, workload)
 		require.ErrorContains(t, err, "profile access denied")
 		workload.Principal = &runtime.PrincipalInfo{OrgID: orgID, UserID: user, PrincipalKind: "workload",
-			Role: "bot", IsBot: true, Email: "bot@example.com", OIDCRoles: []string{"mcp:crm:readonly"},
+			Role: "bot", IsBot: true, Email: "bot@example.com", OIDCRoles: []string{},
 			Teams: []string{"automation"}, CanonicalID: "workload|https://identity.example.test|automation",
 		}
 		cmd, err := store.Admit(ctx, workload)
@@ -695,16 +698,16 @@ func testPGStoreHardeningFixes(t *testing.T, pool *pgxpool.Pool) {
 		return m.Role == "user" && m.Text == "kept tail message"
 	}), "Hydrate must restore restate_compaction_tail without task_id in compaction payload")
 
-	// Bot/workload profile_override checks verified token roles before clearing Principal (P1 #17),
+	// Bot/workload profile_override checks verified token teams before clearing Principal (P1 #17),
 	// ReserveChild emits subagent notifies (P0 #3), and FailChild marks row failed (P1 #18).
 	restricted, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{
-		OrgID: orgID, Slug: "bot-target", Label: "Bot Target", HarnessID: harnesses[0].ID, ModelRoute: "fixture", AllowedRoles: []string{"bot-special-role"},
+		OrgID: orgID, Slug: "bot-target", Label: "Bot Target", HarnessID: harnesses[0].ID, ModelRoute: "fixture", AllowedTeams: []string{"bot-special-team"},
 	})
 	require.NoError(t, err)
 	_ = restricted
 	botParent := TurnInput{SubmitRequest: SubmitRequest{
 		MessageID: headlessRunID, OrgID: orgID, UserID: user, ChatID: chat, ProfileID: &headlessProfile.ID,
-		Principal: &runtime.PrincipalInfo{OrgID: orgID, UserID: user, PrincipalKind: "workload", IsBot: true, Role: "bot", OIDCRoles: []string{"bot-special-role"}},
+		Principal: &runtime.PrincipalInfo{OrgID: orgID, UserID: user, PrincipalKind: "workload", IsBot: true, Role: "bot", Teams: []string{"bot-special-team"}},
 	}}
 	botChild, _, err := store.ReserveChild(ctx, botParent, agentloop.ToolCall{ID: "bot-spawn", Arguments: `{"prompt":"work","role":"analyst","profile_override":"bot-target"}`}, crypto.UUIDv7())
 	require.NoError(t, err)

@@ -2,7 +2,6 @@ package db_test
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"os/exec"
 	"path/filepath"
@@ -296,20 +295,17 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 
 	// Verify integrations, integration_connections, integration_secrets, user_mcp_servers, and usage_events survived intact.
 	type integState struct {
-		kind            string
-		label           string
-		url             string
-		audienceMode    string
-		audienceCeiling string
-		teamGrantsRaw   []byte
+		kind  string
+		label string
+		url   string
 	}
 	loadInteg := func(name string) integState {
 		t.Helper()
 		var s integState
 		if err := pool.QueryRow(ctx, `
-			SELECT kind, label, url, audience_mode, audience_ceiling, team_grants
+			SELECT kind, label, url
 			FROM integrations WHERE org_id = $1 AND name = $2
-		`, orgID, name).Scan(&s.kind, &s.label, &s.url, &s.audienceMode, &s.audienceCeiling, &s.teamGrantsRaw); err != nil {
+		`, orgID, name).Scan(&s.kind, &s.label, &s.url); err != nil {
 			t.Fatalf("query integration %q: %v", name, err)
 		}
 		return s
@@ -317,16 +313,16 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 	type connState struct {
 		audienceMode string
 		ceiling      string
-		allowedRoles []string
+		allowedTeams []string
 	}
 	loadDefaultConn := func(name string) connState {
 		t.Helper()
 		var c connState
 		if err := pool.QueryRow(ctx, `
-			SELECT audience_mode, ceiling, COALESCE(allowed_roles, '{}')
+			SELECT audience_mode, ceiling, COALESCE(allowed_teams, '{}')
 			FROM integration_connections
 			WHERE org_id = $1 AND integration_name = $2 AND name = 'default'
-		`, orgID, name).Scan(&c.audienceMode, &c.ceiling, &c.allowedRoles); err != nil {
+		`, orgID, name).Scan(&c.audienceMode, &c.ceiling, &c.allowedTeams); err != nil {
 			t.Fatalf("query default connection for %q: %v", name, err)
 		}
 		return c
@@ -334,7 +330,7 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 
 	if maxPrefix < "0161" {
 		gh := loadInteg("github")
-		if gh.kind == "" || gh.label != "github" || gh.audienceMode != "admins" || gh.audienceCeiling != "read" {
+		if gh.kind == "" || gh.label != "github" {
 			t.Fatalf("unexpected upgraded github integration: %+v", gh)
 		}
 		if ghConn := loadDefaultConn("github"); ghConn.audienceMode != "admins" || ghConn.ceiling != "read" {
@@ -342,8 +338,7 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 		}
 
 		notion := loadInteg("notion")
-		if notion.kind == "" || notion.label != "notion" || notion.url != "https://mcp.notion.example.com/sse" ||
-			notion.audienceMode != "org" || notion.audienceCeiling != "write" {
+		if notion.kind == "" || notion.label != "notion" || notion.url != "https://mcp.notion.example.com/sse" {
 			t.Fatalf("unexpected upgraded org-shared notion integration: %+v", notion)
 		}
 		if notionConn := loadDefaultConn("notion"); notionConn.audienceMode != "org" || notionConn.ceiling != "write" {
@@ -351,19 +346,12 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 		}
 
 		slack := loadInteg("slack")
-		if slack.kind == "" || slack.label != "slack" || slack.url != "https://mcp.slack.example.com/mcp" ||
-			slack.audienceMode != "team" || slack.audienceCeiling != "read" {
+		if slack.kind == "" || slack.label != "slack" || slack.url != "https://mcp.slack.example.com/mcp" {
 			t.Fatalf("unexpected upgraded team-scoped slack integration: %+v", slack)
 		}
-		var grants map[string]map[string]string
-		if err := json.Unmarshal(slack.teamGrantsRaw, &grants); err != nil {
-			t.Fatalf("unmarshal slack team_grants %q: %v", string(slack.teamGrantsRaw), err)
-		}
-		if grants["engineering"]["ceiling"] != "write" {
-			t.Fatalf("expected slack team_grants engineering=write, got %+v", grants)
-		}
-		if slackConn := loadDefaultConn("slack"); slackConn.audienceMode != "roles" || slackConn.ceiling != "write" {
-			t.Fatalf("unexpected slack default connection: %+v", slackConn)
+		if slackConn := loadDefaultConn("slack"); slackConn.audienceMode != "teams" || slackConn.ceiling != "write" ||
+			len(slackConn.allowedTeams) != 1 || slackConn.allowedTeams[0] != "engineering" {
+			t.Fatalf("unexpected slack default connection after 0176 team_grants migration: %+v", slackConn)
 		}
 
 		// Verify retired personal agent was removed while its chat, run, and agent attachment survived 0160.
@@ -381,26 +369,22 @@ func testUpgradeFromBaseline(t *testing.T, maxPrefix string, seedUsage bool) {
 		}
 	} else {
 		legOrg := loadInteg("legacy-org")
-		if legOrg.kind != "legacy-org" || legOrg.label != "legacy-org" || legOrg.url != "https://mcp.legacy-org.example.com" ||
-			legOrg.audienceMode != "org" || legOrg.audienceCeiling != "write" {
+		if legOrg.kind != "legacy-org" || legOrg.label != "legacy-org" || legOrg.url != "https://mcp.legacy-org.example.com" {
 			t.Fatalf("unexpected repaired legacy-org integration: %+v", legOrg)
 		}
-		if legConn := loadDefaultConn("legacy-org"); legConn.audienceMode != "roles" || legConn.ceiling != "read" ||
-			len(legConn.allowedRoles) != 1 || legConn.allowedRoles[0] != "mcp:legacy-org:custom" {
-			t.Fatalf("0167 must not clobber customized integration_connections: %+v", legConn)
+		if legConn := loadDefaultConn("legacy-org"); legConn.audienceMode != "teams" || legConn.ceiling != "read" ||
+			len(legConn.allowedTeams) != 1 || legConn.allowedTeams[0] != "mcp:legacy-org:custom" {
+			t.Fatalf("0167/0176 must preserve customized integration_connections: %+v", legConn)
 		}
 
-		legTeam := loadInteg("legacy-team")
-		if legTeam.audienceMode != "team" {
-			t.Fatalf("unexpected repaired legacy-team integration: %+v", legTeam)
-		}
-		var grants map[string]map[string]string
-		if err := json.Unmarshal(legTeam.teamGrantsRaw, &grants); err != nil || grants["engineering"]["ceiling"] != "write" {
-			t.Fatalf("expected repaired legacy-team team_grants engineering=write, got %s err=%v", string(legTeam.teamGrantsRaw), err)
+		_ = loadInteg("legacy-team")
+		if legTeamConn := loadDefaultConn("legacy-team"); legTeamConn.audienceMode != "teams" || legTeamConn.ceiling != "write" ||
+			len(legTeamConn.allowedTeams) != 1 || legTeamConn.allowedTeams[0] != "engineering" {
+			t.Fatalf("expected repaired legacy-team default connection engineering/write, got %+v", legTeamConn)
 		}
 
 		v09Custom := loadInteg("v09-custom")
-		if v09Custom.audienceMode != "team" || v09Custom.audienceCeiling != "read" {
+		if v09Custom.kind != "custom" || v09Custom.label != "Customized" {
 			t.Fatalf("0167 must not overwrite already-customized v09 integration: %+v", v09Custom)
 		}
 	}

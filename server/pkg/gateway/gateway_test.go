@@ -295,22 +295,39 @@ func TestGatewayEndToEnd(t *testing.T) {
 	client := gateway.NewClient(gwSrv.URL, internalKey, "https://guild.example.com")
 	ctx := context.Background()
 
-	// 1. Admin creates shared integration ("docs") for engineering & sales and probes it.
+	// 1. Admin creates shared integration ("docs") with team-scoped connections for engineering (write) & sales (read) and probes it.
+	p200, p100 := 200, 100
+	enabledTrue := true
 	_, err = store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
-		OrgID:           org.orgID,
-		Name:            "docs",
-		Kind:            "custom",
-		Label:           "Docs MCP",
-		Mode:            "shared",
-		URL:             sharedMCP.URL,
-		Enabled:         true,
-		AudienceMode:    "team",
-		AudienceCeiling: "read",
-		TeamGrants: map[string]gateway.TeamGrant{
-			"engineering": {Ceiling: "write"},
-			"sales":       {Ceiling: "read"},
+		OrgID:   org.orgID,
+		Name:    "docs",
+		Kind:    "custom",
+		Label:   "Docs MCP",
+		Mode:    "shared",
+		URL:     sharedMCP.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{
+			{
+				Name:         "default",
+				Label:        "Engineering Write",
+				Priority:     &p200,
+				Enabled:      &enabledTrue,
+				Ceiling:      "write",
+				AudienceMode: "teams",
+				AllowedTeams: []string{"engineering"},
+				Secrets:      map[string]string{"Authorization": "Bearer shared-secret-123"},
+			},
+			{
+				Name:         "sales-read",
+				Label:        "Sales Read",
+				Priority:     &p100,
+				Enabled:      &enabledTrue,
+				Ceiling:      "read",
+				AudienceMode: "teams",
+				AllowedTeams: []string{"sales"},
+				Secrets:      map[string]string{"Authorization": "Bearer shared-secret-123"},
+			},
 		},
-		Secrets: map[string]string{"Authorization": "Bearer shared-secret-123"},
 	})
 	if err != nil {
 		t.Fatalf("upsert docs: %v", err)
@@ -345,25 +362,29 @@ func TestGatewayEndToEnd(t *testing.T) {
 
 	// 2. Admin creates per-user OAuth integration ("tracker") required for "engineering" team only.
 	_, err = store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
-		OrgID:           org.orgID,
-		Name:            "tracker",
-		Kind:            "custom",
-		Label:           "Tracker OAuth",
-		Mode:            "per_user_oauth",
-		URL:             personalMCP.URL,
-		Enabled:         true,
-		AudienceMode:    "team",
-		AudienceCeiling: "write",
-		TeamGrants: map[string]gateway.TeamGrant{
-			"engineering": {Ceiling: "write", Required: true},
+		OrgID:   org.orgID,
+		Name:    "tracker",
+		Kind:    "custom",
+		Label:   "Tracker OAuth",
+		Mode:    "per_user_oauth",
+		URL:     personalMCP.URL,
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:       true,
+			Method:        "oauth_static",
+			Ceiling:       "write",
+			AudienceMode:  "teams",
+			AllowedTeams:  []string{"engineering"},
+			RequiredTeams: []string{"engineering"},
+			OAuthConfig: &gateway.OAuthClientConfig{
+				AuthorizationURL:    oauthSrvURL + "/authorize",
+				TokenURL:            oauthSrvURL + "/token",
+				ClientID:            "static-client-1",
+				Scopes:              []string{"read"},
+				StaticOAuthRequired: true,
+			},
+			Secrets: map[string]string{"oauth_client_secret": "static-secret-1"},
 		},
-		OAuthConfig: gateway.OAuthClientConfig{
-			AuthorizationURL: oauthSrvURL + "/authorize",
-			TokenURL:         oauthSrvURL + "/token",
-			ClientID:         "static-client-1",
-			Scopes:           []string{"read"},
-		},
-		Secrets: map[string]string{"oauth_client_secret": "static-secret-1"},
 		ToolCuration: map[string]gateway.ToolCuration{
 			"delete_item": {Class: "write", AlwaysAsk: true},
 		},
@@ -906,7 +927,6 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		OIDCRolesClaim:  "realm_access.roles",
 		OIDCAdminRole:   "guild-admin",
 		OIDCGroupsClaim: "groups",
-		RolePrefix:      "mcp:",
 		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
 		StateSecret:     "test-state-secret",
 	})
@@ -919,22 +939,19 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		"realm_access": map[string]any{"roles": []string{"guild-admin"}},
 	})
 	aliceExtendedJWT := signToken(map[string]any{
-		"sub":          "sub-alice",
-		"email":        "alice@example.com",
-		"realm_access": map[string]any{"roles": []string{"mcp:crm:extended", "mcp:crm:personal"}},
-		"groups":       []string{"/engineering"},
+		"sub":    "sub-alice",
+		"email":  "alice@example.com",
+		"groups": []string{"/engineering"},
 	})
 	alicePersonalOnlyJWT := signToken(map[string]any{
-		"sub":          "sub-alice",
-		"email":        "alice@example.com",
-		"realm_access": map[string]any{"roles": []string{"mcp:crm:personal"}},
-		"groups":       []string{"/engineering"},
+		"sub":    "sub-alice",
+		"email":  "alice@example.com",
+		"groups": []string{"/personal-only"},
 	})
 	bobJWT := signToken(map[string]any{
-		"sub":          "sub-bob",
-		"email":        "bob@example.com",
-		"realm_access": map[string]any{"roles": []string{}},
-		"groups":       []string{"/sales"},
+		"sub":    "sub-bob",
+		"email":  "bob@example.com",
+		"groups": []string{"/sales"},
 	})
 
 	doJSON := func(method, path, jwtToken string, body any) (int, map[string]any) {
@@ -961,7 +978,7 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	// 1. Create "crm" integration with Member Auth (personal_token) enabled for role mcp:crm:personal (default).
+	// 1. Create "crm" integration with Member Auth (personal_token) enabled for teams [engineering, personal-only].
 	status, putOut := doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm", adminJWT, map[string]any{
 		"kind":    "custom",
 		"label":   "CRM Gateway",
@@ -972,8 +989,8 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 			"method":         "personal_token",
 			"url_override":   personalMCP.URL,
 			"ceiling":        "write",
-			"audience_mode":  "roles",
-			"allowed_roles":  []string{}, // default: mcp:crm:personal
+			"audience_mode":  "teams",
+			"allowed_teams":  []string{"engineering", "personal-only"},
 			"required_teams": []string{"sales"},
 		},
 	})
@@ -981,7 +998,7 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		t.Fatalf("PUT /integrations/crm status=%d body=%+v", status, putOut)
 	}
 
-	// 2. Add two named shared connections: "basic" (priority 100, org, read, autonomous) and "extended" (priority 200, roles default mcp:crm:extended, write, tool_override blocking list_records=false? first allow all).
+	// 2. Add two named shared connections: "basic" (priority 100, org, read, autonomous) and "extended" (priority 200, teams=[engineering], write).
 	status, basicOut := doJSON(http.MethodPut, "/api/v1/gateway/integrations/crm/connections/basic", adminJWT, map[string]any{
 		"label":            "Basic Read",
 		"priority":         100,
@@ -1001,8 +1018,8 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		"enabled":          true,
 		"url_override":     extendedMCP.URL,
 		"ceiling":          "write",
-		"audience_mode":    "roles",
-		"allowed_roles":    []string{}, // default: mcp:crm:extended
+		"audience_mode":    "teams",
+		"allowed_teams":    []string{"engineering"},
 		"allow_autonomous": false,
 		"tool_overrides":   map[string]bool{},
 		"secrets":          map[string]string{"Authorization": "Bearer extended-secret"},
@@ -1011,7 +1028,7 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		t.Fatalf("PUT extended conn status=%d body=%+v", status, extOut)
 	}
 
-	// Verify effective_roles & derived mode == "both".
+	// Verify allowed_teams & derived mode == "both".
 	it, err := store.GetIntegration(ctx, org.orgID, "crm")
 	if err != nil || it == nil {
 		t.Fatalf("get crm: %v", err)
@@ -1022,11 +1039,11 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 	if len(it.SharedConnections) != 2 || it.SharedConnections[0].Name != "extended" || it.SharedConnections[1].Name != "basic" {
 		t.Fatalf("expected shared_connections ordered [extended, basic], got %+v", it.SharedConnections)
 	}
-	if len(it.SharedConnections[0].EffectiveRoles) != 1 || it.SharedConnections[0].EffectiveRoles[0] != "mcp:crm:extended" {
-		t.Fatalf("expected extended effective_roles=[mcp:crm:extended], got %+v", it.SharedConnections[0].EffectiveRoles)
+	if len(it.SharedConnections[0].AllowedTeams) != 1 || it.SharedConnections[0].AllowedTeams[0] != "engineering" {
+		t.Fatalf("expected extended allowed_teams=[engineering], got %+v", it.SharedConnections[0].AllowedTeams)
 	}
-	if len(it.MemberAuth.EffectiveRoles) != 1 || it.MemberAuth.EffectiveRoles[0] != "mcp:crm:personal" {
-		t.Fatalf("expected member_auth effective_roles=[mcp:crm:personal], got %+v", it.MemberAuth.EffectiveRoles)
+	if len(it.MemberAuth.AllowedTeams) != 2 || it.MemberAuth.AllowedTeams[0] != "engineering" {
+		t.Fatalf("expected member_auth allowed_teams=[engineering personal-only], got %+v", it.MemberAuth.AllowedTeams)
 	}
 
 	// 3. Probe specifically targeting "extended" connection.
@@ -1166,8 +1183,8 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		"enabled":          true,
 		"url_override":     extendedMCP.URL,
 		"ceiling":          "write",
-		"audience_mode":    "roles",
-		"allowed_roles":    []string{},
+		"audience_mode":    "teams",
+		"allowed_teams":    []string{"engineering"},
 		"allow_autonomous": false,
 		"tool_overrides":   map[string]bool{"list_records": false},
 	})
@@ -1228,7 +1245,7 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		t.Fatalf("PUT engineering onboarding failed: %d %+v", status, onbPut)
 	}
 
-	// Verify gateway.Client forwards X-Guild-Roles with valid HMAC signature and receives auth_method.
+	// Verify gateway.Client forwards X-Guild-User-Teams with valid HMAC signature and receives auth_method.
 	gwClient := gateway.NewClient(gwSrv.URL, internalKey, "https://guild.example.com")
 	aliceConnSum, err := gwClient.MemberConnections(ctx, gateway.CallerIdentity{
 		OrgID:  org.orgID,
@@ -1236,15 +1253,15 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		Email:  "alice@example.com",
 		Role:   "member",
 		Teams:  []string{"engineering"},
-		Roles:  []string{"mcp:crm:personal"},
 	})
 	if err != nil {
 		t.Fatalf("client.MemberConnections(alice): %v", err)
 	}
-	if aliceConnSum.RequiredMissingCount != 1 || len(aliceConnSum.Connections) != 2 ||
+	if aliceConnSum.RequiredMissingCount != 1 || len(aliceConnSum.Connections) != 3 ||
 		aliceConnSum.Connections[0].Mode != "per_user_oauth" || aliceConnSum.Connections[0].AuthMethod != "personal_token" || aliceConnSum.Connections[0].ToolCount != 0 ||
-		aliceConnSum.Connections[1].Mode != "shared" || aliceConnSum.Connections[1].AuthMethod != "shared" || aliceConnSum.Connections[1].ConnectionName != "basic" {
-		t.Fatalf("expected alice to see separate personal (expired, 0 tools) and shared:basic entries, got %+v", aliceConnSum)
+		aliceConnSum.Connections[1].Mode != "shared" || aliceConnSum.Connections[1].ConnectionName != "extended" ||
+		aliceConnSum.Connections[2].Mode != "shared" || aliceConnSum.Connections[2].ConnectionName != "basic" {
+		t.Fatalf("expected alice to see separate personal (expired, 0 tools), shared:extended, and shared:basic entries, got %+v", aliceConnSum)
 	}
 	bobConnSum, err := gwClient.MemberConnections(ctx, gateway.CallerIdentity{
 		OrgID:  org.orgID,
@@ -1301,8 +1318,8 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 		"enabled":          true,
 		"url_override":     extendedMCP.URL,
 		"ceiling":          "write",
-		"audience_mode":    "roles",
-		"allowed_roles":    []string{},
+		"audience_mode":    "teams",
+		"allowed_teams":    []string{"engineering"},
 		"allow_autonomous": false,
 		"tool_overrides":   map[string]bool{},
 	})
@@ -1348,46 +1365,56 @@ func TestMultiConnectionPriorityRoleAuthCacheAndAPIs(t *testing.T) {
 	}
 }
 
-func TestMigration0162IdempotentAndLossless(t *testing.T) {
+func TestMigration0176IdempotentAndLossless(t *testing.T) {
 	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
-	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
-		t.Fatalf("apply migrations: %v", err)
+	if err := db.ApplyPlatformMigrationsUpTo(ctx, pool, migrations.FS, "0175", slog.Default()); err != nil {
+		t.Fatalf("apply migrations up to 0175: %v", err)
+	}
+	if err := db.ApplyDurableMigrations(ctx, pool); err != nil {
+		t.Fatalf("apply durable migrations: %v", err)
 	}
 	masterKeyHex, _ := crypto.RandomToken()
 	masterKey, _ := crypto.MasterKeyBytes(masterKeyHex)
 	store := gateway.NewStore(pool, masterKey)
 	org := seedGatewayTestOrg(t, store)
 
-	// Simulate pre-0162 rows inserted directly into integrations + integration_secrets.
+	// Simulate pre-0176 rows using legacy audience_mode / team_grants / allowed_roles.
 	encShared, _ := crypto.EncryptSecret(masterKey, "Bearer legacy-shared")
 	encOAuth, _ := crypto.EncryptSecret(masterKey, "legacy-oauth-secret")
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO integrations (org_id, name, kind, label, mode, url, enabled, audience_mode, audience_ceiling, team_grants, oauth_config)
+		INSERT INTO integrations (org_id, name, kind, label, mode, url, enabled, audience_mode, audience_ceiling, team_grants, oauth_config, member_auth_enabled, member_auth_method, member_audience_mode, member_allowed_roles)
 		VALUES
-		  ($1, 'legacy-shared', 'custom', 'Legacy Shared', 'shared', 'https://example.com/s', true, 'org', 'write', '{}'::jsonb, '{}'::jsonb),
+		  ($1, 'legacy-shared', 'custom', 'Legacy Shared', 'shared', 'https://example.com/s', true, 'team', 'write',
+		   '{"engineering":{"ceiling":"write"}}'::jsonb, '{}'::jsonb, false, 'oauth_dcr', 'org', '{}'),
 		  ($1, 'legacy-oauth', 'custom', 'Legacy OAuth', 'per_user_oauth', 'https://example.com/o', true, 'team', 'write',
-		   '{"engineering":{"ceiling":"write","required":true}}'::jsonb, '{"static_oauth_required":true,"client_id":"cid"}'::jsonb)
+		   '{"engineering":{"ceiling":"write","required":true}}'::jsonb, '{"static_oauth_required":true,"client_id":"cid"}'::jsonb, true, 'oauth_static', 'roles', '{}')
 	`, org.orgID); err != nil {
 		t.Fatalf("insert legacy rows: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO integration_connections (org_id, integration_name, name, label, priority, enabled, ceiling, audience_mode, allowed_roles)
+		VALUES ($1, 'legacy-shared', 'default', 'Default', 100, true, 'write', 'roles', '{}')
+	`, org.orgID); err != nil {
+		t.Fatalf("insert legacy connection: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO integration_secrets (org_id, integration, connection_name, name, secret_enc)
 		VALUES
 		  ($1, 'legacy-shared', 'default', 'Authorization', $2),
-		  ($1, 'legacy-oauth', 'default', 'oauth_client_secret', $3)
+		  ($1, 'legacy-oauth', '__member__', 'oauth_client_secret', $3)
 	`, org.orgID, encShared, encOAuth); err != nil {
 		t.Fatalf("insert legacy secrets: %v", err)
 	}
 
-	// Re-run 0162 SQL directly twice to prove both lossless migration and idempotency.
-	sqlBytes, err := migrations.FS.ReadFile("0162_integration_connections.sql")
+	// Run 0176 twice to verify lossless team_grants/allowed_roles migration and full idempotency.
+	sqlBytes, err := migrations.FS.ReadFile("0176_teams_only_integration_access.sql")
 	if err != nil {
-		t.Fatalf("read 0162: %v", err)
+		t.Fatalf("read 0176: %v", err)
 	}
 	for run := 1; run <= 2; run++ {
 		if _, err := pool.Exec(ctx, string(sqlBytes)); err != nil {
-			t.Fatalf("re-run 0162 pass %d: %v", run, err)
+			t.Fatalf("run 0176 pass %d: %v", run, err)
 		}
 	}
 
@@ -1395,7 +1422,9 @@ func TestMigration0162IdempotentAndLossless(t *testing.T) {
 		t.Fatalf("RefreshCache: %v", err)
 	}
 	sh, err := store.CachedIntegration(ctx, org.orgID, "legacy-shared")
-	if err != nil || sh == nil || len(sh.SharedConnections) != 1 || sh.SharedConnections[0].Name != "default" || sh.SharedConnections[0].AudienceMode != "org" || sh.SharedConnections[0].Ceiling != "write" {
+	if err != nil || sh == nil || len(sh.SharedConnections) != 1 || sh.SharedConnections[0].Name != "default" ||
+		sh.SharedConnections[0].AudienceMode != "teams" || sh.SharedConnections[0].Ceiling != "write" ||
+		len(sh.SharedConnections[0].AllowedTeams) != 1 || sh.SharedConnections[0].AllowedTeams[0] != "engineering" {
 		t.Fatalf("unexpected migrated legacy-shared: %+v err=%v", sh, err)
 	}
 	shSec, _ := store.CachedSharedSecrets(ctx, org.orgID, "legacy-shared", "default")
@@ -1404,12 +1433,14 @@ func TestMigration0162IdempotentAndLossless(t *testing.T) {
 	}
 
 	oa, err := store.CachedIntegration(ctx, org.orgID, "legacy-oauth")
-	if err != nil || oa == nil || !oa.MemberAuth.Enabled || oa.MemberAuth.Method != "oauth_static" || len(oa.MemberAuth.RequiredTeams) != 1 || oa.MemberAuth.RequiredTeams[0] != "engineering" {
+	if err != nil || oa == nil || !oa.MemberAuth.Enabled || oa.MemberAuth.Method != "oauth_static" ||
+		oa.MemberAuth.AudienceMode != "teams" || len(oa.MemberAuth.AllowedTeams) != 1 || oa.MemberAuth.AllowedTeams[0] != "engineering" ||
+		len(oa.MemberAuth.RequiredTeams) != 1 || oa.MemberAuth.RequiredTeams[0] != "engineering" {
 		t.Fatalf("unexpected migrated legacy-oauth: %+v err=%v", oa, err)
 	}
 	oaSec, _ := store.CachedMemberOAuthSecret(ctx, org.orgID, "legacy-oauth")
 	if oaSec != "legacy-oauth-secret" {
-		t.Fatalf("expected legacy oauth_client_secret copied to __member__, got %q", oaSec)
+		t.Fatalf("expected legacy oauth_client_secret preserved in __member__, got %q", oaSec)
 	}
 }
 
@@ -1439,8 +1470,8 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 
 	// Seed a multi-connection integration ("crm"):
 	// - basic: org-wide read, allow_autonomous=true
-	// - extended: role-gated write (mcp:crm:extended), allow_autonomous=false
-	// - member_auth (personal_token): role-gated write (mcp:crm:personal)
+	// - extended: team-gated write (crm-extended), allow_autonomous=false
+	// - member_auth (personal_token): team-gated write (engineering)
 	p100, p200 := 100, 200
 	enabledTrue := true
 	_, err = store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
@@ -1455,8 +1486,8 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 			Method:       "personal_token",
 			URLOverride:  personalMCP.URL,
 			Ceiling:      "write",
-			AudienceMode: "roles",
-			AllowedRoles: []string{"mcp:crm:personal"},
+			AudienceMode: "teams",
+			AllowedTeams: []string{"engineering"},
 		},
 		ToolCuration: map[string]gateway.ToolCuration{
 			"delete_item": {Class: "write"},
@@ -1479,8 +1510,8 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 				Enabled:         &enabledTrue,
 				URLOverride:     sharedExtMCP.URL,
 				Ceiling:         "write",
-				AudienceMode:    "roles",
-				AllowedRoles:    []string{"mcp:crm:extended"},
+				AudienceMode:    "teams",
+				AllowedTeams:    []string{"crm-extended"},
 				AllowAutonomous: false,
 				Secrets:         map[string]string{"Authorization": "Bearer shared-ext-token"},
 			},
@@ -1592,12 +1623,12 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 		t.Fatalf("expected 1 personalMCP call for alice, got %d (ext=%d basic=%d)", personalCalls.Load(), extCalls.Load(), basicCalls.Load())
 	}
 
-	// Bob (no personal connection, no DB roles) using X-Verified-Workspace-Account + X-Verified-Roles: mcp:crm:extended hits extended shared connection.
+	// Bob (no personal connection) using X-Verified-Workspace-Account + X-Verified-Teams: crm-extended hits extended shared connection.
 	bobHeaders := map[string]string{
 		"X-Guild-Gateway-Key":          internalKey,
 		"X-Verified-Principal-Kind":    "human",
 		"X-Verified-Workspace-Account": "bob@example.com",
-		"X-Verified-Roles":             "mcp:crm:extended",
+		"X-Verified-Teams":             "crm-extended",
 	}
 	status, bobCall := doActorMCP(bobHeaders, "tools/call", map[string]any{
 		"name":      "crm_delete_item",
@@ -1607,7 +1638,7 @@ func TestActorMCPVerifiedHeaders(t *testing.T) {
 		t.Fatalf("bob tools/call status=%d out=%+v", status, bobCall)
 	}
 	if _, hasErr := bobCall["error"]; hasErr || extCalls.Load() != 1 {
-		t.Fatalf("expected bob with X-Verified-Roles=mcp:crm:extended to hit extendedMCP (extCalls=%d), got %+v", extCalls.Load(), bobCall)
+		t.Fatalf("expected bob with X-Verified-Teams=crm-extended to hit extendedMCP (extCalls=%d), got %+v", extCalls.Load(), bobCall)
 	}
 
 	// 3. Bot caller (X-Verified-Principal-Kind: bot) gets IsBot=true:
@@ -1832,8 +1863,8 @@ func TestPersonalConnectionDistinctToolsAndSchemas(t *testing.T) {
 				Enabled:         &enabledTrue,
 				URLOverride:     extendedMCP.URL,
 				Ceiling:         "write",
-				AudienceMode:    "roles",
-				AllowedRoles:    []string{"mcp:billing:extended"},
+				AudienceMode:    "teams",
+				AllowedTeams:    []string{"engineering"},
 				AllowAutonomous: false,
 				Secrets:         map[string]string{"Authorization": "Bearer extended-key"},
 			},
@@ -3261,15 +3292,19 @@ func TestCuratedAlwaysAskPropagatedAndEnforcedForActors(t *testing.T) {
 	defer upstreamMCP.Close()
 
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
-		OrgID:           org.orgID,
-		Name:            "docs",
-		Kind:            "custom",
-		Label:           "Docs",
-		Mode:            "shared",
-		URL:             upstreamMCP.URL,
-		Enabled:         true,
-		AudienceMode:    "org",
-		AudienceCeiling: "read",
+		OrgID:   org.orgID,
+		Name:    "docs",
+		Kind:    "custom",
+		Label:   "Docs",
+		Mode:    "shared",
+		URL:     upstreamMCP.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Default",
+			Ceiling:      "read",
+			AudienceMode: "org",
+		}},
 		ToolCuration: map[string]gateway.ToolCuration{
 			"read_secret": {Class: "read", AlwaysAsk: true},
 		},
@@ -3478,15 +3513,19 @@ func TestActorToolDenylistEnforcedInDiscoveryAndDispatch(t *testing.T) {
 	defer upstreamMCP.Close()
 
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
-		OrgID:           org.orgID,
-		Name:            "github",
-		Kind:            "custom",
-		Label:           "GitHub",
-		Mode:            "shared",
-		URL:             upstreamMCP.URL,
-		Enabled:         true,
-		AudienceMode:    "org",
-		AudienceCeiling: "write",
+		OrgID:   org.orgID,
+		Name:    "github",
+		Kind:    "custom",
+		Label:   "GitHub",
+		Mode:    "shared",
+		URL:     upstreamMCP.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Default",
+			Ceiling:      "write",
+			AudienceMode: "org",
+		}},
 	}); err != nil {
 		t.Fatalf("upsert github: %v", err)
 	}
@@ -4027,7 +4066,7 @@ func TestDirectOIDCPreservesExplicitlyEmptyRolesAndGroups(t *testing.T) {
 	slackMCP, _ := startMockUpstreamMCP(t, "Authorization", "Bearer shared-secret")
 	enabledTrue := true
 
-	// Role-gated integration ("mcp:slack") and team-gated integration ("engineering").
+	// Team-gated integrations ("engineering").
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
 		OrgID:   org.orgID,
 		Name:    "slack",
@@ -4040,8 +4079,8 @@ func TestDirectOIDCPreservesExplicitlyEmptyRolesAndGroups(t *testing.T) {
 			Name:         "default",
 			Label:        "Slack Default",
 			Enabled:      &enabledTrue,
-			AudienceMode: "roles",
-			AllowedRoles: []string{"mcp:slack"},
+			AudienceMode: "teams",
+			AllowedTeams: []string{"engineering"},
 			Ceiling:      "read",
 			Secrets:      map[string]string{"Authorization": "Bearer shared-secret"},
 		}},
@@ -4055,18 +4094,22 @@ func TestDirectOIDCPreservesExplicitlyEmptyRolesAndGroups(t *testing.T) {
 	}
 
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
-		OrgID:        org.orgID,
-		Name:         "engdocs",
-		Kind:         "custom",
-		Label:        "Eng Docs",
-		Mode:         "shared",
-		URL:          slackMCP.URL,
-		Enabled:      true,
-		AudienceMode: "team",
-		TeamGrants: map[string]gateway.TeamGrant{
-			"engineering": {Ceiling: "read"},
-		},
-		Secrets: map[string]string{"Authorization": "Bearer shared-secret"},
+		OrgID:   org.orgID,
+		Name:    "engdocs",
+		Kind:    "custom",
+		Label:   "Eng Docs",
+		Mode:    "shared",
+		URL:     slackMCP.URL,
+		Enabled: true,
+		SharedConnections: []gateway.UpsertSharedConnectionInput{{
+			Name:         "default",
+			Label:        "Eng Docs Default",
+			Enabled:      &enabledTrue,
+			AudienceMode: "teams",
+			AllowedTeams: []string{"engineering"},
+			Ceiling:      "read",
+			Secrets:      map[string]string{"Authorization": "Bearer shared-secret"},
+		}},
 	}); err != nil {
 		t.Fatalf("upsert engdocs: %v", err)
 	}
@@ -4792,8 +4835,8 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 				Priority:     &prioB,
 				URLOverride:  connBSrv.URL,
 				Ceiling:      "write",
-				AudienceMode: "roles",
-				AllowedRoles: []string{"mcp:vault:conn_b"},
+				AudienceMode: "teams",
+				AllowedTeams: []string{"engineering"},
 			},
 		},
 	}); err != nil {
@@ -4819,11 +4862,11 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 		OIDCJWKSURL:  jwksURL,
 		URLPolicy:    mcp.URLPolicy{AllowPrivate: true},
 	})
-	// Alice has role mcp:vault:conn_b -> conn_b wins (higher priority, write ceiling).
+	// Alice is in team engineering -> conn_b wins (higher priority, write ceiling).
 	aliceJWT := signToken(map[string]any{
-		"sub":   "sub-alice",
-		"email": "alice@example.com",
-		"roles": []string{"mcp:vault:conn_b"},
+		"sub":    "sub-alice",
+		"email":  "alice@example.com",
+		"groups": []string{"/engineering"},
 	})
 
 	body, _ := json.Marshal(map[string]any{
@@ -4852,7 +4895,7 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 	}
 }
 
-func TestIntegrationConnectionRoleAuthorizationIsCaseSensitive(t *testing.T) {
+func TestIntegrationConnectionTeamAuthorizationIsCaseInsensitiveAndIgnoresOIDCRoles(t *testing.T) {
 	it := &gateway.IntegrationRow{
 		Name:    "finance",
 		Label:   "Finance",
@@ -4863,29 +4906,29 @@ func TestIntegrationConnectionRoleAuthorizationIsCaseSensitive(t *testing.T) {
 			Priority:     100,
 			Enabled:      true,
 			Ceiling:      "read",
-			AudienceMode: "roles",
-			AllowedRoles: []string{"Finance-Reader"},
+			AudienceMode: "teams",
+			AllowedTeams: []string{"Finance-Reader"},
 		}},
 	}
 
-	wrongCaseCaller := &gateway.CallerIdentity{
+	oidcRoleOnlyCaller := &gateway.CallerIdentity{
 		UserID: "u-1",
 		Role:   "member",
-		Roles:  []string{"finance-reader"},
+		Roles:  []string{"Finance-Reader", "mcp:finance"},
 	}
-	winWrong := gateway.SelectWinningConnection(it, wrongCaseCaller, nil, "mcp:")
-	if winWrong.HasWinner {
-		t.Fatalf("expected lowercase role 'finance-reader' to be DENIED for 'Finance-Reader' connection, got winner=%+v", winWrong)
+	winRoleOnly := gateway.SelectWinningConnection(it, oidcRoleOnlyCaller, nil)
+	if winRoleOnly.HasWinner {
+		t.Fatalf("expected OIDC roles alone to grant ZERO access, got winner=%+v", winRoleOnly)
 	}
 
-	exactCaseCaller := &gateway.CallerIdentity{
+	teamCaller := &gateway.CallerIdentity{
 		UserID: "u-2",
 		Role:   "member",
-		Roles:  []string{"Finance-Reader"},
+		Teams:  []string{"finance-reader"},
 	}
-	winExact := gateway.SelectWinningConnection(it, exactCaseCaller, nil, "mcp:")
-	if !winExact.HasWinner || winExact.SharedConn == nil || winExact.SharedConn.Name != "default" {
-		t.Fatalf("expected exact-case role 'Finance-Reader' to be ALLOWED, got %+v", winExact)
+	winTeam := gateway.SelectWinningConnection(it, teamCaller, nil)
+	if !winTeam.HasWinner || winTeam.SharedConn == nil || winTeam.SharedConn.Name != "default" {
+		t.Fatalf("expected Guild Team 'finance-reader' to match 'Finance-Reader' case-insensitively, got %+v", winTeam)
 	}
 }
 
@@ -5932,7 +5975,7 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 			OAuthConfig:  &gateway.OAuthClientConfig{ClientID: "cid-1", AuthorizationURL: "https://idp.example.test/auth", TokenURL: tokenSrv.URL},
 		},
 		SharedConnections: []gateway.UpsertSharedConnectionInput{
-			{Name: "default", Label: "Leadership fallback", Enabled: &enabledTrue, Priority: &p100, Ceiling: "read", AudienceMode: "roles", AllowedRoles: []string{}},
+			{Name: "default", Label: "Leadership fallback", Enabled: &enabledTrue, Priority: &p100, Ceiling: "read", AudienceMode: "teams", AllowedTeams: []string{"Leadership"}},
 		},
 	}); err != nil {
 		t.Fatalf("UpsertIntegration: %v", err)
@@ -6066,7 +6109,7 @@ func TestPersonalProbeErrorIsolationBearerNormalizationAndAppNeedsConnection(t *
 	}
 }
 
-func TestUpsertIntegrationPreservesLegacyAudienceAndTeamGrants(t *testing.T) {
+func TestUpsertIntegrationPreservesSharedConnectionsOnSave(t *testing.T) {
 	ctx := context.Background()
 	pool, _ := testutil.NewTestDB(t)
 	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
@@ -6116,29 +6159,41 @@ func TestUpsertIntegrationPreservesLegacyAudienceAndTeamGrants(t *testing.T) {
 		return resp.StatusCode, out.Integration
 	}
 
-	// 1. Seed a legacy integration with audience_mode="team", audience_ceiling="write", and team_grants.
-	status, created := putIntegration("legacy-crm", map[string]any{
-		"kind":             "custom",
-		"label":            "Legacy CRM",
-		"url":              "https://mcp.example.com/crm",
-		"enabled":          true,
-		"audience_mode":    "team",
-		"audience_ceiling": "write",
-		"team_grants": map[string]any{
-			"engineering": map[string]any{"ceiling": "write", "required": true},
+	// 1. Seed a team-scoped integration with a shared connection and member auth.
+	status, created := putIntegration("team-crm", map[string]any{
+		"kind":    "custom",
+		"label":   "Team CRM",
+		"url":     "https://mcp.example.com/crm",
+		"enabled": true,
+		"shared_connections": []map[string]any{{
+			"name":          "default",
+			"label":         "Engineering Shared",
+			"enabled":       true,
+			"ceiling":       "write",
+			"audience_mode": "teams",
+			"allowed_teams": []string{"engineering"},
+		}},
+		"member_auth": map[string]any{
+			"enabled":        true,
+			"method":         "personal_token",
+			"ceiling":        "write",
+			"audience_mode":  "teams",
+			"allowed_teams":  []string{"engineering"},
+			"required_teams": []string{"engineering"},
 		},
 	})
 	if status != http.StatusOK || created == nil {
-		t.Fatalf("seed legacy-crm: status=%d row=%+v", status, created)
+		t.Fatalf("seed team-crm: status=%d row=%+v", status, created)
 	}
-	if created.AudienceMode != "team" || created.AudienceCeiling != "write" || created.TeamGrants["engineering"].Ceiling != "write" || !created.TeamGrants["engineering"].Required {
-		t.Fatalf("unexpected initial legacy fields: mode=%q ceiling=%q grants=%+v", created.AudienceMode, created.AudienceCeiling, created.TeamGrants)
+	if len(created.SharedConnections) != 1 || created.SharedConnections[0].AudienceMode != "teams" ||
+		len(created.SharedConnections[0].AllowedTeams) != 1 || created.SharedConnections[0].AllowedTeams[0] != "engineering" {
+		t.Fatalf("unexpected initial shared connections: %+v", created.SharedConnections)
 	}
 
-	// 2. Control Center save omits audience_mode, audience_ceiling, and team_grants -> must preserve them!
-	status, updated := putIntegration("legacy-crm", map[string]any{
+	// 2. Control Center metadata + member_auth save omits shared_connections -> must preserve shared_connections intact!
+	status, updated := putIntegration("team-crm", map[string]any{
 		"kind":    "custom",
-		"label":   "Legacy CRM Updated",
+		"label":   "Team CRM Updated",
 		"url":     "https://mcp.example.com/crm-v2",
 		"enabled": true,
 		"tool_curation": map[string]any{
@@ -6148,91 +6203,27 @@ func TestUpsertIntegrationPreservesLegacyAudienceAndTeamGrants(t *testing.T) {
 			"enabled":        true,
 			"method":         "personal_token",
 			"ceiling":        "write",
-			"audience_mode":  "roles",
-			"allowed_roles":  []string{"engineering"},
-			"required_teams": []string{"engineering"},
-		},
-	})
-	if status != http.StatusOK || updated == nil {
-		t.Fatalf("partial PUT legacy-crm: status=%d row=%+v", status, updated)
-	}
-	if updated.Label != "Legacy CRM Updated" {
-		t.Fatalf("expected updated label, got %q", updated.Label)
-	}
-	if updated.AudienceMode != "team" {
-		t.Fatalf("partial save wiped audience_mode: got %q, want %q", updated.AudienceMode, "team")
-	}
-	if updated.AudienceCeiling != "write" {
-		t.Fatalf("partial save wiped audience_ceiling: got %q, want %q", updated.AudienceCeiling, "write")
-	}
-	grant, ok := updated.TeamGrants["engineering"]
-	if !ok || grant.Ceiling != "write" || !grant.Required {
-		t.Fatalf("partial save wiped team_grants: got %+v", updated.TeamGrants)
-	}
-
-	// 2b. Unchecking a required onboarding team in member_auth.required_teams (while omitting team_grants)
-	//     reconciles legacy team_grants[*].required to false while preserving ceiling and audience_mode.
-	status, unchecked := putIntegration("legacy-crm", map[string]any{
-		"kind":    "custom",
-		"label":   "Legacy CRM Updated",
-		"url":     "https://mcp.example.com/crm-v2",
-		"enabled": true,
-		"member_auth": map[string]any{
-			"enabled":        true,
-			"method":         "personal_token",
-			"ceiling":        "write",
-			"audience_mode":  "roles",
-			"allowed_roles":  []string{"engineering"},
+			"audience_mode":  "teams",
+			"allowed_teams":  []string{"engineering"},
 			"required_teams": []string{},
 		},
 	})
-	if status != http.StatusOK || unchecked == nil {
-		t.Fatalf("uncheck onboarding PUT legacy-crm: status=%d row=%+v", status, unchecked)
+	if status != http.StatusOK || updated == nil {
+		t.Fatalf("partial PUT team-crm: status=%d row=%+v", status, updated)
 	}
-	if unchecked.AudienceMode != "team" || unchecked.AudienceCeiling != "write" {
-		t.Fatalf("uncheck onboarding clobbered legacy audience: mode=%q ceiling=%q", unchecked.AudienceMode, unchecked.AudienceCeiling)
+	if updated.Label != "Team CRM Updated" {
+		t.Fatalf("expected updated label, got %q", updated.Label)
 	}
-	grantAfterUncheck, ok := unchecked.TeamGrants["engineering"]
-	if !ok || grantAfterUncheck.Ceiling != "write" || grantAfterUncheck.Required {
-		t.Fatalf("uncheck onboarding must clear legacy required while preserving ceiling: got %+v", unchecked.TeamGrants)
+	if len(updated.SharedConnections) != 1 || updated.SharedConnections[0].AudienceMode != "teams" ||
+		len(updated.SharedConnections[0].AllowedTeams) != 1 || updated.SharedConnections[0].AllowedTeams[0] != "engineering" {
+		t.Fatalf("save clobbered shared_connections: %+v", updated.SharedConnections)
 	}
-	if req, reqTeams := gateway.RequiredTeamsForMember(unchecked, []string{"engineering"}); req || len(reqTeams) != 0 {
-		t.Fatalf("expected onboarding requirement to be cleared after unchecking, got req=%v teams=%+v", req, reqTeams)
-	}
-
-	// 3. Explicit update of audience_mode / audience_ceiling / team_grants DOES replace them.
-	status, cleared := putIntegration("legacy-crm", map[string]any{
-		"kind":             "custom",
-		"label":            "Legacy CRM Cleared",
-		"url":              "https://mcp.example.com/crm-v2",
-		"enabled":          true,
-		"audience_mode":    "org",
-		"audience_ceiling": "read",
-		"team_grants":      map[string]any{},
-	})
-	if status != http.StatusOK || cleared == nil {
-		t.Fatalf("explicit clear PUT legacy-crm: status=%d row=%+v", status, cleared)
-	}
-	if cleared.AudienceMode != "org" || cleared.AudienceCeiling != "read" || len(cleared.TeamGrants) != 0 {
-		t.Fatalf("explicit clear did not apply: mode=%q ceiling=%q grants=%+v", cleared.AudienceMode, cleared.AudienceCeiling, cleared.TeamGrants)
-	}
-
-	// 4. Creating a brand-new integration without audience_mode / team_grants still defaults to admins / read / {}.
-	status, fresh := putIntegration("fresh-crm", map[string]any{
-		"kind":    "custom",
-		"label":   "Fresh CRM",
-		"url":     "https://mcp.example.com/fresh",
-		"enabled": true,
-	})
-	if status != http.StatusOK || fresh == nil {
-		t.Fatalf("create fresh-crm: status=%d row=%+v", status, fresh)
-	}
-	if fresh.AudienceMode != "admins" || fresh.AudienceCeiling != "read" || len(fresh.TeamGrants) != 0 {
-		t.Fatalf("unexpected defaults for new integration: mode=%q ceiling=%q grants=%+v", fresh.AudienceMode, fresh.AudienceCeiling, fresh.TeamGrants)
+	if req, reqTeams := gateway.RequiredTeamsForMember(updated, []string{"engineering"}); req || len(reqTeams) != 0 {
+		t.Fatalf("expected onboarding requirement cleared, got req=%v teams=%+v", req, reqTeams)
 	}
 }
 
-func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
+func TestAllowedTeamsMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 	ctx := context.Background()
 	pool, _ := testutil.NewTestDB(t)
 	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
@@ -6263,8 +6254,8 @@ func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 	gwSrv := httptest.NewServer(gw)
 	defer gwSrv.Close()
 
-	// Create integration "dev-hub" allowing Guild Team "Engineering" (mixed case) and IdP role "Leadership"
-	// on both the shared connection and member_auth.
+	// Create integration "dev-hub" allowing Guild Teams ["Engineering", "Leadership"]
+	// on shared connection and ["Engineering"] on member_auth.
 	p100 := 100
 	enabledTrue := true
 	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
@@ -6278,8 +6269,8 @@ func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 			Enabled:      true,
 			Method:       "personal_token",
 			Ceiling:      "write",
-			AudienceMode: "roles",
-			AllowedRoles: []string{"Engineering"},
+			AudienceMode: "teams",
+			AllowedTeams: []string{"Engineering"},
 		},
 		SharedConnections: []gateway.UpsertSharedConnectionInput{
 			{
@@ -6288,8 +6279,8 @@ func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 				Priority:        &p100,
 				Enabled:         &enabledTrue,
 				Ceiling:         "read",
-				AudienceMode:    "roles",
-				AllowedRoles:    []string{"Engineering", "Leadership"},
+				AudienceMode:    "teams",
+				AllowedTeams:    []string{"Engineering", "Leadership"},
 				AllowAutonomous: true,
 			},
 		},
@@ -6314,8 +6305,8 @@ func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 			Enabled:      true,
 			Method:       "personal_token",
 			Ceiling:      "read",
-			AudienceMode: "roles",
-			AllowedRoles: []string{"Engineering"},
+			AudienceMode: "teams",
+			AllowedTeams: []string{"Engineering"},
 		},
 	}); err != nil {
 		t.Fatalf("UpsertIntegration(dev-personal): %v", err)
@@ -6326,84 +6317,41 @@ func TestAllowedRolesMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 		t.Fatalf("UpdateProbeResult(dev-personal): %v", err)
 	}
 
-	// Create a legacy integration with empty AllowedRoles + legacy team_grants for backward-compat check.
-	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
-		OrgID:           org.orgID,
-		Name:            "legacy-sales",
-		Kind:            "custom",
-		Label:           "Legacy Sales",
-		URL:             upstreamSrv.URL,
-		Enabled:         true,
-		AudienceMode:    "team",
-		AudienceCeiling: "read",
-		TeamGrants:      map[string]gateway.TeamGrant{"sales": {Ceiling: "read"}},
-		SharedConnections: []gateway.UpsertSharedConnectionInput{
-			{
-				Name:         "default",
-				Label:        "Default",
-				Priority:     &p100,
-				Enabled:      &enabledTrue,
-				Ceiling:      "read",
-				AudienceMode: "roles",
-				AllowedRoles: []string{},
-			},
-		},
-	}); err != nil {
-		t.Fatalf("UpsertIntegration(legacy-sales): %v", err)
-	}
-
 	it, err := store.GetIntegration(ctx, org.orgID, "dev-hub")
 	if err != nil || it == nil {
 		t.Fatalf("GetIntegration(dev-hub): %v", err)
 	}
 
-	// 1. Policy checks: Guild Team matches case-insensitively on shared + member_auth; IdP role stays exact-case.
+	// 1. Policy checks: Guild Teams match case-insensitively on shared + member_auth; OIDC roles grant ZERO access.
 	aliceCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.aliceID, Role: "member", Teams: []string{"engineering"}}
 	bobCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: org.bobID, Role: "member", Teams: []string{"sales"}}
-	roleExactCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-lead", Role: "member", Roles: []string{"Leadership"}}
-	roleWrongCaseCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-lead-low", Role: "member", Roles: []string{"leadership"}}
-	botWithTeamOnly := &gateway.CallerIdentity{OrgID: org.orgID, Role: "bot", IsBot: true, Teams: []string{"engineering"}}
-	botWithRole := &gateway.CallerIdentity{OrgID: org.orgID, Role: "bot", IsBot: true, Roles: []string{"Engineering"}}
+	oidcRoleOnlyCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-lead", Role: "member", Roles: []string{"Leadership", "Engineering", "mcp:dev-hub"}}
+	botWithTeam := &gateway.CallerIdentity{OrgID: org.orgID, Role: "bot", IsBot: true, Teams: []string{"engineering"}}
+	botWithRoleOnly := &gateway.CallerIdentity{OrgID: org.orgID, Role: "bot", IsBot: true, Roles: []string{"Engineering"}}
 
-	if qual, ceil, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], aliceCaller, "mcp:"); !qual || ceil != "read" || !strings.Contains(reason, `matched team "Engineering"`) {
+	if qual, ceil, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], aliceCaller); !qual || ceil != "read" || !strings.Contains(reason, `matched team "Engineering"`) {
 		t.Fatalf("expected alice (team engineering) to qualify for shared:default, got qual=%v ceil=%q reason=%q", qual, ceil, reason)
 	}
-	if qual, ceil, reason, _ := gateway.EvaluateMemberAuth(it, aliceCaller, "mcp:"); !qual || ceil != "write" || !strings.Contains(reason, `matched team "Engineering"`) {
+	if qual, ceil, reason, _ := gateway.EvaluateMemberAuth(it, aliceCaller); !qual || ceil != "write" || !strings.Contains(reason, `matched team "Engineering"`) {
 		t.Fatalf("expected alice (team engineering) to qualify for member_auth, got qual=%v ceil=%q reason=%q", qual, ceil, reason)
 	}
-	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], bobCaller, "mcp:"); qual {
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], bobCaller); qual {
 		t.Fatal("expected bob (team sales) to be denied shared:default")
 	}
-	if qual, _, _, _ := gateway.EvaluateMemberAuth(it, bobCaller, "mcp:"); qual {
+	if qual, _, _, _ := gateway.EvaluateMemberAuth(it, bobCaller); qual {
 		t.Fatal("expected bob (team sales) to be denied member_auth")
 	}
-	if qual, _, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], roleExactCaller, "mcp:"); !qual || !strings.Contains(reason, `matched role "Leadership"`) {
-		t.Fatalf("expected exact-case IdP role Leadership to qualify, got qual=%v reason=%q", qual, reason)
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], oidcRoleOnlyCaller); qual {
+		t.Fatal("OIDC roles alone MUST grant ZERO access")
 	}
-	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], roleWrongCaseCaller, "mcp:"); qual {
-		t.Fatal("expected lowercase IdP role 'leadership' to stay denied (case-sensitive role matching)")
-	}
-	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], botWithTeamOnly, "mcp:"); qual {
-		t.Fatal("bot caller MUST NOT match human Guild Teams in allowed_roles")
-	}
-	if qual, _, _, _ := gateway.EvaluateMemberAuth(it, botWithTeamOnly, "mcp:"); qual {
+	if qual, _, _, _ := gateway.EvaluateMemberAuth(it, botWithTeam); qual {
 		t.Fatal("bot caller MUST NOT qualify for member_auth")
 	}
-	if qual, _, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], botWithRole, "mcp:"); !qual || !strings.Contains(reason, `autonomous matched role "Engineering"`) {
-		t.Fatalf("expected bot with explicit IdP role to qualify, got qual=%v reason=%q", qual, reason)
+	if qual, _, reason, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], botWithTeam); !qual || !strings.Contains(reason, `autonomous matched team "Engineering"`) {
+		t.Fatalf("expected autonomous bot with matching group to qualify, got qual=%v reason=%q", qual, reason)
 	}
-
-	// Backward compatibility: legacy team_grants works when allowed_roles is empty, and synthetic default role does NOT match caller.Teams.
-	legacyIt, err := store.GetIntegration(ctx, org.orgID, "legacy-sales")
-	if err != nil || legacyIt == nil {
-		t.Fatalf("GetIntegration(legacy-sales): %v", err)
-	}
-	if qual, _, reason, _ := gateway.EvaluateSharedConnection(legacyIt, &legacyIt.SharedConnections[0], bobCaller, "mcp:"); !qual || reason != "matched legacy team grant" {
-		t.Fatalf("expected legacy team_grants to grant bob access, got qual=%v reason=%q", qual, reason)
-	}
-	syntheticTeamCaller := &gateway.CallerIdentity{OrgID: org.orgID, UserID: "u-syn", Role: "member", Teams: []string{"mcp:legacy-sales"}}
-	if qual, _, _, _ := gateway.EvaluateSharedConnection(legacyIt, &legacyIt.SharedConnections[0], syntheticTeamCaller, "mcp:"); qual {
-		t.Fatal("empty allowed_roles default role must not match caller.Teams")
+	if qual, _, _, _ := gateway.EvaluateSharedConnection(it, &it.SharedConnections[0], botWithRoleOnly); qual {
+		t.Fatal("bot with OIDC role only MUST NOT qualify")
 	}
 
 	// 2. ServeMCP end-to-end: Alice (team=engineering, no roles) lists & invokes dev-hub_list_items; Bob sees no dev-hub tools.

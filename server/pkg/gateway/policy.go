@@ -8,8 +8,6 @@ import (
 )
 
 const (
-	// DefaultRolePrefix is the default Keycloak role prefix used when a connection's allowed_roles is empty.
-	DefaultRolePrefix = "mcp:"
 	// MemberSecretScope is the integration_secrets.connection_name used for per-user OAuth client secrets.
 	MemberSecretScope = "__member__"
 	// MemberDCRSecretScope is the integration_secrets.connection_name used for cached dynamic OAuth client registrations.
@@ -31,13 +29,6 @@ func ValidateConnectionName(name string) error {
 	return nil
 }
 
-func normalizeRolePrefix(prefix string) string {
-	if strings.TrimSpace(prefix) == "" {
-		return DefaultRolePrefix
-	}
-	return prefix
-}
-
 func normalizeCeiling(c, fallback string) string {
 	switch c {
 	case "read", "write", "admin":
@@ -49,7 +40,7 @@ func normalizeCeiling(c, fallback string) string {
 
 func normalizeAudienceMode(m, fallback string) string {
 	switch m {
-	case "org", "roles", "admins":
+	case "org", "teams", "admins":
 		return m
 	default:
 		return fallback
@@ -81,46 +72,6 @@ func cleanStringSlice(in []string) []string {
 	return out
 }
 
-// DefaultSharedRole returns the default Keycloak role name for a named shared connection:
-//   - "default" -> "<prefix><slug>" (e.g. "mcp:hubspot")
-//   - "<name>"  -> "<prefix><slug>:<name>" (e.g. "mcp:hubspot:extended")
-func DefaultSharedRole(rolePrefix, slug, connName string) string {
-	p := normalizeRolePrefix(rolePrefix)
-	if connName == "" || connName == DefaultSharedConnName {
-		return p + slug
-	}
-	return p + slug + ":" + connName
-}
-
-// DefaultMemberRole returns the default Keycloak role name for Member Auth ("<prefix><slug>:personal").
-func DefaultMemberRole(rolePrefix, slug string) string {
-	return normalizeRolePrefix(rolePrefix) + slug + ":personal"
-}
-
-// EffectiveSharedRoles returns the roles evaluated for a shared connection when audience_mode == "roles".
-func EffectiveSharedRoles(rolePrefix, slug string, conn *SharedConnectionRow) []string {
-	if conn == nil || normalizeAudienceMode(conn.AudienceMode, "roles") != "roles" {
-		return []string{}
-	}
-	cleaned := cleanStringSlice(conn.AllowedRoles)
-	if len(cleaned) > 0 {
-		return cleaned
-	}
-	return []string{DefaultSharedRole(rolePrefix, slug, conn.Name)}
-}
-
-// EffectiveMemberRoles returns the roles evaluated for Member Auth when audience_mode == "roles".
-func EffectiveMemberRoles(rolePrefix, slug string, ma *MemberAuthConfig) []string {
-	if ma == nil || normalizeAudienceMode(ma.AudienceMode, "org") != "roles" {
-		return []string{}
-	}
-	cleaned := cleanStringSlice(ma.AllowedRoles)
-	if len(cleaned) > 0 {
-		return cleaned
-	}
-	return []string{DefaultMemberRole(rolePrefix, slug)}
-}
-
 // DeriveIntegrationMode returns "both", "per_user_oauth", or "shared" based on configured connections.
 func DeriveIntegrationMode(it *IntegrationRow) string {
 	hasShared := len(it.SharedConnections) > 0
@@ -140,16 +91,18 @@ func DeriveIntegrationMode(it *IntegrationRow) string {
 	}
 }
 
-// populateEffectiveRoles computes capabilities, EffectiveRoles, and derived Mode on an IntegrationRow in place.
-func populateEffectiveRoles(it *IntegrationRow, rolePrefix string) {
+// normalizeIntegration computes capabilities, defaults, and derived Mode on an IntegrationRow in place.
+func normalizeIntegration(it *IntegrationRow) {
 	populateCapabilities(it)
 	if it.SharedConnections == nil {
 		it.SharedConnections = []SharedConnectionRow{}
 	}
 	sortSharedConnections(it.SharedConnections)
 	for i := range it.SharedConnections {
-		if it.SharedConnections[i].AllowedRoles == nil {
-			it.SharedConnections[i].AllowedRoles = []string{}
+		it.SharedConnections[i].AudienceMode = normalizeAudienceMode(it.SharedConnections[i].AudienceMode, "teams")
+		it.SharedConnections[i].Ceiling = normalizeCeiling(it.SharedConnections[i].Ceiling, "read")
+		if it.SharedConnections[i].AllowedTeams == nil {
+			it.SharedConnections[i].AllowedTeams = []string{}
 		}
 		if it.SharedConnections[i].ToolOverrides == nil {
 			it.SharedConnections[i].ToolOverrides = map[string]bool{}
@@ -163,10 +116,9 @@ func populateEffectiveRoles(it *IntegrationRow, rolePrefix string) {
 		if it.SharedConnections[i].DiscoveredTools == nil {
 			it.SharedConnections[i].DiscoveredTools = []DiscoveredTool{}
 		}
-		it.SharedConnections[i].EffectiveRoles = EffectiveSharedRoles(rolePrefix, it.Name, &it.SharedConnections[i])
 	}
-	if it.MemberAuth.AllowedRoles == nil {
-		it.MemberAuth.AllowedRoles = []string{}
+	if it.MemberAuth.AllowedTeams == nil {
+		it.MemberAuth.AllowedTeams = []string{}
 	}
 	if it.MemberAuth.RequiredTeams == nil {
 		it.MemberAuth.RequiredTeams = []string{}
@@ -178,7 +130,6 @@ func populateEffectiveRoles(it *IntegrationRow, rolePrefix string) {
 	it.MemberAuth.Ceiling = normalizeCeiling(it.MemberAuth.Ceiling, "write")
 	it.MemberAuth.AudienceMode = normalizeAudienceMode(it.MemberAuth.AudienceMode, "org")
 	it.MemberAuth.OAuthConfig = it.OAuthConfig
-	it.MemberAuth.EffectiveRoles = EffectiveMemberRoles(rolePrefix, it.Name, &it.MemberAuth)
 	it.Mode = DeriveIntegrationMode(it)
 }
 
@@ -189,26 +140,6 @@ func sortSharedConnections(conns []SharedConnectionRow) {
 		}
 		return conns[i].Name < conns[j].Name
 	})
-}
-
-func hasAnyRole(callerRoles []string, required []string) (bool, string) {
-	if len(callerRoles) == 0 || len(required) == 0 {
-		return false, ""
-	}
-	have := make(map[string]struct{}, len(callerRoles))
-	for _, r := range callerRoles {
-		if clean := strings.TrimSpace(r); clean != "" {
-			have[clean] = struct{}{}
-		}
-	}
-	for _, req := range required {
-		if clean := strings.TrimSpace(req); clean != "" {
-			if _, ok := have[clean]; ok {
-				return true, req
-			}
-		}
-	}
-	return false, ""
 }
 
 func hasAnyTeam(callerTeams []string, required []string) (bool, string) {
@@ -231,27 +162,18 @@ func hasAnyTeam(callerTeams []string, required []string) (bool, string) {
 	return false, ""
 }
 
-func legacyTeamGrantCeiling(it *IntegrationRow, teams []string) (bool, string) {
-	if it.AudienceMode != "team" || len(it.TeamGrants) == 0 {
-		return false, ""
+func missingTeamsReason(allowedTeams []string) string {
+	if len(allowedTeams) == 0 {
+		return "no teams allowed"
 	}
-	teamSet := make(map[string]struct{}, len(teams))
-	for _, t := range teams {
-		if clean := strings.ToLower(strings.TrimSpace(t)); clean != "" {
-			teamSet[clean] = struct{}{}
-		}
+	return fmt.Sprintf("requires team %s", strings.Join(allowedTeams, " or "))
+}
+
+func adminOverrideTeamsReason(allowedTeams []string) string {
+	if len(allowedTeams) == 0 {
+		return "org admin override (no teams allowed)"
 	}
-	best := ""
-	for teamName, grant := range it.TeamGrants {
-		if _, ok := teamSet[strings.ToLower(strings.TrimSpace(teamName))]; !ok {
-			continue
-		}
-		c := normalizeCeiling(grant.Ceiling, "read")
-		if best == "" || classRank(c) > classRank(best) {
-			best = c
-		}
-	}
-	return best != "", best
+	return fmt.Sprintf("org admin override (missing team %s)", strings.Join(allowedTeams, " or "))
 }
 
 // RequiredTeamsForMember returns whether any of caller's teams require personal onboarding
@@ -280,18 +202,6 @@ func RequiredTeamsForMember(it *IntegrationRow, teams []string) (bool, []string)
 			}
 		}
 	}
-	for teamName, grant := range it.TeamGrants {
-		if !grant.Required {
-			continue
-		}
-		clean := strings.TrimSpace(teamName)
-		if _, ok := teamSet[strings.ToLower(clean)]; ok {
-			if _, dup := seen[strings.ToLower(clean)]; !dup {
-				seen[strings.ToLower(clean)] = struct{}{}
-				matched = append(matched, clean)
-			}
-		}
-	}
 	sort.Strings(matched)
 	return len(matched) > 0, matched
 }
@@ -301,7 +211,6 @@ func EvaluateSharedConnection(
 	it *IntegrationRow,
 	conn *SharedConnectionRow,
 	caller *CallerIdentity,
-	rolePrefix string,
 ) (qualified bool, ceiling string, reason string, adminOverride bool) {
 	if conn == nil || !conn.Enabled {
 		return false, "", "connection is disabled", false
@@ -310,26 +219,25 @@ func EvaluateSharedConnection(
 	if caller == nil {
 		return false, "", "missing caller identity", false
 	}
+	mode := normalizeAudienceMode(conn.AudienceMode, "teams")
 	if caller.IsBot {
 		if !conn.AllowAutonomous {
 			return false, "", fmt.Sprintf("autonomous agents not permitted on shared:%s", conn.Name), false
 		}
-		mode := normalizeAudienceMode(conn.AudienceMode, "roles")
 		switch mode {
 		case "org":
 			return true, connCeiling, "autonomous org-wide access", false
 		case "admins":
 			return false, "", "restricted to human org admins", false
-		default: // "roles"
-			effRoles := EffectiveSharedRoles(rolePrefix, it.Name, conn)
-			if ok, matched := hasAnyRole(caller.Roles, effRoles); ok {
-				return true, connCeiling, fmt.Sprintf("autonomous matched role %q", matched), false
+		default: // "teams"
+			allowedTeams := cleanStringSlice(conn.AllowedTeams)
+			if ok, matched := hasAnyTeam(caller.Teams, allowedTeams); ok {
+				return true, connCeiling, fmt.Sprintf("autonomous matched team %q", matched), false
 			}
-			return false, "", fmt.Sprintf("missing role %s", strings.Join(effRoles, " or ")), false
+			return false, "", missingTeamsReason(allowedTeams), false
 		}
 	}
 
-	mode := normalizeAudienceMode(conn.AudienceMode, "roles")
 	switch mode {
 	case "org":
 		return true, connCeiling, "org-wide access", false
@@ -338,30 +246,15 @@ func EvaluateSharedConnection(
 			return true, connCeiling, "org admin", false
 		}
 		return false, "", "restricted to org admins", false
-	default: // "roles"
-		explicitRoles := cleanStringSlice(conn.AllowedRoles)
-		effRoles := EffectiveSharedRoles(rolePrefix, it.Name, conn)
-		if ok, matched := hasAnyRole(caller.Roles, effRoles); ok {
-			return true, connCeiling, fmt.Sprintf("matched role %q", matched), false
-		}
-		if len(explicitRoles) > 0 {
-			if ok, matched := hasAnyTeam(caller.Teams, explicitRoles); ok {
-				return true, connCeiling, fmt.Sprintf("matched team %q", matched), false
-			}
-		} else if conn.Name == DefaultSharedConnName {
-			// Backward-compatible fallback for legacy team_grants integrations with default connection.
-			if ok, teamCeiling := legacyTeamGrantCeiling(it, caller.Teams); ok {
-				return true, teamCeiling, "matched legacy team grant", false
-			}
-		}
-		reqKind := "role"
-		if len(explicitRoles) > 0 {
-			reqKind = "role or team"
+	default: // "teams"
+		allowedTeams := cleanStringSlice(conn.AllowedTeams)
+		if ok, matched := hasAnyTeam(caller.Teams, allowedTeams); ok {
+			return true, connCeiling, fmt.Sprintf("matched team %q", matched), false
 		}
 		if caller.Role == "admin" {
-			return true, "admin", fmt.Sprintf("org admin override (missing %s %s)", reqKind, strings.Join(effRoles, " or ")), true
+			return true, "admin", adminOverrideTeamsReason(allowedTeams), true
 		}
-		return false, "", fmt.Sprintf("requires %s %s", reqKind, strings.Join(effRoles, " or ")), false
+		return false, "", missingTeamsReason(allowedTeams), false
 	}
 }
 
@@ -369,7 +262,6 @@ func EvaluateSharedConnection(
 func EvaluateMemberAuth(
 	it *IntegrationRow,
 	caller *CallerIdentity,
-	rolePrefix string,
 ) (qualified bool, ceiling string, reason string, adminOverride bool) {
 	if !integrationAllowsMemberAuth(it) || !it.MemberAuth.Enabled {
 		return false, "", "personal authentication is not enabled", false
@@ -387,30 +279,15 @@ func EvaluateMemberAuth(
 			return true, maCeiling, "org admin", false
 		}
 		return false, "", "personal auth restricted to org admins", false
-	default: // "roles"
-		explicitRoles := cleanStringSlice(it.MemberAuth.AllowedRoles)
-		effRoles := EffectiveMemberRoles(rolePrefix, it.Name, &it.MemberAuth)
-		if ok, matched := hasAnyRole(caller.Roles, effRoles); ok {
-			return true, maCeiling, fmt.Sprintf("matched role %q", matched), false
-		}
-		if len(explicitRoles) > 0 {
-			if ok, matched := hasAnyTeam(caller.Teams, explicitRoles); ok {
-				return true, maCeiling, fmt.Sprintf("matched team %q", matched), false
-			}
-		} else {
-			// Backward-compatible fallback for legacy per_user_oauth integrations using team_grants.
-			if ok, teamCeiling := legacyTeamGrantCeiling(it, caller.Teams); ok {
-				return true, teamCeiling, "matched legacy team grant", false
-			}
-		}
-		reqKind := "role"
-		if len(explicitRoles) > 0 {
-			reqKind = "role or team"
+	default: // "teams"
+		allowedTeams := cleanStringSlice(it.MemberAuth.AllowedTeams)
+		if ok, matched := hasAnyTeam(caller.Teams, allowedTeams); ok {
+			return true, maCeiling, fmt.Sprintf("matched team %q", matched), false
 		}
 		if caller.Role == "admin" {
-			return true, "admin", fmt.Sprintf("org admin override (missing %s %s)", reqKind, strings.Join(effRoles, " or ")), true
+			return true, "admin", adminOverrideTeamsReason(allowedTeams), true
 		}
-		return false, "", fmt.Sprintf("requires %s %s", reqKind, strings.Join(effRoles, " or ")), false
+		return false, "", missingTeamsReason(allowedTeams), false
 	}
 }
 
@@ -460,7 +337,6 @@ func SelectWinningConnection(
 	it *IntegrationRow,
 	caller *CallerIdentity,
 	memberConn *MemberConnectionRow,
-	rolePrefix string,
 ) WinningConnection {
 	if it == nil || !it.Enabled {
 		return WinningConnection{Reason: "integration is disabled"}
@@ -471,7 +347,7 @@ func SelectWinningConnection(
 
 	// Priority #0: Personal Member Auth (exclusively wins when enabled, qualified, and connected).
 	if caller != nil && !caller.IsBot && integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
-		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, caller, rolePrefix)
+		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, caller)
 		if mQual {
 			effCeil := mCeil
 			if mAdminOvr {
@@ -500,7 +376,7 @@ func SelectWinningConnection(
 		if !conn.Enabled {
 			continue
 		}
-		sQual, sCeil, _, sAdminOvr := EvaluateSharedConnection(it, conn, caller, rolePrefix)
+		sQual, sCeil, _, sAdminOvr := EvaluateSharedConnection(it, conn, caller)
 		if !sQual {
 			continue
 		}
@@ -691,9 +567,8 @@ func ResolveToolCandidate(
 	tool DiscoveredTool,
 	caller *CallerIdentity,
 	memberConn *MemberConnectionRow,
-	rolePrefix string,
 ) ToolResolution {
-	win := SelectWinningConnection(it, caller, memberConn, rolePrefix)
+	win := SelectWinningConnection(it, caller, memberConn)
 	return ResolveToolForWinner(it, win, tool)
 }
 
@@ -703,12 +578,11 @@ func EvaluateIntegrationForCaller(
 	it *IntegrationRow,
 	caller *CallerIdentity,
 	memberConn *MemberConnectionRow,
-	rolePrefix string,
 ) (conns []AccessTestConnectionResult, tools []AccessTestToolResult, personalStatus string) {
 	personalStatus = "not_applicable"
 	conns = make([]AccessTestConnectionResult, 0, len(it.SharedConnections)+1)
 
-	win := SelectWinningConnection(it, caller, memberConn, rolePrefix)
+	win := SelectWinningConnection(it, caller, memberConn)
 	evalTools := winningConnectionToolsForEval(it, win, memberConn)
 
 	winCounts := map[string]int{}
@@ -732,7 +606,7 @@ func EvaluateIntegrationForCaller(
 
 	// Candidate #0: Personal Member Auth (always listed first when enabled).
 	if integrationAllowsMemberAuth(it) && it.MemberAuth.Enabled {
-		mQual, mCeil, mReason, mAdminOvr := EvaluateMemberAuth(it, caller, rolePrefix)
+		mQual, mCeil, mReason, mAdminOvr := EvaluateMemberAuth(it, caller)
 		st := memberConnStatus(memberConn)
 		personalStatus = st
 		connected := st == "connected"
@@ -745,7 +619,7 @@ func EvaluateIntegrationForCaller(
 			Enabled:          true,
 			Ceiling:          mCeil,
 			AudienceMode:     it.MemberAuth.AudienceMode,
-			EffectiveRoles:   EffectiveMemberRoles(rolePrefix, it.Name, &it.MemberAuth),
+			AllowedTeams:     append([]string{}, it.MemberAuth.AllowedTeams...),
 			Qualified:        mQual,
 			AdminOverride:    mAdminOvr,
 			Connected:        connected,
@@ -759,7 +633,7 @@ func EvaluateIntegrationForCaller(
 	// Candidates #1..N: Shared Connections in Priority DESC, Name ASC order.
 	for i := range it.SharedConnections {
 		sc := &it.SharedConnections[i]
-		sQual, sCeil, sReason, sAdminOvr := EvaluateSharedConnection(it, sc, caller, rolePrefix)
+		sQual, sCeil, sReason, sAdminOvr := EvaluateSharedConnection(it, sc, caller)
 		st := "org_managed"
 		if !sc.Enabled {
 			st = "disabled"
@@ -776,7 +650,7 @@ func EvaluateIntegrationForCaller(
 			Enabled:          sc.Enabled,
 			Ceiling:          sCeil,
 			AudienceMode:     sc.AudienceMode,
-			EffectiveRoles:   EffectiveSharedRoles(rolePrefix, it.Name, sc),
+			AllowedTeams:     append([]string{}, sc.AllowedTeams...),
 			AllowAutonomous:  sc.AllowAutonomous,
 			Qualified:        sQual,
 			AdminOverride:    sAdminOvr,

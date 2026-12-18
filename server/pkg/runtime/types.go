@@ -271,7 +271,7 @@ type ProfileRow struct {
 	EgressProfile    EgressProfileConfig    `json:"egress_profile"`
 	HooksConfig      *agentloop.HooksConfig `json:"hooks_config,omitempty"`
 	SubagentPolicy   SubagentPolicy         `json:"subagent_policy"`
-	AllowedRoles     []string               `json:"allowed_roles"`
+	AllowedTeams     []string               `json:"allowed_teams"`
 	AvailableInWork  bool                   `json:"available_in_work"`
 	IsDefaultThread  bool                   `json:"is_default_thread"`
 	IsDefaultRoutine bool                   `json:"is_default_routine"`

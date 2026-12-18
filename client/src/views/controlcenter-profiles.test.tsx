@@ -23,7 +23,7 @@ const sampleAdminProfile = (overrides: Partial<AdminProfileRow> = {}): AdminProf
   egress_profile: {},
   hooks_config: null,
   subagent_policy: { enabled: true },
-  allowed_roles: [],
+  allowed_teams: [],
   available_in_work: true,
   is_default_thread: true,
   is_default_routine: true,

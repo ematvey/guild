@@ -360,7 +360,6 @@ pub enum WsServerMsg {
     /// Organization integrations and shared connections pushed to Control Center
     /// admins. Daemons tag-peek and ignore it.
     AdminIntegrations {
-        role_prefix: String,
         integrations: Vec<serde_json::Value>,
     },
     /// Sanitized Hosted LLM Gateway providers and model routes pushed to Control

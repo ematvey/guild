@@ -152,6 +152,36 @@
       "kind": "type",
       "release": "0.8.0",
       "reason": "hosted kagent runs are no longer coupled to legacy PostgreSQL agents rows"
+    },
+    {
+      "target": "server->client socket.AdminIntegrations.role_prefix",
+      "kind": "property",
+      "release": "0.10.5",
+      "reason": "Control Center-only frame; per-connector IdP role prefixes retired in favor of Guild Teams"
+    },
+    {
+      "target": "server->client rest.AdminIntegrationRow.audience_mode",
+      "kind": "property",
+      "release": "0.10.5",
+      "reason": "Control Center-only row; legacy integration-level audience_mode retired in favor of per-connection Guild Teams"
+    },
+    {
+      "target": "server->client rest.AdminIntegrationRow.audience_ceiling",
+      "kind": "property",
+      "release": "0.10.5",
+      "reason": "Control Center-only row; legacy integration-level audience_ceiling retired in favor of per-connection ceilings"
+    },
+    {
+      "target": "server->client rest.AdminIntegrationRow.team_grants",
+      "kind": "property",
+      "release": "0.10.5",
+      "reason": "Control Center-only row; legacy team_grants retired in favor of per-connection allowed_teams and member_auth.required_teams"
+    },
+    {
+      "target": "server->client rest.AdminProfileRow.allowed_roles",
+      "kind": "property",
+      "release": "0.10.5",
+      "reason": "Control Center-only row; Execution Profiles authorize strictly via Guild Teams (allowed_teams)"
     }
   ]
 }

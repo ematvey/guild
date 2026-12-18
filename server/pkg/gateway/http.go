@@ -35,7 +35,6 @@ type ServerConfig struct {
 	ActorJWTJWKSFile string
 	ActorJWTCAFile   string
 	ActorJWTAudience string // default "guild-gateway"
-	RolePrefix       string // default Keycloak role prefix ("mcp:")
 	DefaultOrgID     string
 	URLPolicy        mcp.URLPolicy
 	StateSecret      string
@@ -70,9 +69,6 @@ func NewServer(store *Store, cfg ServerConfig) *Server {
 	}
 	if cfg.StateSecret == "" {
 		cfg.StateSecret = cfg.InternalKey
-	}
-	if cfg.RolePrefix != "" {
-		store.SetRolePrefix(cfg.RolePrefix)
 	}
 	mcpClient := mcp.NewClient(cfg.URLPolicy)
 	oauthMgr := NewOAuthManager(store, mcpClient, cfg.URLPolicy, cfg.StateSecret, cfg.PublicOrigin)
@@ -590,6 +586,7 @@ func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) 
 		email = strings.TrimSpace(r.Header.Get("X-Verified-Workspace-Account"))
 	}
 	headerRoles := parseCommaHeader(r.Header.Get("X-Verified-Roles"))
+	headerTeams := parseCommaHeader(r.Header.Get("X-Verified-Teams"))
 	orgID := s.defaultOrgID(r.Context())
 
 	if kind == "human" && (sub != "" || email != "") {
@@ -629,10 +626,11 @@ func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) 
 				}
 			}
 		}
-		var teams []string
+		var dbTeams []string
 		if userID != "" && orgID != "" {
-			teams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
+			dbTeams, _ = s.store.MemberTeams(r.Context(), orgID, userID)
 		}
+		teams := mergeUniqueStrings(headerTeams, dbTeams)
 		return &CallerIdentity{
 			OrgID:  orgID,
 			UserID: userID,
@@ -647,6 +645,7 @@ func (s *Server) resolveVerifiedActor(r *http.Request) (*CallerIdentity, error) 
 	return &CallerIdentity{
 		OrgID: orgID,
 		Role:  "bot",
+		Teams: headerTeams,
 		Roles: headerRoles,
 		IsBot: true,
 	}, nil
@@ -1108,7 +1107,7 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"integrations": rows, "role_prefix": s.store.RolePrefix()})
+	writeJSON(w, http.StatusOK, map[string]any{"integrations": rows})
 }
 
 func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
@@ -1121,9 +1120,6 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		Enabled           bool                          `json:"enabled"`
 		Config            map[string]any                `json:"config"`
 		OAuthConfig       OAuthClientConfig             `json:"oauth_config"`
-		AudienceMode      *string                       `json:"audience_mode"`
-		AudienceCeiling   *string                       `json:"audience_ceiling"`
-		TeamGrants        map[string]TeamGrant          `json:"team_grants"`
 		ToolCuration      map[string]ToolCuration       `json:"tool_curation"`
 		Secrets           map[string]string             `json:"secrets"`
 		MemberAuth        *MemberAuthInput              `json:"member_auth"`
@@ -1133,38 +1129,20 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON")
 		return
 	}
-	var audienceMode string
-	var hasAudienceMode bool
-	if body.AudienceMode != nil {
-		audienceMode = *body.AudienceMode
-		hasAudienceMode = true
-	}
-	var audienceCeiling string
-	var hasAudienceCeiling bool
-	if body.AudienceCeiling != nil {
-		audienceCeiling = *body.AudienceCeiling
-		hasAudienceCeiling = true
-	}
 	row, err := s.store.UpsertIntegration(r.Context(), UpsertIntegrationInput{
-		OrgID:              c.OrgID,
-		Name:               slug,
-		Kind:               body.Kind,
-		Label:              body.Label,
-		Mode:               body.Mode,
-		URL:                body.URL,
-		Enabled:            body.Enabled,
-		Config:             body.Config,
-		OAuthConfig:        body.OAuthConfig,
-		AudienceMode:       audienceMode,
-		HasAudienceMode:    hasAudienceMode,
-		AudienceCeiling:    audienceCeiling,
-		HasAudienceCeiling: hasAudienceCeiling,
-		TeamGrants:         body.TeamGrants,
-		HasTeamGrants:      body.TeamGrants != nil,
-		ToolCuration:       body.ToolCuration,
-		Secrets:            body.Secrets,
-		MemberAuth:         body.MemberAuth,
-		SharedConnections:  body.SharedConnections,
+		OrgID:             c.OrgID,
+		Name:              slug,
+		Kind:              body.Kind,
+		Label:             body.Label,
+		Mode:              body.Mode,
+		URL:               body.URL,
+		Enabled:           body.Enabled,
+		Config:            body.Config,
+		OAuthConfig:       body.OAuthConfig,
+		ToolCuration:      body.ToolCuration,
+		Secrets:           body.Secrets,
+		MemberAuth:        body.MemberAuth,
+		SharedConnections: body.SharedConnections,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
