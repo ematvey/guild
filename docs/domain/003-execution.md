@@ -127,8 +127,14 @@ survive process restarts.
 ## Memory and files
 
 The agent loop adds the Member’s installed Skill catalog and matching Skill
-instructions, OpenUI guidance when App tools are enabled, and the bound
-Project’s `AGENTS.md` to the system prompt. Lifecycle hooks support recall and
+instructions, OpenUI guidance when App tools are enabled, static pull-only
+conversation history guidance when history tools are enabled, and the bound
+Project’s `AGENTS.md` to the system prompt. Past-conversation recall is
+pull-only through PostgreSQL-backed `guild-tools` (`recent_threads`,
+`thread_search` over indexed `simple`/`english`/`russian` full-text search on
+message text and Thread titles, and `thread_history` with backward, forward,
+and centered sequence pagination), and is disabled uniformly when a Profile
+disables Guild history tools. Lifecycle hooks support recall and
 retention. A Profile inherits the Org’s default hooks when its hooks
 configuration is unset. An explicit empty list disables hooks. A Turn records
 the user message before recall. Restate delivers retention hooks after settlement

@@ -54,13 +54,32 @@ the Harness and model route. Per-Turn Agent overrides are refused; configure the
 organization's default Thread Profile in Control Center. For retries, send the
 same `user_message_id` and request body.
 
+## Thread search
+
+`GET /api/v1/threads/search` searches the authenticated Member's non-deleted,
+non-internal Threads and message text with indexed PostgreSQL full-text search
+(`simple`, `english`, and `russian` dictionaries) and Thread title matching:
+
+```bash
+curl "http://localhost:8080/api/v1/threads/search?q=PROJ-263&limit=15" \
+  -H "authorization: Bearer $TOKEN"
+```
+
+Optional query parameters: `limit` (default 15, max 30), `project_id` (UUID),
+`after` (RFC 3339), and `before` (RFC 3339). Responses return
+`{"hits": [...], "truncated": bool}` where each hit carries `chat_id`,
+`chat_title`, `seq`, `type`, `ts`, `snippet`, `archived`, and `project_id`.
+
 ## Agent memory
 
-Hosted memory recall and retention run through Profile-configured or
-org-inherited MCP lifecycle hooks (`on_session_start`, `before_turn`,
-`after_turn`, `on_subagent_complete`, `on_session_end`). Configure any
-compatible MCP endpoint in Control Center. Guild invokes the hook with the
-verified Org, Profile, and Member principal headers.
+Hosted conversation recall is pull-only via `guild-tools` (`recent_threads`,
+`thread_search`, and `thread_history` supporting `before_seq`, `after_seq`,
+`around_seq`, and `role`) when enabled on the Profile. Optional memory recall
+and retention also run through Profile-configured or org-inherited MCP lifecycle
+hooks (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`,
+`on_session_end`). Configure any compatible MCP endpoint in Control Center.
+Guild invokes the hook with the verified Org, Profile, and Member principal
+headers.
 
 ## Routines
 

@@ -889,6 +889,24 @@ func TestAssembleSystemPromptIncludesRoutineGuidance(t *testing.T) {
 	}
 }
 
+func TestAssembleSystemPromptIncludesHistoryGuidanceAndDisableHistoryTools(t *testing.T) {
+	got := AssembleSystemPrompt("base", PromptSections{HistoryGuidance: DefaultHistoryGuidance})
+	for _, want := range []string{"recent_threads", "thread_search", "thread_history"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("HistoryGuidance missing %q: %s", want, got)
+		}
+	}
+	policy := ToolPolicy{DisableHistoryTools: true}
+	for _, tool := range []string{"recent_threads", "thread_search", "thread_history"} {
+		if policy.Allows("guild-tools", tool) {
+			t.Fatalf("DisableHistoryTools must block guild-tools/%s", tool)
+		}
+	}
+	if !policy.Allows("guild-tools", "skill_search") {
+		t.Fatal("DisableHistoryTools must not block non-history guild-tools")
+	}
+}
+
 func TestBatchingLivePublisherCurrentSnapshot(t *testing.T) {
 	var mu sync.Mutex
 	var frames []LiveChunk

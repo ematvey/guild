@@ -1075,11 +1075,17 @@ func AppendEventWithTurnTx(ctx context.Context, tx pgx.Tx, chatID, eventID, even
 	if eventType == "approval_request" {
 		payload = bindMachineApprovalTargetTx(ctx, tx, chatID, payload)
 	}
+	var searchText *string
+	if eventType == "user_message" || eventType == "assistant_message" {
+		if txt := strings.TrimSpace(ThreadEventText(eventType, payload)); txt != "" {
+			searchText = &txt
+		}
+	}
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO thread_events (id, chat_id, type, payload)
-		 VALUES ($1, $2, $3, $4::jsonb)
+		`INSERT INTO thread_events (id, chat_id, type, payload, search_tsv)
+		 VALUES ($1, $2, $3, $4::jsonb, guild_fts_tsv($5))
 		 ON CONFLICT (id) DO NOTHING`,
-		eventID, chatID, eventType, string(payload),
+		eventID, chatID, eventType, string(payload), searchText,
 	)
 	if err != nil {
 		return nil, false, err

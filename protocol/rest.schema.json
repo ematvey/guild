@@ -48,6 +48,8 @@
     "TriggerSpec": { "$ref": "#/$defs/TriggerSpec" },
     "Chat": { "$ref": "#/$defs/Chat" },
     "ChatRoutine": { "$ref": "#/$defs/ChatRoutine" },
+    "ThreadSearchHit": { "$ref": "#/$defs/ThreadSearchHit" },
+    "ThreadSearchResponse": { "$ref": "#/$defs/ThreadSearchResponse" },
     "ThreadEventRow": { "$ref": "#/$defs/ThreadEventRow" },
     "SubagentNode": { "$ref": "#/$defs/SubagentNode" },
     "EventRow": { "$ref": "#/$defs/EventRow" },
@@ -1947,6 +1949,32 @@
           "type": "string",
           "description": "`queue` (default) or `stop_and_send`. Omitted when unset."
         }
+      }
+    },
+    "ThreadSearchHit": {
+      "description": "One full-text or title hit returned by `GET /api/v1/threads/search`.",
+      "type": "object",
+      "required": ["chat_id", "chat_title", "seq", "type", "ts", "snippet", "archived", "project_id"],
+      "additionalProperties": false,
+      "properties": {
+        "chat_id": { "$ref": "#/$defs/Uuid" },
+        "chat_title": { "type": ["string", "null"] },
+        "seq": { "type": "integer", "minimum": 0 },
+        "type": { "enum": ["user_message", "assistant_message", "title"] },
+        "ts": { "$ref": "#/$defs/DateTime" },
+        "snippet": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "project_id": { "anyOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] }
+      }
+    },
+    "ThreadSearchResponse": {
+      "description": "`GET /api/v1/threads/search` response.",
+      "type": "object",
+      "required": ["hits", "truncated"],
+      "additionalProperties": false,
+      "properties": {
+        "hits": { "type": "array", "items": { "$ref": "#/$defs/ThreadSearchHit" } },
+        "truncated": { "type": "boolean" }
       }
     }
   }

@@ -580,6 +580,21 @@ func buildRoutineGuidance(in SubmitRequest, startedAt time.Time) string {
 	return b.String()
 }
 
+func applyHistoryGuidance(sections *agentloop.PromptSections, policy agentloop.ToolPolicy) {
+	if policy.HistoryToolsDisabled() {
+		sections.HistoryGuidance = ""
+		return
+	}
+	if sections.HistoryGuidance != "" {
+		return
+	}
+	if policy.Allows("guild-tools", "recent_threads") ||
+		policy.Allows("guild-tools", "thread_search") ||
+		policy.Allows("guild-tools", "thread_history") {
+		sections.HistoryGuidance = agentloop.DefaultHistoryGuidance
+	}
+}
+
 func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
 	sections := settings.Sections
 	sections.DeferredTools = catalog.DeferredCatalogPrompt()
@@ -589,6 +604,7 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	if in.Kind == "routine" {
 		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
 	}
+	applyHistoryGuidance(&sections, settings.Policy)
 	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)

@@ -1,13 +1,15 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ChevronRight, Plus, Search } from "lucide-react";
+import { Archive, ChevronRight, Folder, Loader2, Plus, Search } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { PageHeader } from "../../components/page-header";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import type { ChatSummary } from "../../lib/api/chats";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { searchThreads, type ChatSummary, type ThreadSearchHit } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import type { MachineInfo } from "../../lib/api/machines";
+import { relativeTime } from "../../lib/relative-time";
 import {
   byRecentActivity,
   PROJECT_PAGE_INITIAL,
@@ -28,6 +30,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+
+const SEARCH_DEBOUNCE_MS = 200;
+
+function formatSearchTimestamp(iso: string): { label: string; full: string } | null {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  const date = new Date(parsed);
+  const full = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const ageMs = Math.max(0, Date.now() - parsed);
+  const label =
+    ageMs < 7 * 24 * 60 * 60 * 1000
+      ? relativeTime(iso)
+      : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return { label, full };
+}
 
 function ChatSection({
   label,
@@ -125,6 +142,8 @@ export const ChatsPanel = memo(function ChatsPanel({
   onDeleteChat?: (id: string) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [serverHits, setServerHits] = useState<ThreadSearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
   const [sections, setSections] = useState({ pinned: true, recent: true, archived: false });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -165,6 +184,34 @@ export const ChatsPanel = memo(function ChatsPanel({
     const frame = requestAnimationFrame(() => activeProjectHeader.current?.scrollIntoView?.({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
   }, [projectId, chatId, activeSection, hasProject, archivedProject, activeProject?.pinned_at]);
+
+  const trimmedSearch = search.trim();
+  useEffect(() => {
+    if (mode !== "search" || trimmedSearch.length < 2) {
+      setServerHits([]);
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = setTimeout(() => {
+      searchThreads(trimmedSearch, { signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setServerHits(res.hits);
+          setSearching(false);
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setServerHits([]);
+          setSearching(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mode, trimmedSearch]);
 
   const toggleSection = (section: keyof typeof sections) =>
     setSections((current) => ({ ...current, [section]: !current[section] }));
@@ -315,12 +362,18 @@ export const ChatsPanel = memo(function ChatsPanel({
     finishDrag();
   };
   const archivedThreads = archivedChats?.filter((chat) => !chat.project_id || !archivedProjectIds.has(chat.project_id));
-  const query = search.trim().toLocaleLowerCase();
+  const query = trimmedSearch.toLocaleLowerCase();
+  const seenLocalIds = new Set<string>();
   const matches =
     query === ""
       ? []
       : [...grouping.visible, ...Object.values(grouping.chatsByProject).flat(), ...(archivedChats ?? [])]
-          .filter((chat) => (chat.title ?? "").toLocaleLowerCase().includes(query))
+          .filter((chat) => {
+            if (seenLocalIds.has(chat.id)) return false;
+            if (!(chat.title ?? "").toLocaleLowerCase().includes(query)) return false;
+            seenLocalIds.add(chat.id);
+            return true;
+          })
           .sort(byRecentActivity);
   if (mode === "projects") {
     const project = activeProject ?? archivedProject;
@@ -410,6 +463,9 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   }
   if (mode === "search") {
+    const serverChatIds = new Set(serverHits.map((hit) => hit.chat_id));
+    const localOnlyMatches = matches.filter((chat) => !serverChatIds.has(chat.id));
+    const hasResults = localOnlyMatches.length > 0 || serverHits.length > 0;
     return (
       <>
         <div className="relative">
@@ -419,8 +475,8 @@ export const ChatsPanel = memo(function ChatsPanel({
           />
           <Input
             type="search"
-            aria-label="Search chats by title"
-            placeholder="Search chats by title"
+            aria-label="Search chats and messages"
+            placeholder="Search chats and messages"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             className="pl-9 text-base md:text-base"
@@ -428,10 +484,54 @@ export const ChatsPanel = memo(function ChatsPanel({
         </div>
         <section aria-label="Chat search results" className="max-h-[55dvh] space-y-0.5 overflow-y-auto">
           {loadingChats && <SkeletonRows rows={3} />}
-          {!loadingChats && query !== "" && matches.length === 0 && (
-            <p className="px-2 py-2 text-base text-muted-foreground">No matching chats.</p>
+          {localOnlyMatches.map((chat) => renderChat(chat, { restricted: true }))}
+          {serverHits.map((hit) => {
+            const displayTitle = stripMarkdown(hit.chat_title ?? "");
+            const isActive = hit.chat_id === chatId;
+            const timestamp = formatSearchTimestamp(hit.ts);
+            return (
+              <button
+                key={`${hit.chat_id}:${hit.seq}`}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => onOpenChat(hit.chat_id)}
+                className={`flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors focus-visible:bg-sidebar-accent ${
+                  isActive
+                    ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground"
+                    : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                }`}
+              >
+                <span className="flex w-full min-w-0 items-center gap-1.5 text-base">
+                  <span className={`min-w-0 flex-1 truncate ${displayTitle === "" ? "text-muted-foreground" : ""}`}>
+                    {displayTitle === "" ? "New thread" : displayTitle}
+                  </span>
+                  {hit.project_id && (
+                    <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  {hit.archived && (
+                    <Archive aria-label="Archived chat" className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </span>
+                {hit.type !== "title" && hit.snippet && (
+                  <span className="line-clamp-2 w-full text-xs text-muted-foreground">{hit.snippet}</span>
+                )}
+                {timestamp && (
+                  <time dateTime={hit.ts} title={timestamp.full} className="text-xs text-muted-foreground">
+                    {timestamp.label}
+                  </time>
+                )}
+              </button>
+            );
+          })}
+          {searching && (
+            <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-muted-foreground" role="status">
+              <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+              <span>Searching messages…</span>
+            </p>
           )}
-          {matches.map((chat) => renderChat(chat, { restricted: true }))}
+          {!loadingChats && !searching && query !== "" && !hasResults && (
+            <p className="px-2 py-2 text-base text-muted-foreground">No matching chats or messages.</p>
+          )}
         </section>
       </>
     );

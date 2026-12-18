@@ -3,10 +3,11 @@
 // chats archived with it, which the live chat list does not carry.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ChatsPanel } from "./chats-panel";
 import { RECENT_PAGE_INITIAL, RECENT_PAGE_STEP, sidebarGrouping } from "../projects/projects";
-import type { ChatSummary } from "../../lib/api/chats";
+import * as chatsApi from "../../lib/api/chats";
+import type { ChatSummary, ThreadSearchResponse } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 
 const project = (id: string, name: string): Project => ({
@@ -185,5 +186,165 @@ describe("ChatsPanel history pagination", () => {
     );
     expect(screen.getByText(active.title!)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+});
+
+describe("ChatsPanel full-text search", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("debounces server FTS search, merges & dedupes local title matches, displays snippets + timestamps, and opens hits", async () => {
+    vi.useFakeTimers();
+    const searchSpy = vi.spyOn(chatsApi, "searchThreads").mockResolvedValue({
+      hits: [
+        {
+          chat_id: "c-title",
+          chat_title: "Deploy checklist",
+          seq: 5,
+          type: "user_message",
+          ts: "2026-04-01T10:00:00Z",
+          snippet: "Verify deploy steps for PROJ-263",
+          archived: false,
+          project_id: null,
+        },
+        {
+          chat_id: "c-body",
+          chat_title: "Backend notes",
+          seq: 9,
+          type: "assistant_message",
+          ts: "2026-03-15T08:30:00Z",
+          snippet: "Deploy pipeline completed cleanly.",
+          archived: true,
+          project_id: "p-1",
+        },
+      ],
+      truncated: false,
+    });
+
+    const onOpenChat = vi.fn();
+    const localChats = [
+      { ...chat("c-title", "Deploy checklist", null), archived: false },
+      { ...chat("c-local-only", "Deploy runbook", null), archived: false },
+    ];
+
+    render(
+      <ChatsPanel
+        mode="search"
+        grouping={sidebarGrouping(localChats)}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={onOpenChat}
+      />,
+    );
+
+    const input = screen.getByRole("searchbox", { name: "Search chats and messages" });
+
+    // Single character triggers instant local title match without server call.
+    fireEvent.change(input, { target: { value: "d" } });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Deploy checklist")).toBeDefined();
+
+    // Two+ chars shows instant local matches + loading state, then fires debounced server search.
+    fireEvent.change(input, { target: { value: "deploy" } });
+    expect(screen.getByText("Searching messages…")).toBeDefined();
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy).toHaveBeenCalledWith("deploy", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(screen.queryByText("Searching messages…")).toBeNull();
+
+    // "Deploy checklist" is deduped (shown once via enriched server hit with snippet + timestamp).
+    expect(screen.getAllByText("Deploy checklist")).toHaveLength(1);
+    expect(screen.getByText("Verify deploy steps for PROJ-263")).toBeDefined();
+    expect(screen.getByText("Backend notes")).toBeDefined();
+    expect(screen.getByText("Deploy pipeline completed cleanly.")).toBeDefined();
+    // Local-only title match not returned by server remains visible.
+    expect(screen.getByText("Deploy runbook")).toBeDefined();
+    // Timestamp rendered as <time dateTime=...>.
+    const times = document.querySelectorAll("time");
+    expect(Array.from(times).map((el) => el.getAttribute("dateTime"))).toEqual([
+      "2026-04-01T10:00:00Z",
+      "2026-03-15T08:30:00Z",
+    ]);
+
+    // Clicking a server hit opens that thread.
+    fireEvent.click(screen.getByText("Deploy pipeline completed cleanly.").closest("button")!);
+    expect(onOpenChat).toHaveBeenCalledWith("c-body");
+  });
+
+  it("aborts in-flight search when query changes and shows empty state when nothing matches", async () => {
+    vi.useFakeTimers();
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFirst!: (res: ThreadSearchResponse) => void;
+    const searchSpy = vi
+      .spyOn(chatsApi, "searchThreads")
+      .mockImplementationOnce((_q, opts) => {
+        capturedSignal = opts?.signal;
+        return new Promise<ThreadSearchResponse>((resolve) => {
+          resolveFirst = resolve;
+        });
+      })
+      .mockResolvedValueOnce({ hits: [], truncated: false });
+
+    render(
+      <ChatsPanel
+        mode="search"
+        grouping={sidebarGrouping([])}
+        loadingChats={false}
+        chatId={null}
+        onOpenChat={() => {}}
+      />,
+    );
+
+    const input = screen.getByRole("searchbox", { name: "Search chats and messages" });
+    fireEvent.change(input, { target: { value: "first" } });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Changing query aborts the in-flight first request.
+    fireEvent.change(input, { target: { value: "zzzzzz" } });
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Resolving the aborted first request must NOT populate stale hits.
+    await act(async () => {
+      resolveFirst({
+        hits: [
+          {
+            chat_id: "c-stale",
+            chat_title: "Stale thread",
+            seq: 1,
+            type: "user_message",
+            ts: "2026-04-01T10:00:00Z",
+            snippet: "Stale snippet",
+            archived: false,
+            project_id: null,
+          },
+        ],
+        truncated: false,
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Stale thread")).toBeNull();
+
+    // Second query settles empty -> shows empty state cleanly.
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+    expect(searchSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("No matching chats or messages.")).toBeDefined();
   });
 });
