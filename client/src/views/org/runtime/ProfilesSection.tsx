@@ -1,17 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
-import {
-  AlertCircle,
-  ArrowLeft,
-  Bot,
-  ChevronRight,
-  Cpu,
-  GitBranch,
-  Loader2,
-  Pencil,
-  Plus,
-  Trash2,
-  Webhook,
-} from "lucide-react";
+import { AlertCircle, ArrowLeft, Bot, ChevronRight, Cpu, GitBranch, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
@@ -24,37 +12,10 @@ import { PageHeader } from "../../../components/page-header";
 import { Field } from "../../settings/components/field";
 import { useAdminLLMConfig } from "../integrations/llm-config-store";
 import { useAdminProfiles } from "./profiles-store";
-import {
-  createProfile,
-  deleteProfile,
-  normalizeLifecycleHooks,
-  updateProfile,
-  type HookEvent,
-  type LifecycleHook,
-  type ProfileRow,
-  type UpsertProfileInput,
-} from "./runtime-api";
+import { createProfile, deleteProfile, updateProfile, type ProfileRow, type UpsertProfileInput } from "./runtime-api";
 
 const CUSTOM_MODEL_ROUTE = "__custom__";
 const MAX_SYSTEM_PROMPT_CHARS = 32_768;
-
-const HOOK_EVENTS: { value: HookEvent; label: string; hint: string }[] = [
-  { value: "on_session_start", label: "on_session_start", hint: "Recall context when a Thread actor boots" },
-  { value: "before_turn", label: "before_turn", hint: "Recall context before each user Turn" },
-  { value: "after_turn", label: "after_turn", hint: "Persist turn summary after settlement" },
-  { value: "on_subagent_complete", label: "on_subagent_complete", hint: "Run after a child subagent settles" },
-  { value: "on_session_end", label: "on_session_end", hint: "Flush state when a session ends" },
-];
-
-interface HookDraft {
-  key: string;
-  original?: LifecycleHook;
-  event: HookEvent;
-  mcp_url: string;
-  tool_name: string;
-  timeout_ms: string;
-  fail_open: boolean;
-}
 
 interface ProfileDraft {
   label: string;
@@ -69,8 +30,6 @@ interface ProfileDraft {
   subagents_max_depth: string;
   subagents_max_concurrent: string;
   subagents_timeout_seconds: string;
-  inherit_org_hooks: boolean;
-  hooks: HookDraft[];
   allowed_teams_csv: string;
   egress_name: string;
   https_allowlist_text: string;
@@ -82,10 +41,6 @@ function slugify(input: string): string {
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^[^a-z0-9]+|-+$/g, "")
     .slice(0, 64);
-}
-
-function makeHookKey(): string {
-  return `hook-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function emptyDraft(): ProfileDraft {
@@ -102,8 +57,6 @@ export function emptyDraft(): ProfileDraft {
     subagents_max_depth: "2",
     subagents_max_concurrent: "4",
     subagents_timeout_seconds: "300",
-    inherit_org_hooks: true,
-    hooks: [],
     allowed_teams_csv: "",
     egress_name: "",
     https_allowlist_text: "",
@@ -111,16 +64,6 @@ export function emptyDraft(): ProfileDraft {
 }
 
 export function draftFromProfile(profile: ProfileRow): ProfileDraft {
-  const inheritOrgHooks = profile.hooks_config == null;
-  const hooks = normalizeLifecycleHooks(profile.hooks_config).map((h) => ({
-    key: makeHookKey(),
-    original: h,
-    event: h.event,
-    mcp_url: h.mcp_url ?? "",
-    tool_name: h.tool_name ?? "",
-    timeout_ms: String(h.timeout_ms ?? 4000),
-    fail_open: h.fail_open !== false,
-  }));
   return {
     label: profile.label ?? "",
     slug: profile.slug ?? "",
@@ -134,8 +77,6 @@ export function draftFromProfile(profile: ProfileRow): ProfileDraft {
     subagents_max_depth: String(profile.subagent_policy?.max_depth ?? 2),
     subagents_max_concurrent: String(profile.subagent_policy?.max_concurrent ?? 4),
     subagents_timeout_seconds: String(profile.subagent_policy?.default_timeout_seconds ?? 300),
-    inherit_org_hooks: inheritOrgHooks,
-    hooks,
     allowed_teams_csv: (profile.allowed_teams ?? []).join(", "),
     egress_name: profile.egress_profile?.name ?? "",
     https_allowlist_text: (profile.egress_profile?.https_allowlist ?? []).join("\n"),
@@ -231,7 +172,7 @@ export function ProfilesSection({
         <section>
           <PageHeader
             title={activeDetail === "new" ? "New execution profile" : "Edit profile"}
-            description="Stateless execution profile with a model route, prompt, subagent policy, and MCP hooks."
+            description="Stateless execution profile with a model route, system prompt, and subagent policy."
           />
           <div className="min-w-0 max-w-4xl rounded-xl border border-border bg-card p-5">
             <SkeletonForm />
@@ -273,7 +214,7 @@ export function ProfilesSection({
     <section className="space-y-5">
       <PageHeader
         title="Profiles"
-        description="Stateless execution profiles with a model route, system prompt, subagent limits, and MCP lifecycle hooks."
+        description="Stateless execution profiles with a model route, system prompt, and subagent limits."
         actions={
           <Button type="button" size="sm" onClick={() => setDetail("new")}>
             <Plus className="size-3.5" /> New profile
@@ -291,7 +232,7 @@ export function ProfilesSection({
         <EmptyState
           icon={Bot}
           title="No execution profiles yet"
-          hint="Create an execution profile to choose the model route, system prompt, and optional MCP hooks used by Work threads and routines."
+          hint="Create an execution profile to choose the model route, system prompt, and subagent limits used by Work threads and routines."
           action={
             <Button type="button" size="sm" onClick={() => setDetail("new")}>
               <Plus className="size-3.5" /> Create first profile
@@ -303,100 +244,89 @@ export function ProfilesSection({
 
       {loaded && profiles.length > 0 && (
         <div className="min-w-0 divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-          {profiles.map((profile) => {
-            const hookCount = normalizeLifecycleHooks(profile.hooks_config).length;
-            return (
-              <div
-                key={profile.id}
-                className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center sm:justify-between sm:px-5"
-              >
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setDetail(profile.id)}
-                      className="truncate text-left text-sm font-semibold text-foreground hover:text-primary hover:underline"
-                    >
-                      {profile.label || profile.slug}
-                    </button>
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-                      {profile.slug}
-                    </code>
-                    <Badge variant="outline" className="font-mono text-2xs">
-                      rev {profile.revision}
+          {profiles.map((profile) => (
+            <div
+              key={profile.id}
+              className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-muted/35 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+            >
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDetail(profile.id)}
+                    className="truncate text-left text-sm font-semibold text-foreground hover:text-primary hover:underline"
+                  >
+                    {profile.label || profile.slug}
+                  </button>
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                    {profile.slug}
+                  </code>
+                  <Badge variant="outline" className="font-mono text-2xs">
+                    rev {profile.revision}
+                  </Badge>
+                  {profile.is_default_thread && (
+                    <Badge variant="secondary" className="border-primary/20 bg-primary/10 text-primary">
+                      Default Thread
                     </Badge>
-                    {profile.is_default_thread && (
-                      <Badge variant="secondary" className="border-primary/20 bg-primary/10 text-primary">
-                        Default Thread
-                      </Badge>
-                    )}
-                    {profile.is_default_routine && (
-                      <Badge variant="secondary" className="border-primary/20 bg-primary/10 text-primary">
-                        Default Routine
-                      </Badge>
-                    )}
-                    {profile.available_in_work ? (
-                      <Badge
-                        variant="outline"
-                        className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                      >
-                        Visible in Work
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className="text-muted-foreground">
-                        Hidden from Work
-                      </Badge>
-                    )}
-                  </div>
-
-                  {profile.description && (
-                    <p className="line-clamp-2 text-xs text-muted-foreground">{stripMarkdown(profile.description)}</p>
                   )}
-
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Cpu className="size-3.5 shrink-0" />
-                      <span>Model:</span>
-                      <span className="font-mono text-foreground">{profile.model_route || "default"}</span>
-                    </span>
-                    {profile.subagent_policy?.enabled && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <GitBranch className="size-3.5 shrink-0" />
-                        <span>
-                          Subagents (depth {profile.subagent_policy.max_depth ?? 2}, max{" "}
-                          {profile.subagent_policy.max_concurrent ?? 4})
-                        </span>
-                      </span>
-                    )}
-                    {hookCount > 0 && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Webhook className="size-3.5 shrink-0" />
-                        <span>
-                          {hookCount} {hookCount === 1 ? "MCP hook" : "MCP hooks"}
-                        </span>
-                      </span>
-                    )}
-                  </div>
+                  {profile.is_default_routine && (
+                    <Badge variant="secondary" className="border-primary/20 bg-primary/10 text-primary">
+                      Default Routine
+                    </Badge>
+                  )}
+                  {profile.available_in_work ? (
+                    <Badge
+                      variant="outline"
+                      className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    >
+                      Visible in Work
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="text-muted-foreground">
+                      Hidden from Work
+                    </Badge>
+                  )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button type="button" variant="outline" size="sm" onClick={() => setDetail(profile.id)}>
-                    <Pencil className="size-3.5" /> Edit
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label={`Delete ${profile.label || profile.slug}`}
-                    className="text-destructive hover:text-destructive"
-                    onClick={() => void handleDelete(profile)}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </Button>
+                {profile.description && (
+                  <p className="line-clamp-2 text-xs text-muted-foreground">{stripMarkdown(profile.description)}</p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Cpu className="size-3.5 shrink-0" />
+                    <span>Model:</span>
+                    <span className="font-mono text-foreground">{profile.model_route || "default"}</span>
+                  </span>
+                  {profile.subagent_policy?.enabled && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <GitBranch className="size-3.5 shrink-0" />
+                      <span>
+                        Subagents (depth {profile.subagent_policy.max_depth ?? 2}, max{" "}
+                        {profile.subagent_policy.max_concurrent ?? 4})
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
-            );
-          })}
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button type="button" variant="outline" size="sm" onClick={() => setDetail(profile.id)}>
+                  <Pencil className="size-3.5" /> Edit
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Delete ${profile.label || profile.slug}`}
+                  className="text-destructive hover:text-destructive"
+                  onClick={() => void handleDelete(profile)}
+                >
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </section>
@@ -411,27 +341,6 @@ export function buildProfileUpsertPayload(
   const cleanLabel = draft.label.trim() || cleanSlug;
   if (!cleanSlug) {
     return { error: "Profile slug is required." };
-  }
-  let hooksConfig: { hooks: LifecycleHook[] } | null = null;
-  if (!draft.inherit_org_hooks) {
-    const hooks: LifecycleHook[] = [];
-    for (const h of draft.hooks) {
-      const mcpUrl = h.mcp_url.trim();
-      const toolName = h.tool_name.trim();
-      if (!mcpUrl && !toolName) continue;
-      if (!mcpUrl || !toolName) {
-        return { error: "Every lifecycle hook requires both an MCP URL and a tool name." };
-      }
-      hooks.push({
-        ...(h.original ?? {}),
-        event: h.event,
-        mcp_url: mcpUrl,
-        tool_name: toolName,
-        timeout_ms: clampInt(h.timeout_ms, 4000, 100, 30_000),
-        fail_open: h.fail_open,
-      });
-    }
-    hooksConfig = { hooks };
   }
 
   const httpsAllowlist = parseList(draft.https_allowlist_text);
@@ -449,7 +358,6 @@ export function buildProfileUpsertPayload(
         ...(draft.egress_name.trim() ? { name: draft.egress_name.trim() } : { name: undefined }),
         https_allowlist: httpsAllowlist.length > 0 ? httpsAllowlist : undefined,
       },
-      hooks_config: hooksConfig,
       subagent_policy: {
         ...(existing?.subagent_policy ?? {}),
         enabled: draft.subagents_enabled,
@@ -494,38 +402,6 @@ function ProfileEditor({
     setDraft((prev) => ({ ...prev, [key]: value }));
   };
 
-  const addHook = () => {
-    setDraft((prev) => ({
-      ...prev,
-      inherit_org_hooks: false,
-      hooks: [
-        ...prev.hooks,
-        {
-          key: makeHookKey(),
-          event: "before_turn",
-          mcp_url: "",
-          tool_name: "",
-          timeout_ms: "4000",
-          fail_open: true,
-        },
-      ],
-    }));
-  };
-
-  const updateHook = (key: string, patch: Partial<HookDraft>) => {
-    setDraft((prev) => ({
-      ...prev,
-      hooks: prev.hooks.map((h) => (h.key === key ? { ...h, ...patch } : h)),
-    }));
-  };
-
-  const removeHook = (key: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      hooks: prev.hooks.filter((h) => h.key !== key),
-    }));
-  };
-
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (saving) return;
@@ -563,7 +439,7 @@ function ProfileEditor({
         description={
           existing
             ? `Revision ${existing.revision} · Changes apply to newly spawned actors and subsequent turns.`
-            : "Define a stateless execution profile with a model route, system prompt, subagent policy, and optional MCP hooks."
+            : "Define a stateless execution profile with a model route, system prompt, and subagent policy."
         }
         actions={
           <Button type="button" variant="outline" size="sm" onClick={onBack}>
@@ -770,128 +646,6 @@ function ProfileEditor({
               </Field>
             </fieldset>
           )}
-        </div>
-
-        {/* Swappable MCP Lifecycle Hooks */}
-        <div className="min-w-0 rounded-xl border border-border bg-card">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 text-base font-semibold sm:px-5">
-            <div>
-              <h2>Lifecycle hooks (MCP)</h2>
-              <p className="mt-0.5 text-xs font-normal text-muted-foreground">
-                Invoke any MCP server tool at session or turn boundaries. Guild stamps verified principal headers
-                automatically.
-              </p>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">Inherit organization defaults</span>
-                <SwitchControl
-                  checked={draft.inherit_org_hooks}
-                  disabled={saving}
-                  label="Inherit organization default lifecycle hooks"
-                  onChange={(v) => update("inherit_org_hooks", v)}
-                />
-              </div>
-              {!draft.inherit_org_hooks && (
-                <Button type="button" variant="outline" size="sm" disabled={saving} onClick={addHook}>
-                  <Plus className="size-3.5" /> Add hook
-                </Button>
-              )}
-            </div>
-          </div>
-          <fieldset disabled={saving} className="space-y-3 p-4 sm:p-5">
-            {draft.inherit_org_hooks ? (
-              <p className="rounded-md border border-dashed border-border px-4 py-5 text-center text-xs text-muted-foreground">
-                Inheriting organization default lifecycle hooks. Turn off inheritance to override with profile-specific
-                hooks or disable hooks for this profile.
-              </p>
-            ) : draft.hooks.length === 0 ? (
-              <p className="rounded-md border border-dashed border-border px-4 py-5 text-center text-xs text-muted-foreground">
-                Overriding organization defaults with no hooks — lifecycle hooks are disabled for this profile. Add a
-                hook to connect a memory, audit, or context MCP server.
-              </p>
-            ) : (
-              draft.hooks.map((hook, idx) => (
-                <div key={hook.key} className="space-y-3 rounded-lg border border-border bg-muted/15 p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-muted-foreground">Hook #{idx + 1}</span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-destructive hover:text-destructive"
-                      onClick={() => removeHook(hook.key)}
-                    >
-                      <Trash2 className="size-3.5" /> Remove
-                    </Button>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <Field label="Event">
-                      <Select
-                        value={hook.event}
-                        onValueChange={(val) => updateHook(hook.key, { event: val as HookEvent })}
-                      >
-                        <SelectTrigger className="font-mono text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {HOOK_EVENTS.map((ev) => (
-                            <SelectItem key={ev.value} value={ev.value}>
-                              <span className="font-mono text-xs">{ev.label}</span>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </Field>
-
-                    <Field label="MCP URL">
-                      <Input
-                        type="url"
-                        className="font-mono text-xs"
-                        placeholder="https://memory-mcp.internal/mcp"
-                        value={hook.mcp_url}
-                        onChange={(e) => updateHook(hook.key, { mcp_url: e.currentTarget.value })}
-                      />
-                    </Field>
-
-                    <Field label="Tool name">
-                      <Input
-                        className="font-mono text-xs"
-                        placeholder="recall_context"
-                        value={hook.tool_name}
-                        onChange={(e) => updateHook(hook.key, { tool_name: e.currentTarget.value })}
-                      />
-                    </Field>
-
-                    <Field label="Timeout (ms)">
-                      <div className="flex items-center gap-3">
-                        <Input
-                          type="number"
-                          min={100}
-                          max={30000}
-                          className="font-mono text-xs"
-                          value={hook.timeout_ms}
-                          onChange={(e) => updateHook(hook.key, { timeout_ms: e.currentTarget.value })}
-                        />
-                        <div
-                          className="flex shrink-0 items-center gap-1.5"
-                          title="Ignore hook errors instead of failing turns"
-                        >
-                          <SwitchControl
-                            checked={hook.fail_open}
-                            disabled={saving}
-                            label={`Hook ${idx + 1} fail open`}
-                            onChange={(val) => updateHook(hook.key, { fail_open: val })}
-                          />
-                          <span className="text-xs text-muted-foreground">Fail open</span>
-                        </div>
-                      </div>
-                    </Field>
-                  </div>
-                </div>
-              ))
-            )}
-          </fieldset>
         </div>
 
         {/* Egress & Access (collapsed details) */}

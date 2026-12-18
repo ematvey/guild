@@ -352,71 +352,9 @@ func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post 
 	}, restate.WithName("post-turn-hooks"), restate.WithMaxRetryAttempts(1))
 }
 
-func hookInput(in TurnInput, profileSlug, subagentRole string) agentloop.HookInput {
-	principal := agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "human"}
-	if p := in.Principal; p != nil {
-		kind := p.PrincipalKind
-		if kind == "" {
-			kind = "human"
-		}
-		principal = agentloop.HookPrincipal{UserID: p.UserID, PrincipalKind: kind, Email: p.Email,
-			Role: p.Role, Teams: p.Teams, CanonicalID: p.CanonicalID, Roles: p.OIDCRoles}
-	}
-	if profileSlug == "" {
-		profileSlug = in.ProfileSlug
-	}
-	if subagentRole == "" {
-		subagentRole = in.SubagentRole
-	}
-	return agentloop.HookInput{OrgID: in.OrgID, ThreadID: in.ChatID, TurnID: in.MessageID,
-		ProfileSlug: profileSlug, SubagentRunID: in.SubagentID, Role: subagentRole,
-		UserText: in.Text, Principal: principal}
-}
-
 func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, children *[]childInvocation) (bool, error) {
 	if w.deps.LLM == nil {
 		return false, badRequest("model gateway is unavailable", 503)
-	}
-	if w.deps.Hooks != nil {
-		type recallOutcome struct {
-			Text string
-			Ran  bool
-		}
-		recall, err := restate.Run(ctx, func(rc restate.RunContext) (recallOutcome, error) {
-			events := []agentloop.HookEvent{"before_turn"}
-			if in.StartSession {
-				events = []agentloop.HookEvent{"on_session_start", "before_turn"}
-			}
-			hooks, err := w.deps.loadHooks(rc, in.SubmitRequest)
-			if err != nil {
-				return recallOutcome{}, err
-			}
-			hasHooks := false
-			for _, ev := range events {
-				if len(hooks.HooksForEvent(ev)) > 0 {
-					hasHooks = true
-					break
-				}
-			}
-			if !hasHooks {
-				return recallOutcome{}, nil
-			}
-			if w.deps.Live != nil {
-				_ = w.deps.Live.Publish(rc, agentloop.LiveChunk{
-					ChatID: in.ChatID, TurnID: in.MessageID, Step: 0,
-					Kind: agentloop.LivePhase, Phase: "recalling_memory",
-				})
-			}
-			text, err := w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in, settings.ProfileSlug, settings.SubagentRole), events...)
-			return recallOutcome{Text: text, Ran: true}, err
-		}, restate.WithName("recall-hooks"), restate.WithMaxRetryAttempts(1))
-		if err != nil {
-			return false, err
-		}
-		settings.Sections.RecalledMemory = recall.Text
-		if recall.Ran {
-			w.phase(ctx, in, "working")
-		}
 	}
 	var catalog agentloop.ToolCatalog
 	if w.deps.MCP != nil {
@@ -747,13 +685,6 @@ func waitInteraction[T any](ctx restate.WorkflowContext, future restate.Future, 
 		return zero, badRequest("interaction timed out", 408)
 	}
 	return result()
-}
-
-func (d Deps) loadHooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
-	if store, ok := d.Store.(HookStore); ok {
-		return store.Hooks(ctx, in)
-	}
-	return agentloop.HooksConfig{}, nil
 }
 
 func (d Deps) llm(in SubmitRequest) *agentloop.LLMClient {

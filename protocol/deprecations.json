@@ -30,6 +30,12 @@
       "kind": "property",
       "deprecated_in": "0.7.14",
       "remove_after": "2027-03-15"
+    },
+    {
+      "target": "server->client rest.AdminProfileRow.hooks_config",
+      "kind": "property",
+      "deprecated_in": "0.10.5",
+      "remove_after": "2027-04-01"
     }
   ],
   "cutover": [

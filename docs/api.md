@@ -54,14 +54,6 @@ the Harness and model route. Per-Turn Agent overrides are refused; configure the
 organization's default Thread Profile in Control Center. For retries, send the
 same `user_message_id` and request body.
 
-## Agent memory
-
-Hosted memory recall and retention run through Profile-configured or
-org-inherited MCP lifecycle hooks (`on_session_start`, `before_turn`,
-`after_turn`, `on_subagent_complete`, `on_session_end`). Configure any
-compatible MCP endpoint in Control Center. Guild invokes the hook with the
-verified Org, Profile, and Member principal headers.
-
 ## Routines
 
 Routines are Member-owned recurring cron schedules managed under

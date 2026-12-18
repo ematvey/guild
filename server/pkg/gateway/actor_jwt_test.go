@@ -181,8 +181,8 @@ func TestMigration0164IdempotentAndSchema(t *testing.T) {
 
 	profileID := crypto.UUIDv7()
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO profiles (id, org_id, slug, label, description, harness_id, model_route, system_prompt, mcp_policy, egress_profile, hooks_config, subagent_policy, available_in_work, is_default_thread, is_default_routine, revision)
-		VALUES ($1, $2, 'assistant', 'Assistant', 'Default profile', $3, 'org-fast', 'Be helpful.', '{}'::jsonb, '{}'::jsonb, '[]'::jsonb, '{"enabled":true}'::jsonb, true, true, true, 1)
+		INSERT INTO profiles (id, org_id, slug, label, description, harness_id, model_route, system_prompt, mcp_policy, egress_profile, subagent_policy, available_in_work, is_default_thread, is_default_routine, revision)
+		VALUES ($1, $2, 'assistant', 'Assistant', 'Default profile', $3, 'org-fast', 'Be helpful.', '{}'::jsonb, '{}'::jsonb, '{"enabled":true}'::jsonb, true, true, true, 1)
 	`, profileID, org.orgID, harnessID); err != nil {
 		t.Fatalf("insert profiles: %v", err)
 	}

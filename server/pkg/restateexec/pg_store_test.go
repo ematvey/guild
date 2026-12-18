@@ -106,19 +106,6 @@ func TestPGStoreExistingSchema(t *testing.T) {
 	askIndex := slices.IndexFunc(settings.Tools, func(def agentloop.ToolDef) bool { return def.Name == "ask_user" })
 	require.GreaterOrEqual(t, askIndex, 0)
 	require.JSONEq(t, `{"type":"object","properties":{"questions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"question":{"type":"string","minLength":1},"choices":{"type":"array","items":{"type":"string"}},"multiple":{"type":"boolean"}},"required":["question"]}}},"required":["questions"]}`, string(settings.Tools[askIndex].InputSchema))
-	require.NoError(t, org.NewStore(pool, nil).SetKV(ctx, orgID, runtime.DefaultHooksKVKey,
-		`[{"event":"before_turn","mcp_url":"https://hooks.example.test/mcp","tool_name":"recall"}]`))
-	inherited, err := store.Hooks(ctx, input)
-	require.NoError(t, err)
-	require.Len(t, inherited.Hooks, 1)
-	require.Equal(t, "recall", inherited.Hooks[0].ToolName)
-	_, err = pool.Exec(ctx, `UPDATE profiles SET hooks_config='[]'::jsonb WHERE id=$1`, profile.ID)
-	require.NoError(t, err)
-	disabled, err := store.Hooks(ctx, input)
-	require.NoError(t, err)
-	require.Empty(t, disabled.Hooks)
-	_, err = pool.Exec(ctx, `UPDATE profiles SET hooks_config=NULL WHERE id=$1`, profile.ID)
-	require.NoError(t, err)
 
 	specialist, err := store.Runtime.UpsertProfile(ctx, runtime.ProfileRow{OrgID: orgID, Slug: "specialist",
 		Label: "Specialist", HarnessID: harnesses[0].ID, ModelRoute: "specialist-model", AllowedTeams: []string{"specialist"},
@@ -351,9 +338,6 @@ func TestPGStoreExistingSchema(t *testing.T) {
 		require.Equal(t, "bot", auth.CallerIdentity.Role)
 		require.Equal(t, persisted.OIDCRoles, auth.CallerIdentity.Roles)
 		require.Equal(t, persisted.Teams, auth.CallerIdentity.Teams)
-		hook := hookInput(TurnInput{SubmitRequest: recovered}, "", "")
-		require.Equal(t, persisted.CanonicalID, hook.Principal.CanonicalID)
-		require.Equal(t, persisted.PrincipalKind, hook.Principal.PrincipalKind)
 	})
 	t.Run("hardening fixes", func(t *testing.T) {
 		testPGStoreHardeningFixes(t, pool)
@@ -654,7 +638,7 @@ func testPGStoreHardeningFixes(t *testing.T, pool *pgxpool.Pool) {
 	notifies := drainNotifies()
 	require.NotEmpty(t, notifies["guild_agent_runs"])
 
-	// Settings and HookContext resolve full human PrincipalInfo, ProfileSlug, and SubagentRole (P1 #19).
+	// Settings resolves full human PrincipalInfo, ProfileSlug, and SubagentRole (P1 #19).
 	settings, err := store.Settings(ctx, headlessReq)
 	require.NoError(t, err)
 	require.NotNil(t, settings.Principal)
