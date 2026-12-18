@@ -94,6 +94,30 @@ describe("DesktopNotificationTracker", () => {
     ).toEqual([]);
   });
 
+  it("resets blocked deduplication when an approval resolves so a follow-up request within 10s still alerts", () => {
+    const tracker = new DesktopNotificationTracker(10_000);
+    tracker.onThreadList([{ id: "c1", title: "Deploy", generating: true, unread: false, blocked: false }], 1_000);
+
+    expect(tracker.onApprovalRequested("c1", 2_000)).toEqual([{ kind: "run_blocked", chatId: "c1", title: "Deploy" }]);
+    // User answers the first approval; blocked clears via live frame or chat_row.
+    tracker.onApprovalResolved("c1");
+    expect(
+      tracker.onChatRow({ id: "c1", title: "Deploy", generating: true, unread: false, blocked: false }, 3_000),
+    ).toEqual([]);
+    // Second distinct approval arrives 4 seconds after the first -> must still alert.
+    expect(tracker.onApprovalRequested("c1", 6_000)).toEqual([{ kind: "run_blocked", chatId: "c1", title: "Deploy" }]);
+  });
+
+  it("resets run_finished deduplication when a new turn starts within 10s", () => {
+    const tracker = new DesktopNotificationTracker(10_000);
+    tracker.onThreadList([{ id: "c1", title: "Quick", generating: true, unread: false, blocked: false }], 1_000);
+
+    expect(tracker.onChatStatus("c1", false, 2_000)).toEqual([{ kind: "run_finished", chatId: "c1", title: "Quick" }]);
+    // A second turn starts and finishes 4 seconds later -> must still alert.
+    expect(tracker.onChatStatus("c1", true, 3_000)).toEqual([]);
+    expect(tracker.onChatStatus("c1", false, 6_000)).toEqual([{ kind: "run_finished", chatId: "c1", title: "Quick" }]);
+  });
+
   it("does not notify during a thread sync replay", () => {
     const tracker = new DesktopNotificationTracker(10_000);
     tracker.onThreadList([{ id: "c1", title: "Sync test", generating: true, unread: false, blocked: false }], 1_000);

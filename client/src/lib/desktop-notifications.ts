@@ -454,6 +454,10 @@ export class DesktopNotificationTracker {
     };
   }
 
+  private clearCoalesce(chatId: string, kind: "run_finished" | "run_blocked"): void {
+    this.lastNotifiedAt.delete(`${chatId}:${kind}`);
+  }
+
   private diffRow(
     prev: ChatSnapshot | undefined,
     next: ChatSnapshot,
@@ -461,6 +465,12 @@ export class DesktopNotificationTracker {
     now: number,
   ): DesktopNotificationEvent[] {
     const events: DesktopNotificationEvent[] = [];
+    if (prev?.blocked && !next.blocked) {
+      this.clearCoalesce(chatId, "run_blocked");
+    }
+    if (!prev?.generating && next.generating) {
+      this.clearCoalesce(chatId, "run_finished");
+    }
     if (next.blocked && !prev?.blocked) {
       const ev = this.emit(chatId, "run_blocked", next.title, now);
       if (ev) events.push(ev);
@@ -519,6 +529,9 @@ export class DesktopNotificationTracker {
       blocked: prev?.blocked ?? false,
       lastActivityMs: prev?.lastActivityMs ?? 0,
     });
+    if (!wasGenerating && generating) {
+      this.clearCoalesce(chatId, "run_finished");
+    }
     if (!this.initialized || !wasGenerating || generating) return [];
     const ev = this.emit(chatId, "run_finished", prev?.title, now);
     return ev ? [ev] : [];
@@ -534,6 +547,9 @@ export class DesktopNotificationTracker {
       blocked: prev?.blocked ?? false,
       lastActivityMs: prev?.lastActivityMs ?? 0,
     });
+    if (!wasGenerating && generating) {
+      this.clearCoalesce(chatId, "run_finished");
+    }
     if (!this.initialized || isSyncing || !wasGenerating || generating) return [];
     const ev = this.emit(chatId, "run_finished", prev?.title, now);
     return ev ? [ev] : [];
@@ -555,5 +571,13 @@ export class DesktopNotificationTracker {
     if (!this.initialized) return [];
     const ev = this.emit(chatId, "run_blocked", prev?.title, now);
     return ev ? [ev] : [];
+  }
+
+  onApprovalResolved(chatId: string): void {
+    const prev = this.chats.get(chatId);
+    if (prev) {
+      this.chats.set(chatId, { ...prev, blocked: false });
+    }
+    this.clearCoalesce(chatId, "run_blocked");
   }
 }

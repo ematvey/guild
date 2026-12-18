@@ -263,7 +263,9 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         const open = openChatIdRef.current;
         const rows = live().pushedRows(nextChats);
         applyChatList(rows);
-        notifyDesktop(desktopNotificationsRef.current.onThreadList(rows));
+        // Feed unmasked server rows so routine deliveries to the open chat
+        // still register as unread when the window is unfocused or minimized.
+        notifyDesktop(desktopNotificationsRef.current.onThreadList(nextChats));
         traceEvent("thread.list", {
           chats: rows.length,
           open: open ?? "-",
@@ -274,9 +276,8 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       // One row changed in place: it replaces its own entry, read through
       // the same masks as a whole list.
       onChatRow: (chat) => {
-        const row = live().pushedRows([chat])[0]!;
-        applyChatRow(row);
-        notifyDesktop(desktopNotificationsRef.current.onChatRow(row));
+        applyChatRow(live().pushedRows([chat])[0]!);
+        notifyDesktop(desktopNotificationsRef.current.onChatRow(chat));
       },
       // A chat_status frame moves the spinner and the unread dot of every
       // chat but the open one. The open chat's turn belongs to its sequenced
@@ -333,6 +334,8 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onFrame: (frame) => {
         if (frame.event.type === "approval_requested") {
           notifyDesktop(desktopNotificationsRef.current.onApprovalRequested(frame.chat_id));
+        } else if (frame.event.type === "approval_resolved") {
+          desktopNotificationsRef.current.onApprovalResolved(frame.chat_id);
         }
         if (frame.chat_id === openChatIdRef.current) {
           store.mutate((r) => r.applyFrame(frame.event));
