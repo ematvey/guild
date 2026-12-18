@@ -11,13 +11,13 @@ That covers messages, Turn progress, Run status, the Thread list, the subagent t
 Two kinds of data stay as HTTP reads because they are not live state:
 
 - **Windowed analytics:** Usage token aggregates and Activity over a time range, queried from PostgreSQL with an explicit Refresh control.
-- **Read-only admin directories:** IdP-synced user and team lists read when opened in Control Center.
+- **Read-only admin directories:** IdP-synced user and team lists read when opened in Organization settings.
 
 ## Concepts
 
 | Concept | Definition | Rules it keeps | Why it exists |
 | --- | --- | --- | --- |
-| Member socket | A client's one WebSocket to the server (`/api/v1/ws`; Control Center uses the same path with `surface=control`) | Opened with an HMAC-SHA256 signed single-use connect ticket (30 s TTL, atomically claimed from its issuing replica over Core NATS). At most 128 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
+| Member socket | A client's one WebSocket to the server (`/api/v1/ws`) | Opened with an HMAC-SHA256 signed single-use connect ticket (30 s TTL, atomically claimed from its issuing replica over Core NATS). At most 128 sockets per Member. Pinged every 15 s and closed after 30 s of silence. Session validity is checked continuously and emits `auth_required` on expiry or revocation | One channel for all live state |
 | Frame | One tagged message on a socket | Every tag is declared in `protocol/socket.schema.json` with a fixture. Readers ignore unknown tags and fields | A typed contract across Go, Rust, and TypeScript |
 | Sync | The bracket in which a client asks for one Thread (or Activity view) and receives its authoritative view | `sync_begin` … `sync_done`. Holds back deferred frames until the bracket closes | A first view consistent with what follows it |
 | Shown Thread | The Thread a socket's latest `sync` named | Thread-view frames go only to sockets showing that Thread | A socket gets only what it displays |
@@ -32,7 +32,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list`, `routine_list` |
 | The Member's member sockets | `machine_status`, `member_profile`, `member_connections` (required and available Team Integrations, personal OAuth connection status, and the live unconnected/expired badge count for onboarding and the Connections nav item) |
 | Members who may see the Agent, Profile, App, or Skill | `agent_list`, `profiles`, `skill_catalog`, `app_list` (including each App's per-viewer readiness/missing-connection status); `agent_threads` carries visible Threads and `agent_run` reaches the requesting Member |
-| Admin sockets (Control Center) | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` |
+| Admin sockets (Organization settings) | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin |
 | Sockets subscribed to the Activity list | `activity_list` carries the authorized list backed by PostgreSQL totals; `activity_list_unavailable` reports a query failure for retry |
 | Members who may read a Run in Activity | `activity_run` carries the Run, durable steps, and counts; `activity_run_unavailable` reports an inaccessible or missing Run |

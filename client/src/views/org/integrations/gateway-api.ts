@@ -3,7 +3,7 @@
 // team onboarding policies, tool curation, Effective Member-to-Tool Access Matrix,
 // Audit log, and Hosted LLM Gateway.
 
-import { request } from "../../../client/src/lib/api/request";
+import { request } from "../../../lib/api/request";
 
 export type ToolCeiling = "read" | "write" | "admin";
 export type AudienceMode = "org" | "teams" | "admins";

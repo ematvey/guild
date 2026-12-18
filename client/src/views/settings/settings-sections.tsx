@@ -39,9 +39,7 @@ export function SettingsSectionPane({
     about: <AboutSection />,
   };
   const section = sectionId as keyof typeof content;
-  return (
-    <div className="px-4 py-3 sm:px-5">{Object.hasOwn(content, section) ? content[section] : content.account}</div>
-  );
+  return <div>{Object.hasOwn(content, section) ? content[section] : content.account}</div>;
 }
 
 function AccountSection({

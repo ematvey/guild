@@ -24,9 +24,9 @@ import {
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { relativeTime } from "../../../client/src/lib/relative-time";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { PageHeader } from "../../../components/page-header";
+import { relativeTime } from "../../../lib/relative-time";
+import { Field } from "../../settings/components/field";
 import {
   createOrgAPIKey,
   deleteLLMProvider,

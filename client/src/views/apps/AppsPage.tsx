@@ -255,7 +255,7 @@ function AppHeader({
   };
   const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available && !fn.needs_connection);
   const missingConnections = detail?.missing_connections ?? app.missing_connections ?? [];
-  const work = import.meta.env.MODE !== "control";
+  const work = true;
   const metadata = (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
@@ -650,16 +650,18 @@ export function AppsPage({
     },
   ];
   return (
-    <section className="console-content min-h-0 overflow-y-auto">
-      <PageHeader title="Apps" description="Browse apps published to this workspace." />
-      <DataTable
-        columns={columns}
-        data={apps}
-        search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
-        searchPlaceholder="Search apps"
-        onRowClick={(app) => navigate({ appId: app.id })}
-        empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
-      />
+    <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="work-page-content py-6 sm:py-10">
+        <PageHeader title="Apps" description="Browse apps published to this workspace." />
+        <DataTable
+          columns={columns}
+          data={apps}
+          search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
+          searchPlaceholder="Search apps"
+          onRowClick={(app) => navigate({ appId: app.id })}
+          empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
+        />
+      </div>
     </section>
   );
 }

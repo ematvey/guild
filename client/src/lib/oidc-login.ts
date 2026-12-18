@@ -59,10 +59,11 @@ function createNonce(storage: LoginStorage): string {
   return nonce;
 }
 
-function controlReturnToParam(): string {
-  return import.meta.env.MODE === "control"
-    ? `&return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`
-    : "";
+function returnToParam(): string {
+  if (typeof window === "undefined") return "";
+  const pathname = window.location.pathname;
+  if (!/^\/(?:org|settings|control)(?:\/|$)/.test(pathname)) return "";
+  return `&return_to=${encodeURIComponent(pathname + window.location.search)}`;
 }
 
 export function beginOidcLogin(
@@ -74,7 +75,7 @@ export function beginOidcLogin(
   const nonce = createNonce(storage);
   const path = clientApiPath("/api/v1/auth/oidc/login");
   const promptParam = options?.prompt ? `&prompt=${encodeURIComponent(options.prompt)}` : "";
-  return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${promptParam}${controlReturnToParam()}`;
+  return `${path}?org_id=${encodeURIComponent(org)}&nonce=${nonce}${promptParam}${returnToParam()}`;
 }
 
 export function beginProviderLogin(
@@ -93,7 +94,7 @@ export function beginProviderLogin(
   if (provider.slug) params.push(`provider=${encodeURIComponent(provider.slug)}`);
   params.push(`nonce=${nonce}`);
   if (!isSaml && options?.prompt) params.push(`prompt=${encodeURIComponent(options.prompt)}`);
-  return `${path}?${params.join("&")}${controlReturnToParam()}`;
+  return `${path}?${params.join("&")}${returnToParam()}`;
 }
 
 /** Only a callback for this tab's pending login may replace its session. */

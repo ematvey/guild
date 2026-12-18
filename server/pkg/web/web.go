@@ -46,17 +46,17 @@ const cspHeader = "default-src 'self'; " +
 	"form-action 'self'; " +
 	"frame-ancestors 'none'"
 
-// Handler serves the Work SPA at / and the Control Center SPA at /control.
+// Handler serves the unified Guild SPA at / (including /org/*, /settings/*, and
+// legacy /control/* deep links).
 type Handler struct {
-	workDir    string
-	controlDir string
+	workDir string
 }
 
-// NewHandler creates a SPA static file handler for workDir (/) and controlDir (/control).
-func NewHandler(workDir, controlDir string) *Handler {
+// NewHandler creates a SPA static file handler for workDir (/). The optional
+// second argument is retained for call-site compatibility and ignored.
+func NewHandler(workDir string, _ ...string) *Handler {
 	return &Handler{
-		workDir:    workDir,
-		controlDir: controlDir,
+		workDir: workDir,
 	}
 }
 
@@ -69,16 +69,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqPath := path.Clean("/" + r.URL.Path)
-	isControl := reqPath == "/control" || strings.HasPrefix(reqPath, "/control/")
 	root := h.workDir
 	asset := reqPath
-	if isControl {
-		root = h.controlDir
-		asset = strings.TrimPrefix(reqPath, "/control")
-		if asset == "" {
-			asset = "/"
-		}
-	}
 
 	applySecurityHeaders(w)
 
@@ -100,11 +92,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	if r.Method == http.MethodGet {
-		if isControl {
-			_, _ = w.Write([]byte("Control Center not built — run npm run build:control"))
-		} else {
-			_, _ = w.Write([]byte("Work app not built — run npm --workspace client run build"))
-		}
+		_, _ = w.Write([]byte("Guild web app not built — run npm --workspace client run build"))
 	}
 }
 

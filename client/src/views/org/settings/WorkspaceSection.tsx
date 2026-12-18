@@ -11,9 +11,9 @@ import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { Field } from "../../../client/src/views/settings/components/field";
-import { request } from "../../../client/src/lib/api/request";
+import { PageHeader } from "../../../components/page-header";
+import { Field } from "../../settings/components/field";
+import { request } from "../../../lib/api/request";
 import {
   deleteOrgLogo,
   getOrgSettings,
@@ -21,8 +21,8 @@ import {
   putOrgSettings,
   uploadOrgLogo,
   type OrgSettings,
-} from "../../../client/src/lib/api/settings";
-import { apiUrl } from "../../../client/src/lib/session";
+} from "../../../lib/api/settings";
+import { apiUrl } from "../../../lib/session";
 import { useAdminProfiles } from "../runtime/profiles-store";
 import type { ProfileRow } from "../runtime/runtime-api";
 
@@ -234,7 +234,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           title="Workspace"
           description="Organization branding, default execution profiles, and Work message display policy."
         />
-        <div className="console-panel max-w-3xl p-5">
+        <div className="min-w-0 max-w-3xl rounded-xl border border-border bg-card p-5">
           <SkeletonForm />
         </div>
       </section>
@@ -274,11 +274,14 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
       />
 
       <div className="max-w-3xl space-y-6">
-        <form onSubmit={(e) => void saveBranding(e)} className="console-panel space-y-5 p-5">
+        <form
+          onSubmit={(e) => void saveBranding(e)}
+          className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-5"
+        >
           <div>
             <h2 className="text-base font-semibold">Workspace identity</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Shown in Work and Control Center headers across the organization.
+              Shown across the organization in app headers and menus.
             </p>
           </div>
 
@@ -354,7 +357,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           </div>
         </form>
 
-        <div className="console-panel space-y-4 p-5">
+        <div className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-2 text-base font-semibold">
@@ -388,7 +391,10 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           </div>
         </div>
 
-        <form onSubmit={(e) => void savePolicy(e)} className="console-panel space-y-5 p-5">
+        <form
+          onSubmit={(e) => void savePolicy(e)}
+          className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-5"
+        >
           <div>
             <h2 className="text-base font-semibold">Work content policy</h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -434,7 +440,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
             e.preventDefault();
             void saveApprovalPrompt(approvalPrompt);
           }}
-          className="console-panel space-y-5 p-5"
+          className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-5"
         >
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold">

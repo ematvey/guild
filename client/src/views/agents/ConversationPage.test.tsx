@@ -12,7 +12,7 @@ vi.mock("./agents-api", async (importOriginal) => ({
   ...api,
 }));
 
-import { ConversationPage } from "../../../../controlcenter/src/agents/ActivityPage";
+import { ConversationPage } from "../org/agents/ActivityPage";
 import { applyActivityConversation } from "./agents-store";
 import { agentsRoutePath, parseAgentsRoute, type AgentsRoute } from "./agents-route";
 

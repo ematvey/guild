@@ -2,9 +2,9 @@
 // the agents route.
 import { useCallback } from "react";
 import { AgentsPanel, type Viewer } from "../agents/AgentsPanel";
-import type { AgentsRoute } from "../../../client/src/views/agents/agents-route";
-import { SURFACE_BASE } from "../../../client/src/views/thread/route";
-import type { PushRoute } from "../../../client/src/views/thread/hooks/use-thread-route";
+import type { AgentsRoute } from "../../agents/agents-route";
+import { SURFACE_BASE } from "../../thread/route";
+import type { PushRoute } from "../../thread/hooks/use-thread-route";
 
 export function AgentsPage({
   route,

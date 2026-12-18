@@ -41,10 +41,10 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
-import { PageHeader } from "../../../client/src/components/page-header";
-import { relativeTime } from "../../../client/src/lib/relative-time";
-import { serverUrl } from "../../../client/src/lib/session";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { PageHeader } from "../../../components/page-header";
+import { relativeTime } from "../../../lib/relative-time";
+import { serverUrl } from "../../../lib/session";
+import { Field } from "../../settings/components/field";
 import {
   createAuthProvider,
   createSCIMToken,
@@ -900,11 +900,11 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
           )}
 
           {providers === null ? (
-            <div className="console-panel p-4">
+            <div className="min-w-0 rounded-xl border border-border bg-card p-4">
               <SkeletonRows rows={3} />
             </div>
           ) : providers.length === 0 ? (
-            <div className="console-panel p-6">
+            <div className="min-w-0 rounded-xl border border-border bg-card p-6">
               <EmptyState
                 icon={ShieldCheck}
                 title="No identity providers configured"
@@ -928,7 +928,10 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 const samlMetadataUrl = `${origin}/api/v1/auth/saml/metadata?provider=${encodeURIComponent(provider.slug)}`;
 
                 return (
-                  <article key={provider.id} className="console-panel space-y-3.5 p-4 sm:p-5">
+                  <article
+                    key={provider.id}
+                    className="min-w-0 space-y-3.5 rounded-xl border border-border bg-card p-4 sm:p-5"
+                  >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -1058,7 +1061,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
 
       {activeTab === "scim" && (
         <section role="tabpanel" aria-label="SCIM 2.0 Provisioning" className="max-w-4xl space-y-5">
-          <div className="console-panel space-y-3 p-4 sm:p-5">
+          <div className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-base font-semibold">
@@ -1073,7 +1076,10 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             <CopyableEndpoint label="SCIM Base URL" url={effectiveScimUrl} />
           </div>
 
-          <form onSubmit={(e) => void handleCreateScimToken(e)} className="console-panel space-y-4 p-4 sm:p-5">
+          <form
+            onSubmit={(e) => void handleCreateScimToken(e)}
+            className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5"
+          >
             <div>
               <h2 className="flex items-center gap-2 text-base font-semibold">
                 <KeyRound className="size-4 text-muted-foreground" /> Create SCIM Bearer Token
@@ -1144,7 +1150,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             </div>
           )}
 
-          <div className="console-panel space-y-3 p-4 sm:p-5">
+          <div className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 sm:p-5">
             <div>
               <h2 className="text-base font-semibold">SCIM Bearer Tokens</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">

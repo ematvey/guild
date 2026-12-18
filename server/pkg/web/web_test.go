@@ -62,10 +62,12 @@ func TestWebSPAServingAndFallback(t *testing.T) {
 		t.Fatalf("expected 404 for missing asset, got %d", rec4.Code)
 	}
 
-	// Control Center route serves control index.html.
-	rec5 := httptest.NewRecorder()
-	h.ServeHTTP(rec5, httptest.NewRequest(http.MethodGet, "/control/settings", nil))
-	if rec5.Code != http.StatusOK || rec5.Body.String() != "<html>control</html>" {
-		t.Fatalf("unexpected control SPA response: %d %q", rec5.Code, rec5.Body.String())
+	// Organization settings and legacy /control routes serve the unified SPA index.html.
+	for _, p := range []string{"/org/profiles", "/control/settings"} {
+		rec5 := httptest.NewRecorder()
+		h.ServeHTTP(rec5, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec5.Code != http.StatusOK || rec5.Body.String() != "<html>work</html>" {
+			t.Fatalf("unexpected SPA response for %s: %d %q", p, rec5.Code, rec5.Body.String())
+		}
 	}
 }

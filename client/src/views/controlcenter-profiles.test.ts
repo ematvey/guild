@@ -1,11 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import {
-  buildProfileUpsertPayload,
-  draftFromProfile,
-  emptyDraft,
-} from "../../../controlcenter/src/runtime/ProfilesSection";
-import type { ProfileRow } from "../../../controlcenter/src/runtime/runtime-api";
+import { buildProfileUpsertPayload, draftFromProfile, emptyDraft } from "./org/runtime/ProfilesSection";
+import type { ProfileRow } from "./org/runtime/runtime-api";
 
 describe("Control Center ProfilesSection lifecycle hook preservation", () => {
   it("preserves unedited hook fields (headers, args_template, inject_as_instructions) when saving profile edits", () => {

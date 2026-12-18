@@ -40,15 +40,9 @@
 //                                member's Apps and the open one. See
 //                                apps-route.ts.
 // Back/forward, reloads and deep links all resolve through parseChatRoute.
-import {
-  AGENTS_ACTIVITY,
-  AGENTS_DIRECTORY,
-  agentsRoutePath,
-  parseAgentsRoute,
-  type AgentsRoute,
-} from "../agents/agents-route";
+import { AGENTS_ACTIVITY, agentsRoutePath, parseAgentsRoute, type AgentsRoute } from "../agents/agents-route";
 import { clampSkillsRoute, parseSkillsRoute, skillsRoutePath, type SkillsRoute } from "../skills/skills-route";
-import { canonicalSettings, isControlSection } from "../settings/section-nav";
+import { DEFAULT_ORG_SECTION, canonicalSettings, isOrgSection, isSettingsSection } from "../settings/section-nav";
 import { appsRoutePath, parseAppsRoute, type AppsRoute } from "../apps/apps-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
 
@@ -134,26 +128,55 @@ const decodeSegment = (segment: string): string | null => {
 export const isImeEnter = (e: { keyCode?: number; nativeEvent?: { isComposing?: boolean } }): boolean =>
   e.nativeEvent?.isComposing === true || e.keyCode === 229;
 
+export const ORG_PREFIX = "/org";
 export const CONTROL_PREFIX = "/control";
 
-export function isControlRoute(route: ChatRoute): boolean {
+export function isOrgRoute(route: ChatRoute): boolean {
   const agent = route.agents;
   return (
     (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
     route.skills?.management === true ||
     route.apps?.management === true ||
-    (route.tab === "settings" && isControlSection(route.settingsSection))
+    (route.tab === "settings" && isOrgSection(route.settingsSection))
   );
 }
 
-export function withoutControlPrefix(pathname: string): string {
-  if (pathname === CONTROL_PREFIX || pathname === CONTROL_PREFIX + "/") return "/";
-  return pathname.startsWith(CONTROL_PREFIX + "/") ? pathname.slice(CONTROL_PREFIX.length) : pathname;
+export const isControlRoute = isOrgRoute;
+
+export function isPersonalSettingsRoute(route: ChatRoute): boolean {
+  return (
+    route.tab === "settings" &&
+    !isOrgRoute(route) &&
+    route.skills === null &&
+    route.agents === null &&
+    (route.apps ?? null) === null &&
+    !route.projectsPage &&
+    !route.connectionsPage
+  );
 }
 
+export function hasOrgPrefix(pathname: string): boolean {
+  return (
+    pathname === ORG_PREFIX ||
+    pathname.startsWith(ORG_PREFIX + "/") ||
+    pathname === CONTROL_PREFIX ||
+    pathname.startsWith(CONTROL_PREFIX + "/")
+  );
+}
+
+export function withoutOrgPrefix(pathname: string): string {
+  if (pathname === ORG_PREFIX || pathname === ORG_PREFIX + "/") return "/";
+  if (pathname.startsWith(ORG_PREFIX + "/")) return pathname.slice(ORG_PREFIX.length);
+  if (pathname === CONTROL_PREFIX || pathname === CONTROL_PREFIX + "/") return "/";
+  if (pathname.startsWith(CONTROL_PREFIX + "/")) return pathname.slice(CONTROL_PREFIX.length);
+  return pathname;
+}
+
+export const withoutControlPrefix = withoutOrgPrefix;
+
 const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
-  const control = pathname.startsWith(CONTROL_PREFIX + "/");
-  pathname = withoutControlPrefix(pathname);
+  const orgPrefixed = hasOrgPrefix(pathname);
+  pathname = withoutOrgPrefix(pathname);
   const usage = parseUsageQuery(search);
   const raw = pathname
     .replace(/^\/+|\/+$/g, "")
@@ -179,6 +202,38 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
     };
   }
   const parts = decoded as string[];
+  // Bare /org or /control lands on the default Organization settings section.
+  if (orgPrefixed && parts.length === 0) {
+    return {
+      chatId: null,
+      projectId: null,
+      overlay: null,
+      skills: null,
+      agents: null,
+      tab: "settings",
+      newChat: false,
+      settingsSection: DEFAULT_ORG_SECTION,
+      settingsDetail: null,
+      usage,
+    };
+  }
+  // /org/<section>[/<detail>] (e.g. /org/profiles, /org/integrations/gitlab/overview)
+  if (orgPrefixed && parts[0] !== undefined && isSettingsSection(parts[0]) && isOrgSection(parts[0])) {
+    const section = parts[0];
+    const detail = parts.length > 1 ? parts.slice(1).join("/") : null;
+    return {
+      chatId: null,
+      projectId: null,
+      tab: "settings",
+      overlay: null,
+      skills: null,
+      agents: null,
+      settingsSection: section,
+      settingsDetail: detail,
+      usage,
+      newChat: false,
+    };
+  }
   // Settings → Observability folded into Activity: old deep links (and the
   // period/filter query they carried) land on the Activity page.
   if (parts[0] === "settings" && parts[1] === "observability") {
@@ -216,6 +271,21 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const query = search.replace(/^\?/, "");
   const agents = parseAgentsRoute(query === "" ? pathname : `${pathname}?${query}`);
   if (agents !== null) {
+    // Legacy /org/agents or /control/agents directory redirects to Profiles.
+    if (orgPrefixed && (agents.view === "directory" || (agents.view === "agent" && !agents.personalRoutines))) {
+      return {
+        chatId: null,
+        projectId: null,
+        overlay: null,
+        skills: null,
+        agents: null,
+        tab: "settings",
+        newChat: false,
+        settingsSection: DEFAULT_ORG_SECTION,
+        settingsDetail: null,
+        usage,
+      };
+    }
     return {
       chatId: null,
       projectId: null,
@@ -293,7 +363,7 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       overlay: null,
       skills: null,
       agents: null,
-      apps: control ? { ...apps, management: true } : apps,
+      apps: orgPrefixed ? { ...apps, management: true } : apps,
       tab: "chats",
       newChat: false,
       settingsSection: null,
@@ -307,7 +377,7 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
     // preselects it. Everything after the section is the sub-page id; each
     // segment was encoded separately, so a model id like "a/b" round-trips
     // as one part.
-    const section = parts.length > 1 ? parts[1] : null;
+    const section = parts.length > 1 ? parts[1] : orgPrefixed ? DEFAULT_ORG_SECTION : null;
     // Segments arrive decoded once (each was encoded separately), so a model
     // id containing a literal "%" round-trips; a second decode would throw.
     const setup = section === "machine" && parts.length === 3 && parts[2] === "device";
@@ -329,7 +399,8 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
   // any thread/project prefix, so the skills page replaces the chat.
   if (parts[0] === "skills") {
     const skills = parseSkillsRoute(parts.slice(1), search);
-    const management = skills.view !== "machine" && (control || skills.editor !== null || skills.view === "activity");
+    const management =
+      skills.view !== "machine" && (orgPrefixed || skills.editor !== null || skills.view === "activity");
     return {
       chatId: null,
       projectId: null,
@@ -341,6 +412,21 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       settingsDetail: null,
       usage,
       newChat: false,
+    };
+  }
+  // Unknown path under /org/* or /control/* lands on default Organization settings.
+  if (orgPrefixed) {
+    return {
+      chatId: null,
+      projectId: null,
+      overlay: null,
+      skills: null,
+      agents: null,
+      tab: "settings",
+      newChat: false,
+      settingsSection: DEFAULT_ORG_SECTION,
+      settingsDetail: null,
+      usage,
     };
   }
   const preview = parsePreview(search);
@@ -673,13 +759,17 @@ export const chatRoutePath = (
     // chat-independent anyway.
     return `${tab === "settings" ? "/chats" : base}/device`;
   }
-  // The Settings tab owns /settings; a deep-linked section/detail rides in
-  // the path (tab picks navigate to bare /settings and keep the pane-state
-  // section instead).
-  if (tab === "settings")
-    return `/settings${settingsSection !== null ? `/${encodeURIComponent(settingsSection)}` : ""}${
-      settingsDetail !== null ? `/${settingsDetail.split("/").map(encodeURIComponent).join("/")}` : ""
-    }${settingsSection === "usage" ? usageQueryString(usage) : ""}`;
+  // The Settings tab owns /settings (personal) and /org (organization); a
+  // deep-linked section/detail rides in the path.
+  if (tab === "settings") {
+    const encodedDetail =
+      settingsDetail !== null ? `/${settingsDetail.split("/").map(encodeURIComponent).join("/")}` : "";
+    const query = settingsSection === "usage" ? usageQueryString(usage) : "";
+    if (isOrgSection(settingsSection)) {
+      return `/${encodeURIComponent(settingsSection!)}${encodedDetail}${query}`;
+    }
+    return `/settings${settingsSection !== null ? `/${encodeURIComponent(settingsSection)}` : ""}${encodedDetail}${query}`;
+  }
   return base || "/";
 };
 
@@ -708,15 +798,35 @@ export interface RouteContext {
 export function canonicalRoute(route: ChatRoute, ctx: RouteContext): RoutePatch | null {
   if (route.invalid) return {};
   const a = route.agents;
-  if (a !== null && ctx.role !== "admin") {
-    if (a.view === "activity" || a.view === "run" || a.view === "trace" || a.view === "chat") {
-      return { agents: AGENTS_DIRECTORY };
-    }
-    if (a.view === "agent" && a.tab === "activity") {
-      return { agents: { view: "agent", agentId: a.agentId, tab: "overview" } };
+  if (a !== null) {
+    const isPersonalRoutines = a.view === "agent" && a.personalRoutines === true;
+    if (!isPersonalRoutines) {
+      if (ctx.role !== "admin") {
+        return { ...CHAT_ROOT, agents: null };
+      }
+      if (a.view === "directory" || a.view === "agent") {
+        return {
+          ...CHAT_ROOT,
+          agents: null,
+          tab: "settings",
+          settingsSection: DEFAULT_ORG_SECTION,
+          settingsDetail: null,
+        };
+      }
     }
   }
   if (route.apps?.management && ctx.role !== "admin") return { apps: { appId: route.apps.appId } };
+  if (route.skills?.management && ctx.role !== "admin") {
+    return {
+      skills: {
+        view: route.skills.view === "activity" ? "catalog" : route.skills.view,
+        slug: route.skills.slug,
+        editor: null,
+        ...(route.skills.catalog ? { catalog: route.skills.catalog } : {}),
+        ...(route.skills.file ? { file: route.skills.file } : {}),
+      },
+    };
+  }
   if (
     route.tab === "settings" &&
     route.overlay === null &&

@@ -83,9 +83,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/usage/series", h.requireUser(http.HandlerFunc(h.handleUsageSeries)))
 	mux.Handle("GET /api/v1/me/usage", h.requireUser(http.HandlerFunc(h.handleMyUsageSummary)))
 
-	// Activity Conversations
+	// Activity Conversations & Runs
 	mux.Handle("GET /api/v1/activity/conversations", h.requireUser(http.HandlerFunc(h.handleListConversations)))
 	mux.Handle("GET /api/v1/activity/conversations/{id}", h.requireUser(http.HandlerFunc(h.handleGetConversation)))
+	mux.Handle("GET /api/v1/activity/runs/{id}", h.requireUser(http.HandlerFunc(h.handleGetRun)))
 
 	// Runs & Activity feed
 	mux.Handle("GET /api/v1/runs", h.requireUser(http.HandlerFunc(h.handleListRuns)))

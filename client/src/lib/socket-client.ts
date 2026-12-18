@@ -122,7 +122,7 @@ export interface SocketHandlers {
 
 /** Optional server frames this client applies: one changed chat-list row
  *  instead of the whole list. */
-export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "" : `chat_row,${HOSTED_MODEL_FEATURE}`;
+export const SOCKET_FEATURES = `chat_row,${HOSTED_MODEL_FEATURE}`;
 
 /** Converts the current HTTP origin into the WebSocket origin. */
 

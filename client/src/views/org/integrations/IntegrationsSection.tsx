@@ -31,7 +31,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { serverUrl } from "../../../lib/session";
+import { Field } from "../../settings/components/field";
 import { AccessTesterTab } from "./AccessTesterTab";
 import { AllowedTeamsEditor, CapabilityBadge, ConnectionsTab, CopyableCode, parseTeamsInput } from "./ConnectionsTab";
 import { useAdminIntegrations } from "./integrations-store";
@@ -1199,7 +1200,7 @@ function CreateIntegrationForm({
   const [saving, setSaving] = useState(false);
 
   const cleanSlug = slug.trim().toLowerCase();
-  const callbackUrl = `${window.location.origin}/oauth/mcp/callback`;
+  const callbackUrl = `${serverUrl().replace(/\/$/, "")}/oauth/mcp/callback`;
   const availableModeOptions = INSTALL_MEMBER_AUTH_OPTIONS.filter((opt) => supportedModes.includes(opt.id));
 
   const toggleReqTeam = (teamName: string, checked: boolean) => {

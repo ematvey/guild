@@ -210,11 +210,25 @@ function SectionHeading({ label, count }: { label: string; count?: number }) {
 }
 
 /** The slim breadcrumb bar shared by every detail state. */
-function DetailHeader({ slug, onBack, actions }: { slug: string; onBack: () => void; actions?: ReactNode }) {
-  if (import.meta.env.MODE !== "control") {
-    return <PageHeader variant="work" title={slug} back={{ label: "Customize", onClick: onBack }} actions={actions} />;
-  }
-  return <PageHeader variant="bar" title={slug} back={{ label: "Skills", onClick: onBack }} actions={actions} />;
+function DetailHeader({
+  slug,
+  management,
+  onBack,
+  actions,
+}: {
+  slug: string;
+  management: boolean;
+  onBack: () => void;
+  actions?: ReactNode;
+}) {
+  return (
+    <PageHeader
+      variant="work"
+      title={slug}
+      back={{ label: management ? "Skills" : "Customize", onClick: onBack }}
+      actions={actions}
+    />
+  );
 }
 
 export interface SkillDetailProps {
@@ -329,7 +343,7 @@ export function SkillDetail({
   if (loadState === "missing" || loadState === "unreachable") {
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col">
-        <DetailHeader slug={slug} onBack={onBack} />
+        <DetailHeader slug={slug} management={management} onBack={onBack} />
         <div className="px-5 pb-3">
           <p className="text-sm text-muted-foreground">
             {loadState === "missing"
@@ -354,7 +368,7 @@ export function SkillDetail({
   if (detail === null) {
     return (
       <div className="flex min-h-0 w-full flex-1 flex-col">
-        <DetailHeader slug={slug} onBack={onBack} />
+        <DetailHeader slug={slug} management={management} onBack={onBack} />
         <div className={management ? "mx-auto w-full max-w-[56rem] px-5 pt-4 pb-3" : "work-page-content pb-3"}>
           <Skeleton className="mb-2 h-6 w-2/3 rounded-lg" />
           <Skeleton className="mb-2 h-4 w-full rounded-md" />
@@ -364,13 +378,9 @@ export function SkillDetail({
     );
   }
 
-  const control = import.meta.env.MODE === "control";
   const actions = detailActions(detail, me);
   const managementActions = new Set(["Edit", "Fork", "Unpublish", "Allow anyone to edit", "Restrict editing"]);
-  const visibleActions =
-    import.meta.env.MODE === "control" && management
-      ? actions
-      : actions.filter((label) => !managementActions.has(label));
+  const visibleActions = management ? actions : actions.filter((label) => !managementActions.has(label));
   const forkDraft = forkPayload(detail, forkSlug.trim());
   const files = source === null ? null : bundleFilePaths(source);
   const currentPath = files?.includes(selectedFile) ? selectedFile : "SKILL.md";
@@ -473,7 +483,7 @@ export function SkillDetail({
           >
             {label}
           </Button>
-        ) : import.meta.env.MODE !== "control" ? null : label === "Edit" ? (
+        ) : !management ? null : label === "Edit" ? (
           <Button
             key={label}
             variant="outline"
@@ -540,20 +550,17 @@ export function SkillDetail({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {management && <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />}
-      <div
-        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${management ? "" : "bg-muted/25"}`}
-        data-scrollable
-      >
-        {!management && (
-          <DetailHeader slug={detail.slug} onBack={onBack} actions={control ? actionButtons : undefined} />
-        )}
-        <div className={management ? "console-content" : "work-page-content pt-2 pb-12"}>
-          <section
-            className={management ? "console-panel p-4 sm:p-5" : "rounded-xl border border-border bg-card p-4 sm:p-6"}
-          >
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background" data-scrollable>
+        <DetailHeader
+          slug={detail.slug}
+          management={management}
+          onBack={onBack}
+          actions={management ? actionButtons : undefined}
+        />
+        <div className="work-page-content pt-2 pb-12">
+          <section className="rounded-xl border border-border bg-card p-4 sm:p-6">
             <div className="flex flex-wrap items-center gap-2.5">
-              {!control && <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>}
+              {!management && <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>}
               {detail.maintainer_gated && (
                 <Badge variant="secondary" className="gap-1">
                   <Lock className="size-3" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
@@ -594,7 +601,7 @@ export function SkillDetail({
               </p>
             )}
 
-            {!control && (
+            {!management && (
               <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Skill actions">
                 {actionButtons}
               </div>
@@ -744,7 +751,7 @@ export function SkillDetail({
             </div>
           </div>
 
-          {import.meta.env.MODE === "control" && forkOpen && (
+          {management && forkOpen && (
             <div className="mt-3.5 rounded-lg border border-border bg-card p-2.5">
               <p className="mb-1.5 text-sm text-muted-foreground">
                 Fork {detail.slug}

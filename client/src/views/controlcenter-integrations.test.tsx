@@ -3,11 +3,8 @@ import { parseServerFrame } from "@guild/wire/parse";
 import type { AdminIntegrationRow } from "@guild/wire/rest";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IntegrationsSection } from "../../../controlcenter/src/integrations/IntegrationsSection";
-import {
-  applyAdminIntegrations,
-  resetAdminIntegrations,
-} from "../../../controlcenter/src/integrations/integrations-store";
+import { IntegrationsSection } from "./org/integrations/IntegrationsSection";
+import { applyAdminIntegrations, resetAdminIntegrations } from "./org/integrations/integrations-store";
 import { routeMessage } from "../lib/socket-client";
 
 const sampleAdminIntegration = (overrides: Partial<AdminIntegrationRow> = {}): AdminIntegrationRow => ({

@@ -37,7 +37,7 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
-import { getAssistantToolCatalog, setAssistantTools, type inspectAssistant } from "../../client/src/lib/api/settings";
+import { getAssistantToolCatalog, setAssistantTools, type inspectAssistant } from "../../lib/api/settings";
 
 type Agent = Awaited<ReturnType<typeof inspectAssistant>>;
 const GUILD_TOOLS = "guild:tools";
@@ -284,7 +284,7 @@ export function AssistantTools({
         </div>
       )}
 
-      <div className="console-panel overflow-hidden">
+      <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-card">
         {/* Compact mobile/tablet source switcher (< lg) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-3 lg:hidden">
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -909,7 +909,7 @@ function ServerTools({
 
       {/* Save footer */}
       {(editable || error) && (
-        <div className="console-panel-footer bg-card">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-card px-4 py-3 sm:px-5">
           {error ? (
             <p role="alert" className="mr-auto text-sm text-destructive">
               {error}

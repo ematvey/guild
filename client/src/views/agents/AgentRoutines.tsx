@@ -356,28 +356,25 @@ function RoutineList({
     }
   };
 
-  const work = import.meta.env.MODE !== "control";
   const create = canManage && (
     <Button
-      variant={work ? "ghost" : "default"}
-      size={work ? "icon" : "sm"}
+      variant="ghost"
+      size="icon"
       aria-label="New scheduled task"
-      title={work ? "New scheduled task" : undefined}
+      title="New scheduled task"
       onClick={() => void start()}
       disabled={starting}
     >
       {starting ? <Loader2 className="animate-spin" /> : <Plus />}
-      {!work && "New scheduled task"}
     </Button>
   );
 
   return (
     <>
-      {work && <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />}
-      <div className={work ? "work-page-content space-y-4 pb-8" : "space-y-4"}>
+      <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />
+      <div className="work-page-content space-y-4 pb-8">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">Create or change scheduled tasks in chat.</p>
-          {!work && create}
         </div>
         {error !== null && <ErrorState title="Could not open a chat for this scheduled task" message={error} />}
         {loadError !== null && (
@@ -604,20 +601,17 @@ function RoutineDetail({
     }
   };
 
-  const work = import.meta.env.MODE !== "control";
   const destinations = {
     label: "Scheduled tasks",
     onClick: () => onNavigate({ view: "agent", agentId, tab: "routines" }),
   } as const;
-  const header = (
-    <PageHeader variant={work ? "work" : "bar"} title={routine?.name ?? destinations.label} back={destinations} />
-  );
+  const header = <PageHeader variant="work" title={routine?.name ?? destinations.label} back={destinations} />;
 
   if (error !== null || routine === null) {
     return (
       <>
         {header}
-        <div className={work ? "work-page-content pt-3" : "pt-3"}>
+        <div className="work-page-content pt-3">
           {error !== null ? (
             <ErrorState message={error} onRetry={loadError !== null ? retry : undefined} />
           ) : (
@@ -677,7 +671,7 @@ function RoutineDetail({
   return (
     <>
       {header}
-      <div className={work ? "work-page-content space-y-6 pb-8 pt-3" : "space-y-6 py-3"}>
+      <div className="work-page-content space-y-6 pb-8 pt-3">
         {autoPaused && (
           <div
             role="alert"
@@ -828,11 +822,7 @@ function RoutineDetail({
                       type="button"
                       className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
                       onClick={() =>
-                        onNavigate(
-                          work
-                            ? { view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id }
-                            : { view: "run", runId: run.id },
-                        )
+                        onNavigate({ view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id })
                       }
                     >
                       <span className="min-w-0 flex-1">

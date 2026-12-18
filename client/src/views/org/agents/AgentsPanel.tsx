@@ -1,5 +1,5 @@
 import { ActivityPage, ConversationPage, ActivityRunLink } from "./ActivityPage";
-import type { AgentsRoute } from "../../../client/src/views/agents/agents-route";
+import type { AgentsRoute } from "../../agents/agents-route";
 
 export interface Viewer {
   id?: string;

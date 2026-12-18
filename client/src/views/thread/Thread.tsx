@@ -3,13 +3,11 @@
 // composer and socket state, so the sidebar and the chat never share state.
 import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
+import { ShieldAlert } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
-import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
-import { SettingsPanel } from "../sidebar/settings-panel";
-import { HAS_SHELL, apiUrl, serverUrl } from "../../lib/session";
+import { HAS_SHELL, apiUrl } from "../../lib/session";
 import { listenDesktopNotificationClick } from "../../lib/desktop-notifications";
-import { openExternal } from "../../lib/open-external";
 import { useMemberProfile } from "../../lib/profile-store";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import type { PickedProject } from "../projects/projects";
@@ -20,6 +18,10 @@ import { APPS_HOME } from "../apps/apps-route";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
 import { OnboardingConnectionsDialog } from "../connections/OnboardingConnectionsDialog";
 import { AgentRoutinesPage } from "../agents/AgentRoutines";
+import { AgentsPage } from "../org/surfaces/agents-page";
+import { OrgSettings } from "../org/OrgSettings";
+import { DEFAULT_ORG_SECTION, isOrgSection } from "../settings/section-nav";
+import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { AppsSurface } from "./surfaces/apps-page";
 import { RoutePage } from "./surfaces/route-page";
 import { SettingsPage } from "./surfaces/settings-page";
@@ -29,8 +31,8 @@ import { ThreadSidebar } from "./surfaces/ThreadSidebar";
 import { ChatPanel, type ChatBridge } from "./ChatPanel";
 import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
 import { tabPaneLayout } from "./status";
-import { CHAT_ROOT, SURFACE_BASE, isControlRoute, type ChatRoute } from "./route";
-import { routePath, useThreadRoute } from "./hooks/use-thread-route";
+import { CHAT_ROOT, SURFACE_BASE, isOrgRoute, isPersonalSettingsRoute, type ChatRoute } from "./route";
+import { useThreadRoute } from "./hooks/use-thread-route";
 import { useMobileGestures } from "./hooks/use-mobile-gestures";
 
 type ThreadProps = {
@@ -101,12 +103,14 @@ function ThreadView(props: ThreadProps) {
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const openDrawer = useCallback(() => setOpen(true), []);
-  const openDrawerFromContent = isMobile && !OVERLAY_TITLE_BAR ? openDrawer : undefined;
   useMobileGestures({ isMobile, shell, onEdgeSwipe: openDrawer });
   const sidebarState = useSidebar();
   const chatBridgeRef = useRef<ChatBridge | null>(null);
 
-  const controlRoute = isControlRoute(route);
+  const orgRoute = isOrgRoute(route);
+  const personalSettingsRoute = isPersonalSettingsRoute(route);
+  const inSettingsMode = personalSettingsRoute || (orgRoute && role === "admin");
+  const openDrawerFromContent = isMobile && (inSettingsMode || !OVERLAY_TITLE_BAR) ? openDrawer : undefined;
   const paneLayout = tabPaneLayout(route, isMobile);
   const settingsSection = route.settingsSection;
   const projectsDestination =
@@ -115,10 +119,10 @@ function ThreadView(props: ThreadProps) {
   const railTab: RailTab = route.skills ? "skills" : route.apps ? "apps" : route.tab;
   const lastChat = useRef<{ chatId: string | null; projectId: string | null }>({ chatId: null, projectId: null });
   useEffect(() => {
-    if (paneLayout.mainPane === "chat" && !projectsDestination && route.overlay === null) {
+    if (paneLayout.mainPane === "chat" && !projectsDestination && !route.connectionsPage && route.overlay === null) {
       lastChat.current = { chatId: route.chatId, projectId: route.projectId };
     }
-  }, [paneLayout.mainPane, projectsDestination, route.chatId, route.projectId, route.overlay]);
+  }, [paneLayout.mainPane, projectsDestination, route.connectionsPage, route.chatId, route.projectId, route.overlay]);
 
   const switchTab = useCallback(
     (tab: RailTab) => {
@@ -177,11 +181,38 @@ function ThreadView(props: ThreadProps) {
   );
   const openSettingsSection = useCallback(
     (id: string) => {
-      pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: id, settingsDetail: null });
+      sidebarState.setCollapsed(false);
+      pushRoute({ ...CHAT_ROOT, tab: "settings", agents: null, settingsSection: id, settingsDetail: null });
       if (isMobile) setOpen(false);
     },
-    [pushRoute, isMobile],
+    [pushRoute, isMobile, sidebarState.setCollapsed],
   );
+  const openOrgSettings = useCallback(() => {
+    sidebarState.setCollapsed(false);
+    pushRoute({
+      ...CHAT_ROOT,
+      tab: "settings",
+      agents: null,
+      settingsSection: DEFAULT_ORG_SECTION,
+      settingsDetail: null,
+    });
+    if (isMobile) setOpen(false);
+  }, [pushRoute, isMobile, sidebarState.setCollapsed]);
+  const backToApp = useCallback(() => {
+    pushRoute({
+      ...CHAT_ROOT,
+      ...lastChat.current,
+      tab: "chats",
+      agents: null,
+      settingsSection: null,
+      settingsDetail: null,
+    });
+    sidebarState.setCollapsed(false);
+    if (isMobile) setOpen(false);
+  }, [pushRoute, isMobile, sidebarState.setCollapsed]);
+  const refreshConversation = useCallback(() => {
+    chatBridgeRef.current?.resync();
+  }, []);
   const selectHistoryFilter = useCallback(
     (historyFilter: ChatRoute["historyFilter"] | null) => pushRoute({ historyFilter }),
     [pushRoute],
@@ -252,7 +283,7 @@ function ThreadView(props: ThreadProps) {
       if (e.code === "KeyB" && !e.altKey) {
         e.preventDefault();
         if (isMobile) setOpen((value) => !value);
-        else sidebarState.toggleCollapsed();
+        else if (!inSettingsMode) sidebarState.toggleCollapsed();
       } else if (e.code === "KeyN" && (HAS_SHELL ? true : e.altKey)) {
         e.preventDefault();
         newChatRef.current();
@@ -260,28 +291,77 @@ function ThreadView(props: ThreadProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isMobile, sidebarState.toggleCollapsed]);
+  }, [isMobile, inSettingsMode, sidebarState.toggleCollapsed]);
 
   const openCreationChat = useCallback((request: string) => {
     chatBridgeRef.current?.openCreationChat(request);
   }, []);
 
-  const routePage = controlRoute ? (
-    <RoutePage onOpenDrawer={openDrawerFromContent}>
-      <div className="m-auto flex flex-col items-center gap-4 p-4 text-center">
-        {role === "admin" ? (
-          <Button onClick={() => openExternal(serverUrl() + routePath(route), { link: true })}>
-            Open Guild Control Center
+  const viewer = { id: pushed?.id, email, displayName: displayName ?? undefined, role };
+  const isActivityRoute = route.agents !== null && ["activity", "run", "trace", "chat"].includes(route.agents.view);
+  const settingsTitle =
+    SETTINGS_SECTIONS.find((section) => section.id === settingsSection)?.label ??
+    (settingsSection === "profiles"
+      ? "Profiles"
+      : settingsSection === "integrations"
+        ? "Integrations"
+        : settingsSection === "llm-gateway"
+          ? "Models & LLM"
+          : "Settings");
+
+  const routePage = orgRoute ? (
+    role !== "admin" ? (
+      <RoutePage title="Organization settings" onOpenDrawer={openDrawerFromContent}>
+        <div className="m-auto flex max-w-md flex-col items-center gap-4 p-6 text-center">
+          <div className="flex size-11 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+            <ShieldAlert className="size-5" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-semibold">Admin access required</h1>
+            <p className="text-sm text-muted-foreground">
+              Organization settings are restricted to Guild administrators.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={backToApp}>
+            Back to app
           </Button>
-        ) : (
-          <p className="max-w-sm text-sm text-muted-foreground">
-            Guild Control Center is restricted to Guild administrators.
-          </p>
-        )}
-        <Button variant="ghost" onClick={() => switchTab("chats")}>
-          Back to chats
-        </Button>
-      </div>
+        </div>
+      </RoutePage>
+    ) : route.agents && isActivityRoute ? (
+      <RoutePage title="Activity" onOpenDrawer={openDrawerFromContent}>
+        <AgentsPage
+          route={route.agents}
+          viewer={viewer}
+          pushRoute={pushRoute}
+          onOpenChat={openChat}
+          onRefreshConversation={refreshConversation}
+        />
+      </RoutePage>
+    ) : route.skills?.management ? (
+      <RoutePage title="Skills" onOpenDrawer={openDrawerFromContent}>
+        <SkillsPage route={route.skills} me={viewer} pushRoute={pushRoute} />
+      </RoutePage>
+    ) : route.apps?.management ? (
+      <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
+        <AppsSurface route={route.apps} pushRoute={pushRoute} onOpenChat={openChat} />
+      </RoutePage>
+    ) : route.tab === "settings" && isOrgSection(route.settingsSection) ? (
+      <RoutePage title={settingsTitle} onOpenDrawer={openDrawerFromContent}>
+        <OrgSettings route={route} pushRoute={pushRoute} />
+      </RoutePage>
+    ) : null
+  ) : personalSettingsRoute && settingsSection !== null ? (
+    <RoutePage title={settingsTitle} onOpenDrawer={openDrawerFromContent}>
+      <SettingsPage
+        section={settingsSection}
+        email={email}
+        displayName={displayName}
+        avatarUrl={avatarUrl}
+        role={role}
+        detail={route.settingsDetail}
+        onDetailChange={(settingsDetail) => pushRoute({ settingsDetail })}
+        onSetupDevice={() => pushRoute({ overlay: { kind: "device" } })}
+      />
     </RoutePage>
   ) : route.connectionsPage ? (
     <RoutePage title="Connections" onOpenDrawer={openDrawerFromContent}>
@@ -358,7 +438,7 @@ function ThreadView(props: ThreadProps) {
       data-shell
       className="guild-sidebar-theme fixed inset-0 flex flex-col bg-background text-foreground"
     >
-      {(!isMobile || OVERLAY_TITLE_BAR) && (
+      {!inSettingsMode && (!isMobile || OVERLAY_TITLE_BAR) && (
         <header {...titleBarDragDeep} className="relative shrink-0">
           {!isMobile && (
             <div
@@ -399,6 +479,8 @@ function ThreadView(props: ThreadProps) {
           onNewProject={openCreateProject}
           onTabChange={isMobile ? mobileSwitchTab : switchTab}
           onOpenSettings={openSettingsSection}
+          onOpenOrgSettings={role === "admin" ? openOrgSettings : undefined}
+          onBackToApp={backToApp}
           onOpenConnections={openConnections}
           email={email}
           displayName={displayName}
@@ -410,10 +492,12 @@ function ThreadView(props: ThreadProps) {
         />
         <ChatPanel
           email={email}
+          role={role}
           onSignOut={onSignOut}
           route={route}
           pushRoute={pushRoute}
           routePage={routePage}
+          hasTopHeader={!inSettingsMode}
           sidebarCollapsed={sidebarState.collapsed}
           isMobile={isMobile}
           openDrawerFromContent={openDrawerFromContent}
@@ -429,38 +513,6 @@ function ThreadView(props: ThreadProps) {
         />
       </div>
 
-      <Dialog
-        open={route.tab === "settings" && !controlRoute && settingsSection !== null}
-        onOpenChange={(open) => {
-          if (!open && route.overlay === null) switchTab("chats");
-        }}
-      >
-        <DialogContent
-          className="guild-sidebar-theme flex h-[calc(100dvh_-_clamp(2rem,min(14dvh,8vw),16rem))] w-[calc(100%_-_clamp(2rem,calc(18vw_-_2.5rem),28rem))] max-w-none flex-col gap-0 overflow-hidden p-0"
-          aria-describedby={undefined}
-        >
-          <DialogTitle className="border-b border-border px-5 py-3 text-base">
-            {settingsSection === "machine" ? "Devices" : "Settings"}
-          </DialogTitle>
-          <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-            <div className="max-h-[30dvh] shrink-0 overflow-y-auto border-b border-border sm:max-h-none sm:w-44 sm:border-b-0 sm:border-r">
-              <SettingsPanel activeSection={settingsSection} onSelectSection={openSettingsSection} />
-            </div>
-            {settingsSection !== null && (
-              <SettingsPage
-                section={settingsSection}
-                email={email}
-                displayName={displayName}
-                avatarUrl={avatarUrl}
-                role={role}
-                detail={route.settingsDetail}
-                onDetailChange={(settingsDetail) => pushRoute({ settingsDetail })}
-                onSetupDevice={() => pushRoute({ overlay: { kind: "device" } })}
-              />
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
       <OnboardingConnectionsDialog
         accountKey={email}
         onOpenConnections={openConnections}
@@ -470,7 +522,8 @@ function ThreadView(props: ThreadProps) {
           !onboarded ||
           createProjectOpen ||
           route.searchOpen === true ||
-          route.settingsSection !== null
+          route.settingsSection !== null ||
+          orgRoute
         }
       />
     </div>

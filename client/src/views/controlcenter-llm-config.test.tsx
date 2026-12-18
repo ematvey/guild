@@ -3,8 +3,8 @@ import { parseServerFrame } from "@guild/wire/parse";
 import type { AdminLLMModelRouteRow, AdminLLMProviderRow } from "@guild/wire/rest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LLMGatewaySection } from "../../../controlcenter/src/integrations/LLMGatewaySection";
-import { applyAdminLLMConfig, resetAdminLLMConfig } from "../../../controlcenter/src/integrations/llm-config-store";
+import { LLMGatewaySection } from "./org/integrations/LLMGatewaySection";
+import { applyAdminLLMConfig, resetAdminLLMConfig } from "./org/integrations/llm-config-store";
 import { routeMessage } from "../lib/socket-client";
 
 const sampleProvider = (overrides: Partial<AdminLLMProviderRow> = {}): AdminLLMProviderRow => ({

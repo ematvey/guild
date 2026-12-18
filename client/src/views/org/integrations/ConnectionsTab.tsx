@@ -18,7 +18,8 @@ import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
-import { Field } from "../../../client/src/views/settings/components/field";
+import { serverUrl } from "../../../lib/session";
+import { Field } from "../../settings/components/field";
 import {
   deleteSharedConnection,
   getDefaultMemberAuthMethod,
@@ -763,7 +764,7 @@ export function ConnectionsTab({
   }, [row, memberDirty]);
 
   const sharedConnections = row.shared_connections ?? [];
-  const callbackUrl = `${window.location.origin}/oauth/mcp/callback`;
+  const callbackUrl = `${serverUrl().replace(/\/$/, "")}/oauth/mcp/callback`;
   const hasStoredClientSecret = Boolean(ma?.secret_keys?.includes("oauth_client_secret"));
 
   const saveBase = async () => {

@@ -406,7 +406,7 @@ codex --model "${exampleModel}"`,
           <SkeletonRows rows={2} />
         ) : routes.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No enabled models configured yet. Ask a workspace admin to enable model routes in Control Center.
+            No enabled models configured yet. Ask a workspace admin to enable model routes in Organization settings.
           </p>
         ) : (
           <div className="divide-y divide-border border-y border-border">

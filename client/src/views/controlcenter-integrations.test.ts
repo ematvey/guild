@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type MemberAuthConfig, toMemberAuthInput } from "../../../controlcenter/src/integrations/gateway-api";
+import { type MemberAuthConfig, toMemberAuthInput } from "./org/integrations/gateway-api";
 
 describe("toMemberAuthInput", () => {
   it("preserves custom token_header and non-empty token_prefix", () => {
