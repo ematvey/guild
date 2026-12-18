@@ -58,7 +58,8 @@ same `user_message_id` and request body.
 
 `GET /api/v1/threads/search` searches the authenticated Member's non-deleted,
 non-internal Threads and message text with indexed PostgreSQL full-text search
-(`simple`, `english`, and `russian` dictionaries) and Thread title matching:
+(English and Russian stemming plus exact-identifier tokenization) and Thread
+title matching:
 
 ```bash
 curl "http://localhost:8080/api/v1/threads/search?q=PROJ-263&limit=15" \
@@ -70,16 +71,11 @@ Optional query parameters: `limit` (default 15, max 30), `project_id` (UUID),
 `{"hits": [...], "truncated": bool}` where each hit carries `chat_id`,
 `chat_title`, `seq`, `type`, `ts`, `snippet`, `archived`, and `project_id`.
 
-## Agent memory
+## Conversation recall
 
 Hosted conversation recall is pull-only via `guild-tools` (`recent_threads`,
 `thread_search`, and `thread_history` supporting `before_seq`, `after_seq`,
-`around_seq`, and `role`) when enabled on the Profile. Optional memory recall
-and retention also run through Profile-configured or org-inherited MCP lifecycle
-hooks (`on_session_start`, `before_turn`, `after_turn`, `on_subagent_complete`,
-`on_session_end`). Configure any compatible MCP endpoint in Control Center.
-Guild invokes the hook with the verified Org, Profile, and Member principal
-headers.
+`around_seq`, and `role`) when enabled on the Profile.
 
 ## Routines
 

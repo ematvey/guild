@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/substrate"
@@ -509,16 +508,16 @@ func (s *Store) EnsureBuiltinHarnesses(ctx context.Context, orgID *string, defau
 
 const profileSelectCols = `
 	id::text, org_id::text, slug, label, description, harness_id::text,
-	model_route, system_prompt, mcp_policy, egress_profile, hooks_config,
+	model_route, system_prompt, mcp_policy, egress_profile,
 	subagent_policy, COALESCE(allowed_teams, '{}'), available_in_work,
 	is_default_thread, is_default_routine, revision, created_at, updated_at`
 
 func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	var p ProfileRow
-	var mcpRaw, egressRaw, hooksRaw, subRaw []byte
+	var mcpRaw, egressRaw, subRaw []byte
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.Slug, &p.Label, &p.Description, &p.HarnessID,
-		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw, &hooksRaw,
+		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw,
 		&subRaw, &p.AllowedTeams, &p.AvailableInWork,
 		&p.IsDefaultThread, &p.IsDefaultRoutine, &p.Revision, &p.CreatedAt, &p.UpdatedAt,
 	)
@@ -530,12 +529,6 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	}
 	if len(egressRaw) > 0 && string(egressRaw) != "null" {
 		_ = json.Unmarshal(egressRaw, &p.EgressProfile)
-	}
-	if len(hooksRaw) > 0 && string(hooksRaw) != "null" {
-		var hc agentloop.HooksConfig
-		if err := json.Unmarshal(hooksRaw, &hc); err == nil {
-			p.HooksConfig = &hc
-		}
 	}
 	if len(subRaw) > 0 && string(subRaw) != "null" {
 		_ = json.Unmarshal(subRaw, &p.SubagentPolicy)
@@ -687,14 +680,6 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	if err != nil {
 		return nil, fmt.Errorf("marshal egress_profile: %w", err)
 	}
-	var hooksParam any
-	if in.HooksConfig != nil {
-		hb, err := json.Marshal(in.HooksConfig)
-		if err != nil {
-			return nil, fmt.Errorf("marshal hooks_config: %w", err)
-		}
-		hooksParam = string(hb)
-	}
 	subBytes, err := json.Marshal(in.SubagentPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("marshal subagent_policy: %w", err)
@@ -786,19 +771,18 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				    system_prompt = $8,
 				    mcp_policy = $9::jsonb,
 				    egress_profile = $10::jsonb,
-				    hooks_config = $11::jsonb,
-				    subagent_policy = $12::jsonb,
-				    allowed_teams = $13,
-				    available_in_work = $14,
-				    is_default_thread = $15,
-				    is_default_routine = $16,
+				    subagent_policy = $11::jsonb,
+				    allowed_teams = $12,
+				    available_in_work = $13,
+				    is_default_thread = $14,
+				    is_default_routine = $15,
 				    revision = revision + 1,
 				    updated_at = now()
 				WHERE id = $1::uuid AND org_id = $2::uuid
 				RETURNING %s
 			`, profileSelectCols),
 				existingID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
-				in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes), hooksParam,
+				in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes),
 				string(subBytes), in.AllowedTeams, in.AvailableInWork,
 				in.IsDefaultThread, in.IsDefaultRoutine,
 			))
@@ -816,15 +800,15 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		out, err = scanProfileRow(tx.QueryRow(ctx, fmt.Sprintf(`
 			INSERT INTO profiles (
 				id, org_id, slug, label, description, harness_id,
-				model_route, system_prompt, mcp_policy, egress_profile, hooks_config,
+				model_route, system_prompt, mcp_policy, egress_profile,
 				subagent_policy, allowed_teams, available_in_work,
 				is_default_thread, is_default_routine, revision
 			)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14, $15, $16, 1)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13, $14, $15, 1)
 			RETURNING %s
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
-			in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes), hooksParam,
+			in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes),
 			string(subBytes), in.AllowedTeams, in.AvailableInWork,
 			in.IsDefaultThread, in.IsDefaultRoutine,
 		))
@@ -1906,8 +1890,6 @@ type runtimeTurnPayload struct {
 	PrincipalRole  string                  `json:"principal_role,omitempty"`
 	PrincipalEmail string                  `json:"principal_email,omitempty"`
 	OIDCRoles      []string                `json:"oidc_roles,omitempty"`
-	HooksAdmitted  bool                    `json:"hooks_admitted,omitempty"`
-	MemoryContext  string                  `json:"memory_context,omitempty"`
 	TurnNum        int                     `json:"turn_num,omitempty"`
 	Usage          *UsageCheckpoint        `json:"usage,omitempty"`
 }
@@ -2253,8 +2235,6 @@ func (s *Store) AdmitNextTurn(ctx context.Context, chatID string) (*AdmittedTurn
 		cmd.PrincipalRole = p.PrincipalRole
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
-		cmd.HooksAdmitted = p.HooksAdmitted
-		cmd.MemoryContext = p.MemoryContext
 		cmd.TurnNum = p.TurnNum
 		cmd.Usage = p.Usage
 
@@ -2341,30 +2321,6 @@ func (s *Store) UpdateTurnCheckpoint(ctx context.Context, commandID string, seq 
 	return err
 }
 
-// MarkTurnHooksAdmitted durably records that recall/admission hooks have succeeded for commandID
-// along with any recalled memory context so crash recovery before StartTurn preserves it.
-func (s *Store) MarkTurnHooksAdmitted(ctx context.Context, commandID, memoryContext string) error {
-	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
-		return nil
-	}
-	patch, err := json.Marshal(struct {
-		HooksAdmitted bool   `json:"hooks_admitted"`
-		MemoryContext string `json:"memory_context,omitempty"`
-	}{
-		HooksAdmitted: true,
-		MemoryContext: memoryContext,
-	})
-	if err != nil {
-		return fmt.Errorf("marshal hook admission patch: %w", err)
-	}
-	_, err = s.pool.Exec(ctx, `
-		UPDATE turn_commands
-		SET payload = COALESCE(payload, '{}'::jsonb) || $2::jsonb
-		WHERE id = $1::uuid
-	`, commandID, string(patch))
-	return err
-}
-
 // SetTurnNumber durably records the allocated turn number on turn_commands.payload so
 // restart recovery reuses the original turn number for post-restart step, tool, and final events.
 func (s *Store) SetTurnNumber(ctx context.Context, commandID string, turnNum int) error {
@@ -2377,81 +2333,6 @@ func (s *Store) SetTurnNumber(ctx context.Context, commandID string, turnNum int
 		WHERE id = $1::uuid
 	`, commandID, turnNum)
 	return err
-}
-
-// ClearPendingMemory removes payload.pending_memory from a completed turn_commands row
-// once its after_turn retain hooks have succeeded.
-func (s *Store) ClearPendingMemory(ctx context.Context, commandID string) error {
-	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE turn_commands
-		SET payload = payload - 'pending_memory'
-		WHERE id = $1::uuid
-	`, commandID)
-	return err
-}
-
-// RecordPendingMemoryAttempt increments pending_memory.attempts and records last_error
-// without clearing pending_memory so a background retry or restart recovery will retry delivery.
-func (s *Store) RecordPendingMemoryAttempt(ctx context.Context, commandID, lastErr string) error {
-	if s == nil || s.pool == nil || !crypto.IsUUID(commandID) {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE turn_commands
-		SET payload = jsonb_set(
-			jsonb_set(
-				payload,
-				'{pending_memory,attempts}',
-				to_jsonb(COALESCE((payload->'pending_memory'->>'attempts')::int, 0) + 1),
-				true
-			),
-			'{pending_memory,last_error}',
-			to_jsonb($2::text),
-			true
-		)
-		WHERE id = $1::uuid AND payload ? 'pending_memory'
-	`, commandID, truncateRunes(lastErr, 500))
-	return err
-}
-
-// ListPendingMemory returns completed turn commands that still carry payload.pending_memory,
-// backed by the turn_commands_pending_memory partial index (migration 0156).
-func (s *Store) ListPendingMemory(ctx context.Context, limit int) ([]PendingMemoryRecord, error) {
-	if s == nil || s.pool == nil {
-		return nil, nil
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, payload->'pending_memory'
-		FROM turn_commands
-		WHERE status = 'completed' AND payload ? 'pending_memory'
-		ORDER BY created_at ASC
-		LIMIT $1
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]PendingMemoryRecord, 0)
-	for rows.Next() {
-		var cmdID string
-		var raw []byte
-		if err := rows.Scan(&cmdID, &raw); err != nil {
-			return nil, err
-		}
-		var rec PendingMemoryRecord
-		if len(raw) == 0 || json.Unmarshal(raw, &rec) != nil {
-			continue
-		}
-		rec.CommandID = cmdID
-		out = append(out, rec)
-	}
-	return out, rows.Err()
 }
 
 // IsTurnStopRequested reports whether commandID has stop_requested = true in PostgreSQL.
@@ -2504,8 +2385,6 @@ func (s *Store) RequestStopTurn(ctx context.Context, chatID string) (*AdmittedTu
 			cmd.MemberText = p.UserMessage
 			cmd.AttachmentIDs = p.AttachmentIDs
 			cmd.Unattended = p.Unattended
-			cmd.HooksAdmitted = p.HooksAdmitted
-			cmd.MemoryContext = p.MemoryContext
 			cmd.TurnNum = p.TurnNum
 			cmd.Usage = p.Usage
 			running = &cmd
@@ -2576,8 +2455,6 @@ func (s *Store) MarkStopAndSendTurn(ctx context.Context, chatID, messageID strin
 			cmd.MemberText = p.UserMessage
 			cmd.AttachmentIDs = p.AttachmentIDs
 			cmd.Unattended = p.Unattended
-			cmd.HooksAdmitted = p.HooksAdmitted
-			cmd.MemoryContext = p.MemoryContext
 			cmd.TurnNum = p.TurnNum
 			cmd.Usage = p.Usage
 			running = &cmd
@@ -2647,8 +2524,6 @@ func (s *Store) ActiveRunningTurns(ctx context.Context, chatID string) ([]Admitt
 		cmd.PrincipalRole = p.PrincipalRole
 		cmd.PrincipalEmail = p.PrincipalEmail
 		cmd.OIDCRoles = p.OIDCRoles
-		cmd.HooksAdmitted = p.HooksAdmitted
-		cmd.MemoryContext = p.MemoryContext
 		cmd.TurnNum = p.TurnNum
 		cmd.Usage = p.Usage
 		out = append(out, cmd)

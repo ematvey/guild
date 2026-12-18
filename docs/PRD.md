@@ -199,17 +199,15 @@ invoke a skill explicitly.
 
 **PRD-15 — Profiles and per-turn instructions.**
 A Profile is a stateless execution configuration, and each turn receives its
-Profile prompt, dynamic instructions, and recalled hook context.
+Profile prompt and dynamic instructions.
 
-- A Profile binds a Harness, model route, system prompt, tool policy, egress
-  profile, lifecycle hooks, subagent policy, and role restrictions. A change
-  takes effect on the next turn or new Thread.
+- A Profile binds a model route, system prompt, tool policy, egress profile,
+  subagent policy, and team restrictions. A change takes effect on the next turn
+  or new Thread.
 - The Profile `system_prompt` carries the `{{GUILD_INSTRUCTIONS}}` placeholder.
-  The server fills it with Generated UI guidance, Skill discovery, paired-Machine
-  Project `AGENTS.md` for a Project-bound Thread, and context recalled from
-  configured MCP lifecycle hooks.
+  The server fills it with Generated UI guidance, Skill discovery, and
+  paired-Machine Project `AGENTS.md` for a Project-bound Thread.
 - A Profile has no persistent workspace, `AGENTS.md`, or `MEMORY.md`.
-  Cross-Thread knowledge comes only from configured MCP lifecycle hooks.
 - A desktop turn on a Project-bound Thread reads the Project's `AGENTS.md` from
   the paired Machine.
 - Editing a Profile changes the next turn; no restart or re-pair is needed.

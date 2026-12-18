@@ -59,12 +59,6 @@ Substrate. Its projected identity and service CA are read from
 See the [Helm install guide](../deploy/kubernetes/README.md) for the operator,
 storage, retention, and network settings.
 
-Memory recall and retention use generic MCP lifecycle hooks configured on a
-Profile or inherited from the organization (`on_session_start`, `before_turn`,
-`after_turn`, `on_subagent_complete`, `on_session_end`). Guild invokes each hook
-directly as an MCP tool call with verified Org, Profile, and Member principal
-headers. Any compatible MCP endpoint works; Guild has no memory-vendor code.
-
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` (Helm `titleModel.url` and
 `titleModel.model`) to name new Threads through an OpenAI-compatible
 chat-completions endpoint and model name; leave them unset to derive titles from
@@ -284,7 +278,7 @@ Notes:
   Restate hosted execution, and an optional Substrate `WorkerPool`. The
   [Helm guide](../deploy/kubernetes/README.md) describes its values.
 - Substrate runs isolated Actors for hosted Turns. Guild Gateway owns model and
-  MCP routing. Memory runs through configured MCP lifecycle hooks.
+  MCP routing.
 - Registry bundles and attachments live in the installation's S3 bucket.
 
 ---
@@ -297,7 +291,7 @@ Notes:
   access immediately.
 - Configure hosted model providers, routes, spend limits, quotas, and
   Integrations in Guild Gateway. Control Center manages workspace settings,
-  default Thread and Routine Profiles, lifecycle hooks, Skills, Apps,
+  default Thread and Routine Profiles, Skills, Apps,
   registry reviews, Usage, and Activity.
 - Desktop pairing: generate a pairing code in the web app (Settings → Connect
   desktop app); the desktop client pairs against the public host.

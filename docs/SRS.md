@@ -42,8 +42,7 @@ the member socket. Restate executes the hosted agent loop on `guild-worker`
 approvals, and native subagents. `guild-worker` provisions isolated Substrate
 sandbox Actors (`guild-sandboxd`) on demand over `SandboxService` gRPC for
 sandbox file and shell calls, and routes model and MCP traffic through Guild
-Gateway. Configured MCP lifecycle hooks supply external context and retention at
-Turn and session boundaries.
+Gateway.
 
 **SRS-2 — Frontends carry no agent semantics.**
 A frontend (desktop webview, browser tab, engine stdio client) sends
@@ -488,14 +487,13 @@ reads record directly in PostgreSQL `skill_read_events` for `read_stats`.
 
 **SRS-42 — Agent instructions.**
 A Profile's `system_prompt` supplies base hosted instructions and carries the
-`{{GUILD_INSTRUCTIONS}}` placeholder. Guild supplies per-Turn instructions
-containing Generated UI guidance, static pull-only conversation history guidance
-(when the Profile enables Guild history tools `recent_threads`, `thread_search`,
-and `thread_history`), Skills discovery and matched `SKILL.md` content,
-paired-Machine Project `AGENTS.md` (for a Project-bound Thread), and recalled
-context from configured or inherited MCP lifecycle hooks. Profiles are stateless
-and hold no workspace, `AGENTS.md`, or `MEMORY.md`; lifecycle hooks are generic
-Streamable HTTP MCP `tools/call` endpoints with no built-in memory backend.
+`{{GUILD_INSTRUCTIONS}}` placeholder. Guild supplies per-Turn dynamic
+instructions containing Generated UI guidance, static pull-only conversation
+history guidance (when the Profile enables Guild history tools `recent_threads`,
+`thread_search`, and `thread_history`), Skills discovery and matched `SKILL.md`
+content, paired-Machine Project `AGENTS.md` (for a Project-bound Thread),
+sandbox workspace guidance, and routine delivery guidance. Profiles are
+stateless and hold no workspace, `AGENTS.md`, or `MEMORY.md`.
 
 ## 12. MCP and tool governance
 

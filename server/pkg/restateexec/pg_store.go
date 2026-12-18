@@ -169,48 +169,6 @@ func (s *PGStore) profile(ctx context.Context, in SubmitRequest) (*runtime.Profi
 	return s.Runtime.GetDefaultThreadProfile(ctx, in.OrgID)
 }
 
-func (s *PGStore) Hooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
-	var config agentloop.HooksConfig
-	profile, err := s.profile(ctx, in)
-	if err != nil {
-		return config, err
-	}
-	if profile != nil && profile.HooksConfig != nil {
-		return *profile.HooksConfig, nil
-	}
-	raw, found, err := org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, runtime.DefaultHooksKVKey)
-	if err != nil {
-		return config, err
-	}
-	if found {
-		var inherited agentloop.HooksConfig
-		if json.Unmarshal([]byte(raw), &inherited) == nil {
-			return inherited, nil
-		}
-	}
-	return config, nil
-}
-
-func (s *PGStore) HookContext(ctx context.Context, in SubmitRequest) (HookContext, error) {
-	out := HookContext{Principal: in.Principal, ProfileSlug: in.ProfileSlug, SubagentRole: in.SubagentRole}
-	if out.Principal == nil && crypto.IsUUID(in.OrgID) && crypto.IsUUID(in.UserID) {
-		resolved, err := s.Runtime.ResolvePrincipal(ctx, in.OrgID, in.UserID)
-		if err != nil {
-			return out, err
-		}
-		out.Principal = resolved
-	}
-	if out.ProfileSlug == "" {
-		if profile, err := s.profile(ctx, in); err == nil && profile != nil {
-			out.ProfileSlug = profile.Slug
-		}
-	}
-	if out.SubagentRole == "" && crypto.IsUUID(in.SubagentID) {
-		_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(role,'') FROM subagent_runs WHERE id=$1`, in.SubagentID).Scan(&out.SubagentRole)
-	}
-	return out, nil
-}
-
 func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings, error) {
 	profile, err := s.profile(ctx, in)
 	if err != nil {

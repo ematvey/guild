@@ -913,13 +913,13 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 6: Organization Settings Runtime — Profiles CRUD (MCP Hooks + Subagent Policy)
+	// Suite 6: Organization Settings Runtime — Profiles CRUD (Subagent Policy)
 	// -------------------------------------------------------------------------
 	t.Run("06_ControlCenterRuntimeProfiles", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-runtime", baseURL, oidcSrv, &httpMu, &badResponses)
 		s.signInOIDC(adminProfile, "/org/profiles", onboardAll)
 
-		// 6b. Profiles directory + create new Profile with swappable MCP lifecycle hook & subagent policy.
+		// 6b. Profiles directory + create new Profile with custom subagent policy.
 		s.resetAudit()
 		s.open("/org/profiles")
 		s.waitForText("Guild Assistant", 8*time.Second)
@@ -927,11 +927,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.waitForURLContains("/org/profiles/new", 8*time.Second)
 		s.waitForText("New execution profile", 8*time.Second)
 
-		// Add one swappable MCP lifecycle hook row before filling inputs.
-		s.ab("find", "role", "button", "click", "--name", "Add hook")
-		s.waitForText("Hook #1", 8*time.Second)
-
-		fillProfile := s.evalString(fmt.Sprintf(`(() => {
+		fillProfile := s.evalString(`(() => {
 			const setVal = (el, val) => {
 				const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
 				const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
@@ -945,40 +941,35 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			const promptTa = document.querySelector('textarea[placeholder*="Instructions applied"]');
 			const maxConcurrentIn = document.querySelector('input[type="number"][max="32"]');
 			const timeoutIn = document.querySelector('input[type="number"][max="900"]');
-			const hookUrlIn = document.querySelector('input[placeholder*="memory-mcp.internal"]');
-			const hookToolIn = document.querySelector('input[placeholder*="recall_context"]');
-			if (!labelIn || !slugIn || !promptTa || !maxConcurrentIn || !timeoutIn || !hookUrlIn || !hookToolIn) {
+			if (!labelIn || !slugIn || !promptTa || !maxConcurrentIn || !timeoutIn) {
 				return 'missing-fields';
 			}
 			setVal(labelIn, 'Research Analyst');
 			setVal(slugIn, 'research-analyst');
-			if (descIn) setVal(descIn, 'Execution profile with MCP hooks and custom subagent limits');
+			if (descIn) setVal(descIn, 'Execution profile with custom subagent limits');
 			setVal(promptTa, 'You are Acme E2E Assistant. Be concise and accurate.');
 			setVal(maxConcurrentIn, '6');
 			setVal(timeoutIn, '240');
-			setVal(hookUrlIn, %q);
-			setVal(hookToolIn, 'echo_note');
 			return 'filled';
-		})()`, mcpUpstream.URL))
+		})()`)
 		if fillProfile != "filled" {
 			t.Fatalf("failed to fill new profile form: %s", fillProfile)
 		}
 		time.Sleep(250 * time.Millisecond)
 		s.ab("find", "role", "button", "click", "--name", "Create profile")
 		listBody := s.waitForText("Research Analyst", 10*time.Second)
-		if !strings.Contains(listBody, "research-analyst") || !strings.Contains(listBody, "1 MCP hook") || !strings.Contains(listBody, "max 6") {
+		if !strings.Contains(listBody, "research-analyst") || !strings.Contains(listBody, "max 6") {
 			t.Fatalf("created profile missing expected summary badges: %s", listBody)
 		}
-		s.assertClean("cc create profile with mcp hook and subagent policy")
+		s.assertClean("cc create profile with subagent policy")
 
 		// 6c. Deep-link edit (/org/profiles/research-analyst), update prompt, reload & verify persistence.
 		s.resetAudit()
 		s.open("/org/profiles/research-analyst")
 		s.waitForText("Save profile", 8*time.Second)
 		initialPrompt := s.evalString(`document.querySelector('textarea[placeholder*="Instructions applied"]')?.value || ''`)
-		initialHookTool := s.evalString(`document.querySelector('input[placeholder*="recall_context"]')?.value || ''`)
-		if !strings.Contains(initialPrompt, "Acme E2E Assistant") || initialHookTool != "echo_note" {
-			t.Fatalf("reloaded profile editor missing persisted values: prompt=%q hookTool=%q", initialPrompt, initialHookTool)
+		if !strings.Contains(initialPrompt, "Acme E2E Assistant") {
+			t.Fatalf("reloaded profile editor missing persisted values: prompt=%q", initialPrompt)
 		}
 		s.evalString(`(() => {
 			const ta = document.querySelector('textarea[placeholder*="Instructions applied"]');

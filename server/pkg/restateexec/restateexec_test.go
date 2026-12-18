@@ -46,7 +46,6 @@ type testStore struct {
 	reads    map[string]int
 	commands map[string]threads.TurnCommand
 	results  map[string]TurnResult
-	hookURL  string
 }
 
 func newTestStore() *testStore {
@@ -57,21 +56,6 @@ func (s *testStore) Hydrate(_ context.Context, chat string) ([]agentloop.ModelMe
 	defer s.mu.Unlock()
 	s.reads[chat]++
 	return agentloop.BuildColdHydrationMessages(s.history[chat])
-}
-func (s *testStore) Hooks(_ context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
-	var hook agentloop.LifecycleHook
-	switch {
-	case in.MessageID == "retention":
-		hook = agentloop.LifecycleHook{Event: agentloop.HookEventAfterTurn, MCPURL: s.hookURL, ToolName: "retain"}
-	case in.MessageID == "recall-failure":
-		failOpen := false
-		hook = agentloop.LifecycleHook{Event: agentloop.HookEventBeforeTurn, MCPURL: s.hookURL, ToolName: "recall", FailOpen: &failOpen}
-	case in.ChatID == "0194e1c0-0000-7000-8000-000000000001":
-		hook = agentloop.LifecycleHook{Event: agentloop.HookEventSessionEnd, MCPURL: s.hookURL, ToolName: "session_end"}
-	default:
-		return agentloop.HooksConfig{}, nil
-	}
-	return agentloop.HooksConfig{Hooks: []agentloop.LifecycleHook{hook}}, nil
 }
 
 func (s *testStore) Settings(_ context.Context, in SubmitRequest) (TurnSettings, error) {
@@ -249,42 +233,6 @@ func TestMaxStepsDefault(t *testing.T) {
 
 func TestAlwaysReplay(t *testing.T) {
 	store := newTestStore()
-	var retentionAttempts atomic.Int32
-	var sessionEndCalls atomic.Int32
-	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ID     json.RawMessage
-			Method string
-			Params struct{ Name string }
-		}
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		var result any
-		switch req.Method {
-		case "initialize":
-			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-			return
-		case "tools/call":
-			var failed bool
-			switch req.Params.Name {
-			case "session_end":
-				sessionEndCalls.Add(1)
-			case "recall":
-				failed = true
-			default:
-				failed = retentionAttempts.Add(1) == 1
-			}
-			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: "fixture"}}, "isError": failed}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
-	}))
-	t.Cleanup(hookServer.Close)
-	store.hookURL = hookServer.URL
 	natsBus, _ := bustest.Start(t)
 	stops := NewStopRegistry()
 	stopSub, err := SubscribeTurnStops(natsBus, stops)
@@ -500,7 +448,7 @@ func TestAlwaysReplay(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(func() { close(finishGateway); gateway.Close() })
-	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, StopPublisher: NewNATSStopPublisher(natsBus), Live: NewNATSLivePublisher(natsBus), Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, StopPublisher: NewNATSStopPublisher(natsBus), Live: NewNATSLivePublisher(natsBus), Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore},
 		Config{MaxSteps: 8, StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
@@ -581,29 +529,6 @@ func TestAlwaysReplay(t *testing.T) {
 		require.True(t, slices.ContainsFunc(state.Messages, func(m agentloop.ModelMessage) bool {
 			return m.Role == "user" && strings.Contains(m.Text, "upstream gateway 502")
 		}), "failed async child delivery must include error diagnostic")
-	})
-	t.Run("message survives failed recall", func(t *testing.T) {
-		_, err := client.Submit(t.Context(), "recall", SubmitRequest{MessageID: "recall-failure", Text: "keep this prompt", AttachmentIDs: []string{"example-attachment"}})
-		require.NoError(t, err)
-		require.Equal(t, "failed", waitTurn(t, "recall-failure").Status)
-		store.mu.Lock()
-		events := slices.Clone(store.history["recall"])
-		store.mu.Unlock()
-		require.Len(t, events, 1)
-		require.JSONEq(t, `{"type":"user_message","content":"keep this prompt","attachments":[{"id":"example-attachment"}]}`, string(events[0].Event))
-	})
-	t.Run("retention retries after settlement", func(t *testing.T) {
-		submit(t, "retention-chat", "retention", "", false)
-		require.Equal(t, "completed", waitTurn(t, "retention").Status)
-		require.Eventually(t, func() bool { return retentionAttempts.Load() == 2 }, 10*time.Second, 20*time.Millisecond)
-	})
-	t.Run("session end dispatches on_session_end hook once", func(t *testing.T) {
-		adapter := TurnRuntimeAdapter{Ingress: client}
-		const sessionEndChat = "0194e1c0-0000-7000-8000-000000000001"
-		adapter.EndSession(t.Context(), "org-1", "user-1", sessionEndChat, "thread_archived")
-		require.Eventually(t, func() bool { return sessionEndCalls.Load() == 1 }, 5*time.Second, 20*time.Millisecond)
-		adapter.EndSession(t.Context(), "org-1", "user-1", sessionEndChat, "thread_deleted")
-		require.Never(t, func() bool { return sessionEndCalls.Load() > 1 }, 300*time.Millisecond, 20*time.Millisecond)
 	})
 	t.Run("child execution deadlines", func(t *testing.T) {
 		for _, id := range []string{"deadline-sync", "deadline-async"} {

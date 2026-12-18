@@ -3,8 +3,6 @@
 
 import { request } from "../../../lib/api/request";
 
-export type HookEvent = "on_session_start" | "before_turn" | "after_turn" | "on_subagent_complete" | "on_session_end";
-
 export interface MCPPolicy {
   mode?: string;
   integrations?: string[];
@@ -21,23 +19,6 @@ export interface EgressProfileConfig {
   https_allowlist?: string[];
   tls_allowlist?: string[];
   include_mitm_cert?: boolean;
-}
-
-export interface LifecycleHook {
-  id?: string;
-  event: HookEvent;
-  mcp_url: string;
-  tool_name: string;
-  timeout_ms?: number;
-  fail_open?: boolean;
-  inject_as_instructions?: boolean;
-  headers?: Record<string, string>;
-  args_template?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-
-export interface HooksConfig {
-  hooks: LifecycleHook[];
 }
 
 export interface SubagentPolicy {
@@ -64,7 +45,6 @@ export interface ProfileRow {
   system_prompt: string;
   mcp_policy: MCPPolicy;
   egress_profile: EgressProfileConfig;
-  hooks_config?: HooksConfig | LifecycleHook[] | null;
   subagent_policy: SubagentPolicy;
   allowed_teams: string[];
   available_in_work: boolean;
@@ -84,19 +64,11 @@ export interface UpsertProfileInput {
   system_prompt: string;
   mcp_policy?: MCPPolicy;
   egress_profile?: EgressProfileConfig;
-  hooks_config?: HooksConfig | null;
   subagent_policy: SubagentPolicy;
   allowed_teams: string[];
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
-}
-
-/** Normalizes hooks_config from either the canonical JSON array or `{ hooks: [...] }` form. */
-export function normalizeLifecycleHooks(raw: ProfileRow["hooks_config"]): LifecycleHook[] {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw;
-  return Array.isArray(raw.hooks) ? raw.hooks : [];
 }
 
 const PROFILES_BASE = "/api/v1/org/profiles";
