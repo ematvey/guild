@@ -74,9 +74,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
     const list = directory?.users ?? [];
     if (!q) return list;
     return list.filter((u) =>
-      `${u.display_name ?? ""} ${u.email} ${u.role} ${(u.teams ?? []).join(" ")} ${(u.oidc_roles ?? []).join(" ")}`
-        .toLowerCase()
-        .includes(q),
+      `${u.display_name ?? ""} ${u.email} ${u.role} ${(u.teams ?? []).join(" ")}`.toLowerCase().includes(q),
     );
   }, [directory, subjectQuery]);
 
@@ -285,7 +283,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           <div className="grid gap-4 rounded-lg border border-border bg-card p-4 text-xs sm:grid-cols-2">
             <div className="space-y-2">
               <div className="font-medium text-muted-foreground">
-                {result.subject_type === "user" ? "Member identity & roles" : "Team roles"}
+                {result.subject_type === "user" ? "Member identity" : "Guild team"}
               </div>
               {result.subject_type === "user" && result.user && (
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -304,44 +302,6 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                   <Badge variant="outline">
                     {result.team.member_count} {result.team.member_count === 1 ? "member" : "members"}
                   </Badge>
-                </div>
-              )}
-
-              <div className="space-y-1">
-                <div className="text-[11px] text-muted-foreground">
-                  {result.subject_type === "team"
-                    ? "Synced identity provider roles across members"
-                    : "Synced identity provider roles"}
-                </div>
-                {(result.roles ?? []).length === 0 ? (
-                  <span className="text-muted-foreground">None</span>
-                ) : (
-                  <div className="flex flex-wrap gap-1">
-                    {result.roles.map((role) => (
-                      <code
-                        key={role}
-                        className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
-                      >
-                        {role}
-                      </code>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {result.subject_type === "team" && result.common_roles && result.common_roles.length > 0 && (
-                <div className="space-y-1">
-                  <div className="text-[11px] text-muted-foreground">Roles held by every team member</div>
-                  <div className="flex flex-wrap gap-1">
-                    {result.common_roles.map((role) => (
-                      <code
-                        key={role}
-                        className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-400"
-                      >
-                        {role}
-                      </code>
-                    ))}
-                  </div>
                 </div>
               )}
             </div>
@@ -439,17 +399,20 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                             <Badge variant="secondary" className="text-[11px]">
                               {c.ceiling}
                             </Badge>
-                            {c.audience_mode === "roles" && c.effective_roles?.length > 0 ? (
-                              c.effective_roles.map((r) => (
-                                <code
-                                  key={r}
-                                  className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-muted-foreground"
-                                >
-                                  {r}
-                                </code>
-                              ))
+                            {c.audience_mode === "teams" ? (
+                              c.allowed_teams?.length > 0 ? (
+                                c.allowed_teams.map((t) => (
+                                  <Badge key={t} variant="outline" className="text-[11px]">
+                                    {t}
+                                  </Badge>
+                                ))
+                              ) : (
+                                <span className="text-muted-foreground">No teams</span>
+                              )
                             ) : (
-                              <span className="text-muted-foreground">{c.audience_mode}</span>
+                              <span className="text-muted-foreground">
+                                {c.audience_mode === "org" ? "Everyone in org" : "Admins only"}
+                              </span>
                             )}
                           </div>
                         </td>

@@ -142,7 +142,7 @@ func TestSignedWorkerCallerBindsUsageAndProtectsIdentity(t *testing.T) {
 	for _, slug := range []string{"docs", "private-docs"} {
 		if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
 			OrgID: org.orgID, Name: slug, Kind: "custom", Mode: "shared",
-			URL: mcpUpstream.URL, Enabled: true, AudienceMode: "org", AudienceCeiling: "read",
+			URL: mcpUpstream.URL, Enabled: true,
 			ToolCuration: map[string]gateway.ToolCuration{"list_items": {Class: "read", AlwaysAsk: true}},
 			SharedConnections: []gateway.UpsertSharedConnectionInput{{
 				Name: "default", AudienceMode: "org", Ceiling: "read", AllowAutonomous: slug == "docs",

@@ -134,11 +134,11 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 	// 1. Load all integrations.
 	iRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, name, kind, label, mode, url, enabled, config,
-		       oauth_config, audience_mode, audience_ceiling, team_grants,
+		       oauth_config,
 		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
 		       last_probed_at, updated_at,
 		       member_auth_enabled, member_auth_method, member_url_override,
-		       member_ceiling, member_audience_mode, COALESCE(member_allowed_roles, '{}'),
+		       member_ceiling, member_audience_mode, COALESCE(member_allowed_teams, '{}'),
 		       COALESCE(required_teams, '{}')
 		FROM integrations
 		ORDER BY org_id, name ASC
@@ -165,7 +165,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 	// 2. Load all named shared connections.
 	cRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, integration_name, name, label, priority, enabled,
-		       url_override, ceiling, audience_mode, COALESCE(allowed_roles, '{}'),
+		       url_override, ceiling, audience_mode, COALESCE(allowed_teams, '{}'),
 		       allow_autonomous, tool_overrides, config,
 		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
 		       updated_at
@@ -182,7 +182,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		var ovRaw, cfgRaw, toolsRaw []byte
 		if err := cRows.Scan(
 			&orgID, &intName, &sc.Name, &sc.Label, &sc.Priority, &sc.Enabled,
-			&sc.URLOverride, &sc.Ceiling, &sc.AudienceMode, &sc.AllowedRoles,
+			&sc.URLOverride, &sc.Ceiling, &sc.AudienceMode, &sc.AllowedTeams,
 			&sc.AllowAutonomous, &ovRaw, &cfgRaw,
 			&toolsRaw, &sc.LastProbeStatus, &sc.LastProbeError, &sc.LastProbedAt,
 			&sc.UpdatedAt,
@@ -204,8 +204,8 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		if sc.Label == "" {
 			sc.Label = sc.Name
 		}
-		if sc.AllowedRoles == nil {
-			sc.AllowedRoles = []string{}
+		if sc.AllowedTeams == nil {
+			sc.AllowedTeams = []string{}
 		}
 		if sc.SecretKeys == nil {
 			sc.SecretKeys = []string{}
@@ -301,8 +301,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		}
 	}
 
-	// Attach secret key names & compute effective roles on every integration.
-	prefix := s.RolePrefix()
+	// Attach secret key names & normalize every integration.
 	for orgID, list := range snap.IntegrationList {
 		for _, it := range list {
 			if byConn := sharedSecKeys[orgID][it.Name]; byConn != nil {
@@ -320,7 +319,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 			} else if _, hasFallback := defaultOAuthFallback[orgID][it.Name]; hasFallback {
 				it.MemberAuth.SecretKeys = []string{"oauth_client_secret"}
 			}
-			populateEffectiveRoles(it, prefix)
+			normalizeIntegration(it)
 		}
 		sort.SliceStable(list, func(i, j int) bool {
 			return list[i].Name < list[j].Name

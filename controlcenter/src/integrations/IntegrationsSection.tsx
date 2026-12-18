@@ -33,11 +33,9 @@ import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Field } from "../../../client/src/views/settings/components/field";
 import { AccessTesterTab } from "./AccessTesterTab";
-import { AllowedRolesEditor, CapabilityBadge, ConnectionsTab, CopyableCode, parseRolesInput } from "./ConnectionsTab";
+import { AllowedTeamsEditor, CapabilityBadge, ConnectionsTab, CopyableCode, parseTeamsInput } from "./ConnectionsTab";
 import { useAdminIntegrations } from "./integrations-store";
 import {
-  defaultMemberRole,
-  defaultSharedRole,
   deleteIntegration,
   getAccessMatrix,
   getAuthCapabilityLabel,
@@ -241,7 +239,7 @@ export function IntegrationsSection({
   onDetailChange: (detail: string | null) => void;
 }) {
   const isMobile = useIsMobile();
-  const { integrations: liveIntegrations, rolePrefix, loaded: integrationsLoaded } = useAdminIntegrations();
+  const { integrations: liveIntegrations, loaded: integrationsLoaded } = useAdminIntegrations();
   const integrations: IntegrationRow[] | null = integrationsLoaded ? liveIntegrations : null;
   const [catalog, setCatalog] = useState<CatalogEntry[] | null>(null);
   const [teams, setTeams] = useState<OrgTeamRow[]>([]);
@@ -487,7 +485,6 @@ export function IntegrationsSection({
         <CreateIntegrationForm
           key={seed?.key ?? "custom"}
           seed={seed}
-          rolePrefix={rolePrefix}
           teams={teams}
           onCancel={() => onDetailChange(seed ? `catalog/${seed.key}` : null)}
           onCreated={async (slug) => {
@@ -533,7 +530,6 @@ export function IntegrationsSection({
         <InstalledDetail
           row={effectiveRow}
           tab={parsed.tab}
-          rolePrefix={rolePrefix}
           iconUrl={catalogEntry?.icon_url}
           teams={teams}
           onTabChange={(nextTab) => onDetailChange(`${selectedInstalled.name}/${nextTab}`)}
@@ -609,7 +605,6 @@ const INSTALLED_TABS: [InstalledTab, string][] = [
 function InstalledDetail({
   row,
   tab,
-  rolePrefix,
   iconUrl,
   teams,
   onTabChange,
@@ -618,7 +613,6 @@ function InstalledDetail({
 }: {
   row: IntegrationRow;
   tab: InstalledTab;
-  rolePrefix: string;
   iconUrl?: string;
   teams: OrgTeamRow[];
   onTabChange: (tab: InstalledTab) => void;
@@ -707,12 +701,8 @@ function InstalledDetail({
         })}
       </div>
 
-      {tab === "overview" && (
-        <OverviewTab row={row} rolePrefix={rolePrefix} onProbe={runProbe} probing={probing} onTabChange={onTabChange} />
-      )}
-      {tab === "connections" && (
-        <ConnectionsTab row={row} rolePrefix={rolePrefix} teams={teams} onChanged={onChanged} />
-      )}
+      {tab === "overview" && <OverviewTab row={row} onProbe={runProbe} probing={probing} onTabChange={onTabChange} />}
+      {tab === "connections" && <ConnectionsTab row={row} teams={teams} onChanged={onChanged} />}
       {tab === "access" && <AccessTesterTab row={row} />}
       {tab === "tools" && <ToolsTab row={row} onChanged={onChanged} onProbe={() => runProbe()} probing={probing} />}
       {tab === "audit" && <AuditLogView slug={row.name} />}
@@ -722,13 +712,11 @@ function InstalledDetail({
 
 function OverviewTab({
   row,
-  rolePrefix,
   onProbe,
   probing,
   onTabChange,
 }: {
   row: IntegrationRow;
-  rolePrefix: string;
   onProbe: (connection?: string) => Promise<void>;
   probing: boolean;
   onTabChange: (tab: InstalledTab) => void;
@@ -758,7 +746,7 @@ function OverviewTab({
 
   const priorityItems: PriorityPreviewItem[] = [];
   if (isMemberAuthAllowed(row) && ma?.enabled) {
-    const roles = ma.effective_roles?.length ? ma.effective_roles : [defaultMemberRole(rolePrefix, row.name)];
+    const allowedTeams = ma.allowed_teams ?? [];
     priorityItems.push({
       key: "personal",
       kind: "personal",
@@ -766,8 +754,10 @@ function OverviewTab({
       enabled: true,
       ceiling: ma.ceiling,
       audienceSummary:
-        ma.audience_mode === "roles"
-          ? roles.join(", ")
+        ma.audience_mode === "teams"
+          ? allowedTeams.length > 0
+            ? allowedTeams.join(", ")
+            : "No teams selected"
           : ma.audience_mode === "admins"
             ? "Admins only"
             : "Everyone in org",
@@ -775,7 +765,7 @@ function OverviewTab({
     });
   }
   for (const sc of shared) {
-    const roles = sc.effective_roles?.length ? sc.effective_roles : [defaultSharedRole(rolePrefix, row.name, sc.name)];
+    const allowedTeams = sc.allowed_teams ?? [];
     priorityItems.push({
       key: `shared:${sc.name}`,
       kind: "shared",
@@ -784,8 +774,10 @@ function OverviewTab({
       enabled: sc.enabled,
       ceiling: sc.ceiling,
       audienceSummary:
-        sc.audience_mode === "roles"
-          ? roles.join(", ")
+        sc.audience_mode === "teams"
+          ? allowedTeams.length > 0
+            ? allowedTeams.join(", ")
+            : "No teams selected"
           : sc.audience_mode === "admins"
             ? "Admins only"
             : "Everyone in org",
@@ -1168,13 +1160,11 @@ const INSTALL_MEMBER_AUTH_OPTIONS: readonly { id: MemberAuthMethod; title: strin
 
 function CreateIntegrationForm({
   seed,
-  rolePrefix,
   teams,
   onCancel,
   onCreated,
 }: {
   seed: CatalogEntry | null;
-  rolePrefix: string;
   teams: OrgTeamRow[];
   onCancel: () => void;
   onCreated: (slug: string) => Promise<void>;
@@ -1193,7 +1183,7 @@ function CreateIntegrationForm({
   const [maMethod, setMaMethod] = useState<MemberAuthMethod>(initialMaMethod);
   const [maCeiling, setMaCeiling] = useState<ToolCeiling>("write");
   const [maAudienceMode, setMaAudienceMode] = useState<AudienceMode>("org");
-  const [maRolesText, setMaRolesText] = useState("");
+  const [maTeamsText, setMaTeamsText] = useState("");
   const [maRequiredTeams, setMaRequiredTeams] = useState<string[]>([]);
   const [oauthClientId, setOauthClientId] = useState("");
   const [oauthClientSecret, setOauthClientSecret] = useState("");
@@ -1201,8 +1191,8 @@ function CreateIntegrationForm({
   // Initial shared connection state
   const [addShared, setAddShared] = useState<boolean>(!memberAuthAllowed || !isPersonalDefault);
   const [sharedCeiling, setSharedCeiling] = useState<ToolCeiling>("read");
-  const [sharedAudience, setSharedAudience] = useState<AudienceMode>("roles");
-  const [sharedRolesText, setSharedRolesText] = useState("");
+  const [sharedAudience, setSharedAudience] = useState<AudienceMode>("teams");
+  const [sharedTeamsText, setSharedTeamsText] = useState("");
   const [sharedAutonomous, setSharedAutonomous] = useState(false);
   const [headerName, setHeaderName] = useState(seed?.headers?.[0] || "Authorization");
   const [headerValue, setHeaderValue] = useState("");
@@ -1210,8 +1200,6 @@ function CreateIntegrationForm({
 
   const cleanSlug = slug.trim().toLowerCase();
   const callbackUrl = `${window.location.origin}/oauth/mcp/callback`;
-  const defSharedRole = defaultSharedRole(rolePrefix, cleanSlug || "integration", "default");
-  const defMemberRole = defaultMemberRole(rolePrefix, cleanSlug || "integration");
   const availableModeOptions = INSTALL_MEMBER_AUTH_OPTIONS.filter((opt) => supportedModes.includes(opt.id));
 
   const toggleReqTeam = (teamName: string, checked: boolean) => {
@@ -1258,7 +1246,7 @@ function CreateIntegrationForm({
           method: maMethod,
           ceiling: maCeiling,
           audience_mode: maAudienceMode,
-          allowed_roles: maAudienceMode === "roles" ? parseRolesInput(maRolesText) : [],
+          allowed_teams: maAudienceMode === "teams" ? parseTeamsInput(maTeamsText) : [],
           required_teams: effectiveEnableMemberAuth ? maRequiredTeams : [],
           oauth_config:
             effectiveEnableMemberAuth && maMethod !== "personal_token"
@@ -1278,7 +1266,7 @@ function CreateIntegrationForm({
                 enabled: true,
                 ceiling: sharedCeiling,
                 audience_mode: sharedAudience,
-                allowed_roles: sharedAudience === "roles" ? parseRolesInput(sharedRolesText) : [],
+                allowed_teams: sharedAudience === "teams" ? parseTeamsInput(sharedTeamsText) : [],
                 allow_autonomous: sharedAutonomous,
                 secrets: Object.keys(sharedSecrets).length > 0 ? sharedSecrets : undefined,
               },
@@ -1431,21 +1419,15 @@ function CreateIntegrationForm({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="org">Everyone in org</SelectItem>
-                      <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
+                      <SelectItem value="teams">Specific teams</SelectItem>
                       <SelectItem value="admins">Admins only</SelectItem>
                     </SelectContent>
                   </Select>
                 </Field>
               </div>
 
-              {maAudienceMode === "roles" && (
-                <AllowedRolesEditor
-                  defaultRole={defMemberRole}
-                  defaultRoleLabel="default Member Auth role"
-                  value={maRolesText}
-                  onChange={setMaRolesText}
-                  teams={teams}
-                />
+              {maAudienceMode === "teams" && (
+                <AllowedTeamsEditor value={maTeamsText} onChange={setMaTeamsText} teams={teams} />
               )}
 
               {teams.length > 0 && (
@@ -1508,21 +1490,15 @@ function CreateIntegrationForm({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="org">Everyone in org</SelectItem>
-                    <SelectItem value="roles">Roles &amp; Guild teams</SelectItem>
+                    <SelectItem value="teams">Specific teams</SelectItem>
                     <SelectItem value="admins">Admins only</SelectItem>
                   </SelectContent>
                 </Select>
               </Field>
             </div>
 
-            {sharedAudience === "roles" && (
-              <AllowedRolesEditor
-                defaultRole={defSharedRole}
-                defaultRoleLabel="default shared role"
-                value={sharedRolesText}
-                onChange={setSharedRolesText}
-                teams={teams}
-              />
+            {sharedAudience === "teams" && (
+              <AllowedTeamsEditor value={sharedTeamsText} onChange={setSharedTeamsText} teams={teams} />
             )}
 
             <label className="flex items-center gap-2 text-xs text-foreground">
@@ -1589,7 +1565,6 @@ function AccessMatrixView() {
         m.email.toLowerCase().includes(q) ||
         (m.display_name ?? "").toLowerCase().includes(q) ||
         m.teams.some((t) => t.toLowerCase().includes(q)) ||
-        (m.oidc_roles ?? []).some((r) => r.toLowerCase().includes(q)) ||
         m.tools.some((tl) => tl.tool.toLowerCase().includes(q) || tl.integration.toLowerCase().includes(q))
       );
     });
@@ -1601,8 +1576,7 @@ function AccessMatrixView() {
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">Member access matrix</h1>
           <p className="text-xs text-muted-foreground">
-            Effective tools reachable per Member from identity provider roles &amp; teams plus personal connection
-            status.
+            Effective tools reachable per Member from Guild team memberships and personal connection status.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void load()}>
@@ -1615,7 +1589,7 @@ function AccessMatrixView() {
         <Input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter by member, role, team, integration, or tool…"
+          placeholder="Filter by member, team, integration, or tool…"
           className="pl-8"
         />
       </div>
@@ -1644,20 +1618,6 @@ function AccessMatrixView() {
                   </span>
                 )}
               </div>
-
-              {m.oidc_roles && m.oidc_roles.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="text-[11px] text-muted-foreground">Roles:</span>
-                  {m.oidc_roles.map((r) => (
-                    <code
-                      key={r}
-                      className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
-                    >
-                      {r}
-                    </code>
-                  ))}
-                </div>
-              )}
 
               {m.tools.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No tools reachable.</p>

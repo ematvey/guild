@@ -29,8 +29,7 @@ const sampleAdminIntegration = (overrides: Partial<AdminIntegrationRow> = {}): A
       enabled: true,
       ceiling: "read",
       audience_mode: "org",
-      allowed_roles: [],
-      effective_roles: [],
+      allowed_teams: [],
       allow_autonomous: true,
       tool_overrides: {},
       config: {},
@@ -43,8 +42,7 @@ const sampleAdminIntegration = (overrides: Partial<AdminIntegrationRow> = {}): A
     method: "oauth_dcr",
     ceiling: "write",
     audience_mode: "org",
-    allowed_roles: [],
-    effective_roles: [],
+    allowed_teams: [],
     oauth_config: {},
     required_teams: [],
     secret_keys: [],
@@ -84,7 +82,6 @@ describe("Control Center Integrations live WebSocket push", () => {
     const frame = parseServerFrame(
       JSON.stringify({
         type: "admin_integrations",
-        role_prefix: "mcp:",
         integrations: [initial],
       }),
     );
@@ -123,8 +120,7 @@ describe("Control Center Integrations live WebSocket push", () => {
           enabled: true,
           ceiling: "write",
           audience_mode: "org",
-          allowed_roles: [],
-          effective_roles: [],
+          allowed_teams: [],
           allow_autonomous: false,
           tool_overrides: {},
           config: {},
@@ -138,8 +134,7 @@ describe("Control Center Integrations live WebSocket push", () => {
           enabled: false,
           ceiling: "read",
           audience_mode: "org",
-          allowed_roles: [],
-          effective_roles: [],
+          allowed_teams: [],
           allow_autonomous: true,
           tool_overrides: {},
           config: {},
@@ -152,7 +147,7 @@ describe("Control Center Integrations live WebSocket push", () => {
     });
 
     act(() => {
-      applyAdminIntegrations([updated], "mcp:");
+      applyAdminIntegrations([updated]);
     });
 
     expect(screen.getByText("Shared: Secondary Tier")).toBeTruthy();

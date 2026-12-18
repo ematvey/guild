@@ -432,7 +432,6 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 	it *IntegrationRow,
 	caller *CallerIdentity,
 	mc *MemberConnectionRow,
-	prefix string,
 ) *MemberConnectionRow {
 	if mc == nil || mc.Status != "connected" || len(mc.DiscoveredTools) > 0 {
 		return mc
@@ -440,7 +439,7 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 	if caller == nil || caller.IsBot || caller.UserID == "" || !it.MemberAuth.Enabled {
 		return mc
 	}
-	if mQual, _, _, _ := EvaluateMemberAuth(it, caller, prefix); !mQual {
+	if mQual, _, _, _ := EvaluateMemberAuth(it, caller); !mQual {
 		return mc
 	}
 	probeKey := it.OrgID + ":" + caller.UserID + ":" + it.Name
@@ -577,7 +576,6 @@ func (r *MCPRouter) advertisedToolsForCaller(
 		conns, _ = r.store.GetCachedMemberConnections(ctx, caller.OrgID, caller.UserID)
 	}
 
-	prefix := r.store.RolePrefix()
 	var candidates []listedToolCandidate
 	for _, it := range integrations {
 		if !it.Enabled {
@@ -593,7 +591,7 @@ func (r *MCPRouter) advertisedToolsForCaller(
 				mc = &cp
 			}
 		}
-		win := SelectWinningConnection(it, caller, mc, prefix)
+		win := SelectWinningConnection(it, caller, mc)
 		if !win.HasWinner {
 			continue
 		}
@@ -601,7 +599,7 @@ func (r *MCPRouter) advertisedToolsForCaller(
 		// Strict per-connection isolation: serve tools ONLY from the single winning connection.
 		var connTools []DiscoveredTool
 		if win.UsePersonal {
-			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc)
 			if mc != nil {
 				connTools = mc.DiscoveredTools
 			}
@@ -688,19 +686,18 @@ func (r *MCPRouter) connToolsForCaller(
 	ctx context.Context,
 	it *IntegrationRow,
 	caller *CallerIdentity,
-	prefix string,
 ) (WinningConnection, []DiscoveredTool, *MemberConnectionRow) {
 	var mc *MemberConnectionRow
 	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
 		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
 	}
-	win := SelectWinningConnection(it, caller, mc, prefix)
+	win := SelectWinningConnection(it, caller, mc)
 	if !win.HasWinner {
 		return win, nil, mc
 	}
 	var connTools []DiscoveredTool
 	if win.UsePersonal {
-		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc)
 		if mc != nil {
 			connTools = mc.DiscoveredTools
 		}
@@ -763,7 +760,6 @@ func (r *MCPRouter) resolveIntegrationTool(
 		hasConnTool bool
 		emptyTools  bool
 	}
-	prefix := r.store.RolePrefix()
 	var matches []candidateMatch
 	for _, it := range integrations {
 		// Disabled integrations must never shadow enabled ones during tool resolution.
@@ -774,7 +770,7 @@ func (r *MCPRouter) resolveIntegrationTool(
 			pfx := it.Name + sep
 			if strings.HasPrefix(toolName, pfx) && len(toolName) > len(pfx) {
 				raw := toolName[len(pfx):]
-				_, connTools, _ := r.connToolsForCaller(ctx, it, caller, prefix)
+				_, connTools, _ := r.connToolsForCaller(ctx, it, caller)
 				matches = append(matches, candidateMatch{
 					it:          it,
 					rawTool:     raw,
@@ -847,8 +843,7 @@ func (r *MCPRouter) callToolForCaller(
 	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
 		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
 	}
-	prefix := r.store.RolePrefix()
-	win := SelectWinningConnection(it, caller, mc, prefix)
+	win := SelectWinningConnection(it, caller, mc)
 	if !win.HasWinner {
 		if win.NeedsReconnect || win.NeedsConnection {
 			return map[string]any{
@@ -865,7 +860,7 @@ func (r *MCPRouter) callToolForCaller(
 	var connTools []DiscoveredTool
 	var discoveryErr error
 	if win.UsePersonal {
-		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+		mc = r.ensureMemberConnectionTools(ctx, it, caller, mc)
 		if mc != nil {
 			connTools = mc.DiscoveredTools
 		}
@@ -1072,16 +1067,15 @@ func (r *MCPRouter) CheckAppTool(ctx context.Context, caller *CallerIdentity, in
 	}
 
 	var mc *MemberConnectionRow
-	prefix := r.store.RolePrefix()
 	if !caller.IsBot && caller.UserID != "" && it.MemberAuth.Enabled {
 		mc, _ = r.store.GetCachedMemberConnection(ctx, caller.OrgID, caller.UserID, it.Name)
 	}
-	win := SelectWinningConnection(it, caller, mc, prefix)
+	win := SelectWinningConnection(it, caller, mc)
 
 	var connTools []DiscoveredTool
 	if win.HasWinner {
 		if win.UsePersonal {
-			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc, prefix)
+			mc = r.ensureMemberConnectionTools(ctx, it, caller, mc)
 			if mc != nil {
 				connTools = mc.DiscoveredTools
 			}

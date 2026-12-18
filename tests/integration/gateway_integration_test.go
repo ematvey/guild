@@ -344,7 +344,6 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		OIDCRolesClaim:  "realm_access.roles",
 		OIDCAdminRole:   "guild-admin",
 		OIDCGroupsClaim: "groups",
-		RolePrefix:      "mcp:",
 		URLPolicy:       mcp.URLPolicy{AllowPrivate: true},
 		StateSecret:     "test-oauth-state-secret",
 	})
@@ -380,8 +379,8 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 
 	// Sign in 3 real users via guild-server OIDC flow:
 	// - admin@example.com (guild-admin, /ops)
-	// - bob@example.com (member, no extra roles, /engineering)
-	// - alice@example.com (member, role mcp:gitlab:extended, /engineering)
+	// - bob@example.com (member, /engineering)
+	// - alice@example.com (member, /engineering + /platform)
 	adminTok, resp, body := performOIDCLogin(t, guildSrv.URL, orgID)
 	if resp.StatusCode != http.StatusFound || adminTok == "" {
 		t.Fatalf("admin OIDC login failed: %d %s", resp.StatusCode, body)
@@ -407,8 +406,8 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		Email:         "alice@example.com",
 		EmailVerified: true,
 		Name:          "Alice Extended",
-		Roles:         []string{"mcp:gitlab:extended"},
-		Groups:        []string{"/engineering"},
+		Roles:         []string{},
+		Groups:        []string{"/engineering", "/platform"},
 	})
 	aliceTok, resp, body := performOIDCLogin(t, guildSrv.URL, orgID)
 	if resp.StatusCode != http.StatusFound || aliceTok == "" {
@@ -427,8 +426,8 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	aliceJWT := signDirectJWT(map[string]any{
 		"sub":          "kc-gw-alice",
 		"email":        "alice@example.com",
-		"realm_access": map[string]any{"roles": []string{"mcp:gitlab:extended"}},
-		"groups":       []string{"/engineering"},
+		"realm_access": map[string]any{"roles": []string{}},
+		"groups":       []string{"/engineering", "/platform"},
 	})
 
 	workHeaders := map[string]string{"X-Guild-Client-Surface": "guild"}
@@ -447,8 +446,8 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		t.Fatalf("expected >=100 catalog entries via Control Center proxy, got %d", len(catEntries))
 	}
 
-	st, listOut, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/control/gateway/integrations", adminTok, nil, nil)
-	if st != http.StatusOK || listOut["role_prefix"] != "mcp:" {
+	st, _, raw = doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/control/gateway/integrations", adminTok, nil, nil)
+	if st != http.StatusOK {
 		t.Fatalf("GET /control/gateway/integrations: status=%d body=%s", st, raw)
 	}
 
@@ -506,8 +505,8 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		"enabled":          true,
 		"url_override":     extendedMCP.URL,
 		"ceiling":          "write",
-		"audience_mode":    "roles",
-		"allowed_roles":    []string{"mcp:gitlab:extended"},
+		"audience_mode":    "teams",
+		"allowed_teams":    []string{"platform"},
 		"allow_autonomous": false,
 		"secrets":          map[string]string{"Authorization": "Bearer " + extendedToken},
 	})
@@ -614,7 +613,7 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 			basicCalls.Load(), extendedCalls.Load(), personalCalls.Load())
 	}
 
-	// 2b. Alice (HAS Keycloak role mcp:gitlab:extended, NO personal connection yet):
+	// 2b. Alice (in Guild Team `platform`, NO personal connection yet):
 	//     extended (priority 200, write) beats basic (priority 100, read) for both read & write!
 	st, aliceList, raw := postMCPJSONRPC(t, guildSrv.URL+"/mcp", aliceJWT, nil, "tools/list", map[string]any{})
 	if st != http.StatusOK {
@@ -765,11 +764,11 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("GET access-test directory failed: status=%d body=%s", st, raw)
 	}
-	if len(dirOut["users"].([]any)) != 3 || len(dirOut["teams"].([]any)) != 2 {
-		t.Fatalf("expected 3 users and 2 teams in access-test directory, got %+v", dirOut)
+	if len(dirOut["users"].([]any)) != 3 || len(dirOut["teams"].([]any)) != 3 {
+		t.Fatalf("expected 3 users and 3 teams in access-test directory, got %+v", dirOut)
 	}
 
-	// 3b. Access Tester user evaluation for Alice (connected personal + mcp:gitlab:extended + engineering).
+	// 3b. Access Tester user evaluation for Alice (connected personal + platform + engineering).
 	st, aliceEval, raw := doJSONWithHeaders(t, http.MethodGet, guildSrv.URL+"/api/v1/control/gateway/integrations/gitlab/access-test?user_id="+aliceID, adminTok, nil, nil)
 	if st != http.StatusOK {
 		t.Fatalf("GET access-test?user_id=alice failed: status=%d body=%s", st, raw)
@@ -777,14 +776,14 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 	if aliceEval["personal_status"] != "connected" || aliceEval["onboarding_required"] != true {
 		t.Fatalf("unexpected alice access-test status: %+v", aliceEval)
 	}
-	hasExtRole := false
-	for _, r := range aliceEval["roles"].([]any) {
-		if r.(string) == "mcp:gitlab:extended" {
-			hasExtRole = true
+	hasPlatformTeam := false
+	for _, team := range aliceEval["teams"].([]any) {
+		if team.(string) == "platform" {
+			hasPlatformTeam = true
 		}
 	}
-	if !hasExtRole {
-		t.Fatalf("expected mcp:gitlab:extended in alice access-test roles, got %+v", aliceEval["roles"])
+	if !hasPlatformTeam {
+		t.Fatalf("expected platform in alice access-test teams, got %+v", aliceEval["teams"])
 	}
 	aliceEvalWinner := ""
 	for _, cRaw := range aliceEval["connections"].([]any) {
@@ -938,7 +937,7 @@ func TestGatewayServerEndToEndIntegration(t *testing.T) {
 		"X-Guild-Gateway-Key": internalKey,
 		"X-Guild-Org-ID":      orgID,
 		"X-Guild-User-Role":   "bot",
-		"X-Guild-Roles":       "mcp:gitlab:extended", // even if role header present, IsBot ignores non-autonomous conns
+		"X-Guild-Teams":       "platform", // even if team header present, IsBot ignores non-autonomous conns
 	}
 	st, botList, raw := postMCPJSONRPC(t, gwSrv.URL+"/internal/actor-mcp", "", botHeaders, "tools/list", map[string]any{})
 	if st != http.StatusOK {

@@ -82,7 +82,6 @@ type ServerFrame struct {
 	Profiles             json.RawMessage `json:"profiles,omitempty"`
 	Harnesses            json.RawMessage `json:"harnesses,omitempty"`
 	Integrations         json.RawMessage `json:"integrations,omitempty"`
-	RolePrefix           string          `json:"role_prefix,omitempty"`
 	Providers            json.RawMessage `json:"providers,omitempty"`
 	Routes               json.RawMessage `json:"routes,omitempty"`
 	SCIMTokens           json.RawMessage `json:"scim_tokens,omitempty"`
@@ -207,9 +206,6 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "admin_integrations":
 		if _, ok := m["integrations"]; !ok {
 			m["integrations"] = json.RawMessage("[]")
-		}
-		if _, ok := m["role_prefix"]; !ok {
-			m["role_prefix"] = json.RawMessage(`""`)
 		}
 	case "admin_llm_config":
 		if _, ok := m["providers"]; !ok {

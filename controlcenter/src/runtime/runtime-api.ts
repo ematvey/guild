@@ -66,7 +66,7 @@ export interface ProfileRow {
   egress_profile: EgressProfileConfig;
   hooks_config?: HooksConfig | LifecycleHook[] | null;
   subagent_policy: SubagentPolicy;
-  allowed_roles: string[];
+  allowed_teams: string[];
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
@@ -86,7 +86,7 @@ export interface UpsertProfileInput {
   egress_profile?: EgressProfileConfig;
   hooks_config?: HooksConfig | null;
   subagent_policy: SubagentPolicy;
-  allowed_roles: string[];
+  allowed_teams: string[];
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;

@@ -2736,8 +2736,8 @@ func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndRec
 
 	liveHub := hub.NewLiveHub()
 	feed := hub.NewFeedForwarder(liveHub, nil, notifyHub, hub.SnapshotProviders{
-		AdminIntegrations: func(_ context.Context, _, _ string) (string, json.RawMessage, error) {
-			return "mcp:", currentAdminIntegrations.Load().(json.RawMessage), nil
+		AdminIntegrations: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			return currentAdminIntegrations.Load().(json.RawMessage), nil
 		},
 	}, nil)
 	feed.Start()
@@ -2784,7 +2784,7 @@ func TestFeedForwarderPushesAdminIntegrationsToControlOnlyOnSyncNotifyRoleAndRec
 		t.Fatalf("SyncMember(work): %v", err)
 	}
 	got := drainAdminIntegrations(controlSink)
-	if len(got) != 1 || got[0].RolePrefix != "mcp:" || !strings.Contains(string(got[0].Integrations), `"priority":200`) {
+	if len(got) != 1 || !strings.Contains(string(got[0].Integrations), `"priority":200`) {
 		t.Fatalf("expected initial admin_integrations frame on Control socket, got %+v", got)
 	}
 	if gotWork := drainAdminIntegrations(workSink); len(gotWork) != 0 {

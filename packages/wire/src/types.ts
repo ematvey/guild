@@ -237,7 +237,7 @@ export type ServerFrame =
   /** Registered Substrate Harnesses pushed to Control Center admins. */
   | { type: "harnesses"; harnesses: HarnessRow[] }
   /** Organization integrations and shared connections pushed to Control Center admins. */
-  | { type: "admin_integrations"; role_prefix: string; integrations: AdminIntegrationRow[] }
+  | { type: "admin_integrations"; integrations: AdminIntegrationRow[] }
   /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
   | { type: "admin_llm_config"; providers: AdminLLMProviderRow[]; routes: AdminLLMModelRouteRow[] }
   /** Sanitized identity providers and SCIM bearer tokens pushed to Control Center admins. */

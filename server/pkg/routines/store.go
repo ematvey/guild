@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -138,7 +137,7 @@ type CreateInput struct {
 	Profile         *string // optional Execution Profile slug
 	Enabled         *bool
 	CallerIsAdmin   bool
-	CallerOIDCRoles []string
+	CallerTeams     []string
 	CallerAuthKnown bool
 }
 
@@ -157,7 +156,7 @@ type UpdateInput struct {
 	Enabled         *bool
 	Paused          *bool
 	CallerIsAdmin   bool
-	CallerOIDCRoles []string
+	CallerTeams     []string
 	CallerAuthKnown bool
 }
 
@@ -296,36 +295,58 @@ func resolveRoutineProfileTx(
 	tx pgx.Tx,
 	orgID, userID string,
 	callerAuthKnown, callerIsAdmin bool,
-	callerOIDCRoles []string,
+	callerTeams []string,
 	profileIDPtr, profileSlugPtr *string,
 	validateDefault bool,
 ) (*string, bool, error) {
-	authorizeRoles := func(allowedRoles []string) error {
-		if len(allowedRoles) == 0 {
+	authorizeTeams := func(allowedTeams []string) error {
+		if len(allowedTeams) == 0 {
 			return nil
 		}
 		isAdmin := callerIsAdmin
-		oidcRoles := callerOIDCRoles
+		teams := callerTeams
 		if !callerAuthKnown {
 			var dbRole string
-			var dbRoles []string
 			uErr := tx.QueryRow(ctx,
-				`SELECT COALESCE(role, ''), COALESCE(oidc_roles, '{}')
+				`SELECT COALESCE(role, '')
 				 FROM users
 				 WHERE id = $1::uuid AND org_id = $2::uuid`,
 				userID, orgID,
-			).Scan(&dbRole, &dbRoles)
+			).Scan(&dbRole)
 			if uErr == nil {
 				isAdmin = isAdmin || dbRole == "admin"
-				oidcRoles = dbRoles
 			}
 		}
 		if isAdmin {
 			return nil
 		}
-		for _, req := range allowedRoles {
-			if slices.Contains(oidcRoles, req) {
-				return nil
+		if teams == nil {
+			rows, tErr := tx.Query(ctx,
+				`SELECT t.name
+				 FROM team_members tm
+				 JOIN teams t ON t.id = tm.team_id
+				 WHERE t.org_id = $1::uuid AND tm.user_id = $2::uuid`,
+				orgID, userID,
+			)
+			if tErr == nil {
+				for rows.Next() {
+					var name string
+					if rows.Scan(&name) == nil {
+						teams = append(teams, name)
+					}
+				}
+				rows.Close()
+			}
+		}
+		for _, req := range allowedTeams {
+			reqClean := strings.TrimSpace(req)
+			if reqClean == "" {
+				continue
+			}
+			for _, t := range teams {
+				if strings.EqualFold(strings.TrimSpace(t), reqClean) {
+					return nil
+				}
 			}
 		}
 		return errForbidden("caller is not authorized for this profile")
@@ -334,7 +355,7 @@ func resolveRoutineProfileTx(
 	authorizeDefaultRoutineProfile := func() error {
 		var defaultAllowed []string
 		dErr := tx.QueryRow(ctx,
-			`SELECT COALESCE(allowed_roles, '{}')
+			`SELECT COALESCE(allowed_teams, '{}')
 			 FROM profiles
 			 WHERE org_id = $1::uuid
 			 ORDER BY is_default_routine DESC, is_default_thread DESC, created_at ASC
@@ -347,7 +368,7 @@ func resolveRoutineProfileTx(
 		if dErr != nil {
 			return dErr
 		}
-		return authorizeRoles(defaultAllowed)
+		return authorizeTeams(defaultAllowed)
 	}
 
 	if profileIDPtr == nil && profileSlugPtr == nil {
@@ -378,23 +399,23 @@ func resolveRoutineProfileTx(
 	var (
 		foundID      string
 		foundSlug    string
-		allowedRoles []string
+		allowedTeams []string
 		err          error
 	)
 	if pid != "" {
 		err = tx.QueryRow(ctx,
-			`SELECT id::text, slug, COALESCE(allowed_roles, '{}')
+			`SELECT id::text, slug, COALESCE(allowed_teams, '{}')
 			 FROM profiles
 			 WHERE org_id = $1::uuid AND id = $2::uuid`,
 			orgID, pid,
-		).Scan(&foundID, &foundSlug, &allowedRoles)
+		).Scan(&foundID, &foundSlug, &allowedTeams)
 	} else {
 		err = tx.QueryRow(ctx,
-			`SELECT id::text, slug, COALESCE(allowed_roles, '{}')
+			`SELECT id::text, slug, COALESCE(allowed_teams, '{}')
 			 FROM profiles
 			 WHERE org_id = $1::uuid AND slug = $2`,
 			orgID, slug,
-		).Scan(&foundID, &foundSlug, &allowedRoles)
+		).Scan(&foundID, &foundSlug, &allowedTeams)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, errNotFound("no such profile")
@@ -405,7 +426,7 @@ func resolveRoutineProfileTx(
 	if pid != "" && slug != "" && foundSlug != slug {
 		return nil, false, errBadRequest("profile_id and profile do not match")
 	}
-	if err := authorizeRoles(allowedRoles); err != nil {
+	if err := authorizeTeams(allowedTeams); err != nil {
 		return nil, false, err
 	}
 	return &foundID, true, nil
@@ -492,7 +513,7 @@ func (s *Store) Create(ctx context.Context, orgID, userID string, in CreateInput
 	err = db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		profileID, _, err := resolveRoutineProfileTx(
 			ctx, tx, orgID, userID,
-			in.CallerAuthKnown, in.CallerIsAdmin, in.CallerOIDCRoles,
+			in.CallerAuthKnown, in.CallerIsAdmin, in.CallerTeams,
 			in.ProfileID, in.Profile, true,
 		)
 		if err != nil {
@@ -655,7 +676,7 @@ func (s *Store) Update(ctx context.Context, orgID, userID, routineID string, pat
 		profileID := cur.ProfileID
 		resolvedProfileID, setProfile, err := resolveRoutineProfileTx(
 			ctx, tx, orgID, userID,
-			patch.CallerAuthKnown, patch.CallerIsAdmin, patch.CallerOIDCRoles,
+			patch.CallerAuthKnown, patch.CallerIsAdmin, patch.CallerTeams,
 			patch.ProfileID, patch.Profile, false,
 		)
 		if err != nil {

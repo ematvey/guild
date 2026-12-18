@@ -643,7 +643,7 @@ export interface AdminProfileRow {
   egress_profile: Record<string, unknown>;
   hooks_config?: Record<string, unknown> | Record<string, unknown>[] | null;
   subagent_policy: Record<string, unknown>;
-  allowed_roles: string[];
+  allowed_teams: string[];
   available_in_work: boolean;
   is_default_thread: boolean;
   is_default_routine: boolean;
@@ -663,9 +663,6 @@ export interface AdminIntegrationRow {
   enabled: boolean;
   config: Record<string, unknown>;
   oauth_config?: Record<string, unknown>;
-  audience_mode?: string;
-  audience_ceiling?: string;
-  team_grants?: Record<string, unknown>;
   tool_curation: Record<string, unknown>;
   discovered_tools: Record<string, unknown>[];
   secret_keys?: string[];
