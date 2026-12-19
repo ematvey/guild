@@ -57,6 +57,7 @@ export interface ChatPanelProps {
   openDrawerFromContent?: () => void;
   onOpenSettingsSection: (section: string) => void;
   onOpenChat: (chatId: string) => void;
+  onOpenLibraryDoc?: (libraryId: string, docId: string, chunk?: number | null, page?: number | null) => void;
   onNewChat: () => void;
   onExpandSidebar: () => void;
   onCloseCreateProject: (open: boolean) => void;
@@ -79,6 +80,7 @@ export const ChatPanel = memo(function ChatPanel({
   openDrawerFromContent,
   onOpenSettingsSection,
   onOpenChat,
+  onOpenLibraryDoc,
   onNewChat,
   onExpandSidebar,
   onCloseCreateProject,
@@ -679,6 +681,7 @@ export const ChatPanel = memo(function ChatPanel({
                 onClose={closePreviewTab}
                 onCloseAll={closePreview}
                 onToggleFull={togglePreviewFull}
+                onOpenLibraryDoc={onOpenLibraryDoc}
               />
             )}
           </div>

@@ -1,8 +1,9 @@
-import { Activity, ArrowLeft, Bot, Cpu, LayoutGrid, Package, Plug } from "lucide-react";
+import { Activity, ArrowLeft, BookOpen, Bot, Cpu, LayoutGrid, Package, Plug } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import { APPS_HOME } from "../apps/apps-route";
 import { AGENTS_ACTIVITY } from "../agents/agents-route";
+import { LIBRARIES_HOME } from "../libraries/libraries-route";
 import { SKILLS_CATALOG } from "../skills/skills-route";
 import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
@@ -11,6 +12,7 @@ import { CloseSidebarButton } from "./chrome";
 
 const ORG_CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const ORG_APPS = { ...APPS_HOME, management: true } as const;
+const ORG_LIBRARIES = { ...LIBRARIES_HOME, management: true } as const;
 
 const ORG_SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
@@ -136,6 +138,13 @@ export function OrgSettingsPanel({
           icon: <LayoutGrid className="size-4" />,
           active: route.apps?.management === true,
           destination: { ...CHAT_ROOT, apps: ORG_APPS } satisfies RoutePatch,
+        },
+        {
+          id: "org-libraries",
+          label: "Libraries",
+          icon: <BookOpen className="size-4" />,
+          active: route.libraries?.management === true,
+          destination: { ...CHAT_ROOT, libraries: ORG_LIBRARIES } satisfies RoutePatch,
         },
       ],
     },

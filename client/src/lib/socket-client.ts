@@ -11,6 +11,7 @@ import type {
   AgentThread,
   ChatTree,
   EventRow,
+  LibrarySummary,
   MemberConnection,
   HarnessRow,
   SkillCatalogItem,
@@ -96,6 +97,10 @@ export interface SocketHandlers {
   onSkillCatalog?: (items: SkillCatalogItem[], installs: SkillInstall[]) => void;
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
+  /** The Libraries visible to the member: on connect and on every Library change. */
+  onLibraryList?: (libraries: LibrarySummary[]) => void;
+  /** An incremental Library mutation notice. */
+  onLibraryEvent?: (event: Omit<Extract<ServerFrame, { type: "library_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's authorized Execution Profiles available in Work. */
@@ -246,6 +251,17 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "app_list":
       handlers.onAppList?.(message.apps);
+      return;
+    case "library_list":
+      handlers.onLibraryList?.(message.libraries);
+      return;
+    case "library_event":
+      handlers.onLibraryEvent?.({
+        library_id: message.library_id,
+        kind: message.kind,
+        ...(message.document_id !== undefined ? { document_id: message.document_id } : {}),
+        ...(message.status !== undefined ? { status: message.status } : {}),
+      });
       return;
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);

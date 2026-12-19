@@ -8,6 +8,7 @@ import (
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/gateway"
+	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
@@ -43,6 +44,8 @@ func (c Config) defaults() Config {
 	return c
 }
 
+type LibraryRef = threads.LibraryRef
+
 type SubmitRequest struct {
 	MessageID            string                 `json:"message_id"`
 	OrgID                string                 `json:"org_id"`
@@ -51,6 +54,7 @@ type SubmitRequest struct {
 	Text                 string                 `json:"text"`
 	Metadata             map[string]string      `json:"metadata,omitempty"`
 	AttachmentIDs        []string               `json:"attachment_ids,omitempty"`
+	LibraryRefs          []LibraryRef           `json:"library_refs,omitempty"`
 	Mode                 string                 `json:"mode,omitempty"`
 	ProfileID            *string                `json:"profile_id,omitempty"`
 	ProfileSlug          string                 `json:"profile_slug,omitempty"`
@@ -153,14 +157,14 @@ type DrainResult struct {
 }
 
 type TurnResult struct {
-	Compaction *threads.CompactionResult  `json:"compaction,omitempty"`
-	TurnID     string                     `json:"turn_id"`
-	Status     string                     `json:"status"`
-	Text       string                     `json:"text"`
-	Error      string                     `json:"error"`
-	Messages   []agentloop.ModelMessage   `json:"messages"`
-	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
-	Sandbox    SandboxRef                 `json:"sandbox"`
+	Compaction      *threads.CompactionResult  `json:"compaction,omitempty"`
+	TurnID          string                     `json:"turn_id"`
+	Status          string                     `json:"status"`
+	Text            string                     `json:"text"`
+	Error           string                     `json:"error"`
+	Messages        []agentloop.ModelMessage   `json:"messages"`
+	Occupancy       agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox         SandboxRef                 `json:"sandbox"`
 	Usage           agentloop.Usage            `json:"usage"`
 	StartedAt       time.Time                  `json:"started_at,omitempty"`
 	ApprovalsOK     int                        `json:"approvals_ok,omitempty"`
@@ -416,6 +420,7 @@ func computeModelCostUSD(settings TurnSettings, usage agentloop.Usage) float64 {
 	return (float64(usage.InputTokens)/1_000_000.0)*settings.PricePerMTokInUSD +
 		(float64(usage.OutputTokens)/1_000_000.0)*settings.PricePerMTokOutUSD
 }
+
 type PushNotifier interface {
 	OnTurnEnded(context.Context, SubmitRequest, TurnResult)
 }
@@ -432,6 +437,7 @@ type Deps struct {
 	Store              Store
 	Routines           RoutineStore
 	Subagents          SubagentStore
+	Libraries          *libraries.Service
 	Sandbox            SandboxManager
 	Machine            MachineBridge
 	MachineExecPolicy  *machines.ExecPolicy

@@ -165,6 +165,10 @@ spec:
               value: {{ printf "http://guild.%s.svc.cluster.local:8080" .Release.Namespace | quote }}
             - name: GUILD_NATS_URL
               value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
+            {{- if or .Values.docling.enabled .Values.docling.externalUrl }}
+            - name: GUILD_DOCLING_URL
+              value: {{- if .Values.docling.externalUrl }} {{ .Values.docling.externalUrl | quote }}{{- else }} {{ printf "http://guild-docling.%s.svc.cluster.local:%v" .Release.Namespace (.Values.docling.port | default 5001) | quote }}{{- end }}
+            {{- end }}
             - name: GUILD_WORKER_BIND
               value: {{ printf ":%v" $worker.port | quote }}
             - name: GUILD_WORKER_INTERNAL_ADDR
@@ -263,6 +267,14 @@ spec:
               app: {{ $app }}
       ports:
         - {port: {{ $port }}, protocol: TCP}
+    {{- end }}
+    {{- if .Values.docling.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild-docling
+      ports:
+        - {port: {{ .Values.docling.port | default 5001 }}, protocol: TCP}
     {{- end }}
     {{- if .Values.substrate.enabled }}
     {{- $ateNS := .Values.substrate.namespace | default "ate-system" }}

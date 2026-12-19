@@ -4,7 +4,7 @@
 // PDFs in a frame, images as images, and text as text; anything else offers
 // the download. On a narrow screen the pane is a full-window overlay.
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { Download, ExternalLink, FileText, Maximize2, Minimize2, X } from "lucide-react";
+import { BookOpen, Download, ExternalLink, FileText, Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { openExternal } from "../../../lib/open-external";
 import { HAS_SHELL } from "../../../lib/session";
@@ -15,6 +15,7 @@ import {
   titleBarDrag,
   titleBarDragDeep,
 } from "../../../lib/titlebar";
+import { LibraryDocumentPreview } from "../../libraries/LibraryDocumentPreview";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
 import { previewViewOf, usePreviewSource, type PreviewMeta, type PreviewSource } from "./use-preview-source";
@@ -33,6 +34,7 @@ export interface PreviewPaneProps {
   onClose: (ref: PreviewRef) => void;
   onCloseAll: () => void;
   onToggleFull: () => void;
+  onOpenLibraryDoc?: (libraryId: string, docId: string, chunk?: number | null, page?: number | null) => void;
 }
 
 const sameRef = (a: PreviewRef | null, b: PreviewRef | null): boolean =>
@@ -137,7 +139,7 @@ function PreviewTabs({
               title={tab.meta?.filename}
               onClick={() => onSelect(tab.ref)}
             >
-              {tab.meta?.filename ?? "Preview"}
+              {tab.meta?.filename ?? (tab.ref.kind === "library_doc" ? "Library document" : "Preview")}
             </button>
             <button
               type="button"
@@ -155,7 +157,7 @@ function PreviewTabs({
 }
 
 export function PreviewPane(props: PreviewPaneProps) {
-  const { tabs, active, full, isMobile, onSelect, onClose, onCloseAll, onToggleFull } = props;
+  const { tabs, active, full, isMobile, onSelect, onClose, onCloseAll, onToggleFull, onOpenLibraryDoc } = props;
   const pane = useRef<HTMLElement | null>(null);
   const { width, resizing, startDrag, resetWidth } = usePreviewWidth(pane);
   // The address can name a file this session never opened — a deep link, a
@@ -163,7 +165,11 @@ export function PreviewPane(props: PreviewPaneProps) {
   // rather than rendering nothing.
   const shown = active !== null && !tabs.some((t) => sameRef(t.ref, active)) ? [...tabs, { ref: active }] : tabs;
   const tab = shown.find((t) => sameRef(t.ref, active)) ?? shown[0];
-  const source = usePreviewSource(tab?.ref ?? null, tab?.meta);
+  // Prefer `active` when it names the same tab so clicking another citation in
+  // the same library document updates `chunk` and `page` immediately.
+  const activeRef = tab !== undefined && active !== null && sameRef(tab.ref, active) ? active : (tab?.ref ?? null);
+  const isLibraryDoc = activeRef?.kind === "library_doc";
+  const source = usePreviewSource(activeRef, tab?.meta);
   const download = useCallback(() => {
     if (source === null || source.url === null) return;
     const a = document.createElement("a");
@@ -195,27 +201,38 @@ export function PreviewPane(props: PreviewPaneProps) {
         {...titleBarDragDeep}
         className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
-        <FileText className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={source?.filename}>
-          {source?.filename ?? "Preview"}
+        {isLibraryDoc ? (
+          <BookOpen className="size-4 shrink-0 text-muted-foreground" />
+        ) : (
+          <FileText className="size-4 shrink-0 text-muted-foreground" />
+        )}
+        <span
+          className="min-w-0 flex-1 truncate text-sm font-medium"
+          title={isLibraryDoc ? (tab.meta?.filename ?? "Library document") : source?.filename}
+        >
+          {isLibraryDoc ? (tab.meta?.filename ?? "Library document") : (source?.filename ?? "Preview")}
         </span>
         <div
           role="group"
           aria-label="Preview controls"
           className="mr-2 flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-secondary/40 p-0.5"
         >
-          <Button variant="ghost" size="sm" className="size-9 px-0" onClick={download} title="Download">
-            <Download className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="size-9 px-0"
-            title="Open in a new window"
-            onClick={() => source?.url !== null && source !== null && openExternal(source.url)}
-          >
-            <ExternalLink className="size-4" />
-          </Button>
+          {!isLibraryDoc && (
+            <>
+              <Button variant="ghost" size="sm" className="size-9 px-0" onClick={download} title="Download">
+                <Download className="size-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="size-9 px-0"
+                title="Open in a new window"
+                onClick={() => source?.url !== null && source !== null && openExternal(source.url)}
+              >
+                <ExternalLink className="size-4" />
+              </Button>
+            </>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -232,7 +249,16 @@ export function PreviewPane(props: PreviewPaneProps) {
       </div>
       {shown.length > 1 && <PreviewTabs tabs={shown} active={tab.ref} onSelect={onSelect} onClose={onClose} />}
       <div className="min-h-0 flex-1">
-        <PreviewBody source={source} />
+        {activeRef?.kind === "library_doc" ? (
+          <LibraryDocumentPreview
+            docId={activeRef.id}
+            chunk={activeRef.chunk}
+            page={activeRef.page}
+            onOpenInLibrary={onOpenLibraryDoc}
+          />
+        ) : (
+          <PreviewBody source={source} />
+        )}
       </div>
     </div>
   );

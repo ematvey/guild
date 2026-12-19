@@ -3,12 +3,91 @@
 // components (links open externally; model-controlled images render as
 // placeholders instead of loading) and the Generated UI blocks.
 
-import type { Components } from "react-markdown";
+import type { ComponentPropsWithoutRef } from "react";
+import { BookOpen } from "lucide-react";
+import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { openExternal } from "../lib/open-external";
 import { GenuiBlock, isGenuiLanguage } from "./genui/genui-block";
 import { ContentImage } from "./genui/image";
+import { usePreview } from "./thread/preview/PreviewContext";
+
+const GUILD_DOC_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface GuildDocCitation {
+  id: string;
+  chunk?: number;
+  page?: number;
+}
+
+/** Parses an inline library citation URI (`guild-doc://<docId>[?chunk=<n>&page=<p>]`). */
+export function parseGuildDocCitation(href: string | undefined): GuildDocCitation | null {
+  if (!href?.startsWith("guild-doc://")) return null;
+  const rest = href.slice("guild-doc://".length);
+  const queryIdx = rest.indexOf("?");
+  const rawId = (queryIdx === -1 ? rest : rest.slice(0, queryIdx)).replace(/\/+$/, "");
+  if (!GUILD_DOC_UUID.test(rawId)) return null;
+  const citation: GuildDocCitation = { id: rawId };
+  if (queryIdx !== -1) {
+    const params = new URLSearchParams(rest.slice(queryIdx + 1));
+    const rawChunk = params.get("chunk");
+    if (rawChunk !== null && /^\d+$/.test(rawChunk)) {
+      const n = Number.parseInt(rawChunk, 10);
+      if (Number.isSafeInteger(n)) citation.chunk = n;
+    }
+    const rawPage = params.get("page");
+    if (rawPage !== null && /^\d+$/.test(rawPage)) {
+      const n = Number.parseInt(rawPage, 10);
+      if (Number.isSafeInteger(n)) citation.page = n;
+    }
+  }
+  return citation;
+}
+
+/** Allows `guild-doc://` citation links through react-markdown's URL sanitizer. */
+export const chatUrlTransform: UrlTransform = (url, key) => {
+  if (key === "href" && url.startsWith("guild-doc://")) return url;
+  return defaultUrlTransform(url);
+};
+
+function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+  const openPreview = usePreview();
+  const citation = parseGuildDocCitation(href);
+  if (citation !== null) {
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          openPreview({
+            kind: "library_doc",
+            id: citation.id,
+            ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
+            ...(citation.page !== undefined ? { page: citation.page } : {}),
+          })
+        }
+        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-secondary/80 px-1.5 py-0.5 align-baseline text-2xs font-medium text-foreground no-underline transition-colors hover:bg-secondary"
+      >
+        <BookOpen className="size-2.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span>{children}</span>
+      </button>
+    );
+  }
+  return (
+    <a
+      {...rest}
+      href={href}
+      onClick={(e) => {
+        if (href) {
+          e.preventDefault();
+          openExternal(href);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}
 
 interface HastNode {
   type: string;
@@ -44,20 +123,7 @@ export const mdComponents: Components = {
     if (code !== null && isGenuiLanguage(code.className)) return <GenuiBlock source={code.text} />;
     return <pre {...rest}>{children}</pre>;
   },
-  a: ({ node: _node, href, children, ...rest }) => (
-    <a
-      {...rest}
-      href={href}
-      onClick={(e) => {
-        if (href) {
-          e.preventDefault();
-          openExternal(href);
-        }
-      }}
-    >
-      {children}
-    </a>
-  ),
+  a: MarkdownAnchor,
   // Images follow the deployment's remote-image policy (see genui/image.tsx).
   img: ({ node: _node, src, alt }) => (
     <ContentImage

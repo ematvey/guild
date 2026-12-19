@@ -1,0 +1,415 @@
+package libraries
+
+import (
+	"context"
+	"net/http"
+)
+
+// Visibility is a Library's base visibility ("private" or "org").
+type Visibility string
+
+const (
+	VisibilityPrivate Visibility = "private"
+	VisibilityOrg     Visibility = "org"
+)
+
+// DocumentStatus tracks the ingestion lifecycle of a LibraryDocument.
+type DocumentStatus string
+
+const (
+	StatusPending    DocumentStatus = "pending"
+	StatusConverting DocumentStatus = "converting"
+	StatusEmbedding  DocumentStatus = "embedding"
+	StatusReady      DocumentStatus = "ready"
+	StatusFailed     DocumentStatus = "failed"
+)
+
+// ReindexStatus tracks an organization-wide reindex operation.
+type ReindexStatus string
+
+const (
+	ReindexIdle    ReindexStatus = "idle"
+	ReindexRunning ReindexStatus = "running"
+	ReindexFailed  ReindexStatus = "failed"
+)
+
+const (
+	// NotifyChannel is the Core NATS / PG notification channel for Library events.
+	NotifyChannel = "guild_libraries"
+
+	// DefaultMaxFileSizeBytes is the default per-file upload limit (50 MiB).
+	DefaultMaxFileSizeBytes int64 = 50 * 1024 * 1024
+
+	// PreviewTokenTTLSeconds is the lifetime of a signed document preview token.
+	PreviewTokenTTLSeconds = 600
+
+	// Validation limits.
+	MaxLibraryName   = 120
+	MaxLibraryDesc   = 1000
+	MaxFolderName    = 160
+	MaxDocumentTitle = 240
+
+	// Search limits.
+	DefaultSearchLimit = 10
+	MaxSearchLimit     = 30
+
+	// DefaultReadMaxChars caps the default character count returned by ReadDocumentMarkdown.
+	DefaultReadMaxChars = 24000
+)
+
+// Viewer identifies the Member inspecting, authoring, or searching Libraries.
+type Viewer struct {
+	OrgID  string
+	UserID string
+	Email  string
+	Role   string
+}
+
+// IsAdmin reports whether Viewer holds the organization admin role.
+func (v Viewer) IsAdmin() bool { return v.Role == "admin" }
+
+// Embedder computes dense vector embeddings for text chunks or queries.
+// Satisfied by Guild Gateway's embedding client without introducing circular imports.
+type Embedder interface {
+	Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error)
+}
+
+// IngestDispatcher schedules durable document ingestion and reindex jobs.
+// Satisfied by Restate's ingress client in production; nil falls back to in-process goroutines.
+type IngestDispatcher interface {
+	DispatchIngest(ctx context.Context, job IngestJob) error
+	DispatchReindex(ctx context.Context, job ReindexJob) error
+}
+
+// VisionCaptioner produces a Markdown visual description for an uploaded image using a configured VLM route.
+type VisionCaptioner func(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error)
+
+// IngestJob identifies a single document version to convert, chunk, embed, and index.
+type IngestJob struct {
+	OrgID       string `json:"org_id"`
+	LibraryID   string `json:"library_id"`
+	DocumentID  string `json:"document_id"`
+	VersionID   string `json:"version_id"`
+	VersionNum  int    `json:"version_num"`
+	UserID      string `json:"user_id"`
+	SkipConvert bool   `json:"skip_convert,omitempty"`
+}
+
+// ReindexJob identifies an org-wide, library-wide, or single-document reindex operation.
+type ReindexJob struct {
+	OrgID      string `json:"org_id"`
+	UserID     string `json:"user_id"`
+	LibraryID  string `json:"library_id,omitempty"`
+	DocumentID string `json:"document_id,omitempty"`
+}
+
+// LibraryNotifyEvent is published on NotifyChannel ("guild_libraries") after mutations.
+type LibraryNotifyEvent struct {
+	OrgID      string `json:"org_id"`
+	LibraryID  string `json:"library_id,omitempty"`
+	DocumentID string `json:"document_id,omitempty"`
+	Action     string `json:"action,omitempty"`
+	Status     string `json:"status,omitempty"`
+}
+
+// Library represents a row in the libraries table.
+type Library struct {
+	ID          string     `json:"id"`
+	OrgID       string     `json:"org_id"`
+	OwnerUserID string     `json:"owner_user_id"`
+	OwnerLabel  string     `json:"owner_label,omitempty"`
+	Name        string     `json:"name"`
+	Description string     `json:"description"`
+	Visibility  Visibility `json:"visibility"`
+	AccessLevel string     `json:"access_level,omitempty"` // "owner" | "admin" | "edit" | "read"
+	CanEdit     bool       `json:"can_edit"`
+	CanDelete   bool       `json:"can_delete"`
+	CreatedAt   string     `json:"created_at"`
+	UpdatedAt   string     `json:"updated_at"`
+}
+
+// LibrarySummary is the wire representation for library_list WS frames and list/detail APIs.
+type LibrarySummary struct {
+	ID             string     `json:"id"`
+	OrgID          string     `json:"org_id"`
+	OwnerUserID    string     `json:"owner_user_id"`
+	OwnerLabel     string     `json:"owner_label"`
+	Name           string     `json:"name"`
+	Description    string     `json:"description"`
+	Visibility     Visibility `json:"visibility"`
+	AccessLevel    string     `json:"access_level"` // "owner" | "admin" | "edit" | "read"
+	CanEdit        bool       `json:"can_edit"`
+	CanDelete      bool       `json:"can_delete"`
+	DocumentCount  int        `json:"document_count"`
+	IndexingCount  int        `json:"indexing_count"`
+	FailedCount    int        `json:"failed_count"`
+	TotalSizeBytes int64      `json:"total_size_bytes"`
+	CreatedAt      string     `json:"created_at"`
+	UpdatedAt      string     `json:"updated_at"`
+}
+
+// LibraryFolder represents a hierarchical folder inside a Library.
+type LibraryFolder struct {
+	ID        string  `json:"id"`
+	OrgID     string  `json:"org_id"`
+	LibraryID string  `json:"library_id"`
+	ParentID  *string `json:"parent_id"`
+	Name      string  `json:"name"`
+	CreatedBy string  `json:"created_by"`
+	CreatedAt string  `json:"created_at"`
+	UpdatedAt string  `json:"updated_at"`
+}
+
+// LibraryDocument represents a versioned document inside a Library.
+type LibraryDocument struct {
+	ID                string         `json:"id"`
+	OrgID             string         `json:"org_id"`
+	LibraryID         string         `json:"library_id"`
+	FolderID          *string        `json:"folder_id"`
+	Title             string         `json:"title"`
+	Filename          string         `json:"filename"`
+	ContentType       string         `json:"content_type"`
+	FileExt           string         `json:"file_ext"`
+	IsMarkdown        bool           `json:"is_markdown"`
+	CurrentVersionID  *string        `json:"current_version_id"`
+	CurrentVersionNum int            `json:"current_version_num"`
+	SizeBytes         int64          `json:"size_bytes"`
+	SHA256            string         `json:"sha256"`
+	Status            DocumentStatus `json:"status"`
+	StatusMessage     string         `json:"status_message"`
+	ChunkCount        int            `json:"chunk_count"`
+	PageCount         int            `json:"page_count"`
+	EmbeddingModel    string         `json:"embedding_model"`
+	EmbeddingDims     int            `json:"embedding_dims"`
+	CreatedBy         string         `json:"created_by"`
+	UpdatedBy         string         `json:"updated_by"`
+	CreatedAt         string         `json:"created_at"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
+// LibraryDocumentVersion represents one immutable version of a LibraryDocument.
+type LibraryDocumentVersion struct {
+	ID            string `json:"id"`
+	OrgID         string `json:"org_id"`
+	LibraryID     string `json:"library_id"`
+	DocumentID    string `json:"document_id"`
+	VersionNum    int    `json:"version_num"`
+	Filename      string `json:"filename"`
+	ContentType   string `json:"content_type"`
+	SizeBytes     int64  `json:"size_bytes"`
+	SHA256        string `json:"sha256"`
+	OriginalS3Key string `json:"original_s3_key"`
+	MarkdownS3Key string `json:"markdown_s3_key"`
+	Note          string `json:"note"`
+	CreatedBy     string `json:"created_by"`
+	CreatedAt     string `json:"created_at"`
+}
+
+// LibraryChunk represents one indexed chunk stored in library_chunks.
+type LibraryChunk struct {
+	ID             string `json:"id"`
+	OrgID          string `json:"org_id"`
+	LibraryID      string `json:"library_id"`
+	DocumentID     string `json:"document_id"`
+	VersionID      string `json:"version_id"`
+	ChunkIndex     int    `json:"chunk_index"`
+	HeadingPath    string `json:"heading_path"`
+	PageNumber     *int   `json:"page_number"`
+	CharStart      int    `json:"char_start"`
+	CharEnd        int    `json:"char_end"`
+	TokenCount     int    `json:"token_count"`
+	Content        string `json:"content"`
+	EmbeddingModel string `json:"embedding_model"`
+	EmbeddingDims  int    `json:"embedding_dims"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// ChunkDraft is an in-memory chunk produced by ChunkMarkdown before persistence.
+type ChunkDraft struct {
+	ChunkIndex  int       `json:"chunk_index"`
+	HeadingPath string    `json:"heading_path"`
+	PageNumber  *int      `json:"page_number"`
+	CharStart   int       `json:"char_start"`
+	CharEnd     int       `json:"char_end"`
+	TokenCount  int       `json:"token_count"`
+	Content     string    `json:"content"`
+	Embedding   []float32 `json:"-"`
+}
+
+// LibraryDetail is returned by GET /api/v1/libraries/{id}.
+type LibraryDetail struct {
+	Library   LibrarySummary    `json:"library"`
+	Folders   []LibraryFolder   `json:"folders"`
+	Documents []LibraryDocument `json:"documents"`
+}
+
+// DocumentDetail is returned by GET /api/v1/libraries/{id}/documents/{docId} and GET /api/v1/library_documents/{docId}.
+type DocumentDetail struct {
+	Document        LibraryDocument          `json:"document"`
+	LibraryName     string                   `json:"library_name"`
+	CanEdit         bool                     `json:"can_edit"`
+	CanDelete       bool                     `json:"can_delete"`
+	Versions        []LibraryDocumentVersion `json:"versions"`
+	MarkdownContent string                   `json:"markdown_content"`
+	ChunksPreview   []LibraryChunk           `json:"chunks_preview"`
+}
+
+// DocumentReadResult is returned by Service.ReadDocumentMarkdown for agent tools and viewers.
+type DocumentReadResult struct {
+	DocumentID  string `json:"document_id"`
+	LibraryID   string `json:"library_id"`
+	LibraryName string `json:"library_name"`
+	Title       string `json:"title"`
+	Filename    string `json:"filename"`
+	VersionNum  int    `json:"version_num"`
+	ChunkCount  int    `json:"chunk_count"`
+	PageCount   int    `json:"page_count"`
+	StartChunk  int    `json:"start_chunk"`
+	EndChunk    int    `json:"end_chunk"`
+	Content     string `json:"content"`
+	Truncated   bool   `json:"truncated"`
+}
+
+// SearchRequest specifies filters and query parameters for hybrid library search.
+type SearchRequest struct {
+	Query       string   `json:"query"`
+	LibraryIDs  []string `json:"library_ids,omitempty"`
+	FolderIDs   []string `json:"folder_ids,omitempty"`
+	DocumentIDs []string `json:"document_ids,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	Mode        string   `json:"mode,omitempty"` // "" | "hybrid" | "fts" | "vector"
+}
+
+// SearchHit is one ranked chunk returned by hybrid library search.
+type SearchHit struct {
+	ChunkID     string  `json:"chunk_id"`
+	DocumentID  string  `json:"document_id"`
+	LibraryID   string  `json:"library_id"`
+	LibraryName string  `json:"library_name"`
+	Title       string  `json:"title"`
+	Filename    string  `json:"filename"`
+	HeadingPath string  `json:"heading_path"`
+	PageNumber  *int    `json:"page_number"`
+	ChunkIndex  int     `json:"chunk_index"`
+	Content     string  `json:"content"`
+	Snippet     string  `json:"snippet"`
+	Score       float64 `json:"score"`
+	MatchMode   string  `json:"match_mode"` // "hybrid" | "fts" | "vector"
+}
+
+// SearchResponse is returned by POST /api/v1/libraries/search.
+type SearchResponse struct {
+	Query string      `json:"query"`
+	Mode  string      `json:"mode"`
+	Hits  []SearchHit `json:"hits"`
+	Total int         `json:"total"`
+}
+
+// OrgLibrarySettings holds per-organization RAG Libraries configuration and reindex status.
+type OrgLibrarySettings struct {
+	OrgID               string        `json:"org_id"`
+	EmbeddingModelRoute string        `json:"embedding_model_route"`
+	EmbeddingDimensions int           `json:"embedding_dimensions"`
+	VisionModelRoute    string        `json:"vision_model_route"`
+	MaxFileSizeBytes    int64         `json:"max_file_size_bytes"`
+	StorageQuotaBytes   int64         `json:"storage_quota_bytes"`
+	ReindexStatus       ReindexStatus `json:"reindex_status"`
+	ReindexTotal        int           `json:"reindex_total"`
+	ReindexCompleted    int           `json:"reindex_completed"`
+	ReindexError        string        `json:"reindex_error"`
+	UpdatedAt           string        `json:"updated_at"`
+}
+
+// UpdateOrgSettingsInput updates mutable fields on org_library_settings.
+type UpdateOrgSettingsInput struct {
+	EmbeddingModelRoute *string `json:"embedding_model_route,omitempty"`
+	EmbeddingDimensions *int    `json:"embedding_dimensions,omitempty"`
+	VisionModelRoute    *string `json:"vision_model_route,omitempty"`
+	MaxFileSizeBytes    *int64  `json:"max_file_size_bytes,omitempty"`
+	StorageQuotaBytes   *int64  `json:"storage_quota_bytes,omitempty"`
+}
+
+// UploadDocumentInput holds inputs for uploading a file into a Library.
+type UploadDocumentInput struct {
+	FolderID     *string
+	RelativePath string // Optional nested relative path for folder drag-and-drop (e.g. "specs/2026/rfc.pdf")
+	Filename     string
+	Title        string
+	ContentType  string
+	Data         []byte
+	OnConflict   string // "version" (default) | "rename"
+	Note         string
+}
+
+// CreateMarkdownInput holds inputs for creating an inline Markdown document.
+type CreateMarkdownInput struct {
+	FolderID *string `json:"folder_id"`
+	Title    string  `json:"title"`
+	Filename string  `json:"filename"`
+	Content  string  `json:"content"`
+	Note     string  `json:"note"`
+}
+
+// UpdateDocumentMetaInput holds inputs for renaming or moving a document.
+type UpdateDocumentMetaInput struct {
+	Title     *string
+	FolderID  *string
+	SetFolder bool
+}
+
+// ConvertStepResult is returned by Service.ConvertVersion for durable workflow orchestration.
+type ConvertStepResult struct {
+	MarkdownS3Key string `json:"markdown_s3_key"`
+	PageCount     int    `json:"page_count"`
+	Engine        string `json:"engine"`
+}
+
+// IndexStepResult is returned by Service.EmbedAndIndexVersion for durable workflow orchestration.
+type IndexStepResult struct {
+	ChunkCount     int    `json:"chunk_count"`
+	PageCount      int    `json:"page_count"`
+	EmbeddingModel string `json:"embedding_model"`
+	EmbeddingDims  int    `json:"embedding_dims"`
+}
+
+// APIError is a structured HTTP error for Libraries routes and services.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+	Details map[string]any
+	Err     error
+}
+
+func (e *APIError) Error() string     { return e.Message }
+func (e *APIError) HTTPStatus() int   { return e.Status }
+func (e *APIError) ErrorCode() string { return e.Code }
+func (e *APIError) Unwrap() error     { return e.Err }
+
+func errBadRequest(msg string) *APIError {
+	return &APIError{Status: http.StatusBadRequest, Code: "bad_request", Message: msg}
+}
+
+func errUnauthorized(msg string) *APIError {
+	return &APIError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: msg}
+}
+
+func errForbidden(msg string) *APIError {
+	return &APIError{Status: http.StatusForbidden, Code: "forbidden", Message: msg}
+}
+
+func errNotFound(msg string) *APIError {
+	return &APIError{Status: http.StatusNotFound, Code: "not_found", Message: msg}
+}
+
+func errConflict(code, msg string) *APIError {
+	return &APIError{Status: http.StatusConflict, Code: code, Message: msg}
+}
+
+func errPayloadTooLarge(msg string) *APIError {
+	return &APIError{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: msg}
+}
+
+func errInternal(msg string) *APIError {
+	return &APIError{Status: http.StatusInternalServerError, Code: "internal", Message: msg}
+}

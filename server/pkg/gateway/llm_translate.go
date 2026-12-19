@@ -74,6 +74,8 @@ func extractUsageFromMap(doc map[string]any) llmUsageCounts {
 			v += cr
 		}
 		out.InputTokens = &v
+	} else if v, ok := numToInt64(u["total_tokens"]); ok {
+		out.InputTokens = &v
 	}
 
 	if v, ok := numToInt64(u["completion_tokens"]); ok {

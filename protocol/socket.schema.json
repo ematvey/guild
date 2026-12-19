@@ -51,6 +51,8 @@
     "RoutineList": { "$ref": "#/$defs/RoutineList" },
     "SkillCatalog": { "$ref": "#/$defs/SkillCatalog" },
     "AppList": { "$ref": "#/$defs/AppList" },
+    "LibraryList": { "$ref": "#/$defs/LibraryList" },
+    "LibraryEvent": { "$ref": "#/$defs/LibraryEvent" },
     "MemberConnections": { "$ref": "#/$defs/MemberConnections" },
     "Profiles": { "$ref": "#/$defs/Profiles" },
     "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
@@ -88,13 +90,13 @@
     "WorkServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "skill_catalog", "app_list", "library_list", "library_event", "member_connections", "profiles", "org_event", "thread_list", "chat_status", "thread_events", "sync_begin", "thread_state", "sync_done", "live_frame", "subagent_tree", "machine_status", "archived_thread_list", "project_list", "machine_list", "chat_tree", "chat_row", "context_usage"]}}}
       ]
     },
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "admin_identity", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "library_list", "library_event", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "admin_identity", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -146,6 +148,8 @@
         { "$ref": "#/$defs/RoutineList" },
         { "$ref": "#/$defs/SkillCatalog" },
         { "$ref": "#/$defs/AppList" },
+        { "$ref": "#/$defs/LibraryList" },
+        { "$ref": "#/$defs/LibraryEvent" },
         { "$ref": "#/$defs/MemberConnections" },
         { "$ref": "#/$defs/Profiles" },
         { "$ref": "#/$defs/AdminProfiles" },
@@ -669,6 +673,34 @@
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/App" }
         }
+      }
+    },
+    "LibraryList": {
+      "description": "The Libraries visible to the member, newest change first. Sent on connect and whenever a Library, document, folder, or team membership changes.",
+      "type": "object",
+      "required": ["type", "libraries"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "library_list" },
+        "libraries": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/LibrarySummary" }
+        }
+      }
+    },
+    "LibraryEvent": {
+      "description": "An incremental Library mutation notice pushed to members who can access the affected Library (or org admins for settings updates).",
+      "type": "object",
+      "required": ["type", "library_id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "library_event" },
+        "library_id": { "type": "string" },
+        "kind": {
+          "enum": ["document_updated", "document_deleted", "folder_updated", "settings_updated", "library_deleted"]
+        },
+        "document_id": { "type": "string" },
+        "status": { "type": "string" }
       }
     },
     "MemberConnections": {

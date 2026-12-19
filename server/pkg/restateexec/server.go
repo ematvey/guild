@@ -16,13 +16,18 @@ func NewRestateServer(deps Deps, cfg Config) *restateserver.Restate {
 	workflows := []restate.ServiceDefinitionOption{
 		restate.WithWorkflowRetention(time.Hour), restate.WithJournalRetention(time.Hour), restate.WithInactivityTimeout(10 * time.Minute),
 	}
+	libraryWorkflows := []restate.ServiceDefinitionOption{
+		restate.WithWorkflowRetention(time.Hour), restate.WithJournalRetention(time.Hour), restate.WithInactivityTimeout(15 * time.Minute),
+	}
 	objects := []restate.ServiceDefinitionOption{restate.WithIdempotencyRetention(time.Hour), restate.WithJournalRetention(time.Hour)}
 	return restateserver.NewRestate().
 		Bind(restate.Reflect(&ChatSession{deps, cfg}, objects...)).
 		Bind(restate.Reflect(&TurnWorkflow{deps, cfg}, workflows...)).
 		Bind(restate.Reflect(&CompactWorkflow{deps}, workflows...)).
 		Bind(restate.Reflect(&RoutineScheduler{deps}, objects...)).
-		Bind(restate.Reflect(&RoutineRunWorkflow{deps, cfg}, workflows...))
+		Bind(restate.Reflect(&RoutineRunWorkflow{deps, cfg}, workflows...)).
+		Bind(restate.Reflect(&LibraryIngestWorkflow{deps, cfg}, libraryWorkflows...)).
+		Bind(restate.Reflect(&LibraryReindexWorkflow{deps, cfg}, libraryWorkflows...))
 }
 
 func InternalHandler() http.Handler {

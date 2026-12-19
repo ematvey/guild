@@ -456,7 +456,7 @@ func setRunningTx(ctx context.Context, tx pgx.Tx, in SubmitRequest, invocation s
 		if in.Kind == "subagent_result" {
 			ev = systemEvent(in.MessageID, in.Text)
 		} else {
-			ev = userEvent(in.MessageID, in.Text, in.AttachmentIDs)
+			ev = userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.LibraryRefs...)
 		}
 		if err := appendEvents(ctx, tx, in.ChatID, []Event{ev}); err != nil {
 			return err
@@ -920,6 +920,7 @@ func profileToolPolicy(policy runtime.MCPPolicy, in SubmitRequest) agentloop.Too
 		DisableMachineTools:   policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools,
 		DisableAppTools:       policy.IncludeAppTools != nil && !*policy.IncludeAppTools,
 		DisableHistoryTools:   policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
+		DisableLibraryTools:   policy.IncludeLibraryTools != nil && !*policy.IncludeLibraryTools,
 	}
 	if in.ParentToolPolicy != nil {
 		out.Inherited = append(out.Inherited, *in.ParentToolPolicy)
@@ -1034,7 +1035,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		ApprovalChatID: parent.ApprovalChatID, SubagentApprovalMode: parent.SubagentApprovalMode,
 		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits,
 		TimeoutSeconds: resumeTimeout,
-		RootTraceID: RootTraceID(parent.SubmitRequest), ParentSpanID: parent.ParentSpanID}
+		RootTraceID:    RootTraceID(parent.SubmitRequest), ParentSpanID: parent.ParentSpanID}
 	childPolicy := parent.ChildToolPolicy
 	if args.ToolAllowlist != nil {
 		requested := agentloop.ToolPolicy{ToolAllowlist: slices.DeleteFunc(slices.Clone(args.ToolAllowlist), func(pattern string) bool {

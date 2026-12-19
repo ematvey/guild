@@ -206,7 +206,7 @@ func TestChatTreeUsesTypedRelationsAndLatestRoutineRunOrigin(t *testing.T) {
 		deliveryID, oldRunID, orgID, userID, latestRunID, subagentID, plainID)
 	mustExec(`UPDATE chats SET parent_chat_id = $2 WHERE id IN ($1, $3, $4)`, oldRunID, deliveryID, latestRunID, subagentID)
 
-	providers := buildSnapshotProviders(pool, nil, BuildInfo{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	providers := buildSnapshotProviders(pool, nil, BuildInfo{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if providers.ChatTree == nil {
 		t.Fatal("ChatTree provider is nil")
 	}

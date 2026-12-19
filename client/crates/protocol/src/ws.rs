@@ -335,6 +335,21 @@ pub enum WsServerMsg {
     AppList {
         apps: Vec<serde_json::Value>,
     },
+    /// The Libraries visible to the member, newest change first. Daemons
+    /// tag-peek and ignore it.
+    LibraryList {
+        libraries: Vec<serde_json::Value>,
+    },
+    /// An incremental Library mutation notice pushed to members who can access
+    /// the affected Library. Daemons tag-peek and ignore it.
+    LibraryEvent {
+        library_id: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek
     /// and ignore it.

@@ -74,6 +74,8 @@
     "SkillCatalogItem": { "$ref": "#/$defs/SkillCatalogItem" },
     "SkillInstall": { "$ref": "#/$defs/SkillInstall" },
     "App": { "$ref": "#/$defs/App" },
+    "LibrarySummary": { "$ref": "#/$defs/LibrarySummary" },
+    "LibraryRef": { "$ref": "#/$defs/LibraryRef" },
     "AccessEntry": { "$ref": "#/$defs/AccessEntry" },
     "AccessList": { "$ref": "#/$defs/AccessList" },
     "AccessPerson": { "$ref": "#/$defs/AccessPerson" },
@@ -1948,7 +1950,64 @@
         "send_mode": {
           "type": "string",
           "description": "`queue` (default) or `stop_and_send`. Omitted when unset."
+        },
+        "library_refs": {
+          "description": "Libraries or documents referenced in this turn via @mention. Omitted when empty.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/LibraryRef" }
         }
+      }
+    },
+    "LibrarySummary": {
+      "description": "One Library visible to the caller, with document counts, indexing state, and effective permissions.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "owner_user_id",
+        "owner_label",
+        "name",
+        "description",
+        "visibility",
+        "access_level",
+        "can_edit",
+        "can_delete",
+        "document_count",
+        "indexing_count",
+        "failed_count",
+        "total_size_bytes",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "owner_user_id": { "$ref": "#/$defs/Uuid" },
+        "owner_label": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "visibility": { "enum": ["private", "org"] },
+        "access_level": { "enum": ["owner", "admin", "edit", "read"] },
+        "can_edit": { "type": "boolean" },
+        "can_delete": { "type": "boolean" },
+        "document_count": { "type": "integer", "minimum": 0 },
+        "indexing_count": { "type": "integer", "minimum": 0 },
+        "failed_count": { "type": "integer", "minimum": 0 },
+        "total_size_bytes": { "type": "integer", "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "LibraryRef": {
+      "description": "One Library or LibraryDocument pinned to a Turn via @mention.",
+      "type": "object",
+      "required": ["kind", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["library", "document"] },
+        "id": { "$ref": "#/$defs/Uuid" },
+        "label": { "type": "string", "description": "Optional display label for the referenced Library or Document." }
       }
     },
     "ThreadSearchHit": {

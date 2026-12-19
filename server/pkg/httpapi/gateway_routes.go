@@ -283,8 +283,8 @@ func registerGatewayAPIRoutes(
 
 func isPublicLLMGatewayPath(path string) bool {
 	switch path {
-	case "/v1/models", "/v1/chat/completions", "/v1/responses", "/v1/messages",
-		"/openai/v1/models", "/openai/v1/chat/completions", "/openai/v1/responses",
+	case "/v1/models", "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/embeddings",
+		"/openai/v1/models", "/openai/v1/chat/completions", "/openai/v1/responses", "/openai/v1/embeddings",
 		"/anthropic/v1/messages":
 		return true
 	}
@@ -299,6 +299,8 @@ func normalizePublicGatewayPath(path string) string {
 		return "/v1/chat/completions"
 	case "/openai/v1/responses":
 		return "/v1/responses"
+	case "/openai/v1/embeddings":
+		return "/v1/embeddings"
 	case "/anthropic/v1/messages":
 		return "/v1/messages"
 	default:

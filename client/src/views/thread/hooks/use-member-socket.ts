@@ -51,6 +51,7 @@ import {
 import { activityListQuery, type AgentsRoute } from "../../agents/agents-route";
 import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
+import { applyLibraryEvent, applyLibraryList } from "../../libraries/libraries-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyWorkProfiles } from "../work-profiles-store";
 import { applyAdminProfiles } from "../../org/runtime/profiles-store";
@@ -286,6 +287,8 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onRoutineList: applyRoutineList,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onAppList: applyAppList,
+      onLibraryList: applyLibraryList,
+      onLibraryEvent: applyLibraryEvent,
       onMemberConnections: applyMemberConnections,
       onProfiles: applyWorkProfiles,
       onAdminProfiles: applyAdminProfiles,

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -338,4 +340,155 @@ func (c *Client) AdminLLMConfig(ctx context.Context, caller CallerIdentity) (pro
 		return nil, nil, err
 	}
 	return providers, routes, nil
+}
+
+// EmbedRequest is the request payload for Client.Embed (POST /v1/embeddings).
+type EmbedRequest struct {
+	Model          string   `json:"model"`
+	Input          []string `json:"input"`
+	Dimensions     int      `json:"dimensions,omitempty"`
+	EncodingFormat string   `json:"encoding_format,omitempty"`
+}
+
+// EmbedResponse holds the parsed embeddings and token usage returned by POST /v1/embeddings.
+type EmbedResponse struct {
+	Model        string      `json:"model"`
+	Embeddings   [][]float32 `json:"embeddings"`
+	PromptTokens int64       `json:"prompt_tokens"`
+	TotalTokens  int64       `json:"total_tokens"`
+}
+
+// Embed calls POST /v1/embeddings on guild-gateway and returns the embedding vectors ordered by index.
+func (c *Client) Embed(ctx context.Context, caller CallerIdentity, req EmbedRequest) (*EmbedResponse, error) {
+	if c == nil {
+		return nil, fmt.Errorf("guild-gateway client is not configured")
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/embeddings", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	StampCallerHeaders(httpReq.Header, c.internalKey, caller)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("guild-gateway /v1/embeddings returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed struct {
+		Model string `json:"model"`
+		Data  []struct {
+			Index     int       `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+		Usage struct {
+			PromptTokens int64 `json:"prompt_tokens"`
+			TotalTokens  int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("decode /v1/embeddings response: %w", err)
+	}
+
+	sort.Slice(parsed.Data, func(i, j int) bool {
+		return parsed.Data[i].Index < parsed.Data[j].Index
+	})
+	embeddings := make([][]float32, len(parsed.Data))
+	for i, item := range parsed.Data {
+		embeddings[i] = item.Embedding
+	}
+	model := parsed.Model
+	if model == "" {
+		model = req.Model
+	}
+	return &EmbedResponse{
+		Model:        model,
+		Embeddings:   embeddings,
+		PromptTokens: parsed.Usage.PromptTokens,
+		TotalTokens:  parsed.Usage.TotalTokens,
+	}, nil
+}
+
+// CaptionImage sends an image to a configured vision model route on guild-gateway
+// via POST /v1/chat/completions and returns a Markdown visual description.
+func (c *Client) CaptionImage(ctx context.Context, caller CallerIdentity, route, contentType string, data []byte) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("guild-gateway client is not configured")
+	}
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "image/png"
+	}
+	dataURI := "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(data)
+	payload := map[string]any{
+		"model": route,
+		"messages": []map[string]any{
+			{
+				"role": "user",
+				"content": []map[string]any{
+					{
+						"type": "text",
+						"text": "Describe this image in clear, detailed Markdown so its visual content, diagrams, charts, labels, and visible text are accurately searchable.",
+					},
+					{
+						"type": "image_url",
+						"image_url": map[string]string{
+							"url": dataURI,
+						},
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	StampCallerHeaders(httpReq.Header, c.internalKey, caller)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("guild-gateway /v1/chat/completions returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", fmt.Errorf("decode vision caption response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("vision model returned no choices")
+	}
+	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }

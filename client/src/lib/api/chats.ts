@@ -7,6 +7,7 @@ import type { MessageAttachmentMeta } from "../thread-events";
 import type {
   Chat,
   ChatTree,
+  LibraryRef,
   SubagentNode,
   ThreadSearchHit,
   ThreadSearchResponse,
@@ -274,6 +275,7 @@ export async function sendChatNoStream(
   skillsIndex?: string,
   projectInstructions?: string,
   kagentAgentUid?: string,
+  libraryRefs?: LibraryRef[],
 ): Promise<void> {
   let acknowledgment: { accepted?: boolean } | undefined;
   try {
@@ -294,6 +296,7 @@ export async function sendChatNoStream(
         send_mode: sendMode,
         skills_index: skillsIndex || undefined,
         agents_md: projectInstructions || undefined,
+        ...(libraryRefs && libraryRefs.length > 0 ? { library_refs: libraryRefs } : {}),
       },
       {
         headers: { ...clientHeaders(), ...(HAS_ENGINE ? { "x-guild-machine-id": machineId() } : {}) },

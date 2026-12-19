@@ -36,7 +36,7 @@ export interface PreviewMeta {
 export function usePreviewSource(ref: PreviewRef | null, meta: PreviewMeta | undefined): PreviewSource | null {
   const [source, setSource] = useState<PreviewSource | null>(null);
   useEffect(() => {
-    if (ref === null) {
+    if (ref === null || ref.kind === "library_doc") {
       setSource(null);
       return;
     }

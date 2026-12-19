@@ -6570,3 +6570,212 @@ func TestAllowedTeamsMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 		t.Fatalf("unexpected access matrix visibility: aliceHasDevHub=%v bobHasDevHub=%v", aliceHasDevHub, bobHasDevHub)
 	}
 }
+
+func TestLLMGatewayEmbeddingsEndpointAndClient(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var callNum int
+	var lastUpstreamReq map[string]any
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/embeddings" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer upstream-embed-key" {
+			http.Error(w, "bad key", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		lastUpstreamReq = req
+		callNum++
+		w.Header().Set("Content-Type", "application/json")
+		if callNum == 1 {
+			// Standard OpenAI usage with prompt_tokens and out-of-order indices.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"model":  "text-embedding-3-small",
+				"data": []map[string]any{
+					{"object": "embedding", "index": 1, "embedding": []float32{0.3, 0.4}},
+					{"object": "embedding", "index": 0, "embedding": []float32{0.1, 0.2}},
+				},
+				"usage": map[string]any{
+					"prompt_tokens": 500000,
+					"total_tokens":  500000,
+				},
+			})
+			return
+		}
+		// Provider returning only total_tokens (fallback path in extractUsageFromMap).
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"model":  "text-embedding-3-small",
+			"data": []map[string]any{
+				{"object": "embedding", "index": 0, "embedding": []float32{0.5, 0.6}},
+			},
+			"usage": map[string]any{
+				"total_tokens": 500000,
+			},
+		})
+	}))
+	t.Cleanup(mockOpenAI.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "openai", "openai", mockOpenAI.URL, "upstream-embed-key"); err != nil {
+		t.Fatalf("upsert openai provider: %v", err)
+	}
+	if _, err := store.UpsertProvider(ctx, org.orgID, "anthropic", "anthropic", "https://anthropic.example.test", "upstream-anthropic-key"); err != nil {
+		t.Fatalf("upsert anthropic provider: %v", err)
+	}
+
+	temp := 0.7
+	maxTok := 1024
+	capUSD := 0.15 // 1st call = $0.10, 2nd call = $0.20 >= $0.15 -> 3rd call hits 429
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:                org.orgID,
+		Model:                "org-embed",
+		Alias:                "Org Embed",
+		UpstreamModel:        "text-embedding-3-small",
+		Provider:             "openai",
+		Enabled:              true,
+		PricePerMTokInUSD:    0.20,
+		MonthlySpendLimitUSD: &capUSD,
+		Temperature:          &temp,
+		MaxOutputTokens:      &maxTok,
+	}); err != nil {
+		t.Fatalf("upsert embed route: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         org.orgID,
+		Model:         "claude-embed",
+		Alias:         "Claude Embed",
+		UpstreamModel: "claude-3-5-sonnet",
+		Provider:      "anthropic",
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("upsert anthropic route: %v", err)
+	}
+
+	internalKey := "test-embed-internal-key"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		DefaultOrgID: org.orgID,
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	aliceCaller := gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+	}
+
+	// 1. gateway.Client.Embed calls POST /v1/embeddings, rewrites upstream model,
+	// omits chat-only route defaults, and sorts out-of-order embeddings by index.
+	client := gateway.NewClient(gwSrv.URL, internalKey, gwSrv.URL)
+	embedResp, err := client.Embed(ctx, aliceCaller, gateway.EmbedRequest{
+		Model:      "org-embed",
+		Input:      []string{"first chunk", "second chunk"},
+		Dimensions: 2,
+	})
+	if err != nil {
+		t.Fatalf("Client.Embed: %v", err)
+	}
+	if lastUpstreamReq["model"] != "text-embedding-3-small" {
+		t.Fatalf("expected rewritten upstream model text-embedding-3-small, got %v", lastUpstreamReq["model"])
+	}
+	if _, hasTemp := lastUpstreamReq["temperature"]; hasTemp {
+		t.Fatalf("embeddings request must not inject chat default temperature: %+v", lastUpstreamReq)
+	}
+	if _, hasMax := lastUpstreamReq["max_tokens"]; hasMax {
+		t.Fatalf("embeddings request must not inject chat default max_tokens: %+v", lastUpstreamReq)
+	}
+	if len(embedResp.Embeddings) != 2 ||
+		len(embedResp.Embeddings[0]) != 2 || embedResp.Embeddings[0][0] != 0.1 || embedResp.Embeddings[0][1] != 0.2 ||
+		len(embedResp.Embeddings[1]) != 2 || embedResp.Embeddings[1][0] != 0.3 || embedResp.Embeddings[1][1] != 0.4 {
+		t.Fatalf("expected index-sorted embeddings [[0.1,0.2],[0.3,0.4]], got %+v", embedResp.Embeddings)
+	}
+	if embedResp.PromptTokens != 500000 || embedResp.TotalTokens != 500000 {
+		t.Fatalf("unexpected token counts: %+v", embedResp)
+	}
+
+	// 2. Direct POST /openai/v1/embeddings with total_tokens-only usage fallback.
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"model": "org-embed",
+		"input": []string{"third chunk"},
+	})
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/openai/v1/embeddings", bytes.NewReader(bodyBytes))
+	req2.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req2.Header, internalKey, aliceCaller)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("POST /openai/v1/embeddings: %v", err)
+	}
+	_, _ = io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /openai/v1/embeddings, got %d", resp2.StatusCode)
+	}
+
+	// Verify both calls recorded usage_events with input_tokens and cost_usd (~$0.20 total).
+	var usageCount int
+	var totalInput int64
+	var totalCost float64
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(cost_usd), 0)
+		FROM usage_events
+		WHERE org_id = $1 AND model = 'org-embed' AND source = 'gateway'
+	`, org.orgID).Scan(&usageCount, &totalInput, &totalCost); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if usageCount != 2 || totalInput != 1000000 || totalCost < 0.199 || totalCost > 0.201 {
+		t.Fatalf("expected 2 embedding usage rows with 1000000 input tokens and ~$0.20 cost, got count=%d in=%d cost=%.6f",
+			usageCount, totalInput, totalCost)
+	}
+
+	// 3. Monthly spend limit ($0.15) is now exceeded -> 429 spend_limit_exceeded.
+	req3, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/embeddings", bytes.NewReader(bodyBytes))
+	req3.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req3.Header, internalKey, aliceCaller)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("POST /v1/embeddings (spend limit): %v", err)
+	}
+	raw3, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(raw3), "spend_limit_exceeded") {
+		t.Fatalf("expected 429 spend_limit_exceeded, got status=%d body=%s", resp3.StatusCode, string(raw3))
+	}
+
+	// 4. Anthropic protocol route is rejected with 400 unsupported_protocol.
+	anthBody, _ := json.Marshal(map[string]any{
+		"model": "claude-embed",
+		"input": []string{"hello"},
+	})
+	req4, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/embeddings", bytes.NewReader(anthBody))
+	req4.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req4.Header, internalKey, aliceCaller)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("POST /v1/embeddings (anthropic): %v", err)
+	}
+	raw4, _ := io.ReadAll(resp4.Body)
+	resp4.Body.Close()
+	if resp4.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw4), "unsupported_protocol") {
+		t.Fatalf("expected 400 unsupported_protocol for anthropic provider, got status=%d body=%s", resp4.StatusCode, string(raw4))
+	}
+}

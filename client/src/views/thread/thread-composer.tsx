@@ -2,10 +2,24 @@
 // loading placeholder, or the editable card — queued chips, retryable sends,
 // attachments, the mention picker, the prompt, and the action row (attach,
 // project chip, approval mode, context ring, send / stop).
-import { useState } from "react";
-import { ArrowUp, Check, CornerDownRight, Loader2, Navigation, Plus, ShieldCheck, Square, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  ArrowUp,
+  BookOpen,
+  Check,
+  CornerDownRight,
+  Loader2,
+  Navigation,
+  Plus,
+  Search,
+  ShieldCheck,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
+import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
   DropdownMenu,
@@ -209,6 +223,15 @@ export function ThreadComposer({
     setMentionIndex,
     mentionMatches,
     acceptMention,
+    libraries,
+    libraryRefs,
+    toggleLibraryRef,
+    removeLibraryRef,
+    libraryMentionMatches,
+    libraryMentionIndex,
+    setLibraryMentionIndex,
+    setLibraryMentionDismissed,
+    acceptLibraryMention,
     ta,
     autoGrow,
     pending,
@@ -216,6 +239,17 @@ export function ThreadComposer({
     fileInput,
     addFiles,
   } = composer;
+  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  const [libraryPickerQuery, setLibraryPickerQuery] = useState("");
+  const filteredPickerLibraries = useMemo(() => {
+    const q = libraryPickerQuery.trim().toLowerCase();
+    if (!q) return libraries;
+    return libraries.filter((lib) => lib.name.toLowerCase().includes(q) || lib.description?.toLowerCase().includes(q));
+  }, [libraries, libraryPickerQuery]);
+  const selectedLibraryIds = useMemo(
+    () => new Set(libraryRefs.filter((r) => r.kind === "library").map((r) => r.id)),
+    [libraryRefs],
+  );
   const {
     stoppingAndSendingMessage,
     stopAndSendChip,
@@ -432,8 +466,25 @@ export function ThreadComposer({
                 </div>
               );
             })}
-          {pending.length > 0 && (
-            <div className="flex flex-wrap items-start gap-2 px-1 pb-2">
+          {(pending.length > 0 || libraryRefs.length > 0) && (
+            <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
+              {libraryRefs.map((ref) => (
+                <span
+                  key={`${ref.kind}:${ref.id}`}
+                  className="inline-flex max-w-52 items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-2.5 py-1 text-2xs font-medium text-foreground"
+                >
+                  <BookOpen className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{ref.label ?? ref.id}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${ref.label ?? "library"}`}
+                    className="shrink-0 rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={() => removeLibraryRef(ref.kind, ref.id)}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
               {pending
                 .filter((a) => a.modality === "image")
                 .map((a) => (
@@ -470,6 +521,37 @@ export function ThreadComposer({
                   </span>
                 </button>
               ))}
+            </div>
+          )}
+          {mentionMatches.length === 0 && libraryMentionMatches.length > 0 && (
+            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md">
+              {libraryMentionMatches.map((lib, i) => {
+                const picked = selectedLibraryIds.has(lib.id);
+                return (
+                  <button
+                    key={lib.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      acceptLibraryMention(lib);
+                    }}
+                    onMouseEnter={() => setLibraryMentionIndex(i)}
+                    className={`flex w-full items-center gap-2 px-3 py-1.5 text-left ${
+                      i === Math.min(libraryMentionIndex, libraryMentionMatches.length - 1) ? "bg-accent" : ""
+                    }`}
+                  >
+                    <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium">{lib.name}</div>
+                      <div className="line-clamp-1 text-xs text-muted-foreground">
+                        {lib.description ||
+                          `${lib.document_count} ${lib.document_count === 1 ? "document" : "documents"}`}
+                      </div>
+                    </div>
+                    {picked && <Check className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                  </button>
+                );
+              })}
             </div>
           )}
           <Textarea
@@ -516,6 +598,30 @@ export function ThreadComposer({
                   return;
                 }
               }
+              if (mentionMatches.length === 0 && libraryMentionMatches.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setLibraryMentionIndex((i) => (i + 1) % libraryMentionMatches.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setLibraryMentionIndex((i) => (i - 1 + libraryMentionMatches.length) % libraryMentionMatches.length);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  acceptLibraryMention(
+                    libraryMentionMatches[Math.min(libraryMentionIndex, libraryMentionMatches.length - 1)]!,
+                  );
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setLibraryMentionDismissed(true);
+                  return;
+                }
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 // An IME commits a candidate with Enter; that keystroke is
                 // the commit, not a submit.
@@ -528,7 +634,7 @@ export function ThreadComposer({
               }
             }}
             rows={1}
-            placeholder="Type / for skills and commands"
+            placeholder={libraries.length > 0 ? "Type / for skills, @ for libraries" : "Type / for skills and commands"}
             data-scrollable
             // Not disabled while streaming: a disabled focused element blurs
             // to body, and the composer must keep focus/caret during
@@ -554,6 +660,80 @@ export function ThreadComposer({
               >
                 <Plus className="size-4" />
               </Button>
+              {libraries.length > 0 && (
+                <DropdownMenu
+                  open={libraryPickerOpen}
+                  onOpenChange={(open) => {
+                    setLibraryPickerOpen(open);
+                    if (!open) setLibraryPickerQuery("");
+                  }}
+                >
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      className={`size-8 shrink-0 rounded-full hover:bg-foreground/10 pointer-coarse:size-10 ${
+                        libraryRefs.length > 0 ? "text-foreground" : "text-foreground/85 hover:text-foreground"
+                      }`}
+                      disabled={busy || navigating}
+                      title="Reference a library"
+                      aria-label="Reference a library"
+                    >
+                      <BookOpen className="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-72 p-1.5">
+                    <DropdownMenuLabel className="px-2 py-1 text-xs text-muted-foreground">
+                      Reference a library
+                    </DropdownMenuLabel>
+                    <div className="px-1 pb-1.5">
+                      <div className="relative">
+                        <Search
+                          className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <Input
+                          value={libraryPickerQuery}
+                          onChange={(e) => setLibraryPickerQuery(e.target.value)}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          placeholder="Filter libraries…"
+                          aria-label="Filter libraries"
+                          className="h-8 pl-8 text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div data-scrollable className="max-h-56 overflow-y-auto">
+                      {filteredPickerLibraries.length === 0 ? (
+                        <div className="px-2 py-3 text-center text-xs text-muted-foreground">No matching libraries</div>
+                      ) : (
+                        filteredPickerLibraries.map((lib) => {
+                          const selected = selectedLibraryIds.has(lib.id);
+                          return (
+                            <DropdownMenuItem
+                              key={lib.id}
+                              onSelect={(e) => {
+                                e.preventDefault();
+                                toggleLibraryRef({ kind: "library", id: lib.id, label: lib.name });
+                              }}
+                              className="flex items-center gap-2 px-2 py-1.5"
+                            >
+                              <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-sm font-medium">{lib.name}</div>
+                                <div className="truncate text-xs text-muted-foreground">
+                                  {lib.document_count} {lib.document_count === 1 ? "document" : "documents"}
+                                </div>
+                              </div>
+                              {selected && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
+                            </DropdownMenuItem>
+                          );
+                        })
+                      )}
+                    </div>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
             </div>

@@ -10,6 +10,7 @@
 import type {
   Agent,
   App,
+  LibrarySummary,
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
@@ -224,6 +225,16 @@ export type ServerFrame =
   | { type: "skill_catalog"; items: SkillCatalogItem[]; installs: SkillInstall[] }
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }
+  /** The Libraries visible to the member, newest change first. */
+  | { type: "library_list"; libraries: LibrarySummary[] }
+  /** An incremental Library mutation notice. */
+  | {
+      type: "library_event";
+      library_id: string;
+      kind: "document_updated" | "document_deleted" | "folder_updated" | "settings_updated" | "library_deleted";
+      document_id?: string;
+      status?: string;
+    }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";

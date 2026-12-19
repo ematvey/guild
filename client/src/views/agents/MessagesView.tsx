@@ -3,7 +3,7 @@
 // collapsed.
 
 import Markdown from "react-markdown";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { JsonView } from "./JsonView";
 import type { Json, Message } from "@guild/wire/rest";
 
@@ -113,7 +113,7 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
             ) : text !== null ? (
               role === "assistant" ? (
                 <div className={`mt-1 text-sm text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
-                  <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+                  <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
                     {text}
                   </Markdown>
                 </div>

@@ -4,7 +4,7 @@ This document names the concepts of Guild and the rules each one keeps. The code
 
 ## Flow
 
-A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, and submits it to Restate. The durable worker (`guild-worker`) runs the Thread's **Profile** agent loop, routes models and curated MCP tools through **Guild Gateway** (`guild-gateway`), and provisions or resumes an isolated **Substrate Actor** on demand over `SandboxService` gRPC for sandbox file and shell calls. Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably through Restate and PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
+A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, and submits it to Restate. The durable worker (`guild-worker`) runs the Thread's **Profile** agent loop, routes models, embeddings (`/v1/embeddings`), and curated MCP tools through **Guild Gateway** (`guild-gateway`), and provisions or resumes an isolated **Substrate Actor** on demand over `SandboxService` gRPC for sandbox file and shell calls. Org **Libraries** ingest uploaded documents durably through Restate (converting rich formats via self-hosted Docling or reading native text/Markdown directly) and index chunks in PostgreSQL (`pgvector` + FTS) for hybrid RAG search. Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably through Restate and PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
 
 ```mermaid
 flowchart LR
@@ -44,6 +44,8 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | Notice | One item in a Member's inbox: a routine failure, routine pause, or agent notice | Per Member, with a read marker | Tells a person what happened without them asking |
 | Attachment | A file carried by a message or staged by an Agent | Guild stores the object in S3-compatible storage and checks Thread access when serving it | File sharing through conversations |
 | App | A published HTML view with named safe (`read`-class) data functions | Owned by the Member the publishing Thread acts for. Data functions execute only safe read-only tools through Guild Gateway under the viewer's reach with no confirmations | Live interactive views that outlast a Thread |
+| Library | An Org document collection organized into folders for hybrid RAG retrieval | Governed by an Access list (`org` read, `team`/`user` read or edit); owner and admins manage and delete. Documents ingest durably through Restate and index into PostgreSQL (`pgvector` + FTS) via Gateway `/v1/embeddings` | Shared, access-controlled Org knowledge grounded in source citations |
+| Library document | One versioned source file stored inside a Library | Immutable originals live in S3-compatible storage with version history; ingestion converts rich formats via Docling or parses native text/Markdown directly, then stores chunks and embeddings in PostgreSQL | Auditable, versioned source material for hybrid RAG search |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL, and synced to paired Machines | Reusable procedures with provenance |
 
 ## Configuration ownership
@@ -52,8 +54,8 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | --- | --- |
 | Identity, active status, admin roles (`guild-admin`), and group membership (SSO group claims and SCIM 2.0 `scim_managed` groups → Teams) | Upstream Identity Provider — OIDC 1.0, SAML 2.0, and optional SCIM 2.0 directory provisioning (projected read-only into Guild and Guild Gateway) |
 | Upstream Identity Provider definitions (`auth_providers`, with encrypted secrets at rest) and org-scoped SCIM 2.0 bearer tokens (`scim_tokens`) | Control Center (per-org in PostgreSQL), alongside deployment-configured `GUILD_OIDC_*` env fallback and application origin |
-| Threads, Turn queue, Profiles, Actor bindings, Subagents, Routines, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) and Restate worker (`guild-worker`) |
-| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & signed worker `/v1/*` and `/mcp` dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
+| Threads, Turn queue, Profiles, Actor bindings, Subagents, Routines, Projects, Machines, Apps, Libraries (and durable document ingestion), Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) and Restate worker (`guild-worker`) |
+| Hosted LLM & embedding routing (`/v1/embeddings`, chat/responses/messages), provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & signed worker `/v1/*` and `/mcp` dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
 | Isolated sandbox Actors (`guild-sandboxd`), `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
 
 ## Glossary
@@ -96,6 +98,8 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Model route | Org model alias configured in Guild Gateway and selected by a Profile | `model_routes` |
 | Personal MCP connection | A Member-configured remote MCP server exposed via the member-filtered Gateway route | `user_mcp_servers` |
 | App | A published HTML view with named data functions | `apps` |
+| Library | A shared Org knowledge collection with folders, Access lists, and hybrid RAG search | `libraries` + `library_folders` |
+| Library document | A versioned source file in a Library stored in S3 and indexed into PostgreSQL (`pgvector` + FTS) | `library_documents` + `library_document_versions` + `library_chunks` |
 | Skill | A published instruction bundle in the Org registry | registry item of kind `skill` |
 | Member socket | A client's one WebSocket to the server | `/api/v1/ws` |
 | Frame | One tagged message on a socket | `ServerFrame` / `WsServerMsg` |

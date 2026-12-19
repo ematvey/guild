@@ -149,6 +149,7 @@ type Config struct {
 	MCPGatewayURL       string
 	GatewayURL          string
 	GatewayInternalKey  string
+	DoclingURL          string
 	RestateIngressURL   string
 	SandboxImage        string
 	NATSURL             string
@@ -353,6 +354,7 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		MCPGatewayURL:       mcpGatewayURL,
 		GatewayURL:          strings.TrimRight(strings.TrimSpace(get("GUILD_GATEWAY_URL")), "/"),
 		GatewayInternalKey:  strings.TrimSpace(get("GUILD_GATEWAY_INTERNAL_KEY")),
+		DoclingURL:          strings.TrimRight(strings.TrimSpace(get("GUILD_DOCLING_URL")), "/"),
 		RestateIngressURL:   strings.TrimRight(strings.TrimSpace(get("GUILD_RESTATE_INGRESS_URL")), "/"),
 		SandboxImage:        strings.TrimSpace(get("GUILD_SANDBOX_IMAGE")),
 		NATSURL:             strings.TrimSpace(get("GUILD_NATS_URL")),

@@ -12,6 +12,7 @@ import (
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
+	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/skills"
 )
@@ -33,6 +34,7 @@ type ActorIdentity struct {
 	Label               string
 	DisableHistoryTools bool
 	DisableAppTools     bool
+	DisableLibraryTools bool
 	ToolAllowlist       []string
 	ToolDenylist        []string
 }
@@ -139,6 +141,7 @@ type Deps struct {
 	AppApprovals AppApprovalVerifier
 	Skills       *skills.Service
 	Routines     RoutineService
+	Libraries    *libraries.Service
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -160,6 +163,12 @@ func (h *Handler) WithAppApprovals(v AppApprovalVerifier) *Handler {
 // WithRoutines attaches a Member-owned RoutineService to the Handler and returns h.
 func (h *Handler) WithRoutines(svc RoutineService) *Handler {
 	h.deps.Routines = svc
+	return h
+}
+
+// WithLibraries attaches an organization Libraries Service to the Handler and returns h.
+func (h *Handler) WithLibraries(svc *libraries.Service) *Handler {
+	h.deps.Libraries = svc
 	return h
 }
 
@@ -222,6 +231,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	includeHistory := parseBoolQueryDefault(r.URL.Query().Get("history"), true) && !actor.DisableHistoryTools
 	includeApps := parseBoolQueryDefault(r.URL.Query().Get("apps"), true) && !actor.DisableAppTools
+	includeLibraries := parseBoolQueryDefault(r.URL.Query().Get("libraries"), true) && !actor.DisableLibraryTools
 
 	switch req.Method {
 	case "initialize":
@@ -238,7 +248,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, actor.ToolAllowlist, actor.ToolDenylist)})
+		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, includeLibraries, actor.ToolAllowlist, actor.ToolDenylist)})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -254,7 +264,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, req.ID, -32602, "missing tool name")
 			return
 		}
-		if (!includeHistory && isHistoryTool(params.Name)) || (!includeApps && isAppTool(params.Name)) {
+		if (!includeHistory && isHistoryTool(params.Name)) ||
+			(!includeApps && isAppTool(params.Name)) ||
+			(!includeLibraries && isLibraryTool(params.Name)) {
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is disabled by profile policy", params.Name))
 			return
 		}
@@ -297,7 +309,7 @@ func isAppTool(name string) bool {
 	return strings.HasPrefix(name, "app_")
 }
 
-func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, denylist []string) []toolDefinition {
+func (h *Handler) toolDefinitions(includeHistory, includeApps, includeLibraries bool, allowlist, denylist []string) []toolDefinition {
 	all := []toolDefinition{
 		{
 			Name:        "thread_history",
@@ -465,12 +477,18 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, d
 	if h.deps.Routines != nil {
 		all = append(all, routineToolDefinitions()...)
 	}
+	if h.deps.Libraries != nil {
+		all = append(all, libraryToolDefinitions()...)
+	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {
 		if !includeHistory && isHistoryTool(d.Name) {
 			continue
 		}
 		if !includeApps && isAppTool(d.Name) {
+			continue
+		}
+		if !includeLibraries && isLibraryTool(d.Name) {
 			continue
 		}
 		if !mcp.ToolPermitted(allowlist, denylist, "guild-tools", d.Name) {
@@ -515,6 +533,12 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callUpdateRoutine(ctx, actor, args), nil
 	case "delete_routine":
 		return h.callDeleteRoutine(ctx, actor, args), nil
+	case "library_list":
+		return h.callLibraryList(ctx, actor), nil
+	case "library_search":
+		return h.callLibrarySearch(ctx, actor, args), nil
+	case "library_read_document":
+		return h.callLibraryReadDocument(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

@@ -11,7 +11,7 @@ import {
   ThreadTitle,
   prettyStamp,
 } from "./blocks";
-import { CHAT_MD_PLUGINS, mdComponents } from "../markdown";
+import { CHAT_MD_PLUGINS, chatUrlTransform, mdComponents } from "../markdown";
 
 describe("ReasoningFrame", () => {
   it("labels a live reasoning block as Thinking…", () => {
@@ -51,6 +51,18 @@ describe("chat markdown", () => {
     );
     expect(html).toContain("• one<br");
     expect(html).toContain("• two");
+  });
+
+  it("renders guild-doc:// links as clickable citation pills without stripping the protocol", () => {
+    const docId = "018f2c4e-0000-7000-8000-000000000001";
+    const html = renderToStaticMarkup(
+      <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
+        {`See [Runbook](guild-doc://${docId}?chunk=2&page=4) for details.`}
+      </Markdown>,
+    );
+    expect(html).toContain("<button");
+    expect(html).toContain("Runbook");
+    expect(html).not.toContain("<a ");
   });
 });
 

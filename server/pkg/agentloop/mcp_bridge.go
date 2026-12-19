@@ -32,6 +32,7 @@ type ToolPolicy struct {
 	DisableMachineTools   bool         `json:"disable_machine_tools,omitempty"`
 	DisableAppTools       bool         `json:"disable_app_tools,omitempty"`
 	DisableHistoryTools   bool         `json:"disable_history_tools,omitempty"`
+	DisableLibraryTools   bool         `json:"disable_library_tools,omitempty"`
 }
 
 func (p ToolPolicy) MachineToolsDisabled() bool {
@@ -70,6 +71,18 @@ func (p ToolPolicy) HistoryToolsDisabled() bool {
 	return false
 }
 
+func (p ToolPolicy) LibraryToolsDisabled() bool {
+	if p.DisableLibraryTools {
+		return true
+	}
+	for _, constraint := range p.Inherited {
+		if constraint.LibraryToolsDisabled() {
+			return true
+		}
+	}
+	return false
+}
+
 func (p ToolPolicy) Allows(server, tool string) bool {
 	for _, constraint := range p.Inherited {
 		if !constraint.Allows(server, tool) {
@@ -83,6 +96,9 @@ func (p ToolPolicy) Allows(server, tool string) bool {
 		return false
 	}
 	if p.DisableHistoryTools && server == "guild-tools" && (tool == "thread_history" || tool == "thread_search" || tool == "recent_threads") {
+		return false
+	}
+	if p.DisableLibraryTools && server == "guild-tools" && (tool == "library_list" || tool == "library_search" || tool == "library_read_document") {
 		return false
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))

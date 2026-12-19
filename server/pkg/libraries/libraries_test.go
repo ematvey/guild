@@ -1,0 +1,948 @@
+package libraries_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/zlib"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"guild.dev/server/pkg/auth"
+	"guild.dev/server/pkg/bus/bustest"
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/libraries"
+	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/testutil"
+)
+
+// --- Pure Unit Tests (Chunker, Converter, Conflict/Path Helpers, RRF) ---
+
+func TestChunkMarkdown_HeadingsAndPages(t *testing.T) {
+	md := strings.Join([]string{
+		"<!-- page: 1 -->",
+		"# Architecture",
+		"",
+		"High level overview paragraph.",
+		"",
+		"## Storage",
+		"",
+		"PostgreSQL stores chunks and metadata.",
+		"",
+		"<!-- page: 2 -->",
+		"### Object Store",
+		"",
+		"Originals and converted markdown live in S3.",
+		"",
+		"<!-- slide: 3 -->",
+		"## Retrieval",
+		"",
+		"Hybrid search combines FTS and vector cosine similarity.",
+	}, "\n")
+
+	chunks, pageCount := libraries.ChunkMarkdown(md, "Design Doc")
+	if pageCount != 3 {
+		t.Fatalf("expected pageCount=3, got %d", pageCount)
+	}
+	if len(chunks) < 3 {
+		t.Fatalf("expected at least 3 chunks (one per page), got %d", len(chunks))
+	}
+
+	if chunks[0].PageNumber == nil || *chunks[0].PageNumber != 1 {
+		t.Fatalf("chunk 0 expected page 1, got %v", chunks[0].PageNumber)
+	}
+	if chunks[0].HeadingPath == "" || !strings.Contains(chunks[0].HeadingPath, "Architecture") {
+		t.Fatalf("chunk 0 expected heading path with Architecture, got %q", chunks[0].HeadingPath)
+	}
+
+	var sawStorageObject, sawRetrieval bool
+	for _, c := range chunks {
+		if c.TokenCount <= 0 {
+			t.Fatalf("chunk %d expected positive token_count", c.ChunkIndex)
+		}
+		if c.CharEnd < c.CharStart {
+			t.Fatalf("chunk %d invalid char span %d..%d", c.ChunkIndex, c.CharStart, c.CharEnd)
+		}
+		if c.HeadingPath == "Architecture > Storage > Object Store" && c.PageNumber != nil && *c.PageNumber == 2 {
+			sawStorageObject = true
+		}
+		if c.HeadingPath == "Architecture > Retrieval" && c.PageNumber != nil && *c.PageNumber == 3 {
+			sawRetrieval = true
+		}
+	}
+	if !sawStorageObject {
+		t.Fatalf("expected chunk with heading 'Architecture > Storage > Object Store' on page 2; got %+v", chunks)
+	}
+	if !sawRetrieval {
+		t.Fatalf("expected chunk with heading 'Architecture > Retrieval' on page 3; got %+v", chunks)
+	}
+
+	// Test form-feed and sheet markers too.
+	ffMD := "First page content.\fSecond page content.\n<!-- sheet: Financials -->\nRevenue row."
+	ffChunks, ffPages := libraries.ChunkMarkdown(ffMD, "")
+	if ffPages != 3 {
+		t.Fatalf("expected 3 pages for form-feed + sheet, got %d", ffPages)
+	}
+	if len(ffChunks) < 2 {
+		t.Fatalf("expected multiple chunks for form-feed + sheet, got %d", len(ffChunks))
+	}
+}
+
+func TestChunkMarkdown_OversizeCodeTableAndProse(t *testing.T) {
+	// 1. Oversize Markdown table must repeat header + separator on every split chunk.
+	var tbl strings.Builder
+	tbl.WriteString("# Inventory\n\n| ID | Name | Notes |\n| --- | --- | --- |\n")
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&tbl, "| %03d | Item %d | Detailed description for inventory item number %d with extra padding text |\n", i, i, i)
+	}
+	tblChunks, _ := libraries.ChunkMarkdown(tbl.String(), "Inventory")
+	if len(tblChunks) < 2 {
+		t.Fatalf("expected oversize table to split into >=2 chunks, got %d", len(tblChunks))
+	}
+	for i, c := range tblChunks {
+		if !strings.Contains(c.Content, "| ID | Name | Notes |") {
+			t.Fatalf("table chunk %d missing repeated header: %s", i, c.Content[:min(120, len(c.Content))])
+		}
+	}
+
+	// 2. Oversize fenced code block must close and reopen fences cleanly.
+	var code strings.Builder
+	code.WriteString("# Code\n\n```go\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&code, "func helper_%03d(x int) int { return x + %d } // padding comment for code block\n", i, i)
+	}
+	code.WriteString("```\n")
+	codeChunks, _ := libraries.ChunkMarkdown(code.String(), "Code")
+	if len(codeChunks) < 2 {
+		t.Fatalf("expected oversize code block to split into >=2 chunks, got %d", len(codeChunks))
+	}
+	for i, c := range codeChunks {
+		if !strings.Contains(c.Content, "```go") || !strings.HasSuffix(strings.TrimSpace(c.Content), "```") {
+			t.Fatalf("code chunk %d missing balanced fence: %q", i, c.Content)
+		}
+	}
+
+	// 3. Oversize prose must split cleanly and include overlap in subsequent chunks.
+	sentence := "Distributed consensus protocols ensure deterministic state replication across nodes. "
+	prose := "# Consensus\n\n" + strings.Repeat(sentence, 60)
+	proseChunks, _ := libraries.ChunkMarkdown(prose, "Consensus")
+	if len(proseChunks) < 2 {
+		t.Fatalf("expected oversize prose to split into >=2 chunks, got %d", len(proseChunks))
+	}
+	// Verify consecutive chunks share trailing overlap.
+	tailWords := strings.Fields(proseChunks[0].Content)
+	lastFew := strings.Join(tailWords[max(0, len(tailWords)-4):], " ")
+	if !strings.Contains(proseChunks[1].Content, lastFew) {
+		t.Fatalf("expected chunk 1 to contain trailing overlap %q from chunk 0", lastFew)
+	}
+}
+
+func TestConverter_NativeFormats(t *testing.T) {
+	conv := libraries.NewConverter("", nil)
+	ctx := context.Background()
+
+	// Markdown pass-through (strips UTF-8 BOM and normalizes CRLF).
+	res, err := conv.Convert(ctx, "org", "u", "notes.md", "text/markdown", []byte("\xEF\xBB\xBF# Hello\r\nWorld\r\n"), "")
+	if err != nil {
+		t.Fatalf("md convert: %v", err)
+	}
+	if res.Markdown != "# Hello\nWorld\n" || res.Engine != "native" {
+		t.Fatalf("unexpected md output: %+v", res)
+	}
+
+	// Code file with embedded triple backticks uses 4-backtick fence.
+	codeSrc := "package main\n// ```example```\nfunc main() {}\n"
+	res, err = conv.Convert(ctx, "org", "u", "main.go", "text/plain", []byte(codeSrc), "")
+	if err != nil {
+		t.Fatalf("go convert: %v", err)
+	}
+	if !strings.HasPrefix(res.Markdown, "````go\n") || !strings.HasSuffix(res.Markdown, "\n````\n") {
+		t.Fatalf("expected 4-backtick go fence, got %q", res.Markdown)
+	}
+
+	// CSV -> Markdown table.
+	csvData := "Name,Role,Score\nAlice,Engineer,98\nBob,\"Lead | Ops\",95\n"
+	res, err = conv.Convert(ctx, "org", "u", "team.csv", "text/csv", []byte(csvData), "")
+	if err != nil {
+		t.Fatalf("csv convert: %v", err)
+	}
+	if !strings.Contains(res.Markdown, "| Name | Role | Score |") || !strings.Contains(res.Markdown, "Lead \\| Ops") {
+		t.Fatalf("unexpected csv markdown:\n%s", res.Markdown)
+	}
+
+	// HTML -> Markdown (strips scripts/styles, keeps headings, links, lists, tables, pre/code).
+	htmlDoc := `<!doctype html><html><head><title>Portal</title><style>body{color:red}</style></head>
+<body><script>alert(1)</script>
+<h1>Welcome</h1>
+<p>Read the <a href="https://example.com/docs">API Guide</a> and run <code>guild init</code>.</p>
+<ul><li>Alpha</li><li>Beta</li></ul>
+<table><tr><th>Key</th><th>Val</th></tr><tr><td>Env</td><td>Dev</td></tr></table>
+<pre><code>echo ok</code></pre>
+</body></html>`
+	res, err = conv.Convert(ctx, "org", "u", "page.html", "text/html", []byte(htmlDoc), "")
+	if err != nil {
+		t.Fatalf("html convert: %v", err)
+	}
+	for _, forbidden := range []string{"alert(1)", "color:red"} {
+		if strings.Contains(res.Markdown, forbidden) {
+			t.Fatalf("html output leaked %q:\n%s", forbidden, res.Markdown)
+		}
+	}
+	for _, want := range []string{"# Welcome", "[API Guide](https://example.com/docs)", "`guild init`", "- Alpha", "| Key | Val |", "| Env | Dev |", "```"} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Fatalf("html output missing %q:\n%s", want, res.Markdown)
+		}
+	}
+}
+
+func TestConverter_SyntheticOfficeAndPDF(t *testing.T) {
+	conv := libraries.NewConverter("", nil)
+	ctx := context.Background()
+
+	// 1. Synthetic DOCX.
+	docxBytes := makeZipBytes(t, map[string]string{
+		"word/document.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Quarterly Report</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Revenue grew 24% year over year.</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr><w:tc><w:p><w:r><w:t>Quarter</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>ARR</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>$4.2M</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`,
+	})
+	res, err := conv.Convert(ctx, "org", "u", "report.docx", "", docxBytes, "")
+	if err != nil {
+		t.Fatalf("docx convert: %v", err)
+	}
+	for _, want := range []string{"# Quarterly Report", "Revenue grew 24% year over year.", "| Quarter | ARR |", "| Q1 | $4.2M |"} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Fatalf("docx output missing %q:\n%s", want, res.Markdown)
+		}
+	}
+
+	// 2. Synthetic PPTX (tests slide numeric sorting: slide2 before slide10).
+	pptxBytes := makeZipBytes(t, map[string]string{
+		"ppt/slides/slide1.xml": `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Kickoff</a:t></a:r></a:p></p:txBody></p:sp>
+    <p:sp><p:txBody><a:p><a:r><a:t>Roadmap goals</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/slide10.xml": `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Final slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+		"ppt/slides/slide2.xml": `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Second slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+	})
+	res, err = conv.Convert(ctx, "org", "u", "deck.pptx", "", pptxBytes, "")
+	if err != nil {
+		t.Fatalf("pptx convert: %v", err)
+	}
+	if res.PageCount != 3 {
+		t.Fatalf("expected 3 slides, got %d", res.PageCount)
+	}
+	idx2 := strings.Index(res.Markdown, "Second slide")
+	idx10 := strings.Index(res.Markdown, "Final slide")
+	if idx2 < 0 || idx10 < 0 || idx2 >= idx10 {
+		t.Fatalf("expected slide2 before slide10 in:\n%s", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "## Kickoff") || !strings.Contains(res.Markdown, "<!-- page: 1 -->") {
+		t.Fatalf("unexpected pptx output:\n%s", res.Markdown)
+	}
+
+	// 3. Synthetic XLSX.
+	xlsxBytes := makeZipBytes(t, map[string]string{
+		"xl/workbook.xml": `<workbook><sheets><sheet name="Summary" sheetId="1"/></sheets></workbook>`,
+		"xl/sharedStrings.xml": `<sst><si><t>Metric</t></si><si><t>Value</t></si><si><t>Uptime</t></si></sst>`,
+		"xl/worksheets/sheet1.xml": `<worksheet><sheetData>
+  <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+  <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>99.95</v></c></row>
+</sheetData></worksheet>`,
+	})
+	res, err = conv.Convert(ctx, "org", "u", "metrics.xlsx", "", xlsxBytes, "")
+	if err != nil {
+		t.Fatalf("xlsx convert: %v", err)
+	}
+	if res.PageCount != 1 {
+		t.Fatalf("expected 1 sheet page, got %d", res.PageCount)
+	}
+	for _, want := range []string{"<!-- page: 1 -->", "## Summary", "| Metric | Value |", "| Uptime | 99.95 |"} {
+		if !strings.Contains(res.Markdown, want) {
+			t.Fatalf("xlsx output missing %q:\n%s", want, res.Markdown)
+		}
+	}
+
+	// 4. Synthetic PDF (zlib-compressed text stream).
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write([]byte("BT /F1 12 Tf (Hello Guild RAG PDF) Tj ET"))
+	_ = zw.Close()
+	pdfBytes := append([]byte("%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n"), zbuf.Bytes()...)
+	pdfBytes = append(pdfBytes, []byte("\nendstream\nendobj\n%%EOF")...)
+	res, err = conv.Convert(ctx, "org", "u", "doc.pdf", "application/pdf", pdfBytes, "")
+	if err != nil {
+		t.Fatalf("pdf convert: %v", err)
+	}
+	if !strings.Contains(res.Markdown, "Hello Guild RAG PDF") || res.PageCount != 1 {
+		t.Fatalf("unexpected pdf output: %+v", res)
+	}
+
+	// Scanned/empty PDF without Docling returns actionable error.
+	if _, err := conv.Convert(ctx, "org", "u", "scan.pdf", "application/pdf", []byte("%PDF-1.4\n%%EOF"), ""); err == nil || !strings.Contains(err.Error(), "Docling") {
+		t.Fatalf("expected actionable Docling error for scanned PDF, got %v", err)
+	}
+}
+
+func TestConverter_DoclingMockServerAndVision(t *testing.T) {
+	var seenFields map[string]string
+	var seenFilename string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/convert/file" || r.Method != http.MethodPost {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		seenFields = map[string]string{
+			"to_formats":             r.FormValue("to_formats"),
+			"do_ocr":                 r.FormValue("do_ocr"),
+			"do_table_structure":     r.FormValue("do_table_structure"),
+			"page_break_placeholder": r.FormValue("page_break_placeholder"),
+		}
+		if fh := r.MultipartForm.File["files"]; len(fh) > 0 {
+			seenFilename = fh[0].Filename
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"document": map[string]any{
+				"md_content": "# Page One\nAlpha<!-- page_break --># Page Two\nBeta<!-- page_break --># Page Three\nGamma",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	captioner := func(_ context.Context, _, _, route, ct string, _ []byte) (string, error) {
+		return fmt.Sprintf("Architecture diagram (%s via %s)", ct, route), nil
+	}
+	conv := libraries.NewConverter(srv.URL, captioner)
+	ctx := context.Background()
+
+	res, err := conv.Convert(ctx, "org", "u", "spec.pdf", "application/pdf", []byte("%PDF-1.7"), "")
+	if err != nil {
+		t.Fatalf("docling convert: %v", err)
+	}
+	if res.Engine != "docling" || res.PageCount != 3 {
+		t.Fatalf("unexpected docling result: %+v", res)
+	}
+	if seenFilename != "spec.pdf" || seenFields["to_formats"] != "md" || seenFields["do_ocr"] != "true" || seenFields["do_table_structure"] != "true" {
+		t.Fatalf("unexpected docling multipart fields: file=%q fields=%+v", seenFilename, seenFields)
+	}
+	for _, marker := range []string{"<!-- page: 1 -->", "<!-- page: 2 -->", "<!-- page: 3 -->"} {
+		if !strings.Contains(res.Markdown, marker) {
+			t.Fatalf("expected %q in:\n%s", marker, res.Markdown)
+		}
+	}
+
+	// Image with BOTH Docling OCR + VisionCaptioner combines both sections.
+	imgRes, err := conv.Convert(ctx, "org", "u", "diagram.png", "image/png", []byte{0x89, 'P', 'N', 'G'}, "vision-default")
+	if err != nil {
+		t.Fatalf("image convert: %v", err)
+	}
+	if imgRes.Engine != "docling+vision" {
+		t.Fatalf("expected docling+vision engine, got %q", imgRes.Engine)
+	}
+	if !strings.Contains(imgRes.Markdown, "Visual Description") || !strings.Contains(imgRes.Markdown, "Extracted Text (OCR)") {
+		t.Fatalf("expected combined image markdown, got:\n%s", imgRes.Markdown)
+	}
+}
+
+func TestSplitRelativePathAndConflictRename(t *testing.T) {
+	folders, leaf, err := libraries.SplitRelativePath("engineering/2026/rfc-01.pdf")
+	if err != nil {
+		t.Fatalf("SplitRelativePath: %v", err)
+	}
+	if len(folders) != 2 || folders[0] != "engineering" || folders[1] != "2026" || leaf != "rfc-01.pdf" {
+		t.Fatalf("unexpected split: folders=%v leaf=%q", folders, leaf)
+	}
+
+	if _, _, err := libraries.SplitRelativePath("../secret/passwd"); err == nil {
+		t.Fatal("expected traversal rejection for '..'")
+	}
+
+	taken := map[string]bool{
+		"report.pdf":     true,
+		"report (2).pdf": true,
+	}
+	renamed, err := libraries.ResolveRenameConflict("report.pdf", func(cand string) (bool, error) {
+		return taken[cand], nil
+	})
+	if err != nil {
+		t.Fatalf("ResolveRenameConflict: %v", err)
+	}
+	if renamed != "report (3).pdf" {
+		t.Fatalf("expected 'report (3).pdf', got %q", renamed)
+	}
+}
+
+func TestFuseRRF(t *testing.T) {
+	fts := []libraries.SearchHit{
+		{ChunkID: "c1", DocumentID: "d1", ChunkIndex: 0, Snippet: "fts snippet c1"},
+		{ChunkID: "c2", DocumentID: "d1", ChunkIndex: 1, Snippet: "fts snippet c2"},
+	}
+	vec := []libraries.SearchHit{
+		{ChunkID: "c2", DocumentID: "d1", ChunkIndex: 1, Snippet: "vec snippet c2"},
+		{ChunkID: "c3", DocumentID: "d2", ChunkIndex: 0, Snippet: "vec snippet c3"},
+	}
+
+	hits := libraries.FuseRRF(fts, vec, 10)
+	if len(hits) != 3 {
+		t.Fatalf("expected 3 deduplicated hits, got %d", len(hits))
+	}
+	// c2 appears in both (rank 2 in FTS + rank 1 in vec) -> highest RRF score!
+	if hits[0].ChunkID != "c2" || hits[0].MatchMode != "hybrid" {
+		t.Fatalf("expected c2 hybrid first, got %+v", hits[0])
+	}
+	wantC2 := 1.0/62.0 + 1.0/61.0
+	if math.Abs(hits[0].Score-wantC2) > 1e-9 {
+		t.Fatalf("expected c2 score %.9f, got %.9f", wantC2, hits[0].Score)
+	}
+	if hits[0].Snippet != "fts snippet c2" {
+		t.Fatalf("expected FTS headline snippet to be preserved, got %q", hits[0].Snippet)
+	}
+	// c1 (rank 1 FTS) and c3 (rank 2 vec) follow.
+	if hits[1].ChunkID != "c1" || hits[1].MatchMode != "fts" {
+		t.Fatalf("expected c1 fts second, got %+v", hits[1])
+	}
+	if hits[2].ChunkID != "c3" || hits[2].MatchMode != "vector" {
+		t.Fatalf("expected c3 vector third, got %+v", hits[2])
+	}
+}
+
+func TestFormatVectorLiteral(t *testing.T) {
+	got := libraries.FormatVectorLiteral([]float32{0.5, -0.25, float32(math.NaN()), float32(math.Inf(1))})
+	if got != "[0.5,-0.25,0,0]" {
+		t.Fatalf("unexpected vector literal: %q", got)
+	}
+}
+
+// --- Full PostgreSQL + S3 + NATS + HTTP Integration Test ---
+
+type fakeEmbedder struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *fakeEmbedder) Embed(_ context.Context, _, _, _ string, inputs []string, dims int) ([][]float32, error) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	if dims <= 0 {
+		dims = 4
+	}
+	out := make([][]float32, len(inputs))
+	for i, txt := range inputs {
+		vec := make([]float32, dims)
+		lower := strings.ToLower(txt)
+		if strings.Contains(lower, "kubernetes") || strings.Contains(lower, "cluster") {
+			vec[0] = 0.9
+			vec[1] = 0.1
+		} else if strings.Contains(lower, "payroll") || strings.Contains(lower, "benefits") {
+			vec[0] = 0.1
+			vec[1] = 0.9
+		} else {
+			vec[0] = 0.5
+			vec[1] = 0.5
+		}
+		out[i] = vec
+	}
+	return out, nil
+}
+
+type syncDispatcher struct {
+	svc *libraries.Service
+}
+
+func (d *syncDispatcher) DispatchIngest(ctx context.Context, job libraries.IngestJob) error {
+	return d.svc.IngestVersion(ctx, job)
+}
+
+func (d *syncDispatcher) DispatchReindex(ctx context.Context, job libraries.ReindexJob) error {
+	return d.svc.RunOrgReindex(ctx, job)
+}
+
+func TestLibraries_EndToEndStoreServiceHTTP(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	b, _ := bustest.Start(t)
+	unbind := db.BindBus(pool, b)
+	t.Cleanup(unbind)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("notify hub ready: %v", err)
+	}
+
+	notifyCh := make(chan string, 64)
+	unsub := nh.Subscribe(libraries.NotifyChannel, func(_, payload string) {
+		select {
+		case notifyCh <- payload:
+		default:
+		}
+	})
+	t.Cleanup(unsub)
+
+	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
+	_ = orgID
+
+	objects := s3.NewMemoryStore()
+	store := libraries.NewStore(pool)
+	embedder := &fakeEmbedder{}
+	svc := libraries.NewService(store, objects, libraries.NewConverter("", nil)).
+		WithEmbedder(embedder).
+		WithJWTSecret("test-library-secret")
+	svc.WithDispatcher(&syncDispatcher{svc: svc})
+
+	var currentUserMu sync.RWMutex
+	currentUser := alice
+	setUser := func(u *auth.User) {
+		currentUserMu.Lock()
+		currentUser = u
+		currentUserMu.Unlock()
+	}
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			currentUserMu.RLock()
+			u := currentUser
+			currentUserMu.RUnlock()
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	requireAdmin := func(next http.Handler) http.Handler {
+		return requireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := auth.UserFromContext(r.Context())
+			if u == nil || u.Role != "admin" {
+				http.Error(w, `{"error":{"code":"forbidden","message":"admin required"}}`, http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+
+	mux := http.NewServeMux()
+	libraries.NewHandler(svc, requireUser, requireAdmin).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// 1. Alice creates a private library via HTTP.
+	createResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":        "Engineering Handbook",
+		"description": "Architecture specs and runbooks",
+		"visibility":  "private",
+	})
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create library status=%d body=%s", createResp.StatusCode, readBody(t, createResp))
+	}
+	var lib libraries.LibrarySummary
+	decodeBody(t, createResp, &lib)
+	if lib.AccessLevel != "owner" || !lib.CanEdit || !lib.CanDelete {
+		t.Fatalf("unexpected owner permissions: %+v", lib)
+	}
+
+	// Verify guild_libraries notification fired.
+	select {
+	case payload := <-notifyCh:
+		if !strings.Contains(payload, lib.ID) {
+			t.Fatalf("unexpected notify payload: %s", payload)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for guild_libraries notification")
+	}
+
+	// 2. Bob cannot see Alice's private library.
+	setUser(bob)
+	bobListResp := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries", nil)
+	var bobList struct {
+		Libraries []libraries.LibrarySummary `json:"libraries"`
+	}
+	decodeBody(t, bobListResp, &bobList)
+	if len(bobList.Libraries) != 0 {
+		t.Fatalf("expected Bob to see 0 libraries, got %d", len(bobList.Libraries))
+	}
+
+	// 3. Alice creates folders + tests cycle detection.
+	setUser(alice)
+	f1Resp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/folders", map[string]any{"name": "Infra"})
+	var f1 libraries.LibraryFolder
+	decodeBody(t, f1Resp, &f1)
+
+	f2Resp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/folders", map[string]any{"name": "K8s", "parent_id": f1.ID})
+	var f2 libraries.LibraryFolder
+	decodeBody(t, f2Resp, &f2)
+
+	// Moving f1 inside its child f2 must fail with 400.
+	cycleResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID+"/folders/"+f1.ID, map[string]any{"parent_id": f2.ID})
+	if cycleResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on folder cycle, got %d body=%s", cycleResp.StatusCode, readBody(t, cycleResp))
+	}
+	_ = cycleResp.Body.Close()
+
+	// 4. Alice uploads via multipart with relative_path (auto-creates nested folders) and conflict versioning.
+	uploadDoc := func(filename, relPath, content, onConflict string) libraries.LibraryDocument {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("file", filename)
+		_, _ = fw.Write([]byte(content))
+		if relPath != "" {
+			_ = mw.WriteField("relative_path", relPath)
+		}
+		if onConflict != "" {
+			_ = mw.WriteField("on_conflict", onConflict)
+		}
+		_ = mw.Close()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents", &buf)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("upload request: %v", err)
+		}
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("upload status=%d body=%s", resp.StatusCode, readBody(t, resp))
+		}
+		var doc libraries.LibraryDocument
+		decodeBody(t, resp, &doc)
+		return doc
+	}
+
+	docV1 := uploadDoc("cluster.md", "runbooks/prod/cluster.md", "# Kubernetes Cluster\n\nRollout steps for production nodes.", "version")
+	if docV1.CurrentVersionNum != 1 {
+		t.Fatalf("expected v1, got %+v", docV1)
+	}
+	// Upload same relative_path with on_conflict=version -> same doc ID, v2!
+	docV2 := uploadDoc("cluster.md", "runbooks/prod/cluster.md", "# Kubernetes Cluster\n\nUpdated rollout steps with canary verification.", "version")
+	if docV2.ID != docV1.ID || docV2.CurrentVersionNum != 2 {
+		t.Fatalf("expected v2 on same doc %s, got id=%s v=%d", docV1.ID, docV2.ID, docV2.CurrentVersionNum)
+	}
+	// Upload same relative_path with on_conflict=rename -> new doc "cluster (2).md"!
+	docRenamed := uploadDoc("cluster.md", "runbooks/prod/cluster.md", "# Backup Cluster\n\nSecondary cluster notes.", "rename")
+	if docRenamed.ID == docV1.ID || docRenamed.Filename != "cluster (2).md" {
+		t.Fatalf("expected renamed copy 'cluster (2).md', got id=%s name=%q", docRenamed.ID, docRenamed.Filename)
+	}
+
+	// 5. Inline Markdown create + save content.
+	mdResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+		"title":     "Onboarding",
+		"folder_id": f2.ID,
+		"content":   "# Onboarding\n\nWelcome to the cluster team.",
+	})
+	var mdDoc libraries.LibraryDocument
+	decodeBody(t, mdResp, &mdDoc)
+	if mdDoc.Status != libraries.StatusReady || mdDoc.ChunkCount < 1 {
+		t.Fatalf("expected inline markdown to be immediately ready with chunks, got %+v", mdDoc)
+	}
+
+	saveResp := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+mdDoc.ID+"/content", map[string]any{
+		"content": "# Onboarding\n\nUpdated onboarding guide with kubectl setup.",
+		"note":    "Added kubectl section",
+	})
+	var mdDocV2 libraries.LibraryDocument
+	decodeBody(t, saveResp, &mdDocV2)
+	if mdDocV2.CurrentVersionNum != 2 || mdDocV2.Status != libraries.StatusReady {
+		t.Fatalf("expected inline save v2 ready, got %+v", mdDocV2)
+	}
+
+	// 6. Search (Alice sees hits; Bob sees 0 until granted read access).
+	searchResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query": "canary verification",
+	})
+	var aliceHits libraries.SearchResponse
+	decodeBody(t, searchResp, &aliceHits)
+	if len(aliceHits.Hits) == 0 || aliceHits.Hits[0].DocumentID != docV1.ID {
+		t.Fatalf("expected Alice search to hit docV1 (%s), got %+v", docV1.ID, aliceHits)
+	}
+
+	// Folder-scoped search on parent folder f1 must find mdDoc inside child folder f2!
+	folderSearchResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query":      "kubectl",
+		"folder_ids": []string{f1.ID},
+	})
+	var folderHits libraries.SearchResponse
+	decodeBody(t, folderSearchResp, &folderHits)
+	if len(folderHits.Hits) == 0 || folderHits.Hits[0].DocumentID != mdDoc.ID {
+		t.Fatalf("expected folder search on parent f1 to match child mdDoc, got %+v", folderHits)
+	}
+
+	// Bob searches before access -> 0 hits.
+	setUser(bob)
+	bobSearchResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query": "canary verification",
+	})
+	var bobHits libraries.SearchResponse
+	decodeBody(t, bobSearchResp, &bobHits)
+	if len(bobHits.Hits) != 0 {
+		t.Fatalf("expected Bob to see 0 search hits before access grant, got %d", len(bobHits.Hits))
+	}
+
+	// Grant Bob read access directly in library_access -> Bob can search & read, but cannot edit.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO library_access (library_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'read')`,
+		lib.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("grant bob read: %v", err)
+	}
+	bobSearchResp2 := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query": "canary verification",
+	})
+	decodeBody(t, bobSearchResp2, &bobHits)
+	if len(bobHits.Hits) == 0 {
+		t.Fatalf("expected Bob to find hit after read grant")
+	}
+
+	// Bob cannot upload into a read-only library.
+	bobPatchResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{"name": "Hijacked"})
+	if bobPatchResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only Bob editing library, got %d", bobPatchResp.StatusCode)
+	}
+	_ = bobPatchResp.Body.Close()
+
+	// 7. Signed preview token download works without session auth.
+	tokResp := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/library_documents/"+docV1.ID+"/preview-token", nil)
+	var tokBody struct {
+		Token string `json:"token"`
+	}
+	decodeBody(t, tokResp, &tokBody)
+	if tokBody.Token == "" {
+		t.Fatal("expected non-empty preview token")
+	}
+	origResp, err := ts.Client().Get(ts.URL + "/api/v1/library_documents/" + docV1.ID + "/original?inline=1&token=" + tokBody.Token)
+	if err != nil {
+		t.Fatalf("preview download: %v", err)
+	}
+	origText := readBody(t, origResp)
+	if origResp.StatusCode != http.StatusOK || !strings.Contains(origText, "canary verification") {
+		t.Fatalf("unexpected original download status=%d body=%q", origResp.StatusCode, origText)
+	}
+	if origResp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected nosniff header")
+	}
+
+	// 8. Admin settings + reindex endpoints.
+	setUser(adminUser)
+	putSettingsResp := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"embedding_model_route": "embed-default",
+		"embedding_dimensions":  4,
+		"max_file_size_bytes":   10 * 1024 * 1024,
+	})
+	var st libraries.OrgLibrarySettings
+	decodeBody(t, putSettingsResp, &st)
+	if st.EmbeddingModelRoute != "embed-default" || st.EmbeddingDimensions != 4 {
+		t.Fatalf("unexpected org settings: %+v", st)
+	}
+
+	reindexResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/org/libraries/reindex", map[string]any{})
+	var reindexBody struct {
+		Queued int `json:"queued"`
+	}
+	decodeBody(t, reindexResp, &reindexBody)
+	if reindexBody.Queued < 3 {
+		t.Fatalf("expected >=3 queued documents for reindex, got %d", reindexBody.Queued)
+	}
+
+	// 9. ReadDocumentMarkdown works for full and chunk-range reads.
+	readRes, err := svc.ReadDocumentMarkdown(ctx, alice.OrgID, alice.ID, false, mdDoc.ID, 0, 0, 4000)
+	if err != nil {
+		t.Fatalf("ReadDocumentMarkdown: %v", err)
+	}
+	if !strings.Contains(readRes.Content, "kubectl setup") {
+		t.Fatalf("unexpected read markdown content: %q", readRes.Content)
+	}
+
+	// 10. Restore v1 of docV1 -> creates v3 with v1 content, preserving document_id.
+	setUser(alice)
+	detailResp := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docV1.ID, nil)
+	var docDetail libraries.DocumentDetail
+	decodeBody(t, detailResp, &docDetail)
+	if len(docDetail.Versions) != 2 {
+		t.Fatalf("expected 2 versions on docV1, got %d", len(docDetail.Versions))
+	}
+	var v1ID string
+	for _, v := range docDetail.Versions {
+		if v.VersionNum == 1 {
+			v1ID = v.ID
+		}
+	}
+	restoreResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docV1.ID+"/versions/"+v1ID+"/restore", map[string]any{})
+	var restored libraries.LibraryDocument
+	decodeBody(t, restoreResp, &restored)
+	if restored.CurrentVersionNum != 3 || restored.ID != docV1.ID {
+		t.Fatalf("expected restored v3 on same doc, got %+v", restored)
+	}
+
+	// 11. Move mdDoc to library root with explicit "folder_id": null and rename title.
+	moveResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+mdDoc.ID, map[string]any{
+		"title":     "Onboarding v2",
+		"folder_id": nil,
+	})
+	var moved libraries.LibraryDocument
+	decodeBody(t, moveResp, &moved)
+	if moved.Title != "Onboarding v2" || moved.FolderID != nil {
+		t.Fatalf("expected moved doc at root with new title, got %+v", moved)
+	}
+
+	// 12. Punctuation/code ILIKE fallback search (query with no FTS lexemes).
+	codeDocResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+		"title":   "Operators",
+		"content": "Use `::` for type casting and `->` for JSON field extraction.",
+	})
+	var codeDoc libraries.LibraryDocument
+	decodeBody(t, codeDocResp, &codeDoc)
+	punctResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query": "::",
+	})
+	var punctHits libraries.SearchResponse
+	decodeBody(t, punctResp, &punctHits)
+	if len(punctHits.Hits) == 0 || punctHits.Hits[0].DocumentID != codeDoc.ID {
+		t.Fatalf("expected punctuation fallback to hit codeDoc (%s), got %+v", codeDoc.ID, punctHits)
+	}
+
+	// 13. File size limit enforcement (set max_file_size_bytes = 64 -> larger upload returns 413).
+	setUser(adminUser)
+	smallLimitResp := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"max_file_size_bytes": 64,
+	})
+	_ = smallLimitResp.Body.Close()
+
+	setUser(alice)
+	bigReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents?filename=big.txt", strings.NewReader(strings.Repeat("x", 128)))
+	bigResp, err := ts.Client().Do(bigReq)
+	if err != nil {
+		t.Fatalf("big upload: %v", err)
+	}
+	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized upload, got %d", bigResp.StatusCode)
+	}
+	_ = bigResp.Body.Close()
+
+	// 14. Recursive folder delete & library delete succeed cleanly.
+	delFolderResp := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/libraries/"+lib.ID+"/folders/"+f1.ID, nil)
+	if delFolderResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete folder status=%d body=%s", delFolderResp.StatusCode, readBody(t, delFolderResp))
+	}
+	_ = delFolderResp.Body.Close()
+
+	delLibResp := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/libraries/"+lib.ID, nil)
+	if delLibResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete library status=%d body=%s", delLibResp.StatusCode, readBody(t, delLibResp))
+	}
+	_ = delLibResp.Body.Close()
+}
+
+// --- Test Helpers ---
+
+func makeZipBytes(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func seedLibraryUsers(t *testing.T, pool *pgxpool.Pool) (string, *auth.User, *auth.User, *auth.User) {
+	t.Helper()
+	ctx := context.Background()
+	orgID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, "INSERT INTO orgs (id, name) VALUES ($1, $2)", orgID, "Example Org"); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	makeUser := func(email, display, role string) *auth.User {
+		uid := crypto.UUIDv7()
+		if _, err := pool.Exec(ctx,
+			"INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, $3, '', $4, $5)",
+			uid, orgID, email, display, role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", email, err)
+		}
+		d := display
+		return &auth.User{ID: uid, OrgID: orgID, Email: email, DisplayName: &d, Role: role}
+	}
+	alice := makeUser("alice@example.com", "Alice", "member")
+	bob := makeUser("bob@example.com", "Bob", "member")
+	admin := makeUser("admin@example.com", "Admin", "admin")
+	return orgID, alice, bob, admin
+}
+
+func doJSON(t *testing.T, client *http.Client, method, url string, body any) *http.Response {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	return resp
+}
+
+func readBody(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+func decodeBody(t *testing.T, resp *http.Response, dst any) {
+	t.Helper()
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		t.Fatalf("HTTP %d: %s", resp.StatusCode, string(b))
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		t.Fatalf("unmarshal %s: %v", string(b), err)
+	}
+}

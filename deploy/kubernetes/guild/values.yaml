@@ -107,3 +107,19 @@ gateway:
   allowPrivateMcp: true
   allowedHosts: ""
   extraEgress: []
+# Optional self-hosted Docling document conversion service for Library ingestion.
+docling:
+  enabled: false
+  image: ghcr.io/docling-project/docling-serve-cpu:latest
+  replicas: 1
+  port: 5001
+  externalUrl: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  extraEnv: []
+  extraEgress: []

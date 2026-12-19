@@ -32,6 +32,7 @@ type SnapshotProviders struct {
 	Projects             func(ctx context.Context, orgID, userID string) (active json.RawMessage, archived json.RawMessage, err error)
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Libraries            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -265,6 +266,15 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			member.Sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
 		}
 	}
+	// Refresh member's visible Libraries on any role change (admin promotion/demotion changes visibility & permissions).
+	if f.providers.Libraries != nil && sinkAllows(member.Sink, "library_list") {
+		if raw, err := f.providers.Libraries(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			member.Sink.Send(ServerFrame{Type: "library_list", Libraries: raw})
+		}
+	}
 	// Refresh Control Center admin execution profiles on admin promotion or demotion.
 	if f.providers.AdminProfiles != nil && sinkAllows(member.Sink, "admin_profiles") {
 		if newUser.Role == "admin" {
@@ -491,10 +501,22 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			for _, p := range parts {
 				if p == "chats" || p == "member" {
 					f.refreshActivityListsForOrg(ctx, msg.OrgID)
-					if p == "member" && msg.OrgID != "" && f.providers.Apps != nil {
-						for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-							if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
-								f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+					if p == "member" && msg.OrgID != "" {
+						if f.providers.Apps != nil {
+							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+								if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
+									f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+								}
+							}
+						}
+						if f.providers.Libraries != nil {
+							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+								if raw, err := f.providers.Libraries(ctx, msg.OrgID, uid); err == nil {
+									if len(raw) == 0 {
+										raw = json.RawMessage("[]")
+									}
+									f.sendToUser(uid, ServerFrame{Type: "library_list", Libraries: raw})
+								}
 							}
 						}
 					}
@@ -636,6 +658,43 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
 				if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
 					f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+				}
+			}
+		}
+	case "guild_libraries":
+		var msg struct {
+			OrgID      string `json:"org_id"`
+			LibraryID  string `json:"library_id"`
+			DocumentID string `json:"document_id"`
+			Kind       string `json:"kind"`
+			Action     string `json:"action"`
+			Status     string `json:"status"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.Libraries != nil {
+			eventKind := normalizeLibraryEventKind(msg.Kind, msg.Action)
+			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+				raw, err := f.providers.Libraries(ctx, msg.OrgID, uid)
+				if err != nil {
+					continue
+				}
+				if len(raw) == 0 {
+					raw = json.RawMessage("[]")
+				}
+				f.sendToUser(uid, ServerFrame{Type: "library_list", Libraries: raw})
+				if eventKind == "" {
+					continue
+				}
+				shouldSendEvent := eventKind == "settings_updated" ||
+					eventKind == "library_deleted" ||
+					(msg.LibraryID != "" && libraryListContainsID(raw, msg.LibraryID))
+				if shouldSendEvent {
+					f.sendToUser(uid, ServerFrame{
+						Type:       "library_event",
+						LibraryID:  msg.LibraryID,
+						Kind:       eventKind,
+						DocumentID: msg.DocumentID,
+						Status:     msg.Status,
+					})
 				}
 			}
 		}
@@ -1268,6 +1327,14 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			sink.Send(ServerFrame{Type: "app_list", Apps: raw})
 		}
 	}
+	if f.providers.Libraries != nil && sinkAllows(sink, "library_list") {
+		if raw, err := f.providers.Libraries(ctx, member.OrgID, member.UserID); err == nil {
+			if len(raw) == 0 {
+				raw = json.RawMessage("[]")
+			}
+			sink.Send(ServerFrame{Type: "library_list", Libraries: raw})
+		}
+	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
 		if missing, conns, err := f.providers.MemberConnections(ctx, member.OrgID, member.UserID); err == nil {
 			m := missing
@@ -1625,4 +1692,43 @@ func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
 			})
 		}
 	}
+}
+
+func normalizeLibraryEventKind(kind, action string) string {
+	switch strings.TrimSpace(kind) {
+	case "document_updated", "document_deleted", "folder_updated", "settings_updated", "library_deleted":
+		return strings.TrimSpace(kind)
+	}
+	switch strings.TrimSpace(action) {
+	case "document_created", "document_version_created", "document_updated", "document_status", "document_ready":
+		return "document_updated"
+	case "document_deleted":
+		return "document_deleted"
+	case "folder_created", "folder_updated", "folder_deleted":
+		return "folder_updated"
+	case "library_deleted":
+		return "library_deleted"
+	case "settings_updated", "reindex_progress":
+		return "settings_updated"
+	default:
+		return ""
+	}
+}
+
+func libraryListContainsID(raw json.RawMessage, libraryID string) bool {
+	if libraryID == "" || len(raw) == 0 {
+		return false
+	}
+	var rows []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return false
+	}
+	for _, r := range rows {
+		if r.ID == libraryID {
+			return true
+		}
+	}
+	return false
 }

@@ -22,6 +22,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/hub"
+	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcptools"
 	"guild.dev/server/pkg/org"
@@ -1042,6 +1043,7 @@ func buildSnapshotProviders(
 	projectsStore *projects.Store,
 	machinesStore *machines.Store,
 	appsSvc *apps.Service,
+	librariesSvc *libraries.Service,
 	skillsStore *skills.Store,
 	routinesStore *routines.Store,
 	analyticsStore *analytics.Store,
@@ -1342,6 +1344,18 @@ func buildSnapshotProviders(
 				return nil, err
 			}
 			return json.Marshal(rows)
+		},
+		Libraries: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if librariesSvc == nil {
+				return json.RawMessage("[]"), nil
+			}
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			return librariesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
 		},
 		Agents: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if analyticsStore == nil {
@@ -2215,4 +2229,52 @@ func effectiveAdminAuthProviders(ctx context.Context, authStore *auth.Store, cfg
 		},
 	}
 	return append(dbProviders, envProvider), nil
+}
+
+// gatewayEmbedderAdapter bridges gateway.Client embedding and vision-caption calls into libraries.
+type gatewayEmbedderAdapter struct {
+	client    *gateway.Client
+	authStore *auth.Store
+	pool      *pgxpool.Pool
+}
+
+func (a *gatewayEmbedderAdapter) callerFor(ctx context.Context, orgID, userID string) gateway.CallerIdentity {
+	caller := gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}
+	if a.authStore != nil && userID != "" {
+		if u, err := a.authStore.GetUser(ctx, userID); err == nil && u != nil {
+			caller.Email = u.Email
+			caller.Role = u.Role
+			caller.Roles = u.OIDCRoles
+		}
+	}
+	if a.pool != nil && orgID != "" && userID != "" {
+		caller.Teams = memberTeamsFromDB(ctx, a.pool, orgID, userID)
+	}
+	return caller
+}
+
+func (a *gatewayEmbedderAdapter) Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error) {
+	if a == nil || a.client == nil {
+		return nil, errors.New("guild-gateway client is not configured")
+	}
+	resp, err := a.client.Embed(ctx, a.callerFor(ctx, orgID, userID), gateway.EmbedRequest{
+		Model:      model,
+		Input:      inputs,
+		Dimensions: dimensions,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Embeddings, nil
+}
+
+func (a *gatewayEmbedderAdapter) CaptionImage(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error) {
+	if a == nil || a.client == nil {
+		return "", errors.New("guild-gateway client is not configured")
+	}
+	return a.client.CaptionImage(ctx, a.callerFor(ctx, orgID, userID), route, contentType, data)
 }

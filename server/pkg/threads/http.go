@@ -743,9 +743,9 @@ func (h *Handler) handleGetThreadAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"agent":        row.KagentAgent,
-		"session_id":   row.KagentSessionID,
-		"switcheable":  false,
+		"agent":       row.KagentAgent,
+		"session_id":  row.KagentSessionID,
+		"switcheable": false,
 	})
 }
 
@@ -777,6 +777,7 @@ type publicSubmitTurnBody struct {
 	Text              string              `json:"text"`
 	Messages          []SubmitTurnMessage `json:"messages"`
 	AttachmentIDs     []string            `json:"attachment_ids"`
+	LibraryRefs       []LibraryRef        `json:"library_refs,omitempty"`
 	ProjectID         *string             `json:"project_id"`
 	SendMode          string              `json:"send_mode"`
 	KagentAgent       *string             `json:"kagent_agent"`
@@ -811,6 +812,7 @@ func (h *Handler) handleSubmitTurn(w http.ResponseWriter, r *http.Request) {
 		Text:          body.Text,
 		Messages:      body.Messages,
 		AttachmentIDs: body.AttachmentIDs,
+		LibraryRefs:   body.LibraryRefs,
 		ProjectID:     body.ProjectID,
 		SendMode:      body.SendMode,
 	}
@@ -863,6 +865,37 @@ func (h *Handler) submitTurn(w http.ResponseWriter, r *http.Request, user *auth.
 		} else {
 			req.ProjectID = &trimmed
 		}
+	}
+	if len(req.LibraryRefs) > 0 {
+		if len(req.LibraryRefs) > 20 {
+			writeErr(w, ErrBadRequest("too many library_refs (max 20)"))
+			return
+		}
+		clean := make([]LibraryRef, 0, len(req.LibraryRefs))
+		seen := make(map[string]struct{}, len(req.LibraryRefs))
+		for _, ref := range req.LibraryRefs {
+			kind := strings.ToLower(strings.TrimSpace(ref.Kind))
+			if kind != "library" && kind != "document" {
+				writeErr(w, ErrBadRequest("library_refs.kind must be library or document"))
+				return
+			}
+			id := strings.TrimSpace(ref.ID)
+			if !crypto.IsUUID(id) {
+				writeErr(w, ErrBadRequest("library_refs.id must be a valid UUID"))
+				return
+			}
+			key := kind + ":" + id
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			label := strings.TrimSpace(ref.Label)
+			if len([]rune(label)) > 240 {
+				label = string([]rune(label)[:240])
+			}
+			clean = append(clean, LibraryRef{Kind: kind, ID: id, Label: label})
+		}
+		req.LibraryRefs = clean
 	}
 	if err := h.store.ValidateThreadAttachments(r.Context(), user.OrgID, chatID, req.AttachmentIDs); err != nil {
 		writeErr(w, err)

@@ -259,10 +259,11 @@ export function pruneStopping(
  *  tab pick re-expands a collapsed sidebar. Mobile has no aside (the rail
  *  and panels live in the drawer); its main pane is the surface the URL
  *  names, the same page as on desktop. */
-export type TabPane = "chat" | "skillsPage" | "agentsPage" | "appsPage" | "settingsPage";
+export type TabPane = "chat" | "skillsPage" | "agentsPage" | "appsPage" | "libraries" | "settingsPage";
 export function tabPaneLayout(
   route: Pick<ChatRoute, "tab" | "skills" | "agents"> & {
     apps?: ChatRoute["apps"];
+    libraries?: ChatRoute["libraries"];
   },
   isMobile: boolean,
 ): { aside: boolean; mainPane: TabPane; expandsPanel: boolean } {
@@ -274,14 +275,17 @@ export function tabPaneLayout(
           ? "agentsPage"
           : (route.apps ?? null) !== null
             ? "appsPage"
-            : route.tab === "settings"
-              ? "settingsPage"
-              : "chat";
+            : (route.libraries ?? null) !== null
+              ? "libraries"
+              : route.tab === "settings"
+                ? "settingsPage"
+                : "chat";
     return { aside: false, mainPane, expandsPanel: false };
   }
   if (route.skills !== null) return { aside: false, mainPane: "skillsPage", expandsPanel: false };
   if (route.agents !== null) return { aside: false, mainPane: "agentsPage", expandsPanel: false };
   if ((route.apps ?? null) !== null) return { aside: false, mainPane: "appsPage", expandsPanel: true };
+  if ((route.libraries ?? null) !== null) return { aside: false, mainPane: "libraries", expandsPanel: false };
   if (route.tab === "settings") return { aside: true, mainPane: "settingsPage", expandsPanel: true };
   return { aside: true, mainPane: "chat", expandsPanel: true };
 }

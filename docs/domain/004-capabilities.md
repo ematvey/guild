@@ -1,6 +1,6 @@
 # 004 Capabilities
 
-Capabilities cover hosted model routing, paired-Machine Project tools, Guild Actor tools, personal and organization MCP connections, Skills, Generated UI, Apps, and desktop releases. This document builds on [001 Domain model](001-domain.md) through [003 Execution](003-execution.md).
+Capabilities cover hosted model and embedding routing, paired-Machine Project tools, Guild Actor tools, personal and organization MCP connections, Libraries, Skills, Generated UI, Apps, and desktop releases. This document builds on [001 Domain model](001-domain.md) through [003 Execution](003-execution.md).
 
 ## Concepts
 
@@ -14,12 +14,13 @@ Capabilities cover hosted model routing, paired-Machine Project tools, Guild Act
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL `read_stats`, and synced to paired Machines | Reusable procedures with provenance |
 | Generated UI | Interactive components in an `openui` fenced block | OpenUI fence grammar and component guidance inject automatically per Turn via `{{GUILD_INSTRUCTIONS}}` when enabled | Rich structured replies and interactive forms |
 | App | A published HTML view with named safe (`read`-class) live data functions | Owned by the Member the publishing Thread acts for; functions execute only safe read-only tools via Guild Gateway under viewer reach with no confirmations; displays per-Member readiness and owner per-Team access simulation | Live views of org data that outlast a Thread |
+| Library | An Org document collection with folders, versioned files, durable ingestion, and hybrid RAG search | Governed by Access lists (`org` read, `team`/`user` read or edit); stores immutable originals in S3, converts rich documents via self-hosted Docling or parses native text/Markdown directly, embeds via Gateway `/v1/embeddings`, and indexes chunks in PostgreSQL (`pgvector` + FTS) | Shared, citable Org knowledge for Agents and Members |
 | Data function | One named safe (`read`-class, non-`always_ask`) Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own Guild Team reach and deterministic connection priority with no confirmation dialogs | Safe, non-destructive, auditable live data access from sandboxed pages |
 | Registry item | A reviewed Org catalog entry (such as a `skill` or `integration`) | Unique per `(Org, kind, slug)`; approval covers one version and sha256 | Reviewed catalog for installable bundles |
 
 ## Models and Guild Gateway
 
-Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and separate pod set within the Guild deployment. It owns the **Hosted LLM Gateway** (OpenAI-compatible `/v1/models`, `/v1/chat/completions`, `/v1/responses` and Anthropic-compatible `/v1/messages`), upstream provider API keys, Org model aliases, streaming, spend limits, and authoritative PostgreSQL usage and cost accounting. Hosted Substrate Actors (via their Profile's model route), Guild title/judge helpers, and external OIDC/API-key clients route model traffic through Guild Gateway. Guild's Usage UI reads those PostgreSQL aggregates, keeping unknown token counts distinct from zero.
+Guild Gateway (`cmd/guild-gateway`) runs as a semi-independent Go process and separate pod set within the Guild deployment. It owns the **Hosted LLM Gateway** (OpenAI-compatible `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/embeddings` and Anthropic-compatible `/v1/messages`), upstream provider API keys, Org model aliases, streaming, spend limits, and authoritative PostgreSQL usage and cost accounting. Hosted Substrate Actors (via their Profile's model route), Guild title/judge helpers, Library ingestion and hybrid query embedding calls (`/v1/embeddings`), and external OIDC/API-key clients route model traffic through Guild Gateway. Guild's Usage UI reads those PostgreSQL aggregates, keeping unknown token counts distinct from zero.
 
 **In-RAM Runtime Config Cache:** `guild-gateway` caches all Integrations, priority-ordered Shared Connections (with decrypted secrets), and LLM providers/routes in an immutable `atomic.Pointer` RAM snapshot with periodic background refresh plus immediate write-through invalidation on admin mutations, so `/mcp` and `/v1/*` hot paths do not query PostgreSQL for configuration.
 
@@ -40,6 +41,7 @@ Hosted Turns bound to a Member's paired-Machine Project access local files and c
 Hosted Agents call Guild-owned capabilities through `/api/v1/internal/guild-tools` (authenticated with Actor JWT audience `guild-tools`):
 
 - **Thread history:** `thread_history` and `thread_search` query the Thread's complete durable PostgreSQL transcript, including history prior to Session restoration.
+- **Libraries:** `library_list`, `library_search`, and `library_read_document` discover Libraries visible to the active Member, run hybrid vector + full-text search across permitted documents, and read bounded document sections or chunks with version and provenance metadata.
 - **App authoring and execution:** `list_apps`, `read_app`, `publish_app`, `set_app_access`, and `call_app` manage Apps visible to the active Member. Publishing pushes live `app_list` frames over the member WebSocket.
 - **Skills:** Discover, read (`read_skill`), install, and publish (`push_skill`) Org Skills on behalf of the active Member.
 
@@ -100,6 +102,23 @@ Work hosts the **Member Connections & Onboarding UI** focused on helping Members
 - Connected personal accounts are available automatically to that Member's hosted Turns (through Guild Gateway's Actor MCP endpoint) and to that Member's direct OIDC MCP clients (through Guild Gateway's direct OIDC MCP endpoint), strictly scoped to that Member. Non-human (`bot`) Actors never receive personal connections.
 
 Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime trace context so connector spans join the Task trace.
+
+## Libraries
+
+A Library is an Org knowledge collection holding folders (`library_folders`) and versioned documents (`library_documents`, `library_document_versions`) governed by an Access list (`org` read, `team`/`user` read or edit; owner and admins manage and delete).
+
+### Storage and Durable Ingestion
+
+- **Immutable originals and versions:** Uploaded source files are stored immutably in S3-compatible object storage with sha256 digests and tracked per version in `library_document_versions`. Re-uploading a document creates a new version while preserving prior versions for audit and rollback.
+- **Restate ingestion workflow:** Uploading or re-indexing a document triggers a durable Restate workflow on `guild-worker`. Native text and Markdown files parse directly in the worker; rich document formats (such as PDF, DOCX, PPTX, XLSX, and HTML) convert through the self-hosted **Docling** service (`GUILD_DOCLING_URL`), which runs isolated with ingress limited to `guild` and `guild-worker` and no default internet egress.
+- **Chunking, embeddings, and PostgreSQL indexing:** Converted text splits into bounded structural chunks preserving headings, section paths, and page numbers. `guild-worker` generates vector embeddings through Guild Gateway `/v1/embeddings` under the Org's configured embedding route and writes chunks, embeddings (`pgvector`), and full-text search vectors (FTS) into `library_chunks` in PostgreSQL.
+
+### Hybrid Retrieval, Composer References, and Citations
+
+- **Hybrid search:** Retrieval combines `pgvector` semantic similarity and PostgreSQL full-text search (FTS) via reciprocal rank fusion (RRF), filtered strictly to Libraries the active Member (or App viewer) has `read` access to.
+- **Guild Actor read tools:** Agents inspect permitted Libraries through `/api/v1/internal/guild-tools` using `library_list`, `library_search`, and `library_read_document` (read-only; enforced per Member across interactive Threads, Subagents, Routines, and safe read-only App functions).
+- **Composer references and inline citations:** Members attach Library or document references directly in the Work composer to scope a Turn's context. Assistant replies render inline citations linked to the exact Library document, version, section, and page/chunk excerpt.
+- **Control Center settings:** Org admins configure the Org embedding model route and Library storage, document size, and ingestion quotas in Control Center.
 
 ## Skills
 

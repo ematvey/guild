@@ -2,10 +2,12 @@
 // previews, the `/` mention menu, and the account-scoped file store that
 // carries unsent sends across a reload.
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type { LibraryRef, LibrarySummary } from "@guild/wire/rest";
 import { toast } from "sonner";
 import { daemonFs } from "../../../lib/fs-bridge";
 import { listSkills } from "../../../lib/skills";
-import { applyMention, detectMention } from "../../../lib/skill-mention";
+import { applyMention, detectMention, type MentionSpan } from "../../../lib/skill-mention";
+import { useLibraries } from "../../libraries/libraries-store";
 import { BrowserSendStore } from "../../../lib/browser-send-store";
 import {
   canPersistDraft,
@@ -31,6 +33,18 @@ import { apiUrl } from "../../../lib/session";
 import { BUILTIN_COMMANDS, composerSkills, mentionCandidates, type ComposerSkill } from "../mentions";
 import { modalityOf } from "../attachments";
 import { HAS_ENGINE } from "../../../lib/session";
+
+/**
+ * Detects an open `@query` library mention ending at `caret`: the `@` must be
+ * at text start or right after whitespace, so email addresses never trigger it.
+ */
+export function detectLibraryMention(text: string, caret: number): MentionSpan | null {
+  let i = caret;
+  while (i > 0 && !/\s/.test(text[i - 1]!)) i -= 1;
+  if (i >= caret || text[i] !== "@") return null;
+  if (i > 0 && !/\s/.test(text[i - 1]!)) return null;
+  return { start: i, end: caret, query: text.slice(i + 1, caret) };
+}
 
 export function useComposer({
   email,
@@ -178,6 +192,76 @@ export function useComposer({
     [prompt, caret],
   );
 
+  // ---- library context scoping: picker + `@` mention autocomplete ----
+  const { libraries } = useLibraries();
+  const [libraryRefs, renderLibraryRefs] = useState<LibraryRef[]>([]);
+  const libraryRefsRef = useRef<LibraryRef[]>(libraryRefs);
+  const setLibraryRefs = useCallback((update: LibraryRef[] | ((prev: LibraryRef[]) => LibraryRef[])) => {
+    const next = typeof update === "function" ? update(libraryRefsRef.current) : update;
+    libraryRefsRef.current = next;
+    renderLibraryRefs(next);
+  }, []);
+  const toggleLibraryRef = useCallback(
+    (ref: LibraryRef) => {
+      setLibraryRefs((prev) =>
+        prev.some((r) => r.kind === ref.kind && r.id === ref.id)
+          ? prev.filter((r) => !(r.kind === ref.kind && r.id === ref.id))
+          : [...prev, ref],
+      );
+    },
+    [setLibraryRefs],
+  );
+  const removeLibraryRef = useCallback(
+    (kind: LibraryRef["kind"], id: string) => {
+      setLibraryRefs((prev) => prev.filter((r) => !(r.kind === kind && r.id === id)));
+    },
+    [setLibraryRefs],
+  );
+  const [libraryMentionDismissed, setLibraryMentionDismissed] = useState(false);
+  const [libraryMentionIndex, setLibraryMentionIndex] = useState(0);
+  const libraryMention = useMemo(
+    () => (!libraryMentionDismissed && libraries.length > 0 ? detectLibraryMention(prompt, caret) : null),
+    [prompt, caret, libraryMentionDismissed, libraries.length],
+  );
+  const libraryMentionMatches = useMemo<LibrarySummary[]>(() => {
+    if (!libraryMention) return [];
+    const q = libraryMention.query.trim().toLowerCase();
+    const filtered = q
+      ? libraries.filter((lib) => lib.name.toLowerCase().includes(q) || lib.description?.toLowerCase().includes(q))
+      : libraries;
+    return filtered.slice(0, 8);
+  }, [libraryMention, libraries]);
+  useEffect(() => {
+    setLibraryMentionDismissed(false);
+    setLibraryMentionIndex(0);
+  }, [libraryMention?.start]);
+  const acceptLibraryMention = useCallback(
+    (lib: Pick<LibrarySummary, "id" | "name">) => {
+      const span = detectLibraryMention(promptRef.current, caret);
+      if (span) {
+        const before = promptRef.current.slice(0, span.start);
+        const after = promptRef.current.slice(span.end);
+        const nextText = before.endsWith(" ") && after.startsWith(" ") ? before + after.slice(1) : before + after;
+        const nextCaret = span.start;
+        promptRef.current = nextText;
+        setPrompt(nextText);
+        setCaret(nextCaret);
+        requestAnimationFrame(() => {
+          ta.current?.focus();
+          ta.current?.setSelectionRange(nextCaret, nextCaret);
+          autoGrow();
+        });
+      }
+      setLibraryRefs((prev) =>
+        prev.some((r) => r.kind === "library" && r.id === lib.id)
+          ? prev
+          : [...prev, { kind: "library", id: lib.id, label: lib.name }],
+      );
+      setLibraryMentionIndex(0);
+    },
+    [caret, setLibraryRefs],
+  );
+
   // Composer attachments: strip of previews above the input — image
   // thumbnails with an overlay ✕, file chips with an icon.
   const [pending, renderPending] = useState<DraftAttachment[]>([]);
@@ -241,6 +325,8 @@ export function useComposer({
     pendingChatRef.current = cid;
     pendingRef.current = pendingDraftsRef.current.get(cid) ?? [];
     renderPending(pendingRef.current);
+    libraryRefsRef.current = [];
+    renderLibraryRefs([]);
     setPrompt(restored);
     setCaret(restored.length);
     restoredForRef.current = cid;
@@ -348,6 +434,18 @@ export function useComposer({
     mention,
     mentionMatches,
     acceptMention,
+    libraries,
+    libraryRefs,
+    libraryRefsRef,
+    setLibraryRefs,
+    toggleLibraryRef,
+    removeLibraryRef,
+    libraryMention,
+    libraryMentionMatches,
+    libraryMentionIndex,
+    setLibraryMentionIndex,
+    setLibraryMentionDismissed,
+    acceptLibraryMention,
     ta,
     autoGrow,
     pending,

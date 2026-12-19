@@ -39,11 +39,21 @@
 //   /apps[/<id>]               — the Apps page (top-level like skills): the
 //                                member's Apps and the open one. See
 //                                apps-route.ts.
+//   /libraries[/<id>[/folder/<fid>|/doc/<did>]]
+//                              — the Libraries surface (top-level like skills
+//                                and apps). See libraries-route.ts.
 // Back/forward, reloads and deep links all resolve through parseChatRoute.
 import { AGENTS_ACTIVITY, agentsRoutePath, parseAgentsRoute, type AgentsRoute } from "../agents/agents-route";
 import { clampSkillsRoute, parseSkillsRoute, skillsRoutePath, type SkillsRoute } from "../skills/skills-route";
 import { DEFAULT_ORG_SECTION, canonicalSettings, isOrgSection, isSettingsSection } from "../settings/section-nav";
 import { appsRoutePath, parseAppsRoute, type AppsRoute } from "../apps/apps-route";
+import {
+  LIBRARIES_HOME,
+  clampLibrariesRoute,
+  librariesRoutePath,
+  parseLibrariesRoute,
+  type LibrariesRoute,
+} from "../libraries/libraries-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
 
 export { type AuthFragment, consumeAuthFragment, parseAuthFragment } from "./auth-fragment";
@@ -84,6 +94,8 @@ export interface ChatRoute {
   agents: AgentsRoute | null;
   /** The Apps page route; absent or null when the URL is not one. */
   apps?: AppsRoute | null;
+  /** The Libraries page route; absent or null when the URL is not one. */
+  libraries?: LibrariesRoute | null;
   /** Which rail panel tab the URL names: /chats or /settings. */
   tab: "chats" | "settings";
   /** The addressed scratch composer: /chats/new or
@@ -107,11 +119,10 @@ export interface ChatRoute {
   previewFull?: boolean;
 }
 
-/** One file in the thread's preview pane. */
-export interface PreviewRef {
-  kind: "attachment" | "artifact";
-  id: string;
-}
+/** One file or library document in the thread's preview pane. */
+export type PreviewRef =
+  | { kind: "attachment" | "artifact"; id: string }
+  | { kind: "library_doc"; id: string; chunk?: number | null; page?: number | null };
 
 /** Decodes one path segment; null when the escape is malformed. */
 const decodeSegment = (segment: string): string | null => {
@@ -137,6 +148,7 @@ export function isOrgRoute(route: ChatRoute): boolean {
     (agent !== null && !(agent.view === "agent" && agent.personalRoutines)) ||
     route.skills?.management === true ||
     route.apps?.management === true ||
+    Boolean(route.libraries?.management) ||
     (route.tab === "settings" && isOrgSection(route.settingsSection))
   );
 }
@@ -150,6 +162,7 @@ export function isPersonalSettingsRoute(route: ChatRoute): boolean {
     route.skills === null &&
     route.agents === null &&
     (route.apps ?? null) === null &&
+    (route.libraries ?? null) === null &&
     !route.projectsPage &&
     !route.connectionsPage
   );
@@ -371,6 +384,22 @@ const parseBaseChatRoute = (pathname: string, search = ""): ChatRoute => {
       usage,
     };
   }
+  if (parts[0] === "libraries") {
+    const libraries = parseLibrariesRoute(parts.slice(1), search, orgPrefixed);
+    return {
+      chatId: null,
+      projectId: null,
+      overlay: null,
+      skills: null,
+      agents: null,
+      libraries: libraries ?? (orgPrefixed ? { ...LIBRARIES_HOME, management: true } : LIBRARIES_HOME),
+      tab: "chats",
+      newChat: false,
+      settingsSection: null,
+      settingsDetail: null,
+      usage,
+    };
+  }
   if (parts[0] === "settings") {
     // Bare /settings normalizes to the default section (/settings/account,
     // via the pane effect); a section (and optional sub-page detail)
@@ -499,31 +528,57 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   };
 };
 
-const PREVIEW_KINDS = new Set(["attachment", "artifact"]);
+const PREVIEW_KINDS = new Set(["attachment", "artifact", "library_doc"]);
 
-/** `?preview=<kind>:<id>`: the file the preview pane shows. A malformed value
- *  is no preview, not an error — the pane simply stays closed. */
+const parsePreviewInt = (raw: string | null): number | undefined => {
+  if (raw === null || !/^\d+$/.test(raw)) return undefined;
+  const n = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(n) ? n : undefined;
+};
+
+/** `?preview=<kind>:<id>[&chunk=<n>&page=<p>]`: the file or library document
+ *  the preview pane shows. A malformed value is no preview, not an error —
+ *  the pane simply stays closed. */
 export function parsePreview(search: string): PreviewRef | null {
-  const value = new URLSearchParams(search).get("preview");
+  const params = new URLSearchParams(search);
+  const value = params.get("preview");
   if (value === null) return null;
   const sep = value.indexOf(":");
   if (sep === -1) return null;
   const kind = value.slice(0, sep);
   const id = value.slice(sep + 1);
   if (!PREVIEW_KINDS.has(kind) || !UUID_SHAPE.test(id)) return null;
-  return { kind: kind as PreviewRef["kind"], id };
+  if (kind === "library_doc") {
+    const chunk = parsePreviewInt(params.get("chunk"));
+    const page = parsePreviewInt(params.get("page"));
+    return {
+      kind: "library_doc",
+      id,
+      ...(chunk !== undefined ? { chunk } : {}),
+      ...(page !== undefined ? { page } : {}),
+    };
+  }
+  return { kind: kind as "attachment" | "artifact", id };
 }
 
 const previewFullOf = (search: string): boolean => new URLSearchParams(search).get("full") === "1";
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The preview query for an address: the pane's file, and whether it fills
- *  the window. */
+/** The preview query for an address: the pane's file, optional citation anchor
+ *  for library documents, and whether it fills the window. */
 export function previewQuery(route: ChatRoute): string {
   if (route.chatId === null || route.preview === undefined || route.preview === null) return "";
   const params = new URLSearchParams();
   params.set("preview", `${route.preview.kind}:${route.preview.id}`);
+  if (route.preview.kind === "library_doc") {
+    if (typeof route.preview.chunk === "number" && Number.isInteger(route.preview.chunk) && route.preview.chunk >= 0) {
+      params.set("chunk", String(route.preview.chunk));
+    }
+    if (typeof route.preview.page === "number" && Number.isInteger(route.preview.page) && route.preview.page >= 0) {
+      params.set("page", String(route.preview.page));
+    }
+  }
   if (route.previewFull === true) params.set("full", "1");
   return params.toString();
 }
@@ -540,6 +595,7 @@ export interface RoutePatch {
   skills?: SkillsRoute | null;
   agents?: AgentsRoute | null;
   apps?: AppsRoute | null;
+  libraries?: LibrariesRoute | null;
   tab?: ChatRoute["tab"];
   newChat?: boolean;
   settingsSection?: string | null;
@@ -562,15 +618,17 @@ export const CHAT_ROOT = {
   ...SURFACE_BASE,
   skills: null,
   apps: null,
+  libraries: null,
   newChat: false,
 } as const satisfies RoutePatch;
 
 /** The route a navigation lands on: history and route state move together,
  *  so the URL always reflects what is on screen. Pure for tests. */
 export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute => {
-  const chatId = "chatId" in next ? (next.chatId as string | null) : route.chatId;
-  const projectId = "projectId" in next ? (next.projectId as string | null) : route.projectId;
-  const ov = "overlay" in next ? (next.overlay as ChatOverlay) : route.overlay;
+  const opensLibraries = next.libraries !== undefined && next.libraries !== null;
+  const chatId = "chatId" in next ? (next.chatId as string | null) : opensLibraries ? null : route.chatId;
+  const projectId = "projectId" in next ? (next.projectId as string | null) : opensLibraries ? null : route.projectId;
+  const ov = "overlay" in next ? (next.overlay as ChatOverlay) : opensLibraries ? null : route.overlay;
   // The skills page is replaced by anything that names a chat or opens a
   // dialog overlay — those are chat-context surfaces. An overlay close
   // (overlay: null) keeps it: the dialog was rendered over the skills page.
@@ -581,7 +639,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const sk =
     "skills" in next
       ? (next.skills as SkillsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps || opensLibraries
         ? null
         : route.skills;
   // The agents surface is chat-independent too: naming an agents route
@@ -589,23 +647,41 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const ag =
     "agents" in next
       ? (next.agents as AgentsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps
+      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensApps || opensLibraries
         ? null
         : route.agents;
   // The Apps page is chat-independent like the others.
   const ap =
     "apps" in next
       ? (next.apps as AppsRoute | null)
-      : "chatId" in next || (next.overlay !== undefined && next.overlay !== null) || opensOther || "tab" in next
+      : "chatId" in next ||
+          (next.overlay !== undefined && next.overlay !== null) ||
+          opensOther ||
+          opensLibraries ||
+          "tab" in next
         ? null
         : (route.apps ?? null);
+  // The Libraries page is chat-independent like Skills and Apps.
+  const lib =
+    "libraries" in next
+      ? (next.libraries as LibrariesRoute | null)
+      : "chatId" in next ||
+          (next.overlay !== undefined && next.overlay !== null) ||
+          opensOther ||
+          opensApps ||
+          "tab" in next ||
+          next.projectsPage === true ||
+          next.connectionsPage === true
+        ? null
+        : (route.libraries ?? null);
   // A surface owns the whole address, so the tab is the chat root's — the
   // parse of a surface URL agrees. Keeping the tab the surface was opened
   // from would leave route state that the URL does not spell.
-  const onSurface = sk !== null || ag !== null || ap !== null;
+  const onSurface = sk !== null || ag !== null || ap !== null || lib !== null;
   const tab = onSurface ? "chats" : (next.tab ?? (projectId ? "chats" : route.tab));
   // The scratch composer is chatless: it drops with any open thread,
-  // overlay, skills page or agents page, and never rides on Settings.
+  // overlay, skills page, agents page, apps page or libraries page, and never
+  // rides on Settings.
   const newChat =
     ("newChat" in next ? !!next.newChat : route.newChat) &&
     chatId === null &&
@@ -613,6 +689,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     sk === null &&
     ag === null &&
     ap === null &&
+    lib === null &&
     tab !== "settings";
   // The Settings tab owns its section in the URL: a navigation naming a
   // section/detail carries it, one leaving the tab drops it, and a
@@ -622,7 +699,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
   const settingsSection =
     "settingsSection" in next
       ? (next.settingsSection as string | null)
-      : tab === "settings" && sk === null && ag === null && ap === null
+      : tab === "settings" && sk === null && ag === null && ap === null && lib === null
         ? route.settingsSection
         : null;
   const settingsDetail =
@@ -630,7 +707,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
       ? (next.settingsDetail as string | null)
       : "settingsSection" in next
         ? null
-        : tab === "settings" && sk === null && ag === null && ap === null
+        : tab === "settings" && sk === null && ag === null && ap === null && lib === null
           ? route.settingsDetail
           : null;
   // The preview pane belongs to a thread: naming another chat closes it, and
@@ -671,6 +748,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     skills: sk,
     agents: ag,
     ...(ap === null ? {} : { apps: ap }),
+    ...(lib === null ? {} : { libraries: lib }),
     tab,
     newChat,
     settingsSection,
@@ -688,12 +766,18 @@ const pathSegments = (pathname: string): string[] | null => {
   return decoded.some((s) => s === null) ? null : (decoded as string[]);
 };
 
-/** The canonical pathname of an agents or skills route when the address
- *  spells it differently — an unknown tab, a trailing segment the parser
- *  read past, or an old alias. Null when the address already is the
- *  canonical one, or the route is neither surface. */
+/** The canonical pathname of an agents, skills, apps, or libraries route when
+ *  the address spells it differently — an unknown tab, a trailing segment the
+ *  parser read past, or an old alias. Null when the address already is the
+ *  canonical one, or the route is none of those surfaces. */
 export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string | null => {
-  if (route.agents === null && route.skills === null && (route.apps ?? null) === null) return null;
+  if (
+    route.agents === null &&
+    route.skills === null &&
+    (route.apps ?? null) === null &&
+    (route.libraries ?? null) === null
+  )
+    return null;
   const canonical = chatRoutePath(
     null,
     null,
@@ -706,6 +790,7 @@ export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string
     route.agents,
     DEFAULT_USAGE,
     route.apps ?? null,
+    route.libraries ?? null,
   ).split("?")[0];
   const want = pathSegments(canonical);
   const have = pathSegments(pathname);
@@ -725,10 +810,12 @@ export const chatRoutePath = (
   agents: AgentsRoute | null = null,
   usage: UsageQuery = DEFAULT_USAGE,
   apps: AppsRoute | null = null,
+  libraries: LibrariesRoute | null = null,
 ): string => {
   // The agents surface is chat-independent: its route owns the whole URL.
   if (agents !== null) return agentsRoutePath(agents);
   if (apps !== null) return appsRoutePath(apps);
+  if (libraries !== null) return librariesRoutePath(libraries);
   // Skills is chat-independent — top-level URL that replaces the chat view.
   if (skills !== null) return skillsRoutePath(skills);
   // The scratch composer can carry an explicit project binding.
@@ -832,7 +919,8 @@ export function canonicalRoute(route: ChatRoute, ctx: RouteContext): RoutePatch 
     route.overlay === null &&
     route.skills === null &&
     a === null &&
-    (route.apps ?? null) === null
+    (route.apps ?? null) === null &&
+    (route.libraries ?? null) === null
   ) {
     const shown = canonicalSettings(route.settingsSection, route.settingsDetail, ctx.role);
     if (shown.section !== route.settingsSection || shown.detail !== route.settingsDetail) {
@@ -842,6 +930,10 @@ export function canonicalRoute(route: ChatRoute, ctx: RouteContext): RoutePatch 
   if (route.skills !== null) {
     const clamped = clampSkillsRoute(route.skills, ctx.hasEngine);
     if (clamped !== route.skills) return { skills: clamped };
+  }
+  if (route.libraries !== undefined && route.libraries !== null) {
+    const clamped = clampLibrariesRoute(route.libraries, ctx.role === "admin");
+    if (clamped !== route.libraries) return { libraries: clamped };
   }
   return canonicalSurfacePath(route, ctx.pathname) === null ? null : {};
 }

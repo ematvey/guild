@@ -1139,6 +1139,35 @@ export interface ChatCompletionRequest {
   agents_md?: string;
   /** `queue` (default) or `stop_and_send`. */
   send_mode?: string;
+  /** Libraries or documents referenced in this turn via @mention. Omitted when empty. */
+  library_refs?: LibraryRef[];
+}
+
+/** One Library visible to the caller, with document counts, indexing state, and effective permissions. */
+export interface LibrarySummary {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  owner_label: string;
+  name: string;
+  description: string;
+  visibility: "private" | "org";
+  access_level: "owner" | "admin" | "edit" | "read";
+  can_edit: boolean;
+  can_delete: boolean;
+  document_count: number;
+  indexing_count: number;
+  failed_count: number;
+  total_size_bytes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One Library or LibraryDocument pinned to a Turn via @mention. */
+export interface LibraryRef {
+  kind: "library" | "document";
+  id: string;
+  label?: string;
 }
 
 /** One full-text or title hit returned by `GET /api/v1/threads/search`. */

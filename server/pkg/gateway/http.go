@@ -146,13 +146,18 @@ func (s *Server) registerRoutes() {
 	handleMessages := s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 		s.llm.HandleProxy(w, r, c, "/messages")
 	})
+	handleEmbeddings := s.withCaller(func(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+		s.llm.HandleEmbeddings(w, r, c)
+	})
 	s.mux.HandleFunc("GET /v1/models", handleModels)
 	s.mux.HandleFunc("POST /v1/chat/completions", handleChat)
 	s.mux.HandleFunc("POST /v1/responses", handleResponses)
 	s.mux.HandleFunc("POST /v1/messages", handleMessages)
+	s.mux.HandleFunc("POST /v1/embeddings", handleEmbeddings)
 	s.mux.HandleFunc("GET /openai/v1/models", handleModels)
 	s.mux.HandleFunc("POST /openai/v1/chat/completions", handleChat)
 	s.mux.HandleFunc("POST /openai/v1/responses", handleResponses)
+	s.mux.HandleFunc("POST /openai/v1/embeddings", handleEmbeddings)
 	s.mux.HandleFunc("POST /anthropic/v1/messages", handleMessages)
 
 	// --- Client-neutral Direct OIDC MCP endpoints (Cursor, Claude Code, Codex, external clients) ---

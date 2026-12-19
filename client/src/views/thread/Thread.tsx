@@ -15,6 +15,9 @@ import { SKILLS_CATALOG } from "../skills/skills-route";
 import { WorkSidebarHeader, type RailTab } from "../sidebar-rail";
 import { useSidebar } from "../sidebar/sidebar";
 import { APPS_HOME } from "../apps/apps-route";
+import { LIBRARIES_HOME } from "../libraries/libraries-route";
+import { LibrariesPage } from "../libraries/LibrariesPage";
+import { OrgLibrariesSection } from "../libraries/OrgLibrariesSection";
 import { ConnectionsPage } from "../connections/ConnectionsPage";
 import { OnboardingConnectionsDialog } from "../connections/OnboardingConnectionsDialog";
 import { AgentRoutinesPage } from "../agents/AgentRoutines";
@@ -116,7 +119,13 @@ function ThreadView(props: ThreadProps) {
   const projectsDestination =
     route.projectsPage ||
     (route.projectId !== null && route.chatId === null && !route.newChat && paneLayout.mainPane === "chat");
-  const railTab: RailTab = route.skills ? "skills" : route.apps ? "apps" : route.tab;
+  const railTab: RailTab = route.skills
+    ? "skills"
+    : route.apps
+      ? "apps"
+      : route.libraries && !route.libraries.management
+        ? "libraries"
+        : route.tab;
   const lastChat = useRef<{ chatId: string | null; projectId: string | null }>({ chatId: null, projectId: null });
   useEffect(() => {
     if (paneLayout.mainPane === "chat" && !projectsDestination && !route.connectionsPage && route.overlay === null) {
@@ -147,10 +156,15 @@ function ThreadView(props: ThreadProps) {
           skills: tab === "skills" ? SKILLS_CATALOG : null,
           agents: null,
           apps: tab === "apps" ? APPS_HOME : null,
+          libraries: tab === "libraries" ? LIBRARIES_HOME : null,
         },
         isMobile,
       );
       if (target.expandsPanel) sidebarState.setCollapsed(false);
+      if (tab === "libraries") {
+        pushRoute({ libraries: LIBRARIES_HOME });
+        return;
+      }
       if (tab === "apps") {
         pushRoute({ ...SURFACE_BASE, skills: null, agents: null, apps: APPS_HOME });
         return;
@@ -165,7 +179,7 @@ function ThreadView(props: ThreadProps) {
   );
   const mobileSwitchTab = useCallback(
     (tab: RailTab) => {
-      if (tab === "skills" || tab === "apps") {
+      if (tab === "skills" || tab === "apps" || tab === "libraries") {
         switchTab(tab);
         setOpen(false);
         return;
@@ -226,6 +240,19 @@ function ThreadView(props: ThreadProps) {
     if (isMobile) setOpen(false);
     pushRoute({ ...CHAT_ROOT, tab: "chats", agents: null, connectionsPage: true, connectionDetail: null });
   }, [isMobile, pushRoute]);
+  const openLibraryDoc = useCallback(
+    (libraryId: string, docId: string, chunk?: number | null, page?: number | null) => {
+      pushRoute({
+        libraries: {
+          libraryId,
+          docId,
+          ...(chunk !== undefined && chunk !== null ? { chunk } : {}),
+          ...(page !== undefined && page !== null ? { page } : {}),
+        },
+      });
+    },
+    [pushRoute],
+  );
   const openChat = useCallback(
     (id: string) => {
       const row = chatsStore.get()?.find((c) => c.id === id) ?? archivedChatsStore.get()?.find((c) => c.id === id);
@@ -345,6 +372,10 @@ function ThreadView(props: ThreadProps) {
       <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
         <AppsSurface route={route.apps} pushRoute={pushRoute} onOpenChat={openChat} />
       </RoutePage>
+    ) : route.libraries?.management ? (
+      <RoutePage title="Libraries" onOpenDrawer={openDrawerFromContent}>
+        <OrgLibrariesSection onOpenLibrary={(libraryId) => pushRoute({ libraries: { libraryId } })} />
+      </RoutePage>
     ) : route.tab === "settings" && isOrgSection(route.settingsSection) ? (
       <RoutePage title={settingsTitle} onOpenDrawer={openDrawerFromContent}>
         <OrgSettings route={route} pushRoute={pushRoute} />
@@ -405,6 +436,10 @@ function ThreadView(props: ThreadProps) {
           />
         </div>
       </div>
+    </RoutePage>
+  ) : paneLayout.mainPane === "libraries" && route.libraries !== undefined && route.libraries !== null ? (
+    <RoutePage title="Libraries" onOpenDrawer={openDrawerFromContent}>
+      <LibrariesPage route={route.libraries} onNavigate={(next, opts) => pushRoute({ libraries: next }, opts)} />
     </RoutePage>
   ) : paneLayout.mainPane === "appsPage" && route.apps !== undefined && route.apps !== null ? (
     <RoutePage title="Apps" onOpenDrawer={openDrawerFromContent}>
@@ -503,6 +538,7 @@ function ThreadView(props: ThreadProps) {
           openDrawerFromContent={openDrawerFromContent}
           onOpenSettingsSection={openSettingsSection}
           onOpenChat={openChat}
+          onOpenLibraryDoc={openLibraryDoc}
           onNewChat={newChat}
           onExpandSidebar={expandSidebar}
           onCloseCreateProject={onCloseCreateProject}

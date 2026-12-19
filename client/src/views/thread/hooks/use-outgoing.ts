@@ -77,6 +77,8 @@ export function useOutgoing(deps: OutgoingDeps) {
     setPrompt,
     pendingRef,
     setPending,
+    libraryRefsRef,
+    setLibraryRefs,
     autoGrow,
     outgoingRef,
     pendingDraftsRef,
@@ -115,6 +117,7 @@ export function useOutgoing(deps: OutgoingDeps) {
           promptRef.current = "";
           setPrompt("");
           setPending([]);
+          setLibraryRefs([]);
           requestAnimationFrame(autoGrow);
         }
       }
@@ -170,6 +173,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         promptRef.current = recovered.text;
         setPrompt(recovered.text);
         setPending(recovered.files);
+        setLibraryRefs(command.libraryRefs ?? []);
         requestAnimationFrame(autoGrow);
       }
     }
@@ -209,6 +213,7 @@ export function useOutgoing(deps: OutgoingDeps) {
             promptRef.current = "";
             setPrompt("");
             setPending([]);
+            setLibraryRefs([]);
             requestAnimationFrame(autoGrow);
           }
         },
@@ -239,6 +244,7 @@ export function useOutgoing(deps: OutgoingDeps) {
       promptRef.current = "";
       setPrompt("");
       setPending([]);
+      setLibraryRefs([]);
       requestAnimationFrame(autoGrow);
       // Seed the created chat's view with the sent message so the route
       // push lands straight on the thread — no skeleton in between.
@@ -331,6 +337,7 @@ export function useOutgoing(deps: OutgoingDeps) {
             body.skillsIndex,
             body.instructions,
             body.kagentAgentUid,
+            body.libraryRefs,
           );
         },
       });
@@ -362,6 +369,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     const fromComposer = message === undefined;
     const text = fromComposer ? promptRef.current.trim() : message.trim();
     const attachments = fromComposer ? pendingRef.current : [];
+    const libraryRefs = fromComposer ? libraryRefsRef.current : [];
     if (!text && attachments.length === 0) return;
     if (!fromComposer && busy && mode === "normal") mode = "queue";
     if (fromComposer && text.toLowerCase() === "/compact") {
@@ -436,6 +444,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         HAS_ENGINE ? machineId() : "",
       ),
       sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
+      ...(libraryRefs.length > 0 ? { libraryRefs } : {}),
       attachments,
     });
     outgoingRef.current.set(command.id, command);

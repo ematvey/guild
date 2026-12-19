@@ -123,7 +123,13 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       },
     });
   };
-  const railTab: RailTab = route.skills ? "skills" : route.apps ? "apps" : route.tab;
+  const railTab: RailTab = route.skills
+    ? "skills"
+    : route.apps
+      ? "apps"
+      : route.libraries && !route.libraries.management
+        ? "libraries"
+        : route.tab;
   const workNavigation = (
     <WorkNavigation
       active={

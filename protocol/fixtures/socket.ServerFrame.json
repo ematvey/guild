@@ -874,5 +874,35 @@
       }
     ],
     "scim_base_url": "https://guild.example.com/scim/v2"
+  },
+  {
+    "type": "library_list",
+    "libraries": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000101",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+        "owner_label": "Alice",
+        "name": "Engineering Docs",
+        "description": "Architecture notes and runbooks",
+        "visibility": "org",
+        "access_level": "owner",
+        "can_edit": true,
+        "can_delete": true,
+        "document_count": 4,
+        "indexing_count": 1,
+        "failed_count": 0,
+        "total_size_bytes": 245760,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-02T12:30:00.000Z"
+      }
+    ]
+  },
+  {
+    "type": "library_event",
+    "library_id": "018f0b7c-0000-7000-8000-000000000101",
+    "kind": "document_updated",
+    "document_id": "018f0b7c-0000-7000-8000-000000000102",
+    "status": "ready"
   }
 ]

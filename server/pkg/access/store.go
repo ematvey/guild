@@ -13,12 +13,13 @@ import (
 	"guild.dev/server/pkg/db"
 )
 
-// Kind identifies the shareable resource type ("app" or "agent").
+// Kind identifies the shareable resource type ("app", "agent", or "library").
 type Kind string
 
 const (
-	KindApp   Kind = "app"
-	KindAgent Kind = "agent"
+	KindApp     Kind = "app"
+	KindAgent   Kind = "agent"
+	KindLibrary Kind = "library"
 )
 
 // Level is the granted permission level ("read" or "edit").
@@ -83,7 +84,9 @@ func (e *APIError) ErrorCode() string { return e.Code }
 func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
 func errForbidden(msg string) *APIError  { return &APIError{http.StatusForbidden, "forbidden", msg} }
 func errNotFound(msg string) *APIError   { return &APIError{http.StatusNotFound, "not_found", msg} }
-func errInternal(msg string) *APIError   { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
 
 type itemTable struct {
 	table         string
@@ -93,19 +96,22 @@ type itemTable struct {
 }
 
 var itemTables = map[Kind]itemTable{
-	KindAgent: {table: "agents", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
-	KindApp:   {table: "apps", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
+	KindAgent:   {table: "agents", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
+	KindApp:     {table: "apps", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
+	KindLibrary: {table: "libraries", grants: "library_access", grantsColumn: "library_id", notifyChannel: "guild_libraries"},
 }
 
-// ParseKind validates "app" or "agent".
+// ParseKind validates "app", "agent", or "library".
 func ParseKind(raw string) (Kind, error) {
 	switch Kind(raw) {
 	case KindApp:
 		return KindApp, nil
 	case KindAgent:
 		return KindAgent, nil
+	case KindLibrary:
+		return KindLibrary, nil
 	default:
-		return "", errBadRequest("kind must be agent or app")
+		return "", errBadRequest("kind must be agent, app, or library")
 	}
 }
 
@@ -150,7 +156,7 @@ func ValidateInputs(inputs []Input) error {
 	return nil
 }
 
-// Store manages sharing grants in app_access and agent_access.
+// Store manages sharing grants in app_access, agent_access, and library_access.
 type Store struct {
 	pool *pgxpool.Pool
 }
@@ -164,7 +170,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (Level, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return "", errBadRequest("kind must be agent or app")
+		return "", errBadRequest("kind must be agent, app, or library")
 	}
 	var visibility, ownerID string
 	var levels []string
@@ -209,7 +215,7 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID string) ([]Entry, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return nil, errBadRequest("kind must be agent or app")
+		return nil, errBadRequest("kind must be agent, app, or library")
 	}
 	var visibility string
 	err := s.pool.QueryRow(ctx,
@@ -291,7 +297,7 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID string, entries []Input) error {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return errBadRequest("kind must be agent or app")
+		return errBadRequest("kind must be agent, app, or library")
 	}
 	if err := ValidateInputs(entries); err != nil {
 		return err

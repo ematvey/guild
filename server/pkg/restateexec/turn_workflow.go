@@ -84,12 +84,16 @@ func (w *TurnWorkflow) GetStatus(ctx restate.WorkflowSharedContext) (TurnStatus,
 	return restate.Get[TurnStatus](ctx, "status")
 }
 
-func userEvent(id, text string, ids []string) Event {
+func userEvent(id, text string, ids []string, libraryRefs ...LibraryRef) Event {
 	refs := make([]agentloop.AttachmentRef, 0, len(ids))
 	for _, id := range ids {
 		refs = append(refs, agentloop.AttachmentRef{ID: id})
 	}
-	return Event{ID: id, Type: "user_message", Payload: map[string]any{"type": "user_message", "content": text, "attachments": refs}}
+	payload := map[string]any{"type": "user_message", "content": text, "attachments": refs}
+	if len(libraryRefs) > 0 {
+		payload["library_refs"] = libraryRefs
+	}
+	return Event{ID: id, Type: "user_message", Payload: payload}
 }
 func userMessage(text string, ids []string) agentloop.ModelMessage {
 	msg := agentloop.ModelMessage{Role: "user", Text: text}
@@ -199,7 +203,7 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		if in.Kind == "subagent_result" {
 			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
 		} else {
-			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
+			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.LibraryRefs...))
 		}
 		if err == nil {
 			var msg agentloop.ModelMessage
@@ -543,6 +547,9 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
 	}
 	applyHistoryGuidance(&sections, settings.Policy)
+	if settings.Policy.LibraryToolsDisabled() {
+		sections.LibrariesCatalog = ""
+	}
 	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
