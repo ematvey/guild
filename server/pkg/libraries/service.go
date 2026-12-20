@@ -1855,7 +1855,7 @@ func (s *Service) ReindexDocument(ctx context.Context, viewer Viewer, libraryID,
 		VersionID:   ver.ID,
 		VersionNum:  ver.VersionNum,
 		UserID:      viewer.UserID,
-		SkipConvert: ver.MarkdownS3Key != "",
+		SkipConvert: false,
 	})
 	return nil
 }

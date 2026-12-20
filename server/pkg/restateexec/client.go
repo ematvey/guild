@@ -62,10 +62,10 @@ func (c *IngressClient) TurnResult(ctx context.Context, turn string) (TurnResult
 }
 
 func (c *IngressClient) DispatchIngest(ctx context.Context, job libraries.IngestJob) error {
-	key := strings.TrimSpace(job.VersionID)
-	if key == "" {
-		key = crypto.UUIDv7()
-	}
+	// Always use a fresh workflow key per dispatch so manual re-indexes and
+	// retries of the same document version never collide with Restate's
+	// workflow completion retention window.
+	key := crypto.UUIDv7()
 	_, err := ingress.WorkflowSend[libraries.IngestJob](c.client, ServiceLibraryIngest, key, "Run").Send(ctx, job)
 	return err
 }
