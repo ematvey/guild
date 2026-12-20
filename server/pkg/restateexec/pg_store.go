@@ -63,7 +63,7 @@ func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.Model
 		events[i] = r.event
 	}
 	messages, err := agentloop.BuildColdHydrationMessages(events)
-	if err != nil || len(events) == 0 || len(messages) < 2 {
+	if err != nil || len(events) == 0 {
 		return messages, err
 	}
 	var anchor struct {
@@ -86,7 +86,8 @@ func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.Model
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		messages = slices.Insert(messages, 2, tail...)
+		insertAt := min(agentloop.SummaryMessageCount, len(messages))
+		messages = slices.Insert(messages, insertAt, tail...)
 	}
 	return messages, nil
 }

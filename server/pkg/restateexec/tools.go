@@ -292,6 +292,9 @@ func (w *TurnWorkflow) runTools(ctx restate.WorkflowContext, in TurnInput, setti
 }
 
 func toolError(reason string) agentloop.ToolResult {
+	if !strings.HasPrefix(reason, "Error:") {
+		reason = "Error: " + reason
+	}
 	return agentloop.ToolResult{Content: reason, IsError: true}
 }
 
@@ -309,13 +312,13 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	builtin := isBuiltinTool(call.Name)
 	if (builtin && in.ChildToolPolicy != nil && !in.ChildToolPolicy.Allows("", name)) ||
 		(!builtin && !settings.Policy.Allows(server, name)) {
-		return toolError("tool denied by profile policy"), nil, nil
+		return toolError("tool denied by profile policy. Choose another available tool or ask the user."), nil, nil
 	}
 	if prepareErr != nil && !builtin && !slices.ContainsFunc(settings.Tools, func(tool agentloop.ToolDef) bool { return tool.Name == call.Name }) {
 		return toolError(prepareErr.Error()), nil, nil
 	}
 	if !json.Valid([]byte(call.Arguments)) {
-		return toolError("invalid tool arguments"), nil, nil
+		return toolError("invalid tool arguments. Supply a JSON object that matches the tool schema."), nil, nil
 	}
 	machine := prepareErr != nil && strings.HasPrefix(server, "guild-machine")
 	machineWrite := prepareErr != nil && server == "guild-machine-write"
@@ -386,7 +389,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 			return empty, nil, err
 		}
 		if !approved {
-			return toolError("tool approval denied"), nil, nil
+			return toolError("tool approval denied. Do not repeat the same call; change the request or ask the user."), nil, nil
 		}
 	}
 	if call.Name == "ask_user" {

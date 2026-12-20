@@ -1,6 +1,10 @@
 package agentloop
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -42,6 +46,7 @@ type PromptSections struct {
 	SandboxGuidance       string
 	RoutineGuidance       string
 	DeferredTools         string
+	ToolGuidance          string
 }
 
 func AssembleSystemPrompt(base string, sections PromptSections) string {
@@ -54,6 +59,7 @@ func AssembleSystemPrompt(base string, sections PromptSections) string {
 		sections.MachineInstructions,
 		sections.SandboxGuidance,
 		sections.RoutineGuidance,
+		sections.ToolGuidance,
 		sections.DeferredTools,
 		sections.CommunicationGuidance,
 	} {
@@ -76,4 +82,133 @@ func AssembleSystemPrompt(base string, sections PromptSections) string {
 		return instructions
 	}
 	return strings.TrimRight(base, "\r\n") + "\n\n" + instructions
+}
+
+// ContextDigest returns a stable short digest for a dynamic context block.
+func ContextDigest(content string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
+	return hex.EncodeToString(sum[:8])
+}
+
+// ContextModelMessage wraps a dynamic context block as a user-role message.
+// The wrapper keeps the stable system prompt unchanged so the provider prefix
+// cache survives context updates during a conversation.
+func ContextModelMessage(source, digest, content string) ModelMessage {
+	return ModelMessage{
+		Role: "user",
+		Text: fmt.Sprintf("<guild_context source=%q digest=%q>\n%s\n</guild_context>", source, digest, strings.TrimSpace(content)),
+	}
+}
+
+// HasContextMessage reports whether messages already contain the wrapped
+// context block with the same source and digest.
+func HasContextMessage(messages []ModelMessage, source, digest string) bool {
+	prefix := fmt.Sprintf("<guild_context source=%q digest=%q>", source, digest)
+	for _, message := range messages {
+		if message.Role == "user" && strings.HasPrefix(message.Text, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ToolGuidance builds static instructions for the visible tool families.
+func ToolGuidance(tools []ToolDef) string {
+	has := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		has[tool.Name] = true
+	}
+	var blocks []string
+	if has["read"] && has["exec"] {
+		blocks = append(blocks, "## Sandbox tools\nUse `read` to inspect text files; it returns line numbers. Use `start_line` and `end_line` to read another range. Use `write` to create or replace a file and `edit` for a targeted replacement. Use `exec` to run commands, not to inspect files when `read` works. Use `upload_file` to attach a generated file to your reply.")
+	}
+	if has["project_read"] || has["project_write"] || has["project_edit"] || has["project_exec"] {
+		blocks = append(blocks, "## Project tools\nUse `project_read` to inspect a file before you edit it. `project_write` and `project_edit` change the paired Machine and can require approval. `project_exec` runs a shell command under the static policy.")
+	}
+	if has["search_tools"] || has["call_tool"] {
+		blocks = append(blocks, "## Deferred tools\nUse `search_tools` to find a tool schema, then `call_tool` with the exact tool name and arguments. MCP tools are classified as read, write, or admin. Write and admin tools can require approval. If a call returns an error, read the message and change the arguments or use another tool.")
+	}
+	if has["read_tool_output"] {
+		blocks = append(blocks, "## Large tool output\nWhen a tool result is truncated, the notice names an artifact_id. Use `read_tool_output` with `offset` and `limit` to read the omitted lines.")
+	}
+	if has["spawn_subagent"] {
+		blocks = append(blocks, "## Subagents\nUse `spawn_subagent` for independent work. Prefer an async child when the next step does not need its result. Use a sync child only when the next action needs the result.")
+	}
+	if has["ask_user"] {
+		blocks = append(blocks, "## Questions\nUse `ask_user` only when a missing answer blocks progress. Ask a specific question and do not continue with a guess.")
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func canonicalToolArguments(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "{}"
+	}
+	var value any
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return raw
+	}
+	normalized, err := json.Marshal(value)
+	if err != nil {
+		return raw
+	}
+	return string(normalized)
+}
+
+func sameToolCall(a, b ToolCall) bool {
+	return a.Name == b.Name && canonicalToolArguments(a.Arguments) == canonicalToolArguments(b.Arguments)
+}
+
+// RepeatedToolCallStreak returns the last repeated tool call and how many
+// consecutive assistant steps asked for the same call.
+func RepeatedToolCallStreak(messages []ModelMessage) (ToolCall, int) {
+	idx := len(messages) - 1
+	for idx >= 0 && messages[idx].Role != "assistant" {
+		idx--
+	}
+	if idx < 0 || len(messages[idx].ToolCalls) == 0 {
+		return ToolCall{}, 0
+	}
+	var best ToolCall
+	bestCount := 0
+	for _, candidate := range messages[idx].ToolCalls {
+		count := 0
+		for i := idx; i >= 0; i-- {
+			switch messages[i].Role {
+			case "tool":
+				continue
+			case "assistant":
+				if !containsEquivalentToolCall(messages[i].ToolCalls, candidate) {
+					i = -1
+					continue
+				}
+				count++
+			default:
+				i = -1
+			}
+		}
+		if count > bestCount {
+			best, bestCount = candidate, count
+		}
+	}
+	return best, bestCount
+}
+
+func containsEquivalentToolCall(calls []ToolCall, target ToolCall) bool {
+	for _, call := range calls {
+		if sameToolCall(call, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// RepeatToolReminder builds the advisory message for a repeated identical call.
+func RepeatToolReminder(call ToolCall, count int) string {
+	args := call.Arguments
+	if len(args) > 240 {
+		args = args[:240] + "..."
+	}
+	return fmt.Sprintf("The model made the same tool call %d times in a row: %s(%s). Check the last result before repeating it. Change the arguments, choose another tool, or answer with what you know.", count, call.Name, args)
 }

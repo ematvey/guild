@@ -20,6 +20,11 @@ const (
 
 	// maxKeepRecentTokens caps verbatim recent-tail preservation during compaction.
 	maxKeepRecentTokens = 20_000
+
+	// Default pre-compaction pruning bounds for large tool results.
+	maxPrunedToolResultBytes = 8 * 1024
+	prunedToolResultHead     = 4 * 1024
+	prunedToolResultTail     = 1024
 )
 
 // truncateUTF8Bytes returns s truncated to at most maxBytes at a valid UTF-8
@@ -58,18 +63,71 @@ func BoundToolResultForHistory(content string) string {
 // inside the truncation notice so the bounded result fits cleanly within the
 // limit.
 func BoundToolResultWithArtifact(content, artifactID string) string {
-	if len(content) <= maxToolResultHistoryBytes {
+	return boundToolResultHeadTail(content, maxToolResultHistoryBytes, artifactID)
+}
+
+func boundToolResultHeadTail(content string, maxBytes int, artifactID string) string {
+	if len(content) <= maxBytes {
 		return content
 	}
 	noticeFmt := fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes]", len(content))
 	if artifactID != "" {
-		noticeFmt = fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes; full output stored as artifact %s]", len(content), artifactID)
+		noticeFmt = fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes; full output stored as artifact %s; read it with read_tool_output(artifact_id=%q, offset=1, limit=400)]\n", len(content), artifactID, artifactID)
+	} else {
+		noticeFmt += "\n"
 	}
 	reserve := len(fmt.Sprintf(noticeFmt, len(content)))
-	keepBytes := maxToolResultHistoryBytes - reserve
-	prefix, _ := truncateUTF8Bytes(content, keepBytes)
-	omitted := len(content) - len(prefix)
-	return prefix + fmt.Sprintf(noticeFmt, omitted)
+	keepBytes := maxBytes - reserve
+	if keepBytes < 2 {
+		prefix, _ := truncateUTF8Bytes(content, max(0, maxBytes-reserve))
+		return prefix + fmt.Sprintf(noticeFmt, len(content)-len(prefix))
+	}
+	headBudget := keepBytes * 2 / 3
+	tailBudget := keepBytes - headBudget
+	head, _ := truncateUTF8Bytes(content, headBudget)
+	tail := content
+	if len(content)-tailBudget > 0 && len(content)-tailBudget < len(content) {
+		tail = content[len(content)-tailBudget:]
+		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+			tail = tail[1:]
+		}
+	} else if len(content)-tailBudget <= 0 {
+		tail = ""
+	}
+	omitted := len(content) - len(head) - len(tail)
+	return head + fmt.Sprintf(noticeFmt, omitted) + tail
+}
+
+// PruneLargeToolResults replaces oversized tool results with a head and tail
+// preview before compaction summarizes the history. It keeps original message
+// order and never changes non-tool messages.
+func PruneLargeToolResults(msgs []ModelMessage, maxBytes int) []ModelMessage {
+	if maxBytes <= 0 {
+		maxBytes = maxPrunedToolResultBytes
+	}
+	out := make([]ModelMessage, len(msgs))
+	copy(out, msgs)
+	for i := range out {
+		if out[i].Role != "tool" || len(out[i].Text) <= maxBytes {
+			continue
+		}
+		headBudget := min(prunedToolResultHead, maxBytes*3/4)
+		tailBudget := min(prunedToolResultTail, maxBytes-headBudget)
+		notice := fmt.Sprintf("\n...[pruned %d middle bytes before compaction]\n", len(out[i].Text)-headBudget-tailBudget)
+		head, _ := truncateUTF8Bytes(out[i].Text, maxBytes-len(notice)-tailBudget)
+		tail := out[i].Text
+		if tailBudget > 0 {
+			tail = out[i].Text[len(out[i].Text)-tailBudget:]
+			for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+				tail = tail[1:]
+			}
+		} else {
+			tail = ""
+		}
+		omitted := len(out[i].Text) - len(head) - len(tail)
+		out[i].Text = head + fmt.Sprintf("\n...[pruned %d middle bytes before compaction]\n", omitted) + tail
+	}
+	return out
 }
 
 func estimateTextTokens(text string) int64 {
@@ -110,17 +168,9 @@ func autoCompactionReserveTokens(contextLimit int64) int64 {
 	if contextLimit <= 0 {
 		return 16384
 	}
-	var reserve int64
-	if contextLimit < 32768 {
-		reserve = contextLimit * 20 / 100
-		if reserve < 128 {
-			reserve = 128
-		}
-	} else {
-		reserve = contextLimit * 15 / 100
-		if reserve < 16384 {
-			reserve = 16384
-		}
+	reserve := contextLimit * 20 / 100
+	if reserve < 128 {
+		reserve = 128
 	}
 	maxReserve := contextLimit / 2
 	if maxReserve > 0 && reserve > maxReserve {
@@ -135,7 +185,7 @@ func keepRecentTokenBudget(contextLimit int64) int64 {
 	if contextLimit <= 0 {
 		return maxKeepRecentTokens
 	}
-	budget := contextLimit / 5
+	budget := contextLimit * 16 / 100
 	if budget > maxKeepRecentTokens {
 		budget = maxKeepRecentTokens
 	}
@@ -432,8 +482,9 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	if req.Mode == CompactOverflow && limit > 0 {
 		keep = min(keep, limit/6)
 	}
-	prefix, tail := SplitHistoryForCompaction(req.History, keep, req.Mode != CompactManual, req.Mode == CompactOverflow)
-	system := "You are compacting a conversation history so the assistant can continue seamlessly with minimal token usage. Produce a concise, faithful summary preserving key facts, decisions, tool outputs, file paths, identifiers, constraints, and pending work."
+	history := PruneLargeToolResults(req.History, maxPrunedToolResultBytes)
+	prefix, tail := SplitHistoryForCompaction(history, keep, req.Mode != CompactManual, req.Mode == CompactOverflow)
+	system := compactSystemPrompt
 	if extra := strings.TrimSpace(req.Instructions); extra != "" {
 		bounded, _ := truncateUTF8Bytes(extra, max(64, int(limit)/2))
 		if limit <= 0 {
@@ -450,13 +501,13 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	step := req.Step
 	step.Tools = nil
 	for i, chunk := range chunks {
-		prompt := "Summarize the following conversation history:\n\n" + chunk
+		prompt := "Summarize the following conversation history into the required structured checkpoint. Preserve exact identifiers, file paths, commands, errors, and decisions.\n\n" + chunk
 		if i > 0 {
 			prior, clipped := truncateUTF8Bytes(result.Summary, max(128, int(budget)))
 			if clipped {
 				prior += "...[truncated]"
 			}
-			prompt = fmt.Sprintf("Update and refine the running conversation summary with the next segment (%d/%d).\n\n## Existing Summary\n%s\n\n## Next Conversation Segment\n%s", i+1, len(chunks), prior, chunk)
+			prompt = fmt.Sprintf("Update and refine the running structured checkpoint with the next conversation segment (%d/%d). Keep all eight required sections.\n\n## Existing Summary\n%s\n\n## Next Conversation Segment\n%s", i+1, len(chunks), prior, chunk)
 		}
 		step.Messages = []ModelMessage{{Role: "system", Text: system}, {Role: "user", Text: prompt}}
 		response, err := summarize(ctx, step)
@@ -487,9 +538,28 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	return result, nil
 }
 
+const compactSystemPrompt = `You compact a conversation history so the assistant can continue the task without the earlier messages.
+Return only a Markdown checkpoint with exactly these eight sections in this order:
+## Primary Request and Intent
+## Key Technical Concepts
+## Files and Code
+## Errors and Fixes
+## Pending Jobs
+## Current Work
+## Next Step
+## Critical Context
+
+Preserve exact user requests, constraints, decisions, file paths, identifiers, commands, tool outputs, and errors. Do not invent facts. Do not omit unresolved work. Keep the summary concise but complete.`
+
+const compactSummaryPreamble = "[Compacted conversation checkpoint] The earlier conversation was compacted into the summary below. Continue from it without repeating completed work."
+
+// SummaryMessageCount is the number of messages summaryMessages creates at the
+// start of a compacted history.
+const SummaryMessageCount = 1
+
 func summaryMessages(summary string) []ModelMessage {
-	return []ModelMessage{
-		{Role: "user", Text: "[Compacted Conversation Summary]\n" + summary},
-		{Role: "assistant", Text: "Understood. I have the compacted conversation context and am ready to continue."},
-	}
+	return []ModelMessage{{
+		Role: "user",
+		Text: compactSummaryPreamble + "\n\n<compacted-summary>\n" + summary + "\n</compacted-summary>",
+	}}
 }

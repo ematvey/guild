@@ -24,6 +24,12 @@
     "content": "You are Guild."
   },
   {
+    "type": "context_message",
+    "source": "skills",
+    "digest": "0123456789abcdef",
+    "content": "Installed Skills"
+  },
+  {
     "type": "assistant_message",
     "turn": 1,
     "step": 0,

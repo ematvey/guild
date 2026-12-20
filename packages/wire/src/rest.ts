@@ -37,6 +37,7 @@ export type ThreadEvent =
       mode?: string;
     }
   | { type: "system_message"; content: string }
+  | { type: "context_message"; source: string; digest: string; content: string }
   | {
       type: "assistant_message";
       turn: number;

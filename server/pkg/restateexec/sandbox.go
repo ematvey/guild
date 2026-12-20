@@ -171,8 +171,9 @@ func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest,
 		if err != nil {
 			return agentloop.ToolResult{}, err
 		}
-		response, err := client.StageFile(ctx, &sandboxpb.StageFileRequest{RelativePath: args.Path, Data: data, ContentType: contentType})
-		return sandboxResult(response, err)
+		request := &sandboxpb.StageFileRequest{RelativePath: args.Path, Data: data, ContentType: contentType}
+		response, err := client.StageFile(ctx, request)
+		return sandboxResult(request, response, err)
 	default:
 		return toolError("unknown sandbox tool"), nil
 	}
@@ -213,25 +214,97 @@ func (m *SubstrateSandboxManager) uploadFile(ctx context.Context, client sandbox
 
 func sandboxRPC[T proto.Message](call agentloop.ToolCall, request T, rpc func(T) (proto.Message, error)) (agentloop.ToolResult, error) {
 	if err := protojson.Unmarshal([]byte(call.Arguments), request); err != nil {
-		return agentloop.ToolResult{}, &agentloop.PermanentError{Err: err}
+		return agentloop.ToolResult{}, &agentloop.PermanentError{Err: fmt.Errorf("Error: invalid arguments for %s: %w. Check the argument schema and retry.", call.Name, err)}
 	}
 	response, err := rpc(request)
-	return sandboxResult(response, err)
+	return sandboxResult(request, response, err)
 }
 
-func sandboxResult(response proto.Message, err error) (agentloop.ToolResult, error) {
+func sandboxResult(request, response proto.Message, err error) (agentloop.ToolResult, error) {
 	if err != nil {
 		return agentloop.ToolResult{}, err
 	}
 	if response == nil {
 		return agentloop.ToolResult{}, fmt.Errorf("empty sandbox response")
 	}
-	raw, err := protojson.Marshal(response)
-	result := agentloop.ToolResult{Content: string(raw)}
-	if exec, ok := response.(*sandboxpb.ExecResponse); ok {
-		result.IsError = exec.ExitCode != 0 || exec.ErrorMessage != "" || exec.TimedOut || exec.Interrupted
+	switch resp := response.(type) {
+	case *sandboxpb.ExecResponse:
+		var b strings.Builder
+		if resp.GetStdout() != "" {
+			b.WriteString(resp.GetStdout())
+			if !strings.HasSuffix(resp.GetStdout(), "\n") {
+				b.WriteByte('\n')
+			}
+		}
+		if resp.GetStderr() != "" {
+			b.WriteString("[stderr]\n")
+			b.WriteString(resp.GetStderr())
+			if !strings.HasSuffix(resp.GetStderr(), "\n") {
+				b.WriteByte('\n')
+			}
+		}
+		if resp.GetTimedOut() {
+			b.WriteString("[timed out]\n")
+		}
+		if resp.GetInterrupted() {
+			b.WriteString("[interrupted]\n")
+		}
+		if resp.GetTruncated() {
+			b.WriteString("[output truncated]\n")
+		}
+		if msg := resp.GetErrorMessage(); msg != "" {
+			b.WriteString("[error] " + msg + "\n")
+		}
+		fmt.Fprintf(&b, "[exit code: %d]\n", resp.GetExitCode())
+		return agentloop.ToolResult{Content: b.String(), IsError: resp.GetExitCode() != 0 || resp.GetErrorMessage() != "" || resp.GetTimedOut() || resp.GetInterrupted()}, nil
+	case *sandboxpb.ReadFileResponse:
+		var req *sandboxpb.ReadFileRequest
+		if r, ok := request.(*sandboxpb.ReadFileRequest); ok {
+			req = r
+		}
+		path := ""
+		start := int64(1)
+		if req != nil {
+			path = req.GetPath()
+			start = max(int64(1), int64(req.GetStartLine()))
+		}
+		content := strings.TrimSuffix(resp.GetContent(), "\n")
+		var lines []string
+		if content != "" {
+			lines = strings.Split(content, "\n")
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s\n", path)
+		for i, line := range lines {
+			fmt.Fprintf(&b, "%d: %s\n", start+int64(i), line)
+		}
+		shownEnd := start + int64(len(lines)) - 1
+		if shownEnd < start {
+			shownEnd = start - 1
+		}
+		total := resp.GetTotalLines()
+		if resp.GetTruncated() || shownEnd < total {
+			next := shownEnd + 1
+			if next < 1 {
+				next = 1
+			}
+			fmt.Fprintf(&b, "Showing lines %d-%d of %d. Use read(path=%q, start_line=%d) to continue.\n", start, shownEnd, total, path, next)
+		} else {
+			fmt.Fprintf(&b, "End of file (lines %d-%d of %d).\n", start, shownEnd, total)
+		}
+		return agentloop.ToolResult{Content: b.String()}, nil
+	case *sandboxpb.WriteFileResponse:
+		return agentloop.ToolResult{Content: fmt.Sprintf("Wrote %d bytes to %s.", resp.GetBytesWritten(), resp.GetResolvedPath())}, nil
+	case *sandboxpb.EditFileResponse:
+		return agentloop.ToolResult{Content: fmt.Sprintf("Replaced %d occurrence(s) in %s.", resp.GetReplacements(), resp.GetResolvedPath())}, nil
+	case *sandboxpb.StageFileResponse:
+		return agentloop.ToolResult{Content: fmt.Sprintf("Staged %d bytes at %s.", resp.GetBytesWritten(), resp.GetResolvedPath())}, nil
 	}
-	return result, err
+	raw, err := protojson.Marshal(response)
+	if err != nil {
+		return agentloop.ToolResult{}, err
+	}
+	return agentloop.ToolResult{Content: string(raw)}, nil
 }
 
 func (m *SubstrateSandboxManager) CancelExec(ctx context.Context, ref SandboxRef, key string) error {

@@ -130,6 +130,11 @@ type HistoryReader interface {
 	ListRecentThreads(ctx context.Context, orgID, userID string, opts RecentThreadsOptions) (*RecentThreadsPage, error)
 }
 
+// ToolOutputReader loads a stored tool output artifact scoped to one Thread.
+type ToolOutputReader interface {
+	ReadToolOutput(ctx context.Context, orgID, chatID, artifactID string) (string, error)
+}
+
 // AppApprovalVerifier verifies and claims a Thread approval decision authorizing
 // an Actor-initiated write, admin, or always-ask App data-function invocation.
 type AppApprovalVerifier interface {
@@ -145,6 +150,7 @@ type Deps struct {
 	Skills       *skills.Service
 	Routines     RoutineService
 	Spaces       *spaces.Service
+	ToolOutputs  ToolOutputReader
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -362,6 +368,19 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces boo
 			},
 		},
 		{
+			Name:        "read_tool_output",
+			Description: "Read a line window of a stored tool output artifact. Use the artifact_id from a truncation notice.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"artifact_id"},
+				"properties": map[string]any{
+					"artifact_id": map[string]any{"type": "string", "description": "Artifact ID from a tool output truncation notice."},
+					"offset":      map[string]any{"type": "integer", "minimum": 1, "description": "First line to read (1-based, default 1)."},
+					"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum lines to return (default 400)."},
+				},
+			},
+		},
+		{
 			Name:        "app_list",
 			Description: "List Guild Apps visible to the active Member (own and shared Apps).",
 			InputSchema: map[string]any{
@@ -510,6 +529,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callThreadSearch(ctx, actor, args), nil
 	case "recent_threads":
 		return h.callRecentThreads(ctx, actor, args), nil
+	case "read_tool_output":
+		return h.callReadToolOutput(ctx, actor, args), nil
 	case "app_list":
 		return h.callAppList(ctx, actor), nil
 	case "app_get":
@@ -551,6 +572,46 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}
+}
+
+func (h *Handler) callReadToolOutput(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.ToolOutputs == nil {
+		return toolError("Error: tool output reader is not configured.")
+	}
+	artifactID := strings.TrimSpace(strArg(args, "artifact_id"))
+	if artifactID == "" {
+		return toolError("Error: artifact_id is required. Use the ID from a tool output truncation notice.")
+	}
+	content, err := h.deps.ToolOutputs.ReadToolOutput(ctx, actor.OrgID, actor.ChatID, artifactID)
+	if err != nil {
+		return toolError("Error: " + err.Error() + ". Check the artifact_id and use an ID from this Thread.")
+	}
+	offset := int64(1)
+	if v, ok := int64Arg(args, "offset"); ok && v > 0 {
+		offset = v
+	}
+	limit := int64(400)
+	if v, ok := int64Arg(args, "limit"); ok && v > 0 {
+		limit = min(v, 1000)
+	}
+	body := strings.TrimSuffix(content, "\n")
+	var lines []string
+	if body != "" {
+		lines = strings.Split(body, "\n")
+	}
+	total := int64(len(lines))
+	start := min(offset, total+1)
+	end := min(total, start+limit-1)
+	var b strings.Builder
+	for i := start; i <= end; i++ {
+		fmt.Fprintf(&b, "%d: %s\n", i, lines[i-1])
+	}
+	if end < total {
+		fmt.Fprintf(&b, "Showing lines %d-%d of %d. Use read_tool_output(artifact_id=%q, offset=%d, limit=%d) to continue.\n", start, end, total, artifactID, end+1, limit)
+	} else {
+		fmt.Fprintf(&b, "End of file (lines %d-%d of %d).\n", start, end, total)
+	}
+	return map[string]any{"content": []map[string]string{{"type": "text", "text": b.String()}}, "isError": false}
 }
 
 func (h *Handler) callThreadHistory(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {

@@ -104,7 +104,7 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 	if compacted.Model != "" {
 		payload["model"] = compacted.Model
 	}
-	if err := d.events(ctx, in.ChatID, "persist-compaction", Event{ID: eventID(in.MessageID, step, mode), Type: "compaction", RunID: in.MessageID, CompactionTail: compacted.Messages[min(2, len(compacted.Messages)):],
+	if err := d.events(ctx, in.ChatID, "persist-compaction", Event{ID: eventID(in.MessageID, step, mode), Type: "compaction", RunID: in.MessageID, CompactionTail: compacted.Messages[min(agentloop.SummaryMessageCount, len(compacted.Messages)):],
 		Payload: payload}); err != nil {
 		return err
 	}

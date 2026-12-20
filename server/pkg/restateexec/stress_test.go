@@ -996,7 +996,7 @@ func TestStressEngineConcurrencyAndChaos(t *testing.T) {
 		var normalStep atomic.Int32
 
 		llmCtrl.handleRun(turn1ID, func(w http.ResponseWriter, r *http.Request, body string, _ int) {
-			if strings.Contains(body, "You are compacting a conversation history") {
+			if strings.Contains(body, "Primary Request and Intent") {
 				if proactiveCompactions.Load() == 0 {
 					proactiveCompactions.Add(1)
 					sseWriteText(w, "Proactive summary of early conversation.", 120, 20)

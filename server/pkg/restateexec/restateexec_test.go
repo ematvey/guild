@@ -34,6 +34,7 @@ import (
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
 	"guild.dev/server/pkg/telemetry"
@@ -258,7 +259,7 @@ func TestAlwaysReplay(t *testing.T) {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Guild-Run-Id")
 		body, _ := io.ReadAll(r.Body)
-		summarizing := strings.Contains(string(body), "You are compacting a conversation history")
+		summarizing := strings.Contains(string(body), "Primary Request and Intent")
 
 		mu.Lock()
 		seen[id]++
@@ -289,8 +290,14 @@ func TestAlwaysReplay(t *testing.T) {
 			}
 			if assert.NoError(t, json.Unmarshal(body, &request)) && assert.NotEmpty(t, request.Messages) {
 				assert.Equal(t, "system", request.Messages[0].Role)
-				for _, section := range []string{"Fixture Skills catalog", "Fixture OpenUI guidance", "Fixture Project AGENTS.md"} {
-					assert.Contains(t, request.Messages[0].Content, section)
+				assert.Contains(t, request.Messages[0].Content, "Fixture OpenUI guidance")
+				var all strings.Builder
+				for _, message := range request.Messages {
+					all.WriteString(message.Content)
+					all.WriteByte('\n')
+				}
+				for _, section := range []string{"Fixture Skills catalog", "Fixture Project AGENTS.md"} {
+					assert.Contains(t, all.String(), section)
 				}
 			}
 		}
@@ -549,7 +556,7 @@ func TestAlwaysReplay(t *testing.T) {
 		require.Equal(t, "completed", waitTurn(t, "second").Status)
 		state, err := client.State(t.Context(), "hot")
 		require.NoError(t, err)
-		require.Len(t, state.Messages, 6)
+		require.Len(t, state.Messages, 8)
 		require.NoError(t, objectCommand(t.Context(), client, chatService, "hot", "EvictColdState", state.ActivitySeq))
 		submit(t, "hot", "cold", "", false)
 		require.Equal(t, "completed", waitTurn(t, "cold").Status)
@@ -1612,7 +1619,7 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	require.Equal(t, "completed", waitTurn("judge-deny-turn").Status)
 	store.testStore.mu.Lock()
 	require.True(t, slices.ContainsFunc(store.history["judge-deny-chat"], func(e agentloop.ThreadEvent) bool {
-		return strings.Contains(string(e.Event), `"tool approval denied"`)
+		return strings.Contains(string(e.Event), "tool approval denied")
 	}))
 	store.testStore.mu.Unlock()
 
@@ -1621,7 +1628,7 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	require.Equal(t, "completed", waitTurn("override-ask-turn").Status)
 	store.testStore.mu.Lock()
 	require.True(t, slices.ContainsFunc(store.history["override-ask-chat"], func(e agentloop.ThreadEvent) bool {
-		return strings.Contains(string(e.Event), `"tool approval denied"`)
+		return strings.Contains(string(e.Event), "tool approval denied")
 	}))
 	store.testStore.mu.Unlock()
 
@@ -2069,36 +2076,32 @@ func TestApplyHistoryGuidanceRespectsPolicy(t *testing.T) {
 func TestBuildTurnSystemPromptDefaultPersonaAndTrailingStyle(t *testing.T) {
 	// Empty Profile system_prompt falls back to DefaultSystemPrompt and places
 	// DefaultCommunicationGuidance at the end after technical capability sections.
-	defaultPrompt := buildTurnSystemPrompt(
-		TurnInput{},
-		TurnSettings{
-			Sections: agentloop.PromptSections{
-				SpacesCatalog:  "## Spaces & Project Workspace\n- **Handbook**",
-				OpenUIGuidance: "Default to concise Markdown.",
-			},
+	settings := TurnSettings{
+		Sections: agentloop.PromptSections{
+			SpacesCatalog:  "## Spaces & Project Workspace\n- **Handbook**",
+			OpenUIGuidance: "Default to concise Markdown.",
 		},
-		agentloop.ToolCatalog{},
-		true,
-		time.Time{},
-	)
+	}
+	defaultPrompt := buildTurnSystemPrompt(settings, true, nil)
 	require.True(t, strings.HasPrefix(defaultPrompt, agentloop.DefaultSystemPrompt))
 	require.True(t, strings.HasSuffix(defaultPrompt, agentloop.DefaultCommunicationGuidance))
 	require.Contains(t, defaultPrompt, "A private workspace at `/data/workspace` is available")
-	require.Greater(t, strings.Index(defaultPrompt, "## Platform hygiene"), strings.Index(defaultPrompt, "## Spaces & Project Workspace"))
+	require.NotContains(t, defaultPrompt, "## Spaces & Project Workspace", "dynamic Spaces catalog belongs in context messages")
+	require.Contains(t, dynamicContextBlocks(TurnInput{}, settings, agentloop.ToolCatalog{}, time.Time{})[0].content, "## Spaces & Project Workspace")
+
+	disabled := settings
+	disabled.Policy.DisableSpaceTools = true
+	for _, block := range dynamicContextBlocks(TurnInput{}, disabled, agentloop.ToolCatalog{}, time.Time{}) {
+		require.NotEqual(t, "spaces", block.source)
+	}
 
 	// Custom Profile system_prompt is preserved without injecting DefaultSystemPrompt.
-	customPrompt := buildTurnSystemPrompt(
-		TurnInput{},
-		TurnSettings{
-			SystemPrompt: "You are a finance analyst.",
-			Sections: agentloop.PromptSections{
-				SpacesCatalog: "## Spaces & Project Workspace",
-			},
+	customPrompt := buildTurnSystemPrompt(TurnSettings{
+		SystemPrompt: "You are a finance analyst.",
+		Sections: agentloop.PromptSections{
+			SpacesCatalog: "## Spaces & Project Workspace",
 		},
-		agentloop.ToolCatalog{},
-		false,
-		time.Time{},
-	)
+	}, false, nil)
 	require.True(t, strings.HasPrefix(customPrompt, "You are a finance analyst."))
 	require.NotContains(t, customPrompt, agentloop.DefaultSystemPrompt)
 	require.True(t, strings.HasSuffix(customPrompt, agentloop.DefaultCommunicationGuidance))
@@ -2221,11 +2224,12 @@ func TestRoutineRunWorkflowPreambleAndSilentPushGate(t *testing.T) {
 
 	reqMu.Lock()
 	require.Len(t, capturedSystem, 1)
-	require.Contains(t, capturedSystem[0], "## Routine execution")
-	require.Contains(t, capturedSystem[0], "Routine: Alert Watch")
-	require.Contains(t, capturedSystem[0], "(Asia/Dubai)")
-	require.Contains(t, capturedSystem[0], "NO_REPLY")
-	require.Equal(t, []string{rawPrompt}, capturedUser)
+	require.Contains(t, capturedUser, rawPrompt)
+	joinedUser := strings.Join(capturedUser, "\n")
+	require.Contains(t, joinedUser, "## Routine execution")
+	require.Contains(t, joinedUser, "Routine: Alert Watch")
+	require.Contains(t, joinedUser, "(Asia/Dubai)")
+	require.Contains(t, joinedUser, "NO_REPLY")
 	reqMu.Unlock()
 
 	push.mu.Lock()
@@ -2273,4 +2277,26 @@ func attachWorkflowEventually[T any](t *testing.T, client *ingress.Client, servi
 		return true
 	}, timeout, 25*time.Millisecond)
 	return res
+}
+
+func TestSandboxResultFormatting(t *testing.T) {
+	readReq := &sandboxpb.ReadFileRequest{Path: "notes/a.txt", StartLine: 2}
+	readRes, err := sandboxResult(readReq, &sandboxpb.ReadFileResponse{Content: "b\nc\n", TotalLines: 4}, nil)
+	if err != nil || readRes.IsError {
+		t.Fatalf("read format: %+v %v", readRes, err)
+	}
+	for _, want := range []string{"notes/a.txt", "2: b", "3: c", "Showing lines 2-3 of 4", `start_line=4`} {
+		if !strings.Contains(readRes.Content, want) {
+			t.Fatalf("read output missing %q: %s", want, readRes.Content)
+		}
+	}
+	execRes, err := sandboxResult(&sandboxpb.ExecRequest{}, &sandboxpb.ExecResponse{Stdout: "ok\n", Stderr: "warn", ExitCode: 2}, nil)
+	if err != nil || !execRes.IsError {
+		t.Fatalf("exec format status: %+v %v", execRes, err)
+	}
+	for _, want := range []string{"ok", "[stderr]\nwarn", "[exit code: 2]"} {
+		if !strings.Contains(execRes.Content, want) {
+			t.Fatalf("exec output missing %q: %s", want, execRes.Content)
+		}
+	}
 }
