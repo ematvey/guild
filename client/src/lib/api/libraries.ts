@@ -7,6 +7,7 @@ import { request, requestResponse } from "./request";
 export type { LibrarySummary };
 
 export type LibraryVisibility = "private" | "org";
+export type LibraryCreationPolicy = "admins" | "members";
 export type DocumentStatus = "pending" | "converting" | "embedding" | "ready" | "failed";
 export type ReindexStatus = "idle" | "running" | "failed";
 
@@ -128,6 +129,7 @@ export interface OrgLibrarySettings {
   vision_model_route: string;
   max_file_size_bytes: number;
   storage_quota_bytes: number;
+  creation_policy: LibraryCreationPolicy;
   reindex_status: ReindexStatus;
   reindex_total: number;
   reindex_completed: number;
@@ -141,6 +143,12 @@ export interface UpdateOrgSettingsInput {
   vision_model_route?: string;
   max_file_size_bytes?: number;
   storage_quota_bytes?: number;
+  creation_policy?: LibraryCreationPolicy;
+}
+
+export interface LibraryPolicyResponse {
+  can_create: boolean;
+  creation_policy: LibraryCreationPolicy;
 }
 
 const enc = encodeURIComponent;
@@ -150,6 +158,10 @@ const enc = encodeURIComponent;
 export async function listLibraries(): Promise<LibrarySummary[]> {
   const res = await request<{ libraries?: LibrarySummary[] }>("GET", "/api/v1/libraries");
   return res.libraries ?? [];
+}
+
+export function getLibraryPolicy(): Promise<LibraryPolicyResponse> {
+  return request<LibraryPolicyResponse>("GET", "/api/v1/libraries/policy");
 }
 
 export function createLibrary(body: {

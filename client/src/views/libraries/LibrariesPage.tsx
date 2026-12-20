@@ -76,6 +76,7 @@ import {
   deleteLibrary,
   deleteLibraryFolder,
   getLibrary,
+  getLibraryPolicy,
   listLibraries,
   searchLibraries,
   updateLibrary,
@@ -293,7 +294,7 @@ function LibraryFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-md">
         <DialogHeader>
           <DialogTitle>{initial ? "Edit library" : "New library"}</DialogTitle>
           <DialogDescription>
@@ -429,7 +430,7 @@ function NewMarkdownDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-sm">
         <DialogHeader>
           <DialogTitle>New Markdown document</DialogTitle>
           <DialogDescription>
@@ -515,7 +516,7 @@ function FolderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-sm">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -554,7 +555,7 @@ function FolderDialog({
 // --- Index View (/libraries) ---
 
 function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNavigate: Navigate }) {
-  const { libraries, ready } = useLibraries();
+  const { libraries, ready, canCreate } = useLibraries();
   const me = useMemberProfile();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -566,13 +567,13 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
 
   const activeFilter: LibrariesFilter = route.filter ?? "all";
 
-  // Seed list once via HTTP if the WebSocket hasn't pushed library_list yet.
+  // Seed list and creation policy once via HTTP if the WebSocket hasn't pushed library_list yet.
   useEffect(() => {
     if (ready) return;
     let dead = false;
-    listLibraries()
-      .then((rows) => {
-        if (!dead) applyLibraryList(rows);
+    Promise.all([listLibraries(), getLibraryPolicy().catch(() => null)])
+      .then(([rows, policy]) => {
+        if (!dead) applyLibraryList(rows, policy?.can_create);
       })
       .catch(() => {
         // WS will deliver when connected.
@@ -651,10 +652,12 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
           title="Libraries"
           description="Upload, organize, and search shared knowledge across your organization."
           actions={
-            <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-              <Plus className="size-4" />
-              New Library
-            </Button>
+            canCreate ? (
+              <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
+                <Plus className="size-4" />
+                New Library
+              </Button>
+            ) : undefined
           }
         />
 
@@ -740,21 +743,23 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                             ...(hit.page_number !== null ? { page: hit.page_number } : {}),
                           })
                         }
-                        className="group flex flex-col gap-1.5 rounded-lg border border-border bg-background p-3.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
+                        className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-background p-3.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="truncate text-sm font-semibold text-foreground group-hover:underline">
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="max-w-full truncate text-sm font-semibold text-foreground group-hover:underline">
                               {hit.title || hit.filename}
                             </span>
-                            <Badge variant="outline" className="text-2xs text-muted-foreground">
+                            <Badge variant="outline" className="max-w-full truncate text-2xs text-muted-foreground">
                               {hit.library_name}
                             </Badge>
                             {hit.heading_path && (
-                              <span className="truncate text-xs text-muted-foreground">{hit.heading_path}</span>
+                              <span className="max-w-full truncate text-xs text-muted-foreground">
+                                {hit.heading_path}
+                              </span>
                             )}
                           </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
+                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                             {hit.page_number !== null && (
                               <Badge variant="secondary" className="text-2xs">
                                 Page {hit.page_number}
@@ -775,8 +780,8 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
           </div>
 
           {/* Filter Pills */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5">
               {(
                 [
                   { id: "all", label: "All" },
@@ -791,7 +796,7 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                     key={id}
                     type="button"
                     onClick={() => updateUrlQuery(queryInput, id)}
-                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                       selected
                         ? "bg-primary text-primary-foreground"
                         : "border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -803,7 +808,7 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
               })}
             </div>
             {ready && (
-              <span className="text-xs text-muted-foreground">
+              <span className="shrink-0 text-xs text-muted-foreground">
                 {count(filteredLibraries.length, "library", "libraries")}
               </span>
             )}
@@ -817,12 +822,18 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
               <EmptyState
                 icon={BookOpen}
                 title="No libraries yet"
-                hint="Create a library to upload PDFs, Office docs, and Markdown notes that your team and agents can search with citations."
+                hint={
+                  canCreate
+                    ? "Create a library to upload PDFs, Office docs, and Markdown notes that your team and agents can search with citations."
+                    : "No libraries available yet. Ask an organization admin to create or share a library."
+                }
                 action={
-                  <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-                    <Plus className="size-4" />
-                    New Library
-                  </Button>
+                  canCreate ? (
+                    <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
+                      <Plus className="size-4" />
+                      New Library
+                    </Button>
+                  ) : undefined
                 }
               />
             </div>
@@ -831,7 +842,7 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
               <EmptyState
                 icon={BookOpen}
                 title="No matching libraries"
-                hint="Try another filter or create a new library."
+                hint={canCreate ? "Try another filter or create a new library." : "Try another filter or search term."}
               />
             </div>
           ) : (
@@ -843,11 +854,11 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                     key={lib.id}
                     type="button"
                     onClick={() => onNavigate({ libraryId: lib.id })}
-                    className="group flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-left transition-all hover:border-foreground/25 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-left transition-all hover:border-foreground/25 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="min-w-0 space-y-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
                             <BookOpen className="size-4" />
                           </span>
@@ -896,7 +907,7 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
         </div>
       </div>
 
-      <LibraryFormDialog open={createOpen} onOpenChange={setCreateOpen} onSubmit={handleCreate} />
+      {canCreate && <LibraryFormDialog open={createOpen} onOpenChange={setCreateOpen} onSubmit={handleCreate} />}
     </div>
   );
 }
@@ -1271,7 +1282,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                       <button
                         type="button"
                         aria-label={`Folder actions for ${folder.name}`}
-                        className="flex size-6 shrink-0 items-center justify-center rounded opacity-0 text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                        className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 pointer-coarse:size-8 md:opacity-0 md:group-hover:opacity-100"
                       >
                         <MoreHorizontal className="size-3.5" />
                       </button>
@@ -1352,6 +1363,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     );
   }
 
+  const hasOpenDoc = route.docId != null;
   const currentFolder = route.folderId ? (folderById.get(route.folderId) ?? null) : null;
   const overviewFolders = childrenFolders(route.folderId ?? null);
   const overviewDocs = childrenDocs(route.folderId ?? null);
@@ -1409,8 +1421,14 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         </div>
       )}
 
-      {/* Left Sidebar */}
-      <aside className="flex w-72 shrink-0 flex-col min-h-0 border-r border-border bg-sidebar/40">
+      {/* Left Sidebar (full-width master list on mobile when no doc is open; fixed split sidebar on md+) */}
+      <aside
+        className={
+          hasOpenDoc
+            ? "hidden min-h-0 flex-col bg-sidebar/40 md:flex md:w-72 md:shrink-0 md:border-r md:border-border"
+            : "flex min-h-0 w-full flex-col bg-sidebar/40 md:w-72 md:shrink-0 md:border-r md:border-border"
+        }
+      >
         {/* Back + Library Identity */}
         <div className="shrink-0 space-y-3 border-b border-border px-3.5 py-3">
           <div className="flex items-center justify-between gap-2">
@@ -1437,7 +1455,13 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
               {(library.can_edit || library.can_delete) && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button type="button" variant="ghost" size="icon" className="size-7" aria-label="Library options">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 pointer-coarse:size-10"
+                      aria-label="Library options"
+                    >
                       <MoreHorizontal className="size-4" />
                     </Button>
                   </DropdownMenuTrigger>
@@ -1477,6 +1501,10 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
             {library.description && (
               <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{library.description}</p>
             )}
+            <p className="mt-1 text-xs text-muted-foreground md:hidden">
+              {count(folders.length, "folder")} · {count(documents.length, "doc")} ·{" "}
+              {formatBytes(library.total_size_bytes)}
+            </p>
           </button>
 
           {/* Filter / In-Library RAG Search Input */}
@@ -1504,32 +1532,42 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
 
           {/* Editor Quick Actions */}
           {library.can_edit && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 flex-1 gap-1 px-2 text-xs"
+                className="h-8 flex-1 gap-1 px-2 text-xs md:h-7"
                 onClick={() => setNewMarkdownOpen(true)}
               >
-                <FilePlus2 className="size-3.5" />
-                Markdown
+                <FilePlus2 className="size-3.5 shrink-0" />
+                <span>Markdown</span>
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 flex-1 gap-1 px-2 text-xs"
+                className="h-8 flex-1 gap-1 px-2 text-xs md:h-7"
                 onClick={() => fileInputRef.current?.click()}
               >
-                <Upload className="size-3.5" />
-                Files
+                <Upload className="size-3.5 shrink-0" />
+                <span>Upload</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 flex-1 gap-1 px-2 text-xs md:hidden"
+                onClick={() => setNewFolderParentId(activeFolderId)}
+              >
+                <FolderPlus className="size-3.5 shrink-0" />
+                <span>Folder</span>
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="icon"
-                className="size-7 shrink-0"
+                className="size-8 shrink-0 pointer-coarse:size-10 md:size-7"
                 title="Upload folder"
                 aria-label="Upload folder"
                 onClick={() => folderInputRef.current?.click()}
@@ -1606,18 +1644,25 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         </div>
       </aside>
 
-      {/* Main Canvas */}
-      <main className="flex min-h-0 flex-1 flex-col min-w-0 bg-background">
+      {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
+      <main
+        className={
+          hasOpenDoc
+            ? "flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+            : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
+        }
+      >
         {route.docId ? (
           <DocumentViewer
             libraryId={libraryId}
-            libraryName={library.name}
+            libraryName={detail?.library.name ?? ""}
             docId={route.docId}
             folderPath={buildFolderPath(activeDoc?.folder_id ?? null)}
             versionId={route.versionId}
             mode={route.mode}
             chunk={route.chunk}
             page={route.page}
+            onBack={() => onNavigate({ libraryId, folderId: route.folderId ?? null })}
             onNavigate={onNavigate}
             onDeleted={() => void fetchWorkspace()}
             onUpdated={() => void fetchWorkspace()}

@@ -1357,6 +1357,19 @@ func buildSnapshotProviders(
 			}
 			return librariesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
 		},
+		CanCreateLibrary: func(ctx context.Context, orgID, userID string) (bool, error) {
+			if librariesSvc == nil {
+				return false, nil
+			}
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			canCreate, _, err := librariesSvc.CanCreateLibrary(ctx, orgID, isAdmin)
+			return canCreate, err
+		},
 		Agents: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if analyticsStore == nil {
 				return json.RawMessage("[]"), nil

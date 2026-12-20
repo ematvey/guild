@@ -8,6 +8,7 @@ import { createStore } from "../../lib/store";
 export interface LibrariesState {
   libraries: LibrarySummary[];
   ready: boolean;
+  canCreate: boolean;
 }
 
 interface LibraryEventVersions {
@@ -18,6 +19,7 @@ interface LibraryEventVersions {
 const INITIAL_LIBRARIES: LibrariesState = {
   libraries: [],
   ready: false,
+  canCreate: false,
 };
 
 const INITIAL_VERSIONS: LibraryEventVersions = {
@@ -29,11 +31,17 @@ const librariesStore = createStore<LibrariesState>(INITIAL_LIBRARIES);
 const versionsStore = createStore<LibraryEventVersions>(INITIAL_VERSIONS);
 
 /** Replaces the visible Libraries list (called on the `library_list` frame). */
-export function applyLibraryList(libraries: LibrarySummary[]): void {
-  librariesStore.set({
+export function applyLibraryList(libraries: LibrarySummary[], canCreate?: boolean): void {
+  librariesStore.update((prev) => ({
     libraries: Array.isArray(libraries) ? libraries : [],
     ready: true,
-  });
+    canCreate: typeof canCreate === "boolean" ? canCreate : prev.canCreate,
+  }));
+}
+
+/** Updates whether the current member is permitted to create new libraries (HTTP fallback seed). */
+export function setCanCreateLibraries(canCreate: boolean): void {
+  librariesStore.update((prev) => (prev.canCreate === canCreate ? prev : { ...prev, canCreate }));
 }
 
 /** Records an incremental `library_event` frame so open views refresh live without polling. */
@@ -68,8 +76,8 @@ export function applyLibraryEvent(event: {
   }
 }
 
-/** Subscribes to the member's Libraries list and readiness flag. */
-export function useLibraries(): { libraries: LibrarySummary[]; ready: boolean } {
+/** Subscribes to the member's Libraries list, readiness flag, and creation permission. */
+export function useLibraries(): { libraries: LibrarySummary[]; ready: boolean; canCreate: boolean } {
   return librariesStore.use();
 }
 

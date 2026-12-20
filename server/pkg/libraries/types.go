@@ -33,6 +33,12 @@ const (
 	ReindexFailed  ReindexStatus = "failed"
 )
 
+// Organization Library creation policy values.
+const (
+	CreationPolicyAdmins  = "admins"
+	CreationPolicyMembers = "members"
+)
+
 const (
 	// NotifyChannel is the Core NATS / PG notification channel for Library events.
 	NotifyChannel = "guild_libraries"
@@ -313,6 +319,7 @@ type OrgLibrarySettings struct {
 	VisionModelRoute    string        `json:"vision_model_route"`
 	MaxFileSizeBytes    int64         `json:"max_file_size_bytes"`
 	StorageQuotaBytes   int64         `json:"storage_quota_bytes"`
+	CreationPolicy      string        `json:"creation_policy"`
 	ReindexStatus       ReindexStatus `json:"reindex_status"`
 	ReindexTotal        int           `json:"reindex_total"`
 	ReindexCompleted    int           `json:"reindex_completed"`
@@ -327,6 +334,13 @@ type UpdateOrgSettingsInput struct {
 	VisionModelRoute    *string `json:"vision_model_route,omitempty"`
 	MaxFileSizeBytes    *int64  `json:"max_file_size_bytes,omitempty"`
 	StorageQuotaBytes   *int64  `json:"storage_quota_bytes,omitempty"`
+	CreationPolicy      *string `json:"creation_policy,omitempty"`
+}
+
+// LibraryPolicy describes whether the current Member may create Libraries under the organization's policy.
+type LibraryPolicy struct {
+	CanCreate      bool   `json:"can_create"`
+	CreationPolicy string `json:"creation_policy"`
 }
 
 // UploadDocumentInput holds inputs for uploading a file into a Library.

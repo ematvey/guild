@@ -877,6 +877,7 @@
   },
   {
     "type": "library_list",
+    "can_create": true,
     "libraries": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000101",

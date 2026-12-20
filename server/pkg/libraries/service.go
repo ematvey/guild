@@ -219,8 +219,32 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, libraryID string
 	}, nil
 }
 
+// CanCreateLibrary reports whether a Member in orgID may create a new Library,
+// together with the effective organization creation_policy ("admins" or "members").
+func (s *Service) CanCreateLibrary(ctx context.Context, orgID string, isAdmin bool) (bool, string, error) {
+	settings, err := s.store.GetOrgSettings(ctx, orgID)
+	if err != nil {
+		return false, "", err
+	}
+	policy := settings.CreationPolicy
+	if policy == "" {
+		policy = CreationPolicyAdmins
+	}
+	if isAdmin {
+		return true, policy, nil
+	}
+	return policy == CreationPolicyMembers, policy, nil
+}
+
 // CreateLibrary creates a new Library owned by viewer.
 func (s *Service) CreateLibrary(ctx context.Context, viewer Viewer, name, description string, visibility Visibility) (*LibrarySummary, error) {
+	canCreate, _, err := s.CanCreateLibrary(ctx, viewer.OrgID, viewer.IsAdmin())
+	if err != nil {
+		return nil, err
+	}
+	if !canCreate {
+		return nil, errForbidden("only organization admins can create libraries")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > MaxLibraryName {
 		return nil, errBadRequest(fmt.Sprintf("name must be 1-%d characters", MaxLibraryName))

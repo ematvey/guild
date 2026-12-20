@@ -40,8 +40,8 @@ OIDC providers that issue refresh tokens remain subject to periodic background I
 
 | Role | May |
 | --- | --- |
-| member | Use the Guild app: start and own Threads, connect their own accounts for Integrations permitted for their Guild Teams or org-wide or prompted for their Guild Teams, own Routines, Machines, Projects, personal API keys, Libraries, and published Apps, read and edit permitted Libraries, install and publish Skills, and read their own usage and activity. Non-admin Members cannot access Organization settings |
-| admin | Also access Organization settings (`/org/*`) inside the Guild app, configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Guild Team authorization and per-team onboarding prompts (backed by Guild Gateway), run the Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Library embedding and quota settings, manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
+| member | Use the Guild app: start and own Threads, connect their own accounts for Integrations permitted for their Guild Teams or org-wide or prompted for their Guild Teams, own Routines, Machines, Projects, personal API keys, and published Apps, create and own Libraries when permitted by the Org's `creation_policy`, read and edit permitted Libraries, install and publish Skills, and read their own usage and activity. Non-admin Members cannot access Organization settings |
+| admin | Also access Organization settings (`/org/*`) inside the Guild app, configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Guild Team authorization and per-team onboarding prompts (backed by Guild Gateway), run the Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Library creation policy, embedding, and quota settings, manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
 Organization settings are strictly admin-only. Only Members holding the configured admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) may open Organization settings (`/org/*`) or call admin API endpoints. Non-admin API requests receive `403 Forbidden`, and the app hides Organization settings entry points from non-admins.
 
@@ -58,6 +58,8 @@ The list is the whole rule. There is no separate visibility flag: an item is pri
 A Team entry follows the synced Team membership live: a Member added to the group (via SSO sync or SCIM provisioning) reaches the item on sync, and one removed loses it. An invisible item and a missing one answer the same 404. Changing a list requires manage access, and one write replaces the whole list.
 
 Routines, Subagents, and safe read-only App functions enforce the active Member's or viewer's Library `read` access on every list, search, and document read; an execution never reaches Libraries outside that Member's current Access lists.
+
+Library creation is governed by the Org's `creation_policy` (`admins` by default, configurable to `members` in Control Center). Admins always have permission to create Libraries; non-admin Members may create Libraries only when `creation_policy` is set to `members`.
 
 ## Threads
 

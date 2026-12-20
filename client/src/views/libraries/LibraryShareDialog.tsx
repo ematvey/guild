@@ -184,7 +184,7 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-lg">
         <DialogHeader>
           <DialogTitle>Share “{libraryName}”</DialogTitle>
           <DialogDescription>Choose who can browse, search, or edit documents in this library.</DialogDescription>
@@ -198,7 +198,7 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
         ) : (
           <div className="space-y-4">
             {/* Organization-wide read toggle */}
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/25 px-3.5 py-3">
+            <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/25 px-3.5 py-3 sm:items-center">
               <div className="flex min-w-0 items-center gap-2.5">
                 <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background border border-border">
                   <Globe className="size-4 text-muted-foreground" />
@@ -311,56 +311,60 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
                     return (
                       <li
                         key={entryKey(entry)}
-                        className="flex items-center gap-2.5 rounded-lg border border-border px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 sm:flex-nowrap"
                       >
-                        {entry.subject_kind === "team" ? (
-                          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
-                            <Users className="size-3.5 text-muted-foreground" />
-                          </span>
-                        ) : (
-                          <Avatar
-                            src={entry.subject_avatar_url}
-                            name={entry.subject_label}
-                            email={entry.subject_email}
-                            className="size-6 text-2xs"
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium text-foreground">{entry.subject_label}</div>
-                          {emailSubtitle && (
-                            <div className="truncate text-xs text-muted-foreground">{emailSubtitle}</div>
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          {entry.subject_kind === "team" ? (
+                            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
+                              <Users className="size-3.5 text-muted-foreground" />
+                            </span>
+                          ) : (
+                            <Avatar
+                              src={entry.subject_avatar_url}
+                              name={entry.subject_label}
+                              email={entry.subject_email}
+                              className="size-6 text-2xs"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-medium text-foreground">{entry.subject_label}</div>
+                            {emailSubtitle && (
+                              <div className="truncate text-xs text-muted-foreground">{emailSubtitle}</div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5 pl-8 sm:pl-0">
+                          <Select
+                            value={entry.level}
+                            disabled={!canEdit || saving}
+                            onValueChange={(value) => updateLevel(entry, value as AccessLevel)}
+                          >
+                            <SelectTrigger className="h-8 w-28 shrink-0 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="read" className="text-sm">
+                                Can read
+                              </SelectItem>
+                              <SelectItem value="edit" className="text-sm">
+                                Can edit
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                          {canEdit && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 shrink-0 text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+                              aria-label={`Remove ${entry.subject_label}`}
+                              disabled={saving}
+                              onClick={() => removeEntry(entry)}
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
                           )}
                         </div>
-                        <Select
-                          value={entry.level}
-                          disabled={!canEdit || saving}
-                          onValueChange={(value) => updateLevel(entry, value as AccessLevel)}
-                        >
-                          <SelectTrigger className="h-8 w-28 shrink-0 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="read" className="text-sm">
-                              Can read
-                            </SelectItem>
-                            <SelectItem value="edit" className="text-sm">
-                              Can edit
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
-                            aria-label={`Remove ${entry.subject_label}`}
-                            disabled={saving}
-                            onClick={() => removeEntry(entry)}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        )}
                       </li>
                     );
                   })}

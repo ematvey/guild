@@ -287,7 +287,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onRoutineList: applyRoutineList,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onAppList: applyAppList,
-      onLibraryList: applyLibraryList,
+      onLibraryList: (libraries, canCreate) => applyLibraryList(libraries, canCreate),
       onLibraryEvent: applyLibraryEvent,
       onMemberConnections: applyMemberConnections,
       onProfiles: applyWorkProfiles,

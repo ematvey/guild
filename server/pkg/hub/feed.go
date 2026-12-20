@@ -33,6 +33,7 @@ type SnapshotProviders struct {
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Libraries            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	CanCreateLibrary     func(ctx context.Context, orgID, userID string) (bool, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -269,10 +270,7 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 	// Refresh member's visible Libraries on any role change (admin promotion/demotion changes visibility & permissions).
 	if f.providers.Libraries != nil && sinkAllows(member.Sink, "library_list") {
 		if raw, err := f.providers.Libraries(ctx, member.OrgID, member.UserID); err == nil {
-			if len(raw) == 0 {
-				raw = json.RawMessage("[]")
-			}
-			member.Sink.Send(ServerFrame{Type: "library_list", Libraries: raw})
+			member.Sink.Send(f.buildLibraryListFrame(ctx, member.OrgID, member.UserID, raw))
 		}
 	}
 	// Refresh Control Center admin execution profiles on admin promotion or demotion.
@@ -512,10 +510,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						if f.providers.Libraries != nil {
 							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
 								if raw, err := f.providers.Libraries(ctx, msg.OrgID, uid); err == nil {
-									if len(raw) == 0 {
-										raw = json.RawMessage("[]")
-									}
-									f.sendToUser(uid, ServerFrame{Type: "library_list", Libraries: raw})
+									f.sendToUser(uid, f.buildLibraryListFrame(ctx, msg.OrgID, uid, raw))
 								}
 							}
 						}
@@ -677,16 +672,14 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				if err != nil {
 					continue
 				}
-				if len(raw) == 0 {
-					raw = json.RawMessage("[]")
-				}
-				f.sendToUser(uid, ServerFrame{Type: "library_list", Libraries: raw})
+				frame := f.buildLibraryListFrame(ctx, msg.OrgID, uid, raw)
+				f.sendToUser(uid, frame)
 				if eventKind == "" {
 					continue
 				}
 				shouldSendEvent := eventKind == "settings_updated" ||
 					eventKind == "library_deleted" ||
-					(msg.LibraryID != "" && libraryListContainsID(raw, msg.LibraryID))
+					(msg.LibraryID != "" && libraryListContainsID(frame.Libraries, msg.LibraryID))
 				if shouldSendEvent {
 					f.sendToUser(uid, ServerFrame{
 						Type:       "library_event",
@@ -1329,10 +1322,7 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 	}
 	if f.providers.Libraries != nil && sinkAllows(sink, "library_list") {
 		if raw, err := f.providers.Libraries(ctx, member.OrgID, member.UserID); err == nil {
-			if len(raw) == 0 {
-				raw = json.RawMessage("[]")
-			}
-			sink.Send(ServerFrame{Type: "library_list", Libraries: raw})
+			sink.Send(f.buildLibraryListFrame(ctx, member.OrgID, member.UserID, raw))
 		}
 	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
@@ -1692,6 +1682,19 @@ func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
 			})
 		}
 	}
+}
+
+func (f *FeedForwarder) buildLibraryListFrame(ctx context.Context, orgID, userID string, raw json.RawMessage) ServerFrame {
+	if len(raw) == 0 {
+		raw = json.RawMessage("[]")
+	}
+	frame := ServerFrame{Type: "library_list", Libraries: raw}
+	if f.providers.CanCreateLibrary != nil {
+		if canCreate, err := f.providers.CanCreateLibrary(ctx, orgID, userID); err == nil {
+			frame.CanCreate = BoolPtr(canCreate)
+		}
+	}
+	return frame
 }
 
 func normalizeLibraryEventKind(kind, action string) string {

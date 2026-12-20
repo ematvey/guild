@@ -118,6 +118,13 @@ func TestLibraryMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	libStore := libraries.NewStore(pool)
 	libSvc := libraries.NewService(libStore, newMemLibraryS3(), libraries.NewConverter("", nil))
 
+	membersPolicy := libraries.CreationPolicyMembers
+	if _, err := libStore.UpsertOrgSettings(ctx, orgID, libraries.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
 	aliceViewer := libraries.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "member"}
 	bobViewer := libraries.Viewer{OrgID: orgID, UserID: bobID, Email: "bob@example.com", Role: "member"}
 

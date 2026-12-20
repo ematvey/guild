@@ -56,6 +56,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Libraries CRUD & Search
 	mux.Handle("GET /api/v1/libraries", h.wrapUser(h.handleListLibraries))
 	mux.Handle("POST /api/v1/libraries", h.wrapUser(h.handleCreateLibrary))
+	mux.Handle("GET /api/v1/libraries/policy", h.wrapUser(h.handleGetPolicy))
 	mux.Handle("POST /api/v1/libraries/search", h.wrapUser(h.handleSearch))
 	mux.Handle("GET /api/v1/libraries/{id}", h.wrapUser(h.handleGetLibrary))
 	mux.Handle("PATCH /api/v1/libraries/{id}", h.wrapUser(h.handleUpdateLibrary))
@@ -120,6 +121,23 @@ func (h *Handler) handleListLibraries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"libraries": rows})
+}
+
+func (h *Handler) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	canCreate, policy, err := h.svc.CanCreateLibrary(r.Context(), v.OrgID, v.IsAdmin())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, LibraryPolicy{
+		CanCreate:      canCreate,
+		CreationPolicy: policy,
+	})
 }
 
 func (h *Handler) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {

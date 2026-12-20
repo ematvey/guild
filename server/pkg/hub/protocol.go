@@ -78,6 +78,7 @@ type ServerFrame struct {
 	Installs             json.RawMessage `json:"installs,omitempty"`
 	Apps                 json.RawMessage `json:"apps,omitempty"`
 	Libraries            json.RawMessage `json:"libraries,omitempty"`
+	CanCreate            *bool           `json:"can_create,omitempty"`
 	LibraryID            string          `json:"library_id,omitempty"`
 	DocumentID           string          `json:"document_id,omitempty"`
 	Kind                 string          `json:"kind,omitempty"`
@@ -196,6 +197,13 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "library_list":
 		if _, ok := m["libraries"]; !ok {
 			m["libraries"] = json.RawMessage("[]")
+		}
+		if f.CanCreate != nil {
+			if *f.CanCreate {
+				m["can_create"] = json.RawMessage("true")
+			} else {
+				m["can_create"] = json.RawMessage("false")
+			}
 		}
 	case "library_event":
 		if _, ok := m["library_id"]; !ok {

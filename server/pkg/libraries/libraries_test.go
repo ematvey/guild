@@ -553,7 +553,24 @@ func TestLibraries_EndToEndStoreServiceHTTP(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
+	// 0. Default creation_policy is "admins", so enable "members" for Alice's end-to-end member flow.
+	setUser(adminUser)
+	enableMembersResp := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"creation_policy": libraries.CreationPolicyMembers,
+	})
+	if enableMembersResp.StatusCode != http.StatusOK {
+		t.Fatalf("enable members creation_policy status=%d body=%s", enableMembersResp.StatusCode, readBody(t, enableMembersResp))
+	}
+	_ = enableMembersResp.Body.Close()
+	// Drain settings_updated notification before checking library_created below.
+	select {
+	case <-notifyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for settings_updated notification")
+	}
+
 	// 1. Alice creates a private library via HTTP.
+	setUser(alice)
 	createResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
 		"name":        "Engineering Handbook",
 		"description": "Architecture specs and runbooks",
@@ -854,6 +871,137 @@ func TestLibraries_EndToEndStoreServiceHTTP(t *testing.T) {
 		t.Fatalf("delete library status=%d body=%s", delLibResp.StatusCode, readBody(t, delLibResp))
 	}
 	_ = delLibResp.Body.Close()
+}
+
+func TestLibraries_CreationPolicy(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	_, alice, _, adminUser := seedLibraryUsers(t, pool)
+
+	store := libraries.NewStore(pool)
+	svc := libraries.NewService(store, s3.NewMemoryStore(), libraries.NewConverter("", nil))
+
+	var currentUserMu sync.RWMutex
+	currentUser := alice
+	setUser := func(u *auth.User) {
+		currentUserMu.Lock()
+		currentUser = u
+		currentUserMu.Unlock()
+	}
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			currentUserMu.RLock()
+			u := currentUser
+			currentUserMu.RUnlock()
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	requireAdmin := func(next http.Handler) http.Handler {
+		return requireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := auth.UserFromContext(r.Context())
+			if u == nil || u.Role != "admin" {
+				http.Error(w, `{"error":{"code":"forbidden","message":"admin required"}}`, http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+
+	mux := http.NewServeMux()
+	libraries.NewHandler(svc, requireUser, requireAdmin).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// 1. Default creation_policy is "admins": non-admin gets can_create=false and 403 on POST /api/v1/libraries.
+	setUser(alice)
+	var pol libraries.LibraryPolicy
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/policy", nil), &pol)
+	if pol.CanCreate || pol.CreationPolicy != libraries.CreationPolicyAdmins {
+		t.Fatalf("expected default member policy {can_create:false, creation_policy:admins}, got %+v", pol)
+	}
+	blockedResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Blocked Member Library",
+		"visibility": "private",
+	})
+	if blockedResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin CreateLibrary under default policy, got %d body=%s", blockedResp.StatusCode, readBody(t, blockedResp))
+	}
+	_ = blockedResp.Body.Close()
+
+	// 2. Admin gets can_create=true and can create under default "admins" policy.
+	setUser(adminUser)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/policy", nil), &pol)
+	if !pol.CanCreate || pol.CreationPolicy != libraries.CreationPolicyAdmins {
+		t.Fatalf("expected default admin policy {can_create:true, creation_policy:admins}, got %+v", pol)
+	}
+	var adminSettings libraries.OrgLibrarySettings
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/org/libraries/settings", nil), &adminSettings)
+	if adminSettings.CreationPolicy != libraries.CreationPolicyAdmins {
+		t.Fatalf("expected default org settings creation_policy=admins, got %q", adminSettings.CreationPolicy)
+	}
+	adminCreateResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Admin Library",
+		"visibility": "org",
+	})
+	if adminCreateResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for admin CreateLibrary, got %d body=%s", adminCreateResp.StatusCode, readBody(t, adminCreateResp))
+	}
+	_ = adminCreateResp.Body.Close()
+
+	// 3. Invalid creation_policy is rejected with 400.
+	badPolResp := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"creation_policy": "everyone",
+	})
+	if badPolResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid creation_policy, got %d body=%s", badPolResp.StatusCode, readBody(t, badPolResp))
+	}
+	_ = badPolResp.Body.Close()
+
+	// 4. Admin updates creation_policy to "members": non-admin gets can_create=true and CreateLibrary succeeds.
+	var updated libraries.OrgLibrarySettings
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"creation_policy": libraries.CreationPolicyMembers,
+	}), &updated)
+	if updated.CreationPolicy != libraries.CreationPolicyMembers {
+		t.Fatalf("expected updated creation_policy=members, got %q", updated.CreationPolicy)
+	}
+
+	setUser(alice)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/policy", nil), &pol)
+	if !pol.CanCreate || pol.CreationPolicy != libraries.CreationPolicyMembers {
+		t.Fatalf("expected member policy {can_create:true, creation_policy:members}, got %+v", pol)
+	}
+	memberCreateResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Member Library",
+		"visibility": "private",
+	})
+	if memberCreateResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for non-admin CreateLibrary under members policy, got %d body=%s", memberCreateResp.StatusCode, readBody(t, memberCreateResp))
+	}
+	_ = memberCreateResp.Body.Close()
+
+	// 5. Reverting creation_policy to "admins" blocks non-admin again.
+	setUser(adminUser)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"creation_policy": libraries.CreationPolicyAdmins,
+	}), &updated)
+	if updated.CreationPolicy != libraries.CreationPolicyAdmins {
+		t.Fatalf("expected reverted creation_policy=admins, got %q", updated.CreationPolicy)
+	}
+
+	setUser(alice)
+	blockedAgainResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Blocked Again",
+		"visibility": "private",
+	})
+	if blockedAgainResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 after reverting to admins policy, got %d", blockedAgainResp.StatusCode)
+	}
+	_ = blockedAgainResp.Body.Close()
 }
 
 // --- Test Helpers ---

@@ -43,7 +43,8 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
     const el = viewportRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const update = () => {
-      setContainerWidth(Math.max(0, el.clientWidth - 48));
+      const padding = el.clientWidth < 640 ? 24 : 48;
+      setContainerWidth(Math.max(0, el.clientWidth - padding));
     };
     update();
     const ro = new ResizeObserver(update);
@@ -124,7 +125,7 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
         const baseViewport = pdfPage.getViewport({ scale: 1 });
         let targetScale = scale;
         if (fitWidth && containerWidth > 120 && baseViewport.width > 0) {
-          targetScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, containerWidth / baseViewport.width));
+          targetScale = Math.min(MAX_SCALE, Math.max(0.25, containerWidth / baseViewport.width));
           if (Math.abs(targetScale - scale) > 0.02) {
             setScale(targetScale);
           }
@@ -138,7 +139,7 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
         canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        canvas.style.height = "auto";
 
         const task = pdfPage.render({
           canvas,
@@ -205,13 +206,13 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
 
   return (
     <div className={`flex min-h-0 flex-1 flex-col bg-muted/30 ${className}`}>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background/90 px-3 py-1.5 backdrop-blur-sm">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-background/90 px-3 py-1.5 backdrop-blur-sm">
         <div className="flex items-center gap-1">
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="size-8"
+            className="size-8 pointer-coarse:size-10"
             disabled={page <= 1 || numPages === 0}
             aria-label="Previous page"
             onClick={() => goToPage(page - 1)}
@@ -238,7 +239,7 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
             type="button"
             variant="ghost"
             size="icon"
-            className="size-8"
+            className="size-8 pointer-coarse:size-10"
             disabled={page >= numPages || numPages === 0}
             aria-label="Next page"
             onClick={() => goToPage(page + 1)}
@@ -252,7 +253,7 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
             type="button"
             variant="ghost"
             size="icon"
-            className="size-8"
+            className="size-8 pointer-coarse:size-10"
             disabled={scale <= MIN_SCALE}
             aria-label="Zoom out"
             onClick={() => zoomBy(-ZOOM_STEP)}
@@ -271,7 +272,7 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
             type="button"
             variant="ghost"
             size="icon"
-            className="size-8"
+            className="size-8 pointer-coarse:size-10"
             disabled={scale >= MAX_SCALE}
             aria-label="Zoom in"
             onClick={() => zoomBy(ZOOM_STEP)}
@@ -295,7 +296,7 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
       <div
         ref={viewportRef}
         data-scrollable
-        className="relative flex min-h-0 flex-1 flex-col items-center overflow-auto p-6"
+        className="relative flex min-h-0 flex-1 flex-col items-center overflow-auto p-3 sm:p-6"
       >
         {loading ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
@@ -313,8 +314,8 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
             No PDF data available.
           </div>
         ) : (
-          <div className="relative rounded-md border border-border bg-white shadow-sm">
-            <canvas ref={canvasRef} className="block rounded-md" />
+          <div className="relative max-w-full rounded-md border border-border bg-white shadow-sm">
+            <canvas ref={canvasRef} className="block h-auto max-w-full rounded-md" />
             {rendering && (
               <div className="pointer-events-none absolute right-2 top-2 rounded-full bg-background/85 p-1.5 shadow-sm">
                 <Loader2 className="size-3.5 animate-spin text-muted-foreground" />

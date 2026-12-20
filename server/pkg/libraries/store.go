@@ -1503,7 +1503,7 @@ func (s *Store) GetOrgSettings(ctx context.Context, orgID string) (*OrgLibrarySe
 	var reindexStatus string
 	err := s.pool.QueryRow(ctx,
 		`SELECT org_id::text, embedding_model_route, embedding_dimensions, vision_model_route,
-		        max_file_size_bytes, storage_quota_bytes,
+		        max_file_size_bytes, storage_quota_bytes, creation_policy,
 		        reindex_status, reindex_total, reindex_completed, reindex_error,
 		        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
 		 FROM org_library_settings
@@ -1511,13 +1511,14 @@ func (s *Store) GetOrgSettings(ctx context.Context, orgID string) (*OrgLibrarySe
 		orgID,
 	).Scan(
 		&st.OrgID, &st.EmbeddingModelRoute, &st.EmbeddingDimensions, &st.VisionModelRoute,
-		&st.MaxFileSizeBytes, &st.StorageQuotaBytes,
+		&st.MaxFileSizeBytes, &st.StorageQuotaBytes, &st.CreationPolicy,
 		&reindexStatus, &st.ReindexTotal, &st.ReindexCompleted, &st.ReindexError, &st.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &OrgLibrarySettings{
 			OrgID:            orgID,
 			MaxFileSizeBytes: DefaultMaxFileSizeBytes,
+			CreationPolicy:   CreationPolicyAdmins,
 			ReindexStatus:    ReindexIdle,
 		}, nil
 	}
@@ -1527,6 +1528,9 @@ func (s *Store) GetOrgSettings(ctx context.Context, orgID string) (*OrgLibrarySe
 	st.ReindexStatus = ReindexStatus(reindexStatus)
 	if st.MaxFileSizeBytes <= 0 {
 		st.MaxFileSizeBytes = DefaultMaxFileSizeBytes
+	}
+	if st.CreationPolicy == "" {
+		st.CreationPolicy = CreationPolicyAdmins
 	}
 	return &st, nil
 }
@@ -1561,36 +1565,50 @@ func (s *Store) UpsertOrgSettings(ctx context.Context, orgID string, in UpdateOr
 		}
 		cur.StorageQuotaBytes = *in.StorageQuotaBytes
 	}
+	if in.CreationPolicy != nil {
+		policy := strings.ToLower(strings.TrimSpace(*in.CreationPolicy))
+		if policy != CreationPolicyAdmins && policy != CreationPolicyMembers {
+			return nil, errBadRequest("creation_policy must be admins or members")
+		}
+		cur.CreationPolicy = policy
+	}
+	if cur.CreationPolicy == "" {
+		cur.CreationPolicy = CreationPolicyAdmins
+	}
 
 	var out OrgLibrarySettings
 	var reindexStatus string
 	err = s.pool.QueryRow(ctx,
 		`INSERT INTO org_library_settings (
 			org_id, embedding_model_route, embedding_dimensions, vision_model_route,
-			max_file_size_bytes, storage_quota_bytes, updated_at
-		) VALUES ($1::uuid, $2, $3, $4, $5, $6, now())
+			max_file_size_bytes, storage_quota_bytes, creation_policy, updated_at
+		) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, now())
 		ON CONFLICT (org_id) DO UPDATE SET
 			embedding_model_route = EXCLUDED.embedding_model_route,
 			embedding_dimensions  = EXCLUDED.embedding_dimensions,
 			vision_model_route    = EXCLUDED.vision_model_route,
 			max_file_size_bytes   = EXCLUDED.max_file_size_bytes,
 			storage_quota_bytes   = EXCLUDED.storage_quota_bytes,
+			creation_policy       = EXCLUDED.creation_policy,
 			updated_at            = now()
 		RETURNING org_id::text, embedding_model_route, embedding_dimensions, vision_model_route,
-		          max_file_size_bytes, storage_quota_bytes,
+		          max_file_size_bytes, storage_quota_bytes, creation_policy,
 		          reindex_status, reindex_total, reindex_completed, reindex_error,
 		          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
 		orgID, cur.EmbeddingModelRoute, cur.EmbeddingDimensions, cur.VisionModelRoute,
-		cur.MaxFileSizeBytes, cur.StorageQuotaBytes,
+		cur.MaxFileSizeBytes, cur.StorageQuotaBytes, cur.CreationPolicy,
 	).Scan(
 		&out.OrgID, &out.EmbeddingModelRoute, &out.EmbeddingDimensions, &out.VisionModelRoute,
-		&out.MaxFileSizeBytes, &out.StorageQuotaBytes,
+		&out.MaxFileSizeBytes, &out.StorageQuotaBytes, &out.CreationPolicy,
 		&reindexStatus, &out.ReindexTotal, &out.ReindexCompleted, &out.ReindexError, &out.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	out.ReindexStatus = ReindexStatus(reindexStatus)
+	if out.CreationPolicy == "" {
+		out.CreationPolicy = CreationPolicyAdmins
+	}
 	_ = notifyLibrary(ctx, s.pool, LibraryNotifyEvent{
 		OrgID:  orgID,
 		Action: "settings_updated",

@@ -226,7 +226,7 @@ export type ServerFrame =
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }
   /** The Libraries visible to the member, newest change first. */
-  | { type: "library_list"; libraries: LibrarySummary[] }
+  | { type: "library_list"; libraries: LibrarySummary[]; can_create?: boolean }
   /** An incremental Library mutation notice. */
   | {
       type: "library_event";

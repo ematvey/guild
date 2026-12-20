@@ -676,7 +676,7 @@
       }
     },
     "LibraryList": {
-      "description": "The Libraries visible to the member, newest change first. Sent on connect and whenever a Library, document, folder, or team membership changes.",
+      "description": "The Libraries visible to the member, newest change first, and whether the member may create Libraries. Sent on connect and whenever a Library, document, folder, org policy, role, or team membership changes.",
       "type": "object",
       "required": ["type", "libraries"],
       "additionalProperties": false,
@@ -685,6 +685,10 @@
         "libraries": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/LibrarySummary" }
+        },
+        "can_create": {
+          "type": "boolean",
+          "description": "Whether the member may create new Libraries under the organization's creation policy."
         }
       }
     },

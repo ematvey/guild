@@ -339,6 +339,8 @@ pub enum WsServerMsg {
     /// tag-peek and ignore it.
     LibraryList {
         libraries: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        can_create: Option<bool>,
     },
     /// An incremental Library mutation notice pushed to members who can access
     /// the affected Library. Daemons tag-peek and ignore it.

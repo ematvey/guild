@@ -58,6 +58,12 @@ func TestLibrariesRoutesLargeUploadAndPreviewLink(t *testing.T) {
 	`, aliceID, orgID); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO org_library_settings (org_id, creation_policy)
+		VALUES ($1::uuid, 'members')
+	`, orgID); err != nil {
+		t.Fatalf("insert org_library_settings: %v", err)
+	}
 	sessToken, err := app.Auth.Store().CreateSessionForCredential(ctx, aliceID, 0)
 	if err != nil {
 		t.Fatalf("CreateSessionForCredential: %v", err)

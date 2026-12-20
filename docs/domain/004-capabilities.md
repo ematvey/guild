@@ -14,7 +14,7 @@ Capabilities cover hosted model and embedding routing, paired-Machine Project to
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL `read_stats`, and synced to paired Machines | Reusable procedures with provenance |
 | Generated UI | Interactive components in an `openui` fenced block | OpenUI fence grammar and component guidance inject automatically per Turn via `{{GUILD_INSTRUCTIONS}}` when enabled | Rich structured replies and interactive forms |
 | App | A published HTML view with named safe (`read`-class) live data functions | Owned by the Member the publishing Thread acts for; functions execute only safe read-only tools via Guild Gateway under viewer reach with no confirmations; displays per-Member readiness and owner per-Team access simulation | Live views of org data that outlast a Thread |
-| Library | An Org document collection with folders, versioned files, durable ingestion, and hybrid RAG search | Governed by Access lists (`org` read, `team`/`user` read or edit); stores immutable originals in S3, converts rich documents via self-hosted Docling or parses native text/Markdown directly, embeds via Gateway `/v1/embeddings`, and indexes chunks in PostgreSQL (`pgvector` + FTS) | Shared, citable Org knowledge for Agents and Members |
+| Library | An Org document collection with folders, versioned files, durable ingestion, and hybrid RAG search | Creation is governed by the Org's `creation_policy` (`admins` by default, configurable to `members` in Control Center); access is governed by Access lists (`org` read, `team`/`user` read or edit); stores immutable originals in S3, converts rich documents via self-hosted Docling or parses native text/Markdown directly, embeds via Gateway `/v1/embeddings`, and indexes chunks in PostgreSQL (`pgvector` + FTS) | Shared, citable Org knowledge for Agents and Members |
 | Data function | One named safe (`read`-class, non-`always_ask`) Gateway tool call declared by an App | Fixed tool and argument template with typed, bounded parameters; runs under the viewer's own Guild Team reach and deterministic connection priority with no confirmation dialogs | Safe, non-destructive, auditable live data access from sandboxed pages |
 | Registry item | A reviewed Org catalog entry (such as a `skill` or `integration`) | Unique per `(Org, kind, slug)`; approval covers one version and sha256 | Reviewed catalog for installable bundles |
 
@@ -105,7 +105,7 @@ Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime 
 
 ## Libraries
 
-A Library is an Org knowledge collection holding folders (`library_folders`) and versioned documents (`library_documents`, `library_document_versions`) governed by an Access list (`org` read, `team`/`user` read or edit; owner and admins manage and delete).
+A Library is an Org knowledge collection holding folders (`library_folders`) and versioned documents (`library_documents`, `library_document_versions`) governed by an Access list (`org` read, `team`/`user` read or edit; owner and admins manage and delete). Library creation is governed by the Org's `creation_policy` (`admins` by default, configurable to `members` in Control Center).
 
 ### Storage and Durable Ingestion
 
@@ -118,7 +118,7 @@ A Library is an Org knowledge collection holding folders (`library_folders`) and
 - **Hybrid search:** Retrieval combines `pgvector` semantic similarity and PostgreSQL full-text search (FTS) via reciprocal rank fusion (RRF), filtered strictly to Libraries the active Member (or App viewer) has `read` access to.
 - **Guild Actor read tools:** Agents inspect permitted Libraries through `/api/v1/internal/guild-tools` using `library_list`, `library_search`, and `library_read_document` (read-only; enforced per Member across interactive Threads, Subagents, Routines, and safe read-only App functions).
 - **Composer references and inline citations:** Members attach Library or document references directly in the Work composer to scope a Turn's context. Assistant replies render inline citations linked to the exact Library document, version, section, and page/chunk excerpt.
-- **Control Center settings:** Org admins configure the Org embedding model route and Library storage, document size, and ingestion quotas in Control Center.
+- **Control Center settings:** Org admins configure the Library `creation_policy` (`admins` by default, or `members`), the Org embedding model route, and Library storage, document size, and ingestion quotas in Control Center.
 
 ## Skills
 

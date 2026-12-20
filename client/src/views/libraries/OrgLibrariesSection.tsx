@@ -30,6 +30,7 @@ import {
   listOrgLibraries,
   triggerOrgLibraryReindex,
   updateOrgLibrarySettings,
+  type LibraryCreationPolicy,
   type LibrarySummary,
   type OrgLibrarySettings,
 } from "../../lib/api/libraries";
@@ -61,7 +62,7 @@ function routeValue(route: LLMModelRouteRow): string {
 }
 
 export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (libraryId: string) => void }) {
-  const { routes: llmRoutes } = useAdminLLMConfig();
+  const { providers: llmProviders, routes: llmRoutes } = useAdminLLMConfig();
   const eventVersion = useLibraryEventVersion();
 
   const [settings, setSettings] = useState<OrgLibrarySettings | null>(null);
@@ -73,6 +74,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
   const [embeddingRoute, setEmbeddingRoute] = useState("");
   const [embeddingDims, setEmbeddingDims] = useState("0");
   const [visionRoute, setVisionRoute] = useState("");
+  const [creationPolicy, setCreationPolicy] = useState<LibraryCreationPolicy>("admins");
   const [maxFileMb, setMaxFileMb] = useState("50");
   const [quotaGb, setQuotaGb] = useState("0");
   const [formSynced, setFormSynced] = useState(false);
@@ -86,6 +88,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
     setEmbeddingRoute(st.embedding_model_route || "");
     setEmbeddingDims(String(st.embedding_dimensions || 0));
     setVisionRoute(st.vision_model_route || "");
+    setCreationPolicy(st.creation_policy === "members" ? "members" : "admins");
     setMaxFileMb(String(Math.max(1, Math.round((st.max_file_size_bytes || 50 * BYTES_PER_MB) / BYTES_PER_MB))));
     setQuotaGb(
       st.storage_quota_bytes > 0 ? String(Math.round((st.storage_quota_bytes / BYTES_PER_GB) * 10) / 10) : "0",
@@ -120,15 +123,29 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
     void loadAll(!formSynced);
   }, [eventVersion, loadAll, formSynced]);
 
+  const providerProtocolByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of llmProviders) {
+      map.set(p.provider, p.protocol);
+    }
+    return map;
+  }, [llmProviders]);
+
   const sortedEmbeddingRoutes = useMemo(() => {
-    const enabled = llmRoutes.filter((r) => r.enabled);
+    const enabled = llmRoutes.filter((r) => {
+      if (!r.enabled) return false;
+      if (isEmbeddingRoute(r)) return true;
+      const protocol = providerProtocolByName.get(r.provider);
+      // Include OpenAI-compatible routes (or unknown protocol if providers haven't loaded yet).
+      return protocol === undefined || protocol === "openai";
+    });
     return [...enabled].sort((a, b) => {
       const ae = isEmbeddingRoute(a) ? 0 : 1;
       const be = isEmbeddingRoute(b) ? 0 : 1;
       if (ae !== be) return ae - be;
       return routeValue(a).localeCompare(routeValue(b));
     });
-  }, [llmRoutes]);
+  }, [llmRoutes, providerProtocolByName]);
 
   const sortedVisionRoutes = useMemo(() => {
     const enabled = llmRoutes.filter((r) => r.enabled && !isEmbeddingRoute(r));
@@ -156,6 +173,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
         embedding_model_route: embeddingRoute,
         embedding_dimensions: dimsNum,
         vision_model_route: visionRoute,
+        creation_policy: creationPolicy,
         max_file_size_bytes: Math.round(maxMbNum * BYTES_PER_MB),
         storage_quota_bytes: Math.round(quotaGbNum * BYTES_PER_GB),
       });
@@ -226,7 +244,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
         )}
 
         {/* RAG & Indexing Configuration Card */}
-        <div className="rounded-xl border border-border bg-card p-6">
+        <div className="rounded-xl border border-border bg-card p-4 sm:p-6">
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-foreground">RAG & Indexing Configuration</h2>
@@ -255,7 +273,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
             <SkeletonForm />
           ) : (
             <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-5">
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                 <Field
                   label="Embedding Model Route"
                   hint="Used for hybrid semantic + keyword retrieval. Leave as None for keyword FTS only."
@@ -265,7 +283,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                     onValueChange={(val) => setEmbeddingRoute(val === NONE_ROUTE ? "" : val)}
                     disabled={saving}
                   >
-                    <SelectTrigger className="text-sm">
+                    <SelectTrigger className="w-full text-sm">
                       <SelectValue placeholder="None (keyword FTS only)" />
                     </SelectTrigger>
                     <SelectContent>
@@ -321,7 +339,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                     onValueChange={(val) => setVisionRoute(val === NONE_ROUTE ? "" : val)}
                     disabled={saving}
                   >
-                    <SelectTrigger className="text-sm">
+                    <SelectTrigger className="w-full text-sm">
                       <SelectValue placeholder="None (skip image captioning)" />
                     </SelectTrigger>
                     <SelectContent>
@@ -353,30 +371,52 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                   </Select>
                 </Field>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <Field label="Max File Size (MB)" hint="Per-file upload ceiling (1–512 MB).">
-                    <Input
-                      type="number"
-                      min={1}
-                      max={512}
-                      value={maxFileMb}
-                      disabled={saving}
-                      onChange={(e) => setMaxFileMb(e.target.value)}
-                      className="text-sm"
-                    />
-                  </Field>
-                  <Field label="Storage Quota (GB)" hint="0 = unlimited organization storage.">
-                    <Input
-                      type="number"
-                      min={0}
-                      step="0.5"
-                      value={quotaGb}
-                      disabled={saving}
-                      onChange={(e) => setQuotaGb(e.target.value)}
-                      className="text-sm"
-                    />
-                  </Field>
-                </div>
+                <Field
+                  label="Who can create libraries"
+                  hint="Controls whether only organization admins or all members can create new libraries."
+                >
+                  <Select
+                    value={creationPolicy}
+                    onValueChange={(val) => setCreationPolicy(val === "members" ? "members" : "admins")}
+                    disabled={saving}
+                  >
+                    <SelectTrigger className="w-full text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="admins" className="text-sm">
+                        Admins only (default)
+                      </SelectItem>
+                      <SelectItem value="members" className="text-sm">
+                        All organization members
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+
+                <Field label="Max File Size (MB)" hint="Per-file upload ceiling (1–512 MB).">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={512}
+                    value={maxFileMb}
+                    disabled={saving}
+                    onChange={(e) => setMaxFileMb(e.target.value)}
+                    className="text-sm"
+                  />
+                </Field>
+
+                <Field label="Storage Quota (GB)" hint="0 = unlimited organization storage.">
+                  <Input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={quotaGb}
+                    disabled={saving}
+                    onChange={(e) => setQuotaGb(e.target.value)}
+                    className="text-sm"
+                  />
+                </Field>
               </div>
 
               {/* Live Re-index Progress Bar */}
@@ -448,14 +488,14 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-2.5">Name</th>
-                    <th className="px-4 py-2.5">Owner</th>
-                    <th className="px-4 py-2.5">Visibility</th>
-                    <th className="px-4 py-2.5 text-right">Documents</th>
-                    <th className="px-4 py-2.5 text-right">Failed</th>
-                    <th className="px-4 py-2.5 text-right">Size</th>
-                    <th className="px-4 py-2.5">Updated</th>
-                    <th className="px-4 py-2.5 text-right">Actions</th>
+                    <th className="min-w-44 px-4 py-2.5">Name</th>
+                    <th className="whitespace-nowrap px-4 py-2.5">Owner</th>
+                    <th className="whitespace-nowrap px-4 py-2.5">Visibility</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 text-right">Documents</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 text-right">Failed</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 text-right">Size</th>
+                    <th className="whitespace-nowrap px-4 py-2.5">Updated</th>
+                    <th className="whitespace-nowrap px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border text-sm">
@@ -467,8 +507,10 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">{lib.description}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground">{lib.owner_label || "—"}</td>
-                      <td className="px-4 py-3">
+                      <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">
+                        {lib.owner_label || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
                         {lib.visibility === "org" ? (
                           <Badge variant="secondary" className="gap-1 text-2xs">
                             <Globe className="size-3" />
@@ -481,7 +523,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                           </Badge>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right text-xs tabular-nums text-foreground">
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums text-foreground">
                         {lib.document_count}
                         {lib.indexing_count > 0 && (
                           <span className="ml-1.5 text-2xs text-amber-600 dark:text-amber-400">
@@ -489,18 +531,20 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right text-xs tabular-nums">
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums">
                         {lib.failed_count > 0 ? (
                           <span className="font-medium text-destructive">{lib.failed_count}</span>
                         ) : (
                           <span className="text-muted-foreground">0</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right text-xs tabular-nums text-muted-foreground">
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums text-muted-foreground">
                         {formatBytes(lib.total_size_bytes)}
                       </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground">{relativeTime(lib.updated_at)}</td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">
+                        {relativeTime(lib.updated_at)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
                           {onOpenLibrary && (
                             <Button

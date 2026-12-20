@@ -98,7 +98,7 @@ export interface SocketHandlers {
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
   /** The Libraries visible to the member: on connect and on every Library change. */
-  onLibraryList?: (libraries: LibrarySummary[]) => void;
+  onLibraryList?: (libraries: LibrarySummary[], canCreate?: boolean) => void;
   /** An incremental Library mutation notice. */
   onLibraryEvent?: (event: Omit<Extract<ServerFrame, { type: "library_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
@@ -253,7 +253,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onAppList?.(message.apps);
       return;
     case "library_list":
-      handlers.onLibraryList?.(message.libraries);
+      handlers.onLibraryList?.(message.libraries, message.can_create);
       return;
     case "library_event":
       handlers.onLibraryEvent?.({

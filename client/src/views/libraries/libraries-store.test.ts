@@ -4,7 +4,13 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LibrarySummary } from "@guild/wire/rest";
 import { resetSessionState } from "../../lib/session-reset";
-import { applyLibraryEvent, applyLibraryList, useLibraries, useLibraryEventVersion } from "./libraries-store";
+import {
+  applyLibraryEvent,
+  applyLibraryList,
+  setCanCreateLibraries,
+  useLibraries,
+  useLibraryEventVersion,
+} from "./libraries-store";
 
 function makeLibrary(overrides: Partial<LibrarySummary> = {}): LibrarySummary {
   return {
@@ -35,19 +41,38 @@ describe("libraries-store", () => {
     });
   });
 
-  it("starts unready and updates when applyLibraryList is called", () => {
+  it("starts unready with canCreate false and updates when applyLibraryList is called", () => {
     const { result } = renderHook(() => useLibraries());
-    expect(result.current).toEqual({ libraries: [], ready: false });
+    expect(result.current).toEqual({ libraries: [], ready: false, canCreate: false });
 
     const libA = makeLibrary({ id: "lib-a", name: "Alpha" });
     const libB = makeLibrary({ id: "lib-b", name: "Beta" });
 
     act(() => {
-      applyLibraryList([libA, libB]);
+      applyLibraryList([libA, libB], true);
     });
 
     expect(result.current.ready).toBe(true);
+    expect(result.current.canCreate).toBe(true);
     expect(result.current.libraries).toEqual([libA, libB]);
+
+    // Omitting canCreate preserves previous permission.
+    act(() => {
+      applyLibraryList([libA]);
+    });
+    expect(result.current.canCreate).toBe(true);
+
+    // Explicit false updates permission.
+    act(() => {
+      applyLibraryList([libA], false);
+    });
+    expect(result.current.canCreate).toBe(false);
+
+    // HTTP fallback setter updates permission independently.
+    act(() => {
+      setCanCreateLibraries(true);
+    });
+    expect(result.current.canCreate).toBe(true);
   });
 
   it("bumps scoped and global event versions on applyLibraryEvent", () => {
@@ -103,18 +128,19 @@ describe("libraries-store", () => {
     const { result: verHook } = renderHook(() => useLibraryEventVersion("lib-a"));
 
     act(() => {
-      applyLibraryList([makeLibrary({ id: "lib-a" })]);
+      applyLibraryList([makeLibrary({ id: "lib-a" })], true);
       applyLibraryEvent({ library_id: "lib-a", kind: "folder_updated" });
     });
 
     expect(listHook.current.ready).toBe(true);
+    expect(listHook.current.canCreate).toBe(true);
     expect(verHook.current).toBe(1);
 
     act(() => {
       resetSessionState();
     });
 
-    expect(listHook.current).toEqual({ libraries: [], ready: false });
+    expect(listHook.current).toEqual({ libraries: [], ready: false, canCreate: false });
     expect(verHook.current).toBe(0);
   });
 });

@@ -9,6 +9,7 @@ import Markdown from "react-markdown";
 import { toast } from "sonner";
 import {
   AlertCircle,
+  ArrowLeft,
   Bookmark,
   Check,
   CheckCircle2,
@@ -84,13 +85,14 @@ import { PdfViewer } from "./PdfViewer";
 
 export interface DocumentViewerProps {
   libraryId: string;
-  libraryName: string;
+  libraryName?: string;
   docId: string;
   folderPath?: { id: string; name: string }[];
   versionId?: string | null;
   mode?: "view" | "edit";
   chunk?: number | null;
   page?: number | null;
+  onBack?: () => void;
   onNavigate: (next: LibrariesRoute, opts?: { replace?: boolean }) => void;
   onDeleted?: () => void;
   onUpdated?: () => void;
@@ -177,12 +179,14 @@ function CitedChunkBanner({ chunk, onClear }: { chunk: LibraryChunk; onClear: ()
           type="button"
           onClick={onClear}
           aria-label="Clear highlight"
-          className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-10"
         >
           <X className="size-3.5" />
         </button>
       </div>
-      <div className={`space-y-2 text-sm leading-relaxed text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+      <div
+        className={`min-w-0 space-y-2 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+      >
         <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
           {chunk.content}
         </Markdown>
@@ -200,6 +204,7 @@ export function DocumentViewer({
   mode = "view",
   chunk,
   page,
+  onBack,
   onNavigate,
   onDeleted,
   onUpdated,
@@ -510,24 +515,48 @@ export function DocumentViewer({
     }
   };
 
+  const backBar = onBack ? (
+    <div className="flex shrink-0 items-center border-b border-border bg-background px-3 py-2 md:hidden">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex min-w-0 items-center gap-1.5 rounded-md py-1 pr-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ArrowLeft className="size-4 shrink-0" />
+        <span className="truncate">{libraryName || detail?.library_name || "Library"}</span>
+      </button>
+    </div>
+  ) : null;
+
   if (loading) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
-        Loading document…
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        {backBar}
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading document…
+        </div>
       </div>
     );
   }
 
   if (error || !detail || !doc) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <AlertCircle className="size-6 text-destructive" />
-        <p className="text-base font-semibold text-foreground">Document unavailable</p>
-        <p className="max-w-sm text-sm text-muted-foreground">{error ?? "This document may have been deleted."}</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => onNavigate({ libraryId })}>
-          Back to library
-        </Button>
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        {backBar}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:p-8">
+          <AlertCircle className="size-6 text-destructive" />
+          <p className="text-base font-semibold text-foreground">Document unavailable</p>
+          <p className="max-w-sm text-sm text-muted-foreground">{error ?? "This document may have been deleted."}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => (onBack ? onBack() : onNavigate({ libraryId }))}
+          >
+            Back to library
+          </Button>
+        </div>
       </div>
     );
   }
@@ -535,13 +564,16 @@ export function DocumentViewer({
   // Inline Markdown editing mode
   if (kind === "markdown" && mode === "edit" && detail.can_edit) {
     return (
-      <MarkdownEditor
-        initialTitle={doc.title}
-        initialContent={displayMarkdown}
-        saving={saving}
-        onSave={handleSaveMarkdown}
-        onCancel={() => onNavigate({ libraryId, docId: doc.id }, { replace: true })}
-      />
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        {backBar}
+        <MarkdownEditor
+          initialTitle={doc.title}
+          initialContent={displayMarkdown}
+          saving={saving}
+          onSave={handleSaveMarkdown}
+          onCancel={() => onNavigate({ libraryId, docId: doc.id }, { replace: true })}
+        />
+      </div>
     );
   }
 
@@ -563,8 +595,11 @@ export function DocumentViewer({
         }}
       />
 
+      {/* Mobile Back Bar */}
+      {backBar}
+
       {/* Document Header */}
-      <header className="shrink-0 border-b border-border bg-background px-6 py-4">
+      <header className="shrink-0 border-b border-border bg-background px-3 py-2.5 sm:px-6 sm:py-4">
         {/* Breadcrumbs */}
         <nav aria-label="Breadcrumb" className="mb-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
           <button
@@ -575,7 +610,7 @@ export function DocumentViewer({
             {libraryName || detail.library_name}
           </button>
           {folderPath.map((folder) => (
-            <span key={folder.id} className="inline-flex items-center gap-1">
+            <span key={folder.id} className="inline-flex min-w-0 items-center gap-1">
               <ChevronRight className="size-3 shrink-0" />
               <button
                 type="button"
@@ -591,7 +626,7 @@ export function DocumentViewer({
         </nav>
 
         {/* Title + Actions Row */}
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               {editingTitle ? (
@@ -608,7 +643,7 @@ export function DocumentViewer({
                   className="h-8 max-w-md text-base font-semibold"
                 />
               ) : (
-                <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{doc.title}</h1>
+                <h1 className="min-w-0 truncate text-lg font-semibold tracking-tight text-foreground">{doc.title}</h1>
               )}
               {detail.can_edit && !editingTitle && (
                 <button
@@ -619,7 +654,7 @@ export function DocumentViewer({
                   }}
                   aria-label="Rename document"
                   title="Rename document"
-                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-10"
                 >
                   <Pencil className="size-3.5" />
                 </button>
@@ -771,7 +806,7 @@ export function DocumentViewer({
               type="button"
               variant="ghost"
               size="icon"
-              className="size-8"
+              className="size-8 pointer-coarse:size-10"
               title="Copy link"
               aria-label="Copy link"
               onClick={() => void handleCopyLink()}
@@ -783,7 +818,7 @@ export function DocumentViewer({
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="size-8 text-muted-foreground hover:text-destructive"
+                className="size-8 text-muted-foreground hover:text-destructive pointer-coarse:size-10"
                 title="Delete document"
                 aria-label="Delete document"
                 onClick={() => setDeleteConfirmOpen(true)}
@@ -833,7 +868,7 @@ export function DocumentViewer({
       {/* Main Content Area by Document Kind */}
       {kind === "pdf" ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-6 py-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
             <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
               <button
                 type="button"
@@ -871,12 +906,12 @@ export function DocumentViewer({
               <PdfViewer data={pdfBytes} initialPage={page} filename={doc.filename} />
             )
           ) : (
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
-              <div className="mx-auto max-w-3xl">
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
+              <div className="mx-auto min-w-0 max-w-3xl">
                 {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
                 {displayMarkdown ? (
                   <article
-                    className={`space-y-3 text-base leading-[1.75] text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}
+                    className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
                   >
                     <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
                       {displayMarkdown}
@@ -895,7 +930,7 @@ export function DocumentViewer({
         </div>
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-6 py-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
             <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
               <button
                 type="button"
@@ -920,7 +955,7 @@ export function DocumentViewer({
             </div>
           </div>
 
-          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
             {imageTab === "image" ? (
               <div className="flex min-h-full flex-col items-center justify-center">
                 {imageUrl ? (
@@ -937,11 +972,11 @@ export function DocumentViewer({
                 )}
               </div>
             ) : (
-              <div className="mx-auto max-w-3xl">
+              <div className="mx-auto min-w-0 max-w-3xl">
                 {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
                 {displayMarkdown ? (
                   <article
-                    className={`space-y-3 text-base leading-[1.75] text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}
+                    className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
                   >
                     <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
                       {displayMarkdown}
@@ -959,7 +994,7 @@ export function DocumentViewer({
         </div>
       ) : kind === "tabular" ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/20 px-6 py-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
             <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
               <button
                 type="button"
@@ -985,7 +1020,7 @@ export function DocumentViewer({
             {parsedTable?.truncated && <span className="text-xs text-muted-foreground">Showing first 500 rows</span>}
           </div>
 
-          <div data-scrollable className="min-h-0 flex-1 overflow-auto p-6">
+          <div data-scrollable className="min-h-0 flex-1 overflow-auto p-3 sm:p-6">
             {citedChunk && (
               <div className="mx-auto max-w-4xl">
                 <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />
@@ -1029,17 +1064,17 @@ export function DocumentViewer({
           </div>
         </div>
       ) : kind === "code" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-auto px-6 py-6">
-          <div className="mx-auto max-w-4xl space-y-4">
+        <div data-scrollable className="min-h-0 flex-1 overflow-auto px-3 py-4 sm:px-6 sm:py-6">
+          <div className="mx-auto min-w-0 max-w-4xl space-y-4">
             {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
             <div className="overflow-hidden rounded-xl border border-border bg-card">
-              <div className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-2">
-                <span className="font-mono text-xs text-muted-foreground">{doc.filename}</span>
+              <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2">
+                <span className="truncate font-mono text-xs text-muted-foreground">{doc.filename}</span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 gap-1.5 text-xs"
+                  className="h-7 shrink-0 gap-1.5 text-xs"
                   onClick={() => {
                     void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
                       setCopiedCode(true);
@@ -1058,8 +1093,8 @@ export function DocumentViewer({
           </div>
         </div>
       ) : kind === "office" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-          <div className="mx-auto max-w-3xl space-y-6">
+        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-6">
+          <div className="mx-auto min-w-0 max-w-3xl space-y-6">
             {/* Sleek Original File Info Strip */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/25 px-4 py-3">
               <div className="flex min-w-0 items-center gap-3">
@@ -1076,7 +1111,7 @@ export function DocumentViewer({
                   </div>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -1108,7 +1143,9 @@ export function DocumentViewer({
             {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
 
             {displayMarkdown ? (
-              <article className={`space-y-3 text-base leading-[1.75] text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+              <article
+                className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+              >
                 <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
                   {displayMarkdown}
                 </Markdown>
@@ -1128,8 +1165,8 @@ export function DocumentViewer({
         </div>
       ) : (
         /* Markdown reading view */
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
-          <div className="mx-auto max-w-3xl">
+        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
+          <div className="mx-auto min-w-0 max-w-3xl">
             {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
             {displayMarkdown.trim() === "" ? (
               <div className="rounded-xl border border-dashed border-border p-8 text-center">
@@ -1148,7 +1185,9 @@ export function DocumentViewer({
                 )}
               </div>
             ) : (
-              <article className={`space-y-3 text-base leading-[1.75] text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+              <article
+                className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+              >
                 <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
                   {displayMarkdown}
                 </Markdown>
