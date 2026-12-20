@@ -1564,7 +1564,7 @@ func (s *Service) enrichChunksWithContextLLM(
 					outline, chunks[idx].ContextPrefix, chunkExcerpt)
 
 				callCtx, cancel := context.WithTimeout(ctx, contextEnrichCallTimeout)
-				note, err := s.completer.CompleteText(callCtx, orgID, userID, model, sysPrompt, userPrompt, 120)
+				note, err := s.completer.CompleteText(callCtx, orgID, userID, model, sysPrompt, userPrompt, 512)
 				cancel()
 				if err != nil {
 					errOnce.Do(func() {
@@ -1753,6 +1753,11 @@ func (s *Service) rerankListwiseLLM(
 		return nil, errors.New("text completer unavailable")
 	}
 
+	// Cap listwise LLM reranking to the top 15 RRF candidates so both latency
+	// and reasoning+JSON output fit comfortably within the token budget.
+	if len(hits) > 15 {
+		hits = hits[:15]
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Query: %s\n\nPassages:\n", query)
 	for i, h := range hits {
@@ -1778,7 +1783,7 @@ func (s *Service) rerankListwiseLLM(
 	callCtx, cancel := context.WithTimeout(ctx, rerankLLMTimeout)
 	defer cancel()
 
-	raw, err := s.completer.CompleteText(callCtx, orgID, userID, model, sysPrompt, b.String(), 512)
+	raw, err := s.completer.CompleteText(callCtx, orgID, userID, model, sysPrompt, b.String(), 2560)
 	if err != nil {
 		return nil, err
 	}
