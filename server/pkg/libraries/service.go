@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -17,7 +19,15 @@ import (
 	"guild.dev/server/pkg/s3"
 )
 
-const embedBatchSize = 32
+const (
+	embedBatchSize             = 32
+	contextEnrichMaxChunks     = 300
+	contextEnrichConcurrency   = 4
+	contextEnrichCallTimeout   = 15 * time.Second
+	rerankLLMTimeout           = 20 * time.Second
+	rerankCandidateMaxChars    = 1200
+	rerankLLMCandidateMaxChars = 500
+)
 
 // Service orchestrates Libraries CRUD, folder hierarchies, S3 storage,
 // document conversion/chunking/embedding, hybrid search, and org-wide reindexing.
@@ -26,6 +36,8 @@ type Service struct {
 	objects    s3.Store
 	converter  *Converter
 	embedder   Embedder
+	reranker   Reranker
+	completer  TextCompleter
 	dispatcher IngestDispatcher
 	jwtSecret  string
 	logger     *slog.Logger
@@ -47,6 +59,18 @@ func NewService(store *Store, objects s3.Store, converter *Converter) *Service {
 // WithEmbedder attaches the Gateway embedding client.
 func (s *Service) WithEmbedder(e Embedder) *Service {
 	s.embedder = e
+	return s
+}
+
+// WithReranker attaches a cross-encoder reranking client.
+func (s *Service) WithReranker(r Reranker) *Service {
+	s.reranker = r
+	return s
+}
+
+// WithTextCompleter attaches a text completion client for contextual enrichment and listwise reranking.
+func (s *Service) WithTextCompleter(tc TextCompleter) *Service {
+	s.completer = tc
 	return s
 }
 
@@ -81,6 +105,11 @@ func OriginalS3Key(orgID, libraryID, docID string, versionNum int, safeFilename 
 // MarkdownS3Key returns the canonical S3 object key for a document version's converted Markdown.
 func MarkdownS3Key(orgID, libraryID, docID string, versionNum int) string {
 	return fmt.Sprintf("libraries/%s/%s/%s/v%d/converted.md", orgID, libraryID, docID, versionNum)
+}
+
+// SpansS3Key returns the canonical S3 object key for a document version's Docling text-span bounding boxes.
+func SpansS3Key(orgID, libraryID, docID string, versionNum int) string {
+	return fmt.Sprintf("libraries/%s/%s/%s/v%d/spans.json", orgID, libraryID, docID, versionNum)
 }
 
 // SafeFilename sanitizes a filename for S3 object keys while preserving Unicode letters/digits.
@@ -844,6 +873,12 @@ func (s *Service) RestoreVersion(ctx context.Context, viewer Viewer, libraryID, 
 			mdKey = MarkdownS3Key(viewer.OrgID, libraryID, existing.ID, nextVer)
 			_ = s.objects.Put(ctx, mdKey, mdBytes, "text/markdown; charset=utf-8")
 		}
+		if strings.HasSuffix(target.MarkdownS3Key, "/converted.md") {
+			oldSpansKey := strings.TrimSuffix(target.MarkdownS3Key, "/converted.md") + "/spans.json"
+			if spBytes, serr := s.objects.Get(ctx, oldSpansKey); serr == nil {
+				_ = s.objects.Put(ctx, SpansS3Key(viewer.OrgID, libraryID, existing.ID, nextVer), spBytes, "application/json")
+			}
+		}
 	}
 
 	ext := FileExt(target.Filename)
@@ -980,6 +1015,34 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument,
 		MarkdownContent: mdContent,
 		ChunksPreview:   chunks,
 	}, nil
+}
+
+// ListDocumentChunks returns a paginated slice of indexed chunks for a document after enforcing library read access.
+func (s *Service) ListDocumentChunks(
+	ctx context.Context,
+	viewer Viewer,
+	libraryID, docID string,
+	offset, limit int,
+) (*ChunksPageResponse, error) {
+	if !crypto.IsUUID(docID) {
+		return nil, errBadRequest("invalid document id")
+	}
+	if libraryID != "" {
+		if !crypto.IsUUID(libraryID) {
+			return nil, errBadRequest("invalid library id")
+		}
+		if _, err := s.store.GetVisible(ctx, viewer.OrgID, libraryID, viewer.UserID, viewer.IsAdmin()); err != nil {
+			return nil, err
+		}
+		if _, err := s.store.GetDocument(ctx, viewer.OrgID, libraryID, docID); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, _, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin()); err != nil {
+			return nil, err
+		}
+	}
+	return s.store.ListChunksPaged(ctx, viewer.OrgID, docID, offset, limit)
 }
 
 // OpenOriginal opens a streaming reader for a document's original file (latest or specified versionNum).
@@ -1243,7 +1306,11 @@ func (s *Service) ConvertVersion(ctx context.Context, job IngestJob) (*ConvertSt
 	if conv == nil {
 		conv = NewConverter("", nil)
 	}
-	res, err := conv.Convert(ctx, job.OrgID, job.UserID, ver.Filename, ver.ContentType, origBytes, settings.VisionModelRoute)
+	res, err := conv.ConvertWithOptions(ctx, job.OrgID, job.UserID, ver.Filename, ver.ContentType, origBytes, ConvertOptions{
+		VisionRoute:           settings.VisionModelRoute,
+		OCRMode:               settings.OCRMode,
+		CaptionEmbeddedImages: settings.CaptionEmbeddedImages,
+	})
 	if err != nil {
 		s.markFailed(ctx, job, err)
 		return nil, err
@@ -1253,6 +1320,17 @@ func (s *Service) ConvertVersion(ctx context.Context, job IngestJob) (*ConvertSt
 	if err := s.objects.Put(ctx, mdKey, []byte(res.Markdown), "text/markdown; charset=utf-8"); err != nil {
 		s.markFailed(ctx, job, fmt.Errorf("upload markdown: %w", err))
 		return nil, err
+	}
+
+	// Best-effort persist Docling text-span bounding boxes as a small sibling JSON object in S3
+	// so ConvertStepResult stays compact for durable workflow journals.
+	if len(res.TextSpans) > 0 {
+		if rawSpans, merr := json.Marshal(res.TextSpans); merr == nil {
+			spansKey := SpansS3Key(job.OrgID, job.LibraryID, job.DocumentID, ver.VersionNum)
+			if perr := s.objects.Put(ctx, spansKey, rawSpans, "application/json"); perr != nil {
+				s.logger.Warn("failed to upload docling spans.json", "key", spansKey, "err", perr)
+			}
+		}
 	}
 
 	pageCount := res.PageCount
@@ -1267,9 +1345,9 @@ func (s *Service) ConvertVersion(ctx context.Context, job IngestJob) (*ConvertSt
 	}, nil
 }
 
-// EmbedAndIndexVersion runs step 2 of document ingestion: reads converted Markdown from S3,
-// chunks it with ChunkMarkdown, computes embeddings in batches when an embedding route is configured,
-// and atomically replaces library_chunks (FTS + optional pgvector).
+// EmbedAndIndexVersion runs step 2 of document ingestion: reads converted Markdown (and optional spans.json)
+// from S3, builds hierarchical parent-child chunks with bounding boxes and contextual prefixes,
+// computes embeddings in batches when an embedding route is configured, and atomically replaces library_chunks.
 func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markdownS3Key string, pageCount int) (*IndexStepResult, error) {
 	if s.objects == nil {
 		return nil, errors.New("object store is not configured")
@@ -1305,7 +1383,22 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 		return nil, err
 	}
 
-	chunks, detectedPages := ChunkMarkdown(string(mdBytes), doc.Title)
+	// Best-effort load Docling text-span bounding boxes from sibling spans.json.
+	var spans []TextSpanBBox
+	spansKey := ""
+	if job.VersionNum > 0 {
+		spansKey = SpansS3Key(job.OrgID, job.LibraryID, job.DocumentID, job.VersionNum)
+	} else if strings.HasSuffix(markdownS3Key, "/converted.md") {
+		spansKey = strings.TrimSuffix(markdownS3Key, "/converted.md") + "/spans.json"
+	}
+	if spansKey != "" {
+		if rawSpans, serr := s.objects.Get(ctx, spansKey); serr == nil && len(rawSpans) > 0 {
+			_ = json.Unmarshal(rawSpans, &spans)
+		}
+	}
+
+	mdText := string(mdBytes)
+	chunks, detectedPages := ChunkMarkdownHierarchical(mdText, doc.Title, spans)
 	if detectedPages > pageCount {
 		pageCount = detectedPages
 	}
@@ -1314,6 +1407,20 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 	if err != nil {
 		s.markFailed(ctx, job, err)
 		return nil, err
+	}
+
+	// Build structural contextual prefixes for every chunk (and optionally enrich with an LLM situating note).
+	folderPath := ""
+	if doc.FolderID != nil && *doc.FolderID != "" {
+		if fp, ferr := s.store.GetFolderPath(ctx, job.OrgID, job.LibraryID, *doc.FolderID); ferr == nil {
+			folderPath = fp
+		}
+	}
+	for i := range chunks {
+		chunks[i].ContextPrefix = buildStructuralContextPrefix(doc.Title, folderPath, chunks[i].HeadingPath, chunks[i].PageNumber)
+	}
+	if settings.ContextModelRoute != "" && s.completer != nil && len(chunks) > 0 && len(chunks) <= contextEnrichMaxChunks {
+		s.enrichChunksWithContextLLM(ctx, job.OrgID, job.UserID, settings.ContextModelRoute, doc.Title, mdText, chunks)
 	}
 
 	embeddingModel := ""
@@ -1325,7 +1432,9 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 			end := min(len(chunks), start+embedBatchSize)
 			inputs := make([]string, end-start)
 			for i := start; i < end; i++ {
-				if chunks[i].HeadingPath != "" {
+				if chunks[i].ContextPrefix != "" {
+					inputs[i-start] = chunks[i].ContextPrefix + "\n\n" + chunks[i].Content
+				} else if chunks[i].HeadingPath != "" {
 					inputs[i-start] = chunks[i].HeadingPath + "\n\n" + chunks[i].Content
 				} else {
 					inputs[i-start] = chunks[i].Content
@@ -1366,6 +1475,117 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 	}, nil
 }
 
+func buildStructuralContextPrefix(title, folderPath, headingPath string, pageNumber *int) string {
+	var parts []string
+	if t := strings.TrimSpace(title); t != "" {
+		parts = append(parts, "Document: "+t)
+	}
+	if fp := strings.TrimSpace(folderPath); fp != "" {
+		parts = append(parts, "Folder: "+fp)
+	}
+	if hp := strings.TrimSpace(headingPath); hp != "" {
+		parts = append(parts, "Section: "+hp)
+	}
+	if pageNumber != nil && *pageNumber > 0 {
+		parts = append(parts, fmt.Sprintf("Page %d", *pageNumber))
+	}
+	return strings.Join(parts, " | ")
+}
+
+func buildDocumentOutline(title, md string, chunks []ChunkDraft) string {
+	var b strings.Builder
+	if title != "" {
+		b.WriteString("Title: ")
+		b.WriteString(title)
+		b.WriteByte('\n')
+	}
+	seen := make(map[string]struct{})
+	var headings []string
+	for _, c := range chunks {
+		hp := strings.TrimSpace(c.HeadingPath)
+		if hp == "" {
+			continue
+		}
+		if _, ok := seen[hp]; !ok {
+			seen[hp] = struct{}{}
+			headings = append(headings, hp)
+			if len(headings) >= 30 {
+				break
+			}
+		}
+	}
+	if len(headings) > 0 {
+		b.WriteString("Sections:\n")
+		for _, h := range headings {
+			b.WriteString("- ")
+			b.WriteString(h)
+			b.WriteByte('\n')
+		}
+	} else {
+		excerpt, _ := truncateChars(strings.TrimSpace(md), 600)
+		if excerpt != "" {
+			b.WriteString("Opening excerpt:\n")
+			b.WriteString(excerpt)
+			b.WriteByte('\n')
+		}
+	}
+	out, _ := truncateChars(b.String(), 1500)
+	return out
+}
+
+func (s *Service) enrichChunksWithContextLLM(
+	ctx context.Context,
+	orgID, userID, model, title, mdText string,
+	chunks []ChunkDraft,
+) {
+	outline := buildDocumentOutline(title, mdText, chunks)
+	const sysPrompt = "You situate document chunks for search retrieval. Given a document outline and one chunk, reply with a single concise sentence (at most 35 words) stating what this chunk covers within the document. Output only that sentence."
+
+	jobs := make(chan int, len(chunks))
+	for i := range chunks {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := min(contextEnrichConcurrency, len(chunks))
+	var wg sync.WaitGroup
+	var errOnce sync.Once
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				chunkExcerpt, _ := truncateChars(chunks[idx].Content, 1500)
+				userPrompt := fmt.Sprintf("<document>\n%s</document>\n<chunk_header>%s</chunk_header>\n<chunk>\n%s\n</chunk>",
+					outline, chunks[idx].ContextPrefix, chunkExcerpt)
+
+				callCtx, cancel := context.WithTimeout(ctx, contextEnrichCallTimeout)
+				note, err := s.completer.CompleteText(callCtx, orgID, userID, model, sysPrompt, userPrompt, 120)
+				cancel()
+				if err != nil {
+					errOnce.Do(func() {
+						s.logger.Warn("contextual chunk enrichment call failed; keeping structural prefix", "model", model, "err", err)
+					})
+					continue
+				}
+				clean := collapseSpaces(strings.TrimSpace(note))
+				if clean != "" {
+					if chunks[idx].ContextPrefix != "" {
+						chunks[idx].ContextPrefix = chunks[idx].ContextPrefix + "\n" + clean
+					} else {
+						chunks[idx].ContextPrefix = clean
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 // IngestVersion runs the full conversion + chunking + embedding + indexing pipeline for one document version.
 func (s *Service) IngestVersion(ctx context.Context, job IngestJob) error {
 	var mdKey string
@@ -1384,28 +1604,226 @@ func (s *Service) IngestVersion(ctx context.Context, job IngestJob) error {
 
 // --- Search ---
 
-// Search runs authorized hybrid search across all Libraries visible to viewer.
+// Search runs authorized hybrid search (FTS + optional vector + RRF + optional second-stage reranking)
+// across all Libraries visible to viewer.
 func (s *Service) Search(ctx context.Context, viewer Viewer, req SearchRequest) (*SearchResponse, error) {
 	query := strings.TrimSpace(req.Query)
 	if query == "" {
 		return &SearchResponse{Query: "", Mode: "fts", Hits: []SearchHit{}, Total: 0}, nil
 	}
 
+	limit := req.Limit
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+
+	settings, settingsErr := s.store.GetOrgSettings(ctx, viewer.OrgID)
+	if settingsErr != nil {
+		settings = nil
+	}
+
 	var queryVec []float32
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if mode != "fts" && s.embedder != nil && s.store.HasVectorExtension(ctx) {
-		settings, err := s.store.GetOrgSettings(ctx, viewer.OrgID)
-		if err == nil && settings.EmbeddingModelRoute != "" {
-			vecs, eerr := s.embedder.Embed(ctx, viewer.OrgID, viewer.UserID, settings.EmbeddingModelRoute, []string{query}, settings.EmbeddingDimensions)
-			if eerr != nil {
-				s.logger.Warn("query embedding failed; falling back to FTS", "org_id", viewer.OrgID, "err", eerr)
-			} else if len(vecs) > 0 && len(vecs[0]) > 0 {
-				queryVec = vecs[0]
-			}
+	if mode != "fts" && s.embedder != nil && settings != nil && settings.EmbeddingModelRoute != "" && s.store.HasVectorExtension(ctx) {
+		vecs, eerr := s.embedder.Embed(ctx, viewer.OrgID, viewer.UserID, settings.EmbeddingModelRoute, []string{query}, settings.EmbeddingDimensions)
+		if eerr != nil {
+			s.logger.Warn("query embedding failed; falling back to FTS", "org_id", viewer.OrgID, "err", eerr)
+		} else if len(vecs) > 0 && len(vecs[0]) > 0 {
+			queryVec = vecs[0]
 		}
 	}
 
-	return s.store.Search(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec)
+	wantRerank := settings != nil && settings.RerankModelRoute != "" && (s.reranker != nil || s.completer != nil)
+	if !wantRerank {
+		return s.store.Search(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec)
+	}
+
+	fuseLimit := min(max(limit*3, 25), searchCandidateCap)
+	res, err := s.store.SearchCandidates(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec, fuseLimit)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(res.Hits) > 1 {
+		s.applySecondStageRerank(ctx, viewer.OrgID, viewer.UserID, settings, query, res)
+	}
+
+	if len(res.Hits) > limit {
+		res.Hits = res.Hits[:limit]
+	}
+	res.Total = len(res.Hits)
+	return res, nil
+}
+
+func (s *Service) applySecondStageRerank(
+	ctx context.Context,
+	orgID, userID string,
+	settings *OrgLibrarySettings,
+	query string,
+	res *SearchResponse,
+) {
+	if len(res.Hits) <= 1 || settings == nil || settings.RerankModelRoute == "" {
+		return
+	}
+
+	docs := make([]string, len(res.Hits))
+	for i, h := range res.Hits {
+		text := h.Content
+		if h.ContextPrefix != "" {
+			text = h.ContextPrefix + "\n\n" + text
+		}
+		docs[i], _ = truncateChars(text, rerankCandidateMaxChars)
+	}
+
+	var scores []RerankResult
+	var err error
+	if s.reranker != nil {
+		scores, err = s.reranker.Rerank(ctx, orgID, userID, settings.RerankModelRoute, query, docs, len(docs))
+		if err != nil {
+			s.logger.Debug("dedicated rerank endpoint failed; attempting LLM listwise fallback", "model", settings.RerankModelRoute, "err", err)
+		}
+	}
+	if (s.reranker == nil || err != nil || len(scores) == 0) && s.completer != nil {
+		llmScores, lerr := s.rerankListwiseLLM(ctx, orgID, userID, settings.RerankModelRoute, query, res.Hits)
+		if lerr != nil {
+			s.logger.Warn("rerank failed; preserving RRF order", "model", settings.RerankModelRoute, "err", lerr)
+			return
+		}
+		scores = llmScores
+	}
+	if len(scores) == 0 {
+		return
+	}
+
+	scoreByIdx := make(map[int]float64, len(scores))
+	for _, sc := range scores {
+		if sc.Index >= 0 && sc.Index < len(res.Hits) {
+			scoreByIdx[sc.Index] = sc.RelevanceScore
+		}
+	}
+	if len(scoreByIdx) == 0 {
+		return
+	}
+
+	type rankedHit struct {
+		hit      SearchHit
+		origRank int
+		score    float64
+	}
+	ranked := make([]rankedHit, len(res.Hits))
+	for i, h := range res.Hits {
+		sc, ok := scoreByIdx[i]
+		if !ok {
+			sc = 0
+		}
+		scoreCopy := sc
+		h.RerankScore = &scoreCopy
+		h.Score = sc
+		ranked[i] = rankedHit{hit: h, origRank: i, score: sc}
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].origRank < ranked[j].origRank
+	})
+
+	filtered := make([]SearchHit, 0, len(ranked))
+	for _, r := range ranked {
+		if settings.MinRelevanceScore > 0 && r.score < settings.MinRelevanceScore {
+			continue
+		}
+		filtered = append(filtered, r.hit)
+	}
+	res.Hits = filtered
+	res.Mode = res.Mode + "+rerank"
+	res.Total = len(filtered)
+}
+
+func (s *Service) rerankListwiseLLM(
+	ctx context.Context,
+	orgID, userID, model, query string,
+	hits []SearchHit,
+) ([]RerankResult, error) {
+	if s.completer == nil || len(hits) == 0 {
+		return nil, errors.New("text completer unavailable")
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Query: %s\n\nPassages:\n", query)
+	for i, h := range hits {
+		excerpt := h.Content
+		if h.Title != "" || h.HeadingPath != "" {
+			header := strings.TrimSpace(h.Title)
+			if h.HeadingPath != "" {
+				if header != "" {
+					header += " — " + h.HeadingPath
+				} else {
+					header = h.HeadingPath
+				}
+			}
+			excerpt = header + ": " + excerpt
+		}
+		excerpt = collapseSpaces(excerpt)
+		excerpt, _ = truncateChars(excerpt, rerankLLMCandidateMaxChars)
+		fmt.Fprintf(&b, "[%d] %s\n", i, excerpt)
+	}
+
+	const sysPrompt = `You are a search relevance judge. Score every numbered passage from 0.0 (irrelevant) to 1.0 (directly answers the query). Respond ONLY with valid JSON matching {"scores":[{"index":0,"score":0.95}]}.`
+
+	callCtx, cancel := context.WithTimeout(ctx, rerankLLMTimeout)
+	defer cancel()
+
+	raw, err := s.completer.CompleteText(callCtx, orgID, userID, model, sysPrompt, b.String(), 512)
+	if err != nil {
+		return nil, err
+	}
+
+	jsonStr := extractJSONObject(raw)
+	if jsonStr == "" {
+		return nil, errors.New("listwise reranker returned non-JSON output")
+	}
+	var parsed struct {
+		Scores []struct {
+			Index int     `json:"index"`
+			Score float64 `json:"score"`
+		} `json:"scores"`
+	}
+	if err := json.Unmarshal([]byte(jsonStr), &parsed); err != nil {
+		return nil, fmt.Errorf("parse listwise reranker JSON: %w", err)
+	}
+	if len(parsed.Scores) == 0 {
+		return nil, errors.New("listwise reranker returned empty scores")
+	}
+
+	out := make([]RerankResult, 0, len(parsed.Scores))
+	for _, item := range parsed.Scores {
+		if item.Index < 0 || item.Index >= len(hits) {
+			continue
+		}
+		out = append(out, RerankResult{
+			Index:          item.Index,
+			RelevanceScore: clamp01(item.Score),
+		})
+	}
+	if len(out) == 0 {
+		return nil, errors.New("listwise reranker returned no valid indices")
+	}
+	return out, nil
+}
+
+func extractJSONObject(raw string) string {
+	s := strings.TrimSpace(raw)
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start < 0 || end < start {
+		return ""
+	}
+	return s[start : end+1]
 }
 
 // --- Reindex & Org Settings ---

@@ -6779,3 +6779,268 @@ func TestLLMGatewayEmbeddingsEndpointAndClient(t *testing.T) {
 		t.Fatalf("expected 400 unsupported_protocol for anthropic provider, got status=%d body=%s", resp4.StatusCode, string(raw4))
 	}
 }
+
+func TestLLMGatewayRerankAndCompleteText(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var rerankCallNum int
+	var lastRerankReq map[string]any
+	var lastChatReq map[string]any
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer upstream-rerank-key" {
+			http.Error(w, "bad key", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rerank":
+			lastRerankReq = req
+			rerankCallNum++
+			if rerankCallNum == 1 {
+				// Standard relevance_score response returned out of order with usage.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{
+						{"index": 0, "relevance_score": 0.25},
+						{"index": 2, "relevance_score": 0.92},
+						{"index": 1, "relevance_score": 0.61},
+					},
+					"usage": map[string]any{
+						"total_tokens": 500000,
+					},
+				})
+				return
+			}
+			// Alternate provider using "score" fallback field.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"index": 1, "score": 0.88},
+					{"index": 0, "score": 0.12},
+				},
+				"usage": map[string]any{
+					"prompt_tokens": 500000,
+				},
+			})
+		case "/chat/completions":
+			lastChatReq = req
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chatcmpl-complete-text",
+				"choices": []map[string]any{
+					{
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "  Concise context prefix for this chunk.  \n",
+						},
+					},
+				},
+				"usage": map[string]any{
+					"prompt_tokens":     120,
+					"completion_tokens": 15,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockUpstream.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "rerank-prov", "openai", mockUpstream.URL, "upstream-rerank-key"); err != nil {
+		t.Fatalf("upsert openai provider: %v", err)
+	}
+	if _, err := store.UpsertProvider(ctx, org.orgID, "anthropic", "anthropic", "https://anthropic.example.test", "upstream-anthropic-key"); err != nil {
+		t.Fatalf("upsert anthropic provider: %v", err)
+	}
+
+	temp := 0.8
+	maxTok := 2048
+	capUSD := 0.15 // 1st rerank = $0.10, 2nd rerank = $0.20 >= $0.15 -> 3rd rerank hits 429
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:                org.orgID,
+		Model:                "org-rerank",
+		Alias:                "Org Rerank",
+		UpstreamModel:        "bge-reranker-v2-m3",
+		Provider:             "rerank-prov",
+		Enabled:              true,
+		PricePerMTokInUSD:    0.20,
+		MonthlySpendLimitUSD: &capUSD,
+		Temperature:          &temp,
+		MaxOutputTokens:      &maxTok,
+	}); err != nil {
+		t.Fatalf("upsert rerank route: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         org.orgID,
+		Model:         "org-helper",
+		Alias:         "Org Helper",
+		UpstreamModel: "helper-fast",
+		Provider:      "rerank-prov",
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("upsert helper route: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         org.orgID,
+		Model:         "claude-rerank",
+		Alias:         "Claude Rerank",
+		UpstreamModel: "claude-3-5-sonnet",
+		Provider:      "anthropic",
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("upsert anthropic route: %v", err)
+	}
+
+	internalKey := "test-rerank-internal-key"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		DefaultOrgID: org.orgID,
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	aliceCaller := gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+	}
+
+	client := gateway.NewClient(gwSrv.URL, internalKey, gwSrv.URL)
+
+	// 1. Client.Rerank calls POST /v1/rerank, rewrites upstream model, omits chat defaults,
+	// and returns results sorted by relevance_score descending.
+	res1, err := client.Rerank(ctx, aliceCaller, gateway.RerankRequest{
+		Model:     "org-rerank",
+		Query:     "quarterly revenue forecast",
+		Documents: []string{"doc a", "doc b", "doc c"},
+		TopN:      3,
+	})
+	if err != nil {
+		t.Fatalf("Client.Rerank (relevance_score): %v", err)
+	}
+	if lastRerankReq["model"] != "bge-reranker-v2-m3" {
+		t.Fatalf("expected rewritten upstream model bge-reranker-v2-m3, got %v", lastRerankReq["model"])
+	}
+	if _, hasTemp := lastRerankReq["temperature"]; hasTemp {
+		t.Fatalf("rerank request must not inject chat default temperature: %+v", lastRerankReq)
+	}
+	if _, hasMax := lastRerankReq["max_tokens"]; hasMax {
+		t.Fatalf("rerank request must not inject chat default max_tokens: %+v", lastRerankReq)
+	}
+	if len(res1) != 3 ||
+		res1[0].Index != 2 || res1[0].RelevanceScore != 0.92 ||
+		res1[1].Index != 1 || res1[1].RelevanceScore != 0.61 ||
+		res1[2].Index != 0 || res1[2].RelevanceScore != 0.25 {
+		t.Fatalf("unexpected sorted rerank results: %+v", res1)
+	}
+
+	// 2. Client.Rerank accepts "score" fallback field when "relevance_score" is absent.
+	res2, err := client.Rerank(ctx, aliceCaller, gateway.RerankRequest{
+		Model:     "org-rerank",
+		Query:     "incident response policy",
+		Documents: []string{"doc x", "doc y"},
+		TopN:      2,
+	})
+	if err != nil {
+		t.Fatalf("Client.Rerank (score fallback): %v", err)
+	}
+	if len(res2) != 2 ||
+		res2[0].Index != 1 || res2[0].RelevanceScore != 0.88 ||
+		res2[1].Index != 0 || res2[1].RelevanceScore != 0.12 {
+		t.Fatalf("unexpected score-fallback rerank results: %+v", res2)
+	}
+
+	// Verify both rerank calls recorded usage_events (~$0.20 total).
+	var usageCount int
+	var totalInput int64
+	var totalCost float64
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(cost_usd), 0)
+		FROM usage_events
+		WHERE org_id = $1 AND model = 'org-rerank' AND source = 'gateway'
+	`, org.orgID).Scan(&usageCount, &totalInput, &totalCost); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if usageCount != 2 || totalInput != 1000000 || totalCost < 0.199 || totalCost > 0.201 {
+		t.Fatalf("expected 2 rerank usage rows with 1000000 input tokens and ~$0.20 cost, got count=%d in=%d cost=%.6f",
+			usageCount, totalInput, totalCost)
+	}
+
+	// 3. Monthly spend limit ($0.15) is now exceeded -> 429 spend_limit_exceeded on /openai/v1/rerank too.
+	spendBody, _ := json.Marshal(map[string]any{
+		"model":     "org-rerank",
+		"query":     "budget check",
+		"documents": []string{"doc"},
+	})
+	req3, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/openai/v1/rerank", bytes.NewReader(spendBody))
+	req3.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req3.Header, internalKey, aliceCaller)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("POST /openai/v1/rerank (spend limit): %v", err)
+	}
+	raw3, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(raw3), "spend_limit_exceeded") {
+		t.Fatalf("expected 429 spend_limit_exceeded, got status=%d body=%s", resp3.StatusCode, string(raw3))
+	}
+
+	// 4. Anthropic protocol route is rejected with 400 unsupported_protocol.
+	anthBody, _ := json.Marshal(map[string]any{
+		"model":     "claude-rerank",
+		"query":     "hello",
+		"documents": []string{"world"},
+	})
+	req4, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/rerank", bytes.NewReader(anthBody))
+	req4.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req4.Header, internalKey, aliceCaller)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("POST /v1/rerank (anthropic): %v", err)
+	}
+	raw4, _ := io.ReadAll(resp4.Body)
+	resp4.Body.Close()
+	if resp4.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw4), "unsupported_protocol") {
+		t.Fatalf("expected 400 unsupported_protocol for anthropic provider, got status=%d body=%s", resp4.StatusCode, string(raw4))
+	}
+
+	// 5. Client.CompleteText calls POST /v1/chat/completions with temperature=0, stream=false,
+	// max_tokens, system+user messages, and returns trimmed assistant text.
+	text, err := client.CompleteText(ctx, aliceCaller, "org-helper", "Summarize context.", "Chunk body.", 128)
+	if err != nil {
+		t.Fatalf("Client.CompleteText: %v", err)
+	}
+	if text != "Concise context prefix for this chunk." {
+		t.Fatalf("expected trimmed text, got %q", text)
+	}
+	if lastChatReq["model"] != "helper-fast" {
+		t.Fatalf("expected upstream model helper-fast, got %v", lastChatReq["model"])
+	}
+	if tempVal, ok := lastChatReq["temperature"].(float64); !ok || tempVal != 0 {
+		t.Fatalf("expected temperature=0, got %+v", lastChatReq["temperature"])
+	}
+	if streamVal, ok := lastChatReq["stream"].(bool); !ok || streamVal {
+		t.Fatalf("expected stream=false, got %+v", lastChatReq["stream"])
+	}
+	if maxVal, ok := lastChatReq["max_tokens"].(float64); !ok || maxVal != 128 {
+		t.Fatalf("expected max_tokens=128, got %+v", lastChatReq["max_tokens"])
+	}
+	msgs, ok := lastChatReq["messages"].([]any)
+	if !ok || len(msgs) != 2 {
+		t.Fatalf("expected 2 messages (system + user), got %+v", lastChatReq["messages"])
+	}
+}

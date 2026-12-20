@@ -78,12 +78,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/libraries/{id}/documents/{docId}/reindex", h.wrapUser(h.handleReindexDocument))
 	mux.Handle("DELETE /api/v1/libraries/{id}/documents/{docId}", h.wrapUser(h.handleDeleteDocument))
 	mux.Handle("GET /api/v1/libraries/{id}/documents/{docId}/markdown", h.wrapUser(h.handleGetDocumentMarkdown))
+	mux.Handle("GET /api/v1/libraries/{id}/documents/{docId}/chunks", h.wrapUser(h.handleListDocumentChunks))
 	mux.Handle("GET /api/v1/libraries/{id}/documents/{docId}/preview-token", h.wrapUser(h.handlePreviewToken))
 	mux.HandleFunc("GET /api/v1/libraries/{id}/documents/{docId}/original", h.handleOriginalAuthOrToken)
 
 	// Convenience direct-by-docId routes
 	mux.Handle("GET /api/v1/library_documents/{docId}", h.wrapUser(h.handleGetDocumentByID))
 	mux.Handle("GET /api/v1/library_documents/{docId}/markdown", h.wrapUser(h.handleGetDocumentMarkdownByID))
+	mux.Handle("GET /api/v1/library_documents/{docId}/chunks", h.wrapUser(h.handleListDocumentChunksByID))
 	mux.Handle("GET /api/v1/library_documents/{docId}/preview-token", h.wrapUser(h.handlePreviewTokenByID))
 	mux.HandleFunc("GET /api/v1/library_documents/{docId}/original", h.handleOriginalByIDAuthOrToken)
 
@@ -605,6 +607,50 @@ func (h *Handler) serveDocumentMarkdown(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(res.Content))
+}
+
+func (h *Handler) handleListDocumentChunks(w http.ResponseWriter, r *http.Request) {
+	h.serveDocumentChunks(w, r, r.PathValue("id"), r.PathValue("docId"))
+}
+
+func (h *Handler) handleListDocumentChunksByID(w http.ResponseWriter, r *http.Request) {
+	h.serveDocumentChunks(w, r, "", r.PathValue("docId"))
+}
+
+func (h *Handler) serveDocumentChunks(w http.ResponseWriter, r *http.Request, libraryID, docID string) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	q := r.URL.Query()
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			writeError(w, errBadRequest("offset must be a non-negative integer"))
+			return
+		}
+		offset = parsed
+	}
+	limit := 50
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			writeError(w, errBadRequest("limit must be a positive integer"))
+			return
+		}
+		if parsed > 100 {
+			parsed = 100
+		}
+		limit = parsed
+	}
+	page, err := h.svc.ListDocumentChunks(r.Context(), v, libraryID, docID, offset, limit)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 // --- Admin Handlers ---

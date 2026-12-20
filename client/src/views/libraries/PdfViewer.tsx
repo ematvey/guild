@@ -2,12 +2,13 @@
 // (zero external CDN requests), HiDPI canvas rendering, zoom controls, and
 // smooth page jumps for inline citation links.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
 import { AlertCircle, ChevronLeft, ChevronRight, Loader2, Maximize2, Minus, Plus } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
+import type { ChunkBBox } from "../../lib/api/libraries";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
 
@@ -18,11 +19,12 @@ const ZOOM_STEP = 0.2;
 export interface PdfViewerProps {
   data: ArrayBuffer | Uint8Array | null;
   initialPage?: number | null;
+  highlights?: ChunkBBox[];
   filename?: string;
   className?: string;
 }
 
-export function PdfViewer({ data, initialPage, filename, className = "" }: PdfViewerProps) {
+export function PdfViewer({ data, initialPage, highlights, filename, className = "" }: PdfViewerProps) {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(() => (initialPage && initialPage >= 1 ? initialPage : 1));
@@ -32,11 +34,17 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
   const [containerWidth, setContainerWidth] = useState(0);
   const [loading, setLoading] = useState(false);
   const [rendering, setRendering] = useState(false);
+  const [renderedPage, setRenderedPage] = useState(0);
+  const [renderSeq, setRenderSeq] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const firstHighlightRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledHighlightKeyRef = useRef<string>("");
   const renderTaskRef = useRef<RenderTask | null>(null);
+
+  const pageHighlights = useMemo(() => (highlights ?? []).filter((h) => h.page === page), [highlights, page]);
 
   // Measure the scrollable viewport width for "Fit width" scaling.
   useEffect(() => {
@@ -65,6 +73,8 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setRenderedPage(0);
+    lastScrolledHighlightKeyRef.current = "";
 
     const bytes = data instanceof ArrayBuffer ? new Uint8Array(data.slice(0)) : new Uint8Array(data);
     const loadingTask = pdfjsLib.getDocument({ data: bytes });
@@ -148,6 +158,10 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
         });
         renderTaskRef.current = task;
         await task.promise;
+        if (!cancelled) {
+          setRenderedPage(page);
+          setRenderSeq((n) => n + 1);
+        }
       } catch (err: unknown) {
         if (cancelled) return;
         const name = err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
@@ -172,6 +186,19 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
       }
     };
   }, [pdfDoc, page, scale, fitWidth, containerWidth]);
+
+  // Smoothly scroll the first active citation highlight into view after canvas paint.
+  useEffect(() => {
+    if (renderSeq === 0 || renderedPage !== page || pageHighlights.length === 0) return;
+    const first = pageHighlights[0];
+    const key = `${page}:${pageHighlights.length}:${first.l}:${first.t}:${first.r}:${first.b}`;
+    if (lastScrolledHighlightKeyRef.current === key) return;
+    lastScrolledHighlightKeyRef.current = key;
+    const frame = requestAnimationFrame(() => {
+      firstHighlightRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [renderSeq, renderedPage, page, pageHighlights]);
 
   const goToPage = (next: number) => {
     if (numPages === 0) return;
@@ -246,6 +273,12 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
           >
             <ChevronRight className="size-4" />
           </Button>
+          {pageHighlights.length > 0 && (
+            <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+              <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+              Highlighted excerpt
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1">
@@ -314,8 +347,25 @@ export function PdfViewer({ data, initialPage, filename, className = "" }: PdfVi
             No PDF data available.
           </div>
         ) : (
-          <div className="relative max-w-full rounded-md border border-border bg-white shadow-sm">
+          <div
+            className="relative inline-block max-w-full rounded-md border border-border bg-white shadow-sm"
+            style={{ lineHeight: 0 }}
+          >
             <canvas ref={canvasRef} className="block h-auto max-w-full rounded-md" />
+            {pageHighlights.map((h, idx) => (
+              <div
+                key={`${h.page}-${h.l}-${h.t}-${h.r}-${h.b}-${idx}`}
+                ref={idx === 0 ? firstHighlightRef : undefined}
+                aria-hidden="true"
+                className="pointer-events-none absolute rounded-xs bg-amber-400/30 ring-1 ring-amber-500/70 transition-opacity"
+                style={{
+                  left: `${Math.max(0, Math.min(1, h.l)) * 100}%`,
+                  top: `${Math.max(0, Math.min(1, h.t)) * 100}%`,
+                  width: `${Math.max(0.01, Math.min(1, h.r - h.l)) * 100}%`,
+                  height: `${Math.max(0.01, Math.min(1, h.b - h.t)) * 100}%`,
+                }}
+              />
+            ))}
             {rendering && (
               <div className="pointer-events-none absolute right-2 top-2 rounded-full bg-background/85 p-1.5 shadow-sm">
                 <Loader2 className="size-3.5 animate-spin text-muted-foreground" />

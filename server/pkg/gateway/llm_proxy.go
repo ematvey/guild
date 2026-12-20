@@ -19,6 +19,7 @@ import (
 //   - POST /v1/responses         (OpenAI Responses, streaming & non-streaming)
 //   - POST /v1/messages          (Anthropic Messages, streaming & non-streaming)
 //   - POST /v1/embeddings        (OpenAI Embeddings)
+//   - POST /v1/rerank            (OpenAI-compatible / Cohere / Jina / TEI Rerank)
 //
 // It resolves encrypted provider keys inside guild-gateway, translates between OpenAI Chat
 // Completions and Anthropic Messages when caller and upstream protocols differ, enforces
@@ -331,6 +332,16 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 // HandleEmbeddings proxies OpenAI-compatible POST /v1/embeddings requests through
 // the configured upstream provider, enforcing monthly spend limits and recording usage.
 func (p *LLMProxy) HandleEmbeddings(w http.ResponseWriter, r *http.Request, caller *CallerIdentity) {
+	p.handleOpenAIJSONProxy(w, r, caller, "/embeddings")
+}
+
+// HandleRerank proxies POST /v1/rerank requests through the configured upstream
+// provider, enforcing monthly spend limits and recording usage when reported.
+func (p *LLMProxy) HandleRerank(w http.ResponseWriter, r *http.Request, caller *CallerIdentity) {
+	p.handleOpenAIJSONProxy(w, r, caller, "/rerank")
+}
+
+func (p *LLMProxy) handleOpenAIJSONProxy(w http.ResponseWriter, r *http.Request, caller *CallerIdentity, endpointPath string) {
 	requestedRunID := strings.TrimSpace(r.Header.Get("X-Guild-Run-Id"))
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	if err != nil {
@@ -379,7 +390,7 @@ func (p *LLMProxy) HandleEmbeddings(w http.ResponseWriter, r *http.Request, call
 		proto = "openai"
 	}
 	if proto == "anthropic" {
-		writeJSONError(w, http.StatusBadRequest, "unsupported_protocol", fmt.Sprintf("provider %q uses anthropic protocol and does not support /embeddings", route.Provider))
+		writeJSONError(w, http.StatusBadRequest, "unsupported_protocol", fmt.Sprintf("provider %q uses anthropic protocol and does not support %s", route.Provider, endpointPath))
 		return
 	}
 
@@ -396,7 +407,7 @@ func (p *LLMProxy) HandleEmbeddings(w http.ResponseWriter, r *http.Request, call
 		}
 	}
 
-	upstreamURL := normalizeProviderBaseURL(baseURL) + "/embeddings"
+	upstreamURL := normalizeProviderBaseURL(baseURL) + endpointPath
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upstreamURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "upstream_error", err.Error())

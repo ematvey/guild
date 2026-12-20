@@ -32,6 +32,7 @@ import {
   updateOrgLibrarySettings,
   type LibraryCreationPolicy,
   type LibrarySummary,
+  type OCRMode,
   type OrgLibrarySettings,
 } from "../../lib/api/libraries";
 import { formatBytes } from "../../lib/format";
@@ -57,6 +58,18 @@ function isVisionRoute(route: LLMModelRouteRow): boolean {
   return modalities.includes("image") || modalities.includes("vision");
 }
 
+function isRerankRoute(route: LLMModelRouteRow): boolean {
+  const modalities = (route.modalities ?? []).map((m) => m.toLowerCase());
+  if (modalities.includes("rerank") || modalities.includes("reranker")) return true;
+  const hay = `${route.alias} ${route.model} ${route.upstream_model}`.toLowerCase();
+  return hay.includes("rerank");
+}
+
+function normalizeOCRMode(mode: string | undefined): OCRMode {
+  if (mode === "always" || mode === "off") return mode;
+  return "auto";
+}
+
 function routeValue(route: LLMModelRouteRow): string {
   return route.alias || route.model;
 }
@@ -74,6 +87,11 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
   const [embeddingRoute, setEmbeddingRoute] = useState("");
   const [embeddingDims, setEmbeddingDims] = useState("0");
   const [visionRoute, setVisionRoute] = useState("");
+  const [rerankRoute, setRerankRoute] = useState("");
+  const [contextRoute, setContextRoute] = useState("");
+  const [ocrMode, setOcrMode] = useState<OCRMode>("auto");
+  const [minRelevanceScore, setMinRelevanceScore] = useState("0");
+  const [captionEmbeddedImages, setCaptionEmbeddedImages] = useState(false);
   const [creationPolicy, setCreationPolicy] = useState<LibraryCreationPolicy>("admins");
   const [maxFileMb, setMaxFileMb] = useState("50");
   const [quotaGb, setQuotaGb] = useState("0");
@@ -88,6 +106,11 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
     setEmbeddingRoute(st.embedding_model_route || "");
     setEmbeddingDims(String(st.embedding_dimensions || 0));
     setVisionRoute(st.vision_model_route || "");
+    setRerankRoute(st.rerank_model_route || "");
+    setContextRoute(st.context_model_route || "");
+    setOcrMode(normalizeOCRMode(st.ocr_mode));
+    setMinRelevanceScore(st.min_relevance_score > 0 ? String(Math.round(st.min_relevance_score * 1000) / 1000) : "0");
+    setCaptionEmbeddedImages(Boolean(st.caption_embedded_images));
     setCreationPolicy(st.creation_policy === "members" ? "members" : "admins");
     setMaxFileMb(String(Math.max(1, Math.round((st.max_file_size_bytes || 50 * BYTES_PER_MB) / BYTES_PER_MB))));
     setQuotaGb(
@@ -148,7 +171,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
   }, [llmRoutes, providerProtocolByName]);
 
   const sortedVisionRoutes = useMemo(() => {
-    const enabled = llmRoutes.filter((r) => r.enabled && !isEmbeddingRoute(r));
+    const enabled = llmRoutes.filter((r) => r.enabled && !isEmbeddingRoute(r) && !isRerankRoute(r));
     return [...enabled].sort((a, b) => {
       const av = isVisionRoute(a) ? 0 : 1;
       const bv = isVisionRoute(b) ? 0 : 1;
@@ -157,15 +180,34 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
     });
   }, [llmRoutes]);
 
+  const sortedRerankRoutes = useMemo(() => {
+    const enabled = llmRoutes.filter((r) => r.enabled && (isRerankRoute(r) || !isEmbeddingRoute(r)));
+    return [...enabled].sort((a, b) => {
+      const ar = isRerankRoute(a) ? 0 : 1;
+      const br = isRerankRoute(b) ? 0 : 1;
+      if (ar !== br) return ar - br;
+      return routeValue(a).localeCompare(routeValue(b));
+    });
+  }, [llmRoutes]);
+
+  const sortedContextRoutes = useMemo(() => {
+    const enabled = llmRoutes.filter((r) => r.enabled && !isEmbeddingRoute(r) && !isRerankRoute(r));
+    return [...enabled].sort((a, b) => routeValue(a).localeCompare(routeValue(b)));
+  }, [llmRoutes]);
+
   const embeddingRouteKnown =
     embeddingRoute === "" || sortedEmbeddingRoutes.some((r) => routeValue(r) === embeddingRoute);
   const visionRouteKnown = visionRoute === "" || sortedVisionRoutes.some((r) => routeValue(r) === visionRoute);
+  const rerankRouteKnown = rerankRoute === "" || sortedRerankRoutes.some((r) => routeValue(r) === rerankRoute);
+  const contextRouteKnown = contextRoute === "" || sortedContextRoutes.some((r) => routeValue(r) === contextRoute);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const dimsNum = Math.max(0, Number.parseInt(embeddingDims.trim() || "0", 10) || 0);
     const maxMbNum = Math.max(1, Math.min(512, Number.parseFloat(maxFileMb.trim() || "50") || 50));
     const quotaGbNum = Math.max(0, Number.parseFloat(quotaGb.trim() || "0") || 0);
+    const rawMinScore = Number.parseFloat(minRelevanceScore.trim() || "0");
+    const clampedMinScore = Number.isFinite(rawMinScore) ? Math.max(0, Math.min(1, rawMinScore)) : 0;
 
     setSaving(true);
     try {
@@ -173,6 +215,11 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
         embedding_model_route: embeddingRoute,
         embedding_dimensions: dimsNum,
         vision_model_route: visionRoute,
+        rerank_model_route: rerankRoute,
+        context_model_route: contextRoute,
+        min_relevance_score: clampedMinScore,
+        ocr_mode: ocrMode,
+        caption_embedded_images: captionEmbeddedImages,
         creation_policy: creationPolicy,
         max_file_size_bytes: Math.round(maxMbNum * BYTES_PER_MB),
         storage_quota_bytes: Math.round(quotaGbNum * BYTES_PER_GB),
@@ -249,7 +296,8 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
             <div>
               <h2 className="text-base font-semibold text-foreground">RAG & Indexing Configuration</h2>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Select model routes from the LLM Gateway for vector embeddings and optional image captioning.
+                Select model routes from the LLM Gateway for vector embeddings, reranking, contextual retrieval, vision
+                captioning, and PDF OCR behavior.
               </p>
             </div>
             <Button
@@ -372,6 +420,112 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                 </Field>
 
                 <Field
+                  label="Reranker Model Route"
+                  hint="Cross-encoder (/v1/rerank) or LLM route for reranking hybrid search candidates."
+                >
+                  <Select
+                    value={rerankRoute || NONE_ROUTE}
+                    onValueChange={(val) => setRerankRoute(val === NONE_ROUTE ? "" : val)}
+                    disabled={saving}
+                  >
+                    <SelectTrigger className="w-full text-sm">
+                      <SelectValue placeholder="None (RRF only)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE_ROUTE} className="text-sm">
+                        None (RRF only)
+                      </SelectItem>
+                      {!rerankRouteKnown && rerankRoute && (
+                        <SelectItem value={rerankRoute} className="text-sm">
+                          {rerankRoute} (configured)
+                        </SelectItem>
+                      )}
+                      {sortedRerankRoutes.map((route) => {
+                        const val = routeValue(route);
+                        const tagged = isRerankRoute(route);
+                        return (
+                          <SelectItem key={val} value={val} className="text-sm">
+                            <span className="flex items-center gap-2">
+                              <span>{val}</span>
+                              {tagged && (
+                                <Badge variant="secondary" className="text-3xs">
+                                  rerank
+                                </Badge>
+                              )}
+                            </span>
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </Field>
+
+                <Field
+                  label="Contextual Retrieval Route"
+                  hint="Optional fast LLM route for 1-sentence chunk context summaries during indexing."
+                >
+                  <Select
+                    value={contextRoute || NONE_ROUTE}
+                    onValueChange={(val) => setContextRoute(val === NONE_ROUTE ? "" : val)}
+                    disabled={saving}
+                  >
+                    <SelectTrigger className="w-full text-sm">
+                      <SelectValue placeholder="Structural headers only (fast)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE_ROUTE} className="text-sm">
+                        Structural headers only (fast)
+                      </SelectItem>
+                      {!contextRouteKnown && contextRoute && (
+                        <SelectItem value={contextRoute} className="text-sm">
+                          {contextRoute} (configured)
+                        </SelectItem>
+                      )}
+                      {sortedContextRoutes.map((route) => {
+                        const val = routeValue(route);
+                        return (
+                          <SelectItem key={val} value={val} className="text-sm">
+                            {val}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </Field>
+
+                <Field label="PDF OCR Mode" hint="Controls optical character recognition during PDF text extraction.">
+                  <Select value={ocrMode} onValueChange={(val) => setOcrMode(normalizeOCRMode(val))} disabled={saving}>
+                    <SelectTrigger className="w-full text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto" className="text-sm">
+                        Auto (fast digital PDFs, OCR scanned)
+                      </SelectItem>
+                      <SelectItem value="always" className="text-sm">
+                        Always run OCR
+                      </SelectItem>
+                      <SelectItem value="off" className="text-sm">
+                        Off (embedded text only)
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+
+                <Field label="Minimum Relevance Score" hint="0 = no cutoff; try 0.2 when reranking">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1}
+                    step="0.05"
+                    value={minRelevanceScore}
+                    disabled={saving}
+                    onChange={(e) => setMinRelevanceScore(e.target.value)}
+                    className="text-sm"
+                  />
+                </Field>
+
+                <Field
                   label="Who can create libraries"
                   hint="Controls whether only organization admins or all members can create new libraries."
                 >
@@ -417,6 +571,26 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                     className="text-sm"
                   />
                 </Field>
+
+                <div className="sm:col-span-2">
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 text-sm transition-colors hover:bg-muted/35">
+                    <input
+                      type="checkbox"
+                      checked={captionEmbeddedImages}
+                      disabled={saving}
+                      onChange={(e) => setCaptionEmbeddedImages(e.target.checked)}
+                      className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
+                    />
+                    <span className="min-w-0 space-y-0.5">
+                      <span className="block text-sm font-medium leading-snug text-foreground">
+                        Caption Embedded Figures
+                      </span>
+                      <span className="block text-xs text-muted-foreground">
+                        Describes charts &amp; diagrams inside PDFs/Office docs using Vision Model Route
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </div>
 
               {/* Live Re-index Progress Bar */}

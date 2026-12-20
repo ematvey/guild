@@ -2244,12 +2244,19 @@ func effectiveAdminAuthProviders(ctx context.Context, authStore *auth.Store, cfg
 	return append(dbProviders, envProvider), nil
 }
 
-// gatewayEmbedderAdapter bridges gateway.Client embedding and vision-caption calls into libraries.
+// gatewayEmbedderAdapter bridges gateway.Client embedding, reranking, text completion,
+// and vision-caption calls into libraries.
 type gatewayEmbedderAdapter struct {
 	client    *gateway.Client
 	authStore *auth.Store
 	pool      *pgxpool.Pool
 }
+
+var (
+	_ libraries.Embedder      = (*gatewayEmbedderAdapter)(nil)
+	_ libraries.Reranker      = (*gatewayEmbedderAdapter)(nil)
+	_ libraries.TextCompleter = (*gatewayEmbedderAdapter)(nil)
+)
 
 func (a *gatewayEmbedderAdapter) callerFor(ctx context.Context, orgID, userID string) gateway.CallerIdentity {
 	caller := gateway.CallerIdentity{
@@ -2283,6 +2290,36 @@ func (a *gatewayEmbedderAdapter) Embed(ctx context.Context, orgID, userID, model
 		return nil, err
 	}
 	return resp.Embeddings, nil
+}
+
+func (a *gatewayEmbedderAdapter) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]libraries.RerankResult, error) {
+	if a == nil || a.client == nil {
+		return nil, errors.New("guild-gateway client is not configured")
+	}
+	results, err := a.client.Rerank(ctx, a.callerFor(ctx, orgID, userID), gateway.RerankRequest{
+		Model:     model,
+		Query:     query,
+		Documents: documents,
+		TopN:      topN,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]libraries.RerankResult, len(results))
+	for i, r := range results {
+		out[i] = libraries.RerankResult{
+			Index:          r.Index,
+			RelevanceScore: r.RelevanceScore,
+		}
+	}
+	return out, nil
+}
+
+func (a *gatewayEmbedderAdapter) CompleteText(ctx context.Context, orgID, userID, model, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if a == nil || a.client == nil {
+		return "", errors.New("guild-gateway client is not configured")
+	}
+	return a.client.CompleteText(ctx, a.callerFor(ctx, orgID, userID), model, systemPrompt, userPrompt, maxTokens)
 }
 
 func (a *gatewayEmbedderAdapter) CaptionImage(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error) {

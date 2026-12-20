@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"guild.dev/server/pkg/libraries"
 )
@@ -41,7 +42,7 @@ func libraryToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "library_search",
-			Description: "Search documents across accessible organization Libraries using hybrid full-text and semantic vector search. Returns ranked excerpts with document metadata and guild-doc:// citation links.",
+			Description: "Search documents across accessible organization Libraries using hybrid full-text, semantic vector, and reranked retrieval. Returns ranked excerpts with deduplicated parent-section context, document metadata, page numbers, and guild-doc:// citation links.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"query"},
@@ -125,20 +126,43 @@ func (h *Handler) callLibraryList(ctx context.Context, actor *ActorIdentity) map
 	return toolJSON(map[string]any{"libraries": items})
 }
 
+const maxSearchParentContentChars = 4000
+
 type librarySearchHitOut struct {
-	DocumentID       string  `json:"document_id"`
-	LibraryID        string  `json:"library_id"`
-	LibraryName      string  `json:"library_name"`
-	Title            string  `json:"title"`
-	Filename         string  `json:"filename"`
-	HeadingPath      string  `json:"heading_path"`
-	PageNumber       *int    `json:"page_number"`
-	ChunkIndex       int     `json:"chunk_index"`
-	Snippet          string  `json:"snippet"`
-	Content          string  `json:"content"`
-	Score            float64 `json:"score"`
-	MatchMode        string  `json:"match_mode"`
-	CitationMarkdown string  `json:"citation_markdown"`
+	DocumentID       string                `json:"document_id"`
+	LibraryID        string                `json:"library_id"`
+	LibraryName      string                `json:"library_name"`
+	Title            string                `json:"title"`
+	Filename         string                `json:"filename"`
+	HeadingPath      string                `json:"heading_path"`
+	PageNumber       *int                  `json:"page_number"`
+	ChunkIndex       int                   `json:"chunk_index"`
+	ParentIndex      *int                  `json:"parent_index,omitempty"`
+	ParentContent    string                `json:"parent_content,omitempty"`
+	ContextPrefix    string                `json:"context_prefix,omitempty"`
+	BBoxes           []libraries.ChunkBBox `json:"bboxes,omitempty"`
+	Snippet          string                `json:"snippet"`
+	Content          string                `json:"content"`
+	Score            float64               `json:"score"`
+	RerankScore      *float64              `json:"rerank_score,omitempty"`
+	MatchMode        string                `json:"match_mode"`
+	CitationMarkdown string                `json:"citation_markdown"`
+}
+
+func trimParentContent(s string, maxChars int) string {
+	s = strings.TrimSpace(s)
+	if maxChars <= 0 || len(s) <= maxChars {
+		return s
+	}
+	limit := maxChars - len("…")
+	if limit <= 0 {
+		return ""
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(s[:cut]) + "…"
 }
 
 func (h *Handler) callLibrarySearch(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
@@ -176,9 +200,14 @@ func (h *Handler) callLibrarySearch(ctx context.Context, actor *ActorIdentity, a
 	if err != nil {
 		return toolError(err.Error())
 	}
+	type parentKey struct {
+		docID       string
+		parentIndex int
+	}
+	seenParents := make(map[parentKey]bool, len(resp.Hits))
 	hits := make([]librarySearchHitOut, 0, len(resp.Hits))
 	for _, hit := range resp.Hits {
-		hits = append(hits, librarySearchHitOut{
+		out := librarySearchHitOut{
 			DocumentID:       hit.DocumentID,
 			LibraryID:        hit.LibraryID,
 			LibraryName:      hit.LibraryName,
@@ -187,12 +216,29 @@ func (h *Handler) callLibrarySearch(ctx context.Context, actor *ActorIdentity, a
 			HeadingPath:      hit.HeadingPath,
 			PageNumber:       hit.PageNumber,
 			ChunkIndex:       hit.ChunkIndex,
+			ContextPrefix:    strings.TrimSpace(hit.ContextPrefix),
 			Snippet:          hit.Snippet,
 			Content:          hit.Content,
 			Score:            hit.Score,
+			RerankScore:      hit.RerankScore,
 			MatchMode:        hit.MatchMode,
 			CitationMarkdown: formatDocumentCitation(hit.Title, hit.DocumentID, hit.ChunkIndex, hit.PageNumber),
-		})
+		}
+		if len(hit.BBoxes) > 0 {
+			out.BBoxes = hit.BBoxes
+		}
+		if hit.ParentIndex >= 0 {
+			pi := hit.ParentIndex
+			out.ParentIndex = &pi
+			if strings.TrimSpace(hit.ParentContent) != "" {
+				pk := parentKey{docID: hit.DocumentID, parentIndex: hit.ParentIndex}
+				if !seenParents[pk] {
+					seenParents[pk] = true
+					out.ParentContent = trimParentContent(hit.ParentContent, maxSearchParentContentChars)
+				}
+			}
+		}
+		hits = append(hits, out)
 	}
 	return toolJSON(map[string]any{
 		"query": resp.Query,

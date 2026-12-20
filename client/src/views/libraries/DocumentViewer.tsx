@@ -21,6 +21,7 @@ import {
   FileText,
   History,
   Image as ImageIcon,
+  Layers,
   Link2,
   Loader2,
   Pencil,
@@ -58,6 +59,7 @@ import {
   fetchLibraryOriginalBlob,
   getLibraryDocument,
   getLibraryDocumentMarkdown,
+  listLibraryDocumentChunks,
   reindexLibraryDocument,
   replaceLibraryDocument,
   restoreLibraryDocumentVersion,
@@ -70,6 +72,7 @@ import {
 import { formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { ChunksInspector } from "./ChunksInspector";
 import {
   classifyDocument,
   fileExtBadgeLabel,
@@ -82,6 +85,7 @@ import { librariesRoutePath, type LibrariesRoute } from "./libraries-route";
 import { useLibraryEventVersion } from "./libraries-store";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { PdfViewer } from "./PdfViewer";
+import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 
 export interface DocumentViewerProps {
   libraryId: string;
@@ -155,12 +159,22 @@ function StatusPill({
   );
 }
 
-function CitedChunkBanner({ chunk, onClear }: { chunk: LibraryChunk; onClear: () => void }) {
+function CitedChunkBanner({
+  chunk,
+  onClear,
+  onHighlightOnPdf,
+}: {
+  chunk: LibraryChunk;
+  onClear: () => void;
+  onHighlightOnPdf?: () => void;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     ref.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [chunk.id, chunk.chunk_index]);
+
+  const targetPage = chunk.page_number ?? chunk.bboxes?.[0]?.page ?? null;
 
   return (
     <div ref={ref} className="mb-6 rounded-xl border border-primary/30 bg-primary/5 p-4 shadow-xs">
@@ -169,20 +183,34 @@ function CitedChunkBanner({ chunk, onClear }: { chunk: LibraryChunk; onClear: ()
           <Bookmark className="size-3.5 text-primary" />
           <span>Cited passage · Chunk #{chunk.chunk_index}</span>
           {chunk.heading_path && <span className="text-muted-foreground">· {chunk.heading_path}</span>}
-          {chunk.page_number !== null && (
+          {targetPage !== null && (
             <Badge variant="secondary" className="text-2xs">
-              Page {chunk.page_number}
+              Page {targetPage}
             </Badge>
           )}
         </div>
-        <button
-          type="button"
-          onClick={onClear}
-          aria-label="Clear highlight"
-          className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-10"
-        >
-          <X className="size-3.5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onHighlightOnPdf && targetPage !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={onHighlightOnPdf}
+            >
+              <FileText className="size-3.5" />
+              Highlight on PDF
+            </Button>
+          )}
+          <button
+            type="button"
+            onClick={onClear}
+            aria-label="Clear highlight"
+            className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-10"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
       </div>
       <div
         className={`min-w-0 space-y-2 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
@@ -216,9 +244,14 @@ export function DocumentViewer({
   const [error, setError] = useState<string | null>(null);
 
   // Content view toggles
-  const [pdfTab, setPdfTab] = useState<"pdf" | "markdown">("pdf");
-  const [imageTab, setImageTab] = useState<"image" | "text">("image");
-  const [tableTab, setTableTab] = useState<"table" | "raw">("table");
+  const [pdfTab, setPdfTab] = useState<"pdf" | "markdown" | "chunks">("pdf");
+  const [imageTab, setImageTab] = useState<"image" | "text" | "chunks">("image");
+  const [tableTab, setTableTab] = useState<"table" | "raw" | "chunks">("table");
+  const [docTab, setDocTab] = useState<"document" | "chunks">("document");
+
+  // Highlight / deep-cited chunk state
+  const [fetchedCitedChunk, setFetchedCitedChunk] = useState<LibraryChunk | null>(null);
+  const [activeHighlightChunk, setActiveHighlightChunk] = useState<LibraryChunk | null>(null);
 
   // Binary / raw content state
   const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
@@ -260,6 +293,12 @@ export function DocumentViewer({
     setRawText(null);
     setVersionMarkdown(null);
     setEditingTitle(false);
+    setPdfTab("pdf");
+    setImageTab("image");
+    setTableTab("table");
+    setDocTab("document");
+    setFetchedCitedChunk(null);
+    setActiveHighlightChunk(null);
     void fetchDetail();
   }, [fetchDetail]);
 
@@ -372,18 +411,58 @@ export function DocumentViewer({
     };
   }, [doc?.id, doc?.current_version_num, kind, versionParam]);
 
-  // Auto-switch PDF tab to Extracted Markdown if a chunk is cited without a page number.
-  useEffect(() => {
-    if (kind === "pdf") {
-      if (page && page >= 1) setPdfTab("pdf");
-      else if (chunk !== undefined && chunk !== null) setPdfTab("markdown");
-    }
-  }, [kind, chunk, page]);
-
-  const citedChunk = useMemo(() => {
+  const previewCitedChunk = useMemo(() => {
     if (chunk === undefined || chunk === null || !detail) return null;
     return detail.chunks_preview.find((c) => c.chunk_index === chunk) ?? null;
   }, [chunk, detail]);
+
+  // If a citation references a chunk outside chunks_preview, fetch that chunk lazily.
+  useEffect(() => {
+    if (chunk === undefined || chunk === null || !detail || previewCitedChunk) {
+      setFetchedCitedChunk(null);
+      return;
+    }
+    let dead = false;
+    listLibraryDocumentChunks(libraryId, docId, { offset: chunk, limit: 1 })
+      .then((res) => {
+        if (dead) return;
+        const match = res.chunks.find((c) => c.chunk_index === chunk) ?? res.chunks[0] ?? null;
+        setFetchedCitedChunk(match);
+      })
+      .catch(() => {
+        if (!dead) setFetchedCitedChunk(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [chunk, detail, previewCitedChunk, libraryId, docId]);
+
+  const citedChunk = previewCitedChunk ?? fetchedCitedChunk;
+
+  // Keep activeHighlightChunk synced with URL-cited chunk when present.
+  useEffect(() => {
+    if (citedChunk) {
+      setActiveHighlightChunk(citedChunk);
+    } else if (chunk === undefined || chunk === null) {
+      setActiveHighlightChunk(null);
+    }
+  }, [citedChunk, chunk]);
+
+  // Auto-switch PDF tab to Original PDF when jumping to a page or bbox-backed chunk,
+  // or Extracted Markdown if a chunk is cited without a page/bbox.
+  useEffect(() => {
+    if (kind !== "pdf") return;
+    const hasHighlightPage = Boolean(
+      (page && page >= 1) ||
+        (citedChunk?.page_number !== null && citedChunk?.page_number !== undefined) ||
+        (citedChunk?.bboxes && citedChunk.bboxes.length > 0),
+    );
+    if (hasHighlightPage) {
+      setPdfTab("pdf");
+    } else if (chunk !== undefined && chunk !== null) {
+      setPdfTab("markdown");
+    }
+  }, [kind, chunk, page, citedChunk]);
 
   const displayMarkdown = versionMarkdown ?? detail?.markdown_content ?? "";
 
@@ -578,8 +657,18 @@ export function DocumentViewer({
   }
 
   const clearCitation = () => {
+    setActiveHighlightChunk(null);
     onNavigate({ libraryId, docId: doc.id, versionId: versionId ?? undefined }, { replace: true });
   };
+
+  const handleHighlightPdfChunk = (targetChunk: LibraryChunk) => {
+    setActiveHighlightChunk(targetChunk);
+    setPdfTab("pdf");
+  };
+
+  const activePdfPage = activeHighlightChunk?.page_number ?? activeHighlightChunk?.bboxes?.[0]?.page ?? page;
+  const showNonPdfChunksTab = doc.chunk_count > 0;
+  const chunksVersionKey = `${doc.current_version_num}-${doc.chunk_count}-${doc.updated_at}`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -869,7 +958,7 @@ export function DocumentViewer({
       {kind === "pdf" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
-            <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+            <div className="inline-flex flex-wrap items-center rounded-md border border-border bg-background p-0.5">
               <button
                 type="button"
                 onClick={() => setPdfTab("pdf")}
@@ -890,10 +979,34 @@ export function DocumentViewer({
                 <FileCode2 className="size-3.5" />
                 Extracted Markdown
               </button>
+              <button
+                type="button"
+                onClick={() => setPdfTab("chunks")}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  pdfTab === "chunks" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Layers className="size-3.5" />
+                Chunks ({doc.chunk_count})
+              </button>
             </div>
-            {page && page >= 1 && pdfTab === "pdf" && (
+            {pdfTab === "pdf" && activeHighlightChunk ? (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span>
+                  Highlighting chunk #{activeHighlightChunk.chunk_index}
+                  {activePdfPage ? ` · Page ${activePdfPage}` : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveHighlightChunk(null)}
+                  className="rounded px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : page && page >= 1 && pdfTab === "pdf" ? (
               <span className="text-xs text-muted-foreground">Jumped to cited page {page}</span>
-            )}
+            ) : null}
           </div>
 
           {pdfTab === "pdf" ? (
@@ -903,20 +1016,35 @@ export function DocumentViewer({
                 Loading PDF…
               </div>
             ) : (
-              <PdfViewer data={pdfBytes} initialPage={page} filename={doc.filename} />
+              <PdfViewer
+                data={pdfBytes}
+                initialPage={activePdfPage}
+                highlights={activeHighlightChunk?.bboxes}
+                filename={doc.filename}
+              />
             )
+          ) : pdfTab === "chunks" ? (
+            <ChunksInspector
+              libraryId={libraryId}
+              docId={doc.id}
+              versionKey={chunksVersionKey}
+              totalHint={doc.chunk_count}
+              isPdf
+              activeChunkIndex={activeHighlightChunk?.chunk_index ?? chunk}
+              onHighlightPdfChunk={handleHighlightPdfChunk}
+            />
           ) : (
             <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
               <div className="mx-auto min-w-0 max-w-3xl">
-                {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
+                {citedChunk && (
+                  <CitedChunkBanner
+                    chunk={citedChunk}
+                    onClear={clearCitation}
+                    onHighlightOnPdf={() => handleHighlightPdfChunk(citedChunk)}
+                  />
+                )}
                 {displayMarkdown ? (
-                  <article
-                    className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-                  >
-                    <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                      {displayMarkdown}
-                    </Markdown>
-                  </article>
+                  <ProgressiveMarkdown content={displayMarkdown} />
                 ) : (
                   <p className="text-sm text-muted-foreground">
                     {isIndexingStatus(doc.status)
@@ -931,7 +1059,7 @@ export function DocumentViewer({
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
-            <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+            <div className="inline-flex flex-wrap items-center rounded-md border border-border bg-background p-0.5">
               <button
                 type="button"
                 onClick={() => setImageTab("image")}
@@ -952,50 +1080,69 @@ export function DocumentViewer({
                 <FileText className="size-3.5" />
                 Extracted Text
               </button>
+              {showNonPdfChunksTab && (
+                <button
+                  type="button"
+                  onClick={() => setImageTab("chunks")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    imageTab === "chunks"
+                      ? "bg-secondary text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Layers className="size-3.5" />
+                  Chunks ({doc.chunk_count})
+                </button>
+              )}
             </div>
           </div>
 
-          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
-            {imageTab === "image" ? (
-              <div className="flex min-h-full flex-col items-center justify-center">
-                {imageUrl ? (
-                  <img
-                    src={imageUrl}
-                    alt={doc.title}
-                    className="max-h-[75vh] max-w-full rounded-lg border border-border bg-muted/20 object-contain shadow-xs"
-                  />
-                ) : (
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" />
-                    Loading image…
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="mx-auto min-w-0 max-w-3xl">
-                {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-                {displayMarkdown ? (
-                  <article
-                    className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-                  >
-                    <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                      {displayMarkdown}
-                    </Markdown>
-                  </article>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    No extracted description available. Configure a Vision model in Control Center → Libraries to
-                    caption images automatically.
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
+          {imageTab === "chunks" && showNonPdfChunksTab ? (
+            <ChunksInspector
+              libraryId={libraryId}
+              docId={doc.id}
+              versionKey={chunksVersionKey}
+              totalHint={doc.chunk_count}
+              isPdf={false}
+              activeChunkIndex={chunk}
+            />
+          ) : (
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
+              {imageTab === "image" ? (
+                <div className="flex min-h-full flex-col items-center justify-center">
+                  {imageUrl ? (
+                    <img
+                      src={imageUrl}
+                      alt={doc.title}
+                      className="max-h-[75vh] max-w-full rounded-lg border border-border bg-muted/20 object-contain shadow-xs"
+                    />
+                  ) : (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="size-4 animate-spin" />
+                      Loading image…
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mx-auto min-w-0 max-w-3xl">
+                  {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
+                  {displayMarkdown ? (
+                    <ProgressiveMarkdown content={displayMarkdown} />
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No extracted description available. Configure a Vision model in Control Center → Libraries to
+                      caption images automatically.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : kind === "tabular" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
-            <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+            <div className="inline-flex flex-wrap items-center rounded-md border border-border bg-background p-0.5">
               <button
                 type="button"
                 onClick={() => setTableTab("table")}
@@ -1016,184 +1163,242 @@ export function DocumentViewer({
                 <FileCode2 className="size-3.5" />
                 Raw
               </button>
+              {showNonPdfChunksTab && (
+                <button
+                  type="button"
+                  onClick={() => setTableTab("chunks")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    tableTab === "chunks"
+                      ? "bg-secondary text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Layers className="size-3.5" />
+                  Chunks ({doc.chunk_count})
+                </button>
+              )}
             </div>
-            {parsedTable?.truncated && <span className="text-xs text-muted-foreground">Showing first 500 rows</span>}
+            {tableTab === "table" && parsedTable?.truncated && (
+              <span className="text-xs text-muted-foreground">Showing first 500 rows</span>
+            )}
           </div>
 
-          <div data-scrollable className="min-h-0 flex-1 overflow-auto p-3 sm:p-6">
-            {citedChunk && (
-              <div className="mx-auto max-w-4xl">
-                <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />
-              </div>
-            )}
-            {tableTab === "table" && parsedTable && parsedTable.rows.length > 0 ? (
-              <div className="overflow-x-auto rounded-lg border border-border bg-card">
-                <table className="w-full border-collapse text-2xs">
-                  <thead>
-                    <tr className="border-b border-border bg-muted/40">
-                      {parsedTable.rows[0].map((cell, i) => (
-                        <th key={i} className="whitespace-nowrap px-3 py-2 text-left font-semibold text-foreground">
-                          {cell}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border">
-                    {parsedTable.rows.slice(1).map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-muted/20">
-                        {row.map((cell, cIdx) => (
-                          <td key={cIdx} className="px-3 py-1.5 align-top text-foreground">
+          {tableTab === "chunks" && showNonPdfChunksTab ? (
+            <ChunksInspector
+              libraryId={libraryId}
+              docId={doc.id}
+              versionKey={chunksVersionKey}
+              totalHint={doc.chunk_count}
+              isPdf={false}
+              activeChunkIndex={chunk}
+            />
+          ) : (
+            <div data-scrollable className="min-h-0 flex-1 overflow-auto p-3 sm:p-6">
+              {citedChunk && (
+                <div className="mx-auto max-w-4xl">
+                  <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />
+                </div>
+              )}
+              {tableTab === "table" && parsedTable && parsedTable.rows.length > 0 ? (
+                <div className="overflow-x-auto rounded-lg border border-border bg-card">
+                  <table className="w-full border-collapse text-2xs">
+                    <thead>
+                      <tr className="border-b border-border bg-muted/40">
+                        {parsedTable.rows[0].map((cell, i) => (
+                          <th key={i} className="whitespace-nowrap px-3 py-2 text-left font-semibold text-foreground">
                             {cell}
-                          </td>
+                          </th>
                         ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : rawText !== null ? (
-              <pre className="overflow-x-auto rounded-lg border border-border bg-muted/30 p-4 font-mono text-sm leading-relaxed text-foreground">
-                {rawText}
-              </pre>
-            ) : (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
-                Loading file…
-              </div>
-            )}
-          </div>
-        </div>
-      ) : kind === "code" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-auto px-3 py-4 sm:px-6 sm:py-6">
-          <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-            {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
-              <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2">
-                <span className="truncate font-mono text-xs text-muted-foreground">{doc.filename}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 shrink-0 gap-1.5 text-xs"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
-                      setCopiedCode(true);
-                      setTimeout(() => setCopiedCode(false), 1600);
-                    });
-                  }}
-                >
-                  {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
-                  {copiedCode ? "Copied" : "Copy"}
-                </Button>
-              </div>
-              <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">
-                {rawText ?? displayMarkdown}
-              </pre>
-            </div>
-          </div>
-        </div>
-      ) : kind === "office" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-6">
-          <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-            {/* Sleek Original File Info Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/25 px-4 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background">
-                  <FileText className="size-4 text-muted-foreground" />
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {parsedTable.rows.slice(1).map((row, rIdx) => (
+                        <tr key={rIdx} className="hover:bg-muted/20">
+                          {row.map((cell, cIdx) => (
+                            <td key={cIdx} className="px-3 py-1.5 align-top text-foreground">
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-foreground">
-                    {activeVersion?.filename ?? doc.filename}
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    v{activeVersion?.version_num ?? doc.current_version_num} ·{" "}
-                    {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)} · Converted preview
-                  </div>
+              ) : rawText !== null ? (
+                <pre className="overflow-x-auto rounded-lg border border-border bg-muted/30 p-4 font-mono text-sm leading-relaxed text-foreground">
+                  {rawText}
+                </pre>
+              ) : (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin" />
+                  Loading file…
                 </div>
-              </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="text-sm"
-                  onClick={() =>
-                    void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
-                  }
-                >
-                  <Download className="size-3.5" />
-                  Download original
-                </Button>
-                {detail.can_edit && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="text-sm"
-                    disabled={replacing}
-                    onClick={() => replaceInputRef.current?.click()}
-                  >
-                    <Upload className="size-3.5" />
-                    Replace file
-                  </Button>
-                )}
-              </div>
+              )}
             </div>
-
-            {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-
-            {displayMarkdown ? (
-              <article
-                className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-              >
-                <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                  {displayMarkdown}
-                </Markdown>
-              </article>
-            ) : (
-              <div className="rounded-xl border border-dashed border-border p-8 text-center">
-                <p className="text-sm text-muted-foreground">
-                  {isIndexingStatus(doc.status)
-                    ? "Converting document to searchable Markdown…"
-                    : doc.status === "failed"
-                      ? doc.status_message || "Conversion failed. You can still download the original file above."
-                      : "Preview unavailable. Download the original file to view it locally."}
-                </p>
-              </div>
-            )}
-          </div>
+          )}
         </div>
       ) : (
-        /* Markdown reading view */
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
-          <div className="mx-auto min-w-0 max-w-3xl">
-            {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-            {displayMarkdown.trim() === "" ? (
-              <div className="rounded-xl border border-dashed border-border p-8 text-center">
-                <p className="text-sm text-muted-foreground">This Markdown document is empty.</p>
-                {detail.can_edit && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="mt-3 text-sm"
-                    onClick={() => onNavigate({ libraryId, docId: doc.id, mode: "edit" })}
-                  >
-                    <Pencil className="size-3.5" />
-                    Start writing
-                  </Button>
+        /* Code, Office, and Markdown views with sleek Document | Chunks switcher */
+        <div className="flex min-h-0 flex-1 flex-col">
+          {showNonPdfChunksTab && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-2 sm:px-6">
+              <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setDocTab("document")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    docTab === "document"
+                      ? "bg-secondary text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <FileText className="size-3.5" />
+                  Document
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocTab("chunks")}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    docTab === "chunks" ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Layers className="size-3.5" />
+                  Chunks ({doc.chunk_count})
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showNonPdfChunksTab && docTab === "chunks" ? (
+            <ChunksInspector
+              libraryId={libraryId}
+              docId={doc.id}
+              versionKey={chunksVersionKey}
+              totalHint={doc.chunk_count}
+              isPdf={false}
+              activeChunkIndex={chunk}
+            />
+          ) : kind === "code" ? (
+            <div data-scrollable className="min-h-0 flex-1 overflow-auto px-3 py-4 sm:px-6 sm:py-6">
+              <div className="mx-auto min-w-0 max-w-4xl space-y-4">
+                {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
+                <div className="overflow-hidden rounded-xl border border-border bg-card">
+                  <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2">
+                    <span className="truncate font-mono text-xs text-muted-foreground">{doc.filename}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 shrink-0 gap-1.5 text-xs"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
+                          setCopiedCode(true);
+                          setTimeout(() => setCopiedCode(false), 1600);
+                        });
+                      }}
+                    >
+                      {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                      {copiedCode ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
+                  <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">
+                    {rawText ?? displayMarkdown}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          ) : kind === "office" ? (
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-6">
+              <div className="mx-auto min-w-0 max-w-3xl space-y-6">
+                {/* Sleek Original File Info Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/25 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background">
+                      <FileText className="size-4 text-muted-foreground" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-foreground">
+                        {activeVersion?.filename ?? doc.filename}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        v{activeVersion?.version_num ?? doc.current_version_num} ·{" "}
+                        {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)} · Converted preview
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="text-sm"
+                      onClick={() =>
+                        void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                      }
+                    >
+                      <Download className="size-3.5" />
+                      Download original
+                    </Button>
+                    {detail.can_edit && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="text-sm"
+                        disabled={replacing}
+                        onClick={() => replaceInputRef.current?.click()}
+                      >
+                        <Upload className="size-3.5" />
+                        Replace file
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
+
+                {displayMarkdown ? (
+                  <ProgressiveMarkdown content={displayMarkdown} />
+                ) : (
+                  <div className="rounded-xl border border-dashed border-border p-8 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      {isIndexingStatus(doc.status)
+                        ? "Converting document to searchable Markdown…"
+                        : doc.status === "failed"
+                          ? doc.status_message || "Conversion failed. You can still download the original file above."
+                          : "Preview unavailable. Download the original file to view it locally."}
+                    </p>
+                  </div>
                 )}
               </div>
-            ) : (
-              <article
-                className={`min-w-0 space-y-3 break-words text-base leading-[1.75] text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-              >
-                <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                  {displayMarkdown}
-                </Markdown>
-              </article>
-            )}
-          </div>
+            </div>
+          ) : (
+            /* Markdown reading view */
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8">
+              <div className="mx-auto min-w-0 max-w-3xl">
+                {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
+                {displayMarkdown.trim() === "" ? (
+                  <div className="rounded-xl border border-dashed border-border p-8 text-center">
+                    <p className="text-sm text-muted-foreground">This Markdown document is empty.</p>
+                    {detail.can_edit && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="mt-3 text-sm"
+                        onClick={() => onNavigate({ libraryId, docId: doc.id, mode: "edit" })}
+                      >
+                        <Pencil className="size-3.5" />
+                        Start writing
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <ProgressiveMarkdown content={displayMarkdown} />
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

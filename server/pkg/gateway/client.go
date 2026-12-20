@@ -492,3 +492,163 @@ func (c *Client) CaptionImage(ctx context.Context, caller CallerIdentity, route,
 	}
 	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 }
+
+// RerankRequest is the request payload for Client.Rerank (POST /v1/rerank).
+type RerankRequest struct {
+	Model     string   `json:"model"`
+	Query     string   `json:"query"`
+	Documents []string `json:"documents"`
+	TopN      int      `json:"top_n,omitempty"`
+}
+
+// RerankResult holds one reranked document index and relevance score from POST /v1/rerank.
+type RerankResult struct {
+	Index          int     `json:"index"`
+	RelevanceScore float64 `json:"relevance_score"`
+}
+
+// Rerank calls POST /v1/rerank on guild-gateway and returns scored results ordered by
+// relevance score descending. Both "relevance_score" and "score" response fields are accepted.
+func (c *Client) Rerank(ctx context.Context, caller CallerIdentity, req RerankRequest) ([]RerankResult, error) {
+	if c == nil {
+		return nil, fmt.Errorf("guild-gateway client is not configured")
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/rerank", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	StampCallerHeaders(httpReq.Header, c.internalKey, caller)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("guild-gateway /v1/rerank returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed struct {
+		Results []struct {
+			Index          int      `json:"index"`
+			RelevanceScore *float64 `json:"relevance_score"`
+			Score          *float64 `json:"score"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("decode /v1/rerank response: %w", err)
+	}
+
+	out := make([]RerankResult, 0, len(parsed.Results))
+	for _, item := range parsed.Results {
+		score := 0.0
+		if item.RelevanceScore != nil {
+			score = *item.RelevanceScore
+		} else if item.Score != nil {
+			score = *item.Score
+		}
+		out = append(out, RerankResult{
+			Index:          item.Index,
+			RelevanceScore: score,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].RelevanceScore > out[j].RelevanceScore
+	})
+	return out, nil
+}
+
+// CompleteText calls POST /v1/chat/completions on guild-gateway with deterministic
+// settings (temperature 0, stream false) and returns the trimmed assistant text.
+func (c *Client) CompleteText(ctx context.Context, caller CallerIdentity, model, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if c == nil {
+		return "", fmt.Errorf("guild-gateway client is not configured")
+	}
+	messages := make([]map[string]any, 0, 2)
+	if strings.TrimSpace(systemPrompt) != "" {
+		messages = append(messages, map[string]any{
+			"role":    "system",
+			"content": systemPrompt,
+		})
+	}
+	messages = append(messages, map[string]any{
+		"role":    "user",
+		"content": userPrompt,
+	})
+	payload := map[string]any{
+		"model":       model,
+		"messages":    messages,
+		"temperature": 0,
+		"stream":      false,
+	}
+	if maxTokens > 0 {
+		payload["max_tokens"] = maxTokens
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/chat/completions", bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	StampCallerHeaders(httpReq.Header, c.internalKey, caller)
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("guild-gateway /v1/chat/completions returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", fmt.Errorf("decode /v1/chat/completions response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return "", fmt.Errorf("model returned no choices")
+	}
+	rawContent := parsed.Choices[0].Message.Content
+	var text string
+	if err := json.Unmarshal(rawContent, &text); err == nil {
+		return strings.TrimSpace(text), nil
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(rawContent, &parts); err == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Text != "" {
+				b.WriteString(p.Text)
+			}
+		}
+		return strings.TrimSpace(b.String()), nil
+	}
+	return "", nil
+}

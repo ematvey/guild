@@ -1,15 +1,20 @@
 package libraries
 
 import (
+	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 )
 
 const (
-	chunkTargetChars  = 2200
-	chunkOverlapChars = 200
+	parentTargetChars = 6400
+	parentMaxChars    = 8000
+	chunkTargetChars  = 1500
+	chunkOverlapChars = 180
+	maxBBoxesPerChunk = 8
 )
 
 var (
@@ -36,9 +41,23 @@ type mdBlock struct {
 	tableHeader string // for tables, header + separator lines
 }
 
-// ChunkMarkdown splits Markdown into structure-aware overlapping chunks and returns
+// ChunkMarkdown splits Markdown into hierarchical parent-child overlapping chunks and returns
 // the chunks together with the detected pageCount (0 when no page markers appear).
 func ChunkMarkdown(markdown string, title string) ([]ChunkDraft, int) {
+	return ChunkMarkdownHierarchical(markdown, title, nil)
+}
+
+type parentSection struct {
+	index   int
+	pieces  []mdBlock
+	content string
+}
+
+// ChunkMarkdownHierarchical builds two-tier parent-child chunks (parent sections up to ~6,400 chars
+// and focused child chunks targeting ~1,500 chars with ~180 char overlap), preserving code fences,
+// Markdown table headers, heading paths, and page numbers, and optionally attaching normalized PDF
+// bounding boxes from Docling text spans.
+func ChunkMarkdownHierarchical(markdown string, title string, spans []TextSpanBBox) ([]ChunkDraft, int) {
 	norm := normalizeNewlines(markdown)
 	if strings.TrimSpace(norm) == "" {
 		return []ChunkDraft{}, 0
@@ -59,109 +78,443 @@ func ChunkMarkdown(markdown string, title string) ([]ChunkDraft, int) {
 		pieces = append(pieces, splitOversizeBlock(b, chunkTargetChars)...)
 	}
 
-	// Pack pieces into chunks respecting section/page boundaries and adding ~200 char overlap
-	// between consecutive chunks inside the same section/page.
-	var drafts []ChunkDraft
-	var curParts []string
-	var curStart, curEnd int
-	var curHeading string
-	var curPage *int
-	curLen := 0
-	lastHeading := ""
-	var lastPage *int
-	lastTail := ""
+	// Tier 1: Group adjacent pieces into parent sections (~6,400 chars, capped at 8,000 chars).
+	parents := groupIntoParentSections(pieces)
 
-	flush := func(sectionChanged bool) {
-		if len(curParts) == 0 {
-			return
-		}
-		content := strings.TrimSpace(strings.Join(curParts, "\n\n"))
-		if content != "" {
-			if curHeading == "" && strings.TrimSpace(title) != "" {
-				// Leave heading_path empty when the document has no headings;
-				// title is stored on the document row and indexed alongside chunks.
+	// Tier 2: Pack pieces inside each parent into focused child chunks (~1,500 chars, ~180 overlap).
+	var drafts []ChunkDraft
+	for _, sec := range parents {
+		var curParts []string
+		var curStart, curEnd int
+		var curHeading string
+		var curPage *int
+		curLen := 0
+		lastHeading := ""
+		var lastPage *int
+		lastTail := ""
+
+		flush := func(sectionChanged bool) {
+			if len(curParts) == 0 {
+				return
 			}
-			drafts = append(drafts, ChunkDraft{
-				ChunkIndex:  len(drafts),
-				HeadingPath: curHeading,
-				PageNumber:  copyIntPtr(curPage),
-				CharStart:   curStart,
-				CharEnd:     curEnd,
-				TokenCount:  estimateTokens(content),
-				Content:     content,
-			})
-			if !sectionChanged {
-				lastTail = trailingOverlap(content, chunkOverlapChars)
-			} else {
+			content := strings.TrimSpace(strings.Join(curParts, "\n\n"))
+			if content != "" {
+				_ = title // title is stored on the document row and indexed via ContextPrefix.
+				drafts = append(drafts, ChunkDraft{
+					ChunkIndex:    len(drafts),
+					ParentIndex:   sec.index,
+					ParentContent: sec.content,
+					HeadingPath:   curHeading,
+					PageNumber:    copyIntPtr(curPage),
+					CharStart:     curStart,
+					CharEnd:       curEnd,
+					TokenCount:    estimateTokens(content),
+					Content:       content,
+				})
+				if !sectionChanged {
+					lastTail = trailingOverlap(content, chunkOverlapChars)
+				} else {
+					lastTail = ""
+				}
+				lastHeading = curHeading
+				lastPage = copyIntPtr(curPage)
+			}
+			curParts = nil
+			curLen = 0
+		}
+
+		for i, p := range sec.pieces {
+			text := strings.TrimSpace(p.text)
+			if text == "" {
+				continue
+			}
+
+			// Determine if this piece forces a boundary (page change or new heading when buffer is sizable).
+			pageChanged := len(curParts) > 0 && !equalIntPtr(curPage, p.pageNumber)
+			headingChanged := len(curParts) > 0 && p.kind == "heading" && curLen >= chunkTargetChars/2
+
+			if pageChanged || headingChanged {
+				flush(true)
+			}
+
+			// Avoid orphaning a heading at the end of a chunk if the heading + next block can't fit.
+			if p.kind == "heading" && len(curParts) > 0 && i+1 < len(sec.pieces) {
+				nextLen := len(strings.TrimSpace(sec.pieces[i+1].text))
+				if curLen+2+len(text)+2+nextLen > chunkTargetChars && curLen >= chunkTargetChars/3 {
+					flush(true)
+				}
+			}
+
+			addLen := len(text)
+			if len(curParts) > 0 {
+				addLen += 2
+			}
+
+			if len(curParts) > 0 && curLen+addLen > chunkTargetChars {
+				sameSection := curHeading == p.headingPath && equalIntPtr(curPage, p.pageNumber)
+				flush(!sameSection)
+			}
+
+			if len(curParts) == 0 {
+				curStart = p.charStart
+				curHeading = p.headingPath
+				curPage = copyIntPtr(p.pageNumber)
+				// Prepend overlap if continuing the same heading and page.
+				if lastTail != "" && lastHeading == curHeading && equalIntPtr(lastPage, curPage) && p.kind != "heading" {
+					if len(lastTail)+2+len(text) <= chunkTargetChars+chunkOverlapChars {
+						curParts = append(curParts, lastTail)
+						curLen = len(lastTail)
+					}
+				}
 				lastTail = ""
 			}
-			lastHeading = curHeading
-			lastPage = copyIntPtr(curPage)
+
+			if len(curParts) > 0 {
+				curLen += 2
+			}
+			curParts = append(curParts, text)
+			curLen += len(text)
+			curEnd = p.charEnd
+			// Keep the most specific heading path if a heading was added into a chunk that started before it.
+			if p.headingPath != "" && curHeading == "" {
+				curHeading = p.headingPath
+			}
 		}
-		curParts = nil
-		curLen = 0
+
+		flush(true)
 	}
 
-	for i, p := range pieces {
+	if len(spans) > 0 && len(drafts) > 0 {
+		AttachBBoxesToChunks(drafts, spans)
+		for _, c := range drafts {
+			if c.PageNumber != nil && *c.PageNumber > pageCount {
+				pageCount = *c.PageNumber
+			}
+		}
+	}
+
+	return drafts, pageCount
+}
+
+func groupIntoParentSections(pieces []mdBlock) []parentSection {
+	var sections []parentSection
+	var curPieces []mdBlock
+	var curTexts []string
+	curLen := 0
+	curTopHeading := ""
+	var curPage *int
+
+	flushParent := func() {
+		if len(curPieces) == 0 {
+			return
+		}
+		joined := strings.TrimSpace(strings.Join(curTexts, "\n\n"))
+		if len(joined) > parentMaxChars {
+			end := snapUTF8Boundary(joined, 0, parentMaxChars)
+			joined = strings.TrimSpace(joined[:end])
+		}
+		sections = append(sections, parentSection{
+			index:   len(sections),
+			pieces:  curPieces,
+			content: joined,
+		})
+		curPieces = nil
+		curTexts = nil
+		curLen = 0
+		curTopHeading = ""
+		curPage = nil
+	}
+
+	for _, p := range pieces {
 		text := strings.TrimSpace(p.text)
 		if text == "" {
 			continue
 		}
+		nextTop := topHeadingSegment(p.headingPath)
+		isH1 := p.kind == "heading" && strings.HasPrefix(text, "# ")
 
-		// Determine if this piece forces a boundary (page change or new top-level heading when buffer is sizable).
-		pageChanged := len(curParts) > 0 && !equalIntPtr(curPage, p.pageNumber)
-		headingChanged := len(curParts) > 0 && p.kind == "heading" && curLen >= chunkTargetChars/2
-
-		if pageChanged || headingChanged {
-			flush(true)
-		}
-
-		// Avoid orphaning a heading at the end of a chunk if the heading + next block can't fit.
-		if p.kind == "heading" && len(curParts) > 0 && i+1 < len(pieces) {
-			nextLen := len(strings.TrimSpace(pieces[i+1].text))
-			if curLen+2+len(text)+2+nextLen > chunkTargetChars && curLen >= chunkTargetChars/3 {
-				flush(true)
+		if len(curPieces) > 0 {
+			topChanged := curTopHeading != "" && nextTop != "" && curTopHeading != nextTop
+			unheadedPageBreak := curTopHeading == "" && nextTop == "" && !equalIntPtr(curPage, p.pageNumber) && curLen >= parentTargetChars/2
+			wouldOverflow := curLen+2+len(text) > parentTargetChars
+			if isH1 || topChanged || unheadedPageBreak || wouldOverflow {
+				flushParent()
 			}
 		}
 
-		addLen := len(text)
-		if len(curParts) > 0 {
-			addLen += 2
-		}
-
-		if len(curParts) > 0 && curLen+addLen > chunkTargetChars {
-			sameSection := curHeading == p.headingPath && equalIntPtr(curPage, p.pageNumber)
-			flush(!sameSection)
-		}
-
-		if len(curParts) == 0 {
-			curStart = p.charStart
-			curHeading = p.headingPath
+		if len(curPieces) == 0 {
+			curTopHeading = nextTop
 			curPage = copyIntPtr(p.pageNumber)
-			// Prepend overlap if continuing the same heading and page.
-			if lastTail != "" && lastHeading == curHeading && equalIntPtr(lastPage, curPage) && p.kind != "heading" {
-				if len(lastTail)+2+len(text) <= chunkTargetChars+chunkOverlapChars {
-					curParts = append(curParts, lastTail)
-					curLen = len(lastTail)
-				}
-			}
-			lastTail = ""
+		} else if curTopHeading == "" && nextTop != "" {
+			curTopHeading = nextTop
 		}
-
-		if len(curParts) > 0 {
+		if len(curTexts) > 0 {
 			curLen += 2
 		}
-		curParts = append(curParts, text)
+		curPieces = append(curPieces, p)
+		curTexts = append(curTexts, text)
 		curLen += len(text)
-		curEnd = p.charEnd
-		// Keep the most specific heading path if a heading was added into a chunk that started before it.
-		if p.headingPath != "" && curHeading == "" {
-			curHeading = p.headingPath
-		}
+	}
+	flushParent()
+	return sections
+}
+
+func topHeadingSegment(headingPath string) string {
+	if headingPath == "" {
+		return ""
+	}
+	if idx := strings.Index(headingPath, " > "); idx >= 0 {
+		return strings.TrimSpace(headingPath[:idx])
+	}
+	return strings.TrimSpace(headingPath)
+}
+
+// AttachBBoxesToChunks maps normalized Docling text-span bounding boxes onto child chunks,
+// merges adjacent boxes on the same page, caps to 8 boxes per chunk, and backfills PageNumber
+// when a chunk lacks an explicit page marker.
+func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
+	if len(chunks) == 0 || len(spans) == 0 {
+		return
 	}
 
-	flush(true)
-	return drafts, pageCount
+	type preppedSpan struct {
+		span   TextSpanBBox
+		norm   string
+		tokens map[string]struct{}
+	}
+
+	allPrepped := make([]preppedSpan, 0, len(spans))
+	byPage := make(map[int][]preppedSpan)
+	for _, sp := range spans {
+		n := normalizeForBBoxMatch(sp.Text)
+		if len(n) < 4 {
+			continue
+		}
+		ps := preppedSpan{
+			span:   sp,
+			norm:   n,
+			tokens: significantTokens(n),
+		}
+		allPrepped = append(allPrepped, ps)
+		if sp.Page > 0 {
+			byPage[sp.Page] = append(byPage[sp.Page], ps)
+		}
+	}
+	if len(allPrepped) == 0 {
+		return
+	}
+
+	matchSpan := func(normChunk string, chunkLines []string, chunkTokens map[string]struct{}, ps preppedSpan) int {
+		if len(ps.norm) >= 6 && strings.Contains(normChunk, ps.norm) {
+			return len(ps.norm)
+		}
+		for _, ln := range chunkLines {
+			if len(ln) >= 12 && strings.Contains(ps.norm, ln) {
+				return len(ln)
+			}
+		}
+		if len(ps.tokens) >= 4 && len(chunkTokens) > 0 {
+			overlap := 0
+			for tok := range ps.tokens {
+				if _, ok := chunkTokens[tok]; ok {
+					overlap++
+				}
+			}
+			if float64(overlap)/float64(len(ps.tokens)) >= 0.65 {
+				return overlap * 5
+			}
+		}
+		return 0
+	}
+
+	for i := range chunks {
+		normChunk := normalizeForBBoxMatch(chunks[i].Content)
+		if len(normChunk) < 4 {
+			continue
+		}
+		var chunkLines []string
+		for _, rawLine := range strings.Split(chunks[i].Content, "\n") {
+			if nl := normalizeForBBoxMatch(rawLine); len(nl) >= 12 {
+				chunkLines = append(chunkLines, nl)
+			}
+		}
+		chunkTokens := significantTokens(normChunk)
+
+		var matched []ChunkBBox
+		if chunks[i].PageNumber != nil && *chunks[i].PageNumber > 0 {
+			page := *chunks[i].PageNumber
+			for _, ps := range byPage[page] {
+				if matchSpan(normChunk, chunkLines, chunkTokens, ps) > 0 {
+					matched = append(matched, ps.span.BBox)
+				}
+			}
+		} else {
+			pageScores := make(map[int]int)
+			pageBoxes := make(map[int][]ChunkBBox)
+			for _, ps := range allPrepped {
+				if score := matchSpan(normChunk, chunkLines, chunkTokens, ps); score > 0 {
+					p := ps.span.Page
+					if p <= 0 {
+						p = ps.span.BBox.Page
+					}
+					pageScores[p] += score
+					pageBoxes[p] = append(pageBoxes[p], ps.span.BBox)
+				}
+			}
+			bestPage := 0
+			bestScore := 0
+			for p, sc := range pageScores {
+				if sc > bestScore || (sc == bestScore && (bestPage == 0 || p < bestPage)) {
+					bestScore = sc
+					bestPage = p
+				}
+			}
+			if bestPage > 0 {
+				p := bestPage
+				chunks[i].PageNumber = &p
+				matched = pageBoxes[bestPage]
+			}
+		}
+
+		if len(matched) > 0 {
+			chunks[i].BBoxes = mergeChunkBBoxes(matched, maxBBoxesPerChunk)
+		}
+	}
+}
+
+func normalizeForBBoxMatch(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := true
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func significantTokens(norm string) map[string]struct{} {
+	fields := strings.Fields(norm)
+	out := make(map[string]struct{}, len(fields))
+	for _, f := range fields {
+		if len(f) >= 3 {
+			out[f] = struct{}{}
+		}
+	}
+	return out
+}
+
+func mergeChunkBBoxes(boxes []ChunkBBox, maxBoxes int) []ChunkBBox {
+	if len(boxes) == 0 {
+		return nil
+	}
+	// Deduplicate and sort by page, then top, then left.
+	out := make([]ChunkBBox, len(boxes))
+	copy(out, boxes)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Page != out[j].Page {
+			return out[i].Page < out[j].Page
+		}
+		if math.Abs(out[i].T-out[j].T) > 0.005 {
+			return out[i].T < out[j].T
+		}
+		return out[i].L < out[j].L
+	})
+
+	// Iteratively merge overlapping or closely adjacent boxes on the same page.
+	changed := true
+	for changed {
+		changed = false
+		var next []ChunkBBox
+		for _, b := range out {
+			merged := false
+			for j := range next {
+				if next[j].Page != b.Page {
+					continue
+				}
+				if boxesShouldMerge(next[j], b, 0.018, 0.05) {
+					next[j] = unionBBox(next[j], b)
+					merged = true
+					changed = true
+					break
+				}
+			}
+			if !merged {
+				next = append(next, b)
+			}
+		}
+		out = next
+	}
+
+	// If still above maxBoxes, greedily merge the vertically closest pair on the same page.
+	for len(out) > maxBoxes {
+		bestI, bestJ := -1, -1
+		bestDist := math.MaxFloat64
+		for i := 0; i < len(out); i++ {
+			for j := i + 1; j < len(out); j++ {
+				if out[i].Page != out[j].Page {
+					continue
+				}
+				dy := math.Max(0, math.Max(out[i].T-out[j].B, out[j].T-out[i].B))
+				dx := math.Max(0, math.Max(out[i].L-out[j].R, out[j].L-out[i].R))
+				d := dy + dx*0.5
+				if d < bestDist {
+					bestDist = d
+					bestI, bestJ = i, j
+				}
+			}
+		}
+		if bestI < 0 {
+			out = out[:maxBoxes]
+			break
+		}
+		out[bestI] = unionBBox(out[bestI], out[bestJ])
+		out = append(out[:bestJ], out[bestJ+1:]...)
+	}
+
+	// Apply slight visual padding clamped to [0..1] and round to 4 decimals for compact JSON.
+	const pad = 0.004
+	for i := range out {
+		out[i].L = round4(clamp01(out[i].L - pad))
+		out[i].T = round4(clamp01(out[i].T - pad))
+		out[i].R = round4(clamp01(out[i].R + pad))
+		out[i].B = round4(clamp01(out[i].B + pad))
+	}
+	return out
+}
+
+func boxesShouldMerge(a, b ChunkBBox, vTol, hTol float64) bool {
+	// Overlapping or vertically adjacent with horizontal overlap/proximity.
+	vClose := b.T <= a.B+vTol && a.T <= b.B+vTol
+	hClose := b.L <= a.R+hTol && a.L <= b.R+hTol
+	if vClose && hClose {
+		return true
+	}
+	// Same visual line (horizontal neighbors).
+	sameLine := math.Abs(a.T-b.T) <= 0.015 && math.Abs(a.B-b.B) <= 0.015
+	if sameLine && b.L <= a.R+0.08 && a.L <= b.R+0.08 {
+		return true
+	}
+	return false
+}
+
+func unionBBox(a, b ChunkBBox) ChunkBBox {
+	return ChunkBBox{
+		Page: a.Page,
+		L:    math.Min(a.L, b.L),
+		T:    math.Min(a.T, b.T),
+		R:    math.Max(a.R, b.R),
+		B:    math.Max(a.B, b.B),
+	}
+}
+
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
 }
 
 func normalizeNewlines(s string) string {

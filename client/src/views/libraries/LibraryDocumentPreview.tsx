@@ -10,11 +10,14 @@ import {
   downloadLibraryOriginal,
   fetchLibraryOriginalBlob,
   getLibraryDocumentByID,
+  listLibraryDocumentChunksByID,
   type DocumentDetail,
+  type LibraryChunk,
 } from "../../lib/api/libraries";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { classifyDocument, fileExtBadgeLabel } from "./file-helpers";
 import { PdfViewer } from "./PdfViewer";
+import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 
 export interface LibraryDocumentPreviewProps {
   docId: string;
@@ -25,6 +28,7 @@ export interface LibraryDocumentPreviewProps {
 
 export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: LibraryDocumentPreviewProps) {
   const [detail, setDetail] = useState<DocumentDetail | null>(null);
+  const [fetchedCitedChunk, setFetchedCitedChunk] = useState<LibraryChunk | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
@@ -36,14 +40,24 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
     setLoading(true);
     setError(null);
     setPdfBytes(null);
+    setFetchedCitedChunk(null);
 
     getLibraryDocumentByID(docId)
       .then((res) => {
         if (dead) return;
         setDetail(res);
-        const kind = classifyDocument(res.document);
-        if (kind === "pdf") {
-          setPdfTab(page && page >= 1 ? "pdf" : chunk !== undefined && chunk !== null ? "markdown" : "pdf");
+        const docKind = classifyDocument(res.document);
+        if (docKind === "pdf") {
+          const previewChunk =
+            chunk !== undefined && chunk !== null
+              ? (res.chunks_preview.find((c) => c.chunk_index === chunk) ?? null)
+              : null;
+          const hasPageOrBBox = Boolean(
+            (page && page >= 1) ||
+              (previewChunk?.page_number !== null && previewChunk?.page_number !== undefined) ||
+              (previewChunk?.bboxes && previewChunk.bboxes.length > 0),
+          );
+          setPdfTab(hasPageOrBBox ? "pdf" : chunk !== undefined && chunk !== null ? "markdown" : "pdf");
         }
       })
       .catch((err: unknown) => {
@@ -61,6 +75,37 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
   const doc = detail?.document ?? null;
   const kind = useMemo(() => (doc ? classifyDocument(doc) : null), [doc]);
 
+  const previewCitedChunk = useMemo(() => {
+    if (chunk === undefined || chunk === null || !detail) return null;
+    return detail.chunks_preview.find((c) => c.chunk_index === chunk) ?? null;
+  }, [chunk, detail]);
+
+  // Lazily fetch cited chunk if it sits outside chunks_preview so BBox highlights still work.
+  useEffect(() => {
+    if (chunk === undefined || chunk === null || !detail || previewCitedChunk) {
+      setFetchedCitedChunk(null);
+      return;
+    }
+    let dead = false;
+    listLibraryDocumentChunksByID(docId, { offset: chunk, limit: 1 })
+      .then((res) => {
+        if (dead) return;
+        const match = res.chunks.find((c) => c.chunk_index === chunk) ?? res.chunks[0] ?? null;
+        setFetchedCitedChunk(match);
+        if (kind === "pdf" && match && (match.page_number !== null || (match.bboxes && match.bboxes.length > 0))) {
+          setPdfTab("pdf");
+        }
+      })
+      .catch(() => {
+        if (!dead) setFetchedCitedChunk(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [chunk, detail, previewCitedChunk, docId, kind]);
+
+  const citedChunk = previewCitedChunk ?? fetchedCitedChunk;
+
   // Fetch PDF original when viewing PDF tab.
   useEffect(() => {
     if (!doc || kind !== "pdf" || pdfTab !== "pdf") return;
@@ -77,11 +122,6 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
       dead = true;
     };
   }, [doc, kind, pdfTab]);
-
-  const citedChunk = useMemo(() => {
-    if (chunk === undefined || chunk === null || !detail) return null;
-    return detail.chunks_preview.find((c) => c.chunk_index === chunk) ?? null;
-  }, [chunk, detail]);
 
   useEffect(() => {
     if (citedChunk) {
@@ -185,7 +225,12 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
 
       {/* Preview Body */}
       {kind === "pdf" && pdfTab === "pdf" ? (
-        <PdfViewer data={pdfBytes} initialPage={page} filename={doc.filename} />
+        <PdfViewer
+          data={pdfBytes}
+          initialPage={citedChunk?.page_number ?? citedChunk?.bboxes?.[0]?.page ?? page}
+          highlights={citedChunk?.bboxes}
+          filename={doc.filename}
+        />
       ) : (
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {citedChunk && (
@@ -211,11 +256,10 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
           )}
 
           {detail.markdown_content ? (
-            <article className={`space-y-3 text-sm leading-relaxed text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
-              <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                {detail.markdown_content}
-              </Markdown>
-            </article>
+            <ProgressiveMarkdown
+              content={detail.markdown_content}
+              className={`min-w-0 space-y-3 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+            />
           ) : (
             <p className="text-sm text-muted-foreground">No text preview available for this document.</p>
           )}

@@ -480,7 +480,10 @@ func NewApp(
 		WithJWTSecret(jwtSecret).
 		WithLogger(logger)
 	if librariesGWAdapter != nil {
-		librariesSvc.WithEmbedder(librariesGWAdapter)
+		librariesSvc.
+			WithEmbedder(librariesGWAdapter).
+			WithReranker(librariesGWAdapter).
+			WithTextCompleter(librariesGWAdapter)
 	}
 	librariesHandler := libraries.NewHandler(librariesSvc, authHandler.RequireUser, authHandler.RequireAdmin)
 

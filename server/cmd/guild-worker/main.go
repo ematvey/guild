@@ -164,7 +164,11 @@ func run(ctx context.Context) error {
 	libConv := libraries.NewConverter(os.Getenv("GUILD_DOCLING_URL"), visionCaptioner)
 	libSvc := libraries.NewService(libStore, objects, libConv).WithLogger(slog.Default())
 	if gwClient != nil {
-		libSvc = libSvc.WithEmbedder(gatewayEmbedder{client: gwClient})
+		gwAdapter := gatewayEmbedder{client: gwClient}
+		libSvc = libSvc.
+			WithEmbedder(gwAdapter).
+			WithReranker(gwAdapter).
+			WithTextCompleter(gwAdapter)
 	}
 	deps.Libraries = libSvc
 	if image := baseURL("GUILD_SANDBOX_IMAGE"); image != "" {
@@ -709,6 +713,12 @@ type gatewayEmbedder struct {
 	client *gateway.Client
 }
 
+var (
+	_ libraries.Embedder      = gatewayEmbedder{}
+	_ libraries.Reranker      = gatewayEmbedder{}
+	_ libraries.TextCompleter = gatewayEmbedder{}
+)
+
 func (e gatewayEmbedder) Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error) {
 	if e.client == nil {
 		return nil, errors.New("gateway client is not configured")
@@ -726,6 +736,44 @@ func (e gatewayEmbedder) Embed(ctx context.Context, orgID, userID, model string,
 		return nil, err
 	}
 	return resp.Embeddings, nil
+}
+
+func (e gatewayEmbedder) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]libraries.RerankResult, error) {
+	if e.client == nil {
+		return nil, errors.New("gateway client is not configured")
+	}
+	results, err := e.client.Rerank(ctx, gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}, gateway.RerankRequest{
+		Model:     model,
+		Query:     query,
+		Documents: documents,
+		TopN:      topN,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]libraries.RerankResult, len(results))
+	for i, r := range results {
+		out[i] = libraries.RerankResult{
+			Index:          r.Index,
+			RelevanceScore: r.RelevanceScore,
+		}
+	}
+	return out, nil
+}
+
+func (e gatewayEmbedder) CompleteText(ctx context.Context, orgID, userID, model, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if e.client == nil {
+		return "", errors.New("gateway client is not configured")
+	}
+	return e.client.CompleteText(ctx, gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}, model, systemPrompt, userPrompt, maxTokens)
 }
 
 func newGatewayVisionCaptioner(gatewayURL, gatewayKey string) libraries.VisionCaptioner {

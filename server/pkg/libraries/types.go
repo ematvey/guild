@@ -39,6 +39,13 @@ const (
 	CreationPolicyMembers = "members"
 )
 
+// PDF OCR modes for Docling document conversion.
+const (
+	OCRModeAuto   = "auto"
+	OCRModeAlways = "always"
+	OCRModeOff    = "off"
+)
+
 const (
 	// NotifyChannel is the Core NATS / PG notification channel for Library events.
 	NotifyChannel = "guild_libraries"
@@ -78,6 +85,22 @@ func (v Viewer) IsAdmin() bool { return v.Role == "admin" }
 // Satisfied by Guild Gateway's embedding client without introducing circular imports.
 type Embedder interface {
 	Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error)
+}
+
+// RerankResult holds one reranked candidate index and its relevance score.
+type RerankResult struct {
+	Index          int     `json:"index"`
+	RelevanceScore float64 `json:"relevance_score"`
+}
+
+// Reranker scores candidate passages against a search query (e.g. cross-encoder /v1/rerank).
+type Reranker interface {
+	Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]RerankResult, error)
+}
+
+// TextCompleter runs short text completions for contextual chunk situating and listwise reranking.
+type TextCompleter interface {
+	CompleteText(ctx context.Context, orgID, userID, model, systemPrompt, userPrompt string, maxTokens int) (string, error)
 }
 
 // IngestDispatcher schedules durable document ingestion and reindex jobs.
@@ -211,35 +234,67 @@ type LibraryDocumentVersion struct {
 	CreatedAt     string `json:"created_at"`
 }
 
+// ChunkBBox represents a normalized [0..1] bounding box in top-left PDF page space.
+type ChunkBBox struct {
+	Page int     `json:"page"`
+	L    float64 `json:"l"`
+	T    float64 `json:"t"`
+	R    float64 `json:"r"`
+	B    float64 `json:"b"`
+}
+
+// TextSpanBBox pairs an extracted element's text with its normalized page bounding box.
+type TextSpanBBox struct {
+	Text string    `json:"text"`
+	Page int       `json:"page"`
+	BBox ChunkBBox `json:"bbox"`
+}
+
 // LibraryChunk represents one indexed chunk stored in library_chunks.
 type LibraryChunk struct {
-	ID             string `json:"id"`
-	OrgID          string `json:"org_id"`
-	LibraryID      string `json:"library_id"`
-	DocumentID     string `json:"document_id"`
-	VersionID      string `json:"version_id"`
-	ChunkIndex     int    `json:"chunk_index"`
-	HeadingPath    string `json:"heading_path"`
-	PageNumber     *int   `json:"page_number"`
-	CharStart      int    `json:"char_start"`
-	CharEnd        int    `json:"char_end"`
-	TokenCount     int    `json:"token_count"`
-	Content        string `json:"content"`
-	EmbeddingModel string `json:"embedding_model"`
-	EmbeddingDims  int    `json:"embedding_dims"`
-	CreatedAt      string `json:"created_at"`
+	ID             string      `json:"id"`
+	OrgID          string      `json:"org_id"`
+	LibraryID      string      `json:"library_id"`
+	DocumentID     string      `json:"document_id"`
+	VersionID      string      `json:"version_id"`
+	ChunkIndex     int         `json:"chunk_index"`
+	ParentIndex    int         `json:"parent_index"`
+	ParentContent  string      `json:"parent_content,omitempty"`
+	ContextPrefix  string      `json:"context_prefix,omitempty"`
+	BBoxes         []ChunkBBox `json:"bboxes,omitempty"`
+	HeadingPath    string      `json:"heading_path"`
+	PageNumber     *int        `json:"page_number"`
+	CharStart      int         `json:"char_start"`
+	CharEnd        int         `json:"char_end"`
+	TokenCount     int         `json:"token_count"`
+	Content        string      `json:"content"`
+	EmbeddingModel string      `json:"embedding_model"`
+	EmbeddingDims  int         `json:"embedding_dims"`
+	CreatedAt      string      `json:"created_at"`
 }
 
 // ChunkDraft is an in-memory chunk produced by ChunkMarkdown before persistence.
 type ChunkDraft struct {
-	ChunkIndex  int       `json:"chunk_index"`
-	HeadingPath string    `json:"heading_path"`
-	PageNumber  *int      `json:"page_number"`
-	CharStart   int       `json:"char_start"`
-	CharEnd     int       `json:"char_end"`
-	TokenCount  int       `json:"token_count"`
-	Content     string    `json:"content"`
-	Embedding   []float32 `json:"-"`
+	ChunkIndex    int         `json:"chunk_index"`
+	ParentIndex   int         `json:"parent_index"`
+	ParentContent string      `json:"parent_content,omitempty"`
+	ContextPrefix string      `json:"context_prefix,omitempty"`
+	BBoxes        []ChunkBBox `json:"bboxes,omitempty"`
+	HeadingPath   string      `json:"heading_path"`
+	PageNumber    *int        `json:"page_number"`
+	CharStart     int         `json:"char_start"`
+	CharEnd       int         `json:"char_end"`
+	TokenCount    int         `json:"token_count"`
+	Content       string      `json:"content"`
+	Embedding     []float32   `json:"-"`
+}
+
+// ChunksPageResponse is returned by paginated document chunk endpoints.
+type ChunksPageResponse struct {
+	Chunks []LibraryChunk `json:"chunks"`
+	Total  int            `json:"total"`
+	Offset int            `json:"offset"`
+	Limit  int            `json:"limit"`
 }
 
 // LibraryDetail is returned by GET /api/v1/libraries/{id}.
@@ -288,19 +343,24 @@ type SearchRequest struct {
 
 // SearchHit is one ranked chunk returned by hybrid library search.
 type SearchHit struct {
-	ChunkID     string  `json:"chunk_id"`
-	DocumentID  string  `json:"document_id"`
-	LibraryID   string  `json:"library_id"`
-	LibraryName string  `json:"library_name"`
-	Title       string  `json:"title"`
-	Filename    string  `json:"filename"`
-	HeadingPath string  `json:"heading_path"`
-	PageNumber  *int    `json:"page_number"`
-	ChunkIndex  int     `json:"chunk_index"`
-	Content     string  `json:"content"`
-	Snippet     string  `json:"snippet"`
-	Score       float64 `json:"score"`
-	MatchMode   string  `json:"match_mode"` // "hybrid" | "fts" | "vector"
+	ChunkID       string      `json:"chunk_id"`
+	DocumentID    string      `json:"document_id"`
+	LibraryID     string      `json:"library_id"`
+	LibraryName   string      `json:"library_name"`
+	Title         string      `json:"title"`
+	Filename      string      `json:"filename"`
+	HeadingPath   string      `json:"heading_path"`
+	PageNumber    *int        `json:"page_number"`
+	ChunkIndex    int         `json:"chunk_index"`
+	ParentIndex   int         `json:"parent_index"`
+	ParentContent string      `json:"parent_content,omitempty"`
+	ContextPrefix string      `json:"context_prefix,omitempty"`
+	BBoxes        []ChunkBBox `json:"bboxes,omitempty"`
+	Content       string      `json:"content"`
+	Snippet       string      `json:"snippet"`
+	Score         float64     `json:"score"`
+	RerankScore   *float64    `json:"rerank_score,omitempty"`
+	MatchMode     string      `json:"match_mode"` // "hybrid" | "fts" | "vector"
 }
 
 // SearchResponse is returned by POST /api/v1/libraries/search.
@@ -313,28 +373,38 @@ type SearchResponse struct {
 
 // OrgLibrarySettings holds per-organization RAG Libraries configuration and reindex status.
 type OrgLibrarySettings struct {
-	OrgID               string        `json:"org_id"`
-	EmbeddingModelRoute string        `json:"embedding_model_route"`
-	EmbeddingDimensions int           `json:"embedding_dimensions"`
-	VisionModelRoute    string        `json:"vision_model_route"`
-	MaxFileSizeBytes    int64         `json:"max_file_size_bytes"`
-	StorageQuotaBytes   int64         `json:"storage_quota_bytes"`
-	CreationPolicy      string        `json:"creation_policy"`
-	ReindexStatus       ReindexStatus `json:"reindex_status"`
-	ReindexTotal        int           `json:"reindex_total"`
-	ReindexCompleted    int           `json:"reindex_completed"`
-	ReindexError        string        `json:"reindex_error"`
-	UpdatedAt           string        `json:"updated_at"`
+	OrgID                 string        `json:"org_id"`
+	EmbeddingModelRoute   string        `json:"embedding_model_route"`
+	EmbeddingDimensions   int           `json:"embedding_dimensions"`
+	VisionModelRoute      string        `json:"vision_model_route"`
+	RerankModelRoute      string        `json:"rerank_model_route"`
+	ContextModelRoute     string        `json:"context_model_route"`
+	MinRelevanceScore     float64       `json:"min_relevance_score"`
+	OCRMode               string        `json:"ocr_mode"`
+	CaptionEmbeddedImages bool          `json:"caption_embedded_images"`
+	MaxFileSizeBytes      int64         `json:"max_file_size_bytes"`
+	StorageQuotaBytes     int64         `json:"storage_quota_bytes"`
+	CreationPolicy        string        `json:"creation_policy"`
+	ReindexStatus         ReindexStatus `json:"reindex_status"`
+	ReindexTotal          int           `json:"reindex_total"`
+	ReindexCompleted      int           `json:"reindex_completed"`
+	ReindexError          string        `json:"reindex_error"`
+	UpdatedAt             string        `json:"updated_at"`
 }
 
 // UpdateOrgSettingsInput updates mutable fields on org_library_settings.
 type UpdateOrgSettingsInput struct {
-	EmbeddingModelRoute *string `json:"embedding_model_route,omitempty"`
-	EmbeddingDimensions *int    `json:"embedding_dimensions,omitempty"`
-	VisionModelRoute    *string `json:"vision_model_route,omitempty"`
-	MaxFileSizeBytes    *int64  `json:"max_file_size_bytes,omitempty"`
-	StorageQuotaBytes   *int64  `json:"storage_quota_bytes,omitempty"`
-	CreationPolicy      *string `json:"creation_policy,omitempty"`
+	EmbeddingModelRoute   *string  `json:"embedding_model_route,omitempty"`
+	EmbeddingDimensions   *int     `json:"embedding_dimensions,omitempty"`
+	VisionModelRoute      *string  `json:"vision_model_route,omitempty"`
+	RerankModelRoute      *string  `json:"rerank_model_route,omitempty"`
+	ContextModelRoute     *string  `json:"context_model_route,omitempty"`
+	MinRelevanceScore     *float64 `json:"min_relevance_score,omitempty"`
+	OCRMode               *string  `json:"ocr_mode,omitempty"`
+	CaptionEmbeddedImages *bool    `json:"caption_embedded_images,omitempty"`
+	MaxFileSizeBytes      *int64   `json:"max_file_size_bytes,omitempty"`
+	StorageQuotaBytes     *int64   `json:"storage_quota_bytes,omitempty"`
+	CreationPolicy        *string  `json:"creation_policy,omitempty"`
 }
 
 // LibraryPolicy describes whether the current Member may create Libraries under the organization's policy.

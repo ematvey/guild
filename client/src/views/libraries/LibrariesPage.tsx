@@ -238,10 +238,18 @@ function VisibilityBadge({ library, isMine }: { library: LibrarySummary; isMine:
 
 function matchModeLabel(mode: string): string {
   switch (mode) {
+    case "hybrid+rerank":
+      return "Hybrid · Reranked";
+    case "fts+rerank":
+      return "Keyword · Reranked";
+    case "vector+rerank":
+      return "Semantic · Reranked";
     case "hybrid":
       return "Hybrid";
     case "vector":
       return "Semantic";
+    case "fts":
+      return "Keyword";
     default:
       return "Keyword";
   }
@@ -760,12 +768,17 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                             )}
                           </div>
                           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            {hit.page_number !== null && (
-                              <Badge variant="secondary" className="text-2xs">
-                                Page {hit.page_number}
+                            {hit.match_mode && (
+                              <Badge variant="outline" className="text-2xs text-muted-foreground">
+                                {matchModeLabel(hit.match_mode)}
                               </Badge>
                             )}
-                            <span className="text-2xs text-muted-foreground">#{hit.chunk_index}</span>
+                            {hit.page_number !== null && (
+                              <Badge variant="secondary" className="text-2xs tabular-nums">
+                                p. {hit.page_number}
+                              </Badge>
+                            )}
+                            <span className="text-2xs tabular-nums text-muted-foreground">#{hit.chunk_index}</span>
                           </div>
                         </div>
                         <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground">
@@ -1629,7 +1642,9 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                       <div className="flex items-center justify-between gap-1 text-xs font-medium text-foreground">
                         <span className="truncate">{hit.title || hit.filename}</span>
                         {hit.page_number !== null && (
-                          <span className="shrink-0 text-2xs text-muted-foreground">p.{hit.page_number}</span>
+                          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                            p. {hit.page_number}
+                          </span>
                         )}
                       </div>
                       <p className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground">{hit.snippet || hit.content}</p>

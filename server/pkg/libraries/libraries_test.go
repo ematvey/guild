@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -264,7 +266,7 @@ func TestConverter_SyntheticOfficeAndPDF(t *testing.T) {
 
 	// 3. Synthetic XLSX.
 	xlsxBytes := makeZipBytes(t, map[string]string{
-		"xl/workbook.xml": `<workbook><sheets><sheet name="Summary" sheetId="1"/></sheets></workbook>`,
+		"xl/workbook.xml":      `<workbook><sheets><sheet name="Summary" sheetId="1"/></sheets></workbook>`,
 		"xl/sharedStrings.xml": `<sst><si><t>Metric</t></si><si><t>Value</t></si><si><t>Uptime</t></si></sst>`,
 		"xl/worksheets/sheet1.xml": `<worksheet><sheetData>
   <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
@@ -307,6 +309,7 @@ func TestConverter_SyntheticOfficeAndPDF(t *testing.T) {
 
 func TestConverter_DoclingMockServerAndVision(t *testing.T) {
 	var seenFields map[string]string
+	var seenFormats []string
 	var seenFilename string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,11 +321,12 @@ func TestConverter_DoclingMockServerAndVision(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		seenFormats = append([]string(nil), r.MultipartForm.Value["to_formats"]...)
 		seenFields = map[string]string{
-			"to_formats":             r.FormValue("to_formats"),
-			"do_ocr":                 r.FormValue("do_ocr"),
-			"do_table_structure":     r.FormValue("do_table_structure"),
-			"page_break_placeholder": r.FormValue("page_break_placeholder"),
+			"do_ocr":                    r.FormValue("do_ocr"),
+			"do_table_structure":        r.FormValue("do_table_structure"),
+			"table_mode":                r.FormValue("table_mode"),
+			"md_page_break_placeholder": r.FormValue("md_page_break_placeholder"),
 		}
 		if fh := r.MultipartForm.File["files"]; len(fh) > 0 {
 			seenFilename = fh[0].Filename
@@ -350,8 +354,10 @@ func TestConverter_DoclingMockServerAndVision(t *testing.T) {
 	if res.Engine != "docling" || res.PageCount != 3 {
 		t.Fatalf("unexpected docling result: %+v", res)
 	}
-	if seenFilename != "spec.pdf" || seenFields["to_formats"] != "md" || seenFields["do_ocr"] != "true" || seenFields["do_table_structure"] != "true" {
-		t.Fatalf("unexpected docling multipart fields: file=%q fields=%+v", seenFilename, seenFields)
+	if seenFilename != "spec.pdf" || len(seenFormats) != 2 || seenFormats[0] != "md" || seenFormats[1] != "json" ||
+		seenFields["do_ocr"] != "true" || seenFields["do_table_structure"] != "true" ||
+		seenFields["table_mode"] != "fast" || seenFields["md_page_break_placeholder"] != "<!-- page_break -->" {
+		t.Fatalf("unexpected docling multipart fields: file=%q formats=%v fields=%+v", seenFilename, seenFormats, seenFields)
 	}
 	for _, marker := range []string{"<!-- page: 1 -->", "<!-- page: 2 -->", "<!-- page: 3 -->"} {
 		if !strings.Contains(res.Markdown, marker) {
@@ -369,6 +375,279 @@ func TestConverter_DoclingMockServerAndVision(t *testing.T) {
 	}
 	if !strings.Contains(imgRes.Markdown, "Visual Description") || !strings.Contains(imgRes.Markdown, "Extracted Text (OCR)") {
 		t.Fatalf("expected combined image markdown, got:\n%s", imgRes.Markdown)
+	}
+}
+
+func TestConverter_DoclingJSONBBoxesAutoOCRAndFigureCaptioning(t *testing.T) {
+	ctx := context.Background()
+
+	tinyIcon := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 512))
+	largeChart := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x89}, 6000))
+
+	var mu sync.Mutex
+	var doOCRHistory []string
+	var sawImageExportMode string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		doOCR := r.FormValue("do_ocr")
+		imgMode := r.FormValue("image_export_mode")
+		filename := ""
+		if fh := r.MultipartForm.File["files"]; len(fh) > 0 {
+			filename = fh[0].Filename
+		}
+		mu.Lock()
+		doOCRHistory = append(doOCRHistory, doOCR)
+		if imgMode != "" {
+			sawImageExportMode = imgMode
+		}
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+
+		// Case 1: scanned.pdf returns almost empty text when do_ocr=false, full text when do_ocr=true.
+		if filename == "scanned.pdf" {
+			if doOCR == "false" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "success",
+					"document": map[string]any{
+						"md_content": "<!-- image --><!-- page_break --><!-- image -->",
+						"json_content": map[string]any{
+							"pages": map[string]any{
+								"1": map[string]any{"page_no": 1, "size": map[string]any{"width": 600.0, "height": 800.0}},
+								"2": map[string]any{"page_no": 2, "size": map[string]any{"width": 600.0, "height": 800.0}},
+							},
+						},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"document": map[string]any{
+					"md_content": "# Scanned Contract\n" + strings.Repeat("Executed agreement clause with terms and signatures. ", 4) + "<!-- page_break -->Appendix signature block.",
+					"json_content": map[string]any{
+						"pages": map[string]any{
+							"1": map[string]any{"page_no": 1, "size": map[string]any{"width": 600.0, "height": 800.0}},
+							"2": map[string]any{"page_no": 2, "size": map[string]any{"width": 600.0, "height": 800.0}},
+						},
+						"texts": []any{
+							map[string]any{
+								"text": "Scanned Contract",
+								"prov": []any{
+									map[string]any{
+										"page_no": 1,
+										"bbox": map[string]any{
+											"l": 60.0, "t": 720.0, "r": 300.0, "b": 640.0, "coord_origin": "BOTTOMLEFT",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+
+		// Case 2: native-rich.pdf has dense text + BOTTOMLEFT bboxes + 2 embedded pictures (1 tiny icon, 1 real chart).
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"document": map[string]any{
+				"md_content": "# System Overview\n" +
+					strings.Repeat("The distributed storage engine replicates write-ahead logs across three availability zones. ", 3) +
+					"\n<!-- image -->\n<!-- page_break -->## Latency Benchmarks\n" +
+					strings.Repeat("P99 query latency remains under 18 milliseconds at 10,000 queries per second. ", 3) +
+					"\n<!-- image -->\n",
+				"json_content": map[string]any{
+					"pages": map[string]any{
+						"1": map[string]any{"page_no": 1, "size": map[string]any{"width": 600.0, "height": 800.0}},
+						"2": map[string]any{"page_no": 2, "size": map[string]any{"width": 600.0, "height": 800.0}},
+					},
+					"texts": []any{
+						map[string]any{
+							"text": "The distributed storage engine replicates write-ahead logs across three availability zones.",
+							"prov": []any{
+								map[string]any{
+									"page_no": 1,
+									"bbox": map[string]any{
+										"l": 60.0, "t": 720.0, "r": 540.0, "b": 640.0, "coord_origin": "BOTTOMLEFT",
+									},
+								},
+							},
+						},
+					},
+					"pictures": []any{
+						map[string]any{
+							"prov":  []any{map[string]any{"page_no": 1}},
+							"image": map[string]any{"uri": "data:image/png;base64," + tinyIcon},
+						},
+						map[string]any{
+							"prov":  []any{map[string]any{"page_no": 2}},
+							"image": map[string]any{"uri": "data:image/png;base64," + largeChart},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	captionCalls := 0
+	captioner := func(_ context.Context, _, _, route, ct string, data []byte) (string, error) {
+		captionCalls++
+		return fmt.Sprintf("Bar chart showing p99 latency drop (%s, %d bytes via %s)", ct, len(data), route), nil
+	}
+	conv := libraries.NewConverter(srv.URL, captioner)
+
+	// 1. Auto OCR on scanned PDF must try do_ocr=false then automatically retry with do_ocr=true.
+	scannedRes, err := conv.ConvertWithOptions(ctx, "org", "u", "scanned.pdf", "application/pdf", []byte("%PDF-1.7"), libraries.ConvertOptions{
+		OCRMode: libraries.OCRModeAuto,
+	})
+	if err != nil {
+		t.Fatalf("scanned convert: %v", err)
+	}
+	if len(doOCRHistory) != 2 || doOCRHistory[0] != "false" || doOCRHistory[1] != "true" {
+		t.Fatalf("expected auto OCR sequence [false, true], got %v", doOCRHistory)
+	}
+	if !strings.Contains(scannedRes.Markdown, "Scanned Contract") || scannedRes.PageCount != 2 {
+		t.Fatalf("unexpected scanned OCR result: %+v", scannedRes)
+	}
+	if len(scannedRes.TextSpans) != 1 {
+		t.Fatalf("expected 1 text span, got %d", len(scannedRes.TextSpans))
+	}
+	// BOTTOMLEFT (l=60, t=720, r=300, b=640) on 600x800 -> top-left normalized (l=0.1, t=0.1, r=0.5, b=0.2).
+	bb := scannedRes.TextSpans[0].BBox
+	if math.Abs(bb.L-0.1) > 1e-6 || math.Abs(bb.T-0.1) > 1e-6 || math.Abs(bb.R-0.5) > 1e-6 || math.Abs(bb.B-0.2) > 1e-6 {
+		t.Fatalf("unexpected normalized BOTTOMLEFT bbox: %+v", bb)
+	}
+
+	// 2. Auto OCR on text-rich PDF with CaptionEmbeddedImages=true: single call (no OCR retry),
+	// image_export_mode=embedded, tiny icon skipped, large chart captioned replacing only the 2nd <!-- image -->.
+	doOCRHistory = nil
+	richRes, err := conv.ConvertWithOptions(ctx, "org", "u", "native-rich.pdf", "application/pdf", []byte("%PDF-1.7"), libraries.ConvertOptions{
+		VisionRoute:           "vision-default",
+		OCRMode:               libraries.OCRModeAuto,
+		CaptionEmbeddedImages: true,
+	})
+	if err != nil {
+		t.Fatalf("rich convert: %v", err)
+	}
+	if len(doOCRHistory) != 1 || doOCRHistory[0] != "false" {
+		t.Fatalf("expected single non-OCR call for text-rich PDF, got %v", doOCRHistory)
+	}
+	if sawImageExportMode != "embedded" {
+		t.Fatalf("expected image_export_mode=embedded, got %q", sawImageExportMode)
+	}
+	if captionCalls != 1 {
+		t.Fatalf("expected exactly 1 figure captioned (skipping tiny icon), got %d", captionCalls)
+	}
+	if richRes.Engine != "docling+vision" {
+		t.Fatalf("expected docling+vision engine, got %q", richRes.Engine)
+	}
+	if !strings.Contains(richRes.Markdown, "> **[Figure (p. 2)]**: Bar chart showing p99 latency drop") {
+		t.Fatalf("expected captioned figure in markdown:\n%s", richRes.Markdown)
+	}
+	// First <!-- image --> (tiny icon) remains intact while second was replaced.
+	if strings.Count(richRes.Markdown, "<!-- image -->") != 1 {
+		t.Fatalf("expected 1 uncaptioned tiny icon placeholder remaining, got:\n%s", richRes.Markdown)
+	}
+
+	// 3. OCRModeOff never retries even on scanned PDF.
+	doOCRHistory = nil
+	_, err = conv.ConvertWithOptions(ctx, "org", "u", "scanned.pdf", "application/pdf", []byte("%PDF-1.7"), libraries.ConvertOptions{
+		OCRMode: libraries.OCRModeOff,
+	})
+	if err != nil {
+		t.Fatalf("ocr_mode=off convert: %v", err)
+	}
+	if len(doOCRHistory) != 1 || doOCRHistory[0] != "false" {
+		t.Fatalf("expected single do_ocr=false call when ocr_mode=off, got %v", doOCRHistory)
+	}
+}
+
+func TestChunkMarkdownHierarchical_ParentChildAndBBoxes(t *testing.T) {
+	paraA := strings.Repeat("Consensus replication guarantees linearizable reads across all Raft followers in the cluster. ", 18)
+	paraB := strings.Repeat("Snapshot compaction truncates old write-ahead log segments once committed state is persisted to object storage. ", 18)
+	md := strings.Join([]string{
+		"<!-- page: 1 -->",
+		"# Replication",
+		"",
+		paraA,
+		"",
+		paraB,
+		"",
+		"# Observability",
+		"",
+		"Prometheus scrapes metrics from every storage node every fifteen seconds.",
+	}, "\n")
+
+	spans := []libraries.TextSpanBBox{
+		{
+			Text: "Consensus replication guarantees linearizable reads across all Raft followers in the cluster.",
+			Page: 1,
+			BBox: libraries.ChunkBBox{Page: 1, L: 0.10, T: 0.15, R: 0.90, B: 0.19},
+		},
+		{
+			// Immediately below the first span -> should merge cleanly into one highlight rectangle.
+			Text: "Consensus replication guarantees linearizable reads",
+			Page: 1,
+			BBox: libraries.ChunkBBox{Page: 1, L: 0.10, T: 0.195, R: 0.88, B: 0.23},
+		},
+		{
+			Text: "Prometheus scrapes metrics from every storage node every fifteen seconds.",
+			Page: 2,
+			BBox: libraries.ChunkBBox{Page: 2, L: 0.12, T: 0.40, R: 0.85, B: 0.45},
+		},
+	}
+
+	chunks, pageCount := libraries.ChunkMarkdownHierarchical(md, "Storage Spec", spans)
+	if len(chunks) < 3 {
+		t.Fatalf("expected >= 3 hierarchical child chunks, got %d", len(chunks))
+	}
+	if pageCount < 1 {
+		t.Fatalf("expected pageCount >= 1, got %d", pageCount)
+	}
+
+	// Verify two distinct parent sections (Replication = parent 0, Observability = parent 1).
+	parentIndices := make(map[int]string)
+	for _, c := range chunks {
+		if c.ParentIndex < 0 {
+			t.Fatalf("chunk %d expected non-negative parent_index, got %d", c.ChunkIndex, c.ParentIndex)
+		}
+		if strings.TrimSpace(c.ParentContent) == "" {
+			t.Fatalf("chunk %d expected non-empty parent_content", c.ChunkIndex)
+		}
+		if len(c.ParentContent) > 8000 {
+			t.Fatalf("chunk %d parent_content exceeded 8000 chars: %d", c.ChunkIndex, len(c.ParentContent))
+		}
+		parentIndices[c.ParentIndex] = c.ParentContent
+	}
+	if len(parentIndices) < 2 {
+		t.Fatalf("expected >= 2 parent sections, got %d", len(parentIndices))
+	}
+	// First chunk should have merged the two vertically adjacent page-1 bboxes into 1 clean rectangle.
+	if len(chunks[0].BBoxes) != 1 {
+		t.Fatalf("expected 1 merged bbox on chunk 0, got %+v", chunks[0].BBoxes)
+	}
+	if chunks[0].BBoxes[0].Page != 1 || chunks[0].BBoxes[0].T >= chunks[0].BBoxes[0].B {
+		t.Fatalf("invalid merged bbox on chunk 0: %+v", chunks[0].BBoxes[0])
+	}
+
+	// Verify PageNumber backfill when markdown has NO explicit page markers.
+	noPageMD := "Prometheus scrapes metrics from every storage node every fifteen seconds."
+	noPageChunks, detectedPages := libraries.ChunkMarkdownHierarchical(noPageMD, "Metrics", spans)
+	if len(noPageChunks) != 1 || noPageChunks[0].PageNumber == nil || *noPageChunks[0].PageNumber != 2 {
+		t.Fatalf("expected PageNumber=2 backfilled from text spans, got %+v", noPageChunks)
+	}
+	if detectedPages != 2 {
+		t.Fatalf("expected detectedPages=2 after backfill, got %d", detectedPages)
+	}
+	if len(noPageChunks[0].BBoxes) != 1 || noPageChunks[0].BBoxes[0].Page != 2 {
+		t.Fatalf("expected page 2 bbox attached, got %+v", noPageChunks[0].BBoxes)
 	}
 }
 
@@ -1002,6 +1281,279 @@ func TestLibraries_CreationPolicy(t *testing.T) {
 		t.Fatalf("expected 403 after reverting to admins policy, got %d", blockedAgainResp.StatusCode)
 	}
 	_ = blockedAgainResp.Body.Close()
+}
+
+type fakeReranker struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+	score func(doc string, idx int) float64
+}
+
+func (f *fakeReranker) Rerank(_ context.Context, _, _, _, _ string, documents []string, _ int) ([]libraries.RerankResult, error) {
+	f.mu.Lock()
+	f.calls++
+	err := f.err
+	fn := f.score
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]libraries.RerankResult, len(documents))
+	for i, doc := range documents {
+		sc := 0.5
+		if fn != nil {
+			sc = fn(doc, i)
+		}
+		out[i] = libraries.RerankResult{Index: i, RelevanceScore: sc}
+	}
+	return out, nil
+}
+
+type fakeCompleter struct {
+	mu    sync.Mutex
+	calls int
+	fn    func(sysPrompt, userPrompt string) (string, error)
+}
+
+func (f *fakeCompleter) CompleteText(_ context.Context, _, _, _, sysPrompt, userPrompt string, _ int) (string, error) {
+	f.mu.Lock()
+	f.calls++
+	fn := f.fn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(sysPrompt, userPrompt)
+	}
+	return "", nil
+}
+
+func TestLibraries_SotaRerankContextEnrichmentAndChunkPagination(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	_, alice, bob, adminUser := seedLibraryUsers(t, pool)
+
+	objects := s3.NewMemoryStore()
+	store := libraries.NewStore(pool)
+	reranker := &fakeReranker{
+		score: func(doc string, _ int) float64 {
+			if strings.Contains(strings.ToLower(doc), "canary rollback procedure") {
+				return 0.94
+			}
+			return 0.15
+		},
+	}
+	completer := &fakeCompleter{
+		fn: func(sysPrompt, userPrompt string) (string, error) {
+			if strings.Contains(sysPrompt, "search relevance judge") {
+				// Return JSON wrapped in markdown fences to verify resilient parsing.
+				lines := strings.Split(userPrompt, "\n")
+				var scores []map[string]any
+				for _, ln := range lines {
+					if !strings.HasPrefix(ln, "[") {
+						continue
+					}
+					closeBracket := strings.IndexByte(ln, ']')
+					if closeBracket <= 1 {
+						continue
+					}
+					var idx int
+					if _, err := fmt.Sscanf(ln[1:closeBracket], "%d", &idx); err != nil {
+						continue
+					}
+					sc := 0.20
+					if strings.Contains(strings.ToLower(ln), "canary rollback procedure") {
+						sc = 0.91
+					}
+					scores = append(scores, map[string]any{"index": idx, "score": sc})
+				}
+				raw, _ := json.Marshal(map[string]any{"scores": scores})
+				return "```json\n" + string(raw) + "\n```", nil
+			}
+			return "This chunk explains deployment safety controls within the engineering handbook.", nil
+		},
+	}
+
+	svc := libraries.NewService(store, objects, libraries.NewConverter("", nil)).
+		WithReranker(reranker).
+		WithTextCompleter(completer)
+	svc.WithDispatcher(&syncDispatcher{svc: svc})
+
+	var currentUserMu sync.RWMutex
+	currentUser := adminUser
+	setUser := func(u *auth.User) {
+		currentUserMu.Lock()
+		currentUser = u
+		currentUserMu.Unlock()
+	}
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			currentUserMu.RLock()
+			u := currentUser
+			currentUserMu.RUnlock()
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	requireAdmin := func(next http.Handler) http.Handler {
+		return requireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u := auth.UserFromContext(r.Context())
+			if u == nil || u.Role != "admin" {
+				http.Error(w, `{"error":{"code":"forbidden","message":"admin required"}}`, http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		}))
+	}
+
+	mux := http.NewServeMux()
+	libraries.NewHandler(svc, requireUser, requireAdmin).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// 1. Validate new org settings fields & rejection of invalid values.
+	badOCR := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"ocr_mode": "invalid",
+	})
+	if badOCR.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid ocr_mode, got %d", badOCR.StatusCode)
+	}
+	_ = badOCR.Body.Close()
+
+	badMin := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"min_relevance_score": 1.5,
+	})
+	if badMin.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for min_relevance_score > 1, got %d", badMin.StatusCode)
+	}
+	_ = badMin.Body.Close()
+
+	var settings libraries.OrgLibrarySettings
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/org/libraries/settings", map[string]any{
+		"creation_policy":         libraries.CreationPolicyMembers,
+		"rerank_model_route":      "bge-reranker-v2",
+		"context_model_route":     "fast-context-llm",
+		"min_relevance_score":     0.5,
+		"ocr_mode":                libraries.OCRModeAuto,
+		"caption_embedded_images": true,
+	}), &settings)
+	if settings.RerankModelRoute != "bge-reranker-v2" || settings.ContextModelRoute != "fast-context-llm" ||
+		math.Abs(settings.MinRelevanceScore-0.5) > 1e-9 || settings.OCRMode != libraries.OCRModeAuto || !settings.CaptionEmbeddedImages {
+		t.Fatalf("unexpected persisted SOTA org settings: %+v", settings)
+	}
+
+	// 2. Alice creates a library, folder, and multi-chunk document -> contextual prefix & parent-child stored.
+	setUser(alice)
+	var lib libraries.LibrarySummary
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "SRE Runbooks",
+		"visibility": "private",
+	}), &lib)
+
+	var folder libraries.LibraryFolder
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/folders", map[string]any{
+		"name": "Deployments",
+	}), &folder)
+
+	// Build a multi-chunk markdown document (4+ chunks) with distinct sections.
+	pad := strings.Repeat("Deployment rollout guidelines apply to every microservice release pipeline. ", 25)
+	longMD := strings.Join([]string{
+		"# Overview",
+		"",
+		pad,
+		"",
+		"## Rollback",
+		"",
+		"The canary rollback procedure immediately shifts traffic back to the stable replica set during deployment failures. " + pad,
+		"",
+		"## Postmortem",
+		"",
+		"Every deployment incident requires a blameless timeline review within 48 hours. " + pad,
+	}, "\n")
+
+	var doc libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+		"title":     "Deployment Guide",
+		"folder_id": folder.ID,
+		"content":   longMD,
+	}), &doc)
+	if doc.ChunkCount < 3 {
+		t.Fatalf("expected >= 3 chunks for multi-section doc, got %d", doc.ChunkCount)
+	}
+
+	// 3. Test paginated chunks endpoints (both library-scoped and direct-by-docId).
+	var page1 libraries.ChunksPageResponse
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID+"/chunks?offset=0&limit=2", nil), &page1)
+	if page1.Total != doc.ChunkCount || page1.Offset != 0 || page1.Limit != 2 || len(page1.Chunks) != 2 {
+		t.Fatalf("unexpected chunks page 1: total=%d offset=%d limit=%d len=%d", page1.Total, page1.Offset, page1.Limit, len(page1.Chunks))
+	}
+	if !strings.Contains(page1.Chunks[0].ContextPrefix, "Document: Deployment Guide") ||
+		!strings.Contains(page1.Chunks[0].ContextPrefix, "Folder: Deployments") ||
+		!strings.Contains(page1.Chunks[0].ContextPrefix, "deployment safety controls") {
+		t.Fatalf("expected enriched context_prefix, got %q", page1.Chunks[0].ContextPrefix)
+	}
+	if page1.Chunks[0].ParentIndex < 0 || page1.Chunks[0].ParentContent == "" {
+		t.Fatalf("expected parent_index and parent_content on chunk 0, got idx=%d len=%d", page1.Chunks[0].ParentIndex, len(page1.Chunks[0].ParentContent))
+	}
+
+	var page2 libraries.ChunksPageResponse
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/library_documents/"+doc.ID+"/chunks?offset=2&limit=2", nil), &page2)
+	if page2.Total != doc.ChunkCount || page2.Offset != 2 || len(page2.Chunks) == 0 || page2.Chunks[0].ChunkIndex != 2 {
+		t.Fatalf("unexpected chunks page 2: %+v", page2)
+	}
+
+	// Unauthorized Bob cannot read chunks of Alice's private document.
+	setUser(bob)
+	bobChunksResp := doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID+"/chunks", nil)
+	if bobChunksResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for Bob reading private doc chunks, got %d", bobChunksResp.StatusCode)
+	}
+	_ = bobChunksResp.Body.Close()
+
+	// 4. Dedicated second-stage reranker promotes the rollback chunk and filters below min_relevance_score (0.5).
+	setUser(alice)
+	var searchRes libraries.SearchResponse
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query": "deployment",
+		"limit": 10,
+	}), &searchRes)
+	if !strings.HasSuffix(searchRes.Mode, "+rerank") {
+		t.Fatalf("expected +rerank mode, got %q", searchRes.Mode)
+	}
+	if len(searchRes.Hits) != 1 {
+		t.Fatalf("expected min_relevance_score=0.5 to filter down to 1 hit, got %d (%+v)", len(searchRes.Hits), searchRes.Hits)
+	}
+	if searchRes.Hits[0].RerankScore == nil || math.Abs(*searchRes.Hits[0].RerankScore-0.94) > 1e-6 {
+		t.Fatalf("expected rerank_score=0.94, got %+v", searchRes.Hits[0].RerankScore)
+	}
+	if !strings.Contains(strings.ToLower(searchRes.Hits[0].Content), "canary rollback procedure") {
+		t.Fatalf("expected rollback chunk ranked first, got %q", searchRes.Hits[0].Content)
+	}
+	if searchRes.Hits[0].ParentContent == "" || searchRes.Hits[0].ContextPrefix == "" {
+		t.Fatalf("expected parent_content and context_prefix on search hit")
+	}
+
+	// 5. LLM listwise fallback when dedicated /v1/rerank endpoint returns an error.
+	reranker.mu.Lock()
+	reranker.err = errors.New("route does not support /v1/rerank")
+	reranker.mu.Unlock()
+
+	var llmRerankRes libraries.SearchResponse
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query": "deployment",
+		"limit": 10,
+	}), &llmRerankRes)
+	if !strings.HasSuffix(llmRerankRes.Mode, "+rerank") {
+		t.Fatalf("expected +rerank mode on LLM listwise fallback, got %q", llmRerankRes.Mode)
+	}
+	if len(llmRerankRes.Hits) != 1 {
+		t.Fatalf("expected LLM listwise fallback + min_relevance_score=0.5 to yield 1 hit, got %d", len(llmRerankRes.Hits))
+	}
+	if llmRerankRes.Hits[0].RerankScore == nil || math.Abs(*llmRerankRes.Hits[0].RerankScore-0.91) > 1e-6 {
+		t.Fatalf("expected LLM rerank_score=0.91, got %+v", llmRerankRes.Hits[0].RerankScore)
+	}
 }
 
 // --- Test Helpers ---

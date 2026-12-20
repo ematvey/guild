@@ -34,8 +34,12 @@ type Store struct {
 	vectorChecked bool
 	hasVector     bool
 
-	indexMu      sync.Mutex
-	ensuredDims  map[int]bool
+	trgmMu      sync.RWMutex
+	trgmChecked bool
+	hasTrgm     bool
+
+	indexMu     sync.Mutex
+	ensuredDims map[int]bool
 }
 
 // NewStore creates a Libraries Store backed by pool.
@@ -56,6 +60,43 @@ func (s *Store) ResetVectorExtensionCache() {
 	s.vectorChecked = false
 	s.hasVector = false
 	s.vectorMu.Unlock()
+}
+
+// ResetTrgmExtensionCache clears the cached pg_trgm availability flag (primarily for tests).
+func (s *Store) ResetTrgmExtensionCache() {
+	s.trgmMu.Lock()
+	s.trgmChecked = false
+	s.hasTrgm = false
+	s.trgmMu.Unlock()
+}
+
+// HasTrgmExtension reports whether the pg_trgm extension is installed in PostgreSQL.
+// The result is cached after the first successful check.
+func (s *Store) HasTrgmExtension(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	s.trgmMu.RLock()
+	if s.trgmChecked {
+		v := s.hasTrgm
+		s.trgmMu.RUnlock()
+		return v
+	}
+	s.trgmMu.RUnlock()
+
+	var ok bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`,
+	).Scan(&ok)
+	if err != nil {
+		return false
+	}
+
+	s.trgmMu.Lock()
+	s.trgmChecked = true
+	s.hasTrgm = ok
+	s.trgmMu.Unlock()
+	return ok
 }
 
 // HasVectorExtension reports whether pgvector is installed and library_chunks has an embedding column.
@@ -500,6 +541,42 @@ func (s *Store) GetFolder(ctx context.Context, orgID, libraryID, folderID string
 		return nil, err
 	}
 	return &f, nil
+}
+
+// GetFolderPath returns the slash-separated folder path from root to folderID (e.g. "runbooks/prod").
+func (s *Store) GetFolderPath(ctx context.Context, orgID, libraryID, folderID string) (string, error) {
+	if folderID == "" {
+		return "", nil
+	}
+	rows, err := s.pool.Query(ctx,
+		`WITH RECURSIVE chain AS (
+			SELECT id, parent_id, name, 0 AS depth
+			FROM library_folders
+			WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid
+			UNION ALL
+			SELECT f.id, f.parent_id, f.name, c.depth + 1
+			FROM library_folders f
+			JOIN chain c ON f.id = c.parent_id
+			WHERE c.depth < 32
+		)
+		SELECT name FROM chain ORDER BY depth DESC`,
+		orgID, libraryID, folderID,
+	)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var segs []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(name) != "" {
+			segs = append(segs, strings.TrimSpace(name))
+		}
+	}
+	return strings.Join(segs, "/"), rows.Err()
 }
 
 // FindFolderByParentAndName finds a folder case-insensitively by parent and name, or returns nil when absent.
@@ -1242,9 +1319,15 @@ func (s *Store) ReplaceDocumentChunks(
 			if c.PageNumber != nil && *c.PageNumber > 0 {
 				pageNum = *c.PageNumber
 			}
-			ftsText := c.Content
-			if c.HeadingPath != "" {
-				ftsText = c.HeadingPath + "\n" + c.Content
+			ftsContext := c.ContextPrefix
+			if ftsContext == "" {
+				ftsContext = c.HeadingPath
+			}
+			bboxesJSON := "[]"
+			if len(c.BBoxes) > 0 {
+				if raw, merr := json.Marshal(c.BBoxes); merr == nil {
+					bboxesJSON = string(raw)
+				}
 			}
 			chunkDims := 0
 			chunkModel := ""
@@ -1258,16 +1341,21 @@ func (s *Store) ReplaceDocumentChunks(
 				if _, err := tx.Exec(ctx,
 					`INSERT INTO library_chunks (
 						id, org_id, library_id, document_id, version_id,
-						chunk_index, heading_path, page_number, char_start, char_end, token_count,
+						chunk_index, parent_index, parent_content, context_prefix, bboxes,
+						heading_path, page_number, char_start, char_end, token_count,
 						content, search_tsv, embedding_model, embedding_dims, embedding
 					) VALUES (
 						$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
-						$6, $7, $8, $9, $10, $11,
-						$12, guild_fts_tsv($13), $14, $15, $16::vector
+						$6, $7, $8, $9, $10::jsonb,
+						$11, $12, $13, $14, $15,
+						$16,
+						setweight(COALESCE(guild_fts_tsv($17), ''::tsvector), 'A') || setweight(COALESCE(guild_fts_tsv($16), ''::tsvector), 'B'),
+						$18, $19, $20::vector
 					)`,
 					chunkID, orgID, libraryID, docID, versionID,
-					i, c.HeadingPath, pageNum, c.CharStart, c.CharEnd, c.TokenCount,
-					c.Content, ftsText, chunkModel, chunkDims, vecLit,
+					i, c.ParentIndex, c.ParentContent, c.ContextPrefix, bboxesJSON,
+					c.HeadingPath, pageNum, c.CharStart, c.CharEnd, c.TokenCount,
+					c.Content, ftsContext, chunkModel, chunkDims, vecLit,
 				); err != nil {
 					return err
 				}
@@ -1275,16 +1363,21 @@ func (s *Store) ReplaceDocumentChunks(
 				if _, err := tx.Exec(ctx,
 					`INSERT INTO library_chunks (
 						id, org_id, library_id, document_id, version_id,
-						chunk_index, heading_path, page_number, char_start, char_end, token_count,
+						chunk_index, parent_index, parent_content, context_prefix, bboxes,
+						heading_path, page_number, char_start, char_end, token_count,
 						content, search_tsv, embedding_model, embedding_dims
 					) VALUES (
 						$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid,
-						$6, $7, $8, $9, $10, $11,
-						$12, guild_fts_tsv($13), $14, $15
+						$6, $7, $8, $9, $10::jsonb,
+						$11, $12, $13, $14, $15,
+						$16,
+						setweight(COALESCE(guild_fts_tsv($17), ''::tsvector), 'A') || setweight(COALESCE(guild_fts_tsv($16), ''::tsvector), 'B'),
+						$18, $19
 					)`,
 					chunkID, orgID, libraryID, docID, versionID,
-					i, c.HeadingPath, pageNum, c.CharStart, c.CharEnd, c.TokenCount,
-					c.Content, ftsText, chunkModel, chunkDims,
+					i, c.ParentIndex, c.ParentContent, c.ContextPrefix, bboxesJSON,
+					c.HeadingPath, pageNum, c.CharStart, c.CharEnd, c.TokenCount,
+					c.Content, ftsContext, chunkModel, chunkDims,
 				); err != nil {
 					return err
 				}
@@ -1383,6 +1476,49 @@ func (s *Store) GetVersionByNum(ctx context.Context, orgID, libraryID, docID str
 	return &v, nil
 }
 
+const chunkSelectColumns = `
+	c.id::text, c.org_id::text, c.library_id::text, c.document_id::text, c.version_id::text,
+	c.chunk_index, c.parent_index, c.parent_content, c.context_prefix, COALESCE(c.bboxes::text, '[]'),
+	c.heading_path, c.page_number, c.char_start, c.char_end, c.token_count,
+	c.content, c.embedding_model, c.embedding_dims,
+	to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at`
+
+func scanChunkRows(rows pgx.Rows) ([]LibraryChunk, error) {
+	out := make([]LibraryChunk, 0)
+	for rows.Next() {
+		var c LibraryChunk
+		var pageNum int
+		var bboxesRaw string
+		if err := rows.Scan(
+			&c.ID, &c.OrgID, &c.LibraryID, &c.DocumentID, &c.VersionID,
+			&c.ChunkIndex, &c.ParentIndex, &c.ParentContent, &c.ContextPrefix, &bboxesRaw,
+			&c.HeadingPath, &pageNum, &c.CharStart, &c.CharEnd, &c.TokenCount,
+			&c.Content, &c.EmbeddingModel, &c.EmbeddingDims, &c.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if pageNum > 0 {
+			p := pageNum
+			c.PageNumber = &p
+		}
+		c.BBoxes = parseBBoxesJSON(bboxesRaw)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func parseBBoxesJSON(raw string) []ChunkBBox {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return nil
+	}
+	var boxes []ChunkBBox
+	if err := json.Unmarshal([]byte(trimmed), &boxes); err != nil || len(boxes) == 0 {
+		return nil
+	}
+	return boxes
+}
+
 // ListChunks loads chunks of docID's current version, optionally bounded by chunk index range and limit.
 func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk, endChunk, limit int) ([]LibraryChunk, error) {
 	if limit <= 0 || limit > 500 {
@@ -1394,10 +1530,7 @@ func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk,
 	)
 	if endChunk >= startChunk && endChunk > 0 {
 		rows, err = s.pool.Query(ctx,
-			`SELECT c.id::text, c.org_id::text, c.library_id::text, c.document_id::text, c.version_id::text,
-			        c.chunk_index, c.heading_path, c.page_number, c.char_start, c.char_end, c.token_count,
-			        c.content, c.embedding_model, c.embedding_dims,
-			        to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+			`SELECT `+chunkSelectColumns+`
 			 FROM library_chunks c
 			 JOIN library_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
 			 WHERE c.org_id = $1::uuid AND c.document_id = $2::uuid
@@ -1408,10 +1541,7 @@ func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk,
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
-			`SELECT c.id::text, c.org_id::text, c.library_id::text, c.document_id::text, c.version_id::text,
-			        c.chunk_index, c.heading_path, c.page_number, c.char_start, c.char_end, c.token_count,
-			        c.content, c.embedding_model, c.embedding_dims,
-			        to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+			`SELECT `+chunkSelectColumns+`
 			 FROM library_chunks c
 			 JOIN library_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
 			 WHERE c.org_id = $1::uuid AND c.document_id = $2::uuid
@@ -1425,24 +1555,55 @@ func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk,
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]LibraryChunk, 0)
-	for rows.Next() {
-		var c LibraryChunk
-		var pageNum int
-		if err := rows.Scan(
-			&c.ID, &c.OrgID, &c.LibraryID, &c.DocumentID, &c.VersionID,
-			&c.ChunkIndex, &c.HeadingPath, &pageNum, &c.CharStart, &c.CharEnd, &c.TokenCount,
-			&c.Content, &c.EmbeddingModel, &c.EmbeddingDims, &c.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		if pageNum > 0 {
-			p := pageNum
-			c.PageNumber = &p
-		}
-		out = append(out, c)
+	return scanChunkRows(rows)
+}
+
+// ListChunksPaged returns a paginated slice of chunks for docID's current version along with total count.
+func (s *Store) ListChunksPaged(ctx context.Context, orgID, docID string, offset, limit int) (*ChunksPageResponse, error) {
+	if offset < 0 {
+		offset = 0
 	}
-	return out, rows.Err()
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	var total int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COUNT(*)::int
+		 FROM library_chunks c
+		 JOIN library_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
+		 WHERE c.org_id = $1::uuid AND c.document_id = $2::uuid`,
+		orgID, docID,
+	).Scan(&total); err != nil {
+		return nil, err
+	}
+
+	rows, err := s.pool.Query(ctx,
+		`SELECT `+chunkSelectColumns+`
+		 FROM library_chunks c
+		 JOIN library_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
+		 WHERE c.org_id = $1::uuid AND c.document_id = $2::uuid
+		 ORDER BY c.chunk_index ASC
+		 OFFSET $3 LIMIT $4`,
+		orgID, docID, offset, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	chunks, err := scanChunkRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return &ChunksPageResponse{
+		Chunks: chunks,
+		Total:  total,
+		Offset: offset,
+		Limit:  limit,
+	}, nil
 }
 
 // DeleteDocument removes a document, its versions, and its chunks, returning all S3 keys to purge.
@@ -1503,6 +1664,7 @@ func (s *Store) GetOrgSettings(ctx context.Context, orgID string) (*OrgLibrarySe
 	var reindexStatus string
 	err := s.pool.QueryRow(ctx,
 		`SELECT org_id::text, embedding_model_route, embedding_dimensions, vision_model_route,
+		        rerank_model_route, context_model_route, min_relevance_score, ocr_mode, caption_embedded_images,
 		        max_file_size_bytes, storage_quota_bytes, creation_policy,
 		        reindex_status, reindex_total, reindex_completed, reindex_error,
 		        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
@@ -1511,12 +1673,14 @@ func (s *Store) GetOrgSettings(ctx context.Context, orgID string) (*OrgLibrarySe
 		orgID,
 	).Scan(
 		&st.OrgID, &st.EmbeddingModelRoute, &st.EmbeddingDimensions, &st.VisionModelRoute,
+		&st.RerankModelRoute, &st.ContextModelRoute, &st.MinRelevanceScore, &st.OCRMode, &st.CaptionEmbeddedImages,
 		&st.MaxFileSizeBytes, &st.StorageQuotaBytes, &st.CreationPolicy,
 		&reindexStatus, &st.ReindexTotal, &st.ReindexCompleted, &st.ReindexError, &st.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &OrgLibrarySettings{
 			OrgID:            orgID,
+			OCRMode:          OCRModeAuto,
 			MaxFileSizeBytes: DefaultMaxFileSizeBytes,
 			CreationPolicy:   CreationPolicyAdmins,
 			ReindexStatus:    ReindexIdle,
@@ -1531,6 +1695,9 @@ func (s *Store) GetOrgSettings(ctx context.Context, orgID string) (*OrgLibrarySe
 	}
 	if st.CreationPolicy == "" {
 		st.CreationPolicy = CreationPolicyAdmins
+	}
+	if st.OCRMode == "" {
+		st.OCRMode = OCRModeAuto
 	}
 	return &st, nil
 }
@@ -1552,6 +1719,28 @@ func (s *Store) UpsertOrgSettings(ctx context.Context, orgID string, in UpdateOr
 	}
 	if in.VisionModelRoute != nil {
 		cur.VisionModelRoute = strings.TrimSpace(*in.VisionModelRoute)
+	}
+	if in.RerankModelRoute != nil {
+		cur.RerankModelRoute = strings.TrimSpace(*in.RerankModelRoute)
+	}
+	if in.ContextModelRoute != nil {
+		cur.ContextModelRoute = strings.TrimSpace(*in.ContextModelRoute)
+	}
+	if in.MinRelevanceScore != nil {
+		if math.IsNaN(*in.MinRelevanceScore) || math.IsInf(*in.MinRelevanceScore, 0) || *in.MinRelevanceScore < 0 || *in.MinRelevanceScore > 1 {
+			return nil, errBadRequest("min_relevance_score must be between 0 and 1")
+		}
+		cur.MinRelevanceScore = *in.MinRelevanceScore
+	}
+	if in.OCRMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*in.OCRMode))
+		if mode != OCRModeAuto && mode != OCRModeAlways && mode != OCRModeOff {
+			return nil, errBadRequest("ocr_mode must be auto, always, or off")
+		}
+		cur.OCRMode = mode
+	}
+	if in.CaptionEmbeddedImages != nil {
+		cur.CaptionEmbeddedImages = *in.CaptionEmbeddedImages
 	}
 	if in.MaxFileSizeBytes != nil {
 		if *in.MaxFileSizeBytes <= 0 || *in.MaxFileSizeBytes > 512*1024*1024 {
@@ -1575,30 +1764,42 @@ func (s *Store) UpsertOrgSettings(ctx context.Context, orgID string, in UpdateOr
 	if cur.CreationPolicy == "" {
 		cur.CreationPolicy = CreationPolicyAdmins
 	}
+	if cur.OCRMode == "" {
+		cur.OCRMode = OCRModeAuto
+	}
 
 	var out OrgLibrarySettings
 	var reindexStatus string
 	err = s.pool.QueryRow(ctx,
 		`INSERT INTO org_library_settings (
 			org_id, embedding_model_route, embedding_dimensions, vision_model_route,
+			rerank_model_route, context_model_route, min_relevance_score, ocr_mode, caption_embedded_images,
 			max_file_size_bytes, storage_quota_bytes, creation_policy, updated_at
-		) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, now())
+		) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
 		ON CONFLICT (org_id) DO UPDATE SET
-			embedding_model_route = EXCLUDED.embedding_model_route,
-			embedding_dimensions  = EXCLUDED.embedding_dimensions,
-			vision_model_route    = EXCLUDED.vision_model_route,
-			max_file_size_bytes   = EXCLUDED.max_file_size_bytes,
-			storage_quota_bytes   = EXCLUDED.storage_quota_bytes,
-			creation_policy       = EXCLUDED.creation_policy,
-			updated_at            = now()
+			embedding_model_route   = EXCLUDED.embedding_model_route,
+			embedding_dimensions    = EXCLUDED.embedding_dimensions,
+			vision_model_route      = EXCLUDED.vision_model_route,
+			rerank_model_route      = EXCLUDED.rerank_model_route,
+			context_model_route     = EXCLUDED.context_model_route,
+			min_relevance_score     = EXCLUDED.min_relevance_score,
+			ocr_mode                = EXCLUDED.ocr_mode,
+			caption_embedded_images = EXCLUDED.caption_embedded_images,
+			max_file_size_bytes     = EXCLUDED.max_file_size_bytes,
+			storage_quota_bytes     = EXCLUDED.storage_quota_bytes,
+			creation_policy         = EXCLUDED.creation_policy,
+			updated_at              = now()
 		RETURNING org_id::text, embedding_model_route, embedding_dimensions, vision_model_route,
+		          rerank_model_route, context_model_route, min_relevance_score, ocr_mode, caption_embedded_images,
 		          max_file_size_bytes, storage_quota_bytes, creation_policy,
 		          reindex_status, reindex_total, reindex_completed, reindex_error,
 		          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
 		orgID, cur.EmbeddingModelRoute, cur.EmbeddingDimensions, cur.VisionModelRoute,
+		cur.RerankModelRoute, cur.ContextModelRoute, cur.MinRelevanceScore, cur.OCRMode, cur.CaptionEmbeddedImages,
 		cur.MaxFileSizeBytes, cur.StorageQuotaBytes, cur.CreationPolicy,
 	).Scan(
 		&out.OrgID, &out.EmbeddingModelRoute, &out.EmbeddingDimensions, &out.VisionModelRoute,
+		&out.RerankModelRoute, &out.ContextModelRoute, &out.MinRelevanceScore, &out.OCRMode, &out.CaptionEmbeddedImages,
 		&out.MaxFileSizeBytes, &out.StorageQuotaBytes, &out.CreationPolicy,
 		&reindexStatus, &out.ReindexTotal, &out.ReindexCompleted, &out.ReindexError, &out.UpdatedAt,
 	)
@@ -1608,6 +1809,9 @@ func (s *Store) UpsertOrgSettings(ctx context.Context, orgID string, in UpdateOr
 	out.ReindexStatus = ReindexStatus(reindexStatus)
 	if out.CreationPolicy == "" {
 		out.CreationPolicy = CreationPolicyAdmins
+	}
+	if out.OCRMode == "" {
+		out.OCRMode = OCRModeAuto
 	}
 	_ = notifyLibrary(ctx, s.pool, LibraryNotifyEvent{
 		OrgID:  orgID,
@@ -1686,6 +1890,26 @@ func (s *Store) Search(
 	req SearchRequest,
 	queryEmbedding []float32,
 ) (*SearchResponse, error) {
+	limit := req.Limit
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+	return s.SearchCandidates(ctx, orgID, userID, isAdmin, req, queryEmbedding, limit)
+}
+
+// SearchCandidates executes authorized hybrid search and returns up to fuseLimit RRF-fused candidates
+// (pulling up to max(limit*4, 30) candidates from each retrieval channel for high recall before reranking).
+func (s *Store) SearchCandidates(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	req SearchRequest,
+	queryEmbedding []float32,
+	fuseLimit int,
+) (*SearchResponse, error) {
 	query := strings.TrimSpace(req.Query)
 	limit := req.Limit
 	if limit <= 0 {
@@ -1693,6 +1917,12 @@ func (s *Store) Search(
 	}
 	if limit > MaxSearchLimit {
 		limit = MaxSearchLimit
+	}
+	if fuseLimit <= 0 {
+		fuseLimit = limit
+	}
+	if fuseLimit > searchCandidateCap {
+		fuseLimit = searchCandidateCap
 	}
 
 	if query == "" {
@@ -1717,6 +1947,14 @@ func (s *Store) Search(
 		return nil, errBadRequest("mode must be hybrid, fts, or vector")
 	}
 
+	fetchCap := max(limit*4, 30)
+	if fetchCap < fuseLimit {
+		fetchCap = fuseLimit
+	}
+	if fetchCap > 120 {
+		fetchCap = 120
+	}
+
 	var ftsHits []SearchHit
 	var vecHits []SearchHit
 	var err error
@@ -1725,14 +1963,14 @@ func (s *Store) Search(
 	runVec := mode != "fts" && len(queryEmbedding) > 0 && s.HasVectorExtension(ctx)
 
 	if runFTS {
-		ftsHits, err = s.searchFTS(ctx, orgID, userID, isAdmin, query, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, searchCandidateCap)
+		ftsHits, err = s.searchFTS(ctx, orgID, userID, isAdmin, query, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, fetchCap)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	if runVec {
-		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, searchCandidateCap)
+		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, fetchCap)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("vector search failed; degrading to FTS", "err", err)
@@ -1749,7 +1987,7 @@ func (s *Store) Search(
 		effectiveMode = "vector"
 	}
 
-	fused := FuseRRF(ftsHits, vecHits, limit)
+	fused := FuseRRF(ftsHits, vecHits, fuseLimit)
 	return &SearchResponse{
 		Query: query,
 		Mode:  effectiveMode,
@@ -1766,8 +2004,11 @@ func (s *Store) searchFTS(
 	libraryIDs, folderIDs, documentIDs []string,
 	limit int,
 ) ([]SearchHit, error) {
-	rows, err := s.pool.Query(ctx,
-		`WITH RECURSIVE
+	hasTrgm := s.HasTrgmExtension(ctx)
+
+	var sqlQuery string
+	if hasTrgm {
+		sqlQuery = `WITH RECURSIVE
 		 tsq AS (
 			SELECT websearch_to_tsquery('public.guild_fts'::regconfig, $4) AS q
 		 ),
@@ -1788,6 +2029,73 @@ func (s *Store) searchFTS(
 			c.heading_path,
 			c.page_number,
 			c.chunk_index,
+			c.parent_index,
+			c.parent_content,
+			c.context_prefix,
+			COALESCE(c.bboxes::text, '[]'),
+			c.content,
+			CASE WHEN numnode(tsq.q) > 0 THEN
+				ts_headline(
+					'public.guild_fts'::regconfig,
+					c.content,
+					tsq.q,
+					'MaxWords=45, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … '
+				)
+			ELSE '' END AS snippet,
+			(
+				CASE WHEN numnode(tsq.q) > 0 THEN ts_rank_cd(c.search_tsv, tsq.q, 33) ELSE 0.0 END
+				+ CASE WHEN numnode(tsq.q) > 0 AND guild_fts_tsv(d.title) @@ tsq.q THEN 0.25 ELSE 0.0 END
+				+ CASE WHEN numnode(tsq.q) > 0 AND guild_fts_tsv(d.filename) @@ tsq.q THEN 0.15 ELSE 0.0 END
+				+ 0.30 * GREATEST(word_similarity($4, d.title), similarity(d.title, $4))
+				+ 0.20 * GREATEST(word_similarity($4, c.heading_path), similarity(c.heading_path, $4))
+			)::double precision AS score
+		 FROM library_chunks c
+		 JOIN library_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
+		 JOIN libraries l ON l.id = d.library_id
+		 CROSS JOIN tsq
+		 WHERE l.org_id = $1::uuid
+		   AND ` + canViewSQL + `
+		   AND (cardinality($5::uuid[]) = 0 OR l.id = ANY($5::uuid[]))
+		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
+		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
+		   AND (
+				(numnode(tsq.q) > 0 AND (
+					(c.search_tsv IS NOT NULL AND c.search_tsv @@ tsq.q)
+					OR guild_fts_tsv(d.title) @@ tsq.q
+				))
+				OR (length($4) >= 3 AND (
+					word_similarity($4, d.title) >= 0.45
+					OR word_similarity($4, c.heading_path) >= 0.50
+				))
+		   )
+		 ORDER BY score DESC, d.updated_at DESC, c.chunk_index ASC
+		 LIMIT $8`
+	} else {
+		sqlQuery = `WITH RECURSIVE
+		 tsq AS (
+			SELECT websearch_to_tsquery('public.guild_fts'::regconfig, $4) AS q
+		 ),
+		 scope_folders AS (
+			SELECT id FROM library_folders
+			WHERE org_id = $1::uuid AND cardinality($6::uuid[]) > 0 AND id = ANY($6::uuid[])
+			UNION ALL
+			SELECT f.id FROM library_folders f
+			JOIN scope_folders sf ON f.parent_id = sf.id
+		 )
+		 SELECT
+			c.id::text,
+			c.document_id::text,
+			c.library_id::text,
+			l.name AS library_name,
+			d.title,
+			d.filename,
+			c.heading_path,
+			c.page_number,
+			c.chunk_index,
+			c.parent_index,
+			c.parent_content,
+			c.context_prefix,
+			COALESCE(c.bboxes::text, '[]'),
 			c.content,
 			ts_headline(
 				'public.guild_fts'::regconfig,
@@ -1796,7 +2104,7 @@ func (s *Store) searchFTS(
 				'MaxWords=45, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … '
 			) AS snippet,
 			(
-				ts_rank_cd(c.search_tsv, tsq.q)
+				ts_rank_cd(c.search_tsv, tsq.q, 33)
 				+ CASE WHEN guild_fts_tsv(d.title) @@ tsq.q THEN 0.25 ELSE 0.0 END
 				+ CASE WHEN guild_fts_tsv(d.filename) @@ tsq.q THEN 0.15 ELSE 0.0 END
 			)::double precision AS score
@@ -1806,7 +2114,7 @@ func (s *Store) searchFTS(
 		 CROSS JOIN tsq
 		 WHERE numnode(tsq.q) > 0
 		   AND l.org_id = $1::uuid
-		   AND `+canViewSQL+`
+		   AND ` + canViewSQL + `
 		   AND (cardinality($5::uuid[]) = 0 OR l.id = ANY($5::uuid[]))
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
 		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
@@ -1815,7 +2123,11 @@ func (s *Store) searchFTS(
 				OR guild_fts_tsv(d.title) @@ tsq.q
 		   )
 		 ORDER BY score DESC, d.updated_at DESC, c.chunk_index ASC
-		 LIMIT $8`,
+		 LIMIT $8`
+	}
+
+	rows, err := s.pool.Query(ctx,
+		sqlQuery,
 		orgID, isAdmin, userID, query,
 		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit,
 	)
@@ -1829,6 +2141,11 @@ func (s *Store) searchFTS(
 		return nil, err
 	}
 	if len(hits) > 0 {
+		for i := range hits {
+			if strings.TrimSpace(hits[i].Snippet) == "" {
+				hits[i].Snippet = buildExcerpt(hits[i].Content, query, 240)
+			}
+		}
 		return hits, nil
 	}
 
@@ -1870,6 +2187,10 @@ func (s *Store) searchLikeFallback(
 			c.heading_path,
 			c.page_number,
 			c.chunk_index,
+			c.parent_index,
+			c.parent_content,
+			c.context_prefix,
+			COALESCE(c.bboxes::text, '[]'),
 			c.content,
 			'' AS snippet,
 			(
@@ -1941,6 +2262,10 @@ func (s *Store) searchVector(
 			c.heading_path,
 			c.page_number,
 			c.chunk_index,
+			c.parent_index,
+			c.parent_content,
+			c.context_prefix,
+			COALESCE(c.bboxes::text, '[]'),
 			c.content,
 			'' AS snippet,
 			(1.0 - (c.embedding <=> $4::vector))::double precision AS score
@@ -1979,9 +2304,11 @@ func scanSearchHits(rows pgx.Rows, mode string) ([]SearchHit, error) {
 	for rows.Next() {
 		var h SearchHit
 		var pageNum int
+		var bboxesRaw string
 		if err := rows.Scan(
 			&h.ChunkID, &h.DocumentID, &h.LibraryID, &h.LibraryName,
 			&h.Title, &h.Filename, &h.HeadingPath, &pageNum, &h.ChunkIndex,
+			&h.ParentIndex, &h.ParentContent, &h.ContextPrefix, &bboxesRaw,
 			&h.Content, &h.Snippet, &h.Score,
 		); err != nil {
 			return nil, err
@@ -1990,6 +2317,7 @@ func scanSearchHits(rows pgx.Rows, mode string) ([]SearchHit, error) {
 			p := pageNum
 			h.PageNumber = &p
 		}
+		h.BBoxes = parseBBoxesJSON(bboxesRaw)
 		h.MatchMode = mode
 		out = append(out, h)
 	}
@@ -2003,10 +2331,10 @@ func FuseRRF(ftsHits, vecHits []SearchHit, limit int) []SearchHit {
 		limit = DefaultSearchLimit
 	}
 	type fusedEntry struct {
-		hit    SearchHit
-		inFTS  bool
-		inVec  bool
-		score  float64
+		hit   SearchHit
+		inFTS bool
+		inVec bool
+		score float64
 	}
 	byID := make(map[string]*fusedEntry, len(ftsHits)+len(vecHits))
 
@@ -2123,6 +2451,13 @@ func collectVersionS3Keys(ctx context.Context, q db.Querier, query string, args 
 			if _, ok := seen[k]; !ok {
 				seen[k] = struct{}{}
 				keys = append(keys, k)
+			}
+		}
+		if strings.HasSuffix(mdKey, "/converted.md") {
+			spKey := strings.TrimSuffix(mdKey, "/converted.md") + "/spans.json"
+			if _, ok := seen[spKey]; !ok {
+				seen[spKey] = struct{}{}
+				keys = append(keys, spKey)
 			}
 		}
 	}

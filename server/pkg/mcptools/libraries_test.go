@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -370,5 +372,251 @@ func TestLibraryMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	}
 	if got := h.BuildLibrariesPromptSection(ctx, &disabledActor, []string{orgLib.ID}, nil); got != "" {
 		t.Fatalf("expected empty prompt section when DisableLibraryTools=true, got %q", got)
+	}
+}
+
+type stubLibraryReranker struct{}
+
+func (stubLibraryReranker) Rerank(_ context.Context, _, _, _, _ string, documents []string, _ int) ([]libraries.RerankResult, error) {
+	out := make([]libraries.RerankResult, len(documents))
+	for i := range documents {
+		out[i] = libraries.RerankResult{
+			Index:          i,
+			RelevanceScore: 0.95 - float64(i)*0.05,
+		}
+	}
+	return out, nil
+}
+
+type stubLibraryCompleter struct{}
+
+func (stubLibraryCompleter) CompleteText(_ context.Context, _, _, _, _, _ string, _ int) (string, error) {
+	return "Contextual summary for failover documentation.", nil
+}
+
+func TestLibrarySearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	libStore := libraries.NewStore(pool)
+	libSvc := libraries.NewService(libStore, newMemLibraryS3(), libraries.NewConverter("", nil)).
+		WithReranker(stubLibraryReranker{}).
+		WithTextCompleter(stubLibraryCompleter{})
+
+	rerankRoute := "bge-reranker"
+	contextRoute := "context-helper"
+	if _, err := libStore.UpsertOrgSettings(ctx, orgID, libraries.UpdateOrgSettingsInput{
+		RerankModelRoute:  &rerankRoute,
+		ContextModelRoute: &contextRoute,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	viewer := libraries.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+	lib, err := libSvc.CreateLibrary(ctx, viewer, "Reliability Playbooks", "Failover procedures", libraries.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+
+	// Build a document with:
+	// - Section 1 (page 2): >4,500 chars split across multiple child chunks sharing one parent_index.
+	// - Section 2 (page 5): distinct heading/parent section also matching the query.
+	var section1 strings.Builder
+	section1.WriteString("<!-- page: 2 -->\n## Aurora Failover Drill\n\n")
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(
+			&section1,
+			"Step %d of the aurora-failover drill verifies primary promotion, DNS TTL convergence, connection pool draining, and read-replica fencing across every cluster zone before routing member traffic. %s\n\n",
+			i+1,
+			strings.Repeat("Replication lag checks stay under 50ms during failover verification. ", 4),
+		)
+	}
+	section2 := strings.Join([]string{
+		"<!-- page: 5 -->",
+		"## Post-Failover Audit",
+		"",
+		"After completing the aurora-failover drill, archive WAL checkpoints and update the incident timeline.",
+	}, "\n")
+
+	doc, err := libSvc.CreateMarkdownDocument(ctx, viewer, lib.ID, libraries.CreateMarkdownInput{
+		Title:    "Cluster Failover Guide",
+		Filename: "failover.md",
+		Content:  section1.String() + "\n" + section2,
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+
+	// Verify we actually created multiple child chunks under the same parent_index and a second parent_index.
+	var chunk0ID string
+	var parentZeroCount int
+	if err := pool.QueryRow(ctx,
+		`SELECT id::text FROM library_chunks WHERE document_id = $1::uuid AND chunk_index = 0`,
+		doc.ID,
+	).Scan(&chunk0ID); err != nil {
+		t.Fatalf("query chunk 0: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM library_chunks WHERE document_id = $1::uuid AND parent_index = 0`,
+		doc.ID,
+	).Scan(&parentZeroCount); err != nil {
+		t.Fatalf("count parent 0 chunks: %v", err)
+	}
+	if parentZeroCount < 2 {
+		t.Fatalf("expected >= 2 child chunks sharing parent_index=0, got %d", parentZeroCount)
+	}
+
+	// Seed a bounding box onto chunk 0 so we verify bboxes pass through when non-empty and omit when empty.
+	if _, err := pool.Exec(ctx,
+		`UPDATE library_chunks SET bboxes = '[{"page":2,"l":0.1,"t":0.2,"r":0.85,"b":0.35}]'::jsonb WHERE id = $1::uuid`,
+		chunk0ID,
+	); err != nil {
+		t.Fatalf("seed bboxes: %v", err)
+	}
+
+	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+	h := mcptools.NewHandler(mcptools.Deps{Libraries: libSvc})
+
+	// Check updated tool description mentions reranked retrieval, parent-section context, and page numbers.
+	var searchDesc string
+	for _, def := range h.RestateToolDefinitions(actor) {
+		if def.Name == "library_search" {
+			searchDesc = def.Description
+		}
+	}
+	for _, want := range []string{"reranked", "parent-section", "page"} {
+		if !strings.Contains(strings.ToLower(searchDesc), want) {
+			t.Fatalf("expected library_search description to mention %q, got %q", want, searchDesc)
+		}
+	}
+
+	argsJSON, _ := json.Marshal(map[string]any{
+		"query": "aurora-failover",
+		"limit": 10,
+	})
+	res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
+		Name:      "library_search",
+		Arguments: string(argsJSON),
+	})
+	if res.IsError {
+		t.Fatalf("library_search error: %s", res.Content)
+	}
+
+	var parsed struct {
+		Hits []struct {
+			DocumentID       string                `json:"document_id"`
+			ChunkIndex       int                   `json:"chunk_index"`
+			PageNumber       *int                  `json:"page_number"`
+			ParentIndex      *int                  `json:"parent_index"`
+			ParentContent    string                `json:"parent_content"`
+			ContextPrefix    string                `json:"context_prefix"`
+			BBoxes           []libraries.ChunkBBox `json:"bboxes"`
+			Content          string                `json:"content"`
+			Snippet          string                `json:"snippet"`
+			RerankScore      *float64              `json:"rerank_score"`
+			CitationMarkdown string                `json:"citation_markdown"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil {
+		t.Fatalf("decode library_search response: %v", err)
+	}
+	var rawResp struct {
+		Hits []map[string]any `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &rawResp); err != nil {
+		t.Fatalf("decode raw library_search response: %v", err)
+	}
+	if len(parsed.Hits) < 3 {
+		t.Fatalf("expected at least 3 hits (siblings + second section), got %d: %s", len(parsed.Hits), res.Content)
+	}
+
+	parentSeenCount := make(map[int]int)
+	sawDeduplicatedSibling := false
+	sawBBox := false
+	sawOmittedBBox := false
+	sawPageCitation := false
+
+	for i, hit := range parsed.Hits {
+		if hit.ParentIndex == nil {
+			t.Fatalf("hit %d missing parent_index: %+v", i, hit)
+		}
+		if !strings.Contains(hit.ContextPrefix, "Document: Cluster Failover Guide") ||
+			!strings.Contains(hit.ContextPrefix, "Contextual summary for failover documentation.") {
+			t.Fatalf("hit %d unexpected context_prefix: %q", i, hit.ContextPrefix)
+		}
+		if hit.RerankScore == nil || math.IsNaN(*hit.RerankScore) || *hit.RerankScore <= 0 {
+			t.Fatalf("hit %d expected positive rerank_score, got %+v", i, hit.RerankScore)
+		}
+		if hit.Content == "" || hit.Snippet == "" {
+			t.Fatalf("hit %d missing content or snippet", i)
+		}
+
+		pIdx := *hit.ParentIndex
+		parentSeenCount[pIdx]++
+		_, hasParentContentKey := rawResp.Hits[i]["parent_content"]
+		if parentSeenCount[pIdx] == 1 {
+			if hit.ParentContent == "" || !hasParentContentKey {
+				t.Fatalf("first hit for parent_index=%d must include parent_content", pIdx)
+			}
+			if len(hit.ParentContent) > 4000 {
+				t.Fatalf("parent_content exceeded 4000 chars: got %d", len(hit.ParentContent))
+			}
+			if pIdx == 0 && !strings.HasSuffix(hit.ParentContent, "…") {
+				t.Fatalf("expected oversized parent_index=0 content to be truncated with ellipsis, len=%d", len(hit.ParentContent))
+			}
+		} else {
+			if hit.ParentContent != "" || hasParentContentKey {
+				t.Fatalf("subsequent sibling hit for parent_index=%d must omit parent_content, got len=%d", pIdx, len(hit.ParentContent))
+			}
+			sawDeduplicatedSibling = true
+		}
+
+		if hit.ChunkIndex == 0 {
+			if len(hit.BBoxes) != 1 || hit.BBoxes[0].Page != 2 {
+				t.Fatalf("expected chunk 0 bbox on page 2, got %+v", hit.BBoxes)
+			}
+			sawBBox = true
+		} else if _, hasBBoxesKey := rawResp.Hits[i]["bboxes"]; !hasBBoxesKey {
+			sawOmittedBBox = true
+		}
+
+		if hit.PageNumber != nil && *hit.PageNumber > 0 {
+			wantCite := fmt.Sprintf("[Cluster Failover Guide](guild-doc://%s?chunk=%d&page=%d)", doc.ID, hit.ChunkIndex, *hit.PageNumber)
+			if hit.CitationMarkdown != wantCite {
+				t.Fatalf("hit %d citation_markdown = %q, want %q", i, hit.CitationMarkdown, wantCite)
+			}
+			sawPageCitation = true
+		}
+	}
+
+	if !sawDeduplicatedSibling {
+		t.Fatalf("expected at least one deduplicated sibling hit sharing a parent_index; parent counts=%v", parentSeenCount)
+	}
+	if len(parentSeenCount) < 2 {
+		t.Fatalf("expected hits across at least 2 distinct parent sections; parent counts=%v", parentSeenCount)
+	}
+	if !sawBBox {
+		t.Fatalf("expected chunk 0 hit with populated bboxes")
+	}
+	if !sawOmittedBBox {
+		t.Fatalf("expected non-bbox hits to omit bboxes field")
+	}
+	if !sawPageCitation {
+		t.Fatalf("expected at least one hit with real page_number and &page= citation")
 	}
 }

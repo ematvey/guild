@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -21,13 +22,19 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 const (
 	doclingPageBreakPlaceholder = "<!-- page_break -->"
+	doclingImagePlaceholder     = "<!-- image -->"
 	csvRowsPerTableChunk        = 60
+	autoOCRMinCharsPerPage      = 80
+	maxEmbeddedFigureCaptions   = 12
+	minEmbeddedFigureBytes      = 4096
 )
 
 // Converter transforms uploaded files into clean, page-annotated Markdown for chunking and search.
@@ -38,11 +45,19 @@ type Converter struct {
 	Logger          *slog.Logger
 }
 
+// ConvertOptions configures document conversion behavior such as PDF OCR mode and figure captioning.
+type ConvertOptions struct {
+	VisionRoute           string
+	OCRMode               string // "auto" (default) | "always" | "off"
+	CaptionEmbeddedImages bool
+}
+
 // ConvertResult holds the Markdown output and metadata produced by Converter.Convert.
 type ConvertResult struct {
 	Markdown  string
 	PageCount int
 	Engine    string // "native" | "docling" | "vision" | "docling+vision"
+	TextSpans []TextSpanBBox
 }
 
 // NewConverter constructs a Converter with sensible HTTP client defaults.
@@ -118,12 +133,25 @@ var codeLangByExt = map[string]string{
 	"dockerfile": "dockerfile",
 }
 
-// Convert transforms raw file bytes into clean Markdown.
+// Convert transforms raw file bytes into clean Markdown using default conversion options.
 func (c *Converter) Convert(
 	ctx context.Context,
 	orgID, userID, filename, contentType string,
 	data []byte,
 	visionRoute string,
+) (*ConvertResult, error) {
+	return c.ConvertWithOptions(ctx, orgID, userID, filename, contentType, data, ConvertOptions{
+		VisionRoute: visionRoute,
+		OCRMode:     OCRModeAuto,
+	})
+}
+
+// ConvertWithOptions transforms raw file bytes into clean Markdown with explicit OCR and captioning options.
+func (c *Converter) ConvertWithOptions(
+	ctx context.Context,
+	orgID, userID, filename, contentType string,
+	data []byte,
+	opts ConvertOptions,
 ) (*ConvertResult, error) {
 	ext := FileExt(filename)
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
@@ -171,13 +199,13 @@ func (c *Converter) Convert(
 
 	// 6. Images: Docling OCR (if configured) + VisionCaptioner (if configured).
 	if IsImageFile(filename, ct) {
-		return c.convertImage(ctx, orgID, userID, filename, ct, data, visionRoute)
+		return c.convertImage(ctx, orgID, userID, filename, ct, data, opts)
 	}
 
 	// 7. Rich documents (PDF, Office, ODF, RTF, EPUB).
 	if isRichFormat(ext, ct) {
 		if c != nil && c.DoclingURL != "" {
-			res, err := c.convertWithDocling(ctx, filename, data)
+			res, err := c.convertRichWithDocling(ctx, orgID, userID, filename, ext, ct, data, opts)
 			if err == nil {
 				return res, nil
 			}
@@ -200,18 +228,30 @@ func (c *Converter) Convert(
 	return nil, fmt.Errorf("unsupported file format %q (%s); configure Docling Serve for binary document conversion", ext, ct)
 }
 
+func normalizeOCRMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case OCRModeAlways:
+		return OCRModeAlways
+	case OCRModeOff:
+		return OCRModeOff
+	default:
+		return OCRModeAuto
+	}
+}
+
 func (c *Converter) convertImage(
 	ctx context.Context,
 	orgID, userID, filename, contentType string,
 	data []byte,
-	visionRoute string,
+	opts ConvertOptions,
 ) (*ConvertResult, error) {
 	var ocrText string
 	var visionText string
 	var doclingErr, visionErr error
 
-	if c != nil && c.DoclingURL != "" {
-		res, err := c.convertWithDocling(ctx, filename, data)
+	ocrMode := normalizeOCRMode(opts.OCRMode)
+	if c != nil && c.DoclingURL != "" && ocrMode != OCRModeOff {
+		res, err := c.convertWithDocling(ctx, orgID, userID, filename, data, true, false, opts)
 		if err != nil {
 			doclingErr = err
 			c.logWarn("docling image OCR failed", "filename", filename, "err", err)
@@ -220,11 +260,12 @@ func (c *Converter) convertImage(
 		}
 	}
 
-	if c != nil && c.VisionCaptioner != nil && strings.TrimSpace(visionRoute) != "" {
+	visionRoute := strings.TrimSpace(opts.VisionRoute)
+	if c != nil && c.VisionCaptioner != nil && visionRoute != "" {
 		if contentType == "" {
 			contentType = contentTypeForExt(FileExt(filename))
 		}
-		caption, err := c.VisionCaptioner(ctx, orgID, userID, strings.TrimSpace(visionRoute), contentType, data)
+		caption, err := c.VisionCaptioner(ctx, orgID, userID, visionRoute, contentType, data)
 		if err != nil {
 			visionErr = err
 			c.logWarn("vision captioning failed", "filename", filename, "err", err)
@@ -254,7 +295,48 @@ func (c *Converter) convertImage(
 	}
 }
 
-func (c *Converter) convertWithDocling(ctx context.Context, filename string, data []byte) (*ConvertResult, error) {
+func (c *Converter) convertRichWithDocling(
+	ctx context.Context,
+	orgID, userID, filename, ext, contentType string,
+	data []byte,
+	opts ConvertOptions,
+) (*ConvertResult, error) {
+	ocrMode := normalizeOCRMode(opts.OCRMode)
+	isPDF := ext == "pdf" || contentType == "application/pdf"
+	embedImages := opts.CaptionEmbeddedImages && strings.TrimSpace(opts.VisionRoute) != "" && c.VisionCaptioner != nil
+
+	doOCR := ocrMode == OCRModeAlways
+	res, err := c.convertWithDocling(ctx, orgID, userID, filename, data, doOCR, embedImages, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	// Smart auto OCR for PDFs: fast native text pass first; retry once with OCR if text density indicates a scanned PDF.
+	if isPDF && ocrMode == OCRModeAuto {
+		nonWS := countMeaningfulNonWSChars(res.Markdown)
+		denom := max(res.PageCount, 1)
+		density := nonWS / denom
+		if (res.PageCount > 0 && density < autoOCRMinCharsPerPage) || (res.PageCount == 0 && nonWS < autoOCRMinCharsPerPage) {
+			retryRes, retryErr := c.convertWithDocling(ctx, orgID, userID, filename, data, true, embedImages, opts)
+			if retryErr != nil {
+				c.logWarn("docling auto-OCR retry failed; keeping non-OCR output", "filename", filename, "err", retryErr)
+			} else if countMeaningfulNonWSChars(retryRes.Markdown) >= nonWS {
+				res = retryRes
+			}
+		}
+	}
+
+	return res, nil
+}
+
+func (c *Converter) convertWithDocling(
+	ctx context.Context,
+	orgID, userID, filename string,
+	data []byte,
+	doOCR bool,
+	embedImages bool,
+	opts ConvertOptions,
+) (*ConvertResult, error) {
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 
@@ -265,14 +347,21 @@ func (c *Converter) convertWithDocling(ctx context.Context, filename string, dat
 	if _, err := fw.Write(data); err != nil {
 		return nil, err
 	}
-	fields := map[string]string{
-		"to_formats":             "md",
-		"do_ocr":                 "true",
-		"do_table_structure":     "true",
-		"page_break_placeholder": doclingPageBreakPlaceholder,
+
+	type kv struct{ k, v string }
+	orderedFields := []kv{
+		{"to_formats", "md"},
+		{"to_formats", "json"},
+		{"do_ocr", strconv.FormatBool(doOCR)},
+		{"do_table_structure", "true"},
+		{"table_mode", "fast"},
+		{"md_page_break_placeholder", doclingPageBreakPlaceholder},
 	}
-	for k, v := range fields {
-		if err := mw.WriteField(k, v); err != nil {
+	if embedImages {
+		orderedFields = append(orderedFields, kv{"image_export_mode", "embedded"})
+	}
+	for _, f := range orderedFields {
+		if err := mw.WriteField(f.k, f.v); err != nil {
 			return nil, err
 		}
 	}
@@ -298,7 +387,7 @@ func (c *Converter) convertWithDocling(ctx context.Context, filename string, dat
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 128<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -312,11 +401,13 @@ func (c *Converter) convertWithDocling(ctx context.Context, filename string, dat
 
 	var parsed struct {
 		Document struct {
-			MDContent string `json:"md_content"`
+			MDContent   string          `json:"md_content"`
+			JSONContent json.RawMessage `json:"json_content"`
 		} `json:"document"`
-		MDContent string `json:"md_content"`
-		Status    string `json:"status"`
-		Errors    []any  `json:"errors"`
+		MDContent   string          `json:"md_content"`
+		JSONContent json.RawMessage `json:"json_content"`
+		Status      string          `json:"status"`
+		Errors      []any           `json:"errors"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		return nil, fmt.Errorf("decode docling response: %w", err)
@@ -325,43 +416,422 @@ func (c *Converter) convertWithDocling(ctx context.Context, filename string, dat
 	if rawMD == "" {
 		rawMD = parsed.MDContent
 	}
+	rawJSON := parsed.Document.JSONContent
+	if len(rawJSON) == 0 || string(rawJSON) == "null" {
+		rawJSON = parsed.JSONContent
+	}
 	if strings.TrimSpace(rawMD) == "" && strings.EqualFold(parsed.Status, "failure") {
 		return nil, fmt.Errorf("docling reported conversion failure")
 	}
 
-	md, pageCount := numberDoclingPageBreaks(normalizeNewlines(rawMD))
+	jsonPages, textSpans, pictures := parseDoclingJSON(rawJSON)
+
+	md, mdPages := numberDoclingPageBreaks(normalizeNewlines(rawMD))
+	pageCount := max(mdPages, jsonPages)
+	if pageCount == 1 && strings.TrimSpace(md) != "" && countPageMarkers(md) == 0 {
+		md = "<!-- page: 1 -->\n\n" + strings.TrimSpace(md) + "\n"
+	}
+
+	engine := "docling"
+	if embedImages && len(pictures) > 0 && strings.Contains(md, doclingImagePlaceholder) {
+		captionedMD, captionedCount := c.captionEmbeddedFigures(ctx, orgID, userID, strings.TrimSpace(opts.VisionRoute), md, pictures)
+		if captionedCount > 0 {
+			md = captionedMD
+			engine = "docling+vision"
+		}
+	}
+
 	return &ConvertResult{
 		Markdown:  md,
 		PageCount: pageCount,
-		Engine:    "docling",
+		Engine:    engine,
+		TextSpans: textSpans,
 	}, nil
 }
 
+type doclingPictureInfo struct {
+	PageNo int
+	URI    string
+}
+
+type doclingDocJSON struct {
+	Pages map[string]struct {
+		PageNo int `json:"page_no"`
+		Size   struct {
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		} `json:"size"`
+	} `json:"pages"`
+	Texts []struct {
+		Text string `json:"text"`
+		Prov []struct {
+			PageNo int `json:"page_no"`
+			BBox   struct {
+				L           float64 `json:"l"`
+				T           float64 `json:"t"`
+				R           float64 `json:"r"`
+				B           float64 `json:"b"`
+				CoordOrigin string  `json:"coord_origin"`
+			} `json:"bbox"`
+		} `json:"prov"`
+	} `json:"texts"`
+	Tables []struct {
+		Text string `json:"text"`
+		Data struct {
+			TableCells []struct {
+				Text string `json:"text"`
+			} `json:"table_cells"`
+		} `json:"data"`
+		Prov []struct {
+			PageNo int `json:"page_no"`
+			BBox   struct {
+				L           float64 `json:"l"`
+				T           float64 `json:"t"`
+				R           float64 `json:"r"`
+				B           float64 `json:"b"`
+				CoordOrigin string  `json:"coord_origin"`
+			} `json:"bbox"`
+		} `json:"prov"`
+	} `json:"tables"`
+	Pictures []struct {
+		Prov []struct {
+			PageNo int `json:"page_no"`
+		} `json:"prov"`
+		Image struct {
+			URI string `json:"uri"`
+		} `json:"image"`
+	} `json:"pictures"`
+}
+
+func parseDoclingJSON(raw json.RawMessage) (int, []TextSpanBBox, []doclingPictureInfo) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, nil, nil
+	}
+	// Handle case where json_content is returned as a JSON-encoded string.
+	if trimmed[0] == '"' {
+		var unquoted string
+		if err := json.Unmarshal(trimmed, &unquoted); err == nil {
+			trimmed = bytes.TrimSpace([]byte(unquoted))
+		}
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return 0, nil, nil
+	}
+
+	var doc doclingDocJSON
+	if err := json.Unmarshal(trimmed, &doc); err != nil {
+		return 0, nil, nil
+	}
+
+	type pageDim struct{ w, h float64 }
+	pageDims := make(map[int]pageDim, len(doc.Pages))
+	pageCount := len(doc.Pages)
+	for k, p := range doc.Pages {
+		pno := p.PageNo
+		if pno <= 0 {
+			pno, _ = strconv.Atoi(k)
+		}
+		if pno > pageCount {
+			pageCount = pno
+		}
+		if pno > 0 && p.Size.Width > 0 && p.Size.Height > 0 {
+			pageDims[pno] = pageDim{w: p.Size.Width, h: p.Size.Height}
+		}
+	}
+
+	normalizeBBox := func(pageNo int, l, t, r, b float64, coordOrigin string) (ChunkBBox, bool) {
+		dim, ok := pageDims[pageNo]
+		if !ok || dim.w <= 0 || dim.h <= 0 {
+			return ChunkBBox{}, false
+		}
+		lNorm := clamp01(l / dim.w)
+		rNorm := clamp01(r / dim.w)
+		if lNorm > rNorm {
+			lNorm, rNorm = rNorm, lNorm
+		}
+		var tNorm, bNorm float64
+		if strings.EqualFold(coordOrigin, "BOTTOMLEFT") {
+			tNorm = clamp01(1.0 - t/dim.h)
+			bNorm = clamp01(1.0 - b/dim.h)
+		} else {
+			tNorm = clamp01(t / dim.h)
+			bNorm = clamp01(b / dim.h)
+		}
+		if tNorm > bNorm {
+			tNorm, bNorm = bNorm, tNorm
+		}
+		if rNorm <= lNorm || bNorm <= tNorm {
+			return ChunkBBox{}, false
+		}
+		return ChunkBBox{
+			Page: pageNo,
+			L:    lNorm,
+			T:    tNorm,
+			R:    rNorm,
+			B:    bNorm,
+		}, true
+	}
+
+	var spans []TextSpanBBox
+	for _, item := range doc.Texts {
+		txt := strings.TrimSpace(item.Text)
+		if txt == "" {
+			continue
+		}
+		for _, pr := range item.Prov {
+			if cb, ok := normalizeBBox(pr.PageNo, pr.BBox.L, pr.BBox.T, pr.BBox.R, pr.BBox.B, pr.BBox.CoordOrigin); ok {
+				spans = append(spans, TextSpanBBox{
+					Text: txt,
+					Page: pr.PageNo,
+					BBox: cb,
+				})
+			}
+		}
+	}
+
+	for _, tbl := range doc.Tables {
+		var parts []string
+		if t := strings.TrimSpace(tbl.Text); t != "" {
+			parts = append(parts, t)
+		}
+		for _, cell := range tbl.Data.TableCells {
+			if ct := strings.TrimSpace(cell.Text); ct != "" {
+				parts = append(parts, ct)
+				if len(parts) >= 40 {
+					break
+				}
+			}
+		}
+		txt := strings.TrimSpace(strings.Join(parts, " "))
+		if len(txt) > 600 {
+			txt = txt[:600]
+		}
+		if txt == "" {
+			continue
+		}
+		for _, pr := range tbl.Prov {
+			if cb, ok := normalizeBBox(pr.PageNo, pr.BBox.L, pr.BBox.T, pr.BBox.R, pr.BBox.B, pr.BBox.CoordOrigin); ok {
+				spans = append(spans, TextSpanBBox{
+					Text: txt,
+					Page: pr.PageNo,
+					BBox: cb,
+				})
+			}
+		}
+	}
+
+	var pictures []doclingPictureInfo
+	for _, pic := range doc.Pictures {
+		pno := 0
+		if len(pic.Prov) > 0 {
+			pno = pic.Prov[0].PageNo
+		}
+		pictures = append(pictures, doclingPictureInfo{
+			PageNo: pno,
+			URI:    strings.TrimSpace(pic.Image.URI),
+		})
+	}
+
+	return pageCount, spans, pictures
+}
+
+func (c *Converter) captionEmbeddedFigures(
+	ctx context.Context,
+	orgID, userID, visionRoute, md string,
+	pictures []doclingPictureInfo,
+) (string, int) {
+	if c == nil || c.VisionCaptioner == nil || visionRoute == "" || len(pictures) == 0 {
+		return md, 0
+	}
+
+	type workItem struct {
+		idx     int
+		pageNo  int
+		mime    string
+		imgData []byte
+	}
+	var items []workItem
+	for i, pic := range pictures {
+		if len(items) >= maxEmbeddedFigureCaptions {
+			break
+		}
+		mime, decoded, ok := decodeDataURI(pic.URI)
+		if !ok || len(decoded) < minEmbeddedFigureBytes {
+			continue
+		}
+		items = append(items, workItem{
+			idx:     i,
+			pageNo:  pic.PageNo,
+			mime:    mime,
+			imgData: decoded,
+		})
+	}
+	if len(items) == 0 {
+		return md, 0
+	}
+
+	replacements := make([]string, len(pictures))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	var mu sync.Mutex
+	captioned := 0
+
+	for _, it := range items {
+		wg.Add(1)
+		go func(item workItem) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			caption, err := c.VisionCaptioner(callCtx, orgID, userID, visionRoute, item.mime, item.imgData)
+			if err != nil {
+				c.logWarn("embedded figure captioning failed", "page", item.pageNo, "err", err)
+				return
+			}
+			cleanCaption := collapseSpaces(strings.TrimSpace(caption))
+			if cleanCaption == "" {
+				return
+			}
+			var formatted string
+			if item.pageNo > 0 {
+				formatted = fmt.Sprintf("\n> **[Figure (p. %d)]**: %s\n", item.pageNo, cleanCaption)
+			} else {
+				formatted = fmt.Sprintf("\n> **[Figure]**: %s\n", cleanCaption)
+			}
+			mu.Lock()
+			replacements[item.idx] = formatted
+			captioned++
+			mu.Unlock()
+		}(it)
+	}
+	wg.Wait()
+
+	if captioned == 0 {
+		return md, 0
+	}
+
+	// Replace sequential <!-- image --> placeholders matching their picture index.
+	var out strings.Builder
+	remaining := md
+	picIdx := 0
+	for {
+		pos := strings.Index(remaining, doclingImagePlaceholder)
+		if pos < 0 {
+			out.WriteString(remaining)
+			break
+		}
+		out.WriteString(remaining[:pos])
+		if picIdx < len(replacements) && replacements[picIdx] != "" {
+			out.WriteString(replacements[picIdx])
+		} else {
+			out.WriteString(doclingImagePlaceholder)
+		}
+		picIdx++
+		remaining = remaining[pos+len(doclingImagePlaceholder):]
+	}
+	return out.String(), captioned
+}
+
+func decodeDataURI(uri string) (string, []byte, bool) {
+	if !strings.HasPrefix(uri, "data:") {
+		return "", nil, false
+	}
+	comma := strings.IndexByte(uri, ',')
+	if comma < 0 {
+		return "", nil, false
+	}
+	meta := uri[len("data:"):comma]
+	payload := strings.TrimSpace(uri[comma+1:])
+	if payload == "" || !strings.Contains(strings.ToLower(meta), ";base64") {
+		return "", nil, false
+	}
+	mime := strings.TrimSpace(strings.Split(meta, ";")[0])
+	if mime == "" {
+		mime = "image/png"
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		cleaned := strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return -1
+			}
+			return r
+		}, payload)
+		decoded, err = base64.StdEncoding.DecodeString(cleaned)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(cleaned)
+			if err != nil {
+				return "", nil, false
+			}
+		}
+	}
+	return mime, decoded, true
+}
+
+func countMeaningfulNonWSChars(md string) int {
+	stripped := reHTMLComment.ReplaceAllString(md, "")
+	n := 0
+	for _, r := range stripped {
+		if !unicode.IsSpace(r) {
+			n++
+		}
+	}
+	return n
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
 // numberDoclingPageBreaks replaces occurrences of <!-- page_break --> with
-// sequential <!-- page: 1 -->, <!-- page: 2 -->, ... markers.
+// sequential <!-- page: 1 -->, <!-- page: 2 -->, ... markers, preserving blank intermediate pages.
 func numberDoclingPageBreaks(md string) (string, int) {
 	if !strings.Contains(md, doclingPageBreakPlaceholder) {
 		return md, countPageMarkers(md)
 	}
 	parts := strings.Split(md, doclingPageBreakPlaceholder)
+	// Trim empty trailing parts so trailing page breaks do not inflate page count.
+	for len(parts) > 0 && strings.TrimSpace(parts[len(parts)-1]) == "" {
+		parts = parts[:len(parts)-1]
+	}
+	// Trim empty leading parts if Docling emitted a leading page break before page 1.
+	for len(parts) > 0 && strings.TrimSpace(parts[0]) == "" {
+		parts = parts[1:]
+	}
+	if len(parts) == 0 {
+		return "", 0
+	}
 	var b strings.Builder
-	pageNum := 0
-	for _, part := range parts {
+	maxPage := 0
+	for idx, part := range parts {
+		pageNum := idx + 1
 		trimmed := strings.TrimSpace(part)
 		if trimmed == "" {
 			continue
 		}
-		pageNum++
+		maxPage = pageNum
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
 		fmt.Fprintf(&b, "<!-- page: %d -->\n\n%s", pageNum, trimmed)
 	}
-	if pageNum == 0 {
+	if maxPage == 0 {
 		return "", 0
 	}
 	b.WriteByte('\n')
-	return b.String(), pageNum
+	return b.String(), maxPage
 }
 
 func isRichFormat(ext, ct string) bool {

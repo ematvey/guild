@@ -10,6 +10,15 @@ export type LibraryVisibility = "private" | "org";
 export type LibraryCreationPolicy = "admins" | "members";
 export type DocumentStatus = "pending" | "converting" | "embedding" | "ready" | "failed";
 export type ReindexStatus = "idle" | "running" | "failed";
+export type OCRMode = "auto" | "always" | "off";
+
+export interface ChunkBBox {
+  page: number;
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
 
 export interface LibraryFolder {
   id: string;
@@ -72,6 +81,10 @@ export interface LibraryChunk {
   document_id: string;
   version_id: string;
   chunk_index: number;
+  parent_index: number;
+  parent_content?: string;
+  context_prefix?: string;
+  bboxes?: ChunkBBox[];
   heading_path: string;
   page_number: number | null;
   char_start: number;
@@ -81,6 +94,13 @@ export interface LibraryChunk {
   embedding_model: string;
   embedding_dims: number;
   created_at: string;
+}
+
+export interface ChunksPageResponse {
+  chunks: LibraryChunk[];
+  total: number;
+  offset: number;
+  limit: number;
 }
 
 export interface LibraryDetail {
@@ -109,9 +129,14 @@ export interface SearchHit {
   heading_path: string;
   page_number: number | null;
   chunk_index: number;
+  parent_index: number;
+  parent_content?: string;
+  context_prefix?: string;
+  bboxes?: ChunkBBox[];
   content: string;
   snippet: string;
   score: number;
+  rerank_score?: number;
   match_mode: string;
 }
 
@@ -127,6 +152,11 @@ export interface OrgLibrarySettings {
   embedding_model_route: string;
   embedding_dimensions: number;
   vision_model_route: string;
+  rerank_model_route: string;
+  context_model_route: string;
+  min_relevance_score: number;
+  ocr_mode: OCRMode;
+  caption_embedded_images: boolean;
   max_file_size_bytes: number;
   storage_quota_bytes: number;
   creation_policy: LibraryCreationPolicy;
@@ -141,6 +171,11 @@ export interface UpdateOrgSettingsInput {
   embedding_model_route?: string;
   embedding_dimensions?: number;
   vision_model_route?: string;
+  rerank_model_route?: string;
+  context_model_route?: string;
+  min_relevance_score?: number;
+  ocr_mode?: OCRMode;
+  caption_embedded_images?: boolean;
   max_file_size_bytes?: number;
   storage_quota_bytes?: number;
   creation_policy?: LibraryCreationPolicy;
@@ -347,6 +382,47 @@ export async function getLibraryDocumentMarkdownByID(docId: string, versionId?: 
   const qs = versionId ? `?version=${enc(versionId)}` : "";
   const res = await requestResponse("GET", `/api/v1/library_documents/${enc(docId)}/markdown${qs}`);
   return res.text();
+}
+
+export async function listLibraryDocumentChunks(
+  libraryId: string,
+  docId: string,
+  opts?: { offset?: number; limit?: number },
+): Promise<ChunksPageResponse> {
+  const params = new URLSearchParams();
+  if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const res = await request<ChunksPageResponse>(
+    "GET",
+    `/api/v1/libraries/${enc(libraryId)}/documents/${enc(docId)}/chunks${qs ? `?${qs}` : ""}`,
+  );
+  return {
+    chunks: res.chunks ?? [],
+    total: res.total ?? 0,
+    offset: res.offset ?? 0,
+    limit: res.limit ?? 0,
+  };
+}
+
+export async function listLibraryDocumentChunksByID(
+  docId: string,
+  opts?: { offset?: number; limit?: number },
+): Promise<ChunksPageResponse> {
+  const params = new URLSearchParams();
+  if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const res = await request<ChunksPageResponse>(
+    "GET",
+    `/api/v1/library_documents/${enc(docId)}/chunks${qs ? `?${qs}` : ""}`,
+  );
+  return {
+    chunks: res.chunks ?? [],
+    total: res.total ?? 0,
+    offset: res.offset ?? 0,
+    limit: res.limit ?? 0,
+  };
 }
 
 function parseFilenameFromDisposition(header: string | null): string {
