@@ -12,6 +12,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -29,6 +30,7 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   FolderUp,
@@ -42,11 +44,19 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { Button } from "@guild/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@guild/ui/components/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
@@ -67,6 +77,7 @@ const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_DEFAULT_WIDTH = 264;
 
 type DragItem = { kind: "folder" | "document"; id: string };
+type MoveTarget = { kind: "folder" | "document"; id: string; label: string; currentParentId: string | null };
 type DropPosition = "before" | "inside" | "after";
 type DropIndicator =
   | { targetType: "root" }
@@ -112,6 +123,235 @@ export function DocStatusDot({ status }: { status: LibraryDocument["status"] }) 
     );
   }
   return null;
+}
+
+function MoveToFolderDialog({
+  target,
+  libraryName,
+  folders,
+  isDescendantFolder,
+  onClose,
+  onMove,
+}: {
+  target: MoveTarget | null;
+  libraryName: string;
+  folders: LibraryFolder[];
+  isDescendantFolder: (ancestorId: string, candidateId: string | null) => boolean;
+  onClose: () => void;
+  onMove: (targetParentId: string | null) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [selectedParentId, setSelectedParentId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!target) return;
+    setQuery("");
+    setSelectedParentId(target.currentParentId);
+    // Expand ancestors of current location so user immediately sees where the item lives.
+    const byId = new Map<string, LibraryFolder>();
+    for (const f of folders) byId.set(f.id, f);
+    const nextExpanded: Record<string, boolean> = {};
+    let cur = target.currentParentId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const parent = byId.get(cur)?.parent_id ?? null;
+      if (parent) nextExpanded[parent] = true;
+      cur = parent;
+    }
+    setExpanded(nextExpanded);
+  }, [target, folders]);
+
+  const byParent = useMemo(() => {
+    const map = new Map<string | null, LibraryFolder[]>();
+    const sorted = [...folders].sort(
+      (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name),
+    );
+    for (const f of sorted) {
+      const key = f.parent_id ?? null;
+      const list = map.get(key) ?? [];
+      list.push(f);
+      map.set(key, list);
+    }
+    return map;
+  }, [folders]);
+
+  const needle = query.trim().toLowerCase();
+
+  const visibleFolderIds = useMemo(() => {
+    if (!needle) return null;
+    const byId = new Map<string, LibraryFolder>();
+    for (const f of folders) byId.set(f.id, f);
+    const set = new Set<string>();
+    for (const f of folders) {
+      if (f.name.toLowerCase().includes(needle)) {
+        let cur: string | null = f.id;
+        while (cur && !set.has(cur)) {
+          set.add(cur);
+          cur = byId.get(cur)?.parent_id ?? null;
+        }
+      }
+    }
+    return set;
+  }, [folders, needle]);
+
+  const isDisabledFolder = (folderId: string): boolean =>
+    Boolean(target && target.kind === "folder" && isDescendantFolder(target.id, folderId));
+
+  const confirmMove = (destId: string | null) => {
+    if (!target) return;
+    if (destId === target.currentParentId) {
+      onClose();
+      return;
+    }
+    onMove(destId);
+    onClose();
+  };
+
+  const renderBranch = (parentId: string | null, depth = 0) => {
+    const children = (byParent.get(parentId) ?? []).filter((f) => !visibleFolderIds || visibleFolderIds.has(f.id));
+    if (children.length === 0) return null;
+
+    return (
+      <div className={depth > 0 ? "ml-4 space-y-0.5 border-l border-border/60 pl-1.5" : "space-y-0.5"}>
+        {children.map((folder) => {
+          const disabled = isDisabledFolder(folder.id);
+          const subKids = (byParent.get(folder.id) ?? []).filter(
+            (f) => !visibleFolderIds || visibleFolderIds.has(f.id),
+          );
+          const hasKids = subKids.length > 0;
+          const isOpen = Boolean(needle) || Boolean(expanded[folder.id]);
+          const isSelected = selectedParentId === folder.id;
+          const isCurrent = target?.currentParentId === folder.id;
+
+          return (
+            <div key={folder.id}>
+              <div
+                className={`flex items-center gap-0.5 rounded-md px-1 py-1 text-sm transition-colors ${
+                  disabled
+                    ? "cursor-not-allowed opacity-40"
+                    : isSelected
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "text-foreground/85 hover:bg-muted/70 hover:text-foreground"
+                }`}
+              >
+                {hasKids ? (
+                  <button
+                    type="button"
+                    aria-label={isOpen ? "Collapse folder" : "Expand folder"}
+                    onClick={() => setExpanded((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))}
+                    className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                  >
+                    {isOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  </button>
+                ) : (
+                  <span className="size-5 shrink-0" aria-hidden="true" />
+                )}
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => setSelectedParentId(folder.id)}
+                  onDoubleClick={() => {
+                    if (!disabled) confirmMove(folder.id);
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-0.5 pr-1.5 text-left"
+                >
+                  {isOpen && hasKids ? (
+                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                  {isCurrent && <span className="shrink-0 text-2xs text-muted-foreground">Current</span>}
+                  {isSelected && <Check className="size-3.5 shrink-0 text-foreground" />}
+                </button>
+              </div>
+              {hasKids && isOpen && renderBranch(folder.id, depth + 1)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const unchanged = !target || selectedParentId === target.currentParentId;
+  const rootMatches = !needle || `${libraryName} root`.toLowerCase().includes(needle);
+
+  return (
+    <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-md gap-0 overflow-hidden p-0">
+        <DialogHeader className="border-b border-border/70 px-5 py-4 pr-11">
+          <DialogTitle className="truncate text-base font-semibold">Move “{target?.label}”</DialogTitle>
+          <DialogDescription className="text-xs">Choose a destination folder in {libraryName}.</DialogDescription>
+        </DialogHeader>
+
+        {/* Hairline filter strip */}
+        <div className="flex items-center gap-2 border-b border-border/70 px-4 py-2">
+          <Search className="size-3.5 shrink-0 text-muted-foreground/80" />
+          <input
+            type="text"
+            role="searchbox"
+            autoComplete="off"
+            autoFocus
+            aria-label="Filter destination folders"
+            placeholder="Filter folders…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear folder filter"
+              onClick={() => setQuery("")}
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Hierarchical folder tree */}
+        <div data-scrollable className="max-h-72 min-h-40 overflow-y-auto px-3 py-2.5">
+          {rootMatches && (
+            <button
+              type="button"
+              onClick={() => setSelectedParentId(null)}
+              onDoubleClick={() => confirmMove(null)}
+              className={`mb-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
+                selectedParentId === null
+                  ? "bg-accent font-medium text-accent-foreground"
+                  : "text-foreground/85 hover:bg-muted/70 hover:text-foreground"
+              }`}
+            >
+              <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate">{libraryName} (root)</span>
+              {target?.currentParentId === null && (
+                <span className="shrink-0 text-2xs text-muted-foreground">Current</span>
+              )}
+              {selectedParentId === null && <Check className="size-3.5 shrink-0 text-foreground" />}
+            </button>
+          )}
+
+          {renderBranch(null)}
+
+          {visibleFolderIds && visibleFolderIds.size === 0 && !rootMatches && (
+            <p className="py-8 text-center text-xs text-muted-foreground">No folders match “{query.trim()}”.</p>
+          )}
+        </div>
+
+        <DialogFooter className="border-t border-border/70 px-4 py-3">
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="button" size="sm" disabled={unchanged} onClick={() => confirmMove(selectedParentId)}>
+            Move here
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export interface LibrarySidebarProps {
@@ -195,6 +435,7 @@ export function LibrarySidebar({
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadStoredSidebarWidth);
   const [resizing, setResizing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
   const [draggingItem, setDraggingItem] = useState<DragItem | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
 
@@ -592,13 +833,20 @@ export function LibrarySidebar({
                           <Pencil className="size-3.5" />
                           Rename
                         </DropdownMenuItem>
-                        {folder.parent_id && (
+                        {(folders.length > 1 || Boolean(folder.parent_id)) && (
                           <DropdownMenuItem
-                            onSelect={() => commitReorder({ kind: "folder", id: folder.id }, null, null, null)}
+                            onSelect={() =>
+                              setMoveTarget({
+                                kind: "folder",
+                                id: folder.id,
+                                label: folder.name,
+                                currentParentId: folder.parent_id ?? null,
+                              })
+                            }
                             className="text-sm"
                           >
-                            <Folder className="size-3.5" />
-                            Move to root
+                            <FolderInput className="size-3.5" />
+                            Move to…
                           </DropdownMenuItem>
                         )}
                         <DropdownMenuSeparator />
@@ -683,7 +931,7 @@ export function LibrarySidebar({
                           <MoreHorizontal className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="max-h-72 w-52 overflow-y-auto">
+                      <DropdownMenuContent align="end" className="w-48">
                         {classifyDocument(doc) === "markdown" ? (
                           library.can_edit && (
                             <DropdownMenuItem
@@ -712,42 +960,20 @@ export function LibrarySidebar({
                           </>
                         )}
                         {library.can_edit && folders.length > 0 && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
-                              Move to
-                            </DropdownMenuLabel>
-                            <DropdownMenuItem
-                              onSelect={() => {
-                                if ((doc.folder_id ?? null) !== null) {
-                                  commitReorder({ kind: "document", id: doc.id }, null, null, null);
-                                }
-                              }}
-                              className="text-sm"
-                            >
-                              <Folder className="size-3.5 text-muted-foreground" />
-                              <span className="flex-1 truncate">{library.name} (root)</span>
-                              {(doc.folder_id ?? null) === null && <Check className="size-3.5 shrink-0" />}
-                            </DropdownMenuItem>
-                            {folders.map((folder) => {
-                              const isCurrent = (doc.folder_id ?? null) === folder.id;
-                              return (
-                                <DropdownMenuItem
-                                  key={folder.id}
-                                  onSelect={() => {
-                                    if (!isCurrent) {
-                                      commitReorder({ kind: "document", id: doc.id }, folder.id, null, null);
-                                    }
-                                  }}
-                                  className="text-sm"
-                                >
-                                  <Folder className="size-3.5 text-muted-foreground" />
-                                  <span className="flex-1 truncate">{folder.name}</span>
-                                  {isCurrent && <Check className="size-3.5 shrink-0" />}
-                                </DropdownMenuItem>
-                              );
-                            })}
-                          </>
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              setMoveTarget({
+                                kind: "document",
+                                id: doc.id,
+                                label: doc.title,
+                                currentParentId: doc.folder_id ?? null,
+                              })
+                            }
+                            className="text-sm"
+                          >
+                            <FolderInput className="size-3.5" />
+                            Move to…
+                          </DropdownMenuItem>
                         )}
                         {library.can_edit && onDeleteDocument && (
                           <>
@@ -1100,6 +1326,18 @@ export function LibrarySidebar({
         className={`absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize transition-colors hover:bg-primary/30 md:block ${
           resizing ? "bg-primary/40" : ""
         }`}
+      />
+
+      <MoveToFolderDialog
+        target={moveTarget}
+        libraryName={library.name}
+        folders={folders}
+        isDescendantFolder={isDescendantFolder}
+        onClose={() => setMoveTarget(null)}
+        onMove={(destParentId) => {
+          if (!moveTarget) return;
+          commitReorder({ kind: moveTarget.kind, id: moveTarget.id }, destParentId, null, null);
+        }}
       />
     </aside>
   );
