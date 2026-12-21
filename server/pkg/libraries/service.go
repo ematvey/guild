@@ -714,6 +714,7 @@ func (s *Service) CreateMarkdownDocument(ctx context.Context, viewer Viewer, lib
 		return nil, err
 	}
 
+	_ = s.store.DeleteDocumentDraft(ctx, viewer.OrgID, libraryID, doc.ID, viewer.UserID)
 	s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.LibraryID, doc.ID, cleaned)
 	return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
 }
@@ -775,6 +776,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, librar
 				if err != nil {
 					return nil, err
 				}
+				_ = s.store.DeleteDocumentDraft(ctx, viewer.OrgID, libraryID, doc.ID, viewer.UserID)
 				s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.LibraryID, doc.ID, cleaned)
 				return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
 			}
@@ -809,6 +811,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, librar
 		return nil, err
 	}
 
+	_ = s.store.DeleteDocumentDraft(ctx, viewer.OrgID, libraryID, doc.ID, viewer.UserID)
 	s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.LibraryID, doc.ID, cleaned)
 	return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
 }
@@ -1029,7 +1032,53 @@ func (s *Service) UpdateDocumentMeta(ctx context.Context, viewer Viewer, library
 	if in.SetFolder && in.FolderID != nil && *in.FolderID != "" && !crypto.IsUUID(*in.FolderID) {
 		return nil, errBadRequest("invalid folder_id")
 	}
-	return s.store.UpdateDocumentMeta(ctx, viewer.OrgID, libraryID, docID, viewer.UserID, in.Title, in.FolderID, in.SetFolder)
+	doc, err := s.store.UpdateDocumentMeta(ctx, viewer.OrgID, libraryID, docID, viewer.UserID, in.Title, in.FolderID, in.SetFolder)
+	if err != nil {
+		return nil, err
+	}
+	if in.Title != nil {
+		_ = s.store.DeleteDocumentDraft(ctx, viewer.OrgID, libraryID, docID, viewer.UserID)
+	}
+	return doc, nil
+}
+
+// SaveDocumentDraft upserts the viewer's unpublished draft for docID without mutating the published
+// document version or triggering RAG re-indexing.
+func (s *Service) SaveDocumentDraft(ctx context.Context, viewer Viewer, libraryID, docID string, in SaveDraftInput) (*DocumentDraft, error) {
+	if _, err := s.requireEditableLibrary(ctx, viewer, libraryID); err != nil {
+		return nil, err
+	}
+	if !crypto.IsUUID(docID) {
+		return nil, errBadRequest("invalid document id")
+	}
+	existing, err := s.store.GetDocument(ctx, viewer.OrgID, libraryID, docID)
+	if err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(in.Title)
+	if len([]rune(title)) > MaxDocumentTitle {
+		return nil, errBadRequest(fmt.Sprintf("title must be at most %d characters", MaxDocumentTitle))
+	}
+	cleaned := normalizeNewlines(in.Content)
+	if err := s.checkUploadLimits(ctx, viewer.OrgID, int64(len(cleaned))); err != nil {
+		return nil, err
+	}
+	baseVer := in.BaseVersionNum
+	if baseVer < 1 {
+		baseVer = existing.CurrentVersionNum
+	}
+	return s.store.UpsertDocumentDraft(ctx, viewer.OrgID, libraryID, docID, viewer.UserID, title, cleaned, baseVer)
+}
+
+// DiscardDocumentDraft removes the viewer's unpublished draft for docID.
+func (s *Service) DiscardDocumentDraft(ctx context.Context, viewer Viewer, libraryID, docID string) error {
+	if _, err := s.requireEditableLibrary(ctx, viewer, libraryID); err != nil {
+		return err
+	}
+	if !crypto.IsUUID(docID) {
+		return errBadRequest("invalid document id")
+	}
+	return s.store.DeleteDocumentDraft(ctx, viewer.OrgID, libraryID, docID, viewer.UserID)
 }
 
 // DeleteDocument removes a document and purges its S3 objects.
@@ -1063,7 +1112,7 @@ func (s *Service) GetDocumentDetail(ctx context.Context, viewer Viewer, libraryI
 	if err != nil {
 		return nil, err
 	}
-	return s.buildDocumentDetail(ctx, doc, lib)
+	return s.buildDocumentDetail(ctx, doc, lib, viewer.UserID)
 }
 
 // GetDocumentDetailByID returns full detail for a document resolved by ID alone (checking library visibility).
@@ -1075,10 +1124,10 @@ func (s *Service) GetDocumentDetailByID(ctx context.Context, viewer Viewer, docI
 	if err != nil {
 		return nil, err
 	}
-	return s.buildDocumentDetail(ctx, doc, lib)
+	return s.buildDocumentDetail(ctx, doc, lib, viewer.UserID)
 }
 
-func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument, lib *LibrarySummary) (*DocumentDetail, error) {
+func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument, lib *LibrarySummary, viewerUserID string) (*DocumentDetail, error) {
 	versions, err := s.store.ListVersions(ctx, doc.OrgID, doc.LibraryID, doc.ID)
 	if err != nil {
 		return nil, err
@@ -1090,6 +1139,12 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument,
 	backlinks, err := s.store.ListBacklinks(ctx, doc.OrgID, doc.LibraryID, doc.ID)
 	if err != nil {
 		return nil, err
+	}
+	var draft *DocumentDraft
+	if lib.CanEdit && viewerUserID != "" {
+		if d, derr := s.store.GetDocumentDraft(ctx, doc.OrgID, doc.LibraryID, doc.ID, viewerUserID); derr == nil {
+			draft = d
+		}
 	}
 	mdContent := ""
 	if s.objects != nil {
@@ -1111,6 +1166,7 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument,
 		MarkdownContent: mdContent,
 		ChunksPreview:   chunks,
 		Backlinks:       backlinks,
+		Draft:           draft,
 	}, nil
 }
 

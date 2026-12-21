@@ -1968,6 +1968,128 @@ func TestLibraries_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSear
 	}
 }
 
+func TestDocumentDraftLifecycle(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	orgID, alice, bob, _ := seedLibraryUsers(t, pool)
+	objects := s3.NewMemoryStore()
+	store := libraries.NewStore(pool)
+	svc := libraries.NewService(store, objects, libraries.NewConverter("", nil))
+	svc.WithDispatcher(&syncDispatcher{svc: svc})
+
+	membersPolicy := libraries.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, libraries.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	var currentUserMu sync.RWMutex
+	currentUser := alice
+	setUser := func(u *auth.User) {
+		currentUserMu.Lock()
+		currentUser = u
+		currentUserMu.Unlock()
+	}
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			currentUserMu.RLock()
+			u := currentUser
+			currentUserMu.RUnlock()
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	mux := http.NewServeMux()
+	libraries.NewHandler(svc, requireUser, requireUser).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	setUser(alice)
+	var lib libraries.LibrarySummary
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Drafts Lib",
+		"visibility": "org",
+	}), &lib)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO library_access (library_id, user_id, level) VALUES ($1, $2, 'edit')`,
+		lib.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("grant bob edit access: %v", err)
+	}
+
+	var doc libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+		"title":   "Published Title",
+		"content": "Published body content.",
+	}), &doc)
+
+	// 1. Alice autosaves a draft — live published version & content must stay untouched.
+	var draft libraries.DocumentDraft
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID+"/draft", map[string]any{
+		"title":            "Draft Title",
+		"content":          "Draft body in progress.",
+		"base_version_num": doc.CurrentVersionNum,
+	}), &draft)
+	if draft.Title != "Draft Title" || draft.Content != "Draft body in progress." {
+		t.Fatalf("unexpected draft saved: %+v", draft)
+	}
+
+	var aliceDetail libraries.DocumentDetail
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID, nil), &aliceDetail)
+	if aliceDetail.Document.Title != "Published Title" || aliceDetail.MarkdownContent != "Published body content." {
+		t.Fatalf("draft must not overwrite published document: title=%q content=%q", aliceDetail.Document.Title, aliceDetail.MarkdownContent)
+	}
+	if aliceDetail.Draft == nil || aliceDetail.Draft.Title != "Draft Title" || aliceDetail.Draft.Content != "Draft body in progress." {
+		t.Fatalf("expected alice's draft in DocumentDetail, got %+v", aliceDetail.Draft)
+	}
+
+	// 2. Bob does NOT see Alice's private draft.
+	setUser(bob)
+	var bobDetail libraries.DocumentDetail
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID, nil), &bobDetail)
+	if bobDetail.Draft != nil {
+		t.Fatalf("expected bob not to see alice's draft, got %+v", bobDetail.Draft)
+	}
+
+	// 3. Alice discards her draft.
+	setUser(alice)
+	resp := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID+"/draft", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 discarding draft, got %d: %s", resp.StatusCode, readBody(t, resp))
+	}
+	_ = resp.Body.Close()
+
+	aliceDetail = libraries.DocumentDetail{}
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID, nil), &aliceDetail)
+	if aliceDetail.Draft != nil {
+		t.Fatalf("expected nil draft after discard, got %+v", aliceDetail.Draft)
+	}
+
+	// 4. Alice saves another draft, then publishes via PUT /content — draft is auto-cleared.
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID+"/draft", map[string]any{
+		"title":   "Published Title",
+		"content": "Final published body.",
+	}), &draft)
+
+	var published libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID+"/content", map[string]any{
+		"content":  "Final published body.",
+		"coalesce": true,
+	}), &published)
+
+	aliceDetail = libraries.DocumentDetail{}
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+doc.ID, nil), &aliceDetail)
+	if aliceDetail.MarkdownContent != "Final published body." {
+		t.Fatalf("expected published markdown to update, got %q", aliceDetail.MarkdownContent)
+	}
+	if aliceDetail.Draft != nil {
+		t.Fatalf("expected draft to be cleared on publish, got %+v", aliceDetail.Draft)
+	}
+}
+
 // --- Test Helpers ---
 
 func makeZipBytes(t *testing.T, files map[string]string) []byte {

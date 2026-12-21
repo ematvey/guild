@@ -120,6 +120,15 @@ export interface DocumentBacklink {
   updated_at: string;
 }
 
+export interface DocumentDraft {
+  document_id: string;
+  user_id: string;
+  title: string;
+  content: string;
+  base_version_num: number;
+  updated_at: string;
+}
+
 export interface DocumentDetail {
   document: LibraryDocument;
   library_name: string;
@@ -129,6 +138,7 @@ export interface DocumentDetail {
   markdown_content: string;
   chunks_preview: LibraryChunk[];
   backlinks?: DocumentBacklink[];
+  draft?: DocumentDraft | null;
 }
 
 export interface SearchHit {
@@ -371,6 +381,22 @@ export async function saveLibraryMarkdown(
     doc = await updateLibraryDocument(libraryId, docId, { title: body.title.trim() });
   }
   return doc;
+}
+
+export function saveLibraryDocumentDraft(
+  libraryId: string,
+  docId: string,
+  body: {
+    title: string;
+    content: string;
+    base_version_num?: number;
+  },
+): Promise<DocumentDraft> {
+  return request<DocumentDraft>("PUT", `/api/v1/libraries/${enc(libraryId)}/documents/${enc(docId)}/draft`, body);
+}
+
+export async function discardLibraryDocumentDraft(libraryId: string, docId: string): Promise<void> {
+  await request<{ discarded: boolean }>("DELETE", `/api/v1/libraries/${enc(libraryId)}/documents/${enc(docId)}/draft`);
 }
 
 export async function replaceLibraryDocument(

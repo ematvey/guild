@@ -338,6 +338,23 @@ type LibraryDetail struct {
 	Documents []LibraryDocument `json:"documents"`
 }
 
+// DocumentDraft holds an author's unpublished autosaved edits for a LibraryDocument.
+type DocumentDraft struct {
+	DocumentID     string `json:"document_id"`
+	UserID         string `json:"user_id"`
+	Title          string `json:"title"`
+	Content        string `json:"content"`
+	BaseVersionNum int    `json:"base_version_num"`
+	UpdatedAt      string `json:"updated_at"`
+}
+
+// SaveDraftInput updates a viewer's unpublished draft for a LibraryDocument.
+type SaveDraftInput struct {
+	Title          string `json:"title"`
+	Content        string `json:"content"`
+	BaseVersionNum int    `json:"base_version_num,omitempty"`
+}
+
 // DocumentDetail is returned by GET /api/v1/libraries/{id}/documents/{docId} and GET /api/v1/library_documents/{docId}.
 type DocumentDetail struct {
 	Document        LibraryDocument          `json:"document"`
@@ -348,6 +365,7 @@ type DocumentDetail struct {
 	MarkdownContent string                   `json:"markdown_content"`
 	ChunksPreview   []LibraryChunk           `json:"chunks_preview"`
 	Backlinks       []DocumentBacklink       `json:"backlinks"`
+	Draft           *DocumentDraft           `json:"draft,omitempty"`
 }
 
 // DocumentReadResult is returned by Service.ReadDocumentMarkdown for agent tools and viewers.

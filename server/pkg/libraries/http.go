@@ -75,6 +75,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/libraries/{id}/documents/{docId}", h.wrapUser(h.handleGetDocument))
 	mux.Handle("PATCH /api/v1/libraries/{id}/documents/{docId}", h.wrapUser(h.handleUpdateDocument))
 	mux.Handle("PUT /api/v1/libraries/{id}/documents/{docId}/content", h.wrapUser(h.handleSaveMarkdownContent))
+	mux.Handle("PUT /api/v1/libraries/{id}/documents/{docId}/draft", h.wrapUser(h.handleSaveDocumentDraft))
+	mux.Handle("DELETE /api/v1/libraries/{id}/documents/{docId}/draft", h.wrapUser(h.handleDiscardDocumentDraft))
 	mux.Handle("POST /api/v1/libraries/{id}/documents/{docId}/replace", h.wrapUser(h.handleReplaceDocument))
 	mux.Handle("POST /api/v1/libraries/{id}/documents/{docId}/versions/{versionId}/restore", h.wrapUser(h.handleRestoreVersion))
 	mux.Handle("POST /api/v1/libraries/{id}/documents/{docId}/reindex", h.wrapUser(h.handleReindexDocument))
@@ -455,6 +457,38 @@ func (h *Handler) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
+}
+
+func (h *Handler) handleSaveDocumentDraft(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	var in SaveDraftInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, errBadRequest("invalid JSON body"))
+		return
+	}
+	draft, err := h.svc.SaveDocumentDraft(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), in)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, draft)
+}
+
+func (h *Handler) handleDiscardDocumentDraft(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	if err := h.svc.DiscardDocumentDraft(r.Context(), v, r.PathValue("id"), r.PathValue("docId")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"discarded": true})
 }
 
 func (h *Handler) handleReplaceDocument(w http.ResponseWriter, r *http.Request) {

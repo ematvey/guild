@@ -1560,6 +1560,72 @@ func (s *Store) UpdateDocumentMeta(
 	return &out, nil
 }
 
+// GetDocumentDraft returns viewer userID's unpublished draft for docID, or (nil, nil) if none exists.
+func (s *Store) GetDocumentDraft(ctx context.Context, orgID, libraryID, docID, userID string) (*DocumentDraft, error) {
+	if !crypto.IsUUID(userID) {
+		return nil, nil
+	}
+	var d DocumentDraft
+	err := s.pool.QueryRow(ctx,
+		`SELECT document_id::text, user_id::text, title, content, base_version_num,
+		        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+		 FROM library_document_drafts
+		 WHERE org_id = $1::uuid AND library_id = $2::uuid AND document_id = $3::uuid AND user_id = $4::uuid`,
+		orgID, libraryID, docID, userID,
+	).Scan(&d.DocumentID, &d.UserID, &d.Title, &d.Content, &d.BaseVersionNum, &d.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// UpsertDocumentDraft saves or updates userID's unpublished draft for docID without touching the live document version.
+func (s *Store) UpsertDocumentDraft(
+	ctx context.Context,
+	orgID, libraryID, docID, userID, title, content string,
+	baseVersionNum int,
+) (*DocumentDraft, error) {
+	if baseVersionNum < 1 {
+		baseVersionNum = 1
+	}
+	var d DocumentDraft
+	err := s.pool.QueryRow(ctx,
+		`INSERT INTO library_document_drafts (
+			org_id, library_id, document_id, user_id, title, content, base_version_num, updated_at
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, now()
+		)
+		ON CONFLICT (document_id, user_id) DO UPDATE SET
+			title = EXCLUDED.title,
+			content = EXCLUDED.content,
+			base_version_num = EXCLUDED.base_version_num,
+			updated_at = now()
+		RETURNING document_id::text, user_id::text, title, content, base_version_num,
+		          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
+		orgID, libraryID, docID, userID, title, content, baseVersionNum,
+	).Scan(&d.DocumentID, &d.UserID, &d.Title, &d.Content, &d.BaseVersionNum, &d.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// DeleteDocumentDraft removes userID's unpublished draft for docID if one exists.
+func (s *Store) DeleteDocumentDraft(ctx context.Context, orgID, libraryID, docID, userID string) error {
+	if !crypto.IsUUID(userID) {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM library_document_drafts
+		 WHERE org_id = $1::uuid AND library_id = $2::uuid AND document_id = $3::uuid AND user_id = $4::uuid`,
+		orgID, libraryID, docID, userID,
+	)
+	return err
+}
+
 // SetDocumentStatus updates a document's ingestion status (and optionally page_count and version markdown_s3_key).
 func (s *Store) SetDocumentStatus(
 	ctx context.Context,

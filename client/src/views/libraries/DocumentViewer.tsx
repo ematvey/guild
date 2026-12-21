@@ -69,6 +69,7 @@ import {
 import { Input } from "@guild/ui/components/input";
 import {
   deleteLibraryDocument,
+  discardLibraryDocumentDraft,
   downloadLibraryOriginal,
   fetchLibraryOriginalBlob,
   getLibraryDocument,
@@ -77,6 +78,7 @@ import {
   reindexLibraryDocument,
   replaceLibraryDocument,
   restoreLibraryDocumentVersion,
+  saveLibraryDocumentDraft,
   saveLibraryMarkdown,
   updateLibraryDocument,
   type DocumentDetail,
@@ -99,9 +101,9 @@ import { SheetTableViewer } from "./SheetTableViewer";
 
 const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
 
-const AUTOSAVE_DEBOUNCE_MS = 1500;
+const DRAFT_AUTOSAVE_DEBOUNCE_MS = 1000;
 
-type SaveState = "idle" | "unsaved" | "saving" | "saved" | "conflict" | "error";
+type SaveState = "idle" | "dirty" | "saving_draft" | "draft_saved" | "publishing" | "conflict" | "error";
 
 function formatHeaderDate(iso?: string): string {
   if (!iso) return "";
@@ -378,13 +380,17 @@ export function DocumentViewer({
 
   const contentDraftRef = useRef("");
   const titleDraftRef = useRef("");
-  const lastSavedContentRef = useRef("");
-  const lastSavedTitleRef = useRef("");
+  const publishedContentRef = useRef("");
+  const publishedTitleRef = useRef("");
+  const lastSavedDraftContentRef = useRef("");
+  const lastSavedDraftTitleRef = useRef("");
   const lastKnownUpdatedAtRef = useRef<string | undefined>(undefined);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveInFlightRef = useRef(false);
+  const draftInFlightRef = useRef(false);
   const saveStateRef = useRef<SaveState>("idle");
   saveStateRef.current = saveState;
+  const isEditModeRef = useRef(false);
+  const [discardingDraft, setDiscardingDraft] = useState(false);
 
   // Highlight / deep-cited chunk state
   const [fetchedCitedChunk, setFetchedCitedChunk] = useState<LibraryChunk | null>(null);
@@ -415,16 +421,28 @@ export function DocumentViewer({
   }, []);
 
   const hydrateEditorBuffer = useCallback(
-    (title: string, content: string, updatedAt: string | undefined, forceBump = false) => {
+    (
+      publishedTitle: string,
+      publishedContent: string,
+      updatedAt: string | undefined,
+      draft: DocumentDetail["draft"],
+      forceBump = false,
+    ) => {
       clearAutosaveTimer();
-      setTitleDraft(title);
-      titleDraftRef.current = title;
-      contentDraftRef.current = content;
-      lastSavedTitleRef.current = title;
-      lastSavedContentRef.current = content;
+      publishedTitleRef.current = publishedTitle;
+      publishedContentRef.current = publishedContent;
       lastKnownUpdatedAtRef.current = updatedAt;
-      setMarkdownSeed(content);
-      setSaveState("idle");
+
+      const activeTitle = draft ? draft.title || publishedTitle : publishedTitle;
+      const activeContent = draft ? draft.content : publishedContent;
+
+      setTitleDraft(activeTitle);
+      titleDraftRef.current = activeTitle;
+      contentDraftRef.current = activeContent;
+      lastSavedDraftTitleRef.current = activeTitle;
+      lastSavedDraftContentRef.current = activeContent;
+      setMarkdownSeed(activeContent);
+      setSaveState(draft ? "draft_saved" : "idle");
       if (forceBump) {
         setEditorResetKey((k) => k + 1);
       }
@@ -439,28 +457,25 @@ export function DocumentViewer({
         setDetail(res);
         setError(null);
 
-        const hasLocalEdits =
-          saveInFlightRef.current ||
-          saveStateRef.current === "unsaved" ||
-          saveStateRef.current === "saving" ||
-          saveStateRef.current === "conflict" ||
-          contentDraftRef.current !== lastSavedContentRef.current ||
-          titleDraftRef.current !== lastSavedTitleRef.current;
+        const editingLocally =
+          isEditModeRef.current &&
+          (draftInFlightRef.current ||
+            saveStateRef.current === "dirty" ||
+            saveStateRef.current === "saving_draft" ||
+            saveStateRef.current === "publishing" ||
+            saveStateRef.current === "conflict" ||
+            contentDraftRef.current !== lastSavedDraftContentRef.current ||
+            titleDraftRef.current !== lastSavedDraftTitleRef.current);
 
-        if (opts?.forceHydrate || !hasLocalEdits) {
+        if (opts?.forceHydrate || !editingLocally) {
           if (opts?.forceHydrate) {
-            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, true);
+            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, res.draft, true);
           } else {
+            publishedTitleRef.current = res.document.title;
+            publishedContentRef.current = res.markdown_content;
             lastKnownUpdatedAtRef.current = res.document.updated_at;
-            if (res.document.title !== lastSavedTitleRef.current) {
-              setTitleDraft(res.document.title);
-              titleDraftRef.current = res.document.title;
-              lastSavedTitleRef.current = res.document.title;
-            }
-            if (res.markdown_content !== lastSavedContentRef.current) {
-              contentDraftRef.current = res.markdown_content;
-              lastSavedContentRef.current = res.markdown_content;
-              setMarkdownSeed(res.markdown_content);
+            if (!isEditModeRef.current) {
+              hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, res.draft, false);
             }
           }
         }
@@ -516,7 +531,25 @@ export function DocumentViewer({
   const versionParam = isHistoricalVersion && activeVersion ? String(activeVersion.version_num) : undefined;
   const canEnterEditMode = Boolean(detail?.can_edit && !isHistoricalVersion);
   const isEditMode = Boolean(canEnterEditMode && mode === "edit");
+  isEditModeRef.current = isEditMode;
   const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
+
+  // When transitioning from View -> Edit mode, hydrate the editor cleanly from the
+  // saved draft (if one exists) or the published document.
+  const prevEditModeRef = useRef(isEditMode);
+  useEffect(() => {
+    const enteringEdit = isEditMode && !prevEditModeRef.current;
+    prevEditModeRef.current = isEditMode;
+    if (enteringEdit && detail) {
+      hydrateEditorBuffer(
+        detail.document.title,
+        detail.markdown_content,
+        detail.document.updated_at,
+        detail.draft,
+        true,
+      );
+    }
+  }, [detail, hydrateEditorBuffer, isEditMode]);
 
   // Fetch historical version markdown if viewing an older version.
   useEffect(() => {
@@ -643,180 +676,244 @@ export function DocumentViewer({
 
   const displayMarkdown = versionMarkdown ?? detail?.markdown_content ?? "";
 
-  // --- Autosave & Checkpoint Persistence ---
+  // --- Draft Autosave (never mutates published version) & Done Publish ---
 
-  const performSave = useCallback(
-    async (opts: { content?: string; title?: string; coalesce: boolean; note?: string; showToast?: boolean }) => {
-      if (!doc || !isEditableMarkdown) return;
-      const nextContent = opts.content ?? contentDraftRef.current;
-      const nextTitle = (opts.title ?? titleDraftRef.current).trim() || doc.title;
+  const saveDraftNow = useCallback(
+    async (opts?: { content?: string; title?: string; showToast?: boolean }) => {
+      if (!doc || !isEditMode) return;
+      const nextContent = opts?.content ?? contentDraftRef.current;
+      const nextTitle = opts?.title ?? titleDraftRef.current;
 
-      const contentChanged = nextContent !== lastSavedContentRef.current;
-      const titleChanged = nextTitle !== lastSavedTitleRef.current;
-      if (opts.coalesce && !contentChanged && !titleChanged) {
-        setSaveState("saved");
+      // If buffer matches both the published document and has no server draft, stay clean.
+      const differsFromPublished =
+        nextTitle.trim() !== publishedTitleRef.current ||
+        (kind === "markdown" && nextContent !== publishedContentRef.current);
+      if (!differsFromPublished && !detail?.draft) {
+        setSaveState("idle");
+        return;
+      }
+
+      if (
+        nextTitle === lastSavedDraftTitleRef.current &&
+        nextContent === lastSavedDraftContentRef.current &&
+        detail?.draft
+      ) {
+        setSaveState("draft_saved");
+        if (opts?.showToast) toast.success("Draft saved");
         return;
       }
 
       clearAutosaveTimer();
-      saveInFlightRef.current = true;
-      setSaveState("saving");
+      draftInFlightRef.current = true;
+      setSaveState("saving_draft");
 
       try {
+        const savedDraft = await saveLibraryDocumentDraft(libraryId, doc.id, {
+          title: nextTitle,
+          content: kind === "markdown" ? nextContent : "",
+          base_version_num: doc.current_version_num,
+        });
+
+        lastSavedDraftTitleRef.current = nextTitle;
+        lastSavedDraftContentRef.current = nextContent;
+        setDetail((prev) => (prev ? { ...prev, draft: savedDraft } : prev));
+
+        if (contentDraftRef.current !== nextContent || titleDraftRef.current !== nextTitle) {
+          setSaveState("dirty");
+          autosaveTimerRef.current = setTimeout(() => {
+            void saveDraftNow();
+          }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
+        } else {
+          setSaveState("draft_saved");
+        }
+        if (opts?.showToast) {
+          toast.success("Draft saved");
+        }
+      } catch (err: unknown) {
+        setSaveState("error");
+        if (opts?.showToast) {
+          toast.error("Could not save draft", {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        draftInFlightRef.current = false;
+      }
+    },
+    [doc, isEditMode, kind, detail?.draft, clearAutosaveTimer, libraryId],
+  );
+
+  const scheduleDraftAutosave = useCallback(() => {
+    if (!isEditMode || saveStateRef.current === "publishing") return;
+    setSaveState("dirty");
+    clearAutosaveTimer();
+    autosaveTimerRef.current = setTimeout(() => {
+      void saveDraftNow();
+    }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
+  }, [isEditMode, clearAutosaveTimer, saveDraftNow]);
+
+  const publishEdits = useCallback(
+    async (opts?: {
+      coalesce?: boolean;
+      note?: string;
+      forceOverwrite?: boolean;
+      exitAfter?: boolean;
+      showToast?: boolean;
+    }) => {
+      if (!doc || !canEnterEditMode) return false;
+      clearAutosaveTimer();
+
+      const nextContent = contentDraftRef.current;
+      const nextTitle = titleDraftRef.current.trim() || doc.title;
+      const coalesce = opts?.coalesce ?? true;
+
+      const contentChanged = kind === "markdown" && nextContent !== publishedContentRef.current;
+      const titleChanged = nextTitle !== publishedTitleRef.current;
+
+      if (coalesce && !contentChanged && !titleChanged) {
+        if (detail?.draft) {
+          await discardLibraryDocumentDraft(libraryId, doc.id).catch(() => {});
+          setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+        }
+        setSaveState("idle");
+        if (opts?.exitAfter) {
+          setRawSourceMode(false);
+          onNavigate({ libraryId, docId: doc.id });
+        }
+        return true;
+      }
+
+      setSaveState("publishing");
+      try {
         let updatedDoc = doc;
-        if (!opts.coalesce || contentChanged) {
+        if (kind === "markdown" && (!coalesce || contentChanged)) {
           updatedDoc = await saveLibraryMarkdown(libraryId, doc.id, {
             content: nextContent,
             title: titleChanged ? nextTitle : undefined,
-            note: opts.note,
-            coalesce: opts.coalesce,
-            expected_updated_at: lastKnownUpdatedAtRef.current,
+            note: opts?.note,
+            coalesce,
+            expected_updated_at: opts?.forceOverwrite ? undefined : lastKnownUpdatedAtRef.current,
           });
         } else if (titleChanged) {
           updatedDoc = await updateLibraryDocument(libraryId, doc.id, { title: nextTitle });
         }
 
-        lastSavedContentRef.current = nextContent;
-        lastSavedTitleRef.current = updatedDoc.title;
+        publishedContentRef.current = kind === "markdown" ? nextContent : publishedContentRef.current;
+        publishedTitleRef.current = updatedDoc.title;
+        lastSavedDraftContentRef.current = publishedContentRef.current;
+        lastSavedDraftTitleRef.current = updatedDoc.title;
         lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
+        setTitleDraft(updatedDoc.title);
+        titleDraftRef.current = updatedDoc.title;
         setDetail((prev) =>
           prev
             ? {
                 ...prev,
                 document: updatedDoc,
-                markdown_content: nextContent,
+                markdown_content: kind === "markdown" ? nextContent : prev.markdown_content,
+                draft: null,
               }
             : prev,
         );
+        setSaveState("idle");
+        onUpdated?.();
+        void fetchDetail();
 
-        // If the user typed more while save was in flight, schedule another pass.
-        if (contentDraftRef.current !== nextContent || titleDraftRef.current.trim() !== updatedDoc.title) {
-          setSaveState("unsaved");
-          autosaveTimerRef.current = setTimeout(() => {
-            void performSave({ coalesce: true });
-          }, AUTOSAVE_DEBOUNCE_MS);
-        } else {
-          setSaveState("saved");
+        if (opts?.showToast) {
+          toast.success(coalesce ? "Changes published" : "Checkpoint saved");
         }
-
-        if (titleChanged || !opts.coalesce) {
-          onUpdated?.();
+        if (opts?.exitAfter) {
+          setRawSourceMode(false);
+          onNavigate({ libraryId, docId: doc.id });
         }
-        if (!opts.coalesce) {
-          await fetchDetail();
-        }
-        if (opts.showToast) {
-          toast.success(opts.coalesce ? "Saved" : "Checkpoint saved");
-        }
+        return true;
       } catch (err: unknown) {
         if (err instanceof ApiError && err.status === 409) {
           setSaveState("conflict");
           toast.error("Document changed elsewhere", {
-            description: "Reload to see the latest version before continuing.",
+            description: "You can publish your draft anyway or discard it to reload the latest version.",
           });
         } else {
           setSaveState("error");
-          toast.error("Could not save changes", {
+          toast.error("Could not publish changes", {
             description: err instanceof Error ? err.message : String(err),
           });
         }
-        if (!opts.coalesce) throw err;
-      } finally {
-        saveInFlightRef.current = false;
+        if (!coalesce) throw err;
+        return false;
       }
     },
-    [doc, isEditableMarkdown, clearAutosaveTimer, libraryId, onUpdated, fetchDetail],
+    [doc, canEnterEditMode, clearAutosaveTimer, kind, detail?.draft, libraryId, onNavigate, onUpdated, fetchDetail],
   );
 
-  const scheduleAutosave = useCallback(() => {
-    if (!isEditableMarkdown || saveStateRef.current === "conflict") return;
-    setSaveState("unsaved");
-    clearAutosaveTimer();
-    autosaveTimerRef.current = setTimeout(() => {
-      void performSave({ coalesce: true });
-    }, AUTOSAVE_DEBOUNCE_MS);
-  }, [isEditableMarkdown, clearAutosaveTimer, performSave]);
+  const handleDiscardDraft = useCallback(
+    async (opts?: { exitEditMode?: boolean }) => {
+      if (!doc) return;
+      clearAutosaveTimer();
+      setDiscardingDraft(true);
+      try {
+        if (detail?.draft) {
+          await discardLibraryDocumentDraft(libraryId, doc.id);
+        }
+        setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+        hydrateEditorBuffer(
+          publishedTitleRef.current,
+          publishedContentRef.current,
+          lastKnownUpdatedAtRef.current,
+          null,
+          true,
+        );
+        if (opts?.exitEditMode) {
+          setRawSourceMode(false);
+          onNavigate({ libraryId, docId: doc.id });
+        }
+        toast.success("Draft discarded");
+      } catch (err: unknown) {
+        toast.error("Could not discard draft", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setDiscardingDraft(false);
+      }
+    },
+    [doc, clearAutosaveTimer, detail?.draft, libraryId, hydrateEditorBuffer, onNavigate],
+  );
 
   const handleMarkdownTitleChange = useCallback(
     (nextTitle: string) => {
       setTitleDraft(nextTitle);
       titleDraftRef.current = nextTitle;
-      if (nextTitle.trim() === lastSavedTitleRef.current && contentDraftRef.current === lastSavedContentRef.current) {
-        return;
-      }
-      scheduleAutosave();
+      scheduleDraftAutosave();
     },
-    [scheduleAutosave],
+    [scheduleDraftAutosave],
   );
 
   const handleEditorChange = useCallback(
     (nextMarkdown: string) => {
       contentDraftRef.current = nextMarkdown;
-      if (nextMarkdown === lastSavedContentRef.current && titleDraftRef.current.trim() === lastSavedTitleRef.current) {
-        return;
-      }
-      scheduleAutosave();
+      scheduleDraftAutosave();
     },
-    [scheduleAutosave],
+    [scheduleDraftAutosave],
   );
 
   const handleEditorSaveImmediate = useCallback(
     (currentMarkdown: string) => {
       contentDraftRef.current = currentMarkdown;
-      void performSave({ content: currentMarkdown, coalesce: true, showToast: true });
+      void saveDraftNow({ content: currentMarkdown, showToast: true });
     },
-    [performSave],
-  );
-
-  const saveOpaqueTitle = useCallback(
-    async (rawNext?: string) => {
-      if (!doc || !detail?.can_edit || isHistoricalVersion || kind === "markdown") return;
-      const nextTitle = (rawNext ?? titleDraftRef.current).trim();
-      if (!nextTitle) {
-        setTitleDraft(doc.title);
-        titleDraftRef.current = doc.title;
-        return;
-      }
-      if (nextTitle === lastSavedTitleRef.current) {
-        setSaveState("saved");
-        return;
-      }
-      clearAutosaveTimer();
-      setSaveState("saving");
-      try {
-        const updatedDoc = await updateLibraryDocument(libraryId, doc.id, { title: nextTitle });
-        lastSavedTitleRef.current = updatedDoc.title;
-        lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
-        setTitleDraft(updatedDoc.title);
-        titleDraftRef.current = updatedDoc.title;
-        setDetail((prev) => (prev ? { ...prev, document: updatedDoc } : prev));
-        setSaveState("saved");
-        onUpdated?.();
-      } catch (err: unknown) {
-        setSaveState("error");
-        toast.error("Could not rename document", {
-          description: err instanceof Error ? err.message : String(err),
-        });
-      }
-    },
-    [doc, detail?.can_edit, isHistoricalVersion, kind, clearAutosaveTimer, libraryId, onUpdated],
+    [saveDraftNow],
   );
 
   const handleOpaqueTitleChange = (next: string) => {
     setTitleDraft(next);
     titleDraftRef.current = next;
-    if (!doc || !detail?.can_edit || isHistoricalVersion) return;
-    setSaveState("unsaved");
-    clearAutosaveTimer();
-    autosaveTimerRef.current = setTimeout(() => {
-      void saveOpaqueTitle(next);
-    }, AUTOSAVE_DEBOUNCE_MS);
+    scheduleDraftAutosave();
   };
 
   const handleSaveCheckpoint = async (note: string) => {
     setSavingCheckpoint(true);
     try {
-      await performSave({ coalesce: false, note, showToast: true });
+      await publishEdits({ coalesce: false, note, showToast: true });
     } finally {
       setSavingCheckpoint(false);
     }
@@ -919,17 +1016,11 @@ export function DocumentViewer({
   const handleToggleEditMode = useCallback(async () => {
     if (!doc || !canEnterEditMode) return;
     if (isEditMode) {
-      if (kind === "markdown") {
-        await performSave({ coalesce: true });
-      } else {
-        await saveOpaqueTitle();
-      }
-      setRawSourceMode(false);
-      onNavigate({ libraryId, docId: doc.id });
+      await publishEdits({ coalesce: true, exitAfter: true });
     } else {
       onNavigate({ libraryId, docId: doc.id, mode: "edit" });
     }
-  }, [canEnterEditMode, doc, isEditMode, kind, libraryId, onNavigate, performSave, saveOpaqueTitle]);
+  }, [canEnterEditMode, doc, isEditMode, libraryId, onNavigate, publishEdits]);
 
   // Cmd/Ctrl+E lightly toggles View <-> Edit mode for editable documents.
   useEffect(() => {
@@ -1098,54 +1189,86 @@ export function DocumentViewer({
           </nav>
         </div>
 
-        {/* Right: Updated date + author, Edit/Done boundary, Share, RAG Pill, Overflow Menu */}
+        {/* Right: Draft status (Edit) or Updated date+author (View), Edit/Done boundary, Share, RAG Pill, Overflow Menu */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Quiet Autosave Indicator (Edit mode) or Last-Edited Date + Author (View mode) */}
           {isEditMode ? (
-            <div className="flex items-center">
+            <div className="flex items-center gap-1.5">
               {saveState === "conflict" ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void fetchDetail({ forceHydrate: true })}
-                  className="h-7 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-xs text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                >
-                  <RefreshCw className="size-3" />
-                  Conflict — Reload
-                </Button>
-              ) : saveState === "saving" ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
+                    className="h-7 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-xs text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                  >
+                    Overwrite
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleDiscardDraft({ exitEditMode: true })}
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    <RefreshCw className="size-3" />
+                    Reload
+                  </Button>
+                </>
+              ) : saveState === "publishing" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-xs text-muted-foreground">
                   <Loader2 className="size-3 animate-spin" />
-                  <span className="hidden sm:inline">Saving…</span>
+                  <span className="hidden sm:inline">Publishing…</span>
                 </span>
-              ) : saveState === "unsaved" ? (
+              ) : saveState === "saving_draft" ? (
+                <span className="inline-flex items-center gap-1 px-1.5 text-xs text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin" />
+                  <span className="hidden sm:inline">Saving draft…</span>
+                </span>
+              ) : saveState === "dirty" ? (
                 <button
                   type="button"
-                  onClick={() => void (isEditableMarkdown ? performSave({ coalesce: true }) : saveOpaqueTitle())}
+                  onClick={() => void saveDraftNow({ showToast: true })}
                   className="rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
-                  Unsaved
+                  Draft unsaved
                 </button>
-              ) : saveState === "saved" ? (
-                <span className="px-1.5 text-xs text-muted-foreground/80">Saved</span>
+              ) : saveState === "draft_saved" ? (
+                <span className="px-1.5 text-xs text-muted-foreground/80">Draft saved</span>
               ) : saveState === "error" ? (
                 <button
                   type="button"
-                  onClick={() => void (isEditableMarkdown ? performSave({ coalesce: true }) : saveOpaqueTitle())}
+                  onClick={() => void saveDraftNow({ showToast: true })}
                   className="rounded px-1.5 py-0.5 text-xs text-destructive hover:bg-destructive/10"
                 >
-                  Retry save
+                  Retry draft
                 </button>
-              ) : updatedDateLabel ? (
-                <span
-                  title={headerMetaTooltip}
-                  className="hidden max-w-64 truncate px-1.5 text-xs text-muted-foreground/85 lg:inline"
-                >
-                  {updatedDateLabel}
-                  {lastAuthorName ? ` · ${lastAuthorName}` : ""}
-                </span>
               ) : null}
+
+              {/* Discard draft / Cancel edit */}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={discardingDraft || saveState === "publishing"}
+                onClick={() => {
+                  if (
+                    detail.draft ||
+                    saveState === "dirty" ||
+                    saveState === "draft_saved" ||
+                    titleDraftRef.current.trim() !== publishedTitleRef.current ||
+                    (kind === "markdown" && contentDraftRef.current !== publishedContentRef.current)
+                  ) {
+                    void handleDiscardDraft({ exitEditMode: true });
+                  } else {
+                    setRawSourceMode(false);
+                    onNavigate({ libraryId, docId: doc.id });
+                  }
+                }}
+                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                {detail.draft || saveState === "dirty" || saveState === "draft_saved" ? "Discard" : "Cancel"}
+              </Button>
             </div>
           ) : (
             updatedDateLabel && (
@@ -1159,25 +1282,30 @@ export function DocumentViewer({
             )
           )}
 
-          {/* Light View <-> Edit Mode Boundary */}
+          {/* Light View <-> Edit Mode Boundary (Done publishes the draft) */}
           {canEnterEditMode && (
             <Button
               type="button"
               variant={isEditMode ? "secondary" : "outline"}
               size="sm"
+              disabled={saveState === "publishing"}
               onClick={() => void handleToggleEditMode()}
-              title={isEditMode ? "Finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
+              title={isEditMode ? "Publish draft & finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
               className="h-7 gap-1.5 px-2.5 text-xs font-medium"
             >
               {isEditMode ? (
                 <>
-                  <Check className="size-3.5" />
+                  {saveState === "publishing" ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Check className="size-3.5" />
+                  )}
                   <span>Done</span>
                 </>
               ) : (
                 <>
                   <Pencil className="size-3.5" />
-                  <span>Edit</span>
+                  <span>{detail.draft ? "Resume edit" : "Edit"}</span>
                 </>
               )}
             </Button>
@@ -1302,6 +1430,37 @@ export function DocumentViewer({
         </div>
       </header>
 
+      {/* Unpublished Draft Banner (View mode only — View always renders published version) */}
+      {!isEditMode && canEnterEditMode && detail.draft && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-xs text-muted-foreground">
+          <span>
+            You have an unpublished draft (saved {relativeTime(detail.draft.updated_at)}). Showing the published
+            version.
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={discardingDraft}
+              className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => void handleDiscardDraft()}
+            >
+              Discard draft
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2.5 text-xs"
+              onClick={() => onNavigate({ libraryId, docId: doc.id, mode: "edit" })}
+            >
+              Resume editing
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Historical Version Banner */}
       {isHistoricalVersion && activeVersion && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300">
@@ -1393,10 +1552,10 @@ export function DocumentViewer({
                 }
               >
                 <RichMarkdownEditor
-                  key={`${doc.id}-${versionParam ?? "latest"}-${editorResetKey}`}
+                  key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${editorResetKey}`}
                   libraryId={libraryId}
                   docId={doc.id}
-                  initialMarkdown={isHistoricalVersion ? displayMarkdown : markdownSeed}
+                  initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
                   editable={isEditableMarkdown}
                   rawSourceMode={rawSourceMode}
                   libraryDocs={libraryDocs}
@@ -1447,7 +1606,7 @@ export function DocumentViewer({
                 maxLength={240}
                 placeholder="Untitled"
                 onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveOpaqueTitle()}
+                onBlur={() => void saveDraftNow()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -1502,7 +1661,7 @@ export function DocumentViewer({
                 maxLength={240}
                 placeholder="Untitled"
                 onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveOpaqueTitle()}
+                onBlur={() => void saveDraftNow()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -1543,7 +1702,7 @@ export function DocumentViewer({
                 maxLength={240}
                 placeholder="Untitled"
                 onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveOpaqueTitle()}
+                onBlur={() => void saveDraftNow()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -1649,7 +1808,7 @@ export function DocumentViewer({
                 maxLength={240}
                 placeholder="Untitled"
                 onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveOpaqueTitle()}
+                onBlur={() => void saveDraftNow()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -1715,7 +1874,7 @@ export function DocumentViewer({
                 maxLength={240}
                 placeholder="Untitled"
                 onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveOpaqueTitle()}
+                onBlur={() => void saveDraftNow()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
