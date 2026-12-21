@@ -510,6 +510,32 @@ function FolderReadmeSection({
   );
 }
 
+// Highlight matching query tokens inside search snippets cleanly without HTML injection.
+function HighlightedSnippet({ text, query }: { text: string; query: string }) {
+  const terms = query
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2)
+    .slice(0, 6);
+  if (terms.length === 0) return <>{text}</>;
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts = text.split(re);
+  return (
+    <>
+      {parts.map((part, idx) =>
+        idx % 2 === 1 ? (
+          <mark key={idx} className="rounded-xs bg-primary/15 px-0.5 font-medium text-foreground">
+            {part}
+          </mark>
+        ) : (
+          <span key={idx}>{part}</span>
+        ),
+      )}
+    </>
+  );
+}
+
 // --- Index View (/libraries) ---
 
 function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNavigate: Navigate }) {
@@ -541,9 +567,11 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
     };
   }, [ready]);
 
-  // Keep input aligned with URL changes (e.g. browser back/forward).
+  // Keep input aligned with URL changes (e.g. browser back/forward) without
+  // clobbering trailing spaces while the user is actively typing.
   useEffect(() => {
-    setQueryInput(route.q ?? "");
+    const nextQ = route.q ?? "";
+    setQueryInput((prev) => (prev.trim() === nextQ ? prev : nextQ));
   }, [route.q]);
 
   // Cmd/Ctrl+K focuses the global library search input.
@@ -588,16 +616,27 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
     void runSearch(debouncedQuery);
   }, [debouncedQuery, runSearch]);
 
-  const updateUrlQuery = (q: string, filter: LibrariesFilter) => {
-    onNavigate(
-      {
-        libraryId: null,
-        ...(q.trim() ? { q: q.trim() } : {}),
-        ...(filter !== "all" ? { filter } : {}),
-      },
-      { replace: true },
-    );
-  };
+  const updateUrlQuery = useCallback(
+    (q: string, filter: LibrariesFilter) => {
+      onNavigate(
+        {
+          libraryId: null,
+          ...(q.trim() ? { q: q.trim() } : {}),
+          ...(filter !== "all" ? { filter } : {}),
+        },
+        { replace: true },
+      );
+    },
+    [onNavigate],
+  );
+
+  // Sync settled query to URL without fighting keystrokes.
+  useEffect(() => {
+    const currentUrlQ = route.q ?? "";
+    if (debouncedQuery !== currentUrlQ) {
+      updateUrlQuery(debouncedQuery, activeFilter);
+    }
+  }, [activeFilter, debouncedQuery, route.q, updateUrlQuery]);
 
   // Only show the All | Can edit filter when the user has both read-only and editable libraries.
   const showEditFilter = useMemo(() => {
@@ -678,16 +717,24 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
               <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 ref={searchInputRef}
-                type="search"
+                type="text"
+                role="searchbox"
+                autoComplete="off"
                 aria-label="Search across all libraries"
                 placeholder="Search pages, PDFs, or ask a question across all libraries…"
                 value={queryInput}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  setQueryInput(val);
-                  updateUrlQuery(val, activeFilter);
+                  setQueryInput(e.target.value);
                 }}
-                className="h-11 rounded-xl border-border bg-card pl-10 pr-24 text-sm shadow-2xs"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && queryInput) {
+                    e.preventDefault();
+                    setQueryInput("");
+                    setSearchResult(null);
+                    updateUrlQuery("", activeFilter);
+                  }
+                }}
+                className="h-11 rounded-xl border-border bg-card pl-10 pr-20 text-sm shadow-2xs"
               />
               <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
                 {searching && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
@@ -699,10 +746,11 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                       setQueryInput("");
                       setSearchResult(null);
                       updateUrlQuery("", activeFilter);
+                      searchInputRef.current?.focus();
                     }}
                     className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
-                    <X className="size-3.5" />
+                    <X className="size-4" />
                   </button>
                 ) : (
                   <kbd className="pointer-events-none hidden select-none items-center gap-0.5 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground sm:inline-flex">
@@ -718,230 +766,227 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
               </p>
             )}
 
-            {searchResult && queryInput.trim().length >= 2 && (
-              <section className="space-y-3 rounded-xl border border-border bg-card/60 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="size-4 text-muted-foreground" />
-                    <h2 className="text-sm font-semibold text-foreground">
-                      Search results ({searchResult.hits.length})
-                    </h2>
-                    <Badge variant="secondary" className="text-2xs">
-                      {matchModeLabel(searchResult.mode)}
-                    </Badge>
-                  </div>
+            {queryInput.trim().length >= 2 &&
+              (searching && !searchResult ? (
+                <div className="flex items-center gap-2 rounded-xl border border-border bg-card/60 px-4 py-6 text-sm text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin" />
+                  <span>Searching across libraries…</span>
                 </div>
+              ) : searchResult ? (
+                <section className="overflow-hidden rounded-xl border border-border bg-card">
+                  <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
+                    <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                      <Sparkles className="size-3.5 text-muted-foreground" />
+                      <span>
+                        {searchResult.hits.length === 0
+                          ? "No matching passages"
+                          : `${count(searchResult.hits.length, "passage")} found`}
+                      </span>
+                    </div>
+                    <span className="text-xs text-muted-foreground">{matchModeLabel(searchResult.mode)}</span>
+                  </div>
 
-                {searchResult.hits.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-muted-foreground">
-                    No matching passages found for “{searchResult.query}”.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2.5">
-                    {searchResult.hits.map((hit: SearchHit) => (
-                      <button
-                        key={hit.chunk_id}
-                        type="button"
-                        onClick={() =>
-                          onNavigate({
-                            libraryId: hit.library_id,
-                            docId: hit.document_id,
-                            chunk: hit.chunk_index,
-                            ...(hit.page_number !== null ? { page: hit.page_number } : {}),
-                          })
-                        }
-                        className="group flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-background p-3.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
-                      >
-                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span className="max-w-full truncate text-sm font-semibold text-foreground group-hover:underline">
+                  {searchResult.hits.length === 0 ? (
+                    <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+                      No passages matched “{searchResult.query}”. Try different keywords or a broader phrase.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/70">
+                      {searchResult.hits.map((hit: SearchHit) => (
+                        <button
+                          key={hit.chunk_id}
+                          type="button"
+                          onClick={() =>
+                            onNavigate({
+                              libraryId: hit.library_id,
+                              docId: hit.document_id,
+                              chunk: hit.chunk_index,
+                              ...(hit.page_number !== null ? { page: hit.page_number } : {}),
+                            })
+                          }
+                          className="group flex w-full min-w-0 flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-accent/45"
+                        >
+                          <div className="flex min-w-0 items-baseline justify-between gap-3">
+                            <span className="min-w-0 truncate font-medium text-foreground group-hover:underline">
                               {hit.title || hit.filename}
                             </span>
-                            <Badge variant="outline" className="max-w-full truncate text-2xs text-muted-foreground">
+                            <span className="shrink-0 truncate text-xs text-muted-foreground">
                               {hit.library_name}
-                            </Badge>
-                            {hit.heading_path && (
-                              <span className="max-w-full truncate text-xs text-muted-foreground">
-                                {hit.heading_path}
+                              {hit.page_number !== null ? ` · p. ${hit.page_number}` : ""}
+                            </span>
+                          </div>
+                          {hit.heading_path && (
+                            <span className="truncate text-xs text-muted-foreground/80">{hit.heading_path}</span>
+                          )}
+                          <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
+                            <HighlightedSnippet text={hit.snippet || hit.content} query={searchResult.query} />
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : null)}
+          </div>
+
+          {/* Hide empty library grid noise while actively searching document passages */}
+          {!(queryInput.trim().length >= 2 && filteredLibraries.length === 0) && (
+            <>
+              {/* Minimal Filter Bar (All | Can edit — only when user has both) */}
+              {(showEditFilter || ready) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {showEditFilter ? (
+                    <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/30 p-0.5">
+                      {(
+                        [
+                          { id: "all", label: "All" },
+                          { id: "editable", label: "Can edit" },
+                        ] as const
+                      ).map(({ id, label }) => {
+                        const selected = activeFilter === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => updateUrlQuery(queryInput, id)}
+                            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                              selected
+                                ? "bg-background text-foreground shadow-2xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div />
+                  )}
+                  {ready && (
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {count(filteredLibraries.length, "library", "libraries")}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Spacious Library Cards */}
+              {!ready ? (
+                <SkeletonRows rows={4} />
+              ) : libraries.length === 0 ? (
+                <div className="py-12">
+                  <EmptyState
+                    icon={BookOpen}
+                    title="No libraries yet"
+                    hint={
+                      canCreate
+                        ? "Create a library to write pages and upload PDFs, Office docs, and spreadsheets your team and agents can search."
+                        : "No libraries available yet. Ask an organization admin to create or share a library."
+                    }
+                    action={
+                      canCreate ? (
+                        <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
+                          <Plus className="size-4" />
+                          New library
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : filteredLibraries.length === 0 ? (
+                <div className="py-10">
+                  <EmptyState
+                    icon={BookOpen}
+                    title="No matching libraries"
+                    hint={canCreate ? "Try another filter or create a new library." : "Try another search term."}
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredLibraries.map((lib) => {
+                    const accessLabel = resolveAccessSummary(lib);
+                    return (
+                      <button
+                        key={lib.id}
+                        type="button"
+                        onClick={() => onNavigate({ libraryId: lib.id })}
+                        className="group flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-left transition-all hover:border-foreground/25 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <div className="min-w-0 space-y-2.5">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-muted/40 text-foreground">
+                                <BookOpen className="size-4" />
+                              </span>
+                              <h3 className="truncate text-base font-semibold tracking-tight text-foreground">
+                                {lib.name}
+                              </h3>
+                            </div>
+                          </div>
+
+                          {lib.description ? (
+                            <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
+                              {lib.description}
+                            </p>
+                          ) : (
+                            <p className="text-sm text-muted-foreground/50">No description</p>
+                          )}
+
+                          {/* Subtle Sharing & Behavior Badges */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <AccessSummaryPill label={accessLabel} />
+                            {lib.agent_writable && (
+                              <span
+                                title="Agents can create and edit Markdown pages"
+                                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                              >
+                                <Bot className="size-3" />
+                                Agent write
+                              </span>
+                            )}
+                            {lib.auto_search === false && (
+                              <span
+                                title="Searched only when @-mentioned in chat"
+                                className="inline-flex items-center rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                              >
+                                On-demand
                               </span>
                             )}
                           </div>
-                          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                            {hit.match_mode && (
-                              <Badge variant="outline" className="text-2xs text-muted-foreground">
-                                {matchModeLabel(hit.match_mode)}
-                              </Badge>
-                            )}
-                            {hit.page_number !== null && (
-                              <Badge variant="secondary" className="text-2xs tabular-nums">
-                                p. {hit.page_number}
-                              </Badge>
-                            )}
-                            <span className="text-2xs tabular-nums text-muted-foreground">#{hit.chunk_index}</span>
+                        </div>
+
+                        <div className="space-y-2 pt-1">
+                          {(lib.indexing_count > 0 || lib.failed_count > 0) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {lib.indexing_count > 0 && (
+                                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-700 dark:text-amber-300">
+                                  <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
+                                  {lib.indexing_count} indexing
+                                </span>
+                              )}
+                              {lib.failed_count > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-2xs font-medium text-destructive">
+                                  <AlertCircle className="size-3" />
+                                  {lib.failed_count} failed
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                            <span>
+                              {count(lib.document_count, "doc")} · {formatBytes(lib.total_size_bytes)}
+                            </span>
+                            <span>{relativeTime(lib.updated_at)}</span>
                           </div>
                         </div>
-                        <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground">
-                          {hit.snippet || hit.content}
-                        </p>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-          </div>
-
-          {/* Minimal Filter Bar (All | Can edit — only when user has both) */}
-          {(showEditFilter || ready) && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {showEditFilter ? (
-                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/30 p-0.5">
-                  {(
-                    [
-                      { id: "all", label: "All" },
-                      { id: "editable", label: "Can edit" },
-                    ] as const
-                  ).map(({ id, label }) => {
-                    const selected = activeFilter === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => updateUrlQuery(queryInput, id)}
-                        className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
-                          selected
-                            ? "bg-background text-foreground shadow-2xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {label}
                       </button>
                     );
                   })}
                 </div>
-              ) : (
-                <div />
               )}
-              {ready && (
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {count(filteredLibraries.length, "library", "libraries")}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Spacious Library Cards */}
-          {!ready ? (
-            <SkeletonRows rows={4} />
-          ) : libraries.length === 0 ? (
-            <div className="py-12">
-              <EmptyState
-                icon={BookOpen}
-                title="No libraries yet"
-                hint={
-                  canCreate
-                    ? "Create a library to write pages and upload PDFs, Office docs, and spreadsheets your team and agents can search."
-                    : "No libraries available yet. Ask an organization admin to create or share a library."
-                }
-                action={
-                  canCreate ? (
-                    <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-                      <Plus className="size-4" />
-                      New library
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
-          ) : filteredLibraries.length === 0 ? (
-            <div className="py-10">
-              <EmptyState
-                icon={BookOpen}
-                title="No matching libraries"
-                hint={canCreate ? "Try another filter or create a new library." : "Try another search term."}
-              />
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {filteredLibraries.map((lib) => {
-                const accessLabel = resolveAccessSummary(lib);
-                return (
-                  <button
-                    key={lib.id}
-                    type="button"
-                    onClick={() => onNavigate({ libraryId: lib.id })}
-                    className="group flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-left transition-all hover:border-foreground/25 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <div className="min-w-0 space-y-2.5">
-                      <div className="flex items-start justify-between gap-2.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-muted/40 text-foreground">
-                            <BookOpen className="size-4" />
-                          </span>
-                          <h3 className="truncate text-base font-semibold tracking-tight text-foreground">
-                            {lib.name}
-                          </h3>
-                        </div>
-                      </div>
-
-                      {lib.description ? (
-                        <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{lib.description}</p>
-                      ) : (
-                        <p className="text-sm text-muted-foreground/50">No description</p>
-                      )}
-
-                      {/* Subtle Sharing & Behavior Badges */}
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                        <AccessSummaryPill label={accessLabel} />
-                        {lib.agent_writable && (
-                          <span
-                            title="Agents can create and edit Markdown pages"
-                            className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
-                          >
-                            <Bot className="size-3" />
-                            Agent write
-                          </span>
-                        )}
-                        {lib.auto_search === false && (
-                          <span
-                            title="Searched only when @-mentioned in chat"
-                            className="inline-flex items-center rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
-                          >
-                            On-demand
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="space-y-2 pt-1">
-                      {(lib.indexing_count > 0 || lib.failed_count > 0) && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {lib.indexing_count > 0 && (
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-700 dark:text-amber-300">
-                              <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
-                              {lib.indexing_count} indexing
-                            </span>
-                          )}
-                          {lib.failed_count > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-2xs font-medium text-destructive">
-                              <AlertCircle className="size-3" />
-                              {lib.failed_count} failed
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-                        <span>
-                          {count(lib.document_count, "doc")} · {formatBytes(lib.total_size_bytes)}
-                        </span>
-                        <span>{relativeTime(lib.updated_at)}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            </>
           )}
         </div>
       </div>

@@ -97,10 +97,7 @@ export function createLibraryMarkdownExtensions(
       showOnlyWhenEditable: true,
       showOnlyCurrent: false,
       placeholder: ({ node, pos }) => {
-        if (node.type.name === "heading" && Number(node.attrs.level) === 1 && pos === 0) {
-          return "Untitled";
-        }
-        if (node.type.name === "paragraph" && pos <= 4) {
+        if (node.type.name === "paragraph" && pos === 0) {
           return placeholder ?? "Start writing, type '/' for commands, or click '+' to insert tables & images…";
         }
         return "";
@@ -132,10 +129,6 @@ function extractHeadingsFromDoc(doc: ProseMirrorNode): TocHeading[] {
   doc.descendants((node, pos) => {
     if (node.type.name === "heading") {
       const level = Number(node.attrs.level ?? 1);
-      // Skip the top-level document title H1 at pos === 0 from the floating TOC.
-      if (level === 1 && pos === 0) {
-        return false;
-      }
       if (level >= 1 && level <= 3) {
         const text = node.textContent.trim();
         if (text) {
@@ -160,7 +153,6 @@ function extractHeadingsFromMarkdown(markdown: string): TocHeading[] {
   let inFence = false;
   let offset = 0;
 
-  let skippedFirstH1 = false;
   for (const line of markdown.split("\n")) {
     if (/^\s*(?:```|~~~)/.test(line)) {
       inFence = !inFence;
@@ -168,11 +160,6 @@ function extractHeadingsFromMarkdown(markdown: string): TocHeading[] {
       const m = /^(#{1,3})\s+(.+?)\s*#*$/.exec(line);
       if (m) {
         const level = m[1].length;
-        if (level === 1 && !skippedFirstH1 && headings.length === 0) {
-          skippedFirstH1 = true;
-          offset += line.length + 1;
-          continue;
-        }
         const text = m[2].trim();
         if (text) {
           const base = slugifyHeading(text);
@@ -471,8 +458,8 @@ export function RichMarkdownEditor({
       editorRef.current = ed;
       reportHeadings(extractHeadingsFromDoc(ed.state.doc));
     },
-    onUpdate: ({ editor: ed }) => {
-      if (rawSourceModeRef.current) return;
+    onUpdate: ({ editor: ed, transaction }) => {
+      if (rawSourceModeRef.current || !transaction.docChanged) return;
       const md = ed.getMarkdown();
       lastEmittedMarkdownRef.current = md;
       setRawMarkdown(md);
@@ -493,11 +480,11 @@ export function RichMarkdownEditor({
     editorRef.current = editor;
   }, [editor]);
 
-  // Keep TipTap editable state in sync with prop.
+  // Keep TipTap editable state in sync with prop (without emitting a synthetic doc change).
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     if (editor.isEditable !== editable) {
-      editor.setEditable(editable);
+      editor.setEditable(editable, false);
     }
     if (!editable) {
       setSlashTrigger(null);
@@ -656,12 +643,14 @@ export function RichMarkdownEditor({
               <BlockGutterMenu
                 editor={editor}
                 containerRef={containerRef}
+                editable={editable}
                 disabled={slashTrigger !== null || wikiTrigger !== null}
                 onTriggerImageUpload={handleTriggerImageUpload}
               />
               <TableControls
                 editor={editor}
                 containerRef={containerRef}
+                editable={editable}
                 disabled={slashTrigger !== null || wikiTrigger !== null}
               />
               <BubbleFormatBar editor={editor} disabled={slashTrigger !== null || wikiTrigger !== null} />

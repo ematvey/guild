@@ -609,23 +609,34 @@ export function LibrarySidebar({
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
           <Input
-            type="search"
+            type="text"
+            role="searchbox"
+            autoComplete="off"
             aria-label="Filter or search library"
             placeholder="Search…"
             value={filterText}
             onChange={(e) => onFilterTextChange(e.target.value)}
-            className="h-8 border-transparent bg-muted/45 pl-8 pr-7 shadow-none transition-colors focus-visible:border-border focus-visible:bg-background"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && filterText) {
+                e.preventDefault();
+                onFilterTextChange("");
+              }
+            }}
+            className="h-8 border-transparent bg-muted/45 pl-8 pr-8 shadow-none transition-colors focus-visible:border-border focus-visible:bg-background"
           />
-          {filterText && (
-            <button
-              type="button"
-              aria-label="Clear filter"
-              onClick={() => onFilterTextChange("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
+          <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
+            {inLibSearching && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
+            {filterText && (
+              <button
+                type="button"
+                aria-label="Clear filter"
+                onClick={() => onFilterTextChange("")}
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {library.can_edit && (

@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 export interface TableControlsProps {
   editor: Editor;
   containerRef: React.RefObject<HTMLDivElement | null>;
+  editable: boolean;
   disabled?: boolean;
 }
 
@@ -120,11 +121,11 @@ function TableActionButton({
   );
 }
 
-export function TableControls({ editor, containerRef, disabled = false }: TableControlsProps) {
+export function TableControls({ editor, containerRef, editable, disabled = false }: TableControlsProps) {
   const [box, setBox] = useState<TableBox | null>(null);
 
   const recompute = useCallback(() => {
-    if (disabled || !editor.isEditable || !editor.isActive("table")) {
+    if (disabled || !editable || !editor.isActive("table")) {
       setBox(null);
       return;
     }
@@ -146,7 +147,7 @@ export function TableControls({ editor, containerRef, disabled = false }: TableC
       height: tableRect.height,
       hasHeaderRow,
     });
-  }, [containerRef, disabled, editor]);
+  }, [containerRef, disabled, editable, editor]);
 
   useEffect(() => {
     recompute();

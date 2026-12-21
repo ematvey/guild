@@ -89,7 +89,6 @@ import { relativeTime } from "../../lib/relative-time";
 import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { AccessIcon } from "./access-pill";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
-import { ensureMarkdownTitleHeading, extractTitleFromMarkdown } from "./editor/markdown-title";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
 import { classifyDocument, isDelimitedFile, isIndexingStatus, normalizedExt, statusLabel } from "./file-helpers";
 import { librariesRoutePath, type LibrariesRoute } from "./libraries-route";
@@ -108,11 +107,11 @@ function formatHeaderDate(iso?: string): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return new Intl.DateTimeFormat(
+    undefined,
+    sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" },
+  ).format(date);
 }
 
 function formatFullDateTime(iso?: string): string {
@@ -189,11 +188,12 @@ function QuietRagPill({
     <button
       type="button"
       onClick={onClick}
-      title="Open RAG chunks, extracted text & backlinks"
+      title={`Indexed${chunkCount > 0 ? ` · ${chunkCount} ${chunkCount === 1 ? "chunk" : "chunks"}` : ""} — Open RAG chunks, extracted text & backlinks`}
       className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-muted/35 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/25 hover:bg-accent hover:text-foreground"
     >
       <span className="size-1.5 rounded-full bg-emerald-500" />
-      <span className="hidden sm:inline tabular-nums">Indexed{chunkCount > 0 ? ` · ${chunkCount}` : ""}</span>
+      <span className="hidden tabular-nums xl:inline">Indexed{chunkCount > 0 ? ` · ${chunkCount}` : ""}</span>
+      <span className="tabular-nums xl:hidden">{chunkCount > 0 ? chunkCount : "OK"}</span>
     </button>
   );
 }
@@ -415,16 +415,15 @@ export function DocumentViewer({
   }, []);
 
   const hydrateEditorBuffer = useCallback(
-    (title: string, content: string, updatedAt: string | undefined, isMarkdownDoc: boolean, forceBump = false) => {
+    (title: string, content: string, updatedAt: string | undefined, forceBump = false) => {
       clearAutosaveTimer();
-      const seeded = isMarkdownDoc ? ensureMarkdownTitleHeading(content, title) : content;
       setTitleDraft(title);
       titleDraftRef.current = title;
-      contentDraftRef.current = seeded;
+      contentDraftRef.current = content;
       lastSavedTitleRef.current = title;
-      lastSavedContentRef.current = seeded;
+      lastSavedContentRef.current = content;
       lastKnownUpdatedAtRef.current = updatedAt;
-      setMarkdownSeed(seeded);
+      setMarkdownSeed(content);
       setSaveState("idle");
       if (forceBump) {
         setEditorResetKey((k) => k + 1);
@@ -440,11 +439,6 @@ export function DocumentViewer({
         setDetail(res);
         setError(null);
 
-        const isMd = classifyDocument(res.document) === "markdown";
-        const seeded = isMd
-          ? ensureMarkdownTitleHeading(res.markdown_content, res.document.title)
-          : res.markdown_content;
-
         const hasLocalEdits =
           saveInFlightRef.current ||
           saveStateRef.current === "unsaved" ||
@@ -455,7 +449,7 @@ export function DocumentViewer({
 
         if (opts?.forceHydrate || !hasLocalEdits) {
           if (opts?.forceHydrate) {
-            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, isMd, true);
+            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, true);
           } else {
             lastKnownUpdatedAtRef.current = res.document.updated_at;
             if (res.document.title !== lastSavedTitleRef.current) {
@@ -463,10 +457,10 @@ export function DocumentViewer({
               titleDraftRef.current = res.document.title;
               lastSavedTitleRef.current = res.document.title;
             }
-            if (seeded !== lastSavedContentRef.current) {
-              contentDraftRef.current = seeded;
-              lastSavedContentRef.current = seeded;
-              setMarkdownSeed(seeded);
+            if (res.markdown_content !== lastSavedContentRef.current) {
+              contentDraftRef.current = res.markdown_content;
+              lastSavedContentRef.current = res.markdown_content;
+              setMarkdownSeed(res.markdown_content);
             }
           }
         }
@@ -743,29 +737,35 @@ export function DocumentViewer({
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [isEditableMarkdown, clearAutosaveTimer, performSave]);
 
-  const handleEditorChange = useCallback(
-    (nextMarkdown: string) => {
-      contentDraftRef.current = nextMarkdown;
-      const derivedTitle = extractTitleFromMarkdown(nextMarkdown, doc?.title ?? "Untitled");
-      setTitleDraft(derivedTitle);
-      titleDraftRef.current = derivedTitle;
-      if (nextMarkdown === lastSavedContentRef.current && derivedTitle === lastSavedTitleRef.current) {
+  const handleMarkdownTitleChange = useCallback(
+    (nextTitle: string) => {
+      setTitleDraft(nextTitle);
+      titleDraftRef.current = nextTitle;
+      if (nextTitle.trim() === lastSavedTitleRef.current && contentDraftRef.current === lastSavedContentRef.current) {
         return;
       }
       scheduleAutosave();
     },
-    [doc?.title, scheduleAutosave],
+    [scheduleAutosave],
+  );
+
+  const handleEditorChange = useCallback(
+    (nextMarkdown: string) => {
+      contentDraftRef.current = nextMarkdown;
+      if (nextMarkdown === lastSavedContentRef.current && titleDraftRef.current.trim() === lastSavedTitleRef.current) {
+        return;
+      }
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
   );
 
   const handleEditorSaveImmediate = useCallback(
     (currentMarkdown: string) => {
       contentDraftRef.current = currentMarkdown;
-      const derivedTitle = extractTitleFromMarkdown(currentMarkdown, doc?.title ?? "Untitled");
-      setTitleDraft(derivedTitle);
-      titleDraftRef.current = derivedTitle;
-      void performSave({ content: currentMarkdown, title: derivedTitle, coalesce: true, showToast: true });
+      void performSave({ content: currentMarkdown, coalesce: true, showToast: true });
     },
-    [doc?.title, performSave],
+    [performSave],
   );
 
   const saveOpaqueTitle = useCallback(
@@ -1190,10 +1190,11 @@ export function DocumentViewer({
               variant="ghost"
               size="sm"
               onClick={onOpenShare}
+              title={`${shareLabel} — Manage sharing & settings`}
               className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
             >
               <AccessIcon label={shareLabel} className="size-3.5" />
-              <span className="hidden lg:inline max-w-28 truncate">{shareLabel}</span>
+              <span className="hidden max-w-28 truncate xl:inline">{shareLabel}</span>
             </Button>
           )}
 
@@ -1360,7 +1361,29 @@ export function DocumentViewer({
                 </div>
               )}
 
-              {/* Lazy-loaded TipTap Rich Markdown Editor — H1 inside the canvas IS the page title */}
+              {/* Borderless inline page title — owned independently of body content */}
+              {isEditableMarkdown ? (
+                <input
+                  type="text"
+                  aria-label="Page title"
+                  value={titleDraft}
+                  maxLength={240}
+                  placeholder="Untitled"
+                  onChange={(e) => handleMarkdownTitleChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
+                      pm?.focus();
+                    }
+                  }}
+                  className="guild-inline-title mb-4 w-full placeholder:text-muted-foreground/40"
+                />
+              ) : (
+                <h1 className="guild-inline-title mb-4">{doc.title}</h1>
+              )}
+
+              {/* Lazy-loaded TipTap Rich Markdown Editor */}
               <Suspense
                 fallback={
                   <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
@@ -1373,9 +1396,7 @@ export function DocumentViewer({
                   key={`${doc.id}-${versionParam ?? "latest"}-${editorResetKey}`}
                   libraryId={libraryId}
                   docId={doc.id}
-                  initialMarkdown={
-                    isHistoricalVersion ? ensureMarkdownTitleHeading(displayMarkdown, doc.title) : markdownSeed
-                  }
+                  initialMarkdown={isHistoricalVersion ? displayMarkdown : markdownSeed}
                   editable={isEditableMarkdown}
                   rawSourceMode={rawSourceMode}
                   libraryDocs={libraryDocs}
@@ -1383,7 +1404,7 @@ export function DocumentViewer({
                   onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
                   onOpenDocLink={(targetId) => onNavigate({ libraryId, docId: targetId })}
                   onHeadingsChange={setHeadings}
-                  placeholder="Start writing, type '/' for commands, or '[[' to link a page…"
+                  placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
                 />
               </Suspense>
             </div>

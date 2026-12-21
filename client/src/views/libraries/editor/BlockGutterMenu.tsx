@@ -26,6 +26,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export interface BlockGutterMenuProps {
   editor: Editor;
   containerRef: React.RefObject<HTMLDivElement | null>;
+  editable: boolean;
   disabled?: boolean;
   onTriggerImageUpload: (range: { from: number; to: number }) => void;
 }
@@ -218,11 +219,6 @@ function resolveTopLevelBlockInfo(editor: Editor, containerEl: HTMLElement, bloc
     const topIndex = $pos.depth >= 1 ? $pos.index(0) : 0;
     const node = editor.state.doc.child(topIndex);
 
-    // Keep the top page title H1 clean — no "+" handle beside the document title.
-    if (topIndex === 0 && node.type.name === "heading" && Number(node.attrs.level) === 1) {
-      return null;
-    }
-
     let blockPos = 0;
     for (let i = 0; i < topIndex; i += 1) {
       blockPos += editor.state.doc.child(i).nodeSize;
@@ -243,6 +239,7 @@ function resolveTopLevelBlockInfo(editor: Editor, containerEl: HTMLElement, bloc
 export function BlockGutterMenu({
   editor,
   containerRef,
+  editable,
   disabled = false,
   onTriggerImageUpload,
 }: BlockGutterMenuProps) {
@@ -272,7 +269,7 @@ export function BlockGutterMenu({
 
   // Track hovered top-level block in the editor canvas (including the left gutter).
   useEffect(() => {
-    if (disabled || !editor.isEditable) {
+    if (disabled || !editable) {
       cancelPendingHide();
       setHovered(null);
       setMenuOpen(false);
@@ -324,11 +321,11 @@ export function BlockGutterMenu({
       containerEl.removeEventListener("mousemove", handleMouseMove);
       containerEl.removeEventListener("mouseleave", handleMouseLeave);
     };
-  }, [cancelPendingHide, containerRef, disabled, editor, menuOpen, scheduleHide]);
+  }, [cancelPendingHide, containerRef, disabled, editable, editor, menuOpen, scheduleHide]);
 
   // Also show "+" on the active caret block when editing an empty paragraph.
   useEffect(() => {
-    if (disabled || !editor.isEditable) return;
+    if (disabled || !editable) return;
     const syncFromCaret = () => {
       if (menuOpen) return;
       const containerEl = containerRef.current;
@@ -337,9 +334,6 @@ export function BlockGutterMenu({
       if ($from.depth < 1) return;
       const topIndex = $from.index(0);
       const node = editor.state.doc.child(topIndex);
-      if (topIndex === 0 && node.type.name === "heading" && Number(node.attrs.level) === 1) {
-        return;
-      }
       if (node.type.name === "paragraph" && node.content.size === 0) {
         const pmEl = editor.view.dom as HTMLElement;
         const blockEl = pmEl.children[topIndex] as HTMLElement | undefined;
@@ -353,7 +347,7 @@ export function BlockGutterMenu({
     return () => {
       editor.off("selectionUpdate", syncFromCaret);
     };
-  }, [containerRef, disabled, editor, menuOpen]);
+  }, [containerRef, disabled, editable, editor, menuOpen]);
 
   // Close menu on outside click or Escape.
   useEffect(() => {
@@ -395,7 +389,7 @@ export function BlockGutterMenu({
     setMenuOpen(true);
   }, [menuOpen]);
 
-  if (disabled || !editor.isEditable || !hovered) return null;
+  if (disabled || !editable || !hovered) return null;
 
   const basicItems = INSERT_ITEMS.filter((i) => i.section === "basic");
   const mediaItems = INSERT_ITEMS.filter((i) => i.section === "media");

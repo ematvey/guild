@@ -263,10 +263,10 @@ html[data-work-ui] body .guild-inline-title,
   outline: none;
   box-shadow: none;
   background: transparent;
-  font-size: 2.25em;
-  line-height: 1.2;
+  font-size: 2.35em;
+  line-height: 1.18;
   font-weight: 700;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.026em;
   color: var(--foreground);
 }
 
@@ -321,11 +321,6 @@ html[data-work-ui] body .guild-tiptap h1,
 html[data-work-ui] body .guild-tiptap > h1:first-child,
 .guild-tiptap > h1:first-child {
   margin-top: 0;
-  margin-bottom: 1.1rem;
-  font-size: 2.35em;
-  line-height: 1.18;
-  font-weight: 700;
-  letter-spacing: -0.026em;
 }
 
 html[data-work-ui] body .guild-tiptap h2,
