@@ -1,6 +1,6 @@
 // `[[` Wiki-link autocomplete menu for linking to documents within the same Library.
 // Inserts standard Markdown links `[Title](guild-doc://<docId>)` that render as
-// interactive inline chips inside the editor and reader.
+// interactive inline links inside the editor and reader.
 
 import type { Editor } from "@tiptap/core";
 import { BookOpen, FileText } from "lucide-react";

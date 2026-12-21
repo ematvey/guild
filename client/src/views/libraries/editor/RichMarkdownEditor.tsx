@@ -50,7 +50,7 @@ export interface RichMarkdownEditorProps {
   libraryDocs?: WikiDocItem[];
   onChangeMarkdown?: (markdown: string) => void;
   onSaveImmediate?: (markdown: string) => void;
-  onOpenDocLink?: (docId: string) => void;
+  onOpenDocLink?: (docId: string, opts?: { chunk?: number; page?: number }) => void;
   onHeadingsChange?: (headings: TocHeading[]) => void;
   placeholder?: string;
   /** Optional cited chunk content to highlight inline in View mode. */
@@ -76,6 +76,7 @@ export function createLibraryMarkdownExtensions(
         protocols: ["guild-doc"],
         isAllowedUri: (url, ctx) => url.startsWith(GUILD_DOC_SCHEME) || ctx.defaultValidate(url),
         HTMLAttributes: {
+          target: null,
           rel: "noopener noreferrer",
         },
       },
@@ -189,12 +190,43 @@ function headingsEqual(a: TocHeading[], b: TocHeading[]): boolean {
   return true;
 }
 
-function parseGuildDocId(href: string): string | null {
+interface GuildDocLinkTarget {
+  docId: string;
+  chunk?: number;
+  page?: number;
+}
+
+function parseGuildDocLink(href: string): GuildDocLinkTarget | null {
   if (!href.startsWith(GUILD_DOC_SCHEME)) return null;
   const rest = href.slice(GUILD_DOC_SCHEME.length);
-  const stopIdx = rest.search(/[?#]/);
-  const id = (stopIdx === -1 ? rest : rest.slice(0, stopIdx)).replace(/\/+$/, "");
-  return id || null;
+  const queryIdx = rest.indexOf("?");
+  const hashIdx = rest.indexOf("#");
+  const stopIdx = queryIdx === -1 ? hashIdx : hashIdx === -1 ? queryIdx : Math.min(queryIdx, hashIdx);
+  const docId = (stopIdx === -1 ? rest : rest.slice(0, stopIdx)).replace(/\/+$/, "");
+  if (!docId) return null;
+
+  const target: GuildDocLinkTarget = { docId };
+  if (queryIdx !== -1 && (hashIdx === -1 || queryIdx < hashIdx)) {
+    const queryStr = hashIdx === -1 ? rest.slice(queryIdx + 1) : rest.slice(queryIdx + 1, hashIdx);
+    const params = new URLSearchParams(queryStr);
+    const rawChunk = params.get("chunk");
+    if (rawChunk !== null && /^\d+$/.test(rawChunk)) {
+      const n = Number.parseInt(rawChunk, 10);
+      if (Number.isSafeInteger(n)) target.chunk = n;
+    }
+    const rawPage = params.get("page");
+    if (rawPage !== null && /^\d+$/.test(rawPage)) {
+      const n = Number.parseInt(rawPage, 10);
+      if (Number.isSafeInteger(n)) target.page = n;
+    }
+  }
+  return target;
+}
+
+function closestLinkFromEvent(event: Event): HTMLAnchorElement | null {
+  const targetEl =
+    event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+  return targetEl?.closest<HTMLAnchorElement>("a[href]") ?? null;
 }
 
 /** Heuristic for detecting plain-text Markdown paste when clipboard has no HTML. */
@@ -433,29 +465,57 @@ export function RichMarkdownEditor({
         void uploadAndInsertImages(imageFiles, coords ? { dropPos: coords.pos } : undefined);
         return true;
       },
-      handleClick: (_view: EditorView, _pos: number, event: MouseEvent) => {
-        const target = event.target instanceof HTMLElement ? event.target : null;
-        const anchor = target?.closest<HTMLAnchorElement>("a[href]");
-        if (!anchor) return false;
+      handleDOMEvents: {
+        click: (_view: EditorView, event: MouseEvent) => {
+          const anchor = closestLinkFromEvent(event);
+          if (!anchor) return false;
 
-        const href = anchor.getAttribute("href") ?? "";
-        const targetDocId = parseGuildDocId(href);
-        if (targetDocId) {
-          event.preventDefault();
-          if (!editableRef.current || event.metaKey || event.ctrlKey) {
-            onOpenDocLinkRef.current?.(targetDocId);
+          const href = anchor.getAttribute("href") ?? "";
+          const targetLink = parseGuildDocLink(href);
+          if (targetLink) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!editableRef.current || event.metaKey || event.ctrlKey) {
+              onOpenDocLinkRef.current?.(targetLink.docId, {
+                chunk: targetLink.chunk,
+                page: targetLink.page,
+              });
+              return true;
+            }
+            return false;
+          }
+
+          if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
+            event.preventDefault();
+            if (!editableRef.current || event.metaKey || event.ctrlKey) {
+              event.stopPropagation();
+              openExternal(href);
+              return true;
+            }
+            return false;
+          }
+
+          return false;
+        },
+        auxclick: (_view: EditorView, event: MouseEvent) => {
+          const anchor = closestLinkFromEvent(event);
+          if (!anchor) return false;
+
+          const href = anchor.getAttribute("href") ?? "";
+          const targetLink = parseGuildDocLink(href);
+          if (targetLink) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.button === 1) {
+              onOpenDocLinkRef.current?.(targetLink.docId, {
+                chunk: targetLink.chunk,
+                page: targetLink.page,
+              });
+            }
             return true;
           }
           return false;
-        }
-
-        if (/^https?:\/\//i.test(href) && (!editableRef.current || event.metaKey || event.ctrlKey)) {
-          event.preventDefault();
-          openExternal(href);
-          return true;
-        }
-
-        return false;
+        },
       },
     },
     onCreate: ({ editor: ed }) => {

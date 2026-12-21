@@ -1602,7 +1602,14 @@ export function DocumentViewer({
                     libraryDocs={libraryDocs}
                     onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
                     onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
-                    onOpenDocLink={(targetId) => onNavigate({ libraryId, docId: targetId })}
+                    onOpenDocLink={(targetId, opts) =>
+                      onNavigate({
+                        libraryId,
+                        docId: targetId,
+                        ...(opts?.chunk !== undefined ? { chunk: opts.chunk } : {}),
+                        ...(opts?.page !== undefined ? { page: opts.page } : {}),
+                      })
+                    }
                     onHeadingsChange={setHeadings}
                     highlightText={!isEditMode ? (activeHighlightChunk?.content ?? null) : null}
                     placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"

@@ -275,7 +275,7 @@ export function LibraryShareDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-lg flex-col gap-0 overflow-hidden p-0">
+      <DialogContent className="flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2 pr-6">
             <DialogTitle className="truncate text-base font-semibold">Share “{libraryName}”</DialogTitle>
@@ -440,7 +440,7 @@ export function LibraryShareDialog({
                                   disabled={saving}
                                   onValueChange={(value) => updateLevel(entry, value as AccessLevel)}
                                 >
-                                  <SelectTrigger className="h-8 w-28 shrink-0 text-xs">
+                                  <SelectTrigger className="h-8 w-auto min-w-32 shrink-0 whitespace-nowrap text-sm [&>span]:overflow-visible [&>span]:text-clip">
                                     <SelectValue />
                                   </SelectTrigger>
                                   <SelectContent>
@@ -465,7 +465,7 @@ export function LibraryShareDialog({
                                 </Button>
                               </>
                             ) : (
-                              <span className="rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                              <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground">
                                 {entry.level === "edit" ? "Can edit" : "Can read"}
                               </span>
                             )}
