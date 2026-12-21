@@ -153,14 +153,14 @@ type DrainResult struct {
 }
 
 type TurnResult struct {
-	Compaction *threads.CompactionResult  `json:"compaction,omitempty"`
-	TurnID     string                     `json:"turn_id"`
-	Status     string                     `json:"status"`
-	Text       string                     `json:"text"`
-	Error      string                     `json:"error"`
-	Messages   []agentloop.ModelMessage   `json:"messages"`
-	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
-	Sandbox    SandboxRef                 `json:"sandbox"`
+	Compaction      *threads.CompactionResult  `json:"compaction,omitempty"`
+	TurnID          string                     `json:"turn_id"`
+	Status          string                     `json:"status"`
+	Text            string                     `json:"text"`
+	Error           string                     `json:"error"`
+	Messages        []agentloop.ModelMessage   `json:"messages"`
+	Occupancy       agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox         SandboxRef                 `json:"sandbox"`
 	Usage           agentloop.Usage            `json:"usage"`
 	StartedAt       time.Time                  `json:"started_at,omitempty"`
 	ApprovalsOK     int                        `json:"approvals_ok,omitempty"`
@@ -416,6 +416,7 @@ func computeModelCostUSD(settings TurnSettings, usage agentloop.Usage) float64 {
 	return (float64(usage.InputTokens)/1_000_000.0)*settings.PricePerMTokInUSD +
 		(float64(usage.OutputTokens)/1_000_000.0)*settings.PricePerMTokOutUSD
 }
+
 type PushNotifier interface {
 	OnTurnEnded(context.Context, SubmitRequest, TurnResult)
 }
@@ -435,7 +436,6 @@ type Deps struct {
 	Sandbox            SandboxManager
 	Machine            MachineBridge
 	MachineExecPolicy  *machines.ExecPolicy
-	AllowMachineShell  bool
 	GuildTools         GuildToolExecutor
 	Live               LivePublisher
 	Stops              *StopRegistry

@@ -608,12 +608,11 @@ func NewApp(
 
 	// 14. Paired-Machine Actor MCP endpoints (/api/v1/internal/machine-tools & -write).
 	machinesMCP := machines.NewMCPHandler(machines.MCPConfig{
-		Pool:            pool,
-		Resolver:        &machineActorResolver{auth: actorAuth, controlAudience: controlAudience},
-		Dispatcher:      dispatcher,
-		Approvals:       approvalsStore,
-		Policy:          execPol,
-		AllowShellTools: cfg.AllowShellTools,
+		Pool:       pool,
+		Resolver:   &machineActorResolver{auth: actorAuth, controlAudience: controlAudience},
+		Dispatcher: dispatcher,
+		Approvals:  approvalsStore,
+		Policy:     execPol,
 	})
 
 	// 15. Personal MCP Aggregator (/api/v1/internal/personal-mcp) wired to Actor resolver.
