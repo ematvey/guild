@@ -1,4 +1,4 @@
-import type * as React from "react";
+import * as React from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 
@@ -9,10 +9,35 @@ const SelectGroup = SelectPrimitive.Group;
 const SelectValue = SelectPrimitive.Value;
 
 function SelectTrigger({ className, children, ...props }: React.ComponentProps<typeof SelectPrimitive.Trigger>) {
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+
+  React.useEffect(() => {
+    const value = triggerRef.current?.querySelector<HTMLElement>(":scope > span");
+    if (!value) return;
+    const check = () => {
+      const overflowing = value.scrollWidth > value.clientWidth;
+      const mask = overflowing ? "linear-gradient(to right, black calc(100% - 12px), transparent)" : "";
+      value.style.maskImage = mask;
+      value.style.webkitMaskImage = mask;
+    };
+    check();
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+    resize?.observe(value);
+    const mutation = typeof MutationObserver === "undefined" ? null : new MutationObserver(check);
+    mutation?.observe(value, { childList: true, characterData: true, subtree: true });
+    return () => {
+      resize?.disconnect();
+      mutation?.disconnect();
+      value.style.maskImage = "";
+      value.style.webkitMaskImage = "";
+    };
+  }, [children]);
+
   return (
     <SelectPrimitive.Trigger
+      ref={triggerRef}
       className={cn(
-        "flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 [&>span]:truncate",
+        "flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 [&>span]:min-w-0 [&>span]:overflow-hidden [&>span]:whitespace-nowrap",
         className,
       )}
       {...props}

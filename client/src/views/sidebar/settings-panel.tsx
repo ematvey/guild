@@ -8,6 +8,7 @@ import { SETTINGS_SECTIONS } from "../settings/settings-catalog";
 import { LEGACY_PROFILE_SECTIONS } from "../settings/section-nav";
 import { CHAT_ROOT, type ChatRoute, type RoutePatch } from "../thread/route";
 import { CloseSidebarButton } from "./chrome";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const ORG_CATALOG = { ...SKILLS_CATALOG, management: true } as const;
 const ORG_APPS = { ...APPS_HOME, management: true } as const;
@@ -32,7 +33,7 @@ function BackToAppButton({ onBackToApp, onClose }: { onBackToApp: () => void; on
         onClick={onBackToApp}
       >
         <ArrowLeft aria-hidden="true" />
-        <span className="truncate">Back to app</span>
+        <FadeText>Back to app</FadeText>
       </Button>
       {onClose && <CloseSidebarButton onClose={onClose} />}
     </div>
@@ -72,7 +73,7 @@ export function SettingsPanel({
             className="guild-sidebar-current h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
           >
             {section.icon}
-            <span className="truncate">{section.label}</span>
+            <FadeText>{section.label}</FadeText>
           </Button>
         ))}
       </nav>
@@ -158,11 +159,13 @@ export function OrgSettingsPanel({
     <div className="flex min-h-0 w-full flex-1 flex-col">
       <BackToAppButton onBackToApp={onBackToApp} onClose={onClose} />
       <div className="mx-1.5 mb-3 border-b border-border/60 px-2 pb-2.5 pt-2">
-        <div className="truncate font-semibold text-sidebar-foreground">Organization settings</div>
+        <FadeText as="div" className="font-semibold text-sidebar-foreground">
+          Organization settings
+        </FadeText>
         {workspaceName && (
-          <div className="truncate text-muted-foreground" title={workspaceName}>
+          <FadeText as="div" className="text-muted-foreground" title={workspaceName}>
             {workspaceName}
-          </div>
+          </FadeText>
         )}
       </div>
       <nav aria-label="Organization settings navigation" className="min-h-0 w-full flex-1 space-y-4 pl-1.5 pr-0.5 pb-4">
@@ -179,7 +182,7 @@ export function OrgSettingsPanel({
                 className="guild-sidebar-current h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
               >
                 {item.icon}
-                <span className="truncate">{item.label}</span>
+                <FadeText>{item.label}</FadeText>
               </Button>
             ))}
           </section>

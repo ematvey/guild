@@ -41,6 +41,7 @@ import { SkeletonRows, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
 import { Field } from "../components/field";
 import { EmptyState } from "@guild/ui/components/empty-state";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 interface HeaderPreview {
   name: string;
@@ -159,7 +160,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         cell: ({ row }) => (
           <div className="flex min-w-0 items-center gap-3">
             <Plug className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate font-medium">{row.original.name}</span>
+            <FadeText className="font-medium">{row.original.name}</FadeText>
           </div>
         ),
       },
@@ -167,9 +168,9 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         accessorKey: "url",
         header: "URL",
         cell: ({ row }) => (
-          <span className="block max-w-[320px] truncate font-mono text-sm text-muted-foreground">
+          <FadeText className="block max-w-[320px] font-mono text-sm text-muted-foreground">
             {row.original.url}
-          </span>
+          </FadeText>
         ),
       },
       {
@@ -459,9 +460,9 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
         title={server.name}
         back={{ label: "MCP servers", onClick: onBack }}
         description={
-          <span className="block truncate" title={server.url}>
+          <FadeText className="block " title={server.url}>
             {server.url}
-          </span>
+          </FadeText>
         }
         actions={
           <div className="flex items-center gap-2">
@@ -527,16 +528,16 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
             <ul className="divide-y divide-border">
               {probe.tools?.map((tool) => (
                 <li key={tool.name} className="min-w-0 px-4 py-2">
-                  <div className="truncate font-mono text-sm" title={tool.name}>
+                  <FadeText as="div" className="font-mono text-sm" title={tool.name}>
                     {tool.name}
-                  </div>
+                  </FadeText>
                   {tool.description && (
                     <details name={`mcp-tools-${server.id}`} className="group">
                       <summary className="flex cursor-pointer list-none items-start gap-1.5 rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
                         <ChevronRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90" />
-                        <span className="min-w-0 truncate group-open:whitespace-pre-wrap group-open:break-words">
+                        <FadeText className="min-w-0 group-open:whitespace-pre-wrap group-open:break-words">
                           {tool.description}
-                        </span>
+                        </FadeText>
                       </summary>
                     </details>
                   )}

@@ -13,6 +13,7 @@ import { Field } from "../../settings/components/field";
 import { useAdminLLMConfig } from "../integrations/llm-config-store";
 import { useAdminProfiles } from "./profiles-store";
 import { createProfile, deleteProfile, updateProfile, type ProfileRow, type UpsertProfileInput } from "./runtime-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const CUSTOM_MODEL_ROUTE = "__custom__";
 const MAX_SYSTEM_PROMPT_CHARS = 32_768;
@@ -251,13 +252,14 @@ export function ProfilesSection({
             >
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
+                  <FadeText
+                    as="button"
                     type="button"
                     onClick={() => setDetail(profile.id)}
-                    className="truncate text-left text-sm font-semibold text-foreground hover:text-primary hover:underline"
+                    className="text-left text-sm font-semibold text-foreground hover:text-primary hover:underline"
                   >
                     {profile.label || profile.slug}
-                  </button>
+                  </FadeText>
                   <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                     {profile.slug}
                   </code>

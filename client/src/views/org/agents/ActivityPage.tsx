@@ -37,6 +37,7 @@ import { captureEarlierAnchor, type EarlierAnchor, useScrollPin } from "../../th
 import { PreviewPane } from "../../thread/preview/PreviewPane";
 import { PreviewProvider } from "../../thread/preview/PreviewContext";
 import type { PreviewRef } from "../../thread/route";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const PERIODS: ActivityPeriod[] = ["24h", "7d", "30d"];
 /** How long typing pauses before the search moves the route. */
@@ -152,9 +153,9 @@ export function ActivityPage({
                     onClick={() => onNavigate({ view: "chat", chatId: row.id, activityReturn })}
                   >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">
+                      <FadeText className="block text-sm font-medium">
                         {stripMarkdown(row.title) || "Untitled thread"}
-                      </span>
+                      </FadeText>
                       <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
                         <Avatar
                           src={row.owner.avatar_url}
@@ -162,7 +163,7 @@ export function ActivityPage({
                           email={row.owner.email}
                           className="size-5 text-[9px]"
                         />
-                        <span className="truncate">
+                        <FadeText>
                           {[
                             row.owner.display_name || row.owner.email,
                             row.agent?.name,
@@ -170,7 +171,7 @@ export function ActivityPage({
                           ]
                             .filter(Boolean)
                             .join(" · ")}
-                        </span>
+                        </FadeText>
                       </span>
                     </span>
                     <span className="hidden text-sm tabular-nums text-muted-foreground sm:block">
@@ -338,7 +339,9 @@ export function ConversationPage({
           <ArrowLeft />
         </Button>
         <div className="min-w-0">
-          <h1 className="truncate text-sm font-medium">{stripMarkdown(row?.title) || "Conversation"}</h1>
+          <FadeText as="h1" className="text-sm font-medium">
+            {stripMarkdown(row?.title) || "Conversation"}
+          </FadeText>
           {row && (
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
               <Avatar
@@ -347,9 +350,9 @@ export function ConversationPage({
                 email={row.owner.email}
                 className="size-5 text-[9px]"
               />
-              <span className="truncate">
+              <FadeText>
                 {[row.owner.display_name || row.owner.email, row.agent?.name].filter(Boolean).join(" · ")}
-              </span>
+              </FadeText>
             </div>
           )}
         </div>

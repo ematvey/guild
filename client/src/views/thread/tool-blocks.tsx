@@ -35,6 +35,7 @@ import {
   toolPreview,
 } from "./tool-text";
 import { useMachines } from "../../lib/machines-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /// Status pill on tool frames and page cards.
 export function StatusPill({ status }: { status: "running" | "done" | "error" }) {
@@ -110,17 +111,17 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
   return (
     <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-secondary px-2 py-1">
       <FileDown className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="max-w-56 truncate font-medium" title={card.filename}>
+      <FadeText className="max-w-56 font-medium" title={card.filename}>
         {card.filename}
-      </span>
+      </FadeText>
       <span className="shrink-0 text-muted-foreground">{formatBytes(card.size_bytes)}</span>
       {card.content_type !== "application/octet-stream" && (
         <span className="hidden shrink-0 text-muted-foreground/70 sm:inline">{card.content_type}</span>
       )}
       {card.path && (
-        <span className="hidden w-full truncate font-mono text-sm text-muted-foreground/60 sm:block" title={card.path}>
+        <FadeText className="hidden w-full font-mono text-sm text-muted-foreground/60 sm:block" title={card.path}>
           {card.path}
-        </span>
+        </FadeText>
       )}
       <button
         type="button"
@@ -167,12 +168,12 @@ function CodemodeCallList({ calls }: { calls: CodemodeCallRow[] }) {
             className={`border-b border-border/60 px-2.5 py-1.5 last:border-b-0 ${c.status === "error" ? "bg-destructive/5" : ""}`}
           >
             <div className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 truncate font-mono text-muted-foreground" title={c.args}>
+              <FadeText className="min-w-0 font-mono text-muted-foreground" title={c.args}>
                 {c.name}
                 <span className="text-muted-foreground/60">(</span>
                 {c.args ?? ""}
                 <span className="text-muted-foreground/60">)</span>
-              </span>
+              </FadeText>
               <span className="ml-auto flex shrink-0 items-center gap-2">
                 {c.durationMs != null && (
                   <span className="text-sm tabular-nums text-muted-foreground/60">
@@ -289,9 +290,10 @@ function ToolBody({ t }: { t: ToolBlock }) {
           {(() => {
             const href = safeUrl(url);
             return href ? (
-              <a
+              <FadeText
+                as="a"
                 href={href}
-                className="min-w-0 flex-1 truncate underline decoration-border underline-offset-2 hover:decoration-foreground"
+                className="min-w-0 flex-1 underline decoration-border underline-offset-2 hover:decoration-foreground"
                 title={url}
                 onClick={(e) => {
                   e.preventDefault();
@@ -299,11 +301,11 @@ function ToolBody({ t }: { t: ToolBlock }) {
                 }}
               >
                 {url}
-              </a>
+              </FadeText>
             ) : url ? (
-              <span className="min-w-0 flex-1 truncate" title={url}>
+              <FadeText className="min-w-0 flex-1 " title={url}>
                 {url}
-              </span>
+              </FadeText>
             ) : null;
           })()}
           {/* pills only for failures: HTTP errors surface, 2xx stays quiet */}
@@ -361,9 +363,9 @@ function ToolBody({ t }: { t: ToolBlock }) {
     return (
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-          <span className="min-w-0 truncate font-mono" title={m?.path}>
+          <FadeText className="min-w-0 font-mono" title={m?.path}>
             {m?.path}
-          </span>
+          </FadeText>
           {m?.total_lines != null && (
             <span className="shrink-0 text-sm">
               {lines.length}/{m.total_lines} lines
@@ -385,9 +387,9 @@ function ToolBody({ t }: { t: ToolBlock }) {
     return (
       <div className="space-y-2">
         {m?.path && (
-          <span className="block min-w-0 truncate font-mono text-muted-foreground" title={m.path}>
+          <FadeText className="block min-w-0 font-mono text-muted-foreground" title={m.path}>
             {m.path}
-          </span>
+          </FadeText>
         )}
         <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-sm">
           {(t.content ?? "").split("\n").map((l, i) => (
@@ -462,9 +464,9 @@ export function ToolFrame({ t }: { t: ToolBlock }) {
             </span>
           )}
           {preview && (
-            <span className={`hidden max-w-72 truncate text-muted-foreground sm:inline ${pulse}`} title={preview}>
+            <FadeText className={`hidden max-w-72 text-muted-foreground sm:inline ${pulse}`} title={preview}>
               {preview}
-            </span>
+            </FadeText>
           )}
         </>
       }

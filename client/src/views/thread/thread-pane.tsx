@@ -26,6 +26,7 @@ import { ApprovalCard } from "./approval-card";
 import { QuestionCard } from "./question-card";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** A settled or live agent text block. Markdown parsing dominates a long
  *  transcript, and the reducer keeps earlier block objects identical across
@@ -104,8 +105,8 @@ const TextBlock = memo(function TextBlock({
             className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">Opened by the agent run</span>
-            <span className="max-w-56 truncate text-foreground">{origin.title}</span>
+            <FadeText>Opened by the agent run</FadeText>
+            <FadeText className="max-w-56 text-foreground">{origin.title}</FadeText>
           </button>
         )}
         {b.interrupted && showInterrupted && <div className="text-sm text-muted-foreground">stopped</div>}
@@ -411,8 +412,8 @@ export function ThreadPane({
                   className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
                   <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">Latest routine run</span>
-                  <span className="max-w-56 truncate text-foreground">{originLink.title}</span>
+                  <FadeText>Latest routine run</FadeText>
+                  <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
                 </button>
               </div>
             )}

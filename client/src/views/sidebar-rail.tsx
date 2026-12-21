@@ -21,6 +21,7 @@ import { ServerMenuItems } from "./server-menu";
 import { CloseSidebarButton, CollapseButton } from "./sidebar/chrome";
 import { TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
 import type { ChatRoute } from "./thread/route";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export type RailTab = ChatRoute["tab"] | "skills" | "apps";
 
@@ -121,7 +122,7 @@ export function WorkNavigation({
           disabled={!open}
         >
           <Icon aria-hidden="true" />
-          <span className="truncate">{label}</span>
+          <FadeText>{label}</FadeText>
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
@@ -178,9 +179,9 @@ export function SidebarMenu({
               <>
                 <div className="min-w-0 px-2 py-1.5">
                   <div className="text-sm text-muted-foreground">Workspace</div>
-                  <div className="truncate text-sm font-medium" title={workspaceName}>
+                  <FadeText as="div" className="text-sm font-medium" title={workspaceName}>
                     {workspaceName}
-                  </div>
+                  </FadeText>
                 </div>
                 <DropdownMenuSeparator />
               </>

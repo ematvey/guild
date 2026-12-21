@@ -22,6 +22,7 @@ import { SETTINGS_PATHS, usageBreakdownPath, usageSeriesPath } from "../../../li
 import type { SectionDetailProps } from "../../settings/section-nav";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@guild/ui/components/chart";
 import { PageHeader } from "../../../components/page-header";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 interface UsageRow {
   group: string;
@@ -318,7 +319,10 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
                   return (
                     <tr key={r.group} className="border-t border-border/60">
                       {/* emails/team names read as text; model ids stay mono */}
-                      <td className={`max-w-64 truncate px-4 py-2 text-sm ${group === "model" ? "font-mono" : ""}`}>
+                      <FadeText
+                        as="td"
+                        className={`max-w-64 px-4 py-2 text-sm ${group === "model" ? "font-mono" : ""}`}
+                      >
                         {showUserIdentity ? (
                           <UserIdentity
                             name={matchedUser?.display_name}
@@ -331,7 +335,7 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
                         ) : (
                           r.group
                         )}
-                      </td>
+                      </FadeText>
                       <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_in)}</td>
                       <td className="py-2 pr-3 tabular-nums">{compact(r.tokens_out)}</td>
                       <td className="py-2 pr-3 tabular-nums">{compact(r.requests)}</td>

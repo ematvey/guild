@@ -11,6 +11,7 @@ import { downloadRelease, listReleases, type Release } from "../lib/api/releases
 import { serverUrl } from "../lib/session";
 import { formatBytes } from "../lib/format";
 import { useTransientFlag } from "../lib/use-transient";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type DesktopOs = "mac" | "windows" | "linux";
 
@@ -114,9 +115,9 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
               {installers?.map((r) => (
                 <div key={r.id} className="flex items-center gap-2 rounded-md border border-border px-2.5 py-2">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate" title={r.filename}>
+                    <FadeText as="p" className="" title={r.filename}>
                       {platformLabel(r.platform)}
-                    </p>
+                    </FadeText>
                     <p className="text-muted-foreground">
                       v{r.version} · {formatBytes(r.size_bytes, { binary: true })}
                     </p>
@@ -134,9 +135,13 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
             {pairCode ? (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono" title={pairCode}>
+                  <FadeText
+                    as="code"
+                    className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 font-mono"
+                    title={pairCode}
+                  >
                     {pairCode}
-                  </code>
+                  </FadeText>
                   <Button
                     size="sm"
                     variant="outline"

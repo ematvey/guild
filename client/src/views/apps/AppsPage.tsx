@@ -42,6 +42,7 @@ import { deleteApp, getAppDetail, type AppDetail } from "./apps-api";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
 
@@ -158,7 +159,7 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
       >
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-medium">{app.name}</span>
+            <FadeText className="text-sm font-medium">{app.name}</FadeText>
             {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
             {appHasLiveTools(app) && (
               <Badge variant="outline" className="gap-1 text-muted-foreground">
@@ -170,9 +171,7 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
             )}
           </span>
           {stripMarkdown(app.description) !== "" && (
-            <span className="mt-0.5 block truncate text-sm text-muted-foreground">
-              {stripMarkdown(app.description)}
-            </span>
+            <FadeText className="mt-0.5 block text-sm text-muted-foreground">{stripMarkdown(app.description)}</FadeText>
           )}
           <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
             <span className="flex min-w-0 items-center gap-1.5">
@@ -182,7 +181,7 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
                 alt={app.owner_label}
                 className="size-5 text-sm"
               />
-              <span className="truncate">{app.owner_label}</span>
+              <FadeText>{app.owner_label}</FadeText>
             </span>
             <span aria-hidden="true">·</span>
             <span>v{app.version}</span>
@@ -260,7 +259,7 @@ function AppHeader({
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
         <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-sm" />
-        <span className="truncate font-medium text-foreground">{app.owner_label}</span>
+        <FadeText className="font-medium text-foreground">{app.owner_label}</FadeText>
       </span>
       {app.agent_name !== null && <span>with {app.agent_name}</span>}
       <span aria-hidden="true">·</span>
@@ -634,7 +633,7 @@ export function AppsPage({
             alt={row.original.owner_label}
             className="size-5 text-sm"
           />
-          <span className="truncate">{row.original.owner_label}</span>
+          <FadeText>{row.original.owner_label}</FadeText>
         </span>
       ),
     },

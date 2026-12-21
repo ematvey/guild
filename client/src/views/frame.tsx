@@ -5,6 +5,7 @@
 
 import { createContext, useContext, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /// Notified when the user opens or closes a frame. The transcript pane uses
 /// it to stop following the bottom: a frame grows under the reader, so a pin
@@ -52,7 +53,7 @@ export function Frame({
         className={FRAME_ROW_CLASS}
       >
         {icon}
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{titleNode}</span>
+        <FadeText className="min-w-0 flex-1 text-muted-foreground">{titleNode}</FadeText>
         {badge}
         {open ? (
           <ChevronUp className="size-3 shrink-0 text-muted-foreground/60" />

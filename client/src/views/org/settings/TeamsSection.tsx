@@ -23,6 +23,7 @@ import {
   type TeamOnboardingOption,
 } from "../integrations/gateway-api";
 import { useAdminIntegrations } from "../integrations/integrations-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 interface TeamRow {
   id: string;
@@ -250,7 +251,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
                   <input type="checkbox" checked={checked} onChange={(e) => toggle(opt.name, e.target.checked)} />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate font-medium text-foreground">{opt.label || opt.name}</span>
+                      <FadeText className="font-medium text-foreground">{opt.label || opt.name}</FadeText>
                       <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                         {opt.name}
                       </code>

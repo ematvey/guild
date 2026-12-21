@@ -59,6 +59,7 @@ import {
 } from "./connections-api";
 import type { ConnectionDetailRef } from "../thread/route";
 import { applyMemberConnections, useMemberConnections } from "./connections-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type MemberConnectionWithPolicy = MemberConnection & { allow_member_auth?: boolean };
 
@@ -255,7 +256,7 @@ function ConnectionRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-medium text-foreground">{conn.label}</span>
+              <FadeText className="font-medium text-foreground">{conn.label}</FadeText>
               {sharedConnTag && (
                 <Badge variant="secondary" className="font-normal">
                   {sharedConnTag}
@@ -448,15 +449,17 @@ function ConnectionDetailsDialog({
                 {!isPersonalCapable(active) && (active.connection_label || active.connection_name) && (
                   <div className="col-span-2">
                     <dt className="text-muted-foreground">Connection</dt>
-                    <dd className="truncate font-medium text-foreground">
+                    <FadeText as="dd" className="font-medium text-foreground">
                       {active.connection_label || active.connection_name}
-                    </dd>
+                    </FadeText>
                   </div>
                 )}
                 {active.account_label && (
                   <div className="col-span-2">
                     <dt className="text-muted-foreground">Account</dt>
-                    <dd className="truncate font-medium text-foreground">{active.account_label}</dd>
+                    <FadeText as="dd" className="font-medium text-foreground">
+                      {active.account_label}
+                    </FadeText>
                   </div>
                 )}
                 {connectedAtLabel && (
@@ -697,7 +700,7 @@ function CustomIntegrationRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-medium text-foreground">{server.name}</span>
+              <FadeText className="font-medium text-foreground">{server.name}</FadeText>
               <CustomServerStatus server={server} probe={probe} />
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -747,9 +750,9 @@ function CustomIntegrationRow({
               </Button>
             </div>
           </div>
-          <p className="truncate font-mono text-sm text-muted-foreground" title={server.url}>
+          <FadeText as="p" className="font-mono text-sm text-muted-foreground" title={server.url}>
             {server.url}
-          </p>
+          </FadeText>
           <p className="text-sm text-muted-foreground/80">
             {customAuthSummary(server)}
             {toolCount !== undefined && probe && (
@@ -1292,7 +1295,11 @@ function CustomIntegrationDetailsDialog({
                 <DialogTitle>{server.name}</DialogTitle>
                 <CustomServerStatus server={server} probe={probe} />
               </div>
-              <DialogDescription className="truncate font-mono text-sm">{server.url}</DialogDescription>
+              <DialogDescription className="font-mono text-sm">
+                <FadeText as="span" className="block">
+                  {server.url}
+                </FadeText>
+              </DialogDescription>
             </DialogHeader>
             <div
               data-scrollable

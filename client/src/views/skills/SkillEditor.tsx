@@ -32,6 +32,7 @@ import { diffLines, type DiffLine } from "./skill-diff";
 import { FileTree } from "./FileTree";
 import { buildFileTree, filePathError, isMarkdownPath } from "./skill-files";
 import { myTeams, skillsDetail, skillsSave, skillsSource, type EditorTeam } from "./skills-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Create publishes a fresh v1; edit publishes the next version of a
  *  fixed slug. */
@@ -365,7 +366,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
           <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back to skills">
             <ArrowLeft className="size-4" />
           </Button>
-          <span className="truncate font-semibold">{slug}</span>
+          <FadeText className="font-semibold">{slug}</FadeText>
         </div>
         <div className="px-3 pb-3">
           <p className="text-sm text-muted-foreground">Skill not found, or its source could not be loaded.</p>
@@ -407,7 +408,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
         <Button variant="ghost" size="sm" onClick={onBack} aria-label="Back to skills">
           <ArrowLeft className="size-4" />
         </Button>
-        <span className="truncate font-semibold">{mode === "create" ? "New skill" : `Edit ${slug}`}</span>
+        <FadeText className="font-semibold">{mode === "create" ? "New skill" : `Edit ${slug}`}</FadeText>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
         <div className="flex items-end gap-2">
@@ -522,7 +523,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
           </aside>
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div className="flex items-center gap-1">
-              <span className="truncate font-mono text-sm text-muted-foreground">{currentPath}</span>
+              <FadeText className="font-mono text-sm text-muted-foreground">{currentPath}</FadeText>
               <span className="flex-1" />
               {markdown &&
                 (

@@ -16,6 +16,7 @@ import { listWslDistros, wslPrettyName, type Distro } from "../../lib/api/folder
 import type { MachineInfo } from "../../lib/api/machines";
 import { PathSpecifier } from "./PathSpecifier";
 import { RemotePathSpecifier } from "./RemotePathSpecifier";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type View = { kind: "sources" } | { kind: "browse"; distro: string } | { kind: "machine"; machine: MachineInfo };
 
@@ -185,9 +186,9 @@ export function CreateProjectDialog({
                     <Monitor className="size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-medium">This computer</span>
-                      <span className="block min-w-0 truncate text-sm text-muted-foreground">
+                      <FadeText className="block min-w-0 text-sm text-muted-foreground">
                         Pick a folder with the system dialog
-                      </span>
+                      </FadeText>
                     </span>
                   </button>
                 )}

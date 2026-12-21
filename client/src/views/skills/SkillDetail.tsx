@@ -38,6 +38,7 @@ import { FileTree } from "./FileTree";
 import { buildFileTree, bundleFilePaths, isMarkdownPath } from "./skill-files";
 import { ApiError } from "../../lib/api/request";
 import { useSkillCatalog } from "./skills-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** SKILL.md body without the leading YAML frontmatter block: the detail
  * page header already shows name/description, so the preview starts at
@@ -423,7 +424,7 @@ export function SkillDetail({
   const viewer = (
     <div className="max-h-[55vh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card">
       <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-3.5 py-2 text-sm font-medium text-muted-foreground">
-        <span className="truncate">{currentPath}</span>
+        <FadeText>{currentPath}</FadeText>
         <span className="flex-1" />
         {currentPath === "SKILL.md" && (
           <button
@@ -664,11 +665,7 @@ export function SkillDetail({
                         {label.date} <span className="text-muted-foreground">({label.rel})</span>
                       </td>
                       <td className="px-2.5 py-2 text-muted-foreground">
-                        {v.publisher !== null && v.publisher !== "" ? (
-                          <span className="truncate">{v.publisher}</span>
-                        ) : (
-                          "—"
-                        )}
+                        {v.publisher !== null && v.publisher !== "" ? <FadeText>{v.publisher}</FadeText> : "—"}
                       </td>
                       <td className="px-2.5 py-2 text-sm text-muted-foreground" title={v.bundle_sha256 ?? undefined}>
                         {shaPrefix(v.bundle_sha256)}
