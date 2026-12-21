@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { AlertCircle, BookOpen, Bot, ExternalLink, Loader2, RefreshCw, Save, Share2, Trash2 } from "lucide-react";
+import { AlertCircle, Bot, ExternalLink, Layers, Loader2, RefreshCw, Save, Share2, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -656,7 +656,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
           ) : spaces.length === 0 ? (
             <div className="rounded-xl border border-border bg-card py-12">
               <EmptyState
-                icon={BookOpen}
+                icon={Layers}
                 title="No spaces in this organization"
                 hint="Spaces created by members in Work will appear here for administration."
               />

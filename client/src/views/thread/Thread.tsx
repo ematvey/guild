@@ -560,7 +560,6 @@ function ThreadView(props: ThreadProps) {
           onOpenSettingsSection={openSettingsSection}
           onOpenChat={openChat}
           onOpenSpaceDoc={openSpaceDoc}
-          onOpenProjectWorkspace={openProjectWorkspace}
           onNewChat={newChat}
           onExpandSidebar={expandSidebar}
           onCloseCreateProject={onCloseCreateProject}

@@ -4,7 +4,7 @@
 // PDFs in a frame, images as images, and text as text; anything else offers
 // the download. On a narrow screen the pane is a full-window overlay.
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { BookOpen, Download, ExternalLink, FileText, Maximize2, Minimize2, X } from "lucide-react";
+import { Download, ExternalLink, FileText, Layers, Maximize2, Minimize2, X } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { openExternal } from "../../../lib/open-external";
 import { HAS_SHELL } from "../../../lib/session";
@@ -202,7 +202,7 @@ export function PreviewPane(props: PreviewPaneProps) {
         className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
         {isSpaceDoc ? (
-          <BookOpen className="size-4 shrink-0 text-muted-foreground" />
+          <Layers className="size-4 shrink-0 text-muted-foreground" />
         ) : (
           <FileText className="size-4 shrink-0 text-muted-foreground" />
         )}

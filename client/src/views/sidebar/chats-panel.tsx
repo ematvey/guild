@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Archive, BookOpen, ChevronRight, Cloud, Folder, Loader2, MessageSquare, Plus, Search } from "lucide-react";
+import { Archive, ChevronRight, Cloud, Folder, Layers, Loader2, MessageSquare, Plus, Search } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { PageHeader } from "../../components/page-header";
@@ -404,20 +404,8 @@ export const ChatsPanel = memo(function ChatsPanel({
           title={project?.name ?? "Projects"}
           back={projectId ? { label: "Projects", onClick: () => onBackToProjects?.() } : undefined}
           actions={
-            project ? (
-              <div className="flex items-center gap-1">
-                {onOpenProjectWorkspace && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 gap-1.5 text-muted-foreground hover:text-foreground"
-                    onClick={() => onOpenProjectWorkspace(project.id)}
-                  >
-                    <BookOpen className="size-4" aria-hidden="true" />
-                    <span>Workspace</span>
-                  </Button>
-                )}
-                {!archivedProject && (
+            project
+              ? !archivedProject && (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -427,15 +415,18 @@ export const ChatsPanel = memo(function ChatsPanel({
                   >
                     <Plus />
                   </Button>
-                )}
-              </div>
-            ) : (
-              !projectId && (
-                <Button variant="ghost" size="icon" aria-label="New project" title="New project" onClick={onNewProject}>
-                  <Plus />
-                </Button>
-              )
-            )
+                )
+              : !projectId && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="New project"
+                    title="New project"
+                    onClick={onNewProject}
+                  >
+                    <Plus />
+                  </Button>
+                )
           }
         />
         <div className="work-page-content pb-8 pt-3">
@@ -490,7 +481,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                         onClick={() => onOpenProjectWorkspace(project.id)}
                         className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
                       >
-                        <BookOpen className="size-3.5" aria-hidden="true" />
+                        <Layers className="size-3.5" aria-hidden="true" />
                         <span>Workspace</span>
                       </button>
                     </div>

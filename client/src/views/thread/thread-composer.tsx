@@ -5,7 +5,7 @@
 import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
-  BookOpen,
+  Layers,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -559,7 +559,7 @@ export function ThreadComposer({
                     {item.kind === "project" ? (
                       <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     ) : (
-                      <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     )}
                     <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
                       {item.name}
@@ -748,7 +748,7 @@ export function ThreadComposer({
                             setAddMenuView("spaces");
                           }}
                         >
-                          <BookOpen className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <span className="shrink-0 text-sm font-medium text-foreground">
                             Reference a space or project
                           </span>
@@ -823,7 +823,7 @@ export function ThreadComposer({
                                 {item.kind === "project" ? (
                                   <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                                 ) : (
-                                  <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                  <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                                 )}
                                 <FadeText
                                   className="max-w-[60%] shrink-0 text-sm font-medium text-foreground"

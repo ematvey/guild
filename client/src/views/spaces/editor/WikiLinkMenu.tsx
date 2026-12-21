@@ -4,7 +4,7 @@
 
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
-import { BookOpen, FileText } from "lucide-react";
+import { FileText, Layers } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface WikiDocItem {
@@ -210,7 +210,7 @@ export function WikiLinkMenu({ editor, trigger, docs, currentDocId, onClose, key
                 }`}
               >
                 {doc.is_markdown ? (
-                  <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 ) : (
                   <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}

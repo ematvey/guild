@@ -1,5 +1,5 @@
 import {
-  BookOpen,
+  Layers,
   Building2,
   CalendarClock,
   ArrowLeft,
@@ -97,7 +97,7 @@ export function WorkNavigation({
     { label: "New", icon: SquarePen, open: onNewChat },
     { label: "Search", icon: Search, open: onSearch },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
-    { id: "spaces", label: "Spaces", icon: BookOpen, open: () => onTabChange("spaces") },
+    { id: "spaces", label: "Spaces", icon: Layers, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
     {
       id: "connections",

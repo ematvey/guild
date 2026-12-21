@@ -3,7 +3,7 @@
 // tab switcher, quick + New chat action) with the shared `<SpaceWorkspace />`
 // component backed by the project's linked Space.
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, ChevronLeft, Cloud, Folder, MessageSquare, Plus } from "lucide-react";
+import { ChevronLeft, Cloud, Folder, Layers, MessageSquare, Plus } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Spinner } from "@guild/ui/components/spinner";
@@ -209,7 +209,7 @@ export function ProjectWorkspaceView({
               aria-current="page"
               className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
             >
-              <BookOpen className="size-3.5" aria-hidden="true" />
+              <Layers className="size-3.5" aria-hidden="true" />
               <span>Workspace</span>
             </button>
           </div>

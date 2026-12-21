@@ -4,7 +4,7 @@
 // placeholders instead of loading) and the Generated UI blocks.
 
 import type { ComponentPropsWithoutRef } from "react";
-import { BookOpen } from "lucide-react";
+import { Layers } from "lucide-react";
 import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -71,7 +71,7 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
         }
         className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-secondary/80 px-1.5 py-0.5 align-baseline text-2xs font-medium text-foreground no-underline transition-colors hover:bg-secondary"
       >
-        <BookOpen className="size-2.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Layers className="size-2.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span>{children}</span>
       </button>
     );

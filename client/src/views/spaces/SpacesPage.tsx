@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import {
   AlertCircle,
   ArrowLeft,
-  BookOpen,
+  Layers,
   Bot,
   ChevronRight,
   ChevronsRight,
@@ -530,7 +530,7 @@ function FolderReadmeSection({
           onClick={() => onOpenDoc(readmeDoc.id)}
           className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
-          <BookOpen className="size-3.5 shrink-0" />
+          <Layers className="size-3.5 shrink-0" />
           <FadeText>{readmeDoc.filename || readmeDoc.title}</FadeText>
         </button>
         <Button
@@ -965,7 +965,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               ) : spaces.length === 0 ? (
                 <div className="py-12">
                   <EmptyState
-                    icon={BookOpen}
+                    icon={Layers}
                     title="No spaces yet"
                     hint={
                       canCreate
@@ -985,7 +985,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               ) : filteredSpaces.length === 0 ? (
                 <div className="py-10">
                   <EmptyState
-                    icon={BookOpen}
+                    icon={Layers}
                     title="No matching spaces"
                     hint={canCreate ? "Try another filter or create a new space." : "Try another search term."}
                   />
@@ -1009,7 +1009,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                           <div className="flex items-start justify-between gap-2.5">
                             <div className="flex min-w-0 flex-1 items-center gap-2.5">
                               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-muted/40 text-foreground">
-                                <BookOpen className="size-4" />
+                                <Layers className="size-4" />
                               </span>
                               <FadeText as="h3" className="text-base font-semibold tracking-tight text-foreground">
                                 {space.name}
@@ -1087,7 +1087,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
         {cardContext && (
           <>
             <DropdownMenuItem onSelect={() => onNavigate({ spaceId: cardContext.space.id })} className="text-sm">
-              <BookOpen className="size-3.5" />
+              <Layers className="size-3.5" />
               Open space
             </DropdownMenuItem>
             {(cardContext.space.can_manage || cardContext.space.can_edit) && (

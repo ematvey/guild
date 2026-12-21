@@ -58,7 +58,6 @@ export interface ChatPanelProps {
   onOpenSettingsSection: (section: string) => void;
   onOpenChat: (chatId: string) => void;
   onOpenSpaceDoc?: (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => void;
-  onOpenProjectWorkspace?: (projectId: string) => void;
   onNewChat: () => void;
   onExpandSidebar: () => void;
   onCloseCreateProject: (open: boolean) => void;
@@ -82,7 +81,6 @@ export const ChatPanel = memo(function ChatPanel({
   onOpenSettingsSection,
   onOpenChat,
   onOpenSpaceDoc,
-  onOpenProjectWorkspace,
   onNewChat,
   onExpandSidebar,
   onCloseCreateProject,
@@ -566,7 +564,6 @@ export const ChatPanel = memo(function ChatPanel({
                   pushRoute({ ...CHAT_ROOT, projectId });
                   if (!isMobile) onExpandSidebar();
                 }}
-                onOpenProjectWorkspace={onOpenProjectWorkspace}
                 titleLoading={threadLoading && blocks.length === 0}
                 childTree={childTree}
                 isChildThread={facts.type === "subagent" || facts.type === "routine"}

@@ -3,7 +3,7 @@ import { FadeTitle } from "./chrome";
 import {
   Archive,
   ArchiveRestore,
-  BookOpen,
+  Layers,
   CalendarClock,
   Cloud,
   Folder,
@@ -115,7 +115,7 @@ function RowActions({
       <DropdownMenuContent align="end" className="min-w-36">
         {onOpenWorkspace && (
           <DropdownMenuItem onSelect={onOpenWorkspace}>
-            <BookOpen className="size-4" />
+            <Layers className="size-4" />
             Workspace
           </DropdownMenuItem>
         )}
@@ -404,7 +404,7 @@ export function ProjectHeader({
       className={ROW_BUTTON}
       onClick={onOpenWorkspace}
     >
-      <BookOpen aria-hidden="true" className="size-3.5" />
+      <Layers aria-hidden="true" className="size-3.5" />
     </button>
   );
   const newChatButton = onNewChat && (

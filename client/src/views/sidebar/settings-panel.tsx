@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, BookOpen, Bot, Cpu, LayoutGrid, Package, Plug } from "lucide-react";
+import { Activity, ArrowLeft, Bot, Cpu, Layers, LayoutGrid, Package, Plug } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import { APPS_HOME } from "../apps/apps-route";
@@ -142,7 +142,7 @@ export function OrgSettingsPanel({
         {
           id: "org-spaces",
           label: "Spaces",
-          icon: <BookOpen className="size-4" />,
+          icon: <Layers className="size-4" />,
           active: route.spaces?.management === true,
           destination: { ...CHAT_ROOT, spaces: ORG_SPACES } satisfies RoutePatch,
         },
