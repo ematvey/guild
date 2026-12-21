@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App } from "@guild/wire/rest";
 
@@ -90,6 +90,43 @@ describe("Apps list display", () => {
     expect(screen.getByRole("columnheader", { name: "Author" })).toBeTruthy();
     expect(screen.getByText("Ada Lovelace")).toBeTruthy();
     expect(screen.getByText("1 live tool")).toBeTruthy();
+  });
+
+  it("summarizes unavailable functions by connection and hides the long list in details", async () => {
+    vi.useRealTimers();
+    const longList = Array.from({ length: 14 }, (_, index) => ({
+      name: `metric_${index}`,
+      description: "Metric",
+      integration: "hubspot",
+      integration_label: "HubSpot",
+      tool: "hubspot_api",
+      params: {},
+      class: null,
+      available: false,
+      confirm: false,
+      granted: false,
+      args: {},
+      reason: 'tool "hubspot_api" not found on HubSpot',
+    }));
+    api.getAppDetail.mockResolvedValue({
+      app: base,
+      functions: longList,
+      access_status: "unavailable",
+      missing_tools: ["hubspot/hubspot_api"],
+    });
+    render(<AppsPage route={{ appId: base.id }} navigate={() => {}} onOpenChat={null} />);
+
+    expect(await screen.findByText("Some data is unavailable")).toBeTruthy();
+    expect(
+      screen.getByText('The HubSpot connection does not provide the "hubspot_api" tool needed by 14 functions.'),
+    ).toBeTruthy();
+    const summary = screen.getByText("Show details (14)");
+    const details = summary.closest("details");
+    const detailsList = screen.getByText(/metric_0, metric_1/);
+    expect(detailsList.closest("details")).toBe(details);
+    expect(details?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(details?.open).toBe(true);
   });
 
   it("keeps App header metadata in the options menu, not on the page", async () => {

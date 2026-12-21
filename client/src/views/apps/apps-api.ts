@@ -11,6 +11,8 @@ export interface ViewerFunction {
   name: string;
   description: string;
   integration: string;
+  /** Human-readable Integration label when the gateway knows it. */
+  integration_label?: string;
   tool: string;
   params: { [name: string]: AppParam };
   /** The tool's class; null when the viewer cannot reach it. */

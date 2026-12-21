@@ -39,6 +39,7 @@ import { relativeTime } from "../../lib/relative-time";
 import { useApps } from "./apps-store";
 import { APPS_HOME, type AppsRoute } from "./apps-route";
 import { deleteApp, getAppDetail, type AppDetail } from "./apps-api";
+import { groupUnavailableFunctions, unavailableGroupMessage } from "./unavailable";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -252,7 +253,7 @@ function AppHeader({
       setBusy(false);
     }
   };
-  const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available && !fn.needs_connection);
+  const unavailable = groupUnavailableFunctions(detail?.functions ?? []);
   const missingConnections = detail?.missing_connections ?? app.missing_connections ?? [];
   const work = true;
   const metadata = (
@@ -380,10 +381,29 @@ function AppHeader({
       )}
       {unavailable.length > 0 && (
         <div className={work ? "px-3 pb-2" : undefined}>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Some data is not available to you:{" "}
-            {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
-          </p>
+          <div className="mt-2 flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+            <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="font-medium text-foreground">Some data is unavailable</p>
+              {unavailable.map((group) => (
+                <p key={group.key}>{unavailableGroupMessage(group)}</p>
+              ))}
+              <details className="group pt-0.5">
+                <summary className="cursor-pointer list-none text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring">
+                  Show details ({unavailable.reduce((sum, group) => sum + group.functions.length, 0)})
+                </summary>
+                <ul className="mt-1 space-y-1">
+                  {unavailable.map((group) => (
+                    <li key={group.key}>
+                      <span className="font-medium text-foreground">{group.label}</span>
+                      {": "}
+                      {group.functions.join(", ")}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          </div>
         </div>
       )}
     </div>
