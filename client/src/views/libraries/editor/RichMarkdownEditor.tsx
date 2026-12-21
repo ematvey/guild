@@ -598,7 +598,7 @@ export function RichMarkdownEditor({
   }, [wikiTrigger]);
 
   return (
-    <div ref={containerRef} className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={containerRef} className="relative flex min-h-0 flex-1 flex-col sm:-ml-8 sm:pl-8">
       <input
         ref={fileInputRef}
         type="file"

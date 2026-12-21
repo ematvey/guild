@@ -15,12 +15,12 @@ import {
   BookOpen,
   Bot,
   ChevronRight,
+  ChevronsRight,
   FilePlus2,
   Folder,
   FolderPlus,
   FolderUp,
   Loader2,
-  PanelLeftOpen,
   Pencil,
   Plus,
   Search,
@@ -58,6 +58,7 @@ import {
   createLibraryFolder,
   createLibraryMarkdown,
   deleteLibrary,
+  deleteLibraryDocument,
   deleteLibraryFolder,
   getLibrary,
   getLibraryDocumentMarkdown,
@@ -1246,6 +1247,33 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     }
   };
 
+  const handleDeleteDocument = async (doc: LibraryDocument) => {
+    try {
+      await deleteLibraryDocument(libraryId, doc.id);
+      if (route.docId === doc.id) {
+        onNavigate(doc.folder_id ? { libraryId, folderId: doc.folder_id } : { libraryId }, { replace: true });
+      }
+      await fetchWorkspace();
+      toast.success(`Deleted "${doc.title}"`);
+    } catch (err: unknown) {
+      toast.error("Could not delete document", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleSetAllFoldersExpanded = (expanded: boolean) => {
+    if (!expanded) {
+      setExpandedFolders({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const f of folders) {
+      next[f.id] = true;
+    }
+    setExpandedFolders(next);
+  };
+
   const triggerUploadFiles = (targetFolderId: string | null) => {
     uploadTargetFolderRef.current = targetFolderId;
     fileInputRef.current?.click();
@@ -1411,6 +1439,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         expandedFolders={expandedFolders}
         onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
         onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
+        onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
         filterText={filterText}
         onFilterTextChange={setFilterText}
         debouncedFilter={debouncedFilter}
@@ -1431,6 +1460,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         onRenameFolder={(f) => setRenamingFolder(f)}
         onDeleteFolder={(f) => setDeletingFolder(f)}
         onMoveDocument={(docId, targetFolderId) => void handleMoveDocument(docId, targetFolderId)}
+        onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
       />
 
       {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
@@ -1472,11 +1502,11 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                     variant="ghost"
                     size="icon"
                     onClick={() => setSidebarCollapsed(false)}
-                    title="Show sidebar"
-                    aria-label="Show sidebar"
+                    title="Show library tree"
+                    aria-label="Show library tree"
                     className="size-7 text-muted-foreground hover:text-foreground"
                   >
-                    <PanelLeftOpen className="size-4" />
+                    <ChevronsRight className="size-4" />
                   </Button>
                 )}
                 <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">

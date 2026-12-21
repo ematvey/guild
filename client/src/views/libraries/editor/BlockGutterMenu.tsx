@@ -251,10 +251,29 @@ export function BlockGutterMenu({
   const [menuCoords, setMenuCoords] = useState<{ top: number; left: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Track hovered top-level block in the editor canvas.
+  const cancelPendingHide = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHide = useCallback(() => {
+    cancelPendingHide();
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null;
+      setHovered(null);
+    }, 180);
+  }, [cancelPendingHide]);
+
+  useEffect(() => cancelPendingHide, [cancelPendingHide]);
+
+  // Track hovered top-level block in the editor canvas (including the left gutter).
   useEffect(() => {
     if (disabled || !editor.isEditable) {
+      cancelPendingHide();
       setHovered(null);
       setMenuOpen(false);
       return;
@@ -264,6 +283,10 @@ export function BlockGutterMenu({
 
     const handleMouseMove = (event: MouseEvent) => {
       if (menuOpen) return;
+      cancelPendingHide();
+      // Keep the active "+" button pinned while the pointer is directly over it.
+      if (buttonRef.current?.contains(event.target as Node)) return;
+
       const pmEl = editor.view.dom as HTMLElement;
       const children = Array.from(pmEl.children) as HTMLElement[];
       if (children.length === 0) return;
@@ -272,7 +295,7 @@ export function BlockGutterMenu({
       let matched: HTMLElement | null = null;
       for (const child of children) {
         const rect = child.getBoundingClientRect();
-        if (y >= rect.top - 6 && y <= rect.bottom + 6) {
+        if (y >= rect.top - 8 && y <= rect.bottom + 8) {
           matched = child;
           break;
         }
@@ -286,8 +309,13 @@ export function BlockGutterMenu({
     const handleMouseLeave = (event: MouseEvent) => {
       if (menuOpen) return;
       const related = event.relatedTarget as Node | null;
-      if (related && (containerEl.contains(related) || menuRef.current?.contains(related))) return;
-      setHovered(null);
+      if (
+        related &&
+        (containerEl.contains(related) || buttonRef.current?.contains(related) || menuRef.current?.contains(related))
+      ) {
+        return;
+      }
+      scheduleHide();
     };
 
     containerEl.addEventListener("mousemove", handleMouseMove);
@@ -296,7 +324,7 @@ export function BlockGutterMenu({
       containerEl.removeEventListener("mousemove", handleMouseMove);
       containerEl.removeEventListener("mouseleave", handleMouseLeave);
     };
-  }, [containerRef, disabled, editor, menuOpen]);
+  }, [cancelPendingHide, containerRef, disabled, editor, menuOpen, scheduleHide]);
 
   // Also show "+" on the active caret block when editing an empty paragraph.
   useEffect(() => {
@@ -377,17 +405,18 @@ export function BlockGutterMenu({
       <button
         ref={buttonRef}
         type="button"
-        title="Add block below"
+        title="Add block"
         aria-label="Insert block"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
+        onMouseEnter={cancelPendingHide}
         onMouseDown={(e) => {
           e.preventDefault();
           toggleMenu();
         }}
         style={{ top: hovered.top }}
-        className={`absolute -left-7 z-20 hidden size-6 items-center justify-center rounded-md transition-colors sm:inline-flex ${
-          menuOpen ? "bg-secondary text-foreground" : "text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+        className={`absolute left-1 z-20 hidden size-6 items-center justify-center rounded-md transition-colors sm:inline-flex ${
+          menuOpen ? "bg-secondary text-foreground" : "text-muted-foreground/70 hover:bg-muted hover:text-foreground"
         }`}
       >
         <Plus className="size-3.5" aria-hidden="true" />

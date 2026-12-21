@@ -19,6 +19,7 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  ChevronsRight,
   Code2,
   Copy,
   Download,
@@ -28,7 +29,6 @@ import {
   Link2,
   Loader2,
   MoreHorizontal,
-  PanelLeftOpen,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -1064,11 +1064,11 @@ export function DocumentViewer({
               variant="ghost"
               size="icon"
               onClick={onToggleSidebar}
-              title="Show sidebar"
-              aria-label="Show sidebar"
+              title="Show library tree"
+              aria-label="Show library tree"
               className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
             >
-              <PanelLeftOpen className="size-4" />
+              <ChevronsRight className="size-4" />
             </Button>
           )}
 
