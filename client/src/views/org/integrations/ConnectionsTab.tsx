@@ -56,7 +56,7 @@ export function CapabilityBadge({ label, compact = false }: { label: string; com
   return (
     <Badge
       variant="outline"
-      className={`shrink-0 font-medium ${compact ? "px-1.5 py-0 text-[10px] leading-4" : "text-[11px]"} ${tone}`}
+      className={`shrink-0 font-medium ${compact ? "px-1.5 py-0 text-[10px] leading-none" : "text-[11px]"} ${tone}`}
     >
       {label}
     </Badge>

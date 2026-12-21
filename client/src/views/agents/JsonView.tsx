@@ -43,7 +43,7 @@ export function JsonView({
     return (
       <pre
         className={cn(
-          "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-2xs leading-5 text-foreground",
+          "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-2xs leading-snug text-foreground",
           maxHeight,
           className,
         )}
@@ -60,7 +60,7 @@ export function JsonView({
         </p>
         <pre
           className={cn(
-            "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-2xs leading-5",
+            "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-2xs leading-snug",
             maxHeight,
           )}
         >
@@ -98,7 +98,7 @@ export function JsonView({
           </button>
         </div>
       )}
-      <div className={cn("overflow-auto p-3 font-mono text-2xs leading-5 text-foreground", maxHeight)}>
+      <div className={cn("overflow-auto p-3 font-mono text-2xs leading-snug text-foreground", maxHeight)}>
         <JsonNode value={parsed} depth={0} name={null} arrayIndex={false} isLast mode={mode} revision={revision} />
       </div>
     </div>

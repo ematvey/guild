@@ -137,7 +137,7 @@ function AppearanceSection() {
       </section>
       <section className="space-y-2 border-b border-border pb-4">
         <h2 className="font-semibold">Text size</h2>
-        <div role="group" aria-label="Text size" className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <div role="group" aria-label="Text size" className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
           {workTextSizes.map(({ id, label }) => (
             <Button
               key={id}

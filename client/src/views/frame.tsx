@@ -13,10 +13,11 @@ export const FrameToggleContext = createContext<(() => void) | null>(null);
 
 /// The row that every transcript chrome block shares: tools, reasoning,
 /// subagent records, compaction, live phase, and worked-for groups. Fixed
-/// 28px minimum height (`min-h-7 py-1 text-sm leading-5`) guarantees 0px
-/// shift when one chrome row replaces another (e.g. LivePhaseRow → WorkedForBlock).
+/// 28px minimum height (`min-h-7 py-1 text-sm leading-tight`) guarantees 0px
+/// shift at the middle text size; larger text sizes grow the row instead of
+/// clipping it. This keeps LivePhaseRow → WorkedForBlock replacement stable.
 export const FRAME_ROW_CLASS =
-  "flex min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-5 outline-none transition-colors hover:text-foreground";
+  "flex min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-tight outline-none transition-colors hover:text-foreground";
 
 /// The body below an opened row: smaller, grayer, indented under the label.
 export const FRAME_BODY_CLASS = "mb-2 pl-[22px] text-sm text-muted-foreground";

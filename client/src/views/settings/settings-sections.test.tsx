@@ -120,7 +120,7 @@ describe("SettingsSectionPane", () => {
     expect(adminRequests()).toEqual([]);
   });
 
-  it("offers five global text sizes with the middle one as default", () => {
+  it("offers seven global text sizes with Medium as default", () => {
     const store = new Map<string, string>();
     vi.stubGlobal("localStorage", {
       getItem: (k: string) => store.get(k) ?? null,
@@ -139,7 +139,7 @@ describe("SettingsSectionPane", () => {
       within(group)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Extra small", "Small", "Medium", "Large", "Extra large"]);
+    ).toEqual(["Extra small", "Small", "Medium", "Large", "Extra large", "2XL", "3XL"]);
     expect(within(group).getByRole("button", { name: "Medium" }).getAttribute("aria-pressed")).toBe("true");
 
     fireEvent.click(within(group).getByRole("button", { name: "Large" }));
@@ -150,9 +150,15 @@ describe("SettingsSectionPane", () => {
     fireEvent.keyDown(window, { key: "+", metaKey: true });
     expect(document.documentElement.dataset.workTextSize).toBe("xl");
     fireEvent.keyDown(window, { key: "=", ctrlKey: true });
-    expect(document.documentElement.dataset.workTextSize).toBe("xl");
+    expect(document.documentElement.dataset.workTextSize).toBe("xxl");
+    fireEvent.keyDown(window, { key: "+", ctrlKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("xxxl");
+    fireEvent.keyDown(window, { key: "+", metaKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("xxxl");
     fireEvent.keyDown(window, { key: "-", ctrlKey: true });
-    expect(document.documentElement.dataset.workTextSize).toBe("lg");
+    expect(document.documentElement.dataset.workTextSize).toBe("xxl");
+    fireEvent.keyDown(window, { key: "-", metaKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("xl");
     fireEvent.keyDown(window, { key: "0", metaKey: true });
     expect(document.documentElement.dataset.workTextSize).toBe("md");
     fireEvent.keyDown(window, { key: "-", metaKey: true });

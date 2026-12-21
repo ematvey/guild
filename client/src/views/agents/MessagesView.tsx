@@ -106,7 +106,7 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
                 <summary className="cursor-pointer select-none text-2xs text-muted-foreground hover:text-foreground">
                   Show prompt
                 </summary>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-2xs leading-5 text-foreground">
+                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-2xs leading-snug text-foreground">
                   {text}
                 </pre>
               </details>
@@ -148,7 +148,7 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
                 <summary className="cursor-pointer select-none text-2xs text-muted-foreground hover:text-foreground">
                   Reasoning
                 </summary>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-2xs leading-5 text-muted-foreground">
+                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-2xs leading-snug text-muted-foreground">
                   {message.reasoning}
                 </pre>
               </details>

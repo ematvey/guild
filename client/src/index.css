@@ -239,11 +239,15 @@ html:hover .work-sidebar-scroll,
   padding-inline: 1rem;
 }
 
-/* Work has one global text size, including menus and dialogs portaled to the
-   body. Appearance chooses one of five fixed steps; the middle step is the
-   theme default, so it needs no override. Each step is a fixed +2 px on the
-   base text and +3 px on page titles, and the narrow-screen shift still adds
-   2 px and 3 px to the chosen step. */
+/* Work has one global text size and line height, including menus and dialogs
+   portaled to the body. Appearance chooses one of seven fixed steps; the
+   middle size (Medium) is the theme default, so it needs no override. Each
+   step is a fixed +2 px on the base text, +3 px on the base line height,
+   +3 px on page titles, and +4 px on title line height. The narrow-screen
+   shift adds 2 px to each font size and 3 px to each line height. */
+html[data-work-ui] body {
+  line-height: var(--text-base--line-height);
+}
 html[data-work-ui] body,
 html[data-work-ui] body :where(*) {
   font-size: var(--text-base);
@@ -251,36 +255,76 @@ html[data-work-ui] body :where(*) {
 
 html[data-work-text-size="xs"] {
   --text-base: 11px;
+  --text-base--line-height: 16.5px;
   --text-2xl: 18px;
+  --text-2xl--line-height: 24px;
 }
 html[data-work-text-size="sm"] {
   --text-base: 13px;
+  --text-base--line-height: 19.5px;
   --text-2xl: 21px;
+  --text-2xl--line-height: 28px;
 }
 html[data-work-text-size="lg"] {
   --text-base: 17px;
+  --text-base--line-height: 25.5px;
   --text-2xl: 27px;
+  --text-2xl--line-height: 36px;
 }
 html[data-work-text-size="xl"] {
   --text-base: 19px;
+  --text-base--line-height: 28.5px;
   --text-2xl: 30px;
+  --text-2xl--line-height: 40px;
+}
+html[data-work-text-size="xxl"] {
+  --text-base: 21px;
+  --text-base--line-height: 31.5px;
+  --text-2xl: 33px;
+  --text-2xl--line-height: 44px;
+}
+html[data-work-text-size="xxxl"] {
+  --text-base: 23px;
+  --text-base--line-height: 34.5px;
+  --text-2xl: 36px;
+  --text-2xl--line-height: 48px;
 }
 @media (max-width: 640px) {
   html[data-work-text-size="xs"] {
     --text-base: 13px;
+    --text-base--line-height: 19.5px;
     --text-2xl: 20px;
+    --text-2xl--line-height: 26.667px;
   }
   html[data-work-text-size="sm"] {
     --text-base: 15px;
+    --text-base--line-height: 22.5px;
     --text-2xl: 23px;
+    --text-2xl--line-height: 30.667px;
   }
   html[data-work-text-size="lg"] {
     --text-base: 19px;
+    --text-base--line-height: 28.5px;
     --text-2xl: 29px;
+    --text-2xl--line-height: 38.667px;
   }
   html[data-work-text-size="xl"] {
     --text-base: 21px;
+    --text-base--line-height: 31.5px;
     --text-2xl: 32px;
+    --text-2xl--line-height: 42.667px;
+  }
+  html[data-work-text-size="xxl"] {
+    --text-base: 23px;
+    --text-base--line-height: 34.5px;
+    --text-2xl: 35px;
+    --text-2xl--line-height: 46.667px;
+  }
+  html[data-work-text-size="xxxl"] {
+    --text-base: 25px;
+    --text-base--line-height: 37.5px;
+    --text-2xl: 38px;
+    --text-2xl--line-height: 50.667px;
   }
 }
 
