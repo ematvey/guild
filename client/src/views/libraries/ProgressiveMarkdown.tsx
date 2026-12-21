@@ -3,11 +3,12 @@
 // long documents (> 28 KB) split cleanly at paragraph boundaries outside
 // fenced code blocks and reveal ~24 KB slices on demand.
 
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { applyInlineCitationHighlight } from "./file-helpers";
 
 export const PROGRESSIVE_MARKDOWN_THRESHOLD = 28_000;
 export const DEFAULT_MARKDOWN_SLICE_CHARS = 24_000;
@@ -128,15 +129,34 @@ const MarkdownSlice = memo(function MarkdownSlice({ source }: { source: string }
 export interface ProgressiveMarkdownProps {
   content: string;
   className?: string;
+  highlightText?: string | null;
 }
 
-export function ProgressiveMarkdown({ content, className }: ProgressiveMarkdownProps) {
+export function ProgressiveMarkdown({ content, className, highlightText }: ProgressiveMarkdownProps) {
   const slices = useMemo(() => splitMarkdownSlices(content), [content]);
   const [visibleSlices, setVisibleSlices] = useState(1);
+  const articleRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setVisibleSlices(1);
   }, [content]);
+
+  // If a cited passage sits in a later slice, expand automatically so it can be highlighted inline.
+  useEffect(() => {
+    if (!highlightText || slices.length <= 1) return;
+    const probe = highlightText.trim().slice(0, 60).toLowerCase();
+    if (probe.length < 8) return;
+    const idx = slices.findIndex((s) => s.toLowerCase().includes(probe));
+    if (idx >= 0) {
+      setVisibleSlices((prev) => Math.max(prev, idx + 1));
+    }
+  }, [highlightText, slices]);
+
+  useEffect(() => {
+    const el = articleRef.current;
+    if (!el) return;
+    return applyInlineCitationHighlight(el, highlightText);
+  }, [highlightText, content, visibleSlices]);
 
   const articleClass =
     className ??
@@ -144,7 +164,7 @@ export function ProgressiveMarkdown({ content, className }: ProgressiveMarkdownP
 
   if (slices.length <= 1) {
     return (
-      <article className={articleClass}>
+      <article ref={articleRef} className={articleClass}>
         <MarkdownSlice source={content} />
       </article>
     );
@@ -163,7 +183,7 @@ export function ProgressiveMarkdown({ content, className }: ProgressiveMarkdownP
 
   return (
     <div className="min-w-0 space-y-6">
-      <article className={articleClass}>
+      <article ref={articleRef} className={articleClass}>
         {slices.slice(0, shownCount).map((slice, idx) => (
           <MarkdownSlice key={`${idx}-${slice.length}`} source={slice} />
         ))}

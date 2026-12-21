@@ -179,3 +179,110 @@ export function parseDelimitedTable(
 
   return { rows, truncated };
 }
+
+/** Strips HTML comments/tags from plain-text search snippets defensively. */
+export function stripSnippetHtml(text: string): string {
+  return text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?\/?>/g, "")
+    .trim();
+}
+
+function normalizeMatchText(s: string): string {
+  return s
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?\/?>/g, " ")
+    .replace(/```[^\n]*\n?/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[#*_~`>|]/g, " ")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function significantWords(norm: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of norm.split(" ")) {
+    if (w.length >= 3) out.add(w);
+  }
+  return out;
+}
+
+/**
+ * Highlights rendered blocks matching a cited chunk inline inside a document
+ * container (TipTap view mode or ProgressiveMarkdown) and scrolls the first
+ * highlighted block smoothly into view. Returns a cleanup function.
+ */
+export function applyInlineCitationHighlight(
+  container: HTMLElement,
+  citedContent: string | null | undefined,
+): () => void {
+  const prev = container.querySelectorAll(".guild-cited-block");
+  for (const el of prev) el.classList.remove("guild-cited-block");
+
+  if (!citedContent || !citedContent.trim()) return () => {};
+
+  const normCited = normalizeMatchText(citedContent);
+  if (normCited.length < 4) return () => {};
+
+  const citedLines = citedContent
+    .split(/\n+/)
+    .map((ln) => normalizeMatchText(ln))
+    .filter((ln) => ln.length >= 8);
+  const citedWords = significantWords(normCited);
+
+  // Also capture 6-word head/tail boundary phrases for mid-paragraph chunk boundaries.
+  const allWords = normCited.split(" ");
+  const citedHead = allWords.length >= 6 ? allWords.slice(0, 6).join(" ") : "";
+  const citedTail = allWords.length >= 6 ? allWords.slice(-6).join(" ") : "";
+
+  const candidates = Array.from(
+    container.querySelectorAll<HTMLElement>("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, tr"),
+  );
+  const matched: HTMLElement[] = [];
+
+  for (const el of candidates) {
+    // Avoid double-highlighting nested block parents (e.g., blockquote wrapping p).
+    if (el.tagName === "BLOCKQUOTE" && el.querySelector("p")) continue;
+    if (el.tagName === "LI" && el.querySelector("p")) continue;
+
+    const normEl = normalizeMatchText(el.textContent ?? "");
+    if (normEl.length < 4) continue;
+
+    let hit = false;
+    if (normEl.length >= 8 && normCited.includes(normEl)) {
+      hit = true;
+    } else if (citedLines.some((ln) => ln.length >= 12 && normEl.includes(ln))) {
+      hit = true;
+    } else if (
+      (citedHead.length >= 24 && normEl.includes(citedHead)) ||
+      (citedTail.length >= 24 && normEl.includes(citedTail))
+    ) {
+      hit = true;
+    } else {
+      const elWords = significantWords(normEl);
+      if (elWords.size >= 4 && citedWords.size > 0) {
+        let overlap = 0;
+        for (const w of elWords) {
+          if (citedWords.has(w)) overlap++;
+        }
+        if (overlap / elWords.size >= 0.65) hit = true;
+      }
+    }
+
+    if (hit) {
+      el.classList.add("guild-cited-block");
+      matched.push(el);
+    }
+  }
+
+  if (matched.length > 0) {
+    requestAnimationFrame(() => {
+      matched[0].scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }
+
+  return () => {
+    for (const el of matched) el.classList.remove("guild-cited-block");
+  };
+}

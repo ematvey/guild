@@ -69,7 +69,7 @@ import {
   type LibrarySummary,
   type SearchHit,
 } from "../../lib/api/libraries";
-import { classifyDocument, isIndexingStatus } from "./file-helpers";
+import { classifyDocument, isIndexingStatus, stripSnippetHtml } from "./file-helpers";
 import { LIBRARIES_HOME, type LibrariesRoute } from "./libraries-route";
 
 export const INTERNAL_DOC_DRAG_MIME = "application/x-guild-library-doc";
@@ -305,7 +305,7 @@ export function MoveToFolderDialog({
             placeholder="Filter folders…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
+            className="guild-plain-input min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
           />
           {query && (
             <button
@@ -1216,7 +1216,7 @@ export function LibrarySidebar({
                 setSearchOpen(false);
               }
             }}
-            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
+            className="guild-plain-input min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground outline-none focus:outline-none focus-visible:outline-none focus-visible:ring-0 placeholder:text-muted-foreground/70"
           />
           {inLibSearching && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
           <button
@@ -1369,7 +1369,9 @@ export function LibrarySidebar({
                         <span className="shrink-0 tabular-nums text-muted-foreground">p. {hit.page_number}</span>
                       )}
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{hit.snippet || hit.content}</p>
+                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                      {stripSnippetHtml(hit.snippet || hit.content)}
+                    </p>
                   </button>
                 ))}
               </div>

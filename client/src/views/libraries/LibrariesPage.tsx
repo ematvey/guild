@@ -94,7 +94,7 @@ import { relativeTime } from "../../lib/relative-time";
 import { useDebounced } from "../../lib/use-debounced";
 import { AccessIcon, AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { DocumentViewer } from "./DocumentViewer";
-import { classifyDocument, fileExtBadgeLabel, isReadmeDocument } from "./file-helpers";
+import { classifyDocument, fileExtBadgeLabel, isReadmeDocument, stripSnippetHtml } from "./file-helpers";
 import { LIBRARIES_HOME, type LibrariesFilter, type LibrariesRoute } from "./libraries-route";
 import { applyLibraryList, useLibraries, useLibraryEventVersion } from "./libraries-store";
 import { LibraryShareDialog } from "./LibraryShareDialog";
@@ -533,15 +533,16 @@ function FolderReadmeSection({
 
 // Highlight matching query tokens inside search snippets cleanly without HTML injection.
 function HighlightedSnippet({ text, query }: { text: string; query: string }) {
+  const clean = stripSnippetHtml(text);
   const terms = query
     .trim()
     .split(/\s+/)
     .filter((t) => t.length >= 2)
     .slice(0, 6);
-  if (terms.length === 0) return <>{text}</>;
+  if (terms.length === 0) return <>{clean}</>;
   const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const re = new RegExp(`(${escaped.join("|")})`, "gi");
-  const parts = text.split(re);
+  const parts = clean.split(re);
   return (
     <>
       {parts.map((part, idx) =>

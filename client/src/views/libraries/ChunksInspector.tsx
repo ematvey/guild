@@ -92,6 +92,17 @@ function ChunkCard({
                 {pageLabel}
               </Badge>
             ))}
+          {!isPdf && onHighlightPdfChunk && (
+            <button
+              type="button"
+              onClick={() => onHighlightPdfChunk(chunk)}
+              title="Highlight this passage in the document"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/15"
+            >
+              <FileText className="size-3" />
+              Highlight
+            </button>
+          )}
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">

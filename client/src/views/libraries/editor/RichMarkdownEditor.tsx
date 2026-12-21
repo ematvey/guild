@@ -22,6 +22,7 @@ import { common, createLowlight } from "lowlight";
 import { Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openExternal } from "../../../lib/open-external";
+import { applyInlineCitationHighlight } from "../file-helpers";
 import { BlockGutterMenu } from "./BlockGutterMenu";
 import { BubbleFormatBar } from "./BubbleFormatBar";
 import { LibraryImageExtension, type LibraryImageExtensionOptions } from "./LibraryAssetImage";
@@ -52,6 +53,8 @@ export interface RichMarkdownEditorProps {
   onOpenDocLink?: (docId: string) => void;
   onHeadingsChange?: (headings: TocHeading[]) => void;
   placeholder?: string;
+  /** Optional cited chunk content to highlight inline in View mode. */
+  highlightText?: string | null;
 }
 
 const lowlight = createLowlight(common);
@@ -244,6 +247,7 @@ export function RichMarkdownEditor({
   onOpenDocLink,
   onHeadingsChange,
   placeholder,
+  highlightText,
 }: RichMarkdownEditorProps) {
   const [rawMarkdown, setRawMarkdown] = useState(initialMarkdown);
   const [slashTrigger, setSlashTrigger] = useState<SlashTriggerMatch | null>(null);
@@ -533,6 +537,28 @@ export function RichMarkdownEditor({
       reportHeadings(extractHeadingsFromDoc(editor.state.doc));
     }
   }, [editor, rawSourceMode, reportHeadings]);
+
+  // Apply inline amber citation highlight in View mode without mutating the ProseMirror document.
+  useEffect(() => {
+    const surface = containerRef.current?.querySelector<HTMLElement>(".guild-tiptap");
+    if (!surface || editable || rawSourceMode) {
+      if (surface) {
+        for (const el of surface.querySelectorAll(".guild-cited-block")) {
+          el.classList.remove("guild-cited-block");
+        }
+      }
+      return;
+    }
+    if (!highlightText) return;
+    let cleanup = () => {};
+    const raf = requestAnimationFrame(() => {
+      cleanup = applyInlineCitationHighlight(surface, highlightText);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      cleanup();
+    };
+  }, [editor, editable, rawSourceMode, highlightText, initialMarkdown]);
 
   const handleTriggerImageUpload = useCallback((range: { from: number; to: number }) => {
     pendingImageRangeRef.current = range;

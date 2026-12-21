@@ -22,6 +22,9 @@ var (
 	reSheetMarker = regexp.MustCompile(`(?i)^\s*<!--\s*sheet\s*:\s*(.+?)\s*-->\s*$`)
 	reATXHeading  = regexp.MustCompile(`^(#{1,6})(?:\s+(.*?))?\s*#*\s*$`)
 	reTableSep    = regexp.MustCompile(`^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$`)
+	reChunkHTMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+	reChunkHTMLBreak   = regexp.MustCompile(`(?i)<br\s*/?>`)
+	reChunkHTMLTag     = regexp.MustCompile(`</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?/?>`)
 )
 
 type headingLevel struct {
@@ -97,13 +100,13 @@ func ChunkMarkdownHierarchical(markdown string, title string, spans []TextSpanBB
 			if len(curParts) == 0 {
 				return
 			}
-			content := strings.TrimSpace(strings.Join(curParts, "\n\n"))
+			content := stripHTMLForIndexing(strings.Join(curParts, "\n\n"))
 			if content != "" {
 				_ = title // title is stored on the document row and indexed via ContextPrefix.
 				drafts = append(drafts, ChunkDraft{
 					ChunkIndex:    len(drafts),
 					ParentIndex:   sec.index,
-					ParentContent: sec.content,
+					ParentContent: stripHTMLForIndexing(sec.content),
 					HeadingPath:   curHeading,
 					PageNumber:    copyIntPtr(curPage),
 					CharStart:     curStart,
@@ -272,6 +275,133 @@ func topHeadingSegment(headingPath string) string {
 		return strings.TrimSpace(headingPath[:idx])
 	}
 	return strings.TrimSpace(headingPath)
+}
+
+var htmlEntityReplacer = strings.NewReplacer(
+	"&nbsp;", " ",
+	"&amp;", "&",
+	"&lt;", "<",
+	"&gt;", ">",
+	"&quot;", `"`,
+	"&#39;", "'",
+)
+
+// stripHTMLForIndexing removes HTML comments and markup tags from prose outside
+// fenced code blocks and inline code spans so indexed chunks and search previews
+// never expose raw HTML tags while preserving code snippets like generics.
+func stripHTMLForIndexing(s string) string {
+	if !strings.Contains(s, "<") && !strings.Contains(s, "&") {
+		return strings.TrimSpace(s)
+	}
+	lines := strings.Split(s, "\n")
+	var out []string
+	inFence := false
+	fenceChar := byte(0)
+	fenceLen := 0
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !inFence {
+			if fc, fl := detectFenceOpen(trimmed); fl >= 3 {
+				inFence = true
+				fenceChar = fc
+				fenceLen = fl
+				out = append(out, line)
+				continue
+			}
+			cleaned := stripHTMLOutsideInlineCode(line)
+			out = append(out, cleaned)
+		} else {
+			out = append(out, line)
+			if isChunkFenceClose(trimmed, fenceChar, fenceLen) {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+			}
+		}
+	}
+
+	joined := strings.Join(out, "\n")
+	joined = reChunkHTMLComment.ReplaceAllString(joined, "")
+	for strings.Contains(joined, "\n\n\n") {
+		joined = strings.ReplaceAll(joined, "\n\n\n", "\n\n")
+	}
+	return strings.TrimSpace(joined)
+}
+
+func detectFenceOpen(trimmed string) (byte, int) {
+	if len(trimmed) < 3 {
+		return 0, 0
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n >= 3 {
+		return ch, n
+	}
+	return 0, 0
+}
+
+func isChunkFenceClose(trimmed string, ch byte, minLen int) bool {
+	if len(trimmed) < minLen {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != ch {
+			return false
+		}
+	}
+	return true
+}
+
+func stripHTMLOutsideInlineCode(line string) string {
+	if !strings.Contains(line, "<") && !strings.Contains(line, "&") {
+		return line
+	}
+	if !strings.Contains(line, "`") {
+		return cleanHTMLFragment(line)
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	i := 0
+	for i < len(line) {
+		tick := strings.IndexByte(line[i:], '`')
+		if tick < 0 {
+			b.WriteString(cleanHTMLFragment(line[i:]))
+			break
+		}
+		if tick > 0 {
+			b.WriteString(cleanHTMLFragment(line[i : i+tick]))
+		}
+		start := i + tick
+		endTick := start
+		for endTick < len(line) && line[endTick] == '`' {
+			endTick++
+		}
+		delim := line[start:endTick]
+		closeIdx := strings.Index(line[endTick:], delim)
+		if closeIdx < 0 {
+			b.WriteString(cleanHTMLFragment(line[start:]))
+			break
+		}
+		codeEnd := endTick + closeIdx + len(delim)
+		b.WriteString(line[start:codeEnd])
+		i = codeEnd
+	}
+	return b.String()
+}
+
+func cleanHTMLFragment(s string) string {
+	s = reChunkHTMLComment.ReplaceAllString(s, "")
+	s = reChunkHTMLBreak.ReplaceAllString(s, "\n")
+	s = reChunkHTMLTag.ReplaceAllString(s, "")
+	s = htmlEntityReplacer.Replace(s)
+	return s
 }
 
 // AttachBBoxesToChunks maps normalized Docling text-span bounding boxes onto child chunks,

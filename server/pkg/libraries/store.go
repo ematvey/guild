@@ -2577,7 +2577,7 @@ func (s *Store) searchFTS(
 					'public.guild_fts'::regconfig,
 					c.content,
 					tsq.q,
-					'MaxWords=45, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … '
+					'MaxWords=45, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … , StartSel="", StopSel=""'
 				)
 			ELSE '' END AS snippet,
 			(
@@ -2640,7 +2640,7 @@ func (s *Store) searchFTS(
 				'public.guild_fts'::regconfig,
 				c.content,
 				tsq.q,
-				'MaxWords=45, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … '
+				'MaxWords=45, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter= … , StartSel="", StopSel=""'
 			) AS snippet,
 			(
 				ts_rank_cd(c.search_tsv, tsq.q, 33)

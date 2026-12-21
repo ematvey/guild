@@ -703,6 +703,34 @@ func TestAttachBBoxesToChunks_MultiPageSpanAndMidParagraphSplit(t *testing.T) {
 	}
 }
 
+func TestChunkMarkdown_StripsHTMLTagsAndPreservesCode(t *testing.T) {
+	md := strings.Join([]string{
+		"# Release Notes",
+		"",
+		"<!-- image -->",
+		"Use <b>hybrid</b> search with <span class=\"note\">pgvector</span> and `List<String>` generics.<br/>Next line.",
+		"",
+		"```go",
+		"func Map[T any](items []T) []T { return items }",
+		"```",
+	}, "\n")
+
+	chunks, _ := libraries.ChunkMarkdown(md, "Release Notes")
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	got := chunks[0].Content
+	if strings.Contains(got, "<b>") || strings.Contains(got, "<span") || strings.Contains(got, "<!-- image -->") || strings.Contains(got, "<br") {
+		t.Fatalf("expected HTML tags/comments stripped from indexed chunk content, got:\n%s", got)
+	}
+	if !strings.Contains(got, "Use hybrid search with pgvector") {
+		t.Fatalf("expected prose text preserved, got:\n%s", got)
+	}
+	if !strings.Contains(got, "`List<String>`") {
+		t.Fatalf("expected inline code preserved, got:\n%s", got)
+	}
+}
+
 func TestSplitRelativePathAndConflictRename(t *testing.T) {
 	folders, leaf, err := libraries.SplitRelativePath("engineering/2026/rfc-01.pdf")
 	if err != nil {

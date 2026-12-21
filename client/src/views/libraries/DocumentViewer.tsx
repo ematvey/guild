@@ -11,19 +11,16 @@
 //     Extracted Text, Backlinks & Info).
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
 import { toast } from "sonner";
 import {
   AlertCircle,
   ArrowLeft,
-  Bookmark,
   Check,
   ChevronRight,
   ChevronsRight,
   Code2,
   Copy,
   Download,
-  FileText,
   History,
   Layers,
   Link2,
@@ -35,7 +32,6 @@ import {
   Save,
   Trash2,
   Upload,
-  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -49,7 +45,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -90,7 +85,6 @@ import {
 import { ApiError } from "../../lib/api/request";
 import { formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
-import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { AccessIcon } from "./access-pill";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
@@ -189,67 +183,60 @@ function QuietRagPill({
   return null;
 }
 
-function CitedChunkBanner({
-  chunk,
-  onClear,
-  onHighlightOnPdf,
-}: {
-  chunk: LibraryChunk;
-  onClear: () => void;
-  onHighlightOnPdf?: () => void;
-}) {
-  const ref = useRef<HTMLDivElement | null>(null);
+function CitedChunkChip({ chunk, onClear }: { chunk: LibraryChunk; onClear: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+      <span className="truncate">
+        Highlighting chunk #{chunk.chunk_index}
+        {chunk.heading_path ? ` · ${chunk.heading_path}` : ""}
+      </span>
+      <button
+        type="button"
+        onClick={onClear}
+        className="shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium transition-colors hover:bg-amber-500/20"
+      >
+        Clear
+      </button>
+    </div>
+  );
+}
+
+function HighlightedCodePre({ text, cited }: { text: string; cited: string | null }) {
+  const markRef = useRef<HTMLElement | null>(null);
+  const match = useMemo(() => {
+    if (!cited) return null;
+    const probe = cited.trim();
+    if (probe.length < 6) return null;
+    const exactIdx = text.indexOf(probe);
+    if (exactIdx >= 0) return { start: exactIdx, end: exactIdx + probe.length };
+    const firstLine = probe
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.length >= 12);
+    if (firstLine) {
+      const idx = text.indexOf(firstLine);
+      if (idx >= 0) return { start: idx, end: Math.min(text.length, idx + probe.length) };
+    }
+    return null;
+  }, [text, cited]);
 
   useEffect(() => {
-    ref.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [chunk.id, chunk.chunk_index]);
+    if (match && markRef.current) {
+      markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [match]);
 
-  const targetPage = chunk.page_number ?? chunk.bboxes?.[0]?.page ?? null;
-
+  if (!match) {
+    return <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">{text}</pre>;
+  }
   return (
-    <div ref={ref} className="mb-6 rounded-xl border border-primary/30 bg-primary/5 p-4 shadow-2xs">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-foreground">
-          <Bookmark className="size-3.5 text-primary" />
-          <span>Cited passage · Chunk #{chunk.chunk_index}</span>
-          {chunk.heading_path && <span className="text-muted-foreground">· {chunk.heading_path}</span>}
-          {targetPage !== null && (
-            <Badge variant="secondary" className="text-2xs">
-              Page {targetPage}
-            </Badge>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5">
-          {onHighlightOnPdf && targetPage !== null && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1 px-2 text-xs"
-              onClick={onHighlightOnPdf}
-            >
-              <FileText className="size-3.5" />
-              Highlight on PDF
-            </Button>
-          )}
-          <button
-            type="button"
-            onClick={onClear}
-            aria-label="Clear highlight"
-            className="flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground pointer-coarse:size-10"
-          >
-            <X className="size-3.5" />
-          </button>
-        </div>
-      </div>
-      <div
-        className={`min-w-0 space-y-2 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-      >
-        <Markdown remarkPlugins={CHAT_MD_PLUGINS} urlTransform={chatUrlTransform} components={mdComponents}>
-          {chunk.content}
-        </Markdown>
-      </div>
-    </div>
+    <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">
+      {text.slice(0, match.start)}
+      <mark ref={markRef} className="rounded-xs bg-amber-400/25 text-inherit ring-1 ring-amber-500/50">
+        {text.slice(match.start, match.end)}
+      </mark>
+      {text.slice(match.end)}
+    </pre>
   );
 }
 
@@ -1553,97 +1540,101 @@ export function DocumentViewer({
 
       {/* Main Content Surface by Document Kind */}
       {kind === "markdown" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <div className="mx-auto flex w-full max-w-6xl justify-center gap-10 px-4 py-8 sm:px-10 sm:py-12">
-            {/* Primary Reading / Editing Column */}
-            <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
-              {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-
-              {rawSourceMode && (
-                <div className="mb-4 flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>Editing raw Markdown source</span>
-                  <button
-                    type="button"
-                    onClick={() => setRawSourceMode(false)}
-                    className="font-medium text-foreground underline underline-offset-2"
-                  >
-                    Switch to rich editor
-                  </button>
-                </div>
-              )}
-
-              {/* Borderless inline page title — owned independently of body content */}
-              {isEditableMarkdown ? (
-                <input
-                  type="text"
-                  aria-label="Page title"
-                  value={titleDraft}
-                  maxLength={240}
-                  placeholder="Untitled"
-                  onChange={(e) => handleMarkdownTitleChange(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
-                      pm?.focus();
-                    }
-                  }}
-                  className="guild-inline-title mb-4 w-full placeholder:text-muted-foreground/40"
-                />
-              ) : (
-                <h1 className="guild-inline-title mb-4">{doc.title}</h1>
-              )}
-
-              {/* Lazy-loaded TipTap Rich Markdown Editor */}
-              <Suspense
-                fallback={
-                  <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" />
-                    Loading editor…
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeHighlightChunk && !isEditMode && (
+            <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />
+          )}
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div className="mx-auto flex w-full max-w-6xl justify-center gap-10 px-4 py-8 sm:px-10 sm:py-12">
+              {/* Primary Reading / Editing Column */}
+              <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
+                {rawSourceMode && (
+                  <div className="mb-4 flex items-center gap-2 text-xs text-muted-foreground">
+                    <span>Editing raw Markdown source</span>
+                    <button
+                      type="button"
+                      onClick={() => setRawSourceMode(false)}
+                      className="font-medium text-foreground underline underline-offset-2"
+                    >
+                      Switch to rich editor
+                    </button>
                   </div>
-                }
-              >
-                <RichMarkdownEditor
-                  key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${editorResetKey}`}
-                  libraryId={libraryId}
-                  docId={doc.id}
-                  initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
-                  editable={isEditableMarkdown}
-                  rawSourceMode={rawSourceMode}
-                  libraryDocs={libraryDocs}
-                  onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
-                  onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
-                  onOpenDocLink={(targetId) => onNavigate({ libraryId, docId: targetId })}
-                  onHeadingsChange={setHeadings}
-                  placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
-                />
-              </Suspense>
+                )}
+
+                {/* Borderless inline page title — owned independently of body content */}
+                {isEditableMarkdown ? (
+                  <input
+                    type="text"
+                    aria-label="Page title"
+                    value={titleDraft}
+                    maxLength={240}
+                    placeholder="Untitled"
+                    onChange={(e) => handleMarkdownTitleChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
+                        pm?.focus();
+                      }
+                    }}
+                    className="guild-inline-title mb-4 w-full placeholder:text-muted-foreground/40"
+                  />
+                ) : (
+                  <h1 className="guild-inline-title mb-4">{doc.title}</h1>
+                )}
+
+                {/* Lazy-loaded TipTap Rich Markdown Editor */}
+                <Suspense
+                  fallback={
+                    <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+                      <Loader2 className="size-4 animate-spin" />
+                      Loading editor…
+                    </div>
+                  }
+                >
+                  <RichMarkdownEditor
+                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${editorResetKey}`}
+                    libraryId={libraryId}
+                    docId={doc.id}
+                    initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
+                    editable={isEditableMarkdown}
+                    rawSourceMode={rawSourceMode}
+                    libraryDocs={libraryDocs}
+                    onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
+                    onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
+                    onOpenDocLink={(targetId) => onNavigate({ libraryId, docId: targetId })}
+                    onHeadingsChange={setHeadings}
+                    highlightText={!isEditMode ? (activeHighlightChunk?.content ?? null) : null}
+                    placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
+                  />
+                </Suspense>
+              </div>
+
+              {/* Subtle Floating Table of Contents on Wide Screens */}
+              {showFloatingToc && (
+                <aside className="hidden w-48 shrink-0 xl:block">
+                  <div className="sticky top-8 space-y-2 border-l border-border/70 pl-3.5">
+                    <div className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      On this page
+                    </div>
+                    <nav aria-label="Table of contents" className="space-y-1">
+                      {headings.map((h, idx) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          onClick={() => scrollToHeadingIndex(idx)}
+                          className={`block w-full truncate text-left text-xs leading-snug text-muted-foreground transition-colors hover:text-foreground ${
+                            h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
+                          }`}
+                        >
+                          {h.text}
+                        </button>
+                      ))}
+                    </nav>
+                  </div>
+                </aside>
+              )}
             </div>
-
-            {/* Subtle Floating Table of Contents on Wide Screens */}
-            {showFloatingToc && (
-              <aside className="hidden w-48 shrink-0 xl:block">
-                <div className="sticky top-8 space-y-2 border-l border-border/70 pl-3.5">
-                  <div className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    On this page
-                  </div>
-                  <nav aria-label="Table of contents" className="space-y-1">
-                    {headings.map((h, idx) => (
-                      <button
-                        key={h.id}
-                        type="button"
-                        onClick={() => scrollToHeadingIndex(idx)}
-                        className={`block w-full truncate text-left text-xs leading-snug text-muted-foreground transition-colors hover:text-foreground ${
-                          h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
-                        }`}
-                      >
-                        {h.text}
-                      </button>
-                    ))}
-                  </nav>
-                </div>
-              </aside>
-            )}
           </div>
         </div>
       ) : kind === "pdf" ? (
@@ -1793,105 +1784,108 @@ export function DocumentViewer({
           </div>
         </div>
       ) : kind === "code" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
-          <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-            <h1 className="guild-inline-title">{doc.title}</h1>
-            {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
-                <span className="truncate font-mono text-xs text-muted-foreground">
-                  {activeVersion?.filename ?? doc.filename} · {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
-                </span>
-                <div className="flex items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1 px-2 text-xs"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
-                        setCopiedCode(true);
-                        setTimeout(() => setCopiedCode(false), 1600);
-                      });
-                    }}
-                  >
-                    {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
-                    {copiedCode ? "Copied" : "Copy"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 gap-1 px-2 text-xs"
-                    onClick={() =>
-                      void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
-                    }
-                  >
-                    <Download className="size-3.5" />
-                    Download
-                  </Button>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
+          <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
+            <div className="mx-auto min-w-0 max-w-4xl space-y-4">
+              <h1 className="guild-inline-title">{doc.title}</h1>
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
+                  <span className="truncate font-mono text-xs text-muted-foreground">
+                    {activeVersion?.filename ?? doc.filename} ·{" "}
+                    {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-xs"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
+                          setCopiedCode(true);
+                          setTimeout(() => setCopiedCode(false), 1600);
+                        });
+                      }}
+                    >
+                      {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                      {copiedCode ? "Copied" : "Copy"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-xs"
+                      onClick={() =>
+                        void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                      }
+                    >
+                      <Download className="size-3.5" />
+                      Download
+                    </Button>
+                  </div>
                 </div>
+                <HighlightedCodePre text={rawText ?? displayMarkdown} cited={activeHighlightChunk?.content ?? null} />
               </div>
-              <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">
-                {rawText ?? displayMarkdown}
-              </pre>
             </div>
           </div>
         </div>
       ) : (
         /* Office Documents (Word, PowerPoint, RTF, ODT) */
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
-          <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-            <h1 className="guild-inline-title">{doc.title}</h1>
-            {/* Discreet Original File Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
-              <span className="min-w-0 truncate">
-                Original: <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span>{" "}
-                ({formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
-              </span>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
-                  }
-                  className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
-                >
-                  <Download className="size-3" />
-                  Download
-                </button>
-                {detail.can_edit && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      disabled={replacing}
-                      onClick={() => replaceInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
-                    >
-                      <Upload className="size-3" />
-                      Replace
-                    </button>
-                  </>
-                )}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
+            <div className="mx-auto min-w-0 max-w-3xl space-y-6">
+              <h1 className="guild-inline-title">{doc.title}</h1>
+              {/* Discreet Original File Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate">
+                  Original:{" "}
+                  <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
+                  {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                    }
+                    className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
+                  >
+                    <Download className="size-3" />
+                    Download
+                  </button>
+                  {detail.can_edit && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        disabled={replacing}
+                        onClick={() => replaceInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
+                      >
+                        <Upload className="size-3" />
+                        Replace
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+
+              {displayMarkdown.trim() ? (
+                <ProgressiveMarkdown content={displayMarkdown} highlightText={activeHighlightChunk?.content ?? null} />
+              ) : (
+                <div className="rounded-xl border border-dashed border-border p-10 text-center">
+                  <p className="text-sm text-muted-foreground">
+                    {isIndexingStatus(doc.status)
+                      ? "Indexing document for reading and search…"
+                      : doc.status === "failed"
+                        ? doc.status_message || "Conversion failed. You can still download the original file above."
+                        : "Preview unavailable. Download the original file to view it locally."}
+                  </p>
+                </div>
+              )}
             </div>
-
-            {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
-
-            {displayMarkdown.trim() ? (
-              <ProgressiveMarkdown content={displayMarkdown} />
-            ) : (
-              <div className="rounded-xl border border-dashed border-border p-10 text-center">
-                <p className="text-sm text-muted-foreground">
-                  {isIndexingStatus(doc.status)
-                    ? "Indexing document for reading and search…"
-                    : doc.status === "failed"
-                      ? doc.status_message || "Conversion failed. You can still download the original file above."
-                      : "Preview unavailable. Download the original file to view it locally."}
-                </p>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -1931,7 +1925,13 @@ export function DocumentViewer({
         activeChunkIndex={activeHighlightChunk?.chunk_index ?? chunk}
         retrying={retrying}
         onRetryIndex={() => void handleRetryIndex()}
-        onHighlightPdfChunk={kind === "pdf" ? (target) => setActiveHighlightChunk(target) : undefined}
+        onHighlightPdfChunk={(target) => {
+          if (isEditMode) {
+            setRawSourceMode(false);
+            onNavigate({ libraryId, docId: doc.id, chunk: target.chunk_index });
+          }
+          setActiveHighlightChunk(target);
+        }}
         onOpenBacklink={(targetDocId) => onNavigate({ libraryId, docId: targetDocId })}
       />
 

@@ -1,9 +1,8 @@
 // Compact document preview mounted inside Thread's right-hand PreviewPane
 // when a member clicks an inline `guild-doc://` citation link.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import { AlertCircle, Bookmark, Download, ExternalLink, FileCode2, FileText, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertCircle, Download, ExternalLink, FileCode2, FileText, Loader2 } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -14,7 +13,7 @@ import {
   type DocumentDetail,
   type LibraryChunk,
 } from "../../lib/api/libraries";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { MD_CLASS, MD_TABLE_CLASS } from "../markdown";
 import { classifyDocument, fileExtBadgeLabel } from "./file-helpers";
 import { PdfViewer } from "./PdfViewer";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -33,7 +32,6 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
   const [error, setError] = useState<string | null>(null);
   const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
   const [pdfTab, setPdfTab] = useState<"pdf" | "markdown">(() => (page && page >= 1 ? "pdf" : "markdown"));
-  const citedRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let dead = false;
@@ -122,12 +120,6 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
       dead = true;
     };
   }, [doc, kind, pdfTab]);
-
-  useEffect(() => {
-    if (citedChunk) {
-      citedRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [citedChunk]);
 
   if (loading) {
     return (
@@ -232,37 +224,27 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
           filename={doc.filename}
         />
       ) : (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="flex min-h-0 flex-1 flex-col">
           {citedChunk && (
-            <div ref={citedRef} className="mb-4 rounded-lg border border-primary/30 bg-primary/5 p-3.5">
-              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
-                <Bookmark className="size-3.5 text-primary" />
-                <span>Cited section · Chunk #{citedChunk.chunk_index}</span>
-                {citedChunk.heading_path && (
-                  <span className="truncate text-muted-foreground">· {citedChunk.heading_path}</span>
-                )}
-                {citedChunk.page_number !== null && (
-                  <Badge variant="secondary" className="text-3xs">
-                    p. {citedChunk.page_number}
-                  </Badge>
-                )}
-              </div>
-              <div className={`space-y-2 text-sm leading-relaxed text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
-                <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
-                  {citedChunk.content}
-                </Markdown>
-              </div>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+              <span className="truncate">
+                Highlighting chunk #{citedChunk.chunk_index}
+                {citedChunk.heading_path ? ` · ${citedChunk.heading_path}` : ""}
+                {citedChunk.page_number !== null ? ` · p. ${citedChunk.page_number}` : ""}
+              </span>
             </div>
           )}
-
-          {detail.markdown_content ? (
-            <ProgressiveMarkdown
-              content={detail.markdown_content}
-              className={`min-w-0 space-y-3 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
-            />
-          ) : (
-            <p className="text-sm text-muted-foreground">No text preview available for this document.</p>
-          )}
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            {detail.markdown_content ? (
+              <ProgressiveMarkdown
+                content={detail.markdown_content}
+                highlightText={citedChunk?.content ?? null}
+                className={`min-w-0 space-y-3 break-words text-sm leading-relaxed text-foreground [&_pre]:max-w-full [&_pre]:overflow-x-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">No text preview available for this document.</p>
+            )}
+          </div>
         </div>
       )}
     </div>
