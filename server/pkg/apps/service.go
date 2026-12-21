@@ -349,18 +349,19 @@ func ClassifyMCPTool(rawToolName string, annotations map[string]any) ToolClass {
 
 // ViewerFunction is one data function as seen by a specific viewer.
 type ViewerFunction struct {
-	Name            string              `json:"name"`
-	Description     string              `json:"description"`
-	Integration     string              `json:"integration"`
-	Tool            string              `json:"tool"`
-	Params          map[string]AppParam `json:"params"`
-	Class           *string             `json:"class"`
-	Available       bool                `json:"available"`
-	NeedsConnection bool                `json:"needs_connection,omitempty"`
-	Confirm         bool                `json:"confirm"`
-	Granted         bool                `json:"granted"`
-	Args            map[string]any      `json:"args"`
-	Reason          *string             `json:"reason"`
+	Name             string              `json:"name"`
+	Description      string              `json:"description"`
+	Integration      string              `json:"integration"`
+	IntegrationLabel string              `json:"integration_label,omitempty"`
+	Tool             string              `json:"tool"`
+	Params           map[string]AppParam `json:"params"`
+	Class            *string             `json:"class"`
+	Available        bool                `json:"available"`
+	NeedsConnection  bool                `json:"needs_connection,omitempty"`
+	Confirm          bool                `json:"confirm"`
+	Granted          bool                `json:"granted"`
+	Args             map[string]any      `json:"args"`
+	Reason           *string             `json:"reason"`
 }
 
 // AppDetail is returned by GET /api/v1/apps/{id}.
@@ -966,6 +967,7 @@ func (s *Service) viewerFunctions(ctx context.Context, row *AppRow, viewer Viewe
 			out = append(out, vf)
 			continue
 		}
+		vf.IntegrationLabel = meta.IntegrationLabel
 		if meta.NeedsConnection {
 			reason := "connect your personal account in Connections to use this app"
 			if meta.Reason != "" {
