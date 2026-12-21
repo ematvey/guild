@@ -29,7 +29,7 @@ export function Field({
         {label}
       </label>
       {control}
-      {hint && <p className="mt-1.5 text-xs text-muted-foreground">{hint}</p>}
+      {hint && <p className="mt-1.5 text-sm text-muted-foreground">{hint}</p>}
     </div>
   );
 }

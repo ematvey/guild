@@ -80,7 +80,7 @@ function setToolCount(serverId: string, count: number | undefined): void {
 
 function ToolCount({ serverId }: { serverId: string }) {
   const count = toolCountsStore.use((counts) => counts[serverId]);
-  return <span className="text-xs text-muted-foreground">{count === undefined ? "—" : `${count}`}</span>;
+  return <span className="text-sm text-muted-foreground">{count === undefined ? "—" : `${count}`}</span>;
 }
 
 function StatusBadge({ enabled }: { enabled: boolean }) {
@@ -167,7 +167,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         accessorKey: "url",
         header: "URL",
         cell: ({ row }) => (
-          <span className="block max-w-[320px] truncate font-mono text-xs text-muted-foreground">
+          <span className="block max-w-[320px] truncate font-mono text-sm text-muted-foreground">
             {row.original.url}
           </span>
         ),
@@ -186,7 +186,7 @@ export default function McpSection({ detail = null, onDetailChange }: SectionDet
         accessorKey: "created_at",
         header: "Created",
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">{row.original.created_at.slice(0, 10)}</span>
+          <span className="text-sm text-muted-foreground">{row.original.created_at.slice(0, 10)}</span>
         ),
       },
     ],

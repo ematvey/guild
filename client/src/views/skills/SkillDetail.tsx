@@ -404,32 +404,32 @@ export function SkillDetail({
       No text preview — this file is binary or larger than 256 KiB. Download the bundle to read it.
     </p>
   ) : currentPath !== "SKILL.md" && isMarkdownPath(currentPath) ? (
-    <div className={`px-4 py-3 text-sm text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+    <div className={`px-4 py-3 text-base text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
         {extraBody!}
       </Markdown>
     </div>
   ) : currentPath !== "SKILL.md" ? (
-    <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-xs text-foreground">{extraBody}</pre>
+    <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-sm text-foreground">{extraBody}</pre>
   ) : !rawSkillMd ? (
-    <div className={`px-4 py-3 text-sm text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+    <div className={`px-4 py-3 text-base text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
       <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
         {skillMdPreviewBody(source.skill_md)}
       </Markdown>
     </div>
   ) : (
-    <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-xs text-foreground">{source.skill_md}</pre>
+    <pre className="whitespace-pre-wrap px-3.5 py-3 font-mono text-sm text-foreground">{source.skill_md}</pre>
   );
   const viewer = (
     <div className="max-h-[55vh] min-w-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card">
-      <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-3.5 py-2 text-xs font-medium text-muted-foreground">
+      <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-3.5 py-2 text-sm font-medium text-muted-foreground">
         <span className="truncate">{currentPath}</span>
         <span className="flex-1" />
         {currentPath === "SKILL.md" && (
           <button
             type="button"
             onClick={() => setRawSkillMd((v) => !v)}
-            className="shrink-0 rounded px-1.5 py-0.5 text-xs outline-none hover:bg-accent"
+            className="shrink-0 rounded px-1.5 py-0.5 text-sm outline-none hover:bg-accent"
           >
             {rawSkillMd ? "Preview" : "Raw"}
           </button>
@@ -560,7 +560,7 @@ export function SkillDetail({
         <div className="work-page-content pt-2 pb-12">
           <section className="rounded-xl border border-border bg-card p-4 sm:p-6">
             <div className="flex flex-wrap items-center gap-2.5">
-              {!management && <h2 className="min-w-0 break-words text-base font-bold">{detail.slug}</h2>}
+              {!management && <h2 className="min-w-0 break-words text-sm font-bold">{detail.slug}</h2>}
               {detail.maintainer_gated && (
                 <Badge variant="secondary" className="gap-1">
                   <Lock className="size-3" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
@@ -641,7 +641,7 @@ export function SkillDetail({
           <div className="overflow-x-auto rounded-lg border border-border bg-card">
             <table className="w-full border-collapse text-sm">
               <thead>
-                <tr className="text-left text-xs font-medium text-muted-foreground">
+                <tr className="text-left text-sm font-medium text-muted-foreground">
                   <th className="border-b border-border px-2.5 py-1.5">Version</th>
                   <th className="border-b border-border px-2.5 py-1.5">Published</th>
                   <th className="border-b border-border px-2.5 py-1.5">By</th>
@@ -670,7 +670,7 @@ export function SkillDetail({
                           "—"
                         )}
                       </td>
-                      <td className="px-2.5 py-2 text-2xs text-muted-foreground" title={v.bundle_sha256 ?? undefined}>
+                      <td className="px-2.5 py-2 text-sm text-muted-foreground" title={v.bundle_sha256 ?? undefined}>
                         {shaPrefix(v.bundle_sha256)}
                       </td>
                       <td className="px-2.5 py-2 text-right text-muted-foreground tabular-nums">{pinCount}</td>
@@ -684,7 +684,7 @@ export function SkillDetail({
                           <Button
                             variant="outline"
                             size="sm"
-                            className="ml-1.5 h-[26px] px-2 text-xs"
+                            className="ml-1.5 h-[26px] px-2 text-sm"
                             disabled={busy}
                             aria-label={`Pin ${detail.slug} at ${v.version}`}
                             onClick={() =>
@@ -713,20 +713,20 @@ export function SkillDetail({
           <SectionHeading label="Insights" />
           <div className="flex flex-wrap gap-3">
             <div className="flex min-w-[130px] flex-col gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
-              <span className="text-xl font-semibold">{detail.installs}</span>
-              <span className="text-xs text-muted-foreground">installs</span>
+              <span className="text-lg font-semibold">{detail.installs}</span>
+              <span className="text-sm text-muted-foreground">installs</span>
             </div>
             <div className="flex min-w-[130px] flex-col gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
-              <span className="text-xl font-semibold">{detail.latest_version ?? "—"}</span>
-              <span className="text-xs text-muted-foreground">latest</span>
+              <span className="text-lg font-semibold">{detail.latest_version ?? "—"}</span>
+              <span className="text-sm text-muted-foreground">latest</span>
             </div>
             <div className="flex min-w-[130px] flex-col gap-0.5 rounded-lg border border-border bg-card px-4 py-3">
-              <span className="text-xl font-semibold">{detail.versions.length}</span>
-              <span className="text-xs text-muted-foreground">versions</span>
+              <span className="text-lg font-semibold">{detail.versions.length}</span>
+              <span className="text-sm text-muted-foreground">versions</span>
             </div>
             <div className="min-w-[240px] flex-1 rounded-lg border border-border bg-card px-4 py-3">
-              <span className="text-xl font-semibold">{detail.read_stats?.total ?? 0}</span>
-              <span className="block text-xs text-muted-foreground">reads in the last 30 days</span>
+              <span className="text-lg font-semibold">{detail.read_stats?.total ?? 0}</span>
+              <span className="block text-sm text-muted-foreground">reads in the last 30 days</span>
               {detail.read_stats != null && detail.read_stats.series.length > 0 && (
                 <svg
                   viewBox="0 0 260 44"

@@ -18,7 +18,7 @@ function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | 
     expired: "border-border bg-muted text-muted-foreground",
   }[status];
   return (
-    <span className={`shrink-0 rounded-full border px-1.5 py-px text-xs uppercase tracking-wide ${cls}`}>{status}</span>
+    <span className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>{status}</span>
   );
 }
 

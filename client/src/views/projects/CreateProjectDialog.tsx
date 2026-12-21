@@ -185,7 +185,7 @@ export function CreateProjectDialog({
                     <Monitor className="size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-medium">This computer</span>
-                      <span className="block min-w-0 truncate text-xs text-muted-foreground">
+                      <span className="block min-w-0 truncate text-sm text-muted-foreground">
                         Pick a folder with the system dialog
                       </span>
                     </span>
@@ -209,7 +209,7 @@ export function CreateProjectDialog({
                           WSL: {d.name}
                           {d.pretty_name ? ` (${d.pretty_name})` : ""}
                         </span>
-                        <span className="block text-xs text-muted-foreground">Browse folders in the distro</span>
+                        <span className="block text-sm text-muted-foreground">Browse folders in the distro</span>
                       </span>
                     </button>
                   );
@@ -248,7 +248,7 @@ export function CreateProjectDialog({
                     <HardDrive className="size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
                       <span className="block text-sm font-medium">{m.name}</span>
-                      <span className="block text-xs text-muted-foreground">
+                      <span className="block text-sm text-muted-foreground">
                         {m.connected ? "Browse folders on this machine" : "Offline — start Guild on it"}
                       </span>
                     </span>

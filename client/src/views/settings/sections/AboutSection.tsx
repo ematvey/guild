@@ -49,12 +49,12 @@ export function AboutSection() {
       </dl>
       {HAS_SHELL && (
         <FactCard label="Updates">
-          <label htmlFor="update-channel" className="text-base font-medium">
+          <label htmlFor="update-channel" className="text-sm font-medium">
             Update channel
           </label>
           <select
             id="update-channel"
-            className="mt-2 h-9 w-full rounded-md border border-input bg-card px-3 text-base"
+            className="mt-2 h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
             value={updates?.channel ?? ""}
             disabled={!updates || savingChannel || updates.phase === "installing"}
             onChange={(event) => {
@@ -73,10 +73,10 @@ export function AboutSection() {
             <option value="stable">Stable</option>
             <option value="develop">Develop</option>
           </select>
-          <p className="mt-2 text-base text-muted-foreground">
+          <p className="mt-2 text-sm text-muted-foreground">
             Saved for this installation. Updates stop at your server’s version.
           </p>
-          <p role="status" className="mt-3 text-base text-muted-foreground">
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
             {!updates
               ? "Loading update settings…"
               : updates.phase === "checking"
@@ -88,7 +88,7 @@ export function AboutSection() {
                     : "No eligible update is ready."}
           </p>
           {(channelError || updates?.message) && (
-            <p role="alert" className="mt-2 text-base text-destructive">
+            <p role="alert" className="mt-2 text-sm text-destructive">
               {channelError ?? updates?.message}
             </p>
           )}

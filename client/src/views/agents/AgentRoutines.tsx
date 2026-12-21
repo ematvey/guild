@@ -423,7 +423,7 @@ function RoutineList({
                       {routine.kind === "once" && <ToneBadge tone="info">Reminder</ToneBadge>}
                     </span>
                     <span
-                      className="mt-0.5 block truncate text-xs text-muted-foreground"
+                      className="mt-0.5 block truncate text-sm text-muted-foreground"
                       title={routine.schedule ?? undefined}
                     >
                       {scheduleLabel(routine)}
@@ -431,7 +431,7 @@ function RoutineList({
                     </span>
                     {lastRunPreview && (
                       <span
-                        className={`mt-0.5 block truncate text-xs ${
+                        className={`mt-0.5 block truncate text-sm ${
                           routine.last_run?.status === "failed" ? "text-destructive" : "text-muted-foreground/80"
                         }`}
                         title={lastRunPreview}
@@ -681,7 +681,7 @@ function RoutineDetail({
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div>
                 <p className="font-medium">Paused automatically after consecutive failed runs</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-sm text-muted-foreground">
                   {routine.consecutive_failures
                     ? `${routine.consecutive_failures} consecutive scheduled runs failed.`
                     : "Review the latest failure below before resuming."}
@@ -831,7 +831,7 @@ function RoutineDetail({
                         </time>
                         {runPreview && (
                           <span
-                            className={`mt-0.5 block truncate text-xs ${
+                            className={`mt-0.5 block truncate text-sm ${
                               run.status === "failed" ? "text-destructive" : "text-muted-foreground"
                             }`}
                             title={runPreview}

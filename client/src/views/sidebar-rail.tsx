@@ -114,7 +114,7 @@ export function WorkNavigation({
           key={label}
           variant="ghost"
           size="sm"
-          className="guild-sidebar-current group h-8 w-full justify-start px-2 text-base font-normal pointer-coarse:h-10"
+          className="guild-sidebar-current group h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
           aria-current={id === active ? "page" : undefined}
           aria-haspopup={label === "Search" ? "dialog" : undefined}
           onClick={open}
@@ -125,7 +125,7 @@ export function WorkNavigation({
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
-              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-2xs font-semibold leading-none text-amber-950"
+              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-sm font-semibold leading-none text-amber-950"
             >
               {badge}
             </span>
@@ -177,8 +177,8 @@ export function SidebarMenu({
             workspaceName && (
               <>
                 <div className="min-w-0 px-2 py-1.5">
-                  <div className="text-base text-muted-foreground">Workspace</div>
-                  <div className="truncate text-base font-medium" title={workspaceName}>
+                  <div className="text-sm text-muted-foreground">Workspace</div>
+                  <div className="truncate text-sm font-medium" title={workspaceName}>
                     {workspaceName}
                   </div>
                 </div>
@@ -186,25 +186,25 @@ export function SidebarMenu({
               </>
             )
           )}
-          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("account")}>
+          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
             <Settings />
             Settings
           </DropdownMenuItem>
-          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("machine")}>
+          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
             <MonitorSmartphone />
             Devices
           </DropdownMenuItem>
           {onOpenOrgSettings && (
-            <DropdownMenuItem className="text-base" onSelect={onOpenOrgSettings}>
+            <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
               <Building2 />
               Organization settings
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem className="text-base" onClick={onOpenHelp}>
+          <DropdownMenuItem className="text-sm" onClick={onOpenHelp}>
             Help
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem className="text-base text-destructive focus:text-destructive" onClick={onSignOut}>
+          <DropdownMenuItem className="text-sm text-destructive focus:text-destructive" onClick={onSignOut}>
             Sign out
           </DropdownMenuItem>
         </UserBadge>

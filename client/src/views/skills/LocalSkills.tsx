@@ -184,8 +184,8 @@ export default function LocalSkills() {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
       <div className="flex items-center justify-between">
-        <p className="text-xs text-muted-foreground">
-          Read from <code className="text-xs">.agents/skills</code> in the project and your home directory, plus
+        <p className="text-sm text-muted-foreground">
+          Read from <code className="text-sm">.agents/skills</code> in the project and your home directory, plus
           Guild-installed skills.
         </p>
         <Button size="sm" variant="ghost" onClick={() => void reload()} title="Re-scan skill folders">
@@ -196,7 +196,7 @@ export default function LocalSkills() {
       {installs === null && !error && <SkeletonRows rows={2} />}
       {installs !== null && installs.length > 0 && (
         <div className="mb-3">
-          <p className="pb-1.5 text-xs font-medium text-muted-foreground">Org installs</p>
+          <p className="pb-1.5 text-sm font-medium text-muted-foreground">Org installs</p>
           <div className="overflow-hidden rounded-xl border border-border bg-card">
             {installs.map((install) => {
               const vm = installRow(install, latest.get(install.slug) ?? null);
@@ -207,7 +207,7 @@ export default function LocalSkills() {
                 >
                   <div className="min-w-0">
                     <span className="font-medium">/{vm.slug}</span>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-sm text-muted-foreground">
                       {vm.pinnedVersion === null ? "follows latest" : `pinned at ${vm.pinnedVersion}`}
                       {latest.has(vm.slug) ? ` · latest ${formatVersion(latest.get(vm.slug) ?? "")}` : ""}
                     </p>
@@ -270,7 +270,7 @@ export default function LocalSkills() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`font-medium ${row.disabled ? "text-muted-foreground" : ""}`}>/{row.name}</span>
                   <SourceBadge row={row} />
-                  <span className="text-xs text-muted-foreground">{SCOPE_LABELS[row.scope] ?? row.scope}</span>
+                  <span className="text-sm text-muted-foreground">{SCOPE_LABELS[row.scope] ?? row.scope}</span>
                   {row.disabled && (
                     <Badge variant="outline" className="text-muted-foreground">
                       disabled

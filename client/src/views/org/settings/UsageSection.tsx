@@ -166,11 +166,11 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
       <div className="min-w-0 rounded-xl border border-border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Period</span>
+            <span className="text-sm font-medium text-muted-foreground">Period</span>
             <PeriodPicker period={period} onPick={(p) => pick({ period: p })} />
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Metric</span>
+            <span className="text-sm font-medium text-muted-foreground">Metric</span>
             <MetricPicker metric={metric} onPick={(m) => pick({ metric: m })} />
           </div>
         </div>
@@ -200,14 +200,14 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
               .map((s) => (
                 <div key={s.label} className={card}>
                   <p className="text-sm font-medium text-muted-foreground">{s.label}</p>
-                  <p className="mt-1 text-2xl font-semibold tabular-nums">{s.value}</p>
+                  <p className="mt-1 text-lg font-semibold tabular-nums">{s.value}</p>
                 </div>
               ))}
       </div>
 
       {/* cost over time */}
       <section className="min-w-0 rounded-xl border border-border bg-card">
-        <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Usage over time</h2>
+        <h2 className="border-b border-border px-4 py-3 text-sm font-semibold sm:px-5">Usage over time</h2>
         <div className="p-4">
           {timeline === null && seriesRes.error ? (
             <p role="alert" className="text-sm text-destructive">
@@ -233,14 +233,14 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
 
       <section className="min-w-0 rounded-xl border border-border bg-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-          <h2 className="text-base font-semibold">Usage breakdown</h2>
+          <h2 className="text-sm font-semibold">Usage breakdown</h2>
           <div role="group" aria-label="Group usage by" className="flex flex-wrap items-center gap-1">
             {GROUPS.map((g) => (
               <button
                 key={g}
                 aria-pressed={group === g}
                 onClick={() => pick({ group: g })}
-                className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                className={`rounded-md px-2 py-1 text-sm transition-colors ${
                   group === g
                     ? "bg-primary text-primary-foreground"
                     : "bg-accent/50 text-muted-foreground hover:text-foreground"
@@ -301,7 +301,7 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
         ) : (
           <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Usage breakdown table">
             <table className="w-full min-w-max text-sm">
-              <thead className="text-left text-xs text-muted-foreground">
+              <thead className="text-left text-sm text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2 font-medium capitalize">{group}</th>
                   <th className="py-2 pr-3 font-medium">Input tokens</th>
@@ -318,7 +318,7 @@ export default function UsageSection({ usage = DEFAULT_USAGE, onUsageChange }: S
                   return (
                     <tr key={r.group} className="border-t border-border/60">
                       {/* emails/team names read as text; model ids stay mono */}
-                      <td className={`max-w-64 truncate px-4 py-2 text-xs ${group === "model" ? "font-mono" : ""}`}>
+                      <td className={`max-w-64 truncate px-4 py-2 text-sm ${group === "model" ? "font-mono" : ""}`}>
                         {showUserIdentity ? (
                           <UserIdentity
                             name={matchedUser?.display_name}
@@ -420,7 +420,7 @@ function PeriodPicker({ period, onPick }: { period: Period; onPick: (p: Period) 
           key={p}
           aria-pressed={period === p}
           onClick={() => onPick(p)}
-          className={`rounded-md px-2 py-1 text-xs transition-colors ${
+          className={`rounded-md px-2 py-1 text-sm transition-colors ${
             period === p
               ? "bg-primary text-primary-foreground"
               : "bg-accent/50 text-muted-foreground hover:text-foreground"
@@ -441,7 +441,7 @@ function MetricPicker({ metric, onPick }: { metric: Metric; onPick: (m: Metric) 
           key={m}
           aria-pressed={metric === m}
           onClick={() => onPick(m)}
-          className={`rounded-md px-2 py-1 text-xs capitalize transition-colors ${
+          className={`rounded-md px-2 py-1 text-sm capitalize transition-colors ${
             metric === m
               ? "bg-primary text-primary-foreground"
               : "bg-accent/50 text-muted-foreground hover:text-foreground"

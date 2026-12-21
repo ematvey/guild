@@ -29,7 +29,7 @@ export function QuestionCard({
 
   if (!canAnswer) {
     return (
-      <div className="space-y-2 rounded-2xl bg-secondary/50 px-4 py-3 text-sm">
+      <div className="space-y-2 rounded-2xl bg-secondary/50 px-4 py-3 text-base">
         <p className="font-medium">{settled ? "Answered" : "Unanswered"}</p>
         {question.questions.map(({ question: prompt }, index) => (
           <div key={index}>
@@ -50,7 +50,7 @@ export function QuestionCard({
     <section aria-labelledby={id} className="overflow-hidden rounded-3xl">
       <header className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
         <MessageSquareText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <h2 id={id} className="text-base font-semibold">
+        <h2 id={id} className="text-sm font-semibold">
           Questions for you
         </h2>
       </header>
@@ -71,7 +71,7 @@ export function QuestionCard({
             const safeChoices = Array.isArray(choices) ? choices : [];
             return (
               <fieldset className="min-w-0 space-y-1.5" key={index} disabled={sending || stopping}>
-                <legend className="text-sm font-medium">{prompt}</legend>
+                <legend className="text-base font-medium">{prompt}</legend>
                 {safeChoices.length === 0 ? (
                   <textarea
                     aria-label={prompt}

@@ -150,7 +150,9 @@ function AppearanceSection() {
             </Button>
           ))}
         </div>
-        <p className="text-muted-foreground">Use Command/Control with + or − to change size. Press 0 to reset.</p>
+        <p className="text-muted-foreground">
+          UI and content text scale together. Use Command/Control with + or − to change size. Press 0 to reset.
+        </p>
       </section>
     </div>
   );

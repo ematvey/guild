@@ -93,7 +93,7 @@ export function Avatar({
 const AVATAR_SIZE_CLASS = {
   xs: "size-5 text-[9px]",
   sm: "size-6 text-[10px]",
-  md: "size-8 text-xs",
+  md: "size-8 text-sm",
   lg: "size-11 text-sm",
 } as const;
 
@@ -125,7 +125,7 @@ export function UserIdentity({
       <span className={cn("inline-flex min-w-0 items-center gap-2", className)}>
         <Avatar src={avatarUrl} name={cleanName} email={cleanEmail} className={AVATAR_SIZE_CLASS[size]} />
         <span className="truncate font-medium text-foreground">{primary}</span>
-        {secondary && <span className="truncate text-xs text-muted-foreground">{secondary}</span>}
+        {secondary && <span className="truncate text-sm text-muted-foreground">{secondary}</span>}
       </span>
     );
   }
@@ -135,7 +135,7 @@ export function UserIdentity({
       <Avatar src={avatarUrl} name={cleanName} email={cleanEmail} className={AVATAR_SIZE_CLASS[size]} />
       <div className="min-w-0">
         <p className="truncate font-medium text-foreground leading-tight">{primary}</p>
-        {secondary && <p className="truncate text-xs text-muted-foreground leading-tight mt-0.5">{secondary}</p>}
+        {secondary && <p className="truncate text-sm text-muted-foreground leading-tight mt-0.5">{secondary}</p>}
       </div>
     </div>
   );

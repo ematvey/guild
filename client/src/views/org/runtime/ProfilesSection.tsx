@@ -258,10 +258,10 @@ export function ProfilesSection({
                   >
                     {profile.label || profile.slug}
                   </button>
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                     {profile.slug}
                   </code>
-                  <Badge variant="outline" className="font-mono text-2xs">
+                  <Badge variant="outline" className="font-mono text-sm">
                     rev {profile.revision}
                   </Badge>
                   {profile.is_default_thread && (
@@ -289,10 +289,10 @@ export function ProfilesSection({
                 </div>
 
                 {profile.description && (
-                  <p className="line-clamp-2 text-xs text-muted-foreground">{stripMarkdown(profile.description)}</p>
+                  <p className="line-clamp-2 text-sm text-muted-foreground">{stripMarkdown(profile.description)}</p>
                 )}
 
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <Cpu className="size-3.5 shrink-0" />
                     <span>Model:</span>
@@ -461,7 +461,7 @@ function ProfileEditor({
 
         {/* Basics */}
         <div className="min-w-0 rounded-xl border border-border bg-card">
-          <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Basics</h2>
+          <h2 className="border-b border-border px-4 py-3 text-sm font-semibold sm:px-5">Basics</h2>
           <fieldset disabled={saving} className="space-y-5 p-4 sm:p-5">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Label" hint="Display name shown across the organization.">
@@ -537,8 +537,8 @@ function ProfileEditor({
             <div className="grid gap-3 border-t border-border pt-5 sm:grid-cols-3">
               <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3 py-2.5">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground">Default Thread</p>
-                  <p className="text-2xs text-muted-foreground">Used for new Work threads</p>
+                  <p className="text-sm font-medium text-foreground">Default Thread</p>
+                  <p className="text-sm text-muted-foreground">Used for new Work threads</p>
                 </div>
                 <SwitchControl
                   checked={draft.is_default_thread}
@@ -550,8 +550,8 @@ function ProfileEditor({
 
               <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3 py-2.5">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground">Default Routine</p>
-                  <p className="text-2xs text-muted-foreground">Used for scheduled routines</p>
+                  <p className="text-sm font-medium text-foreground">Default Routine</p>
+                  <p className="text-sm text-muted-foreground">Used for scheduled routines</p>
                 </div>
                 <SwitchControl
                   checked={draft.is_default_routine}
@@ -563,8 +563,8 @@ function ProfileEditor({
 
               <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3 py-2.5">
                 <div className="min-w-0">
-                  <p className="text-xs font-medium text-foreground">Visible in Work</p>
-                  <p className="text-2xs text-muted-foreground">Selectable by members</p>
+                  <p className="text-sm font-medium text-foreground">Visible in Work</p>
+                  <p className="text-sm text-muted-foreground">Selectable by members</p>
                 </div>
                 <SwitchControl
                   checked={draft.available_in_work}
@@ -579,9 +579,9 @@ function ProfileEditor({
 
         {/* System Prompt */}
         <div className="min-w-0 rounded-xl border border-border bg-card">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 text-base font-semibold sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 text-sm font-semibold sm:px-5">
             <h2>System prompt</h2>
-            <span className="text-xs font-normal tabular-nums text-muted-foreground">
+            <span className="text-sm font-normal tabular-nums text-muted-foreground">
               {draft.system_prompt.length.toLocaleString()} / {MAX_SYSTEM_PROMPT_CHARS.toLocaleString()} characters
             </span>
           </div>
@@ -601,10 +601,10 @@ function ProfileEditor({
 
         {/* Native Subagents */}
         <div className="min-w-0 rounded-xl border border-border bg-card">
-          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 text-base font-semibold sm:px-5">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 text-sm font-semibold sm:px-5">
             <div>
               <h2>Native subagents</h2>
-              <p className="mt-0.5 text-xs font-normal text-muted-foreground">
+              <p className="mt-0.5 text-sm font-normal text-muted-foreground">
                 Allow this profile to spawn isolated child subagents inside a Thread.
               </p>
             </div>
@@ -655,7 +655,7 @@ function ProfileEditor({
               <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
               Egress &amp; access control
             </span>
-            <span className="text-xs font-normal text-muted-foreground">
+            <span className="text-sm font-normal text-muted-foreground">
               {parseList(draft.allowed_teams_csv).length > 0
                 ? `${parseList(draft.allowed_teams_csv).length} team(s)`
                 : "All members"}
@@ -693,7 +693,7 @@ function ProfileEditor({
             >
               <textarea
                 rows={3}
-                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/50 disabled:opacity-50"
+                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-sm outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/50 disabled:opacity-50"
                 placeholder={"api.github.com\nregistry.npmjs.org"}
                 value={draft.https_allowlist_text}
                 onChange={(e) => update("https_allowlist_text", e.currentTarget.value)}

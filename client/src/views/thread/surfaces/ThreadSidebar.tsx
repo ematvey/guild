@@ -297,7 +297,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         }}
       >
         <DialogContent className="max-w-xl" aria-describedby={undefined}>
-          <DialogTitle className="text-base">Search</DialogTitle>
+          <DialogTitle className="text-sm">Search</DialogTitle>
           {renderSidebar("search")}
         </DialogContent>
       </Dialog>

@@ -69,7 +69,7 @@ export function ServerMenuItems({
   return (
     <>
       <div className="flex items-center justify-between px-2 pb-1 pt-1.5">
-        <span className="text-base font-medium text-muted-foreground">Workspaces</span>
+        <span className="text-sm font-medium text-muted-foreground">Workspaces</span>
         {onAddWorkspace && (
           <button
             onClick={() => onAddWorkspace()}
@@ -98,7 +98,7 @@ export function ServerMenuItems({
               void switchTo(w.base_url);
             }}
             title={w.has_token ? w.base_url : `Sign in again to ${w.base_url}`}
-            className={isActive ? "bg-accent/40 text-base" : "text-base"}
+            className={isActive ? "bg-accent/40 text-sm" : "text-sm"}
           >
             {w.logo_url ? (
               <img
@@ -107,7 +107,7 @@ export function ServerMenuItems({
                 className="size-4 shrink-0 rounded object-contain"
               />
             ) : (
-              <span className="flex size-4 shrink-0 items-center justify-center rounded bg-muted text-base font-semibold text-muted-foreground">
+              <span className="flex size-4 shrink-0 items-center justify-center rounded bg-muted text-sm font-semibold text-muted-foreground">
                 {label.slice(0, 1).toUpperCase()}
               </span>
             )}
@@ -126,7 +126,7 @@ export function ServerMenuItems({
                 <X className="size-3.5" />
               </span>
             ) : (
-              <span className="text-base text-destructive">sign in again</span>
+              <span className="text-sm text-destructive">sign in again</span>
             )}
           </DropdownMenuItem>
         );

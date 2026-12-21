@@ -24,7 +24,7 @@ function OpenThreadButton({
       onClick={() => {
         if (chatId) onOpen(chatId);
       }}
-      className="inline-flex items-center gap-1 rounded border border-border/60 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:opacity-40"
+      className="inline-flex items-center gap-1 rounded border border-border/60 px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:opacity-40"
       title={chatId ? `Open ${agentName} thread` : "This record carries no thread"}
     >
       <SquareArrowOutUpRight className="size-3" />
@@ -52,7 +52,7 @@ export function SubagentSpawnRecord({ block, onOpen }: { block: ChildSpawnBlock;
       }
     >
       <div className="space-y-2">
-        {task === "" ? <p className="text-xs">No request recorded.</p> : <PayloadPre text={task} />}
+        {task === "" ? <p className="text-sm">No request recorded.</p> : <PayloadPre text={task} />}
         <OpenThreadButton chatId={block.chatId} agentName={block.agentName} onOpen={onOpen} />
       </div>
     </Frame>
@@ -79,7 +79,7 @@ export function SubagentResultRecord({ block, onOpen }: { block: ChildResultBloc
       }
     >
       <div className="space-y-2">
-        {returned === "" ? <p className="text-xs">No answer returned.</p> : <PayloadPre text={returned} />}
+        {returned === "" ? <p className="text-sm">No answer returned.</p> : <PayloadPre text={returned} />}
         <OpenThreadButton chatId={block.chatId} agentName={block.agentName} onOpen={onOpen} />
       </div>
     </Frame>

@@ -155,7 +155,7 @@ export function ActivityPage({
                       <span className="block truncate text-sm font-medium">
                         {stripMarkdown(row.title) || "Untitled thread"}
                       </span>
-                      <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                      <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
                         <Avatar
                           src={row.owner.avatar_url}
                           name={row.owner.display_name}
@@ -173,17 +173,17 @@ export function ActivityPage({
                         </span>
                       </span>
                     </span>
-                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">
+                    <span className="hidden text-sm tabular-nums text-muted-foreground sm:block">
                       {count(row.messages, "message")}
                     </span>
-                    <span className="hidden text-xs tabular-nums text-muted-foreground lg:block">
+                    <span className="hidden text-sm tabular-nums text-muted-foreground lg:block">
                       {count(row.calls, "model call")} · {count(row.tool_calls, "tool call")}
                       {row.errors > 0 && ` · ${row.errors} failed`}
                     </span>
-                    <span className="hidden text-xs tabular-nums text-muted-foreground sm:block">
+                    <span className="hidden text-sm tabular-nums text-muted-foreground sm:block">
                       {money(row.cost_usd)}
                     </span>
-                    <time className="text-xs text-muted-foreground" dateTime={row.last_activity_at}>
+                    <time className="text-sm text-muted-foreground" dateTime={row.last_activity_at}>
                       {time(row.last_activity_at)}
                     </time>
                     <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
@@ -338,9 +338,9 @@ export function ConversationPage({
           <ArrowLeft />
         </Button>
         <div className="min-w-0">
-          <h1 className="truncate text-base font-medium">{stripMarkdown(row?.title) || "Conversation"}</h1>
+          <h1 className="truncate text-sm font-medium">{stripMarkdown(row?.title) || "Conversation"}</h1>
           {row && (
-            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
               <Avatar
                 src={row.owner.avatar_url}
                 name={row.owner.display_name}

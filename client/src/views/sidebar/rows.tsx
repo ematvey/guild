@@ -51,7 +51,7 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (value: str
         }
       }}
       onClick={(e) => e.stopPropagation()}
-      className="min-w-0 flex-1 rounded border border-border bg-background px-1 py-0.5 text-base outline-none"
+      className="min-w-0 flex-1 rounded border border-border bg-background px-1 py-0.5 text-sm outline-none"
     />
   );
 }
@@ -361,7 +361,7 @@ export function ProjectHeader({
   const machineLabel = standalone && machine?.name && (
     <span
       title={machine.name}
-      className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-base text-muted-foreground"
+      className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
     >
       {machine.online !== undefined && (
         <span

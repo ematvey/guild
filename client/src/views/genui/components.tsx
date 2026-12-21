@@ -73,7 +73,7 @@ const Card: R<"Card"> = ({ props, renderNode }) => (
   <section className="flex min-w-0 flex-1 flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground">
     {(props.title || props.description) && (
       <header className="space-y-0.5">
-        {props.title && <h3 className="text-lg font-semibold text-foreground">{props.title}</h3>}
+        {props.title && <h3 className="text-base font-semibold text-foreground">{props.title}</h3>}
         {props.description && <p className="text-base text-muted-foreground">{props.description}</p>}
       </header>
     )}

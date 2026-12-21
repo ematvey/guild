@@ -54,14 +54,14 @@ function UserStatusBadges({ user }: { user: UserRow }) {
   return (
     <>
       {showScim && (
-        <Badge variant="outline" className="text-xs font-normal">
+        <Badge variant="outline" className="text-sm font-normal">
           SCIM
         </Badge>
       )}
       {showPending && (
         <Badge
           variant="outline"
-          className="border-amber-500/30 bg-amber-500/10 text-xs font-normal text-amber-700 dark:text-amber-300"
+          className="border-amber-500/30 bg-amber-500/10 text-sm font-normal text-amber-700 dark:text-amber-300"
         >
           Pending sign-in
         </Badge>
@@ -69,7 +69,7 @@ function UserStatusBadges({ user }: { user: UserRow }) {
       {showDeactivated && (
         <Badge
           variant="outline"
-          className="border-destructive/30 bg-destructive/10 text-xs font-normal text-destructive"
+          className="border-destructive/30 bg-destructive/10 text-sm font-normal text-destructive"
         >
           Deactivated
         </Badge>
@@ -183,7 +183,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           return (
             <div className={user.active === false ? "space-y-1 opacity-70" : "space-y-1"}>
               <UserIdentity name={user.display_name} email={user.email} avatarUrl={user.avatar_url} size="md" />
-              {subtitle && <p className="truncate pl-10 text-xs text-muted-foreground">{subtitle}</p>}
+              {subtitle && <p className="truncate pl-10 text-sm text-muted-foreground">{subtitle}</p>}
               {hasBadges && (
                 <div className="flex flex-wrap items-center gap-1 pl-10">
                   <UserStatusBadges user={user} />
@@ -253,7 +253,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
         cell: ({ row }) => {
           const rel = formatRelativeTime(row.original.last_active_at);
           return (
-            <span className="whitespace-nowrap text-xs text-muted-foreground" title={rel.full}>
+            <span className="whitespace-nowrap text-sm text-muted-foreground" title={rel.full}>
               {rel.label}
             </span>
           );
@@ -392,7 +392,7 @@ function UserDetail({
                 </span>
               )}
               {subtitle && (
-                <span className="mt-0.5 block truncate text-xs font-normal tracking-normal text-muted-foreground">
+                <span className="mt-0.5 block truncate text-sm font-normal tracking-normal text-muted-foreground">
                   {subtitle}
                 </span>
               )}
@@ -427,7 +427,7 @@ function UserDetail({
               {user.active === false ? (
                 <Badge
                   variant="outline"
-                  className="border-destructive/30 bg-destructive/10 text-xs font-normal text-destructive"
+                  className="border-destructive/30 bg-destructive/10 text-sm font-normal text-destructive"
                 >
                   Deactivated
                 </Badge>
@@ -437,7 +437,7 @@ function UserDetail({
               {user.identity_type === "scim" && (
                 <Badge
                   variant="outline"
-                  className="border-amber-500/30 bg-amber-500/10 text-xs font-normal text-amber-700 dark:text-amber-300"
+                  className="border-amber-500/30 bg-amber-500/10 text-sm font-normal text-amber-700 dark:text-amber-300"
                 >
                   Pending sign-in
                 </Badge>
@@ -500,9 +500,9 @@ function UserDetail({
 
       <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-          <h2 className="text-base font-semibold">Teams</h2>
+          <h2 className="text-sm font-semibold">Teams</h2>
           {teams.length > 0 && (
-            <Badge variant="outline" className="tabular-nums text-xs font-normal text-muted-foreground">
+            <Badge variant="outline" className="tabular-nums text-sm font-normal text-muted-foreground">
               {teams.length}
             </Badge>
           )}
@@ -524,8 +524,8 @@ function UserDetail({
 
       <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-          <h2 className="text-base font-semibold">Identity Provider Roles</h2>
-          <Badge variant="outline" className="tabular-nums text-xs font-normal text-muted-foreground">
+          <h2 className="text-sm font-semibold">Identity Provider Roles</h2>
+          <Badge variant="outline" className="tabular-nums text-sm font-normal text-muted-foreground">
             {oidcRoles.length}
           </Badge>
         </div>
@@ -538,7 +538,7 @@ function UserDetail({
                 {visibleRoles.map((role) => (
                   <code
                     key={role}
-                    className="rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground"
+                    className="rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-sm text-foreground"
                   >
                     {role}
                   </code>
@@ -549,7 +549,7 @@ function UserDetail({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 px-2 text-xs text-muted-foreground"
+                  className="h-7 px-2 text-sm text-muted-foreground"
                   onClick={() => setShowAllRoles((prev) => !prev)}
                 >
                   {showAllRoles ? "Show fewer" : `Show all ${oidcRoles.length}`}
