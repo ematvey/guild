@@ -153,12 +153,10 @@ export interface DocumentViewerProps {
 
 function QuietRagPill({
   status,
-  chunkCount,
   statusMessage,
   onClick,
 }: {
   status: DocumentDetail["document"]["status"];
-  chunkCount: number;
   statusMessage: string;
   onClick: () => void;
 }) {
@@ -167,7 +165,7 @@ function QuietRagPill({
       <button
         type="button"
         onClick={onClick}
-        title="Inspect indexing status & chunks"
+        title="Indexing in progress — click to inspect status"
         className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/10 dark:text-amber-400"
       >
         <Loader2 className="size-3 animate-spin" />
@@ -188,18 +186,7 @@ function QuietRagPill({
       </button>
     );
   }
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={`Indexed${chunkCount > 0 ? ` · ${chunkCount} ${chunkCount === 1 ? "chunk" : "chunks"}` : ""} — Open RAG chunks, extracted text & backlinks`}
-      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-    >
-      <span className="size-1.5 rounded-full bg-emerald-500" />
-      <span className="hidden tabular-nums xl:inline">Indexed{chunkCount > 0 ? ` · ${chunkCount}` : ""}</span>
-      <span className="tabular-nums xl:hidden">{chunkCount > 0 ? chunkCount : "OK"}</span>
-    </button>
-  );
+  return null;
 }
 
 function CitedChunkBanner({
@@ -1463,15 +1450,16 @@ export function DocumentViewer({
             </Button>
           )}
 
-          {/* Clickable RAG Status Pill (hidden on narrow mobile in Edit mode; still available in ••• menu) */}
-          <div className={isEditMode ? "hidden sm:flex" : "flex"}>
-            <QuietRagPill
-              status={doc.status}
-              chunkCount={doc.chunk_count}
-              statusMessage={doc.status_message}
-              onClick={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")}
-            />
-          </div>
+          {/* RAG Status Pill — shown only while indexing or on failure (hidden when ready) */}
+          {(isIndexingStatus(doc.status) || doc.status === "failed") && (
+            <div className={isEditMode ? "hidden sm:flex" : "flex"}>
+              <QuietRagPill
+                status={doc.status}
+                statusMessage={doc.status_message}
+                onClick={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")}
+              />
+            </div>
+          )}
 
           {/* Overflow Menu */}
           <DropdownMenu>
@@ -1897,7 +1885,7 @@ export function DocumentViewer({
               <div className="rounded-xl border border-dashed border-border p-10 text-center">
                 <p className="text-sm text-muted-foreground">
                   {isIndexingStatus(doc.status)
-                    ? "Converting document for reading and search…"
+                    ? "Indexing document for reading and search…"
                     : doc.status === "failed"
                       ? doc.status_message || "Conversion failed. You can still download the original file above."
                       : "Preview unavailable. Download the original file to view it locally."}

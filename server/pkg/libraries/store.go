@@ -1254,6 +1254,8 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 			     sha256 = $11,
 			     status = $12,
 			     status_message = '',
+			     chunk_count = 0,
+			     page_count = 0,
 			     updated_by = NULLIF($13, '')::uuid,
 			     updated_at = now()
 			 WHERE d.org_id = $1::uuid AND d.library_id = $2::uuid AND d.id = $3::uuid

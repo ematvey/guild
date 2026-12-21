@@ -195,6 +195,7 @@ export function RagDetailsDrawer({
 }: RagDetailsDrawerProps) {
   const [tab, setTab] = useState<RagDrawerTab>(initialTab);
   const [copiedSha, setCopiedSha] = useState(false);
+  const [liveChunkTotal, setLiveChunkTotal] = useState<number | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -204,7 +205,12 @@ export function RagDetailsDrawer({
 
   const doc = detail.document;
   const backlinks = detail.backlinks ?? [];
-  const chunksVersionKey = `${doc.current_version_num}-${doc.chunk_count}-${doc.updated_at}`;
+  const chunksVersionKey = `${doc.current_version_num}-${doc.chunk_count}-${doc.status}-${doc.updated_at}`;
+  const displayedChunkCount = liveChunkTotal ?? (isIndexingStatus(doc.status) ? 0 : doc.chunk_count);
+
+  useEffect(() => {
+    setLiveChunkTotal(null);
+  }, [doc.id, chunksVersionKey]);
 
   const copySha = () => {
     if (!doc.sha256) return;
@@ -223,7 +229,7 @@ export function RagDetailsDrawer({
             <SheetTitle className="truncate text-base font-semibold">RAG &amp; Details</SheetTitle>
             <SheetDescription className="mt-0.5 truncate text-xs">
               {doc.title} · {statusLabel(doc.status)}
-              {doc.chunk_count > 0 ? ` · ${count(doc.chunk_count, "chunk")}` : ""}
+              {displayedChunkCount > 0 ? ` · ${count(displayedChunkCount, "chunk")}` : ""}
             </SheetDescription>
           </div>
 
@@ -239,7 +245,7 @@ export function RagDetailsDrawer({
               }`}
             >
               <Layers className="size-3.5" />
-              Chunks ({doc.chunk_count})
+              Chunks ({displayedChunkCount})
             </button>
             {!isMarkdown && (
               <button
@@ -281,7 +287,9 @@ export function RagDetailsDrawer({
             libraryId={libraryId}
             docId={doc.id}
             versionKey={chunksVersionKey}
-            totalHint={doc.chunk_count}
+            totalHint={isIndexingStatus(doc.status) ? 0 : doc.chunk_count}
+            isIndexing={isIndexingStatus(doc.status)}
+            onTotalChange={setLiveChunkTotal}
             isPdf={isPdf}
             activeChunkIndex={activeChunkIndex}
             onHighlightPdfChunk={

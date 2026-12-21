@@ -3,7 +3,7 @@
 // metadata, contextual prefixes, collapsible parent sections, and click-to-jump
 // PDF bounding-box highlighting.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, ChevronRight, FileText, Layers, Loader2, Search, Sparkles, X } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
@@ -17,6 +17,8 @@ export interface ChunksInspectorProps {
   docId: string;
   versionKey?: string | number;
   totalHint?: number;
+  isIndexing?: boolean;
+  onTotalChange?: (total: number) => void;
   isPdf: boolean;
   activeChunkIndex?: number | null;
   onHighlightPdfChunk?: (chunk: LibraryChunk) => void;
@@ -143,6 +145,8 @@ export function ChunksInspector({
   docId,
   versionKey,
   totalHint = 0,
+  isIndexing = false,
+  onTotalChange,
   isPdf,
   activeChunkIndex,
   onHighlightPdfChunk,
@@ -153,6 +157,8 @@ export function ChunksInspector({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const onTotalChangeRef = useRef(onTotalChange);
+  onTotalChangeRef.current = onTotalChange;
 
   const loadPage = useCallback(
     async (offset: number, append: boolean) => {
@@ -165,6 +171,7 @@ export function ChunksInspector({
       try {
         const res = await listLibraryDocumentChunks(libraryId, docId, { offset, limit: PAGE_LIMIT });
         setTotal(res.total);
+        onTotalChangeRef.current?.(res.total);
         setChunks((prev) => {
           if (!append) return res.chunks;
           const seen = new Set(prev.map((item) => item.id));
@@ -261,11 +268,15 @@ export function ChunksInspector({
           </div>
         ) : chunks.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border p-10 text-center">
-            <Layers className="size-5 text-muted-foreground" />
-            <p className="text-sm font-medium text-foreground">No indexed chunks yet</p>
-            <p className="text-xs text-muted-foreground">
-              Chunks appear here once document extraction and indexing complete.
+            {isIndexing ? (
+              <Loader2 className="size-5 animate-spin text-amber-600 dark:text-amber-400" />
+            ) : (
+              <Layers className="size-5 text-muted-foreground" />
+            )}
+            <p className="text-sm font-medium text-foreground">
+              {isIndexing ? "Indexing document…" : "No indexed chunks yet"}
             </p>
+            <p className="text-xs text-muted-foreground">Chunks appear here once indexing completes.</p>
           </div>
         ) : filteredChunks.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">

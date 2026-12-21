@@ -111,9 +111,7 @@ export function isIndexingStatus(status: DocumentStatus): boolean {
 export function statusLabel(status: DocumentStatus): string {
   switch (status) {
     case "pending":
-      return "Queued…";
     case "converting":
-      return "Converting…";
     case "embedding":
       return "Indexing…";
     case "ready":
