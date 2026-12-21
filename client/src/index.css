@@ -239,54 +239,124 @@ html:hover .work-sidebar-scroll,
   padding-inline: 1rem;
 }
 
-/* Work has one global text size, including menus and dialogs portaled to the
-   body. Appearance chooses one of five fixed steps; the middle step is the
-   theme default, so it needs no override. Each step is a fixed +2 px on the
-   base text and +3 px on page titles, and the narrow-screen shift still adds
-   2 px and 3 px to the chosen step. */
-html[data-work-ui] body,
-html[data-work-ui] body :where(*) {
-  font-size: var(--text-base);
+/* Guild has two text roles, all controlled by the Appearance size setting:
+   UI elements use text-sm (14 px default), content uses text-base (15 px
+   default), and page titles use text-lg, one step larger than content
+   (17 px default). The middle size (Medium) is the default. Each step is a
+   fixed grid, and the narrow-screen shift adds 2 px to each font size and
+   3 px to each line height. */
+:root {
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 15px;
+  --text-base--line-height: 22.5px;
+  --text-lg: 17px;
+  --text-lg--line-height: 25.5px;
 }
 
 html[data-work-text-size="xs"] {
+  --text-sm: 10px;
+  --text-sm--line-height: 14.5px;
   --text-base: 11px;
-  --text-2xl: 18px;
+  --text-base--line-height: 16.5px;
+  --text-lg: 13px;
+  --text-lg--line-height: 19.5px;
 }
 html[data-work-text-size="sm"] {
+  --text-sm: 12px;
+  --text-sm--line-height: 17px;
   --text-base: 13px;
-  --text-2xl: 21px;
+  --text-base--line-height: 19.5px;
+  --text-lg: 15px;
+  --text-lg--line-height: 22.5px;
 }
 html[data-work-text-size="lg"] {
+  --text-sm: 16px;
+  --text-sm--line-height: 23px;
   --text-base: 17px;
-  --text-2xl: 27px;
+  --text-base--line-height: 25.5px;
+  --text-lg: 19px;
+  --text-lg--line-height: 28.5px;
 }
 html[data-work-text-size="xl"] {
+  --text-sm: 18px;
+  --text-sm--line-height: 26px;
   --text-base: 19px;
-  --text-2xl: 30px;
+  --text-base--line-height: 28.5px;
+  --text-lg: 21px;
+  --text-lg--line-height: 31.5px;
+}
+html[data-work-text-size="xxl"] {
+  --text-sm: 20px;
+  --text-sm--line-height: 29px;
+  --text-base: 21px;
+  --text-base--line-height: 31.5px;
+  --text-lg: 23px;
+  --text-lg--line-height: 34.5px;
+}
+html[data-work-text-size="xxxl"] {
+  --text-sm: 22px;
+  --text-sm--line-height: 31.5px;
+  --text-base: 23px;
+  --text-base--line-height: 34.5px;
+  --text-lg: 25px;
+  --text-lg--line-height: 37.5px;
 }
 @media (max-width: 640px) {
+  :root {
+    --text-sm: 16px;
+    --text-sm--line-height: 23px;
+    --text-base: 17px;
+    --text-base--line-height: 25.5px;
+    --text-lg: 19px;
+    --text-lg--line-height: 28.5px;
+  }
   html[data-work-text-size="xs"] {
+    --text-sm: 12px;
+    --text-sm--line-height: 17.5px;
     --text-base: 13px;
-    --text-2xl: 20px;
+    --text-base--line-height: 19.5px;
+    --text-lg: 15px;
+    --text-lg--line-height: 22.5px;
   }
   html[data-work-text-size="sm"] {
+    --text-sm: 14px;
+    --text-sm--line-height: 20px;
     --text-base: 15px;
-    --text-2xl: 23px;
+    --text-base--line-height: 22.5px;
+    --text-lg: 17px;
+    --text-lg--line-height: 25.5px;
   }
   html[data-work-text-size="lg"] {
+    --text-sm: 18px;
+    --text-sm--line-height: 26px;
     --text-base: 19px;
-    --text-2xl: 29px;
+    --text-base--line-height: 28.5px;
+    --text-lg: 21px;
+    --text-lg--line-height: 31.5px;
   }
   html[data-work-text-size="xl"] {
+    --text-sm: 20px;
+    --text-sm--line-height: 29px;
     --text-base: 21px;
-    --text-2xl: 32px;
+    --text-base--line-height: 31.5px;
+    --text-lg: 23px;
+    --text-lg--line-height: 34.5px;
   }
-}
-
-/* Non-chat Work page headings sit larger than the base body scale. */
-html[data-work-ui] body .work-page-title,
-.work-page-title {
-  font-size: var(--text-2xl);
-  line-height: var(--text-2xl--line-height);
+  html[data-work-text-size="xxl"] {
+    --text-sm: 22px;
+    --text-sm--line-height: 31.5px;
+    --text-base: 23px;
+    --text-base--line-height: 34.5px;
+    --text-lg: 25px;
+    --text-lg--line-height: 37.5px;
+  }
+  html[data-work-text-size="xxxl"] {
+    --text-sm: 24px;
+    --text-sm--line-height: 34.5px;
+    --text-base: 25px;
+    --text-base--line-height: 37.5px;
+    --text-lg: 27px;
+    --text-lg--line-height: 40.5px;
+  }
 }

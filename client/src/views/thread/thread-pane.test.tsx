@@ -153,7 +153,7 @@ describe("ThreadPane runtime phase row", () => {
   it("renders trailing LivePhaseRow inside the active turn with fixed min-h-7 chrome row geometry", () => {
     const html = render(true, { phase: "working" });
     expect(html).toContain('<div class="min-h-7"><div role="status" data-live-phase="working"');
-    expect(html).toContain("min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-5");
+    expect(html).toContain("min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-tight");
   });
 });
 

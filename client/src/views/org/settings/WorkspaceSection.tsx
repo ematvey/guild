@@ -43,15 +43,15 @@ function DefaultProfileRow({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/20 px-3.5 py-3">
       <div className="min-w-0 space-y-0.5">
-        <p className="text-xs font-medium text-muted-foreground">{label}</p>
+        <p className="text-sm font-medium text-muted-foreground">{label}</p>
         {profile ? (
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-sm font-semibold text-foreground">{profile.label || profile.slug}</span>
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
               {profile.slug}
             </code>
             {profile.model_route && (
-              <Badge variant="outline" className="font-mono text-2xs">
+              <Badge variant="outline" className="font-mono text-sm">
                 {profile.model_route}
               </Badge>
             )}
@@ -59,7 +59,7 @@ function DefaultProfileRow({
         ) : (
           <p className="text-sm text-muted-foreground">No default profile selected</p>
         )}
-        <p className="text-xs text-muted-foreground">{hint}</p>
+        <p className="text-sm text-muted-foreground">{hint}</p>
       </div>
       {onManage && (
         <Button type="button" variant="outline" size="sm" onClick={() => onManage(profile?.id ?? null)}>
@@ -279,8 +279,8 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-5"
         >
           <div>
-            <h2 className="text-base font-semibold">Workspace identity</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <h2 className="text-sm font-semibold">Workspace identity</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
               Shown across the organization in app headers and menus.
             </p>
           </div>
@@ -360,10 +360,10 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
         <div className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h2 className="flex items-center gap-2 text-base font-semibold">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <Bot className="size-4 text-muted-foreground" /> Default execution profiles
               </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-sm text-muted-foreground">
                 Threads and Routines inherit their model route, prompt, tool policy, and MCP hooks from the profiles
                 marked as default.
               </p>
@@ -396,8 +396,8 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-5"
         >
           <div>
-            <h2 className="text-base font-semibold">Work content policy</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <h2 className="text-sm font-semibold">Work content policy</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
               Controls how external media renders inside member Threads.
             </p>
           </div>
@@ -443,10 +443,10 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           className="min-w-0 space-y-5 rounded-xl border border-border bg-card p-5"
         >
           <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
               <ShieldCheck className="size-4 text-muted-foreground" /> Auto-approval policy
             </h2>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               Natural-language rules evaluated when members select &ldquo;Approve for me&rdquo; for tool calls. Leave
               blank to use Guild&rsquo;s built-in default safety policy.
             </p>

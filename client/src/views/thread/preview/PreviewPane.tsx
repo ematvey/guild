@@ -125,7 +125,7 @@ function PreviewTabs({
         return (
           <div
             key={`${tab.ref.kind}:${tab.ref.id}`}
-            className={`group flex max-w-56 shrink-0 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-xs ${
+            className={`group flex max-w-56 shrink-0 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-sm ${
               isActive
                 ? "border-border bg-background text-foreground"
                 : "border-transparent bg-secondary/50 text-muted-foreground hover:bg-secondary"

@@ -147,14 +147,14 @@ function DesktopNotificationsControls() {
 
   return (
     <div className="space-y-3">
-      <p className="text-base text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Alerts fire when Guild is unfocused, minimized, or in the system tray.
       </p>
       <div className="divide-y divide-border rounded-lg border border-border">
         {rows.map((row) => (
           <div key={row.key} className="flex items-center justify-between gap-4 px-3.5 py-2.5">
             <div className="min-w-0">
-              <div className="text-base font-medium">{row.label}</div>
+              <div className="text-sm font-medium">{row.label}</div>
               <p className="text-sm text-muted-foreground">{row.description}</p>
             </div>
             <ToggleSwitch
@@ -226,7 +226,7 @@ export function NotificationsSection() {
             <DesktopNotificationsControls />
           ) : (
             <div className="flex items-center justify-between gap-3">
-              <span className="text-base text-muted-foreground">
+              <span className="text-sm text-muted-foreground">
                 {blocker !== null
                   ? BLOCKER_TEXT[blocker]
                   : device === "checking"
@@ -253,11 +253,11 @@ export function NotificationsSection() {
         <section className="space-y-2 py-3">
           <h2 className="font-semibold">Devices on this account</h2>
           {rows === null ? (
-            <span className="text-base text-muted-foreground">Unavailable</span>
+            <span className="text-sm text-muted-foreground">Unavailable</span>
           ) : rows.length === 0 ? (
-            <span className="text-base text-muted-foreground">None</span>
+            <span className="text-sm text-muted-foreground">None</span>
           ) : (
-            <ul className="divide-y divide-border text-base text-muted-foreground">
+            <ul className="divide-y divide-border text-sm text-muted-foreground">
               {rows.map((row) => (
                 <li key={row.device_id} className="py-2">
                   {row.platform === "android" ? "Android" : "Browser"} · registered{" "}

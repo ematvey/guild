@@ -44,7 +44,7 @@ export function StatusPill({ status }: { status: "running" | "done" | "error" })
     error: "border-destructive/40 bg-destructive/10 text-destructive",
   }[status];
   return (
-    <span className={`shrink-0 rounded-full border px-1.5 py-px text-xs uppercase tracking-wide ${cls}`}>{status}</span>
+    <span className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>{status}</span>
   );
 }
 
@@ -56,7 +56,7 @@ export function statusPillCls(ok: boolean): string {
 
 export function TruncatedBadge() {
   return (
-    <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-px text-xs uppercase tracking-wide text-amber-600 dark:text-amber-400">
+    <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-px text-sm uppercase tracking-wide text-amber-600 dark:text-amber-400">
       truncated
     </span>
   );
@@ -118,14 +118,14 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
         <span className="hidden shrink-0 text-muted-foreground/70 sm:inline">{card.content_type}</span>
       )}
       {card.path && (
-        <span className="hidden w-full truncate font-mono text-xs text-muted-foreground/60 sm:block" title={card.path}>
+        <span className="hidden w-full truncate font-mono text-sm text-muted-foreground/60 sm:block" title={card.path}>
           {card.path}
         </span>
       )}
       <button
         type="button"
         title={`Open ${card.filename}`}
-        className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs hover:bg-accent"
+        className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-sm hover:bg-accent"
         onClick={() =>
           openPreview({ kind: "artifact", id: card.id }, { filename: card.filename, contentType: card.content_type })
         }
@@ -136,7 +136,7 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
       <button
         type="button"
         title={state === "failed" ? "Download failed — retry" : "Download"}
-        className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50"
+        className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-sm hover:bg-accent disabled:opacity-50"
         disabled={state === "busy"}
         onClick={() => void download()}
       >
@@ -175,17 +175,17 @@ function CodemodeCallList({ calls }: { calls: CodemodeCallRow[] }) {
               </span>
               <span className="ml-auto flex shrink-0 items-center gap-2">
                 {c.durationMs != null && (
-                  <span className="text-xs tabular-nums text-muted-foreground/60">
+                  <span className="text-sm tabular-nums text-muted-foreground/60">
                     {codemodeDuration(c.durationMs)}
                   </span>
                 )}
-                <span className={`rounded-full border px-1.5 py-px text-xs uppercase tracking-wide ${cls}`}>
+                <span className={`rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>
                   {c.status}
                 </span>
               </span>
             </div>
             {c.error && (
-              <div className="mt-1 whitespace-pre-wrap break-all text-xs leading-relaxed text-destructive/90">
+              <div className="mt-1 whitespace-pre-wrap break-all text-sm leading-relaxed text-destructive/90">
                 {c.error}
               </div>
             )}
@@ -221,13 +221,13 @@ function ToolBody({ t }: { t: ToolBlock }) {
       <div className="space-y-2">
         <CodemodeCallList calls={m?.calls ?? []} />
         {code && (
-          <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed">
+          <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed">
             {highlightJs(code)}
           </pre>
         )}
         {t.content && (
           <pre
-            className={`max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed ${
+            className={`max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed ${
               t.status === "error" ? "text-destructive" : "text-muted-foreground"
             }`}
           >
@@ -274,7 +274,7 @@ function ToolBody({ t }: { t: ToolBlock }) {
         })}
         {t.status === "running" && <span className="animate-pulse text-muted-foreground">running…</span>}
         {sources.length === 0 && t.content && (
-          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-xs text-muted-foreground">
+          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 text-sm text-muted-foreground">
             {t.content}
           </pre>
         )}
@@ -309,7 +309,7 @@ function ToolBody({ t }: { t: ToolBlock }) {
           {/* pills only for failures: HTTP errors surface, 2xx stays quiet */}
           {m?.status_code != null && m.status_code >= 400 && (
             <span
-              className={`shrink-0 rounded-full border px-1.5 py-px text-xs uppercase tracking-wide ${statusPillCls(false)}`}
+              className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${statusPillCls(false)}`}
             >
               {m.status_code}
             </span>
@@ -334,20 +334,20 @@ function ToolBody({ t }: { t: ToolBlock }) {
     return (
       <div className="space-y-2">
         {command && (
-          <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed">
+          <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed">
             <span className="select-none text-muted-foreground/60">$ </span>
             {command}
           </pre>
         )}
         {output && (
-          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+          <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed text-muted-foreground">
             {output}
           </pre>
         )}
         {/* failures only: a clean exit stays quiet */}
         {m?.exit_code != null && m.exit_code !== 0 && (
           <span
-            className={`inline-block rounded-full border px-1.5 py-px text-xs uppercase tracking-wide ${statusPillCls(false)}`}
+            className={`inline-block rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${statusPillCls(false)}`}
           >
             exit {m.exit_code}
           </span>
@@ -365,12 +365,12 @@ function ToolBody({ t }: { t: ToolBlock }) {
             {m?.path}
           </span>
           {m?.total_lines != null && (
-            <span className="shrink-0 text-xs">
+            <span className="shrink-0 text-sm">
               {lines.length}/{m.total_lines} lines
             </span>
           )}
         </div>
-        <div className="max-h-64 overflow-y-auto rounded-lg bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed">
+        <div className="max-h-64 overflow-y-auto rounded-lg bg-muted px-3 py-2.5 font-mono text-sm leading-relaxed">
           {lines.map((l, i) => (
             <div key={i} className="flex gap-2">
               <span className="w-8 shrink-0 select-none text-right text-muted-foreground/60">{start + i}</span>
@@ -389,7 +389,7 @@ function ToolBody({ t }: { t: ToolBlock }) {
             {m.path}
           </span>
         )}
-        <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-xs">
+        <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-sm">
           {(t.content ?? "").split("\n").map((l, i) => (
             <div
               key={i}
@@ -419,13 +419,13 @@ function ToolBody({ t }: { t: ToolBlock }) {
   return (
     <div className="space-y-2">
       {prettyArgs && prettyArgs !== "{}" && (
-        <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+        <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed text-muted-foreground">
           {prettyArgs}
         </pre>
       )}
       {t.content && (
         <pre
-          className={`max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed ${
+          className={`max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted px-3 py-2.5 text-sm leading-relaxed ${
             t.status === "error" ? "text-destructive" : "text-muted-foreground"
           }`}
         >
@@ -457,7 +457,7 @@ export function ToolFrame({ t }: { t: ToolBlock }) {
         <>
           <span className={`mr-3 font-medium text-foreground/80 ${pulse}`}>{toolLabel(t)}</span>
           {machineName !== undefined && (
-            <span className={`mr-3 shrink-0 rounded-full border px-1.5 py-px text-xs ${pulse}`} title={target}>
+            <span className={`mr-3 shrink-0 rounded-full border px-1.5 py-px text-sm ${pulse}`} title={target}>
               on {machineName}
             </span>
           )}

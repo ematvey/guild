@@ -56,7 +56,7 @@ export function CapabilityBadge({ label, compact = false }: { label: string; com
   return (
     <Badge
       variant="outline"
-      className={`shrink-0 font-medium ${compact ? "px-1.5 py-0 text-[10px] leading-4" : "text-[11px]"} ${tone}`}
+      className={`shrink-0 font-medium ${compact ? "px-1.5 py-0 text-[10px] leading-none" : "text-[11px]"} ${tone}`}
     >
       {label}
     </Badge>
@@ -100,7 +100,7 @@ export function CopyableCode({ value, label }: { value: string; label?: string }
   };
 
   return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-xs text-foreground">
+    <span className="inline-flex max-w-full items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-sm text-foreground">
       <span className="truncate">{value}</span>
       <button
         type="button"
@@ -159,7 +159,7 @@ export function AllowedTeamsEditor({
     <div className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3">
       {teams.length > 0 && (
         <div className="space-y-1.5">
-          <div className="text-xs font-medium text-muted-foreground">Allowed Guild teams</div>
+          <div className="text-sm font-medium text-muted-foreground">Allowed Guild teams</div>
           <div className="flex flex-wrap gap-1.5">
             {teams.map((t) => {
               const selected = hasTeamInInput(value, t.name);
@@ -169,7 +169,7 @@ export function AllowedTeamsEditor({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => onChange(toggleTeamInInput(value, t.name))}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-sm transition-colors ${
                     selected
                       ? "border-foreground bg-foreground text-background"
                       : "border-border bg-background text-foreground hover:bg-accent"
@@ -191,7 +191,7 @@ export function AllowedTeamsEditor({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder="e.g. Engineering, Leadership"
-          className="font-mono text-xs"
+          className="font-mono text-sm"
         />
       </Field>
     </div>
@@ -324,7 +324,7 @@ function SharedConnectionCard({
           <Badge variant="secondary" className="text-[11px]">
             {ceilingDisplayLabel(conn.ceiling)}
           </Badge>
-          <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+          <span className="hidden truncate text-sm text-muted-foreground sm:inline">
             {conn.audience_mode === "teams"
               ? allowedTeams.length > 0
                 ? allowedTeams.join(", ")
@@ -370,7 +370,7 @@ function SharedConnectionCard({
         <div className="space-y-4 border-t border-border px-4 py-4">
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Connection slug">
-              <Input value={conn.name} disabled className="font-mono text-xs" />
+              <Input value={conn.name} disabled className="font-mono text-sm" />
             </Field>
             <Field label="Display label">
               <Input value={label} onChange={(e) => setLabel(e.target.value)} />
@@ -408,11 +408,11 @@ function SharedConnectionCard({
             </Field>
 
             <div className="flex flex-col justify-end gap-2 pb-1">
-              <label className="flex items-center gap-2 text-xs font-medium text-foreground">
+              <label className="flex items-center gap-2 text-sm font-medium text-foreground">
                 <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
                 <span>Connection enabled</span>
               </label>
-              <label className="flex items-center gap-2 text-xs text-foreground">
+              <label className="flex items-center gap-2 text-sm text-foreground">
                 <input
                   type="checkbox"
                   checked={allowAutonomous}
@@ -427,11 +427,11 @@ function SharedConnectionCard({
 
           <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
                 <KeyRound className="size-3.5 text-muted-foreground" /> Shared credentials (write-only)
               </span>
               {conn.secret_keys && conn.secret_keys.length > 0 && (
-                <span className="text-xs text-muted-foreground">
+                <span className="text-sm text-muted-foreground">
                   Stored: <code className="font-mono text-foreground">{conn.secret_keys.join(", ")}</code>
                 </span>
               )}
@@ -451,7 +451,7 @@ function SharedConnectionCard({
             </div>
           </div>
 
-          <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-xs">
+          <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
             <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
               Advanced: Upstream URL override{urlOverride.trim() ? " (configured)" : ""}
             </summary>
@@ -563,7 +563,7 @@ function AddSharedConnectionForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="extended"
-            className="font-mono text-xs"
+            className="font-mono text-sm"
           />
         </Field>
         <Field label="Display label">
@@ -599,11 +599,11 @@ function AddSharedConnectionForm({
         </Field>
 
         <div className="flex flex-col justify-end gap-2 pb-1">
-          <label className="flex items-center gap-2 text-xs font-medium text-foreground">
+          <label className="flex items-center gap-2 text-sm font-medium text-foreground">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
             <span>Enabled immediately</span>
           </label>
-          <label className="flex items-center gap-2 text-xs text-foreground">
+          <label className="flex items-center gap-2 text-sm text-foreground">
             <input type="checkbox" checked={allowAutonomous} onChange={(e) => setAllowAutonomous(e.target.checked)} />
             <span>Allow autonomous agents / routines (no user identity)</span>
           </label>
@@ -626,7 +626,7 @@ function AddSharedConnectionForm({
         </Field>
       </div>
 
-      <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-xs">
+      <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
         <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
           Advanced: Upstream URL override
         </summary>
@@ -947,7 +947,7 @@ export function ConnectionsTab({
       <section className="space-y-4 rounded-lg border border-border bg-card p-4">
         <div>
           <h2 className="text-sm font-semibold text-foreground">Endpoint &amp; identity</h2>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Default upstream MCP URL shared by connections unless overridden individually.
           </p>
         </div>
@@ -984,7 +984,7 @@ export function ConnectionsTab({
             <h2 className="text-sm font-semibold text-foreground">
               Shared connections (priority order — highest wins)
             </h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Org-managed credentials gated by Guild teams. When a member qualifies for multiple shared tiers, the
               highest-ranked connection is tried first.
             </p>
@@ -1010,7 +1010,7 @@ export function ConnectionsTab({
         )}
 
         {sharedConnections.length === 0 && !addingShared ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground">
+          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-6 text-center text-sm text-muted-foreground">
             No shared connections configured. Add one if teams or autonomous routines should access this integration
             through org-managed credentials.
           </div>
@@ -1042,7 +1042,7 @@ export function ConnectionsTab({
             </h2>
             <CapabilityBadge label="Shared only" />
           </div>
-          <p className="flex items-start gap-2 text-xs text-muted-foreground">
+          <p className="flex items-start gap-2 text-sm text-muted-foreground">
             <Info className="mt-0.5 size-3.5 shrink-0" />
             <span>
               Shared organization integration — personal member connections are not supported for this integration.
@@ -1059,7 +1059,7 @@ export function ConnectionsTab({
                 </h2>
                 <CapabilityBadge label={getMemberAuthCapabilityLabel(row, maMethod)} />
               </div>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 When enabled and connected, a member&apos;s personal connection always takes Priority #1 above shared
                 connections.
               </p>
@@ -1080,7 +1080,7 @@ export function ConnectionsTab({
                   return next;
                 });
               }}
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex items-center gap-2 rounded-md px-2 py-1 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className="text-muted-foreground">{maEnabled ? "Enabled" : "Disabled"}</span>
               <span
@@ -1101,7 +1101,7 @@ export function ConnectionsTab({
             <div className="space-y-5 border-t border-border pt-4">
               {/* Capability-aware authentication method selector */}
               <div className="space-y-2">
-                <div className="text-xs font-medium text-foreground">Authentication method</div>
+                <div className="text-sm font-medium text-foreground">Authentication method</div>
                 <div
                   className={`grid gap-2 ${
                     selectableModes.length === 1
@@ -1129,7 +1129,7 @@ export function ConnectionsTab({
                             : "border-border bg-background text-muted-foreground hover:border-muted-foreground/50 hover:text-foreground"
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                           <span>{opt.title}</span>
                           {legacy && (
                             <Badge
@@ -1146,7 +1146,7 @@ export function ConnectionsTab({
                   })}
                 </div>
                 {hasModeRestriction && !supportedModes.includes(maMethod) && (
-                  <p className="text-xs text-amber-700 dark:text-amber-400">
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
                     This saved method is not supported by this integration. Select a supported method above and save to
                     migrate.
                   </p>
@@ -1155,17 +1155,17 @@ export function ConnectionsTab({
 
               {maMethod === "oauth_dcr" && (
                 <div className="space-y-3">
-                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground">
                     <Info className="mt-0.5 size-3.5 shrink-0" />
                     <span>{MEMBER_AUTH_GUIDANCE.oauth_dcr}</span>
                   </div>
-                  <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-xs">
+                  <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
                     <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
                       Advanced: static OAuth override
                       {oauthClientId.trim() || hasStoredClientSecret ? " (configured)" : ""}
                     </summary>
                     <div className="mt-3 space-y-3">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                         <span>Callback URL:</span>
                         <CopyableCode value={callbackUrl} label="OAuth callback URL" />
                       </div>
@@ -1177,11 +1177,11 @@ export function ConnectionsTab({
 
               {maMethod === "oauth_static" && (
                 <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
-                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
                     <Info className="mt-0.5 size-3.5 shrink-0" />
                     <span>{MEMBER_AUTH_GUIDANCE.oauth_static}</span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                     <span>Redirect / Callback URL:</span>
                     <CopyableCode value={callbackUrl} label="OAuth callback URL" />
                   </div>
@@ -1191,7 +1191,7 @@ export function ConnectionsTab({
 
               {maMethod === "personal_token" && (
                 <div className="space-y-3 rounded-md border border-border bg-muted/40 p-3.5">
-                  <div className="flex items-start gap-2 text-xs text-muted-foreground">
+                  <div className="flex items-start gap-2 text-sm text-muted-foreground">
                     <Info className="mt-0.5 size-3.5 shrink-0" />
                     <span>{MEMBER_AUTH_GUIDANCE.personal_token}</span>
                   </div>
@@ -1207,7 +1207,7 @@ export function ConnectionsTab({
                           setMaTokenHeader(e.target.value);
                         }}
                         placeholder="Authorization"
-                        className="font-mono text-xs"
+                        className="font-mono text-sm"
                       />
                     </Field>
                     <Field
@@ -1221,7 +1221,7 @@ export function ConnectionsTab({
                           setMaTokenPrefix(e.target.value);
                         }}
                         placeholder={maTokenHeader.trim() ? "(none)" : "Bearer "}
-                        className="font-mono text-xs"
+                        className="font-mono text-sm"
                       />
                     </Field>
                   </div>
@@ -1283,13 +1283,13 @@ export function ConnectionsTab({
               {/* Required for team onboarding */}
               <div className="space-y-2">
                 <div>
-                  <div className="text-xs font-medium text-foreground">Required for team onboarding (Guild Groups)</div>
-                  <p className="text-xs text-muted-foreground">
+                  <div className="text-sm font-medium text-foreground">Required for team onboarding (Guild Groups)</div>
+                  <p className="text-sm text-muted-foreground">
                     Checked teams prompt and badge-notify members in Work until they connect their personal account.
                   </p>
                 </div>
                 {teams.length === 0 ? (
-                  <p className="rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                  <p className="rounded-md border border-border bg-muted/20 px-3 py-2.5 text-sm text-muted-foreground">
                     No identity provider teams synced yet.
                   </p>
                 ) : (
@@ -1298,7 +1298,7 @@ export function ConnectionsTab({
                       const checked = maRequiredTeams.includes(t.name);
                       return (
                         <li key={t.id}>
-                          <label className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-accent/50">
+                          <label className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-sm hover:bg-accent/50">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -1316,7 +1316,7 @@ export function ConnectionsTab({
                 )}
               </div>
 
-              <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-xs">
+              <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-sm">
                 <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
                   Advanced: Member upstream URL override{maUrlOverride.trim() ? " (configured)" : ""}
                 </summary>

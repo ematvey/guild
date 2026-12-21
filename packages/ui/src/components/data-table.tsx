@@ -107,7 +107,7 @@ export function DataTable<T>({
                         aria-sort={
                           dir === "asc" ? "ascending" : dir === "desc" ? "descending" : canSort ? "none" : undefined
                         }
-                        className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground"
+                        className="px-3 py-2 text-left text-sm font-medium uppercase tracking-wide text-muted-foreground"
                       >
                         {canSort ? (
                           <button
@@ -176,7 +176,7 @@ export function DataTable<T>({
       </div>
       {data !== null && pageCount > 1 && (
         <div className="flex items-center justify-between border-t border-border px-3 py-2">
-          <p className="text-xs text-muted-foreground tabular-nums">
+          <p className="text-sm text-muted-foreground tabular-nums">
             Page {pageIndex + 1} of {pageCount}
             {search !== undefined && ` · ${filteredCount} total`}
           </p>

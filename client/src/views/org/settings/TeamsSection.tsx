@@ -55,7 +55,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
             <UsersRound className="size-4 shrink-0 text-muted-foreground" />
             <span className="font-medium">{row.original.name}</span>
             {row.original.scim_managed && (
-              <Badge variant="outline" className="text-xs font-normal">
+              <Badge variant="outline" className="text-sm font-normal">
                 SCIM
               </Badge>
             )}
@@ -216,7 +216,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
           <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <Plug className="size-4 text-muted-foreground" /> Required personal integrations (onboarding)
           </h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 text-sm text-muted-foreground">
             Members in this team are prompted in Work → Connections until they connect each checked integration.
           </p>
         </div>
@@ -251,13 +251,13 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate font-medium text-foreground">{opt.label || opt.name}</span>
-                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                         {opt.name}
                       </code>
                     </div>
                   </div>
                 </label>
-                <Badge variant="outline" className="shrink-0 text-xs">
+                <Badge variant="outline" className="shrink-0 text-sm">
                   {memberAuthMethodSummary(opt.method)}
                 </Badge>
               </li>
@@ -280,7 +280,7 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
           <span className="flex flex-wrap items-center gap-2">
             <span>{team.name}</span>
             {team.scim_managed && (
-              <Badge variant="outline" className="text-xs font-normal">
+              <Badge variant="outline" className="text-sm font-normal">
                 SCIM
               </Badge>
             )}
@@ -299,7 +299,7 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
       <TeamOnboardingCard teamName={team.name} />
 
       <section className="min-w-0 max-w-2xl rounded-xl border border-border bg-card">
-        <h2 className="border-b border-border px-4 py-3 text-base font-semibold sm:px-5">Members</h2>
+        <h2 className="border-b border-border px-4 py-3 text-sm font-semibold sm:px-5">Members</h2>
         {membersRes.error ? (
           <p role="alert" className="p-4 text-sm text-destructive">
             {membersRes.error}

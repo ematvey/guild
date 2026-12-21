@@ -116,7 +116,7 @@ export function AssistantTabs({
             <span>{label}</span>
             {count !== undefined && (
               <span
-                className={`rounded-full px-1.5 py-0.5 text-2xs tabular-nums ${
+                className={`rounded-full px-1.5 py-0.5 text-sm tabular-nums ${
                   active ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
                 }`}
               >
@@ -271,7 +271,7 @@ export function AssistantTools({
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 flex-1">{discoveryError}</span>
-          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={refreshCatalog}>
+          <Button size="sm" variant="ghost" className="h-7 px-2 text-sm" onClick={refreshCatalog}>
             Retry
           </Button>
         </div>
@@ -288,7 +288,7 @@ export function AssistantTools({
         {/* Compact mobile/tablet source switcher (< lg) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-3 lg:hidden">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span className="shrink-0 text-xs font-medium text-muted-foreground">Source</span>
+            <span className="shrink-0 text-sm font-medium text-muted-foreground">Source</span>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -314,7 +314,7 @@ export function AssistantTools({
                   return (
                     <div key={group}>
                       {group !== "Attached" && <DropdownMenuSeparator />}
-                      <DropdownMenuLabel className="text-xs text-muted-foreground">{group}</DropdownMenuLabel>
+                      <DropdownMenuLabel className="text-sm text-muted-foreground">{group}</DropdownMenuLabel>
                       {rows.map((item) => (
                         <DropdownMenuItem
                           key={item.name}
@@ -325,7 +325,7 @@ export function AssistantTools({
                           {renderSourceIcon(item, "size-4 shrink-0 text-muted-foreground")}
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-medium">{item.title}</span>
-                            <span className="block text-xs text-muted-foreground">
+                            <span className="block text-sm text-muted-foreground">
                               {item.attached.length
                                 ? item.attached.some(({ tools }) => !tools?.length)
                                   ? "All tools attached"
@@ -359,12 +359,12 @@ export function AssistantTools({
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-semibold">Tool sources</h2>
                   {attachedCount > 0 && (
-                    <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-primary">
+                    <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-sm font-medium tabular-nums text-primary">
                       {attachedCount} active
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 text-2xs text-muted-foreground tabular-nums">
+                <p className="mt-0.5 text-sm text-muted-foreground tabular-nums">
                   {entries.length} {entries.length === 1 ? "source" : "sources"} discovered
                 </p>
               </div>
@@ -392,7 +392,7 @@ export function AssistantTools({
                     placeholder="Filter sources…"
                     value={sourceSearch}
                     onChange={(event) => setSourceSearch(event.currentTarget.value)}
-                    className="h-8 bg-background pl-8 text-xs"
+                    className="h-8 bg-background pl-8 text-sm"
                   />
                 </div>
               </div>
@@ -402,9 +402,9 @@ export function AssistantTools({
               {discovering && !entries.length ? (
                 <SkeletonRows rows={4} />
               ) : !entries.length ? (
-                <p className="px-3 py-6 text-center text-xs text-muted-foreground">No tool sources discovered.</p>
+                <p className="px-3 py-6 text-center text-sm text-muted-foreground">No tool sources discovered.</p>
               ) : !filteredSources.length ? (
-                <p className="px-3 py-6 text-center text-xs text-muted-foreground">No matching sources.</p>
+                <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matching sources.</p>
               ) : (
                 <div className="space-y-4">
                   {groups.map((group) => {
@@ -412,7 +412,7 @@ export function AssistantTools({
                     if (!rows.length) return null;
                     return (
                       <div key={group}>
-                        <p className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        <p className="px-2 pb-1 text-sm font-semibold uppercase tracking-wider text-muted-foreground">
                           {group}
                         </p>
                         <ul className="space-y-0.5">
@@ -445,14 +445,14 @@ export function AssistantTools({
                                         />
                                       )}
                                     </span>
-                                    <span className="block truncate text-2xs text-muted-foreground">
+                                    <span className="block truncate text-sm text-muted-foreground">
                                       {item.name === GUILD_TOOLS
                                         ? "Paired machine"
                                         : (item.entry?.source ?? "MCP server")}
                                     </span>
                                   </span>
                                   <span
-                                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-medium tabular-nums ${
+                                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-sm font-medium tabular-nums ${
                                       item.attached.length
                                         ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
                                         : "bg-muted text-muted-foreground"
@@ -520,7 +520,7 @@ export function AssistantTools({
         </div>
       </div>
 
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Attached tools are persisted on the kagent AgentTemplate. Available catalogs are discovered from kagent and the
         configured Agent Gateway endpoint.
       </p>
@@ -691,8 +691,8 @@ function ServerTools({
             )}
           </span>
           <div className="min-w-0">
-            <h3 className="truncate text-base font-semibold">{title}</h3>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>
+            <h3 className="truncate text-sm font-semibold">{title}</h3>
+            <p className="mt-0.5 truncate text-sm text-muted-foreground">{subtitle}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -752,7 +752,7 @@ function ServerTools({
               type="button"
               aria-pressed={scope === value}
               onClick={() => setScope(value)}
-              className={`rounded-sm px-2.5 py-1 text-xs font-medium tabular-nums transition-colors ${
+              className={`rounded-sm px-2.5 py-1 text-sm font-medium tabular-nums transition-colors ${
                 scope === value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -767,7 +767,7 @@ function ServerTools({
               type="button"
               size="sm"
               variant="ghost"
-              className="h-8 px-2.5 text-xs"
+              className="h-8 px-2.5 text-sm"
               disabled={
                 saving || !visibleTools.some(({ name: toolName }) => known.has(toolName) && !chosen.has(toolName))
               }
@@ -788,7 +788,7 @@ function ServerTools({
               type="button"
               size="sm"
               variant="ghost"
-              className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              className="h-8 px-2.5 text-sm text-muted-foreground hover:text-foreground"
               disabled={saving || !chosen.size}
               onClick={() => setDraft(new Set())}
             >
@@ -800,7 +800,7 @@ function ServerTools({
 
       {/* Contextual banners */}
       {entry?.tools == null && (
-        <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground sm:px-5">
+        <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-sm text-muted-foreground sm:px-5">
           <Info className="size-3.5 shrink-0" />
           <span>
             {discovering
@@ -810,7 +810,7 @@ function ServerTools({
         </div>
       )}
       {bindings.length > 1 && (
-        <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground sm:px-5">
+        <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-4 py-2.5 text-sm text-muted-foreground sm:px-5">
           <Lock className="size-3.5 shrink-0" />
           <span>This server has multiple bindings on the AgentTemplate. Manage them in kagent.</span>
         </div>
@@ -847,14 +847,14 @@ function ServerTools({
                         {!isKnown && (
                           <Badge
                             variant="outline"
-                            className="border-amber-500/30 bg-amber-500/10 text-2xs text-amber-700 dark:text-amber-400"
+                            className="border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-400"
                           >
                             Unavailable in catalog
                           </Badge>
                         )}
                       </span>
                       {description && (
-                        <span className="mt-1 block max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                        <span className="mt-1 block max-w-2xl text-sm leading-relaxed text-muted-foreground">
                           {stripMarkdown(description)}
                         </span>
                       )}
@@ -862,7 +862,7 @@ function ServerTools({
                     {requireApproval && (
                       <Badge
                         variant="outline"
-                        className="shrink-0 gap-1 border-amber-500/30 bg-amber-500/10 text-2xs text-amber-700 dark:text-amber-400"
+                        className="shrink-0 gap-1 border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-400"
                       >
                         <ShieldCheck className="size-3" />
                         Approval
@@ -882,7 +882,7 @@ function ServerTools({
                   ? "No tools selected for this source"
                   : "No tools reported by this server"}
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               {filter
                 ? `Try a different query or clear "${filter}".`
                 : scope === "selected"
@@ -915,7 +915,7 @@ function ServerTools({
               {error}
             </p>
           ) : changed ? (
-            <p className="mr-auto flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+            <p className="mr-auto flex items-center gap-2 text-sm text-muted-foreground tabular-nums">
               <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
               <span>
                 {[addedCount > 0 ? `+${addedCount} added` : null, removedCount > 0 ? `-${removedCount} removed` : null]
@@ -924,7 +924,7 @@ function ServerTools({
               </span>
             </p>
           ) : (
-            <p className="mr-auto text-xs text-muted-foreground tabular-nums">
+            <p className="mr-auto text-sm text-muted-foreground tabular-nums">
               {chosen.size} {chosen.size === 1 ? "tool" : "tools"} attached
             </p>
           )}

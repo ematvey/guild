@@ -522,7 +522,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
           </aside>
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div className="flex items-center gap-1">
-              <span className="truncate font-mono text-xs text-muted-foreground">{currentPath}</span>
+              <span className="truncate font-mono text-sm text-muted-foreground">{currentPath}</span>
               <span className="flex-1" />
               {markdown &&
                 (
@@ -561,7 +561,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
             )}
             {markdown && pane === "preview" ? (
               <div
-                className={`min-h-64 flex-1 overflow-y-auto rounded-md border border-border p-3 text-sm ${MD_CLASS}`}
+                className={`min-h-64 flex-1 overflow-y-auto rounded-md border border-border p-3 text-base ${MD_CLASS}`}
               >
                 {currentContent.trim() === "" ? (
                   <p className="text-muted-foreground">Nothing to preview yet.</p>
@@ -631,7 +631,7 @@ function FileDiff({ change }: { change: ReviewChange }) {
           {statusLabel}
         </Badge>
       </div>
-      <div className="max-h-72 overflow-y-auto py-1 font-mono text-xs leading-relaxed" data-scrollable>
+      <div className="max-h-72 overflow-y-auto py-1 font-mono text-sm leading-relaxed" data-scrollable>
         {shown.map((line, i) => (
           <div key={i} className={`whitespace-pre-wrap px-3 ${diffLineClass(line.type)}`}>
             {line.type === "add" ? "+ " : line.type === "del" ? "- " : "  "}

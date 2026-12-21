@@ -76,7 +76,7 @@ function roleClass(role: string | undefined): string {
 
 export function MessagesView({ messages, className }: { messages: Message[]; className?: string }) {
   if (messages.length === 0) {
-    return <p className="text-2xs text-muted-foreground">No messages in this payload.</p>;
+    return <p className="text-sm text-muted-foreground">No messages in this payload.</p>;
   }
   return (
     <div className={className}>
@@ -90,7 +90,7 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
             key={`${role}-${index}`}
             className={`border-l-2 py-2 pl-3 ${roleClass(role)} ${index > 0 ? "border-t border-t-border/40" : ""}`}
           >
-            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
               <span className="shrink-0 font-medium uppercase tracking-wide">{role}</span>
               {message.tool_call_id !== undefined && (
                 <span className="min-w-0 max-w-full truncate font-mono text-muted-foreground">
@@ -103,28 +103,28 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
             </div>
             {isSystem && text !== null ? (
               <details className="mt-1">
-                <summary className="cursor-pointer select-none text-2xs text-muted-foreground hover:text-foreground">
+                <summary className="cursor-pointer select-none text-sm text-muted-foreground hover:text-foreground">
                   Show prompt
                 </summary>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-2xs leading-5 text-foreground">
+                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-sm leading-snug text-foreground">
                   {text}
                 </pre>
               </details>
             ) : text !== null ? (
               role === "assistant" ? (
-                <div className={`mt-1 text-sm text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
+                <div className={`mt-1 text-base text-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
                   <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
                     {text}
                   </Markdown>
                 </div>
               ) : (
-                <pre className="mt-1 whitespace-pre-wrap break-words font-sans text-sm text-foreground">{text}</pre>
+                <pre className="mt-1 whitespace-pre-wrap break-words font-sans text-base text-foreground">{text}</pre>
               )
             ) : Array.isArray(content) ? (
               <div className="mt-1 space-y-1.5">
                 {content.map((part, partIndex) =>
                   typeof part.text === "string" ? (
-                    <p key={partIndex} className="whitespace-pre-wrap break-words text-sm text-foreground">
+                    <p key={partIndex} className="whitespace-pre-wrap break-words text-base text-foreground">
                       {part.text}
                     </p>
                   ) : (
@@ -137,7 +137,7 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
               <div className="mt-2 space-y-1.5">
                 {message.tool_calls.map((call, callIndex) => (
                   <div key={call.id ?? callIndex} className="rounded-md border border-border bg-background/60 p-2">
-                    <p className="font-mono text-2xs text-foreground">{call.name}</p>
+                    <p className="font-mono text-sm text-foreground">{call.name}</p>
                     <JsonView value={JSON.stringify(call.arguments)} maxHeight="max-h-40" className="mt-1" />
                   </div>
                 ))}
@@ -145,10 +145,10 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
             )}
             {message.reasoning !== undefined && message.reasoning !== "" && (
               <details className="mt-2">
-                <summary className="cursor-pointer select-none text-2xs text-muted-foreground hover:text-foreground">
+                <summary className="cursor-pointer select-none text-sm text-muted-foreground hover:text-foreground">
                   Reasoning
                 </summary>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-2xs leading-5 text-muted-foreground">
+                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-2 font-mono text-sm leading-snug text-muted-foreground">
                   {message.reasoning}
                 </pre>
               </details>

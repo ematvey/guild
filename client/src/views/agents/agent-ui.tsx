@@ -190,5 +190,5 @@ export function Section({
 
 /** Monospace path/name text that never widens the page. */
 export function Mono({ children }: { children: ReactNode }) {
-  return <span className="break-all font-mono text-xs">{children}</span>;
+  return <span className="break-all font-mono text-sm">{children}</span>;
 }

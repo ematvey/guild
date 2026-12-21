@@ -161,7 +161,7 @@ export function MessageStamp({ ts, copyText }: { ts?: string; copyText?: string 
   }, [copied]);
   if (!text && !canCopy) return null;
   return (
-    <div className="flex h-7 items-center gap-2 pt-3 text-base leading-none text-muted-foreground">
+    <div className="flex h-7 items-center gap-2 pt-3 text-sm leading-none text-muted-foreground">
       {canCopy && (
         <button
           type="button"

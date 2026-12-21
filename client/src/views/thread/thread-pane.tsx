@@ -54,7 +54,7 @@ const TextBlock = memo(function TextBlock({
    *  prose so transitioning to historical produces 0px reflow. */
   intermediate?: boolean;
   /** True when folded inside an expanded `WorkedForBlock` run: compact
-   *  13px commentary with vertical breathing room between tool frames. */
+   *  commentary with vertical breathing room between tool frames. */
   inWorkRun?: boolean;
   /** Show the timestamp and copy button. False on the still-running turn's
    *  last message until the turn settles and confirms it as final. */
@@ -74,7 +74,7 @@ const TextBlock = memo(function TextBlock({
       <div
         className={
           inWorkRun
-            ? `max-w-none space-y-2 text-sm leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
+            ? `max-w-none space-y-2 text-base leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
             : `max-w-none space-y-3 text-base leading-[1.75] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
         }
       >
@@ -101,14 +101,14 @@ const TextBlock = memo(function TextBlock({
           <button
             type="button"
             onClick={() => onOpenOrigin?.(origin.chat_id)}
-            className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">Opened by the agent run</span>
             <span className="max-w-56 truncate text-foreground">{origin.title}</span>
           </button>
         )}
-        {b.interrupted && showInterrupted && <div className="text-xs text-muted-foreground">stopped</div>}
+        {b.interrupted && showInterrupted && <div className="text-sm text-muted-foreground">stopped</div>}
       </div>
       {showStamp && !intermediate ? <MessageStamp ts={b.ts} copyText={b.text} /> : null}
     </div>
@@ -315,7 +315,7 @@ export function ThreadPane({
         // A failed turn reads as a quiet line, not an alarm card: the text
         // is a plain sentence, and the turn is over.
         return (
-          <div key={e.b.key} className="w-fit text-xs text-muted-foreground">
+          <div key={e.b.key} className="w-fit text-sm text-muted-foreground">
             {e.b.text}
           </div>
         );
@@ -400,7 +400,7 @@ export function ThreadPane({
         >
           <div
             ref={scroll.setContentEl}
-            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-base text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
+            className={`${CHAT_COLUMN_CLASS} flex flex-col gap-6 px-4 pt-6 text-sm text-[var(--chat-foreground)] [&_strong]:text-foreground [&_b]:text-foreground`}
             style={{ paddingBottom: scroll.composerH + 8 }}
           >
             {originLink && originAsThreadLink && (
@@ -408,7 +408,7 @@ export function ThreadPane({
                 <button
                   type="button"
                   onClick={() => onOpenChat(originLink.chat_id)}
-                  className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
                   <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">Latest routine run</span>

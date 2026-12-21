@@ -11,6 +11,8 @@ export const workTextSizes = [
   { id: "md", label: "Medium" },
   { id: "lg", label: "Large" },
   { id: "xl", label: "Extra large" },
+  { id: "xxl", label: "2XL" },
+  { id: "xxxl", label: "3XL" },
 ] as const;
 export type WorkTextSize = (typeof workTextSizes)[number]["id"];
 type WorkAppearance = {

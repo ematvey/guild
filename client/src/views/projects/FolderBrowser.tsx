@@ -136,7 +136,7 @@ export function FolderBrowser({
         className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
         title="Type a path (~ = home), Enter to jump in"
       />
-      <div className="flex items-center gap-0.5 overflow-x-auto text-xs">
+      <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
             {i > 0 && <ChevronRight className="size-3 text-muted-foreground/50" />}
@@ -204,7 +204,7 @@ export function FolderBrowser({
       </div>
       <div className="flex items-center justify-between gap-2">
         <span
-          className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+          className="min-w-0 flex-1 truncate font-mono text-sm text-muted-foreground"
           title={canonical(state.cwd ?? "/")}
         >
           {state.cwd}

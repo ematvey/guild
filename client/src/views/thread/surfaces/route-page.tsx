@@ -11,7 +11,7 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
   return (
     <header
       {...titleBarDragDeep}
-      className={`flex items-center gap-2 border-b border-border px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-base ${TRAFFIC_LIGHTS_INSET}`}
+      className={`flex items-center gap-2 border-b border-border px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-sm ${TRAFFIC_LIGHTS_INSET}`}
     >
       <Button
         variant="ghost"
@@ -38,10 +38,7 @@ export function RoutePage({
   children: ReactNode;
 }) {
   return (
-    <section
-      aria-label={title}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-base"
-    >
+    <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-sm">
       {onOpenDrawer && <MobileNavBar onOpenDrawer={onOpenDrawer} />}
       {children}
     </section>

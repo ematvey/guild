@@ -160,7 +160,7 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
           </section>
 
           {os === "mac" && (
-            <div className="space-y-3 rounded-lg border border-primary/50 bg-primary/10 p-3 text-base text-foreground ring-1 ring-primary/20">
+            <div className="space-y-3 rounded-lg border border-primary/50 bg-primary/10 p-3 text-sm text-foreground ring-1 ring-primary/20">
               <h2 className="flex items-center gap-1.5 font-semibold text-primary">
                 <Download className="size-4" /> First install on macOS
               </h2>
@@ -188,7 +188,7 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
                 </li>
               </ol>
               <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-background px-2 py-1 font-mono text-base">
+                <code className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-background px-2 py-1 font-mono text-sm">
                   xattr -dr com.apple.quarantine /Applications/Guild.app
                 </code>
                 <Button

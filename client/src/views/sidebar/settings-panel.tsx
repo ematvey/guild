@@ -28,7 +28,7 @@ function BackToAppButton({ onBackToApp, onClose }: { onBackToApp: () => void; on
       <Button
         variant="ghost"
         size="sm"
-        className="h-8 min-w-0 flex-1 justify-start px-2 text-base font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
+        className="h-8 min-w-0 flex-1 justify-start px-2 text-sm font-normal text-muted-foreground hover:text-sidebar-foreground pointer-coarse:h-10"
         onClick={onBackToApp}
       >
         <ArrowLeft aria-hidden="true" />
@@ -69,7 +69,7 @@ export function SettingsPanel({
             size="sm"
             onClick={() => onSelectSection(section.id)}
             aria-current={activeSection === section.id ? "page" : undefined}
-            className="guild-sidebar-current h-8 w-full justify-start px-2 text-base font-normal pointer-coarse:h-10"
+            className="guild-sidebar-current h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
           >
             {section.icon}
             <span className="truncate">{section.label}</span>
@@ -176,7 +176,7 @@ export function OrgSettingsPanel({
                 size="sm"
                 onClick={() => onNavigate(item.destination)}
                 aria-current={item.active ? "page" : undefined}
-                className="guild-sidebar-current h-8 w-full justify-start px-2 text-base font-normal pointer-coarse:h-10"
+                className="guild-sidebar-current h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
               >
                 {item.icon}
                 <span className="truncate">{item.label}</span>

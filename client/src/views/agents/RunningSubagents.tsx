@@ -89,7 +89,7 @@ function Row({
   const text = label(node);
   return (
     <>
-      <div className="flex items-stretch text-xs">
+      <div className="flex items-stretch text-sm">
         {guides.map((draw, i) => (
           <Guide key={i} draw={draw} />
         ))}
@@ -100,7 +100,7 @@ function Row({
         <button
           type="button"
           onClick={() => onOpen(node.chat_id)}
-          className="min-w-0 flex-1 truncate rounded py-0.5 text-left text-xs text-foreground/80 hover:text-foreground"
+          className="min-w-0 flex-1 truncate rounded py-0.5 text-left text-sm text-foreground/80 hover:text-foreground"
           title={`Open ${text}`}
         >
           {text}

@@ -57,18 +57,18 @@ function Snippet({ label, code }: { label: string; code: string }) {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium text-muted-foreground">{label}</p>
+        <p className="text-sm font-medium text-muted-foreground">{label}</p>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 px-2 text-xs"
+          className="h-6 px-2 text-sm"
           onClick={() => void copyText(code)}
         >
           <Copy className="size-3" /> Copy
         </Button>
       </div>
-      <pre className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-xs leading-relaxed">
+      <pre className="overflow-x-auto rounded-lg border border-border bg-muted p-3 text-sm leading-relaxed">
         <code>{code}</code>
       </pre>
     </div>
@@ -308,13 +308,13 @@ codex --model "${exampleModel}"`,
         ) : keys === null ? (
           <SkeletonRows rows={2} />
         ) : keys.length === 0 ? (
-          <p className="rounded-lg border border-border bg-card p-3 text-base text-muted-foreground">
+          <p className="rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground">
             No API keys yet. Create one to grant an external client LLM Gateway access under your account.
           </p>
         ) : (
           <div className="divide-y divide-border border-y border-border">
             {keys.map((k) => (
-              <div key={k.id} className="flex items-center justify-between gap-2 py-2.5 text-base">
+              <div key={k.id} className="flex items-center justify-between gap-2 py-2.5 text-sm">
                 <div className="flex min-w-0 items-center gap-2">
                   <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
                   <div className="min-w-0">
@@ -352,12 +352,12 @@ codex --model "${exampleModel}"`,
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-muted-foreground">OpenAI-compatible Base URL</dt>
             <dd className="flex items-center gap-2">
-              <code className="rounded bg-muted px-2 py-0.5 text-xs">{gatewayBase}</code>
+              <code className="rounded bg-muted px-2 py-0.5 text-sm">{gatewayBase}</code>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 px-2 text-sm"
                 aria-label="Copy gateway Base URL"
                 onClick={() => void copyText(gatewayBase, "Base URL copied")}
               >
@@ -368,12 +368,12 @@ codex --model "${exampleModel}"`,
           <div className="flex flex-wrap items-center justify-between gap-2 py-2">
             <dt className="text-muted-foreground">Anthropic / Claude Code Base URL</dt>
             <dd className="flex items-center gap-2">
-              <code className="rounded bg-muted px-2 py-0.5 text-xs">{anthropicBase}</code>
+              <code className="rounded bg-muted px-2 py-0.5 text-sm">{anthropicBase}</code>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-6 px-2 text-xs"
+                className="h-6 px-2 text-sm"
                 aria-label="Copy Anthropic Base URL"
                 onClick={() => void copyText(anthropicBase, "Anthropic Base URL copied")}
               >
@@ -396,7 +396,7 @@ codex --model "${exampleModel}"`,
       <section className="space-y-3 rounded-lg border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-semibold">Available models</h2>
-          <span className="text-xs text-muted-foreground">Click a model ID to copy</span>
+          <span className="text-sm text-muted-foreground">Click a model ID to copy</span>
         </div>
         {modelsRes.error && modelsRes.data === null ? (
           <p role="alert" className="text-sm text-destructive">
@@ -420,13 +420,13 @@ codex --model "${exampleModel}"`,
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-7 gap-1.5 px-2 font-mono text-xs"
+                      className="h-7 gap-1.5 px-2 font-mono text-sm"
                       onClick={() => void copyText(rt.model, `Copied ${rt.model}`)}
                     >
                       <span>{rt.model}</span>
                       <Copy className="size-3 text-muted-foreground" />
                     </Button>
-                    {showAlias && <span className="text-xs text-muted-foreground">{rt.alias}</span>}
+                    {showAlias && <span className="text-sm text-muted-foreground">{rt.alias}</span>}
                   </div>
                   <div className="flex items-center gap-1.5">
                     {ctxLabel && <Badge variant="outline">{ctxLabel}</Badge>}

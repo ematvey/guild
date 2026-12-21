@@ -311,7 +311,7 @@ export function SkillsPanel({
   const catalogFilters = (
     <>
       <Select value={filterKind} onValueChange={(v) => setFilterKind(v as SkillFilterKind)}>
-        <SelectTrigger aria-label="Filter skills" className="h-8 w-40 text-xs">
+        <SelectTrigger aria-label="Filter skills" className="h-8 w-40 text-sm">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -323,7 +323,7 @@ export function SkillsPanel({
         </SelectContent>
       </Select>
       <Select value={sortKey} onValueChange={(v) => setSortKey(v as SkillSortKey)}>
-        <SelectTrigger aria-label="Sort skills" className="h-8 w-40 text-xs">
+        <SelectTrigger aria-label="Sort skills" className="h-8 w-40 text-sm">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

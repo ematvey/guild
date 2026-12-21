@@ -258,7 +258,7 @@ export function WebLogin({
               <img src="/brand/guild-icon-dark.svg" className="hidden size-6 dark:block" alt="" />
             </span>
           )}
-          <CardTitle className="text-xl">{title}</CardTitle>
+          <CardTitle className="text-lg">{title}</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-2.5">
           {error && (
@@ -301,7 +301,7 @@ export function WebLogin({
                   </span>
                   {multipleProviders && (
                     <span
-                      className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide ${
+                      className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-sm font-medium uppercase tracking-wide ${
                         isPrimary
                           ? "bg-primary-foreground/15 text-primary-foreground"
                           : "bg-muted text-muted-foreground"

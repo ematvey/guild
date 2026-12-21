@@ -146,7 +146,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
     return (
       <div
         role="alert"
-        className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+        className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
       >
         <AlertCircle className="size-4 shrink-0" />
         <span>{dirError}</span>
@@ -165,7 +165,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-foreground">Interactive Access Tester</h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Simulate exactly which connection wins and which tools are allowed for any member or identity provider
               team.
             </p>
@@ -182,7 +182,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md bg-muted p-0.5 text-xs">
+          <div className="inline-flex rounded-md bg-muted p-0.5 text-sm">
             <button
               type="button"
               onClick={() => {
@@ -219,14 +219,14 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
               value={subjectQuery}
               onChange={(e) => setSubjectQuery(e.target.value)}
               placeholder={mode === "user" ? "Filter users by name, email, role…" : "Filter teams…"}
-              className="h-8 pl-8 text-xs"
+              className="h-8 pl-8 text-sm"
             />
           </div>
 
           {mode === "user" ? (
             <div className="min-w-[220px] flex-1 sm:max-w-sm">
               <Select value={activeUserId} onValueChange={setSelectedUserId} disabled={filteredUsers.length === 0}>
-                <SelectTrigger className="h-8 text-xs [&>span]:flex [&>span]:min-w-0 [&>span]:items-center">
+                <SelectTrigger className="h-8 text-sm [&>span]:flex [&>span]:min-w-0 [&>span]:items-center">
                   <SelectValue placeholder={filteredUsers.length === 0 ? "No matching users" : "Select a user"}>
                     {activeUser && (
                       <UserIdentity
@@ -251,7 +251,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           ) : (
             <div className="min-w-[220px] flex-1 sm:max-w-sm">
               <Select value={activeTeamName} onValueChange={setSelectedTeam} disabled={filteredTeams.length === 0}>
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 text-sm">
                   <SelectValue placeholder={filteredTeams.length === 0 ? "No matching teams" : "Select a team"} />
                 </SelectTrigger>
                 <SelectContent>
@@ -280,7 +280,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
       ) : (
         <>
           {/* Subject context card */}
-          <div className="grid gap-4 rounded-lg border border-border bg-card p-4 text-xs sm:grid-cols-2">
+          <div className="grid gap-4 rounded-lg border border-border bg-card p-4 text-sm sm:grid-cols-2">
             <div className="space-y-2">
               <div className="font-medium text-muted-foreground">
                 {result.subject_type === "user" ? "Member identity" : "Guild team"}
@@ -357,12 +357,12 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           <div className="space-y-2">
             <h3 className="text-sm font-semibold text-foreground">Connection resolution (priority order)</h3>
             {(result.connections ?? []).length === 0 ? (
-              <p className="rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+              <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 No Personal or Shared connections configured on this integration yet.
               </p>
             ) : (
               <div className="overflow-x-auto rounded-lg border border-border bg-card">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-left text-sm">
                   <thead className="border-b border-border bg-muted/40 text-muted-foreground">
                     <tr>
                       <th className="px-3 py-2 font-medium">Priority</th>
@@ -459,7 +459,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 Effective tools ({allowedCount}/{totalTools} allowed)
               </h3>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-md bg-muted p-0.5 text-xs">
+                <div className="inline-flex rounded-md bg-muted p-0.5 text-sm">
                   {(["all", "allowed", "blocked"] as const).map((st) => (
                     <button
                       key={st}
@@ -479,22 +479,22 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                   value={toolFilter}
                   onChange={(e) => setToolFilter(e.target.value)}
                   placeholder="Filter tools…"
-                  className="h-7 w-44 text-xs"
+                  className="h-7 w-44 text-sm"
                 />
               </div>
             </div>
 
             {totalTools === 0 ? (
-              <p className="rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+              <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 No tools discovered yet. Probe the integration first to evaluate tool-level access.
               </p>
             ) : filteredTools.length === 0 ? (
-              <p className="rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground">
+              <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 No tools match the current filter.
               </p>
             ) : (
               <div className="overflow-x-auto rounded-lg border border-border bg-card">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-left text-sm">
                   <thead className="border-b border-border bg-muted/40 text-muted-foreground">
                     <tr>
                       <th className="px-3 py-2 font-medium">Tool</th>

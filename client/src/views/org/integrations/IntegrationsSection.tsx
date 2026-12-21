@@ -107,7 +107,7 @@ function BrandMark({ iconUrl, label, size = "size-8" }: { iconUrl?: string; labe
   const initial = (label || "?").slice(0, 1).toUpperCase();
   return (
     <span
-      className={`flex ${size} shrink-0 items-center justify-center rounded-md border border-border bg-background text-xs font-semibold text-muted-foreground`}
+      className={`flex ${size} shrink-0 items-center justify-center rounded-md border border-border bg-background text-sm font-semibold text-muted-foreground`}
     >
       {initial}
     </span>
@@ -178,7 +178,7 @@ function ListRow({
         <BrandMark iconUrl={iconUrl} label={title} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-foreground">{title}</span>
-          <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5 truncate text-sm text-muted-foreground">
             {dot}
             <span className="truncate">{line}</span>
           </span>
@@ -221,7 +221,7 @@ function EnableSwitch({ row, onChanged }: { row: IntegrationRow; onChanged: () =
       onClick={() => void toggle()}
       className="flex items-center gap-2 rounded-md px-2 py-1 text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
     >
-      <span className="text-xs text-muted-foreground">{busy ? "Saving…" : row.enabled ? "On" : "Off"}</span>
+      <span className="text-sm text-muted-foreground">{busy ? "Saving…" : row.enabled ? "On" : "Off"}</span>
       <span
         className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
           row.enabled ? "bg-foreground" : "bg-muted-foreground/30"
@@ -324,7 +324,7 @@ export function IntegrationsSection({
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 space-y-2 border-b border-border p-3">
         <div className="flex items-center gap-1.5">
-          <div className="grid flex-1 grid-cols-2 rounded-md bg-muted p-0.5 text-xs">
+          <div className="grid flex-1 grid-cols-2 rounded-md bg-muted p-0.5 text-sm">
             <button
               type="button"
               onClick={() => onDetailChange(integrations?.[0] ? `${integrations[0].name}/overview` : null)}
@@ -368,7 +368,7 @@ export function IntegrationsSection({
             placeholder={
               listMode === "catalog" ? `Search ${catalog?.length ?? ""} integrations…`.trim() : "Filter installed…"
             }
-            className="h-8 pl-8 text-xs"
+            className="h-8 pl-8 text-sm"
           />
         </div>
       </div>
@@ -381,7 +381,7 @@ export function IntegrationsSection({
         ) : listMode === "installed" ? (
           <>
             {filteredInstalled.length === 0 ? (
-              <div className="px-2.5 py-6 text-center text-xs text-muted-foreground">
+              <div className="px-2.5 py-6 text-center text-sm text-muted-foreground">
                 {integrations?.length ? "No matching integrations." : "No integrations installed yet."}
               </div>
             ) : (
@@ -401,14 +401,14 @@ export function IntegrationsSection({
             )}
 
             <div className="mt-4 border-t border-border pt-3">
-              <p className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">Governance</p>
+              <p className="px-2.5 pb-1 text-sm font-medium text-muted-foreground">Governance</p>
               <ul className="space-y-0.5">
                 <li>
                   <button
                     type="button"
                     onClick={() => onDetailChange("access")}
                     aria-current={parsed.kind === "access-matrix" ? "page" : undefined}
-                    className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
+                    className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm font-medium transition-colors ${
                       parsed.kind === "access-matrix"
                         ? "bg-sidebar-accent text-foreground"
                         : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
@@ -423,7 +423,7 @@ export function IntegrationsSection({
                     type="button"
                     onClick={() => onDetailChange("audit")}
                     aria-current={parsed.kind === "audit" ? "page" : undefined}
-                    className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition-colors ${
+                    className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm font-medium transition-colors ${
                       parsed.kind === "audit"
                         ? "bg-sidebar-accent text-foreground"
                         : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
@@ -440,7 +440,7 @@ export function IntegrationsSection({
           <div className="space-y-3">
             {groupedCatalog.map(([catName, entries]) => (
               <div key={catName}>
-                <p className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">{catName}</p>
+                <p className="px-2.5 pb-1 text-sm font-medium text-muted-foreground">{catName}</p>
                 <ul className="space-y-0.5">
                   {entries.map((entry) => (
                     <ListRow
@@ -456,7 +456,7 @@ export function IntegrationsSection({
               </div>
             ))}
             {groupedCatalog.length === 0 && (
-              <div className="px-2.5 py-6 text-center text-xs text-muted-foreground">No matching catalog entries.</div>
+              <div className="px-2.5 py-6 text-center text-sm text-muted-foreground">No matching catalog entries.</div>
             )}
           </div>
         )}
@@ -575,7 +575,7 @@ export function IntegrationsSection({
           <Button
             variant="ghost"
             size="sm"
-            className="h-8 gap-1.5 px-2 text-xs text-muted-foreground"
+            className="h-8 gap-1.5 px-2 text-sm text-muted-foreground"
             onClick={() => onDetailChange(parsed.kind === "catalog" ? "catalog" : null)}
           >
             <ArrowLeft className="size-3.5" /> Back to list
@@ -664,10 +664,10 @@ function InstalledDetail({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{row.label || row.name}</h1>
-              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">{row.name}</code>
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">{row.name}</code>
               <CapabilityBadge label={getAuthCapabilityLabel(row)} />
             </div>
-            <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <p className="mt-0.5 flex items-center gap-1.5 text-sm text-muted-foreground">
               <StatusDot row={row} />
               <span>{statusSummary(row)}</span>
             </p>
@@ -796,7 +796,7 @@ function OverviewTab({
       {row.last_probe_status === "error" && row.last_probe_error && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+          className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
         >
           <AlertCircle className="mt-0.5 size-4 shrink-0" />
           <div>
@@ -808,7 +808,7 @@ function OverviewTab({
 
       {/* Status summary cards */}
       <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-border bg-card p-3.5 text-xs">
+        <div className="rounded-lg border border-border bg-card p-3.5 text-sm">
           <dt className="text-muted-foreground">Status</dt>
           <dd className="mt-1.5 flex items-center gap-1.5 font-medium text-foreground">
             <StatusDot row={row} />
@@ -821,7 +821,7 @@ function OverviewTab({
           )}
         </div>
 
-        <div className="rounded-lg border border-border bg-card p-3.5 text-xs">
+        <div className="rounded-lg border border-border bg-card p-3.5 text-sm">
           <dt className="text-muted-foreground">Active connectors</dt>
           <dd className="mt-1.5 font-medium text-foreground">{connectorsSummary(row)}</dd>
           {reqTeams.length > 0 && (
@@ -829,7 +829,7 @@ function OverviewTab({
           )}
         </div>
 
-        <div className="rounded-lg border border-border bg-card p-3.5 text-xs">
+        <div className="rounded-lg border border-border bg-card p-3.5 text-sm">
           <dt className="text-muted-foreground">Tools</dt>
           <dd className="mt-1.5 font-medium text-foreground">
             {toolsCount > 0 ? `${toolsCount} discovered` : "Needs probe"}
@@ -839,7 +839,7 @@ function OverviewTab({
           </dd>
         </div>
 
-        <div className="rounded-lg border border-border bg-card p-3.5 text-xs">
+        <div className="rounded-lg border border-border bg-card p-3.5 text-sm">
           <dt className="text-muted-foreground">Default URL</dt>
           <dd className="mt-1.5 break-all font-mono text-[11px] text-foreground">{row.url}</dd>
         </div>
@@ -850,7 +850,7 @@ function OverviewTab({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-foreground">Connection priority order</h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Guild Gateway evaluates connectors from top to bottom for each tool call and picks the first qualified
               connection.
             </p>
@@ -861,7 +861,7 @@ function OverviewTab({
         </div>
 
         {priorityItems.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-5 text-center text-xs text-muted-foreground">
+          <div className="rounded-lg border border-dashed border-border bg-muted/20 px-4 py-5 text-center text-sm text-muted-foreground">
             {isMemberAuthAllowed(row)
               ? "No connections configured yet. Open the Connections tab to add a shared connection or enable Member Auth."
               : "No connections configured yet. Open the Connections tab to add a shared connection."}
@@ -869,7 +869,7 @@ function OverviewTab({
         ) : (
           <ol className="divide-y divide-border rounded-lg border border-border bg-card">
             {priorityItems.map((item, idx) => (
-              <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+              <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-sm">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <Badge variant="outline" className="font-mono text-[11px]">
                     #{idx + 1}
@@ -914,7 +914,7 @@ function OverviewTab({
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {shared.length > 1 && (
           <Select value={probeTarget} onValueChange={setProbeTarget}>
-            <SelectTrigger className="h-8 w-48 text-xs" aria-label="Shared connection to probe">
+            <SelectTrigger className="h-8 w-48 text-sm" aria-label="Shared connection to probe">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1016,7 +1016,7 @@ function ToolsTab({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
         <span>Only enabled read-class tools (not marked always-ask) may be used in Guild Apps.</span>
         <Button size="sm" onClick={() => void save()} disabled={saving}>
           {saving ? "Saving…" : "Save tool curation"}
@@ -1029,7 +1029,7 @@ function ToolsTab({
           const effClass = cur.class ?? tl.class;
           const alwaysAsk = Boolean(cur.always_ask);
           return (
-            <li key={tl.name} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+            <li key={tl.name} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-sm">
               <div className="min-w-0 flex-1">
                 <div className="font-mono font-medium text-foreground [overflow-wrap:anywhere]">{tl.name}</div>
                 {tl.description && (
@@ -1048,7 +1048,7 @@ function ToolsTab({
                   <span>Enabled</span>
                 </label>
                 <Select value={effClass} onValueChange={(v) => patchTool(tl.name, { class: v as ToolClass })}>
-                  <SelectTrigger className="h-7 w-24 text-xs">
+                  <SelectTrigger className="h-7 w-24 text-sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1112,7 +1112,7 @@ function CatalogLanding({
               <h1 className="text-lg font-semibold tracking-tight text-foreground">{entry.name}</h1>
               <CapabilityBadge label={capabilityLabel} />
             </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            <p className="mt-0.5 text-sm text-muted-foreground">
               {entry.category} · {capabilityLabel}
             </p>
           </div>
@@ -1124,7 +1124,7 @@ function CatalogLanding({
 
       <p className="text-sm text-muted-foreground">{stripMarkdown(entry.short_description)}</p>
 
-      <dl className="grid gap-4 rounded-lg border border-border bg-card p-4 text-xs sm:grid-cols-2">
+      <dl className="grid gap-4 rounded-lg border border-border bg-card p-4 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-muted-foreground">Default endpoint</dt>
           <dd className="mt-1 break-all font-mono text-foreground">{entry.fixed_url || "Custom / self-hosted URL"}</dd>
@@ -1140,7 +1140,7 @@ function CatalogLanding({
           <h2 className="text-sm font-semibold text-foreground">Representative tools</h2>
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {entry.tool_preview.map((t) => (
-              <li key={t.name} className="min-w-0 px-3.5 py-2 text-xs">
+              <li key={t.name} className="min-w-0 px-3.5 py-2 text-sm">
                 <div className="font-mono font-medium text-foreground [overflow-wrap:anywhere]">{t.name}</div>
                 {t.description && (
                   <p className="mt-0.5 text-muted-foreground [overflow-wrap:anywhere]">
@@ -1300,7 +1300,7 @@ function CreateIntegrationForm({
               </h1>
               {seed && <CapabilityBadge label={getAuthCapabilityLabel(seed)} />}
             </div>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Credentials are encrypted inside guild-gateway and never exposed to guild-server.
             </p>
           </div>
@@ -1327,7 +1327,7 @@ function CreateIntegrationForm({
 
       {/* Member Auth section */}
       {!memberAuthAllowed ? (
-        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-4 py-3 text-xs text-muted-foreground">
+        <div className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
           <Info className="mt-0.5 size-4 shrink-0" />
           <span>Organization shared integration only — personal member accounts are not supported.</span>
         </div>
@@ -1355,7 +1355,7 @@ function CreateIntegrationForm({
                     type="button"
                     aria-pressed={maMethod === opt.id}
                     onClick={() => setMaMethod(opt.id)}
-                    className={`rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                    className={`rounded-md border px-3 py-2 text-left text-sm font-medium transition-colors ${
                       maMethod === opt.id
                         ? "border-foreground bg-accent/60 text-foreground"
                         : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -1367,7 +1367,7 @@ function CreateIntegrationForm({
               </div>
 
               {maMethod === "oauth_dcr" && (
-                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
                   <Info className="mt-0.5 size-3.5 shrink-0" />
                   <span>{MEMBER_AUTH_GUIDANCE.oauth_dcr}</span>
                 </div>
@@ -1375,11 +1375,11 @@ function CreateIntegrationForm({
 
               {maMethod === "oauth_static" && (
                 <div className="space-y-3 rounded-md border border-border bg-background/60 p-3">
-                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
                     <Info className="mt-0.5 size-3.5 shrink-0" />
                     <span>{MEMBER_AUTH_GUIDANCE.oauth_static}</span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                     <span>Callback URL:</span>
                     <CopyableCode value={callbackUrl} label="OAuth callback URL" />
                   </div>
@@ -1399,7 +1399,7 @@ function CreateIntegrationForm({
               )}
 
               {maMethod === "personal_token" && (
-                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
+                <div className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
                   <Info className="mt-0.5 size-3.5 shrink-0" />
                   <span>{MEMBER_AUTH_GUIDANCE.personal_token}</span>
                 </div>
@@ -1442,14 +1442,14 @@ function CreateIntegrationForm({
 
               {teams.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="text-xs font-medium text-muted-foreground">
+                  <div className="text-sm font-medium text-muted-foreground">
                     Required for team onboarding (optional)
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {teams.map((t) => (
                       <label
                         key={t.id}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 text-xs"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 text-sm"
                       >
                         <input
                           type="checkbox"
@@ -1515,7 +1515,7 @@ function CreateIntegrationForm({
               <AllowedTeamsEditor value={sharedTeamsText} onChange={setSharedTeamsText} teams={teams} />
             )}
 
-            <label className="flex items-center gap-2 text-xs text-foreground">
+            <label className="flex items-center gap-2 text-sm text-foreground">
               <input
                 type="checkbox"
                 checked={sharedAutonomous}
@@ -1589,7 +1589,7 @@ function AccessMatrixView() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-foreground">Member access matrix</h1>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Effective tools reachable per Member from Guild team memberships and personal connection status.
           </p>
         </div>
@@ -1627,20 +1627,20 @@ function AccessMatrixView() {
                 {m.missing_required.length > 0 ? (
                   <Badge variant="destructive">Missing required: {m.missing_required.join(", ")}</Badge>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 text-sm text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="size-3.5" /> Ready
                   </span>
                 )}
               </div>
 
               {m.tools.length === 0 ? (
-                <p className="text-xs text-muted-foreground">No tools reachable.</p>
+                <p className="text-sm text-muted-foreground">No tools reachable.</p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {m.tools.map((tl) => (
                     <span
                       key={`${tl.integration}:${tl.tool}`}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-xs"
+                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-sm"
                     >
                       <code className="font-mono text-foreground">
                         {tl.integration}/{tl.tool}
@@ -1684,7 +1684,7 @@ function AuditLogView({ slug }: { slug: string }) {
   }
   return (
     <div className="overflow-x-auto rounded-lg border border-border bg-card">
-      <table className="w-full text-left text-xs">
+      <table className="w-full text-left text-sm">
         <thead className="border-b border-border bg-muted/40 text-muted-foreground">
           <tr>
             <th className="px-3 py-2 font-medium">Time</th>

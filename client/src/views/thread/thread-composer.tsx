@@ -115,7 +115,7 @@ function ApprovalModeMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">
+        <DropdownMenuLabel className="text-sm text-muted-foreground">
           How should tool actions be approved?
         </DropdownMenuLabel>
         {(Object.keys(APPROVAL_MODES) as (keyof typeof APPROVAL_MODES)[]).map((m) => {
@@ -127,7 +127,7 @@ function ApprovalModeMenu({
                 <Icon className={`mt-0.5 size-4 shrink-0 ${entry.iconCls ?? "text-muted-foreground"}`} />
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-medium">{entry.label}</div>
-                  <div className="text-xs text-muted-foreground">{entry.hint}</div>
+                  <div className="text-sm text-muted-foreground">{entry.hint}</div>
                 </div>
                 {approvalMode === m && <Check className="mt-1 size-3.5 shrink-0" />}
               </div>
@@ -336,7 +336,7 @@ export function ThreadComposer({
           </div>
         </div>
       ) : (
-        <div className={`${COMPOSER_SURFACE} p-2 text-base`}>
+        <div className={`${COMPOSER_SURFACE} p-2 text-sm`}>
           <input
             ref={fileInput}
             type="file"
@@ -358,9 +358,9 @@ export function ThreadComposer({
                       {chipPreview}
                     </span>
                     {b.attachments && b.attachments.length > 0 && (
-                      <span className="shrink-0 text-xs text-muted-foreground">+{b.attachments.length}</span>
+                      <span className="shrink-0 text-sm text-muted-foreground">+{b.attachments.length}</span>
                     )}
-                    <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="shrink-0 text-sm text-muted-foreground">
                       {b.queuedKind === "child_result"
                         ? "Subagent result"
                         : b.queuedKind === "turn"
@@ -373,7 +373,7 @@ export function ThreadComposer({
                       <button
                         type="button"
                         disabled={stoppingAndSendingMessage === b.eventId}
-                        className="shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                        className="shrink-0 rounded px-2 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                         onClick={() => void stopAndSendChip(b)}
                         title="Stop the active turn and send this message next"
                       >
@@ -425,7 +425,7 @@ export function ThreadComposer({
                     </button>
                   </div>
                   {command.error && (
-                    <div className="truncate text-xs text-muted-foreground/80" title={command.error}>
+                    <div className="truncate text-sm text-muted-foreground/80" title={command.error}>
                       {command.error}
                     </div>
                   )}
@@ -463,7 +463,7 @@ export function ThreadComposer({
                   }`}
                 >
                   <span className="text-sm font-medium">/{sk.name}</span>
-                  <span className="line-clamp-1 text-xs text-muted-foreground">
+                  <span className="line-clamp-1 text-sm text-muted-foreground">
                     {sk.builtin
                       ? stripMarkdown(sk.description)
                       : `${stripMarkdown(sk.description) || "Installed org skill"} — the skill's instructions are attached when you send`}
@@ -537,7 +537,7 @@ export function ThreadComposer({
             // frozen with the sent text until navigation.
             readOnly={holdingFirstSend || navigating}
             aria-label="Message"
-            className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 text-foreground shadow-none"
+            className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 text-base text-foreground shadow-none"
           />
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
@@ -565,7 +565,7 @@ export function ThreadComposer({
                   size="sm"
                   variant="secondary"
                   disabled={steering}
-                  className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs pointer-coarse:h-10"
+                  className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-sm pointer-coarse:h-10"
                   title="Inject guidance into the active turn without stopping it"
                   onClick={() => void handleSteer()}
                 >

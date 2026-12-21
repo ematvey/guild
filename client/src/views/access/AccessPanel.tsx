@@ -58,11 +58,11 @@ function EntryRow({
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium leading-tight">{entry.subject_label}</div>
         {emailSubtitle !== null && (
-          <div className="mt-0.5 truncate text-xs leading-tight text-muted-foreground">{emailSubtitle}</div>
+          <div className="mt-0.5 truncate text-sm leading-tight text-muted-foreground">{emailSubtitle}</div>
         )}
       </div>
       {entry.subject_kind === "org" ? (
-        <span className="text-xs text-muted-foreground">can read</span>
+        <span className="text-sm text-muted-foreground">can read</span>
       ) : (
         <Select value={entry.level} onValueChange={(value) => onLevel(value as AccessLevel)} disabled={disabled}>
           <SelectTrigger className="h-8 w-32 shrink-0">
@@ -193,9 +193,9 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
   return (
     <div className="space-y-2.5">
       {entries === null ? (
-        <p className="text-xs text-muted-foreground">Loading…</p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       ) : entries.length === 0 ? (
-        <p className="rounded-md border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
+        <p className="rounded-md border border-dashed border-border px-3 py-3 text-sm text-muted-foreground">
           Only you can open this {KIND_NOUN[kind]}.
         </p>
       ) : (
@@ -266,7 +266,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
         </div>
       )}
       {error !== null && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
