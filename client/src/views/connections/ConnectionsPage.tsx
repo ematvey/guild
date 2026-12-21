@@ -243,7 +243,7 @@ function ConnectionRow({
       : null;
 
   const trailingMetaParts = [
-    conn.ceiling,
+    conn.ceiling || "No ceiling",
     conn.account_label ? conn.account_label : null,
     personalCapable && conn.required && conn.required_teams?.length ? `for ${conn.required_teams.join(", ")}` : null,
   ].filter(Boolean);
@@ -443,7 +443,7 @@ function ConnectionDetailsDialog({
                 </div>
                 <div>
                   <dt className="text-muted-foreground">Access level</dt>
-                  <dd className="font-medium text-foreground capitalize">{active.ceiling}</dd>
+                  <dd className="font-medium text-foreground capitalize">{active.ceiling || "No ceiling"}</dd>
                 </div>
                 {!isPersonalCapable(active) && (active.connection_label || active.connection_name) && (
                   <div className="col-span-2">

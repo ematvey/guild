@@ -58,7 +58,12 @@ import {
   type MemberAuthMethod,
   type OrgTeamRow,
   type ToolCeiling,
+  type ToolClass,
   type ToolCuration,
+  ceilingDisplayLabel,
+  ceilingFromSelectValue,
+  ceilingToSelectValue,
+  CEILING_NONE,
 } from "./gateway-api";
 
 type InstalledTab = "overview" | "connections" | "access" | "tools" | "audit";
@@ -890,7 +895,7 @@ function OverviewTab({
 
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="secondary" className="text-[11px]">
-                    {item.ceiling}
+                    {ceilingDisplayLabel(item.ceiling)}
                   </Badge>
                   <span className="font-mono text-[11px] text-muted-foreground">{item.audienceSummary}</span>
                   {item.allowAutonomous && (
@@ -1042,7 +1047,7 @@ function ToolsTab({
                   />
                   <span>Enabled</span>
                 </label>
-                <Select value={effClass} onValueChange={(v) => patchTool(tl.name, { class: v as ToolCeiling })}>
+                <Select value={effClass} onValueChange={(v) => patchTool(tl.name, { class: v as ToolClass })}>
                   <SelectTrigger className="h-7 w-24 text-xs">
                     <SelectValue />
                   </SelectTrigger>
@@ -1182,7 +1187,7 @@ function CreateIntegrationForm({
   // Member Auth state
   const [enableMemberAuth, setEnableMemberAuth] = useState<boolean>(isPersonalDefault);
   const [maMethod, setMaMethod] = useState<MemberAuthMethod>(initialMaMethod);
-  const [maCeiling, setMaCeiling] = useState<ToolCeiling>("write");
+  const [maCeiling, setMaCeiling] = useState<ToolCeiling>("");
   const [maAudienceMode, setMaAudienceMode] = useState<AudienceMode>("org");
   const [maTeamsText, setMaTeamsText] = useState("");
   const [maRequiredTeams, setMaRequiredTeams] = useState<string[]>([]);
@@ -1191,7 +1196,7 @@ function CreateIntegrationForm({
 
   // Initial shared connection state
   const [addShared, setAddShared] = useState<boolean>(!memberAuthAllowed || !isPersonalDefault);
-  const [sharedCeiling, setSharedCeiling] = useState<ToolCeiling>("read");
+  const [sharedCeiling, setSharedCeiling] = useState<ToolCeiling>("");
   const [sharedAudience, setSharedAudience] = useState<AudienceMode>("teams");
   const [sharedTeamsText, setSharedTeamsText] = useState("");
   const [sharedAutonomous, setSharedAutonomous] = useState(false);
@@ -1402,11 +1407,15 @@ function CreateIntegrationForm({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Member ceiling">
-                  <Select value={maCeiling} onValueChange={(v) => setMaCeiling(v as ToolCeiling)}>
+                  <Select
+                    value={ceilingToSelectValue(maCeiling)}
+                    onValueChange={(v) => setMaCeiling(ceilingFromSelectValue(v))}
+                  >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value={CEILING_NONE}>No ceiling</SelectItem>
                       <SelectItem value="read">Read only</SelectItem>
                       <SelectItem value="write">Read &amp; write</SelectItem>
                       <SelectItem value="admin">Admin (all tools)</SelectItem>
@@ -1473,11 +1482,15 @@ function CreateIntegrationForm({
           <div className="space-y-4 border-t border-border pt-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Shared tool ceiling">
-                <Select value={sharedCeiling} onValueChange={(v) => setSharedCeiling(v as ToolCeiling)}>
+                <Select
+                  value={ceilingToSelectValue(sharedCeiling)}
+                  onValueChange={(v) => setSharedCeiling(ceilingFromSelectValue(v))}
+                >
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value={CEILING_NONE}>No ceiling</SelectItem>
                     <SelectItem value="read">Read only</SelectItem>
                     <SelectItem value="write">Read &amp; write</SelectItem>
                     <SelectItem value="admin">Admin (all tools)</SelectItem>
