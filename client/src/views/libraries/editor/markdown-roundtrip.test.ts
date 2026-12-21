@@ -1,6 +1,7 @@
 import { MarkdownManager } from "@tiptap/markdown";
 import { describe, expect, it } from "vitest";
 import { formatGuildAssetUrl, GUILD_ASSET_PREFIX, parseGuildAssetUrl } from "./library-asset-url";
+import { ensureMarkdownTitleHeading, extractTitleFromMarkdown } from "./markdown-title";
 import { createLibraryMarkdownExtensions } from "./RichMarkdownEditor";
 
 const LIB_ID = "11111111-1111-1111-1111-111111111111";
@@ -110,5 +111,20 @@ describe("TipTap v3 @tiptap/markdown round-trip", () => {
     const out = manager.serialize(doc);
 
     expect(out.trim()).toBe(`![System diagram](${assetUri})`);
+  });
+});
+
+describe("inline Markdown canvas title helpers", () => {
+  it("prepends an H1 heading when missing without duplicating existing H1s", () => {
+    expect(ensureMarkdownTitleHeading("", "Untitled")).toBe("# \n\n");
+    expect(ensureMarkdownTitleHeading("Body paragraph", "Design Spec")).toBe("# Design Spec\n\nBody paragraph");
+    expect(ensureMarkdownTitleHeading("# Existing Title\n\nBody", "Design Spec")).toBe("# Existing Title\n\nBody");
+  });
+
+  it("extracts title from the first H1 heading and ignores code fences", () => {
+    expect(extractTitleFromMarkdown("# Architecture Overview\n\nDetails", "Fallback")).toBe("Architecture Overview");
+    expect(extractTitleFromMarkdown("```md\n# Not a title\n```\n\n# Real Title\n", "Fallback")).toBe("Real Title");
+    expect(extractTitleFromMarkdown("# [Spec](guild-doc://123) **v2**\n", "Fallback")).toBe("Spec v2");
+    expect(extractTitleFromMarkdown("# \n\n", "Untitled")).toBe("Untitled");
   });
 });

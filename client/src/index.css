@@ -253,7 +253,30 @@ html[data-work-ui] body .work-page-title,
 }
 
 /* Rich Markdown editor (.guild-tiptap) — calm Notion/Linear Docs typography
-   built exclusively on Guild's theme scale and semantic palette variables. */
+   built exclusively on Guild's theme scale and semantic palette variables.
+   Qualified with html[data-work-ui] body to beat Work's base text-size rule. */
+html[data-work-ui] body .guild-inline-title,
+.guild-inline-title {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  font-size: var(--text-2xl);
+  line-height: var(--text-2xl--line-height);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+}
+
+html[data-work-ui] body .guild-inline-title:focus,
+html[data-work-ui] body .guild-inline-title:focus-visible,
+.guild-inline-title:focus,
+.guild-inline-title:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+
 .guild-tiptap {
   color: var(--foreground);
   font-size: var(--text-base);
@@ -274,26 +297,41 @@ html[data-work-ui] body .work-page-title,
   margin-block: 0.65rem;
 }
 
+/* Let descendants inside scaled headings, code blocks, and tables inherit their
+   block's font-size instead of falling back to Work's body :where(*) rule. */
+html[data-work-ui] body .guild-tiptap :where(h1, h2, h3, pre, table) :where(*) {
+  font-size: inherit;
+}
+
+html[data-work-ui] body .guild-tiptap h1,
 .guild-tiptap h1 {
   margin-top: 1.75rem;
   margin-bottom: 0.75rem;
   font-size: var(--text-2xl);
   line-height: var(--text-2xl--line-height);
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   color: var(--foreground);
 }
 
+html[data-work-ui] body .guild-tiptap > h1:first-child,
+.guild-tiptap > h1:first-child {
+  margin-top: 0;
+  margin-bottom: 1rem;
+}
+
+html[data-work-ui] body .guild-tiptap h2,
 .guild-tiptap h2 {
   margin-top: 1.5rem;
   margin-bottom: 0.6rem;
   font-size: var(--text-xl);
   line-height: var(--text-xl--line-height);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--foreground);
 }
 
+html[data-work-ui] body .guild-tiptap h3,
 .guild-tiptap h3 {
   margin-top: 1.25rem;
   margin-bottom: 0.45rem;
@@ -303,6 +341,9 @@ html[data-work-ui] body .work-page-title,
   color: var(--foreground);
 }
 
+html[data-work-ui] body .guild-tiptap h4,
+html[data-work-ui] body .guild-tiptap h5,
+html[data-work-ui] body .guild-tiptap h6,
 .guild-tiptap h4,
 .guild-tiptap h5,
 .guild-tiptap h6 {
@@ -447,6 +488,7 @@ html[data-work-ui] body .work-page-title,
 }
 
 /* Fenced code blocks & Lowlight syntax tokens (palette-aware light/dark) */
+html[data-work-ui] body .guild-tiptap pre,
 .guild-tiptap pre {
   margin-block: 1rem;
   overflow-x: auto;
@@ -459,11 +501,12 @@ html[data-work-ui] body .work-page-title,
   line-height: 1.6;
 }
 
+html[data-work-ui] body .guild-tiptap pre code,
 .guild-tiptap pre code {
   background: transparent;
   padding: 0;
   border-radius: 0;
-  font-size: inherit;
+  font-size: var(--text-sm);
   color: var(--foreground);
 }
 
@@ -517,13 +560,19 @@ html[data-work-ui] body .work-page-title,
   overflow-x: auto;
 }
 
+html[data-work-ui] body .guild-tiptap table,
+html[data-work-ui] body .guild-tiptap th,
+html[data-work-ui] body .guild-tiptap td,
+.guild-tiptap table {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+
 .guild-tiptap table {
   width: 100%;
   border-collapse: collapse;
   table-layout: auto;
   overflow-wrap: break-word;
-  font-size: var(--text-sm);
-  line-height: var(--text-sm--line-height);
 }
 
 .guild-tiptap th,
@@ -555,12 +604,12 @@ html[data-work-ui] body .work-page-title,
   background: color-mix(in srgb, var(--primary) 12%, transparent);
 }
 
-/* Placeholder */
-.guild-tiptap p.is-editor-empty:first-child::before {
+/* Placeholder (empty H1 title and initial empty paragraph) */
+.guild-tiptap .is-empty::before {
   content: attr(data-placeholder);
   float: left;
   height: 0;
   pointer-events: none;
   color: var(--muted-foreground);
-  opacity: 0.65;
+  opacity: 0.55;
 }

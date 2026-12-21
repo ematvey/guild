@@ -29,6 +29,7 @@ import { findSlashTrigger, SlashCommandMenu, type SlashTriggerMatch } from "./Sl
 import { findWikiLinkTrigger, type WikiDocItem, WikiLinkMenu, type WikiLinkTriggerMatch } from "./WikiLinkMenu";
 
 export type { WikiDocItem };
+export { ensureMarkdownTitleHeading, extractTitleFromMarkdown } from "./markdown-title";
 
 export interface TocHeading {
   id: string;
@@ -88,7 +89,17 @@ export function createLibraryMarkdownExtensions(placeholder?: string): AnyExtens
       multicolor: false,
     }),
     Placeholder.configure({
-      placeholder: placeholder ?? "Type '/' for commands, '[[' to link a document…",
+      showOnlyWhenEditable: true,
+      showOnlyCurrent: false,
+      placeholder: ({ node, pos }) => {
+        if (node.type.name === "heading" && Number(node.attrs.level) === 1 && pos === 0) {
+          return "Untitled";
+        }
+        if (node.type.name === "paragraph" && pos <= 4) {
+          return placeholder ?? "Start writing, type '/' for commands, or '[[' to link a page…";
+        }
+        return "";
+      },
     }),
     LibraryImageExtension,
     Markdown.configure({
@@ -116,6 +127,10 @@ function extractHeadingsFromDoc(doc: ProseMirrorNode): TocHeading[] {
   doc.descendants((node, pos) => {
     if (node.type.name === "heading") {
       const level = Number(node.attrs.level ?? 1);
+      // Skip the top-level document title H1 at pos === 0 from the floating TOC.
+      if (level === 1 && pos === 0) {
+        return false;
+      }
       if (level >= 1 && level <= 3) {
         const text = node.textContent.trim();
         if (text) {
@@ -140,6 +155,7 @@ function extractHeadingsFromMarkdown(markdown: string): TocHeading[] {
   let inFence = false;
   let offset = 0;
 
+  let skippedFirstH1 = false;
   for (const line of markdown.split("\n")) {
     if (/^\s*(?:```|~~~)/.test(line)) {
       inFence = !inFence;
@@ -147,6 +163,11 @@ function extractHeadingsFromMarkdown(markdown: string): TocHeading[] {
       const m = /^(#{1,3})\s+(.+?)\s*#*$/.exec(line);
       if (m) {
         const level = m[1].length;
+        if (level === 1 && !skippedFirstH1 && headings.length === 0) {
+          skippedFirstH1 = true;
+          offset += line.length + 1;
+          continue;
+        }
         const text = m[2].trim();
         if (text) {
           const base = slugifyHeading(text);

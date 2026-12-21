@@ -89,6 +89,7 @@ import { relativeTime } from "../../lib/relative-time";
 import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { AccessIcon } from "./access-pill";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
+import { ensureMarkdownTitleHeading, extractTitleFromMarkdown } from "./editor/markdown-title";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
 import { classifyDocument, isDelimitedFile, isIndexingStatus, normalizedExt, statusLabel } from "./file-helpers";
 import { librariesRoutePath, type LibrariesRoute } from "./libraries-route";
@@ -389,15 +390,16 @@ export function DocumentViewer({
   }, []);
 
   const hydrateEditorBuffer = useCallback(
-    (title: string, content: string, updatedAt: string | undefined, forceBump = false) => {
+    (title: string, content: string, updatedAt: string | undefined, isMarkdownDoc: boolean, forceBump = false) => {
       clearAutosaveTimer();
+      const seeded = isMarkdownDoc ? ensureMarkdownTitleHeading(content, title) : content;
       setTitleDraft(title);
       titleDraftRef.current = title;
-      contentDraftRef.current = content;
+      contentDraftRef.current = seeded;
       lastSavedTitleRef.current = title;
-      lastSavedContentRef.current = content;
+      lastSavedContentRef.current = seeded;
       lastKnownUpdatedAtRef.current = updatedAt;
-      setMarkdownSeed(content);
+      setMarkdownSeed(seeded);
       setSaveState("idle");
       if (forceBump) {
         setEditorResetKey((k) => k + 1);
@@ -413,6 +415,11 @@ export function DocumentViewer({
         setDetail(res);
         setError(null);
 
+        const isMd = classifyDocument(res.document) === "markdown";
+        const seeded = isMd
+          ? ensureMarkdownTitleHeading(res.markdown_content, res.document.title)
+          : res.markdown_content;
+
         const hasLocalEdits =
           saveInFlightRef.current ||
           saveStateRef.current === "unsaved" ||
@@ -423,7 +430,7 @@ export function DocumentViewer({
 
         if (opts?.forceHydrate || !hasLocalEdits) {
           if (opts?.forceHydrate) {
-            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, true);
+            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, isMd, true);
           } else {
             lastKnownUpdatedAtRef.current = res.document.updated_at;
             if (res.document.title !== lastSavedTitleRef.current) {
@@ -431,10 +438,10 @@ export function DocumentViewer({
               titleDraftRef.current = res.document.title;
               lastSavedTitleRef.current = res.document.title;
             }
-            if (res.markdown_content !== lastSavedContentRef.current) {
-              contentDraftRef.current = res.markdown_content;
-              lastSavedContentRef.current = res.markdown_content;
-              setMarkdownSeed(res.markdown_content);
+            if (seeded !== lastSavedContentRef.current) {
+              contentDraftRef.current = seeded;
+              lastSavedContentRef.current = seeded;
+              setMarkdownSeed(seeded);
             }
           }
         }
@@ -712,26 +719,71 @@ export function DocumentViewer({
   const handleEditorChange = useCallback(
     (nextMarkdown: string) => {
       contentDraftRef.current = nextMarkdown;
-      if (nextMarkdown === lastSavedContentRef.current && titleDraftRef.current.trim() === lastSavedTitleRef.current) {
+      const derivedTitle = extractTitleFromMarkdown(nextMarkdown, doc?.title ?? "Untitled");
+      setTitleDraft(derivedTitle);
+      titleDraftRef.current = derivedTitle;
+      if (nextMarkdown === lastSavedContentRef.current && derivedTitle === lastSavedTitleRef.current) {
         return;
       }
       scheduleAutosave();
     },
-    [scheduleAutosave],
+    [doc?.title, scheduleAutosave],
   );
 
   const handleEditorSaveImmediate = useCallback(
     (currentMarkdown: string) => {
       contentDraftRef.current = currentMarkdown;
-      void performSave({ content: currentMarkdown, coalesce: true, showToast: true });
+      const derivedTitle = extractTitleFromMarkdown(currentMarkdown, doc?.title ?? "Untitled");
+      setTitleDraft(derivedTitle);
+      titleDraftRef.current = derivedTitle;
+      void performSave({ content: currentMarkdown, title: derivedTitle, coalesce: true, showToast: true });
     },
-    [performSave],
+    [doc?.title, performSave],
   );
 
-  const handleTitleChange = (next: string) => {
+  const saveOpaqueTitle = useCallback(
+    async (rawNext?: string) => {
+      if (!doc || !detail?.can_edit || isHistoricalVersion || kind === "markdown") return;
+      const nextTitle = (rawNext ?? titleDraftRef.current).trim();
+      if (!nextTitle) {
+        setTitleDraft(doc.title);
+        titleDraftRef.current = doc.title;
+        return;
+      }
+      if (nextTitle === lastSavedTitleRef.current) {
+        setSaveState("saved");
+        return;
+      }
+      clearAutosaveTimer();
+      setSaveState("saving");
+      try {
+        const updatedDoc = await updateLibraryDocument(libraryId, doc.id, { title: nextTitle });
+        lastSavedTitleRef.current = updatedDoc.title;
+        lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
+        setTitleDraft(updatedDoc.title);
+        titleDraftRef.current = updatedDoc.title;
+        setDetail((prev) => (prev ? { ...prev, document: updatedDoc } : prev));
+        setSaveState("saved");
+        onUpdated?.();
+      } catch (err: unknown) {
+        setSaveState("error");
+        toast.error("Could not rename document", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [doc, detail?.can_edit, isHistoricalVersion, kind, clearAutosaveTimer, libraryId, onUpdated],
+  );
+
+  const handleOpaqueTitleChange = (next: string) => {
     setTitleDraft(next);
     titleDraftRef.current = next;
-    scheduleAutosave();
+    if (!doc || !detail?.can_edit || isHistoricalVersion) return;
+    setSaveState("unsaved");
+    clearAutosaveTimer();
+    autosaveTimerRef.current = setTimeout(() => {
+      void saveOpaqueTitle(next);
+    }, AUTOSAVE_DEBOUNCE_MS);
   };
 
   const handleSaveCheckpoint = async (note: string) => {
@@ -959,7 +1011,7 @@ export function DocumentViewer({
             <button
               type="button"
               onClick={() => onNavigate({ libraryId })}
-              className="max-w-36 truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+              className="max-w-44 truncate rounded px-1 py-0.5 font-medium text-foreground/85 transition-colors hover:bg-accent hover:text-foreground"
             >
               {libraryName || detail.library_name}
             </button>
@@ -969,24 +1021,19 @@ export function DocumentViewer({
                 <button
                   type="button"
                   onClick={() => onNavigate({ libraryId, folderId: folder.id })}
-                  className="max-w-32 truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                  className="max-w-36 truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
                 >
                   {folder.name}
                 </button>
               </span>
             ))}
-            <ChevronRight className="size-3 shrink-0 opacity-60" />
-            <span className="truncate font-medium text-foreground">{titleDraft || doc.title}</span>
           </nav>
-
-          {/* Compact mobile title */}
-          <span className="truncate text-sm font-medium text-foreground md:hidden">{titleDraft || doc.title}</span>
         </div>
 
         {/* Right: Quiet Autosave + Share + RAG Pill + Overflow Menu */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Quiet Autosave Indicator (Markdown) */}
-          {isEditableMarkdown && (
+          {/* Quiet Autosave Indicator */}
+          {(isEditableMarkdown || (detail.can_edit && !isHistoricalVersion && saveState !== "idle")) && (
             <div className="flex items-center">
               {saveState === "conflict" ? (
                 <Button
@@ -1007,7 +1054,7 @@ export function DocumentViewer({
               ) : saveState === "unsaved" ? (
                 <button
                   type="button"
-                  onClick={() => void performSave({ coalesce: true })}
+                  onClick={() => void (isEditableMarkdown ? performSave({ coalesce: true }) : saveOpaqueTitle())}
                   className="rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   Unsaved
@@ -1017,7 +1064,7 @@ export function DocumentViewer({
               ) : saveState === "error" ? (
                 <button
                   type="button"
-                  onClick={() => void performSave({ coalesce: true })}
+                  onClick={() => void (isEditableMarkdown ? performSave({ coalesce: true }) : saveOpaqueTitle())}
                   className="rounded px-1.5 py-0.5 text-xs text-destructive hover:bg-destructive/10"
                 >
                   Retry save
@@ -1190,43 +1237,20 @@ export function DocumentViewer({
             <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
               {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
 
-              {/* Notion-style Inline Borderless Title */}
-              <div className="mb-6 space-y-1.5">
-                {isEditableMarkdown ? (
-                  <input
-                    type="text"
-                    aria-label="Document title"
-                    value={titleDraft}
-                    maxLength={240}
-                    placeholder="Untitled"
-                    onChange={(e) => handleTitleChange(e.target.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                        e.preventDefault();
-                        void performSave({ coalesce: true, showToast: true });
-                      }
-                    }}
-                    className="w-full bg-transparent text-2xl font-semibold tracking-tight text-foreground outline-none placeholder:text-muted-foreground/40"
-                  />
-                ) : (
-                  <h1 className="text-2xl font-semibold tracking-tight text-foreground">{doc.title}</h1>
-                )}
+              {rawSourceMode && (
+                <div className="mb-4 flex items-center gap-2 text-xs text-muted-foreground">
+                  <span>Editing raw Markdown source</span>
+                  <button
+                    type="button"
+                    onClick={() => setRawSourceMode(false)}
+                    className="font-medium text-foreground underline underline-offset-2"
+                  >
+                    Switch to rich editor
+                  </button>
+                </div>
+              )}
 
-                {rawSourceMode && (
-                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span>Editing raw Markdown source</span>
-                    <button
-                      type="button"
-                      onClick={() => setRawSourceMode(false)}
-                      className="font-medium text-foreground underline underline-offset-2"
-                    >
-                      Switch to rich editor
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Lazy-loaded TipTap Rich Markdown Editor */}
+              {/* Lazy-loaded TipTap Rich Markdown Editor — H1 inside the canvas IS the page title */}
               <Suspense
                 fallback={
                   <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
@@ -1239,7 +1263,9 @@ export function DocumentViewer({
                   key={`${doc.id}-${versionParam ?? "latest"}-${editorResetKey}`}
                   libraryId={libraryId}
                   docId={doc.id}
-                  initialMarkdown={isHistoricalVersion ? displayMarkdown : markdownSeed}
+                  initialMarkdown={
+                    isHistoricalVersion ? ensureMarkdownTitleHeading(displayMarkdown, doc.title) : markdownSeed
+                  }
                   editable={isEditableMarkdown}
                   rawSourceMode={rawSourceMode}
                   libraryDocs={libraryDocs}
@@ -1280,6 +1306,29 @@ export function DocumentViewer({
         </div>
       ) : kind === "pdf" ? (
         <div className="flex min-h-0 flex-1 flex-col">
+          {/* Inline borderless canvas title for opaque PDF */}
+          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
+            {detail.can_edit && !isHistoricalVersion ? (
+              <input
+                type="text"
+                aria-label="Document title"
+                value={titleDraft}
+                maxLength={240}
+                placeholder="Untitled"
+                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
+                onBlur={() => void saveOpaqueTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
+              />
+            ) : (
+              <h1 className="guild-inline-title truncate">{doc.title}</h1>
+            )}
+          </div>
           {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
           {activeHighlightChunk && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
@@ -1312,22 +1361,70 @@ export function DocumentViewer({
           )}
         </div>
       ) : kind === "tabular" ? (
-        <SheetTableViewer
-          filename={activeVersion?.filename ?? doc.filename}
-          sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
-          versionNum={activeVersion?.version_num ?? doc.current_version_num}
-          isDelimited={isDelimitedFile(doc)}
-          delimiter={normalizedExt(doc) === "tsv" ? "\t" : ","}
-          rawText={rawText}
-          extractedMarkdown={displayMarkdown}
-          isIndexing={isIndexingStatus(doc.status)}
-          canEdit={detail.can_edit}
-          replacing={replacing}
-          onDownload={() => void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)}
-          onReplace={() => replaceInputRef.current?.click()}
-        />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
+            {detail.can_edit && !isHistoricalVersion ? (
+              <input
+                type="text"
+                aria-label="Document title"
+                value={titleDraft}
+                maxLength={240}
+                placeholder="Untitled"
+                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
+                onBlur={() => void saveOpaqueTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
+              />
+            ) : (
+              <h1 className="guild-inline-title truncate">{doc.title}</h1>
+            )}
+          </div>
+          <SheetTableViewer
+            filename={activeVersion?.filename ?? doc.filename}
+            sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
+            versionNum={activeVersion?.version_num ?? doc.current_version_num}
+            isDelimited={isDelimitedFile(doc)}
+            delimiter={normalizedExt(doc) === "tsv" ? "\t" : ","}
+            rawText={rawText}
+            extractedMarkdown={displayMarkdown}
+            isIndexing={isIndexingStatus(doc.status)}
+            canEdit={detail.can_edit}
+            replacing={replacing}
+            onDownload={() =>
+              void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+            }
+            onReplace={() => replaceInputRef.current?.click()}
+          />
+        </div>
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
+            {detail.can_edit && !isHistoricalVersion ? (
+              <input
+                type="text"
+                aria-label="Document title"
+                value={titleDraft}
+                maxLength={240}
+                placeholder="Untitled"
+                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
+                onBlur={() => void saveOpaqueTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
+              />
+            ) : (
+              <h1 className="guild-inline-title truncate">{doc.title}</h1>
+            )}
+          </div>
           {/* Discreet Original Strip + Zoom */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
             <span className="truncate text-xs text-muted-foreground">
@@ -1413,6 +1510,26 @@ export function DocumentViewer({
       ) : kind === "code" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
           <div className="mx-auto min-w-0 max-w-4xl space-y-4">
+            {detail.can_edit && !isHistoricalVersion ? (
+              <input
+                type="text"
+                aria-label="Document title"
+                value={titleDraft}
+                maxLength={240}
+                placeholder="Untitled"
+                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
+                onBlur={() => void saveOpaqueTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
+              />
+            ) : (
+              <h1 className="guild-inline-title">{doc.title}</h1>
+            )}
             {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
             <div className="overflow-hidden rounded-xl border border-border bg-card">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
@@ -1459,6 +1576,26 @@ export function DocumentViewer({
         /* Office Documents (Word, PowerPoint, RTF, ODT) */
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
           <div className="mx-auto min-w-0 max-w-3xl space-y-6">
+            {detail.can_edit && !isHistoricalVersion ? (
+              <input
+                type="text"
+                aria-label="Document title"
+                value={titleDraft}
+                maxLength={240}
+                placeholder="Untitled"
+                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
+                onBlur={() => void saveOpaqueTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
+              />
+            ) : (
+              <h1 className="guild-inline-title">{doc.title}</h1>
+            )}
             {/* Discreet Original File Strip */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
               <span className="min-w-0 truncate">
