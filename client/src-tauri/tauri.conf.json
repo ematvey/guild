@@ -19,7 +19,6 @@
         "dragDropEnabled": false,
         "zoomHotkeysEnabled": false,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 12, "y": 20 },
         "hiddenTitle": true
       }
     ],

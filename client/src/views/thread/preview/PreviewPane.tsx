@@ -269,7 +269,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           header keeps its whole drag region and only this 4 px edge resizes
           the pane. */}
       <div
-        className="absolute bottom-0 left-0 top-[44px] z-10 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-ring"
+        className="absolute bottom-0 left-0 top-11 z-10 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-ring"
         title="Drag to resize · double-click to reset"
         onMouseDown={startDrag}
         onDoubleClick={resetWidth}

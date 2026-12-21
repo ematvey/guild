@@ -15,7 +15,7 @@ import { TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
 
 const BUTTON =
-  "flex h-full w-[46px] items-center justify-center text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground";
+  "flex h-full w-[calc(46px*var(--ui-scale))] items-center justify-center text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground";
 /** One resize edge: a thin strip that hands the drag to the window. */
 function Edge({ direction, className }: { direction: ResizeDirection; className: string }) {
   return (

@@ -509,7 +509,7 @@ export const ChatPanel = memo(function ChatPanel({
     <>
       <div
         {...titleBarDrag}
-        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-[44px]" : ""}`}
+        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-11" : ""}`}
         onDragOver={(e) => {
           if (![...e.dataTransfer.types].includes("Files")) return;
           e.preventDefault();

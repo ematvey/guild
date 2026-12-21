@@ -249,8 +249,8 @@ html:hover .work-sidebar-scroll,
 
    Layout spacing, radii, content column width and dialog width scale follow
    the same --ui-scale value, so controls, gaps and containers grow or shrink
-   with the text. The chrome row beside native window controls resets these
-   tokens in titlebar.ts and stays fixed. */
+   with the text. The desktop shell centers the macOS traffic lights in the
+   scaled top row; the native controls keep their fixed size. */
 :root {
   --spacing: calc(0.25rem * var(--ui-scale));
   --container-xs: calc(20rem * var(--ui-scale));

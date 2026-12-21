@@ -23,11 +23,10 @@ describe("SidebarMenu", () => {
     expect(html).not.toContain('aria-label="Expand sidebar"');
   });
 
-  it("keeps the top row on the fixed Medium layout tokens", () => {
+  it("scales the top row with the rest of the interface", () => {
     const html = renderToStaticMarkup(<WorkSidebarHeader onToggle={() => {}} />);
     expect(html).toContain("h-11");
-    expect(html).toContain("[--spacing:0.25rem]");
-    expect(html).toContain("[--text-sm:14px]");
+    expect(html).not.toContain("[--spacing:0.25rem]");
   });
 
   it("keeps the same desktop header controls in both sidebar states", () => {
