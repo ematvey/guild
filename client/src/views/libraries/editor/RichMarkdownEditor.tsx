@@ -96,8 +96,8 @@ export function createLibraryMarkdownExtensions(
     Placeholder.configure({
       showOnlyWhenEditable: true,
       showOnlyCurrent: false,
-      placeholder: ({ node, pos }) => {
-        if (node.type.name === "paragraph" && pos === 0) {
+      placeholder: ({ editor: ed, node, pos }) => {
+        if (ed.state.doc.childCount === 1 && node.type.name === "paragraph" && pos === 0) {
           return placeholder ?? "Start writing, type '/' for commands, or click '+' to insert tables & images…";
         }
         return "";
