@@ -639,9 +639,8 @@ func TestMachineToolsMCPReadWriteEditExecAndOffline(t *testing.T) {
 			AgentNamespace: "kagent",
 			AgentName:      "guild-assistant",
 		}},
-		Dispatcher:      disp,
-		Policy:          policy,
-		AllowShellTools: true,
+		Dispatcher: disp,
+		Policy:     policy,
 	})
 	mux := http.NewServeMux()
 	mcpHandler.RegisterRoutes(mux)
@@ -1729,10 +1728,9 @@ func TestMCPToolsResolveAdmittedCommandProjectOverChatProject(t *testing.T) {
 		},
 	}
 	mcpHandler := machines.NewMCPHandler(machines.MCPConfig{
-		Pool:            pool,
-		Resolver:        actorResolver,
-		Dispatcher:      disp,
-		AllowShellTools: true,
+		Pool:       pool,
+		Resolver:   actorResolver,
+		Dispatcher: disp,
 	})
 	mux := http.NewServeMux()
 	mcpHandler.RegisterRoutes(mux)

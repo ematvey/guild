@@ -27,7 +27,7 @@ func (h *MCPHandler) RestateToolDefinitions(allow, deny []string) []map[string]a
 	for _, write := range []bool{false, true} {
 		for _, def := range h.filterToolDefinitions(write, allow, deny) {
 			name, _ := def["name"].(string)
-			if name == "project_exec" && (!h.allowShellTools || h.policy == nil) {
+			if name == "project_exec" && h.policy == nil {
 				continue
 			}
 			tools = append(tools, def)

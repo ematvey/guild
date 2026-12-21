@@ -167,6 +167,5 @@ only what the repo cannot tell you.
 - **Restate owns durable hosted execution.** The Guild worker runs hosted
   Turns, provisions Substrate sandbox Actors on demand, and calls Guild
   Gateway directly for model and MCP routing.
-  Paired-Machine shell calls (`project_exec`) require
-  `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static policy in
-  `server/assets/exec_policy_base.rules`, and claim an exact approval.
+  Paired-Machine shell calls (`project_exec`) pass the static policy in
+  `server/assets/exec_policy_base.rules` and claim an exact approval.

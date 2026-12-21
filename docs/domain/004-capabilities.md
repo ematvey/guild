@@ -33,7 +33,7 @@ Hosted Turns bound to a Member's paired-Machine Project access local files and c
 | `project_read` | Reads paged UTF-8 text or exact bytes/binary files (`fs.read_raw_v1`) | Scoped to Project root and installed skill read roots |
 | `project_write` | Writes UTF-8 text or staged binary files (`fs.fetch_v1`) | Requires exact-call approval claim; confined to bound Project |
 | `project_edit` | Applies targeted text edits to a file in the bound Project | Requires exact-call approval claim; confined to bound Project |
-| `project_exec` | Executes a shell command in the Project working directory | Requires `GUILD_ALLOW_SHELL_TOOLS=1`, passes `server/assets/exec_policy_base.rules`, and claims exact-call approval |
+| `project_exec` | Executes a shell command in the Project working directory | Passes `server/assets/exec_policy_base.rules` and claims exact-call approval |
 
 ## Guild Actor Tools (`/api/v1/internal/guild-tools`)
 

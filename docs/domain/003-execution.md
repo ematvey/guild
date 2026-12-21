@@ -72,8 +72,7 @@ Turn is terminal.
 Interactive approvals and questions suspend the workflow on durable
 promises. A waiting Turn holds neither compute nor the `ChatSession` lock.
 Approval mode and exact-call receipts govern tool dispatch. Paired-Machine
-`project_exec` also requires `GUILD_ALLOW_SHELL_TOOLS=1` and passes the
-static exec policy. Unattended runs deny calls that still require a human
+`project_exec` passes the static exec policy. Unattended runs deny calls that still require a human
 decision.
 
 ## Substrate sandboxes
