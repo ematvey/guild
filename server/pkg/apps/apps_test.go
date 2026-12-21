@@ -712,9 +712,15 @@ func TestClassifyMCPTool(t *testing.T) {
 			want:        apps.ClassRead,
 		},
 		{
-			name:        "destructiveHint overrides read verb",
+			name:        "destructiveHint overrides read verb as write",
 			toolName:    "get_balance",
 			annotations: map[string]any{"destructiveHint": true},
+			want:        apps.ClassWrite,
+		},
+		{
+			name:        "guildClass admin overrides destructiveHint",
+			toolName:    "get_balance",
+			annotations: map[string]any{"guildClass": "admin", "destructiveHint": true},
 			want:        apps.ClassAdmin,
 		},
 		{

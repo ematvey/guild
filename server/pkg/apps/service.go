@@ -338,7 +338,7 @@ func ClassifyMCPTool(rawToolName string, annotations map[string]any) ToolClass {
 			return ClassRead
 		}
 		if dest, ok := annotations["destructiveHint"].(bool); ok && dest {
-			return ClassAdmin
+			return ClassWrite
 		}
 	}
 	if hasLeadingReadVerb(rawToolName) {
