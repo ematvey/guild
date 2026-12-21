@@ -16,15 +16,19 @@ import {
   Bot,
   ChevronRight,
   ChevronsRight,
+  Download,
   FilePlus2,
   Folder,
+  FolderInput,
   FolderPlus,
   FolderUp,
   Loader2,
   Pencil,
   Plus,
   Search,
+  Share2,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -48,6 +52,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@guild/ui/components/dialog";
+import {
+  type ContextMenuPoint,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  PointerContextMenu,
+} from "@guild/ui/components/dropdown-menu";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -60,6 +70,7 @@ import {
   deleteLibrary,
   deleteLibraryDocument,
   deleteLibraryFolder,
+  downloadLibraryOriginal,
   getLibrary,
   getLibraryDocumentMarkdown,
   getLibraryPolicy,
@@ -74,6 +85,7 @@ import {
   type LibraryDetail,
   type LibraryDocument,
   type LibraryFolder,
+  type LibrarySummary,
   type SearchHit,
   type SearchResponse,
 } from "../../lib/api/libraries";
@@ -82,11 +94,18 @@ import { relativeTime } from "../../lib/relative-time";
 import { useDebounced } from "../../lib/use-debounced";
 import { AccessIcon, AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { DocumentViewer } from "./DocumentViewer";
-import { fileExtBadgeLabel, isReadmeDocument } from "./file-helpers";
+import { classifyDocument, fileExtBadgeLabel, isReadmeDocument } from "./file-helpers";
 import { LIBRARIES_HOME, type LibrariesFilter, type LibrariesRoute } from "./libraries-route";
 import { applyLibraryList, useLibraries, useLibraryEventVersion } from "./libraries-store";
 import { LibraryShareDialog } from "./LibraryShareDialog";
-import { DocStatusDot, DocTypeIcon, INTERNAL_DOC_DRAG_MIME, LibrarySidebar } from "./LibrarySidebar";
+import {
+  DocStatusDot,
+  DocTypeIcon,
+  INTERNAL_DOC_DRAG_MIME,
+  LibrarySidebar,
+  MoveToFolderDialog,
+  type MoveTarget,
+} from "./LibrarySidebar";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 
 type Navigate = (next: LibrariesRoute, opts?: { replace?: boolean }) => void;
@@ -544,6 +563,11 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
   const { libraries, ready, canCreate } = useLibraries();
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [cardContext, setCardContext] = useState<{ lib: LibrarySummary; point: ContextMenuPoint } | null>(null);
+  const [sharingLib, setSharingLib] = useState<LibrarySummary | null>(null);
+  const [editingLib, setEditingLib] = useState<LibrarySummary | null>(null);
+  const [deletingLib, setDeletingLib] = useState<LibrarySummary | null>(null);
+  const [deletingLibBusy, setDeletingLibBusy] = useState(false);
   const [queryInput, setQueryInput] = useState(route.q ?? "");
   const debouncedQuery = useDebounced(queryInput.trim(), 280);
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
@@ -686,6 +710,39 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
     }
     toast.success("Library created", { description: created.name });
     onNavigate({ libraryId: created.id });
+  };
+
+  const refreshLibraryList = async () => {
+    try {
+      const libs = await listLibraries();
+      applyLibraryList(libs);
+    } catch {
+      // Socket updates will keep list in sync.
+    }
+  };
+
+  const handleEditIndexLibrary = async (values: { name: string; description: string }) => {
+    if (!editingLib) return;
+    await updateLibrary(editingLib.id, { name: values.name, description: values.description });
+    await refreshLibraryList();
+    toast.success("Library updated");
+  };
+
+  const handleDeleteIndexLibrary = async () => {
+    if (!deletingLib) return;
+    setDeletingLibBusy(true);
+    try {
+      await deleteLibrary(deletingLib.id);
+      setDeletingLib(null);
+      await refreshLibraryList();
+      toast.success("Library deleted");
+    } catch (err: unknown) {
+      toast.error("Could not delete library", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingLibBusy(false);
+    }
   };
 
   return (
@@ -913,6 +970,10 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                         key={lib.id}
                         type="button"
                         onClick={() => onNavigate({ libraryId: lib.id })}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setCardContext({ lib, point: { x: e.clientX, y: e.clientY } });
+                        }}
                         className="group flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-left transition-all hover:border-foreground/25 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <div className="min-w-0 space-y-2.5">
@@ -993,7 +1054,87 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
         </div>
       </div>
 
+      <PointerContextMenu point={cardContext?.point ?? null} onClose={() => setCardContext(null)} className="min-w-52">
+        {cardContext && (
+          <>
+            <DropdownMenuItem onSelect={() => onNavigate({ libraryId: cardContext.lib.id })} className="text-sm">
+              <BookOpen className="size-3.5" />
+              Open library
+            </DropdownMenuItem>
+            {(cardContext.lib.can_manage || cardContext.lib.can_edit) && (
+              <DropdownMenuItem onSelect={() => setSharingLib(cardContext.lib)} className="text-sm">
+                <Share2 className="size-3.5" />
+                Share &amp; settings
+              </DropdownMenuItem>
+            )}
+            {cardContext.lib.can_edit && (
+              <DropdownMenuItem onSelect={() => setEditingLib(cardContext.lib)} className="text-sm">
+                <Pencil className="size-3.5" />
+                Rename &amp; description
+              </DropdownMenuItem>
+            )}
+            {cardContext.lib.can_delete && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => setDeletingLib(cardContext.lib)}
+                  className="text-sm text-destructive focus:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete library
+                </DropdownMenuItem>
+              </>
+            )}
+          </>
+        )}
+      </PointerContextMenu>
+
       {canCreate && <LibraryFormDialog open={createOpen} onOpenChange={setCreateOpen} onSubmit={handleCreate} />}
+
+      {sharingLib && (
+        <LibraryShareDialog
+          open
+          onOpenChange={(open) => !open && setSharingLib(null)}
+          libraryId={sharingLib.id}
+          libraryName={sharingLib.name}
+          canManage={sharingLib.can_manage}
+          autoSearch={sharingLib.auto_search ?? true}
+          agentWritable={sharingLib.agent_writable ?? false}
+          accessSummary={resolveAccessSummary(sharingLib)}
+          onSaved={() => void refreshLibraryList()}
+        />
+      )}
+
+      {editingLib && (
+        <LibraryFormDialog
+          open
+          onOpenChange={(open) => !open && setEditingLib(null)}
+          initial={{ name: editingLib.name, description: editingLib.description }}
+          onSubmit={handleEditIndexLibrary}
+        />
+      )}
+
+      <AlertDialog open={deletingLib !== null} onOpenChange={(open) => !open && setDeletingLib(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete library “{deletingLib?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes the library, all folders, documents, version history, and search index.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingLibBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingLibBusy}
+              onClick={() => void handleDeleteIndexLibrary()}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deletingLibBusy && <Loader2 className="size-4 animate-spin" />}
+              Delete library
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -1024,6 +1165,12 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
   const [newFolderParentId, setNewFolderParentId] = useState<string | null | undefined>(undefined);
   const [renamingFolder, setRenamingFolder] = useState<LibraryFolder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<LibraryFolder | null>(null);
+  const [overviewMoveTarget, setOverviewMoveTarget] = useState<MoveTarget | null>(null);
+  const [overviewContext, setOverviewContext] = useState<
+    | { kind: "folder"; folder: LibraryFolder; point: ContextMenuPoint }
+    | { kind: "document"; doc: LibraryDocument; point: ContextMenuPoint }
+    | null
+  >(null);
 
   // Upload & Drag-and-Drop states
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -1819,6 +1966,10 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                                 setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
                                 onNavigate({ libraryId, folderId: folder.id });
                               }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setOverviewContext({ kind: "folder", folder, point: { x: e.clientX, y: e.clientY } });
+                              }}
                               className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
                             >
                               <Folder className="size-4 shrink-0 text-muted-foreground" />
@@ -1841,6 +1992,10 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                               key={doc.id}
                               type="button"
                               onClick={() => onNavigate({ libraryId, docId: doc.id })}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setOverviewContext({ kind: "document", doc, point: { x: e.clientX, y: e.clientY } });
+                              }}
                               className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent/40"
                             >
                               <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -1888,6 +2043,178 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
           </div>
         )}
       </main>
+
+      {/* Folder Overview Right-Click Context Menu */}
+      <PointerContextMenu
+        point={overviewContext?.point ?? null}
+        onClose={() => setOverviewContext(null)}
+        className="w-48"
+      >
+        {overviewContext?.kind === "folder" ? (
+          <>
+            <DropdownMenuItem
+              onSelect={() => {
+                setExpandedFolders((prev) => ({ ...prev, [overviewContext.folder.id]: true }));
+                onNavigate({ libraryId, folderId: overviewContext.folder.id });
+              }}
+              className="text-sm"
+            >
+              <Folder className="size-3.5" />
+              Open folder
+            </DropdownMenuItem>
+            {library.can_edit && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => void handleCreateInstantPage(overviewContext.folder.id)}
+                  className="text-sm"
+                >
+                  <FilePlus2 className="size-3.5" />
+                  New page
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => triggerUploadFiles(overviewContext.folder.id)} className="text-sm">
+                  <Upload className="size-3.5" />
+                  Upload files
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setNewFolderParentId(overviewContext.folder.id)} className="text-sm">
+                  <FolderPlus className="size-3.5" />
+                  New subfolder
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setRenamingFolder(overviewContext.folder)} className="text-sm">
+                  <Pencil className="size-3.5" />
+                  Rename
+                </DropdownMenuItem>
+                {(folders.length > 1 || Boolean(overviewContext.folder.parent_id)) && (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      setOverviewMoveTarget({
+                        kind: "folder",
+                        id: overviewContext.folder.id,
+                        label: overviewContext.folder.name,
+                        currentParentId: overviewContext.folder.parent_id ?? null,
+                      })
+                    }
+                    className="text-sm"
+                  >
+                    <FolderInput className="size-3.5" />
+                    Move to…
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => setDeletingFolder(overviewContext.folder)}
+                  className="text-sm text-destructive focus:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete folder
+                </DropdownMenuItem>
+              </>
+            )}
+          </>
+        ) : overviewContext?.kind === "document" ? (
+          <>
+            <DropdownMenuItem
+              onSelect={() => onNavigate({ libraryId, docId: overviewContext.doc.id })}
+              className="text-sm"
+            >
+              <DocTypeIcon doc={overviewContext.doc} className="size-3.5" />
+              Open
+            </DropdownMenuItem>
+            {classifyDocument(overviewContext.doc) === "markdown" ? (
+              library.can_edit && (
+                <DropdownMenuItem
+                  onSelect={() => onNavigate({ libraryId, docId: overviewContext.doc.id, mode: "edit" })}
+                  className="text-sm"
+                >
+                  <Pencil className="size-3.5" />
+                  Edit
+                </DropdownMenuItem>
+              )
+            ) : (
+              <>
+                <DropdownMenuItem
+                  onSelect={() => void downloadLibraryOriginal(overviewContext.doc.id, overviewContext.doc.filename)}
+                  className="text-sm"
+                >
+                  <Download className="size-3.5" />
+                  Download
+                </DropdownMenuItem>
+                {library.can_edit && (
+                  <DropdownMenuItem onSelect={() => triggerReplaceDocument(overviewContext.doc)} className="text-sm">
+                    <Upload className="size-3.5" />
+                    Replace file
+                  </DropdownMenuItem>
+                )}
+              </>
+            )}
+            {library.can_edit && folders.length > 0 && (
+              <DropdownMenuItem
+                onSelect={() =>
+                  setOverviewMoveTarget({
+                    kind: "document",
+                    id: overviewContext.doc.id,
+                    label: overviewContext.doc.title,
+                    currentParentId: overviewContext.doc.folder_id ?? null,
+                  })
+                }
+                className="text-sm"
+              >
+                <FolderInput className="size-3.5" />
+                Move to…
+              </DropdownMenuItem>
+            )}
+            {library.can_edit && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() => void handleDeleteDocument(overviewContext.doc)}
+                  className="text-sm text-destructive focus:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete
+                </DropdownMenuItem>
+              </>
+            )}
+          </>
+        ) : null}
+      </PointerContextMenu>
+
+      <MoveToFolderDialog
+        target={overviewMoveTarget}
+        libraryName={library.name}
+        folders={folders}
+        isDescendantFolder={(ancestorId, candidateId) => {
+          if (!candidateId) return false;
+          if (ancestorId === candidateId) return true;
+          let cur: string | null = candidateId;
+          const seen = new Set<string>();
+          while (cur && !seen.has(cur)) {
+            if (cur === ancestorId) return true;
+            seen.add(cur);
+            cur = folderById.get(cur)?.parent_id ?? null;
+          }
+          return false;
+        }}
+        onClose={() => setOverviewMoveTarget(null)}
+        onMove={(destParentId) => {
+          if (!overviewMoveTarget) return;
+          const siblings =
+            overviewMoveTarget.kind === "folder"
+              ? childrenFolders(destParentId)
+                  .map((f) => f.id)
+                  .filter((id) => id !== overviewMoveTarget.id)
+              : childrenDocs(destParentId)
+                  .map((d) => d.id)
+                  .filter((id) => id !== overviewMoveTarget.id);
+          void handleReorderTreeItem({
+            kind: overviewMoveTarget.kind,
+            id: overviewMoveTarget.id,
+            targetParentId: destParentId,
+            orderedIds: [...siblings, overviewMoveTarget.id],
+          });
+        }}
+      />
 
       {/* Modals */}
       <LibraryShareDialog

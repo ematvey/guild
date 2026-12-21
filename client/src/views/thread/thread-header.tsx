@@ -17,11 +17,13 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { ChildThreadHeader } from "../agents/ChildThreadHeader";
@@ -87,10 +89,64 @@ export function ThreadHeader({
   };
   // Deletion is not archiving: a confirmation gates the click.
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
+  const hasHeaderMenu = Boolean(showMenu || onMakeRecurring);
+
+  const headerMenuItems = (
+    <>
+      {showMenu && !foreign && (
+        <>
+          <DropdownMenuItem
+            onSelect={() => {
+              setRenameValue(renameSeed);
+              setRenameOpen(true);
+            }}
+          >
+            <Pencil className="size-4" />
+            Rename
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void onArchiveToggle()}>
+            {archived ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
+            {archived ? "Unarchive" : "Archive"}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>
+      )}
+      {onMakeRecurring && (
+        <DropdownMenuItem onSelect={onMakeRecurring}>
+          <Clock className="size-4" />
+          Schedule as a task
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem
+        onSelect={() => void navigator.clipboard?.writeText(shareableUrl()).then(() => toast("Thread URL copied"))}
+      >
+        <Link2 className="size-4" />
+        Copy thread URL
+      </DropdownMenuItem>
+      {showMenu && !foreign && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setDeleteOpen(true)}>
+            <Trash2 className="size-4" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
 
   return (
     <header
       {...titleBarDragDeep}
+      onContextMenu={
+        hasHeaderMenu
+          ? (event) => {
+              event.preventDefault();
+              setContextPoint({ x: event.clientX, y: event.clientY });
+            }
+          : undefined
+      }
       className={`flex items-center gap-2 border-b border-border px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-base ${CAPTION_BUTTONS_INSET}`}
     >
       {onOpenDrawer && (
@@ -164,66 +220,28 @@ export function ThreadHeader({
           <ThreadTitle chatId={chatId} title={title} loading={titleLoading} />
         </div>
       )}
-      {(showMenu || onMakeRecurring) && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="-ml-1 size-8 shrink-0 text-muted-foreground pointer-coarse:size-10"
-              title="Chat options"
-              aria-label="Chat options"
-            >
-              <ChevronDown aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="min-w-44">
-            {showMenu && !foreign && (
-              <>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    setRenameValue(renameSeed);
-                    setRenameOpen(true);
-                  }}
-                >
-                  <Pencil className="size-4" />
-                  Rename
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void onArchiveToggle()}>
-                  {archived ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
-                  {archived ? "Unarchive" : "Archive"}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-              </>
-            )}
-            {onMakeRecurring && (
-              <DropdownMenuItem onSelect={onMakeRecurring}>
-                <Clock className="size-4" />
-                Schedule as a task
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem
-              onSelect={() =>
-                void navigator.clipboard?.writeText(shareableUrl()).then(() => toast("Thread URL copied"))
-              }
-            >
-              <Link2 className="size-4" />
-              Copy thread URL
-            </DropdownMenuItem>
-            {showMenu && !foreign && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="text-destructive focus:text-destructive"
-                  onSelect={() => setDeleteOpen(true)}
-                >
-                  <Trash2 className="size-4" />
-                  Delete
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+      {hasHeaderMenu && (
+        <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="-ml-1 size-8 shrink-0 text-muted-foreground pointer-coarse:size-10"
+                title="Chat options"
+                aria-label="Chat options"
+              >
+                <ChevronDown aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-44">
+              {headerMenuItems}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <PointerContextMenu point={contextPoint} onClose={() => setContextPoint(null)} className="min-w-44">
+            {headerMenuItems}
+          </PointerContextMenu>
+        </>
       )}
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>

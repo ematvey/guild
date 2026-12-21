@@ -54,11 +54,13 @@ import {
   DialogTitle,
 } from "@guild/ui/components/dialog";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import {
   downloadLibraryOriginal,
@@ -77,7 +79,12 @@ const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_DEFAULT_WIDTH = 264;
 
 type DragItem = { kind: "folder" | "document"; id: string };
-type MoveTarget = { kind: "folder" | "document"; id: string; label: string; currentParentId: string | null };
+export type MoveTarget = { kind: "folder" | "document"; id: string; label: string; currentParentId: string | null };
+type SidebarContextMenu =
+  | { kind: "library"; point: ContextMenuPoint }
+  | { kind: "tree"; point: ContextMenuPoint }
+  | { kind: "folder"; folder: LibraryFolder; point: ContextMenuPoint }
+  | { kind: "document"; doc: LibraryDocument; point: ContextMenuPoint };
 type DropPosition = "before" | "inside" | "after";
 type DropIndicator =
   | { targetType: "root" }
@@ -125,7 +132,7 @@ export function DocStatusDot({ status }: { status: LibraryDocument["status"] }) 
   return null;
 }
 
-function MoveToFolderDialog({
+export function MoveToFolderDialog({
   target,
   libraryName,
   folders,
@@ -436,6 +443,7 @@ export function LibrarySidebar({
   const [resizing, setResizing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
+  const [contextMenu, setContextMenu] = useState<SidebarContextMenu | null>(null);
   const [draggingItem, setDraggingItem] = useState<DragItem | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
 
@@ -708,6 +716,152 @@ export function LibrarySidebar({
 
   const anyFolderExpanded = folders.some((f) => Boolean(expandedFolders[f.id]));
 
+  const renderLibraryMenuItems = () => (
+    <>
+      <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
+        <Share2 className="size-3.5" />
+        Share &amp; settings
+      </DropdownMenuItem>
+      {library.can_edit && (
+        <>
+          <DropdownMenuItem onSelect={onOpenEditLibrary} className="text-sm">
+            <Pencil className="size-3.5" />
+            Rename &amp; description
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
+            <FolderPlus className="size-3.5" />
+            New folder
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
+            <Upload className="size-3.5" />
+            Upload files
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
+            <FolderUp className="size-3.5" />
+            Upload folder
+          </DropdownMenuItem>
+        </>
+      )}
+      {library.can_delete && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={onOpenDeleteLibrary} className="text-sm text-destructive focus:text-destructive">
+            <Trash2 className="size-3.5" />
+            Delete library
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+
+  const renderFolderMenuItems = (folder: LibraryFolder, includeCreate = false) => (
+    <>
+      {includeCreate && (
+        <>
+          <DropdownMenuItem onSelect={() => onCreateInstantPage(folder.id)} className="text-sm">
+            <FilePlus2 className="size-3.5" />
+            New page
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => onTriggerUploadFiles(folder.id)} className="text-sm">
+            <Upload className="size-3.5" />
+            Upload files
+          </DropdownMenuItem>
+        </>
+      )}
+      <DropdownMenuItem onSelect={() => onOpenNewFolder(folder.id)} className="text-sm">
+        <FolderPlus className="size-3.5" />
+        New subfolder
+      </DropdownMenuItem>
+      {includeCreate && <DropdownMenuSeparator />}
+      <DropdownMenuItem onSelect={() => onRenameFolder(folder)} className="text-sm">
+        <Pencil className="size-3.5" />
+        Rename
+      </DropdownMenuItem>
+      {(folders.length > 1 || Boolean(folder.parent_id)) && (
+        <DropdownMenuItem
+          onSelect={() =>
+            setMoveTarget({
+              kind: "folder",
+              id: folder.id,
+              label: folder.name,
+              currentParentId: folder.parent_id ?? null,
+            })
+          }
+          className="text-sm"
+        >
+          <FolderInput className="size-3.5" />
+          Move to…
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        onSelect={() => onDeleteFolder(folder)}
+        className="text-sm text-destructive focus:text-destructive"
+      >
+        <Trash2 className="size-3.5" />
+        Delete folder
+      </DropdownMenuItem>
+    </>
+  );
+
+  const renderDocMenuItems = (doc: LibraryDocument) => (
+    <>
+      {classifyDocument(doc) === "markdown" ? (
+        library.can_edit && (
+          <DropdownMenuItem
+            onSelect={() => onNavigate({ libraryId: library.id, docId: doc.id, mode: "edit" })}
+            className="text-sm"
+          >
+            <Pencil className="size-3.5" />
+            Edit
+          </DropdownMenuItem>
+        )
+      ) : (
+        <>
+          <DropdownMenuItem onSelect={() => void downloadLibraryOriginal(doc.id, doc.filename)} className="text-sm">
+            <Download className="size-3.5" />
+            Download
+          </DropdownMenuItem>
+          {library.can_edit && onReplaceDocument && (
+            <DropdownMenuItem onSelect={() => onReplaceDocument(doc)} className="text-sm">
+              <Upload className="size-3.5" />
+              Replace file
+            </DropdownMenuItem>
+          )}
+        </>
+      )}
+      {library.can_edit && folders.length > 0 && (
+        <DropdownMenuItem
+          onSelect={() =>
+            setMoveTarget({
+              kind: "document",
+              id: doc.id,
+              label: doc.title,
+              currentParentId: doc.folder_id ?? null,
+            })
+          }
+          className="text-sm"
+        >
+          <FolderInput className="size-3.5" />
+          Move to…
+        </DropdownMenuItem>
+      )}
+      {library.can_edit && onDeleteDocument && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => onDeleteDocument(doc)}
+            className="text-sm text-destructive focus:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+
   const renderTree = (parentId: string | null, depth = 0) => {
     const subFolders = childrenFolders(parentId);
     const docs = childrenDocs(parentId);
@@ -739,6 +893,15 @@ export function LibrarySidebar({
                 onDragEnd={handleDragEnd}
                 onDragOver={(e) => handleFolderDragOver(e, folder)}
                 onDrop={(e) => handleFolderDrop(e, folder)}
+                onContextMenu={
+                  library.can_edit
+                    ? (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setContextMenu({ kind: "folder", folder, point: { x: e.clientX, y: e.clientY } });
+                      }
+                    : undefined
+                }
                 className={`group relative flex items-center gap-0.5 rounded-md py-1 pl-1 pr-1 text-sm transition-colors ${
                   isDraggingThis ? "opacity-40" : ""
                 } ${
@@ -824,40 +987,7 @@ export function LibrarySidebar({
                           <MoreHorizontal className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => onOpenNewFolder(folder.id)} className="text-sm">
-                          <FolderPlus className="size-3.5" />
-                          New subfolder
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => onRenameFolder(folder)} className="text-sm">
-                          <Pencil className="size-3.5" />
-                          Rename
-                        </DropdownMenuItem>
-                        {(folders.length > 1 || Boolean(folder.parent_id)) && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setMoveTarget({
-                                kind: "folder",
-                                id: folder.id,
-                                label: folder.name,
-                                currentParentId: folder.parent_id ?? null,
-                              })
-                            }
-                            className="text-sm"
-                          >
-                            <FolderInput className="size-3.5" />
-                            Move to…
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          onSelect={() => onDeleteFolder(folder)}
-                          className="text-sm text-destructive focus:text-destructive"
-                        >
-                          <Trash2 className="size-3.5" />
-                          Delete folder
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
+                      <DropdownMenuContent align="end">{renderFolderMenuItems(folder)}</DropdownMenuContent>
                     </DropdownMenu>
                   </div>
                 )}
@@ -898,6 +1028,15 @@ export function LibrarySidebar({
               )}
 
               <div
+                onContextMenu={
+                  library.can_edit || classifyDocument(doc) !== "markdown"
+                    ? (e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setContextMenu({ kind: "document", doc, point: { x: e.clientX, y: e.clientY } });
+                      }
+                    : undefined
+                }
                 className={`group relative flex items-center gap-0.5 rounded-md pr-1 transition-colors ${
                   isDraggingThis ? "opacity-40" : ""
                 } ${
@@ -932,61 +1071,7 @@ export function LibrarySidebar({
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-48">
-                        {classifyDocument(doc) === "markdown" ? (
-                          library.can_edit && (
-                            <DropdownMenuItem
-                              onSelect={() => onNavigate({ libraryId: library.id, docId: doc.id, mode: "edit" })}
-                              className="text-sm"
-                            >
-                              <Pencil className="size-3.5" />
-                              Edit
-                            </DropdownMenuItem>
-                          )
-                        ) : (
-                          <>
-                            <DropdownMenuItem
-                              onSelect={() => void downloadLibraryOriginal(doc.id, doc.filename)}
-                              className="text-sm"
-                            >
-                              <Download className="size-3.5" />
-                              Download
-                            </DropdownMenuItem>
-                            {library.can_edit && onReplaceDocument && (
-                              <DropdownMenuItem onSelect={() => onReplaceDocument(doc)} className="text-sm">
-                                <Upload className="size-3.5" />
-                                Replace file
-                              </DropdownMenuItem>
-                            )}
-                          </>
-                        )}
-                        {library.can_edit && folders.length > 0 && (
-                          <DropdownMenuItem
-                            onSelect={() =>
-                              setMoveTarget({
-                                kind: "document",
-                                id: doc.id,
-                                label: doc.title,
-                                currentParentId: doc.folder_id ?? null,
-                              })
-                            }
-                            className="text-sm"
-                          >
-                            <FolderInput className="size-3.5" />
-                            Move to…
-                          </DropdownMenuItem>
-                        )}
-                        {library.can_edit && onDeleteDocument && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem
-                              onSelect={() => onDeleteDocument(doc)}
-                              className="text-sm text-destructive focus:text-destructive"
-                            >
-                              <Trash2 className="size-3.5" />
-                              Delete
-                            </DropdownMenuItem>
-                          </>
-                        )}
+                        {renderDocMenuItems(doc)}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
@@ -1026,6 +1111,14 @@ export function LibrarySidebar({
       <div
         onDragOver={handleRootDragOver}
         onDrop={handleRootDrop}
+        onContextMenu={
+          library.can_edit || library.can_delete
+            ? (e) => {
+                e.preventDefault();
+                setContextMenu({ kind: "library", point: { x: e.clientX, y: e.clientY } });
+              }
+            : undefined
+        }
         className={`flex h-12 shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 transition-colors ${
           dropIndicator?.targetType === "root" ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : ""
         }`}
@@ -1086,45 +1179,7 @@ export function LibrarySidebar({
                   <MoreHorizontal className="size-4" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
-                  <Share2 className="size-3.5" />
-                  Share &amp; settings
-                </DropdownMenuItem>
-                {library.can_edit && (
-                  <>
-                    <DropdownMenuItem onSelect={onOpenEditLibrary} className="text-sm">
-                      <Pencil className="size-3.5" />
-                      Rename &amp; description
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
-                      <FolderPlus className="size-3.5" />
-                      New folder
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
-                      <Upload className="size-3.5" />
-                      Upload files
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
-                      <FolderUp className="size-3.5" />
-                      Upload folder
-                    </DropdownMenuItem>
-                  </>
-                )}
-                {library.can_delete && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={onOpenDeleteLibrary}
-                      className="text-sm text-destructive focus:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" />
-                      Delete library
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </DropdownMenuContent>
+              <DropdownMenuContent align="end">{renderLibraryMenuItems()}</DropdownMenuContent>
             </DropdownMenu>
           )}
 
@@ -1202,6 +1257,14 @@ export function LibrarySidebar({
         onDrop={(e) => {
           if (e.target === e.currentTarget) handleRootDrop(e);
         }}
+        onContextMenu={
+          library.can_edit
+            ? (e) => {
+                e.preventDefault();
+                setContextMenu({ kind: "tree", point: { x: e.clientX, y: e.clientY } });
+              }
+            : undefined
+        }
         className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
       >
         <div className="mb-1 flex items-center justify-between gap-1 px-1.5">
@@ -1327,6 +1390,36 @@ export function LibrarySidebar({
           resizing ? "bg-primary/40" : ""
         }`}
       />
+
+      <PointerContextMenu point={contextMenu?.point ?? null} onClose={() => setContextMenu(null)} className="min-w-52">
+        {contextMenu?.kind === "library" ? (
+          renderLibraryMenuItems()
+        ) : contextMenu?.kind === "folder" ? (
+          renderFolderMenuItems(contextMenu.folder, true)
+        ) : contextMenu?.kind === "document" ? (
+          renderDocMenuItems(contextMenu.doc)
+        ) : contextMenu?.kind === "tree" ? (
+          <>
+            <DropdownMenuItem onSelect={() => onCreateInstantPage(activeFolderId)} className="text-sm">
+              <FilePlus2 className="size-3.5" />
+              New page
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
+              <FolderPlus className="size-3.5" />
+              New folder
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
+              <Upload className="size-3.5" />
+              Upload files
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
+              <FolderUp className="size-3.5" />
+              Upload folder
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </PointerContextMenu>
 
       <MoveToFolderDialog
         target={moveTarget}

@@ -26,11 +26,13 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import type { App, TeamAppSimulation } from "@guild/wire/rest";
 import { useMemberProfile } from "../../lib/profile-store";
@@ -145,12 +147,23 @@ function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
   );
 }
 
-function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onClick: () => void }) {
+function AppRow({
+  app,
+  selected,
+  onClick,
+  onContextMenu,
+}: {
+  app: App;
+  selected: boolean;
+  onClick: () => void;
+  onContextMenu?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+}) {
   return (
     <li>
       <button
         type="button"
         onClick={onClick}
+        onContextMenu={onContextMenu}
         aria-current={selected ? "page" : undefined}
         className={`flex w-full items-start gap-3 rounded-md px-2.5 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
           selected ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"
@@ -242,6 +255,7 @@ function AppHeader({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
@@ -279,64 +293,86 @@ function AppHeader({
     </span>
   );
   const hasActions = canShare || canDelete || canSimulateTeams || (onOpenChat !== null && app.chat_id !== null);
+  const menuItems = (
+    <>
+      {work && (
+        <>
+          <div className="px-2 py-1.5">{metadata}</div>
+          {hasActions && <DropdownMenuSeparator />}
+        </>
+      )}
+      {onOpenChat !== null && app.chat_id !== null && (
+        <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
+          <MessageSquare className="size-4" /> Open the chat that built it
+        </DropdownMenuItem>
+      )}
+      {canSimulateTeams && (
+        <DropdownMenuItem onSelect={() => onOpenTeamSim()}>
+          <ShieldCheck className="size-4" /> Team access simulation
+        </DropdownMenuItem>
+      )}
+      {canShare && (
+        <DropdownMenuItem onSelect={() => onEditAccess()}>
+          <Users className="size-4" /> Sharing
+        </DropdownMenuItem>
+      )}
+      {canDelete && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="text-destructive focus:text-destructive"
+            onSelect={() => {
+              if (!window.confirm(`Delete ${app.name}? Everyone it is shared with loses it.`)) return;
+              void act(async () => {
+                await deleteApp(app.id);
+                onDeleted();
+              });
+            }}
+          >
+            <Trash2 className="size-4" /> Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
   const actions = (work || hasActions) && (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant={work ? "ghost" : "outline"}
-          size={work ? "icon" : "sm"}
-          className={work ? "size-8 text-muted-foreground" : undefined}
-          aria-label={work ? "App options" : undefined}
-          title={work ? "App options" : undefined}
-          disabled={busy}
-        >
-          {work ? <ChevronDown aria-hidden="true" /> : "Manage"}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align={work ? "start" : "end"} className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}>
-        {work && (
-          <>
-            <div className="px-2 py-1.5">{metadata}</div>
-            {hasActions && <DropdownMenuSeparator />}
-          </>
-        )}
-        {onOpenChat !== null && app.chat_id !== null && (
-          <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
-            <MessageSquare className="size-4" /> Open the chat that built it
-          </DropdownMenuItem>
-        )}
-        {canSimulateTeams && (
-          <DropdownMenuItem onSelect={() => onOpenTeamSim()}>
-            <ShieldCheck className="size-4" /> Team access simulation
-          </DropdownMenuItem>
-        )}
-        {canShare && (
-          <DropdownMenuItem onSelect={() => onEditAccess()}>
-            <Users className="size-4" /> Sharing
-          </DropdownMenuItem>
-        )}
-        {canDelete && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onSelect={() => {
-                if (!window.confirm(`Delete ${app.name}? Everyone it is shared with loses it.`)) return;
-                void act(async () => {
-                  await deleteApp(app.id);
-                  onDeleted();
-                });
-              }}
-            >
-              <Trash2 className="size-4" /> Delete
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant={work ? "ghost" : "outline"}
+            size={work ? "icon" : "sm"}
+            className={work ? "size-8 text-muted-foreground" : undefined}
+            aria-label={work ? "App options" : undefined}
+            title={work ? "App options" : undefined}
+            disabled={busy}
+          >
+            {work ? <ChevronDown aria-hidden="true" /> : "Manage"}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align={work ? "start" : "end"} className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}>
+          {menuItems}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <PointerContextMenu
+        point={contextPoint}
+        onClose={() => setContextPoint(null)}
+        className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}
+      >
+        {menuItems}
+      </PointerContextMenu>
+    </>
   );
   return (
     <div
+      onContextMenu={
+        work || hasActions
+          ? (event) => {
+              event.preventDefault();
+              setContextPoint({ x: event.clientX, y: event.clientY });
+            }
+          : undefined
+      }
       className={`shrink-0 border-b border-border bg-background ${work ? "" : `px-4 py-3 ${CAPTION_BUTTONS_INSET}`}`}
     >
       {work ? (
@@ -498,6 +534,7 @@ export function AppsPage({
 }) {
   const apps = useApps();
   const [query, setQuery] = useState("");
+  const [rowContext, setRowContext] = useState<{ app: App; point: ContextMenuPoint } | null>(null);
   const profile = useMemberProfile();
   const me = profile === null ? null : { id: profile.id, role: profile.role };
   const open = route.appId === null ? null : ((apps ?? []).find((app) => app.id === route.appId) ?? null);
@@ -586,7 +623,16 @@ export function AppsPage({
                     <h2 className="text-base font-semibold">{label}</h2>
                     <ul className="divide-y divide-border border-y border-border">
                       {items.map((app) => (
-                        <AppRow key={app.id} app={app} selected={false} onClick={() => navigate({ appId: app.id })} />
+                        <AppRow
+                          key={app.id}
+                          app={app}
+                          selected={false}
+                          onClick={() => navigate({ appId: app.id })}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            setRowContext({ app, point: { x: event.clientX, y: event.clientY } });
+                          }}
+                        />
                       ))}
                     </ul>
                   </section>
@@ -594,6 +640,20 @@ export function AppsPage({
             )}
           </div>
         </div>
+        <PointerContextMenu point={rowContext?.point ?? null} onClose={() => setRowContext(null)} className="w-56">
+          {rowContext && (
+            <>
+              <DropdownMenuItem onSelect={() => navigate({ appId: rowContext.app.id })}>
+                <LayoutGrid className="size-4" /> Open app
+              </DropdownMenuItem>
+              {onOpenChat !== null && rowContext.app.chat_id !== null && (
+                <DropdownMenuItem onSelect={() => onOpenChat(rowContext.app.chat_id!)}>
+                  <MessageSquare className="size-4" /> Open the chat that built it
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
+        </PointerContextMenu>
       </div>
     );
   }

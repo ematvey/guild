@@ -60,11 +60,13 @@ import {
   DialogTitle,
 } from "@guild/ui/components/dialog";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { Input } from "@guild/ui/components/input";
 import {
@@ -369,6 +371,7 @@ export function DocumentViewer({
   const [savingCheckpoint, setSavingCheckpoint] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [headerContextPoint, setHeaderContextPoint] = useState<ContextMenuPoint | null>(null);
 
   // Markdown editor & autosave state
   const [titleDraft, setTitleDraft] = useState("");
@@ -1123,6 +1126,92 @@ export function DocumentViewer({
     .filter(Boolean)
     .join(" · ");
 
+  const docActionMenuItems = (
+    <>
+      <DropdownMenuItem onSelect={() => setHistoryOpen(true)} className="text-sm">
+        <History className="size-3.5" />
+        Version history
+        <span className="ml-auto font-mono text-2xs text-muted-foreground">v{doc.current_version_num}</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => openRagDrawer("chunks")} className="text-sm">
+        <Layers className="size-3.5" />
+        RAG &amp; Chunks
+      </DropdownMenuItem>
+      {onOpenShare && (
+        <DropdownMenuItem onSelect={onOpenShare} className="text-sm sm:hidden">
+          <AccessIcon label={shareLabel} className="size-3.5" />
+          Share &amp; settings
+        </DropdownMenuItem>
+      )}
+
+      <DropdownMenuSeparator />
+
+      {kind === "markdown" ? (
+        <>
+          {isEditableMarkdown && (
+            <DropdownMenuItem onSelect={() => setCheckpointOpen(true)} className="text-sm">
+              <Save className="size-3.5" />
+              Save named checkpoint…
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => setRawSourceMode((prev) => !prev)} className="text-sm">
+            <Code2 className="size-3.5" />
+            {rawSourceMode ? "Rich editor view" : "Raw Markdown source"}
+          </DropdownMenuItem>
+        </>
+      ) : (
+        <>
+          {detail.can_edit && (
+            <DropdownMenuItem
+              disabled={replacing}
+              onSelect={() => replaceInputRef.current?.click()}
+              className="text-sm"
+            >
+              <Upload className="size-3.5" />
+              Replace file
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            onSelect={() => void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)}
+            className="text-sm"
+          >
+            <Download className="size-3.5" />
+            Download original
+          </DropdownMenuItem>
+        </>
+      )}
+
+      <DropdownMenuSeparator />
+
+      {detail.can_edit && (
+        <DropdownMenuItem
+          disabled={retrying || isIndexingStatus(doc.status)}
+          onSelect={() => void handleRetryIndex()}
+          className="text-sm"
+        >
+          <RefreshCw className="size-3.5" />
+          Re-index
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onSelect={() => void handleCopyLink()} className="text-sm">
+        <Link2 className="size-3.5" />
+        Copy link
+      </DropdownMenuItem>
+      {detail.can_delete && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => setDeleteConfirmOpen(true)}
+            className="text-sm text-destructive focus:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Hidden replacement file input */}
@@ -1138,7 +1227,13 @@ export function DocumentViewer({
       />
 
       {/* Single Whisper-Quiet Top Bar (h-12) */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4">
+      <header
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setHeaderContextPoint({ x: e.clientX, y: e.clientY });
+        }}
+        className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4"
+      >
         {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {onBack && (
@@ -1392,91 +1487,12 @@ export function DocumentViewer({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuItem onSelect={() => setHistoryOpen(true)} className="text-sm">
-                <History className="size-3.5" />
-                Version history
-                <span className="ml-auto font-mono text-2xs text-muted-foreground">v{doc.current_version_num}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openRagDrawer("chunks")} className="text-sm">
-                <Layers className="size-3.5" />
-                RAG &amp; Chunks
-              </DropdownMenuItem>
-              {onOpenShare && (
-                <DropdownMenuItem onSelect={onOpenShare} className="text-sm sm:hidden">
-                  <AccessIcon label={shareLabel} className="size-3.5" />
-                  Share &amp; settings
-                </DropdownMenuItem>
-              )}
-
-              <DropdownMenuSeparator />
-
-              {kind === "markdown" ? (
-                <>
-                  {isEditableMarkdown && (
-                    <DropdownMenuItem onSelect={() => setCheckpointOpen(true)} className="text-sm">
-                      <Save className="size-3.5" />
-                      Save named checkpoint…
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem onSelect={() => setRawSourceMode((prev) => !prev)} className="text-sm">
-                    <Code2 className="size-3.5" />
-                    {rawSourceMode ? "Rich editor view" : "Raw Markdown source"}
-                  </DropdownMenuItem>
-                </>
-              ) : (
-                <>
-                  {detail.can_edit && (
-                    <DropdownMenuItem
-                      disabled={replacing}
-                      onSelect={() => replaceInputRef.current?.click()}
-                      className="text-sm"
-                    >
-                      <Upload className="size-3.5" />
-                      Replace file
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
-                    }
-                    className="text-sm"
-                  >
-                    <Download className="size-3.5" />
-                    Download original
-                  </DropdownMenuItem>
-                </>
-              )}
-
-              <DropdownMenuSeparator />
-
-              {detail.can_edit && (
-                <DropdownMenuItem
-                  disabled={retrying || isIndexingStatus(doc.status)}
-                  onSelect={() => void handleRetryIndex()}
-                  className="text-sm"
-                >
-                  <RefreshCw className="size-3.5" />
-                  Re-index
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem onSelect={() => void handleCopyLink()} className="text-sm">
-                <Link2 className="size-3.5" />
-                Copy link
-              </DropdownMenuItem>
-              {detail.can_delete && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onSelect={() => setDeleteConfirmOpen(true)}
-                    className="text-sm text-destructive focus:text-destructive"
-                  >
-                    <Trash2 className="size-3.5" />
-                    Delete
-                  </DropdownMenuItem>
-                </>
-              )}
+              {docActionMenuItems}
             </DropdownMenuContent>
           </DropdownMenu>
+          <PointerContextMenu point={headerContextPoint} onClose={() => setHeaderContextPoint(null)} className="w-56">
+            {docActionMenuItems}
+          </PointerContextMenu>
         </div>
       </header>
 
