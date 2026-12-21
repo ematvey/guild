@@ -23,16 +23,22 @@ export const OVERLAY_TITLE_BAR = HAS_SHELL && /Mac/.test(PLATFORM);
 export const CUSTOM_TITLE_BAR = HAS_SHELL && /Win/.test(PLATFORM);
 
 /** Top clearance for surfaces without a header row. */
-export const TITLE_BAR_INSET = OVERLAY_TITLE_BAR ? "pt-11" : "";
+export const TITLE_BAR_INSET = OVERLAY_TITLE_BAR ? "pt-[44px]" : "";
 
 /** Left clearance for the native controls positioned in tauri.conf.json.
  *  Apply only to a first row that starts at the window's left edge. */
 export const TRAFFIC_LIGHTS_INSET = OVERLAY_TITLE_BAR ? "pl-[84px]!" : "";
 
+/** Layout tokens for the first row beside native window controls. The row
+ *  and its children keep the Medium sizes at every Appearance size, so the
+ *  macOS traffic lights and Windows caption buttons stay aligned. */
+export const TITLE_BAR_FIXED =
+  "[--spacing:0.25rem] [--text-sm:14px] [--text-sm--line-height:20px] [--text-base:15px] [--text-base--line-height:22.5px] [--text-lg:17px] [--text-lg--line-height:25.5px] [--radius:0.625rem] [--radius-xl:0.75rem] [--radius-2xl:1rem] [--radius-3xl:1.5rem]";
+
 /** The first row of every column — the rail's logo, a list header, the thread
  *  header. One height, so the three columns and the caption buttons share a
  *  baseline. */
-export const TOP_ROW = "h-11";
+export const TOP_ROW = `h-11 text-sm ${TITLE_BAR_FIXED}`;
 
 /** Right padding of a first row that reaches the window's right edge: the box
  *  the Windows caption buttons occupy, so no control sits under them. */
