@@ -143,9 +143,23 @@ export function shouldPreserveLocalDraftBuffer(state: DocumentDraftProtectionSta
   );
 }
 
-/** Applies a `document_updated` `space_event` onto an open `DocumentDetail` without an HTTP refetch. */
+/** Applies a `document_updated` or `space_updated` `space_event` onto an open `DocumentDetail` without an HTTP refetch. */
 export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: SpaceEventPayload): DocumentDetail {
-  if (event.kind !== "document_updated") return prev;
+  const spacePatch = event.space
+    ? {
+        space_name: event.space.name ?? prev.space_name,
+        can_edit: typeof event.space.can_edit === "boolean" ? event.space.can_edit : prev.can_edit,
+        can_delete: typeof event.space.can_delete === "boolean" ? event.space.can_delete : prev.can_delete,
+      }
+    : null;
+
+  if (event.kind === "space_updated") {
+    return spacePatch ? { ...prev, ...spacePatch } : prev;
+  }
+  if (event.kind !== "document_updated") {
+    return spacePatch ? { ...prev, ...spacePatch } : prev;
+  }
+
   const incomingDoc = event.document as SpaceDocument | undefined;
   const nextDoc: SpaceDocument = incomingDoc
     ? { ...prev.document, ...incomingDoc }
@@ -157,6 +171,7 @@ export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: Space
 
   return {
     ...prev,
+    ...(spacePatch ?? {}),
     document: nextDoc,
     versions: nextVersions,
     markdown_content: nextMarkdown,

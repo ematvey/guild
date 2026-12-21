@@ -2784,11 +2784,19 @@ func TestSpaces_StaleVersionIngestionRejected(t *testing.T) {
 	}
 
 	// 2. Direct Store.ReplaceDocumentChunks with stale v1ID must fail with ErrStaleVersion and leave v2 chunks intact.
-	err = store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docV1.ID, v1ID, []spaces.ChunkDraft{
+	err = store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docV1.ID, v1ID, "", []spaces.ChunkDraft{
 		{ChunkIndex: 0, Content: "stale v1 chunk should never land"},
 	}, 1, "", 0)
 	if !errors.Is(err, spaces.ErrStaleVersion) {
 		t.Fatalf("ReplaceDocumentChunks(v1) err = %v, want ErrStaleVersion", err)
+	}
+
+	// 2b. Direct Store.ReplaceDocumentChunks with current v2ID but stale content SHA256 (coalesced edit race) must fail with ErrStaleVersion.
+	err = store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docV1.ID, v2ID, crypto.SHA256Hex([]byte("older coalesced content")), []spaces.ChunkDraft{
+		{ChunkIndex: 0, Content: "stale coalesced chunk should never land"},
+	}, 1, "", 0)
+	if !errors.Is(err, spaces.ErrStaleVersion) {
+		t.Fatalf("ReplaceDocumentChunks(stale sha256) err = %v, want ErrStaleVersion", err)
 	}
 
 	// 3. Service.ConvertVersion / EmbedAndIndexVersion / IngestVersion for stale v1ID must be clean no-ops (nil error, not failed).
@@ -3166,7 +3174,7 @@ func TestSpaces_ReadDocumentMarkdownChunkZeroVsOmitted(t *testing.T) {
 		t.Fatalf("expected current_version_id")
 	}
 	// Replace with 3 explicit deterministic chunks so chunk 0 vs chunk 1 vs chunk 2 is unambiguous.
-	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, []spaces.ChunkDraft{
+	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, doc.SHA256, []spaces.ChunkDraft{
 		{ChunkIndex: 0, HeadingPath: "Intro", Content: "Chunk zero alpha marker."},
 		{ChunkIndex: 1, HeadingPath: "Second", Content: "Chunk one beta marker."},
 		{ChunkIndex: 2, HeadingPath: "Third", Content: "Chunk two gamma marker."},
@@ -3314,7 +3322,7 @@ func TestSpaces_VectorSearchFiltersByEmbeddingModel(t *testing.T) {
 
 	// Embed docA's chunk with "model-a" (4 dimensions).
 	vec := []float32{0.9, 0.1, 0.0, 0.0}
-	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docA.ID, *docA.CurrentVersionID, []spaces.ChunkDraft{
+	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docA.ID, *docA.CurrentVersionID, docA.SHA256, []spaces.ChunkDraft{
 		{
 			ChunkIndex:  0,
 			HeadingPath: "Model A",

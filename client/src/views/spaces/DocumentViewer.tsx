@@ -634,6 +634,30 @@ export function DocumentViewer({
       }
 
       const matchesDoc = event.document_id === docId || event.document?.id === docId;
+      if (event.space) {
+        if (!matchesDoc) {
+          setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+        }
+        if (event.space.can_edit === false && isEditModeRef.current) {
+          clearAutosaveTimer();
+          pendingDraftRef.current.dirty = false;
+          isEditModeRef.current = false;
+          onNavigate(
+            {
+              spaceId,
+              docId,
+              folderId: null,
+              versionId: versionId ?? null,
+              mode: "view",
+              chunk: chunk ?? null,
+              page: page ?? null,
+              panel: panel ?? null,
+            },
+            { replace: true },
+          );
+        }
+      }
+
       if (!matchesDoc) return;
 
       if (event.kind === "document_deleted") {

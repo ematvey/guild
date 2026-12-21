@@ -1978,10 +1978,11 @@ func (s *Store) SetDocumentStatus(
 // ReplaceDocumentChunks replaces all indexed chunks for docID with the provided drafts,
 // populating search_tsv via guild_fts_tsv(...) and embedding vector when pgvector is available.
 // Locks space_documents FOR UPDATE and returns ErrStaleVersion without modifying chunks or status
-// if current_version_id is NULL or != versionID.
+// if current_version_id is NULL or != versionID, or if expectedSHA256 is non-empty and differs
+// from the locked document's current sha256 (e.g. a concurrent coalesced Markdown edit).
 func (s *Store) ReplaceDocumentChunks(
 	ctx context.Context,
-	orgID, spaceID, docID, versionID string,
+	orgID, spaceID, docID, versionID, expectedSHA256 string,
 	chunks []ChunkDraft,
 	pageCount int,
 	embeddingModel string,
@@ -1991,12 +1992,13 @@ func (s *Store) ReplaceDocumentChunks(
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var curVersionID *string
+		var curSHA256 string
 		err := tx.QueryRow(ctx,
-			`SELECT current_version_id::text FROM space_documents
+			`SELECT current_version_id::text, sha256 FROM space_documents
 			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 			 FOR UPDATE`,
 			orgID, spaceID, docID,
-		).Scan(&curVersionID)
+		).Scan(&curVersionID, &curSHA256)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrStaleVersion
 		}
@@ -2004,6 +2006,9 @@ func (s *Store) ReplaceDocumentChunks(
 			return err
 		}
 		if curVersionID == nil || *curVersionID != versionID {
+			return ErrStaleVersion
+		}
+		if expectedSHA256 != "" && curSHA256 != expectedSHA256 {
 			return ErrStaleVersion
 		}
 

@@ -1971,8 +1971,12 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 		}
 	}
 
+	expectedSHA256 := doc.SHA256
+	if doc.IsMarkdown {
+		expectedSHA256 = crypto.SHA256Hex(mdBytes)
+	}
 	if err := s.store.ReplaceDocumentChunks(
-		ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID,
+		ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID, expectedSHA256,
 		chunks, pageCount, embeddingModel, embeddingDims,
 	); err != nil {
 		if errors.Is(err, ErrStaleVersion) {

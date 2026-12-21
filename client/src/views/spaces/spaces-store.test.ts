@@ -602,4 +602,28 @@ describe("spaces-store", () => {
       conflictMessage: null,
     });
   });
+
+  it("applies space_updated permissions live to an open DocumentDetail", () => {
+    const initial = makeDocumentDetail({
+      space_name: "Handbook",
+      can_edit: false,
+      can_delete: false,
+    });
+
+    const promoted = mergeSpaceEventDocumentDetail(initial, {
+      space_id: "space-1",
+      kind: "space_updated",
+      space: makeSpace({ id: "space-1", name: "Engineering Handbook", can_edit: true, can_delete: false }),
+    });
+    expect(promoted.space_name).toBe("Engineering Handbook");
+    expect(promoted.can_edit).toBe(true);
+    expect(promoted.can_delete).toBe(false);
+
+    const downgraded = mergeSpaceEventDocumentDetail(promoted, {
+      space_id: "space-1",
+      kind: "space_updated",
+      space: makeSpace({ id: "space-1", name: "Engineering Handbook", can_edit: false, can_delete: false }),
+    });
+    expect(downgraded.can_edit).toBe(false);
+  });
 });
