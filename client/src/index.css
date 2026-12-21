@@ -228,24 +228,44 @@ html:hover .work-sidebar-scroll,
 
 :root {
   /* Single shared reading/content column width for chats and every Work page
-     when the viewport is wider than the column. */
-  --work-column-width: 56rem;
+     when the viewport is wider than the column. It follows the UI scale. */
+  --ui-scale: 1;
+  --work-column-width: calc(56rem * var(--ui-scale));
 }
 
 @utility work-page-content {
   width: 100%;
   max-width: var(--work-column-width, 56rem);
   margin-inline: auto;
-  padding-inline: 1rem;
+  padding-inline: calc(1rem * var(--ui-scale));
 }
 
-/* Guild has two text roles, all controlled by the Appearance size setting:
+/* Guild has three text roles, all controlled by the Appearance size setting:
    UI elements use text-sm (14 px default), content uses text-base (15 px
    default), and page titles use text-lg, one step larger than content
    (17 px default). The middle size (Medium) is the default. Each step is a
    fixed grid, and the narrow-screen shift adds 2 px to each font size and
-   3 px to each line height. */
+   3 px to each line height.
+
+   Layout spacing, radii, content column width and dialog width scale follow
+   the same --ui-scale value, so controls, gaps and containers grow or shrink
+   with the text. The chrome row beside native window controls resets these
+   tokens in titlebar.ts and stays fixed. */
 :root {
+  --spacing: calc(0.25rem * var(--ui-scale));
+  --container-xs: calc(20rem * var(--ui-scale));
+  --container-sm: calc(24rem * var(--ui-scale));
+  --container-md: calc(28rem * var(--ui-scale));
+  --container-lg: calc(32rem * var(--ui-scale));
+  --container-xl: calc(36rem * var(--ui-scale));
+  --container-2xl: calc(42rem * var(--ui-scale));
+  --container-3xl: calc(48rem * var(--ui-scale));
+  --container-4xl: calc(56rem * var(--ui-scale));
+  --container-5xl: calc(64rem * var(--ui-scale));
+  --radius: calc(0.625rem * var(--ui-scale));
+  --radius-xl: calc(0.75rem * var(--ui-scale));
+  --radius-2xl: calc(1rem * var(--ui-scale));
+  --radius-3xl: calc(1.5rem * var(--ui-scale));
   --text-sm: 14px;
   --text-sm--line-height: 20px;
   --text-base: 15px;
@@ -255,6 +275,7 @@ html:hover .work-sidebar-scroll,
 }
 
 html[data-work-text-size="xs"] {
+  --ui-scale: 0.7143;
   --text-sm: 10px;
   --text-sm--line-height: 14.5px;
   --text-base: 11px;
@@ -263,6 +284,7 @@ html[data-work-text-size="xs"] {
   --text-lg--line-height: 19.5px;
 }
 html[data-work-text-size="sm"] {
+  --ui-scale: 0.8571;
   --text-sm: 12px;
   --text-sm--line-height: 17px;
   --text-base: 13px;
@@ -271,6 +293,7 @@ html[data-work-text-size="sm"] {
   --text-lg--line-height: 22.5px;
 }
 html[data-work-text-size="lg"] {
+  --ui-scale: 1.1429;
   --text-sm: 16px;
   --text-sm--line-height: 23px;
   --text-base: 17px;
@@ -279,6 +302,7 @@ html[data-work-text-size="lg"] {
   --text-lg--line-height: 28.5px;
 }
 html[data-work-text-size="xl"] {
+  --ui-scale: 1.2857;
   --text-sm: 18px;
   --text-sm--line-height: 26px;
   --text-base: 19px;
@@ -287,6 +311,7 @@ html[data-work-text-size="xl"] {
   --text-lg--line-height: 31.5px;
 }
 html[data-work-text-size="xxl"] {
+  --ui-scale: 1.4286;
   --text-sm: 20px;
   --text-sm--line-height: 29px;
   --text-base: 21px;
@@ -295,6 +320,7 @@ html[data-work-text-size="xxl"] {
   --text-lg--line-height: 34.5px;
 }
 html[data-work-text-size="xxxl"] {
+  --ui-scale: 1.5714;
   --text-sm: 22px;
   --text-sm--line-height: 31.5px;
   --text-base: 23px;
@@ -304,6 +330,7 @@ html[data-work-text-size="xxxl"] {
 }
 @media (max-width: 640px) {
   :root {
+    --ui-scale: 1.1429;
     --text-sm: 16px;
     --text-sm--line-height: 23px;
     --text-base: 17px;
@@ -312,6 +339,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 28.5px;
   }
   html[data-work-text-size="xs"] {
+    --ui-scale: 0.8571;
     --text-sm: 12px;
     --text-sm--line-height: 17.5px;
     --text-base: 13px;
@@ -320,6 +348,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 22.5px;
   }
   html[data-work-text-size="sm"] {
+    --ui-scale: 1;
     --text-sm: 14px;
     --text-sm--line-height: 20px;
     --text-base: 15px;
@@ -328,6 +357,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 25.5px;
   }
   html[data-work-text-size="lg"] {
+    --ui-scale: 1.2857;
     --text-sm: 18px;
     --text-sm--line-height: 26px;
     --text-base: 19px;
@@ -336,6 +366,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 31.5px;
   }
   html[data-work-text-size="xl"] {
+    --ui-scale: 1.4286;
     --text-sm: 20px;
     --text-sm--line-height: 29px;
     --text-base: 21px;
@@ -344,6 +375,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 34.5px;
   }
   html[data-work-text-size="xxl"] {
+    --ui-scale: 1.5714;
     --text-sm: 22px;
     --text-sm--line-height: 31.5px;
     --text-base: 23px;
@@ -352,6 +384,7 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 37.5px;
   }
   html[data-work-text-size="xxxl"] {
+    --ui-scale: 1.7143;
     --text-sm: 24px;
     --text-sm--line-height: 34.5px;
     --text-base: 25px;

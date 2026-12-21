@@ -10,7 +10,9 @@ the scale. Guild uses three classes across every section, including personal
 settings and organizational settings: UI text uses `text-sm` (14 px
 default), content uses `text-base` (15 px default), and page titles use
 `text-lg`, one step above content (17 px default). Appearance offers seven
-fixed sizes, and Command/Control + and − step through them.
+fixed sizes, and Command/Control + and − step through them. Each size also
+scales spacing, radii, icons, content column width and dialog widths through
+the same UI scale, so controls and the grid keep their proportions.
 
 | Role | Step | Icons | What belongs here |
 |---|---|---|---|
@@ -43,8 +45,12 @@ without changing desktop density; the composer stays compact on a mouse.
 - **Line height comes from the step** (`--text-*--line-height`). The one
   deliberate exception is the reading surface, which sets `leading-[1.75]`:
   a paragraph needs a looser line than a label does.
-- **The phone differs by a shift, not a multiplier.** A multiplier widens
-  every gap and the band stops reading as one system.
+- **The phone shifts the text steps.** It adds two pixels to each text step
+  and three pixels to each line height, and layout spacing follows that
+  effective UI size.
+- **Native window chrome does not scale.** The first row beside the macOS
+  traffic lights and the Windows caption buttons keeps the Medium layout and
+  text tokens at every Appearance size.
 
 ## Adding an element
 
