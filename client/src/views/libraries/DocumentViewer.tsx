@@ -1134,18 +1134,18 @@ export function DocumentViewer({
       />
 
       {/* Single Whisper-Quiet Top Bar (h-12) */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4">
         {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs */}
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
               aria-label="Back to library"
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+              className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
             >
-              <ArrowLeft className="size-4" />
-              <span className="max-w-28 truncate">{libraryName || detail.library_name}</span>
+              <ArrowLeft className="size-4 shrink-0" />
+              {!isEditMode && <span className="truncate">{libraryName || detail.library_name}</span>}
             </button>
           )}
 
@@ -1229,12 +1229,12 @@ export function DocumentViewer({
                 <button
                   type="button"
                   onClick={() => void saveDraftNow({ showToast: true })}
-                  className="rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  className="hidden rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-block"
                 >
                   Draft unsaved
                 </button>
               ) : saveState === "draft_saved" ? (
-                <span className="px-1.5 text-xs text-muted-foreground/80">Draft saved</span>
+                <span className="hidden px-1.5 text-xs text-muted-foreground/80 sm:inline">Draft saved</span>
               ) : saveState === "error" ? (
                 <button
                   type="button"
@@ -1313,7 +1313,7 @@ export function DocumentViewer({
             </button>
           )}
 
-          {/* Share Button */}
+          {/* Share Button (hidden on narrow mobile in Edit mode; still available in ••• menu) */}
           {onOpenShare && (
             <Button
               type="button"
@@ -1321,20 +1321,24 @@ export function DocumentViewer({
               size="sm"
               onClick={onOpenShare}
               title={`${shareLabel} — Manage sharing & settings`}
-              className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+              className={`h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground ${
+                isEditMode ? "hidden sm:inline-flex" : ""
+              }`}
             >
               <AccessIcon label={shareLabel} className="size-3.5" />
               <span className="hidden max-w-28 truncate xl:inline">{shareLabel}</span>
             </Button>
           )}
 
-          {/* Clickable RAG Status Pill */}
-          <QuietRagPill
-            status={doc.status}
-            chunkCount={doc.chunk_count}
-            statusMessage={doc.status_message}
-            onClick={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")}
-          />
+          {/* Clickable RAG Status Pill (hidden on narrow mobile in Edit mode; still available in ••• menu) */}
+          <div className={isEditMode ? "hidden sm:flex" : "flex"}>
+            <QuietRagPill
+              status={doc.status}
+              chunkCount={doc.chunk_count}
+              statusMessage={doc.status_message}
+              onClick={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")}
+            />
+          </div>
 
           {/* Overflow Menu */}
           <DropdownMenu>
@@ -1359,6 +1363,12 @@ export function DocumentViewer({
                 <Layers className="size-3.5" />
                 RAG &amp; Chunks
               </DropdownMenuItem>
+              {onOpenShare && (
+                <DropdownMenuItem onSelect={onOpenShare} className="text-sm sm:hidden">
+                  <AccessIcon label={shareLabel} className="size-3.5" />
+                  Share &amp; settings
+                </DropdownMenuItem>
+              )}
 
               <DropdownMenuSeparator />
 
