@@ -1547,6 +1547,50 @@ export function ConnectionsPage({
         />
 
         <div className="work-page-content space-y-8 pb-10 pt-2">
+          {customServers.length > 0 && (
+            <section aria-label="Custom integrations" className="space-y-2">
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                  Custom integrations
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Personal integrations you add by URL, visible only to you.
+                </p>
+              </div>
+              {customError && (
+                <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
+                  <AlertCircle className="size-3.5 shrink-0" /> {customError}
+                </p>
+              )}
+              <ul className="divide-y divide-border border-y border-border">
+                {customServers.map((server) => (
+                  <CustomIntegrationRow
+                    key={server.id}
+                    server={server}
+                    probe={probes[server.id]}
+                    onProbeResult={(id, res) => setProbes((prev) => ({ ...prev, [id]: res }))}
+                    onStartSignIn={handleStartRowSignIn}
+                    onInspect={(srv) => selectDetail({ kind: "custom", id: srv.id })}
+                    onUpdated={(updated) =>
+                      setCustomServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
+                    }
+                    onDeleted={(id) => {
+                      setCustomServers((prev) => prev.filter((s) => s.id !== id));
+                      setProbes((prev) => {
+                        const next = { ...prev };
+                        delete next[id];
+                        return next;
+                      });
+                      if (selectedCustomId === id) {
+                        selectDetail(null);
+                      }
+                    }}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+
           {effectiveMissingCount > 0 && (
             <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
               <AlertCircle className="size-4 shrink-0" />
@@ -1593,56 +1637,6 @@ export function ConnectionsPage({
               </section>
             ))
           )}
-
-          <section aria-label="Custom integrations" className="space-y-2">
-            <div className="space-y-0.5">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                Custom integrations
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                Personal integrations you add by URL, visible only to you.
-              </p>
-            </div>
-
-            {!customLoaded ? (
-              <SkeletonRows rows={2} />
-            ) : customError ? (
-              <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
-                <AlertCircle className="size-3.5 shrink-0" /> {customError}
-              </p>
-            ) : customServers.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
-                No custom integrations yet. Use + above to connect one by URL.
-              </p>
-            ) : (
-              <ul className="divide-y divide-border border-y border-border">
-                {customServers.map((server) => (
-                  <CustomIntegrationRow
-                    key={server.id}
-                    server={server}
-                    probe={probes[server.id]}
-                    onProbeResult={(id, res) => setProbes((prev) => ({ ...prev, [id]: res }))}
-                    onStartSignIn={handleStartRowSignIn}
-                    onInspect={(srv) => selectDetail({ kind: "custom", id: srv.id })}
-                    onUpdated={(updated) =>
-                      setCustomServers((prev) => prev.map((s) => (s.id === updated.id ? updated : s)))
-                    }
-                    onDeleted={(id) => {
-                      setCustomServers((prev) => prev.filter((s) => s.id !== id));
-                      setProbes((prev) => {
-                        const next = { ...prev };
-                        delete next[id];
-                        return next;
-                      });
-                      if (selectedCustomId === id) {
-                        selectDetail(null);
-                      }
-                    }}
-                  />
-                ))}
-              </ul>
-            )}
-          </section>
         </div>
       </div>
 
