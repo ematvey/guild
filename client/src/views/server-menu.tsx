@@ -9,6 +9,7 @@ import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Plus, X } from "lucide-react";
 import { HAS_ENGINE } from "../lib/session";
 import { serverList, serverSignOut, serverSwitch, type ServerList } from "../lib/api/servers";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** The origin's display label: scheme stripped, so two servers of one org
  * stay distinguishable without a wall of protocol. */
@@ -69,7 +70,7 @@ export function ServerMenuItems({
   return (
     <>
       <div className="flex items-center justify-between px-2 pb-1 pt-1.5">
-        <span className="text-base font-medium text-muted-foreground">Workspaces</span>
+        <span className="text-sm font-medium text-muted-foreground">Workspaces</span>
         {onAddWorkspace && (
           <button
             onClick={() => onAddWorkspace()}
@@ -98,7 +99,7 @@ export function ServerMenuItems({
               void switchTo(w.base_url);
             }}
             title={w.has_token ? w.base_url : `Sign in again to ${w.base_url}`}
-            className={isActive ? "bg-accent/40 text-base" : "text-base"}
+            className={isActive ? "bg-accent/40 text-sm" : "text-sm"}
           >
             {w.logo_url ? (
               <img
@@ -107,11 +108,11 @@ export function ServerMenuItems({
                 className="size-4 shrink-0 rounded object-contain"
               />
             ) : (
-              <span className="flex size-4 shrink-0 items-center justify-center rounded bg-muted text-base font-semibold text-muted-foreground">
+              <span className="flex size-4 shrink-0 items-center justify-center rounded bg-muted text-sm font-semibold text-muted-foreground">
                 {label.slice(0, 1).toUpperCase()}
               </span>
             )}
-            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <FadeText className="min-w-0 flex-1 ">{label}</FadeText>
             {w.has_token ? (
               <span
                 role="button"
@@ -126,7 +127,7 @@ export function ServerMenuItems({
                 <X className="size-3.5" />
               </span>
             ) : (
-              <span className="text-base text-destructive">sign in again</span>
+              <span className="text-sm text-destructive">sign in again</span>
             )}
           </DropdownMenuItem>
         );

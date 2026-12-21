@@ -50,7 +50,6 @@ func TestMachineToolCancelOverWebSocket(t *testing.T) {
 		t.Fatalf("MasterKeyBytes: %v", err)
 	}
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.AllowShellTools = true
 
 	app := httpapi.NewApp(
 		cfg,
@@ -269,7 +268,6 @@ func TestMachineDisconnectReplacementSurvivesOldSocketClose(t *testing.T) {
 		t.Fatalf("MasterKeyBytes: %v", err)
 	}
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
-	cfg.AllowShellTools = true
 
 	app := httpapi.NewApp(
 		cfg,

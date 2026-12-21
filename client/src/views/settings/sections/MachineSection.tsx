@@ -72,7 +72,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
       {machines === null ? (
         <SkeletonForm />
       ) : machines.length === 0 ? (
-        <p className="rounded-lg border border-border bg-card p-3 text-base text-muted-foreground">
+        <p className="rounded-lg border border-border bg-card p-3 text-sm text-muted-foreground">
           No devices connected. Set up a device to install Guild or pair an existing installation.
         </p>
       ) : (
@@ -80,7 +80,7 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
           {machines.map((m) => {
             const meta = [m.os, m.app_version, m.last_ip].filter(Boolean).join(" · ");
             return (
-              <div key={m.machine_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-base">
+              <div key={m.machine_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   {m.connected ? (
                     <span className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" />
@@ -92,18 +92,18 @@ export function MachineSection({ onSetupDevice }: { onSetupDevice?: () => void }
                     <span className="flex flex-wrap items-baseline gap-x-2">
                       <span className="min-w-0 break-words">{m.name}</span>
                       {!m.connected && (
-                        <span className="shrink-0 text-base text-muted-foreground">
+                        <span className="shrink-0 text-sm text-muted-foreground">
                           last seen {relativeTime(m.last_seen_at)}
                         </span>
                       )}
                     </span>
                     {!m.connected && meta && (
-                      <span className="mt-0.5 block break-words text-base text-muted-foreground">{meta}</span>
+                      <span className="mt-0.5 block break-words text-sm text-muted-foreground">{meta}</span>
                     )}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2 pl-3">
-                  <span className="text-base text-muted-foreground">{m.connected ? "connected" : ""}</span>
+                  <span className="text-sm text-muted-foreground">{m.connected ? "connected" : ""}</span>
                   <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setTarget(m)}>
                     Deauthorize
                   </Button>

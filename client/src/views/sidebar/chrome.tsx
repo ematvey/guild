@@ -7,7 +7,7 @@ import { DesktopTooltip } from "../../components/desktop-tooltip";
  * of an ellipsis); also used by the composer's project chip in WebChat. */
 export function FadeTitle({ text, fadeWidth = 22 }: { text: string; fadeWidth?: number }) {
   return (
-    <FadeText className="flex-1" fadeWidth={fadeWidth}>
+    <FadeText className="block flex-1" fadeWidth={fadeWidth}>
       {text}
     </FadeText>
   );

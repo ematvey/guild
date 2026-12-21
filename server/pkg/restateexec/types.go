@@ -441,7 +441,6 @@ type Deps struct {
 	Sandbox            SandboxManager
 	Machine            MachineBridge
 	MachineExecPolicy  *machines.ExecPolicy
-	AllowMachineShell  bool
 	GuildTools         GuildToolExecutor
 	Live               LivePublisher
 	Stops              *StopRegistry

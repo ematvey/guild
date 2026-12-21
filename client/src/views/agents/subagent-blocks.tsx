@@ -7,6 +7,7 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame, FRAME_ROW_CLASS } from "../frame";
 import { PayloadPre } from "../payload-pre";
 import type { ChildClosedBlock, ChildResultBlock, ChildSpawnBlock } from "../../lib/thread-reducer";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 function OpenThreadButton({
   chatId,
@@ -24,7 +25,7 @@ function OpenThreadButton({
       onClick={() => {
         if (chatId) onOpen(chatId);
       }}
-      className="inline-flex items-center gap-1 rounded border border-border/60 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:opacity-40"
+      className="inline-flex items-center gap-1 rounded border border-border/60 px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:opacity-40"
       title={chatId ? `Open ${agentName} thread` : "This record carries no thread"}
     >
       <SquareArrowOutUpRight className="size-3" />
@@ -52,7 +53,7 @@ export function SubagentSpawnRecord({ block, onOpen }: { block: ChildSpawnBlock;
       }
     >
       <div className="space-y-2">
-        {task === "" ? <p className="text-xs">No request recorded.</p> : <PayloadPre text={task} />}
+        {task === "" ? <p className="text-sm">No request recorded.</p> : <PayloadPre text={task} />}
         <OpenThreadButton chatId={block.chatId} agentName={block.agentName} onOpen={onOpen} />
       </div>
     </Frame>
@@ -79,7 +80,7 @@ export function SubagentResultRecord({ block, onOpen }: { block: ChildResultBloc
       }
     >
       <div className="space-y-2">
-        {returned === "" ? <p className="text-xs">No answer returned.</p> : <PayloadPre text={returned} />}
+        {returned === "" ? <p className="text-sm">No answer returned.</p> : <PayloadPre text={returned} />}
         <OpenThreadButton chatId={block.chatId} agentName={block.agentName} onOpen={onOpen} />
       </div>
     </Frame>
@@ -93,10 +94,10 @@ export function SubagentClosedRecord({ block, onOpen }: { block: ChildClosedBloc
   return (
     <div className={`${FRAME_ROW_CLASS} text-sm text-muted-foreground`}>
       <CircleSlash className="size-3 shrink-0" />
-      <span className="min-w-0 flex-1 truncate">
+      <FadeText className="min-w-0 flex-1 ">
         Closed subagent {block.agentName}
         {title ? ` · ${title}` : ""}
-      </span>
+      </FadeText>
       <OpenThreadButton chatId={block.chatId} agentName={block.agentName} onOpen={onOpen} />
     </div>
   );

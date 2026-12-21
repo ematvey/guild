@@ -3,6 +3,7 @@ import { formatDuration } from "../lib/format";
 import { FRAME_ROW_CLASS, Frame } from "./frame";
 import type { TurnPhase } from "../lib/thread-events";
 import type { RenderBlock } from "../lib/thread-reducer";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export type ViewEntry =
   | {
@@ -294,7 +295,7 @@ export const LivePhaseRow = memo(function LivePhaseRow({
   return (
     <div role="status" data-live-phase={phase ?? "stopping"} className="flex w-full flex-col text-sm">
       <div className={FRAME_ROW_CLASS}>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground animate-pulse">{label}</span>
+        <FadeText className="min-w-0 flex-1 text-muted-foreground animate-pulse">{label}</FadeText>
       </div>
     </div>
   );

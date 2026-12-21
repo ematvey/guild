@@ -52,7 +52,7 @@ func classifyDefaultTool(name string, annotations map[string]any) string {
 			return "read"
 		}
 		if dest, ok := annotations["destructiveHint"].(bool); ok && dest {
-			return "admin"
+			return "write"
 		}
 	}
 	low := strings.ToLower(name)

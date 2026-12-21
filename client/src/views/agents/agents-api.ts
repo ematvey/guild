@@ -65,7 +65,7 @@ export interface UpdateAgentInput {
   /** Replies may carry Generated UI. */
   generative_ui?: boolean;
   /** The agent's whole Integration list; omitted leaves it unchanged. */
-  integrations?: { slug: string; ceiling: "read" | "write" | "admin" }[];
+  integrations?: { slug: string; ceiling: "" | "read" | "write" | "admin" }[];
 }
 
 const agentBase = (id: string) => `/api/v1/agents/${encodeURIComponent(id)}`;

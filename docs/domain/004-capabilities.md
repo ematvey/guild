@@ -10,7 +10,7 @@ Capabilities cover hosted model, embedding, and reranking routing, paired-Machin
 | Model route | An Org model alias in Guild Gateway | Referenced by a Profile (`model_route`, or inherited from the Org default route) | Selects the model for hosted Turns, Subagents, and Routines |
 | Usage event | Token counts and spend attributed to work | Recorded authoritatively in PostgreSQL by Guild Gateway per Org, Member, Team, and model and projected for Guild Usage & Activity reporting | Spend enforcement, usage, and Activity reporting |
 | Tool | One capability an Agent can call | Built-in runtime tools, paired-Machine Project tools, Guild Actor tools, Shared Connection MCP tools, or Member personal MCP tools | Everything an Agent does outside the model |
-| Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, tool ceilings (`read`/`write`/`admin`), optional per-tool overrides, Guild Team authorization (`audience_mode: "org" | "teams" | "admins"` and `allowed_teams`), an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus Guild Team authorization; per-team onboarding prompts (`required_teams`) drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
+| Integration | A third-party service container configured in Guild Gateway holding 0..N priority-ordered Shared Connections and optional Member Auth | Off until enabled; Shared Connections carry encrypted credentials, optional tool ceilings (`read`/`write`/`admin`, or unset for no ceiling), optional per-tool overrides, Guild Team authorization (`audience_mode: "org" | "teams" | "admins"` and `allowed_teams`), an explicit "Allow autonomous agents" toggle (off by default), and optional upstream URL override; Member Auth supports DCR, Static OAuth, or Personal API token/header plus Guild Team authorization; per-team onboarding prompts (`required_teams`) drive Work onboarding; secrets and Member tokens are encrypted inside Guild Gateway and served from an in-RAM snapshot | Org and personal data sources, under Org control |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL `read_stats`, and synced to paired Machines | Reusable procedures with provenance |
 | Generated UI | Interactive components in an `openui` fenced block | OpenUI fence grammar and component guidance inject automatically per Turn via `{{GUILD_INSTRUCTIONS}}` when enabled | Rich structured replies and interactive forms |
 | App | A published HTML view with named safe (`read`-class) live data functions | Owned by the Member the publishing Thread acts for; functions execute only safe read-only tools via Guild Gateway under viewer reach with no confirmations; displays per-Member readiness and owner per-Team access simulation | Live views of org data that outlast a Thread |
@@ -34,7 +34,7 @@ Hosted Turns bound to a Member's Project with an attached paired Machine (`machi
 | `project_read` | Reads paged UTF-8 text or exact bytes/binary files (`fs.read_raw_v1`) | Scoped to Project root and installed skill read roots |
 | `project_write` | Writes UTF-8 text or staged binary files (`fs.fetch_v1`) | Requires exact-call approval claim; confined to bound Project |
 | `project_edit` | Applies targeted text edits to a file in the bound Project | Requires exact-call approval claim; confined to bound Project |
-| `project_exec` | Executes a shell command in the Project working directory | Requires `GUILD_ALLOW_SHELL_TOOLS=1`, passes `server/assets/exec_policy_base.rules`, and claims exact-call approval |
+| `project_exec` | Executes a shell command in the Project working directory | Passes `server/assets/exec_policy_base.rules` and claims exact-call approval |
 
 ## Guild Actor Tools (`/api/v1/internal/guild-tools`)
 
@@ -57,7 +57,7 @@ An Integration row (`kind`, instance `name` slug, admin `label`, default upstrea
 
 - **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection has:
   - Its own encrypted credentials
-  - A tool ceiling (`read`, `write`, or `admin`) and optional per-tool overrides
+  - An optional tool ceiling (`read`, `write`, or `admin`; unset means no ceiling, so the class check is skipped) and optional per-tool overrides
   - Guild Team authorization (`audience_mode: "org" | "teams" | "admins"` and explicit `allowed_teams` list matched case-insensitively)
   - An explicit **"Allow autonomous agents"** toggle (**off by default**), governing whether non-human (`bot`) Actors may use this connection
   - An optional collapsed upstream URL override
@@ -87,7 +87,7 @@ For each tool call, Guild Gateway resolves the executing connection deterministi
 Control Center hosts the **Admin Integrations UI** backed by Guild Gateway:
 
 - Admins browse the catalog, create Integration containers, manage priority-ordered Shared Connections and optional Member Auth (Automatic OAuth DCR, Static OAuth App, or Personal API token/header), test connections, and inspect `integration.tool_called` audit logs (including executing connection `personal` or `shared:<name>`).
-- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, per-connection ceilings and overrides), set Guild Team authorization per connection (`org`, `teams`, or `admins`), and configure per-team personal-connection onboarding prompts.
+- Admins curate discovered Tools (enabled/disabled, `read`/`write`/`admin` class, approval rule, optional per-connection ceilings and overrides), set Guild Team authorization per connection (`org`, `teams`, or `admins`), and configure per-team personal-connection onboarding prompts.
 - **Control Center Access Tester:** Each Integration includes an interactive Access Tester (by User or Team) showing synced Guild Teams, connection qualification, winning priority connection, onboarding requirement, and effective per-tool allow/block reasons.
 
 The slugs `catalog`, `connect`, and `sources` are reserved addresses of the Control Center Integrations page.

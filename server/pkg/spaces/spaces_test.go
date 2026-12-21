@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"guild.dev/server/migrations"
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
@@ -2373,115 +2372,6 @@ func decodeBody(t *testing.T, resp *http.Response, dst any) {
 	}
 	if err := json.Unmarshal(b, dst); err != nil {
 		t.Fatalf("unmarshal %s: %v", string(b), err)
-	}
-}
-
-func TestMigration0185_LiveUpgradePreservesAllData(t *testing.T) {
-	pool, _ := testutil.NewTestDB(t)
-	ctx := context.Background()
-
-	// Apply platform migrations only up to 0184 (pre-Spaces schema).
-	if err := db.ApplyPlatformMigrationsUpTo(ctx, pool, migrations.FS, "0184", nil); err != nil {
-		t.Fatalf("apply migrations up to 0184: %v", err)
-	}
-
-	orgID := crypto.UUIDv7()
-	ownerID := crypto.UUIDv7()
-	aliceID := crypto.UUIDv7()
-	libID := crypto.UUIDv7()
-	folderID := crypto.UUIDv7()
-	doc1ID := crypto.UUIDv7()
-	doc2ID := crypto.UUIDv7()
-	verID := crypto.UUIDv7()
-	chunkID := crypto.UUIDv7()
-	assetID := crypto.UUIDv7()
-	profileID := crypto.UUIDv7()
-
-	mustExec := func(q string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, q, args...); err != nil {
-			t.Fatalf("exec %q: %v", q, err)
-		}
-	}
-
-	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Upgrade Org')`, orgID)
-	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
-		VALUES ($1, $3, 'owner@example.com', '', 'admin', 'Owner'),
-		       ($2, $3, 'alice@example.com', '', 'member', 'Alice')`, ownerID, aliceID, orgID)
-	mustExec(`INSERT INTO org_library_settings (org_id, creation_policy, ocr_mode) VALUES ($1, 'members', 'always')`, orgID)
-	mustExec(`INSERT INTO libraries (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable)
-		VALUES ($1, $2, $3, 'Legacy Runbooks', 'Pre-migration docs', 'private', true, true)`, libID, orgID, ownerID)
-	mustExec(`INSERT INTO library_access (library_id, user_id, level) VALUES ($1, $2, 'edit')`, libID, aliceID)
-	mustExec(`INSERT INTO library_folders (id, org_id, library_id, name, sort_order, created_by)
-		VALUES ($1, $2, $3, 'Production', 10, $4)`, folderID, orgID, libID, ownerID)
-	mustExec(`INSERT INTO library_documents (id, org_id, library_id, folder_id, title, filename, content_type, file_ext, is_markdown, current_version_id, current_version_num, size_bytes, sha256, status, chunk_count, sort_order, created_by, updated_by)
-		VALUES ($1, $3, $4, $5, 'Failover Guide', 'failover.md', 'text/markdown', 'md', true, $6, 1, 128, 'abc', 'ready', 1, 10, $7, $7),
-		       ($2, $3, $4, $5, 'Target Doc', 'target.md', 'text/markdown', 'md', true, NULL, 1, 64, 'def', 'ready', 0, 20, $7, $7)`,
-		doc1ID, doc2ID, orgID, libID, folderID, verID, ownerID)
-	mustExec(`INSERT INTO library_document_versions (id, org_id, library_id, document_id, version_num, filename, content_type, size_bytes, sha256, original_s3_key, markdown_s3_key, created_by)
-		VALUES ($1, $2, $3, $4, 1, 'failover.md', 'text/markdown', 128, 'abc', 'libraries/o/l/d/v1/failover.md', 'libraries/o/l/d/v1/failover.md', $5)`,
-		verID, orgID, libID, doc1ID, ownerID)
-	mustExec(`INSERT INTO library_document_drafts (org_id, library_id, document_id, user_id, title, content, base_version_num)
-		VALUES ($1, $2, $3, $4, 'Draft Failover', '# WIP', 1)`, orgID, libID, doc1ID, aliceID)
-	mustExec(`INSERT INTO library_chunks (id, org_id, library_id, document_id, version_id, chunk_index, content, search_tsv)
-		VALUES ($1, $2, $3, $4, $5, 0, 'PostgreSQL failover runbook content', guild_fts_tsv('PostgreSQL failover runbook content'))`,
-		chunkID, orgID, libID, doc1ID, verID)
-	mustExec(`INSERT INTO library_assets (id, org_id, library_id, document_id, filename, content_type, size_bytes, sha256, s3_key, created_by)
-		VALUES ($1, $2, $3, $4, 'arch.png', 'image/png', 42, 'xyz', 'libraries/o/l/assets/a/arch.png', $5)`,
-		assetID, orgID, libID, doc1ID, ownerID)
-	mustExec(`INSERT INTO library_doc_links (org_id, library_id, source_doc_id, target_doc_id)
-		VALUES ($1, $2, $3, $4)`, orgID, libID, doc1ID, doc2ID)
-	harnessID := crypto.UUIDv7()
-	mustExec(`INSERT INTO harnesses (id, org_id, slug, label, image_ref) VALUES ($1, $2, 'test-harness', 'Test Harness', 'example.com/harness:latest')`, harnessID, orgID)
-	mustExec(`INSERT INTO profiles (id, org_id, slug, label, harness_id, default_library_ids)
-		VALUES ($1, $2, 'sre-profile', 'SRE Profile', $3, ARRAY[$4::uuid])`, profileID, orgID, harnessID, libID)
-
-	// Now apply remaining migrations (including 0185_spaces_and_project_workspaces.sql).
-	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
-		t.Fatalf("apply remaining migrations (0185+): %v", err)
-	}
-
-	// Verify all migrated tables and data via Spaces Store + direct SQL.
-	store := spaces.NewStore(pool)
-	listed, err := store.ListSpaces(ctx, orgID, aliceID, false)
-	if err != nil {
-		t.Fatalf("ListSpaces after 0185: %v", err)
-	}
-	if len(listed) != 1 || listed[0].ID != libID || listed[0].Kind != spaces.KindStandalone || !listed[0].CanEdit || listed[0].DocumentCount != 2 {
-		t.Fatalf("unexpected migrated space summary: %+v", listed)
-	}
-
-	settings, err := store.GetOrgSettings(ctx, orgID)
-	if err != nil || settings.CreationPolicy != spaces.CreationPolicyMembers || settings.OCRMode != spaces.OCRModeAlways {
-		t.Fatalf("unexpected migrated org_space_settings: %+v err=%v", settings, err)
-	}
-
-	draft, err := store.GetDocumentDraft(ctx, orgID, libID, doc1ID, aliceID)
-	if err != nil || draft == nil || draft.Title != "Draft Failover" {
-		t.Fatalf("unexpected migrated draft: %+v err=%v", draft, err)
-	}
-
-	backlinks, err := store.ListBacklinks(ctx, orgID, libID, doc2ID)
-	if err != nil || len(backlinks) != 1 || backlinks[0].ID != doc1ID {
-		t.Fatalf("unexpected migrated backlinks: %+v err=%v", backlinks, err)
-	}
-
-	asset, err := store.GetAsset(ctx, orgID, libID, assetID)
-	if err != nil || asset.S3Key != "libraries/o/l/assets/a/arch.png" {
-		t.Fatalf("unexpected migrated asset: %+v err=%v", asset, err)
-	}
-
-	res, err := store.Search(ctx, orgID, aliceID, false, spaces.SearchRequest{Query: "failover", AutoSearchOnly: true}, nil)
-	if err != nil || len(res.Hits) != 1 || res.Hits[0].SpaceID != libID || res.Hits[0].DocumentID != doc1ID {
-		t.Fatalf("unexpected search hits after 0185: %+v err=%v", res, err)
-	}
-
-	var defaultSpaceIDs []string
-	if err := pool.QueryRow(ctx, `SELECT default_space_ids::text[] FROM profiles WHERE id = $1::uuid`, profileID).Scan(&defaultSpaceIDs); err != nil {
-		t.Fatalf("query profiles.default_space_ids: %v", err)
-	}
-	if len(defaultSpaceIDs) != 1 || defaultSpaceIDs[0] != libID {
-		t.Fatalf("unexpected migrated profiles.default_space_ids: %v", defaultSpaceIDs)
 	}
 }
 

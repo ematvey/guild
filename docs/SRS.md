@@ -575,8 +575,8 @@ are forbidden.
 **SRS-50 — Filesystem boundaries.**
 The webview's only filesystem surface is the `fs.*` bridge allowlist (SRS-15);
 paired-Machine tool execution is confined to the bound Project root with
-symlink escape checks; shell execution (`project_exec`) requires
-`GUILD_ALLOW_SHELL_TOOLS=1`, passes the static rules parsed at server startup
+symlink escape checks; shell execution (`project_exec`) passes the static
+rules parsed at server startup
 from `server/assets/exec_policy_base.rules`
 (`server/pkg/machines/execpolicy.go`), and claims an exact-call approval.
 

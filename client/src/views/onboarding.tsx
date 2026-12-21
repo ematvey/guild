@@ -35,7 +35,7 @@ export type OnboardingExit = "device" | null;
 function Step({ n, children }: { n: number; children: React.ReactNode }) {
   return (
     <p>
-      <span className="mr-1.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+      <span className="mr-1.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
         {n}
       </span>
       {children}
@@ -46,7 +46,7 @@ function Step({ n, children }: { n: number; children: React.ReactNode }) {
 function InstallStep({ n, children }: { n: number; children: React.ReactNode }) {
   return (
     <li className="flex gap-2.5">
-      <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground">
+      <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
         {n}
       </span>
       <span>{children}</span>
@@ -183,7 +183,7 @@ function InstallSheet({ state, onDismiss }: { state: InstallState; onDismiss: ()
         <div className="flex min-h-0 flex-1 flex-col justify-center gap-7 overflow-y-auto py-6">
           <div className="space-y-3">
             <Smartphone className="size-12 text-muted-foreground" />
-            <h1 className="text-2xl font-semibold leading-tight">Install Guild</h1>
+            <h1 className="text-lg font-semibold tracking-tight">Install Guild</h1>
             <p className="text-base text-muted-foreground">
               It opens full screen, without browser bars, and it is the copy that can notify you.
             </p>
@@ -191,7 +191,7 @@ function InstallSheet({ state, onDismiss }: { state: InstallState; onDismiss: ()
           <InstallSteps state={state} large />
         </div>
         <div className="shrink-0 pt-2">
-          <Button className="h-12 w-full text-base" onClick={onDismiss}>
+          <Button className="h-12 w-full text-sm" onClick={onDismiss}>
             Not now
           </Button>
         </div>
@@ -226,7 +226,7 @@ export function InstallPrompt() {
   }
   if (!installOffered(surface)) return null;
   return (
-    <div className="fixed inset-x-3 top-3 z-50 rounded-lg border border-border bg-card p-3 text-xs shadow-lg sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-auto sm:w-80">
+    <div className="fixed inset-x-3 top-3 z-50 rounded-lg border border-border bg-card p-3 text-sm shadow-lg sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-auto sm:w-80">
       <div className="flex items-start gap-2">
         <Smartphone className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">

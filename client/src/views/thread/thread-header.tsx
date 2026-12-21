@@ -147,7 +147,7 @@ export function ThreadHeader({
             }
           : undefined
       }
-      className={`flex items-center gap-2 border-b border-border px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-base ${CAPTION_BUTTONS_INSET}`}
+      className={`flex items-center gap-2 border-b border-border px-3 ${TOP_ROW} pt-[env(safe-area-inset-top)] text-sm ${CAPTION_BUTTONS_INSET}`}
     >
       {onOpenDrawer && (
         <Button
@@ -278,7 +278,7 @@ export function ThreadHeader({
             onKeyDown={(e) => {
               if (e.key === "Enter") void commitRename();
             }}
-            className="min-w-0 w-full rounded border border-border bg-background px-2 py-1.5 text-base outline-none"
+            className="min-w-0 w-full rounded border border-border bg-background px-2 py-1.5 text-sm outline-none"
           />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setRenameOpen(false)}>

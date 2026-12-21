@@ -30,6 +30,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const SEARCH_DEBOUNCE_MS = 200;
 
@@ -72,10 +73,10 @@ function ChatSection({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-base font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
-          <span className="truncate whitespace-nowrap">{label}</span>
+          <FadeText className="whitespace-nowrap">{label}</FadeText>
         </button>
         {action}
       </div>
@@ -316,13 +317,13 @@ export const ChatsPanel = memo(function ChatsPanel({
             {loadingChats && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
             {history.slice(0, limit).map((chat) => renderChat(chat, { restricted: archived }))}
             {!loadingChats && history.length === 0 && (
-              <p className="px-2 py-1 text-base text-muted-foreground">No chats yet.</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">No chats yet.</p>
             )}
             {history.length > limit && (
               <button
                 type="button"
                 onClick={() => setLimits((current) => ({ ...current, [project.id]: limit + PROJECT_PAGE_STEP }))}
-                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-base text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 Show more
               </button>
@@ -547,7 +548,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             placeholder="Search chats and messages"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="pl-9 text-base md:text-base"
+            className="pl-9 text-sm md:text-sm"
           />
         </div>
         <section aria-label="Chat search results" className="max-h-[55dvh] space-y-0.5 overflow-y-auto">
@@ -569,10 +570,10 @@ export const ChatsPanel = memo(function ChatsPanel({
                     : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 }`}
               >
-                <span className="flex w-full min-w-0 items-center gap-1.5 text-base">
-                  <span className={`min-w-0 flex-1 truncate ${displayTitle === "" ? "text-muted-foreground" : ""}`}>
+                <span className="flex w-full min-w-0 items-center gap-1.5 text-sm">
+                  <FadeText className={`min-w-0 flex-1 ${displayTitle === "" ? "text-muted-foreground" : ""}`}>
                     {displayTitle === "" ? "New thread" : displayTitle}
-                  </span>
+                  </FadeText>
                   {hit.project_id && (
                     <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
@@ -581,10 +582,10 @@ export const ChatsPanel = memo(function ChatsPanel({
                   )}
                 </span>
                 {hit.type !== "title" && hit.snippet && (
-                  <span className="line-clamp-2 w-full text-xs text-muted-foreground">{hit.snippet}</span>
+                  <span className="line-clamp-2 w-full text-sm text-muted-foreground">{hit.snippet}</span>
                 )}
                 {timestamp && (
-                  <time dateTime={hit.ts} title={timestamp.full} className="text-xs text-muted-foreground">
+                  <time dateTime={hit.ts} title={timestamp.full} className="text-sm text-muted-foreground">
                     {timestamp.label}
                   </time>
                 )}
@@ -592,13 +593,13 @@ export const ChatsPanel = memo(function ChatsPanel({
             );
           })}
           {searching && (
-            <p className="flex items-center gap-1.5 px-2 py-1.5 text-xs text-muted-foreground" role="status">
+            <p className="flex items-center gap-1.5 px-2 py-1.5 text-sm text-muted-foreground" role="status">
               <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
               <span>Searching messages…</span>
             </p>
           )}
           {!loadingChats && !searching && query !== "" && !hasResults && (
-            <p className="px-2 py-2 text-base text-muted-foreground">No matching chats or messages.</p>
+            <p className="px-2 py-2 text-sm text-muted-foreground">No matching chats or messages.</p>
           )}
         </section>
       </>
@@ -610,7 +611,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
   const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col text-base">
+    <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
       <div className="pl-1.5 pr-0.5">
         <ChatSection
           label="Pinned"
@@ -672,13 +673,13 @@ export const ChatsPanel = memo(function ChatsPanel({
                   className="size-8 shrink-0 justify-center border-0 bg-transparent p-0 shadow-none hover:bg-sidebar-accent"
                 />
                 <SelectContent>
-                  <SelectItem value="all" className="text-base">
+                  <SelectItem value="all" className="text-sm">
                     Chats and tasks
                   </SelectItem>
-                  <SelectItem value="chats" className="text-base">
+                  <SelectItem value="chats" className="text-sm">
                     Chats
                   </SelectItem>
-                  <SelectItem value="tasks" className="text-base">
+                  <SelectItem value="tasks" className="text-sm">
                     Tasks
                   </SelectItem>
                 </SelectContent>
@@ -692,7 +693,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             <button
               type="button"
               onClick={() => setLimits((current) => ({ ...current, recent: recentLimit + RECENT_PAGE_STEP }))}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-base text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
             >
               Show more
             </button>
@@ -703,17 +704,17 @@ export const ChatsPanel = memo(function ChatsPanel({
         </ChatSection>
         <ChatSection label="Archived" open={sections.archived} onToggle={() => toggleSection("archived")}>
           {!archivedProjects?.length && !archivedThreads?.length && (
-            <p className="px-2 py-1.5 text-base text-muted-foreground">Nothing archived yet.</p>
+            <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing archived yet.</p>
           )}
           {!!archivedProjects?.length && (
             <div role="group" aria-label="Archived projects" className="space-y-0.5">
-              <p className="px-2 py-1 text-base text-muted-foreground">Projects</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">Projects</p>
               {archivedProjects.map((project) => renderProject(project, true))}
             </div>
           )}
           {!!archivedThreads?.length && (
             <div role="group" aria-label="Archived chats" className="space-y-0.5">
-              <p className="px-2 py-1 text-base text-muted-foreground">Chats</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">Chats</p>
               {archivedThreads.map((chat) => renderChat(chat, { restricted: true }))}
             </div>
           )}

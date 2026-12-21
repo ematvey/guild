@@ -11,6 +11,7 @@
 import type { ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export function PageHeader({
   title,
@@ -68,19 +69,22 @@ export function PageHeader({
             </nav>
           )}
           <div className={work ? "min-w-0" : "min-w-0 w-full sm:w-auto sm:flex-1"}>
-            <h1
+            <FadeText
+              as="h1"
               className={
                 workPage
-                  ? "work-page-title truncate font-bold tracking-tight"
+                  ? "text-lg font-bold tracking-tight"
                   : work
-                    ? "truncate text-base font-bold"
-                    : "truncate text-lg font-semibold tracking-tight"
+                    ? "text-lg font-bold tracking-tight"
+                    : "text-lg font-semibold tracking-tight"
               }
             >
               {title}
-            </h1>
+            </FadeText>
             {description !== undefined && description !== "" && (
-              <p className="mt-0.5 truncate text-sm text-muted-foreground">{description}</p>
+              <FadeText as="p" className="mt-0.5 text-sm text-muted-foreground">
+                {description}
+              </FadeText>
             )}
           </div>
           {actions !== undefined && (
@@ -94,13 +98,13 @@ export function PageHeader({
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <h1 className="work-page-title min-w-0 grow basis-32 font-bold tracking-tight">{title}</h1>
+            <h1 className="min-w-0 grow basis-32 text-lg font-bold tracking-tight">{title}</h1>
             {actions !== undefined && (
               <div className={`flex flex-wrap items-center gap-2 ${inlineActions ? "" : "ml-auto"}`}>{actions}</div>
             )}
           </div>
           {description !== undefined && description !== "" && (
-            <p className="mt-1 max-w-2xl text-base text-muted-foreground">{description}</p>
+            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{description}</p>
           )}
         </>
       )}

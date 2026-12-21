@@ -133,7 +133,6 @@ type Config struct {
 	FaroURL             string
 	ReleaseRepository   string
 	RemoteImages        RemoteImagesPolicy
-	AllowShellTools     bool
 	ClientToolTimeoutMs int
 	ExecPolicyRulesPath string
 	IDPRecheckSeconds   int
@@ -338,7 +337,6 @@ func LoadFrom(lookup func(string) (string, bool)) (*Config, error) {
 		FaroURL:             faroURL,
 		ReleaseRepository:   strings.TrimSpace(get("GUILD_RELEASE_REPOSITORY")),
 		RemoteImages:        RemoteImagesPolicy(remoteImagesRaw),
-		AllowShellTools:     get("GUILD_ALLOW_SHELL_TOOLS") == "1",
 		ClientToolTimeoutMs: clientToolTimeoutMs,
 		ExecPolicyRulesPath: strings.TrimSpace(get("GUILD_EXEC_POLICY_RULES")),
 		IDPRecheckSeconds:   idpRecheckSeconds,

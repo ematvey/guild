@@ -10,6 +10,7 @@ import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
 import { displayPath, expandError, expandPath, linuxBreadcrumbs, pickerReducer, pickerFor } from "./projects";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export function FolderBrowser({
   source,
@@ -136,7 +137,7 @@ export function FolderBrowser({
         className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
         title="Type a path (~ = home), Enter to jump in"
       />
-      <div className="flex items-center gap-0.5 overflow-x-auto text-xs">
+      <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
             {i > 0 && <ChevronRight className="size-3 text-muted-foreground/50" />}
@@ -197,18 +198,18 @@ export function FolderBrowser({
               ) : (
                 <span className="size-3.5 shrink-0" />
               )}
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+              <FadeText className="min-w-0 flex-1 ">{entry.name}</FadeText>
             </button>
           ))}
         </div>
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+        <FadeText
+          className="min-w-0 flex-1 font-mono text-sm text-muted-foreground"
           title={canonical(state.cwd ?? "/")}
         >
           {state.cwd}
-        </span>
+        </FadeText>
         <Button
           size="sm"
           disabled={!confirmable}

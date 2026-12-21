@@ -93,7 +93,7 @@ Guild checks Member access at Turn admission and before dispatching each schedul
 
 ## Exec policy, Approvals, and Unattended Routines
 
-The static execution policy (`server/assets/exec_policy_base.rules`) evaluates shell commands sent to a paired Machine (`project_exec`, enabled only when `GUILD_ALLOW_SHELL_TOOLS=1`). A forbidden command is denied before dispatch. A paired-Machine write (`project_write`), edit (`project_edit`), or shell execution (`project_exec`) claims an exact-call approval receipt for its arguments and Project binding captured at Turn admission. Guild rechecks the active Member and Project binding before dispatch.
+The static execution policy (`server/assets/exec_policy_base.rules`) evaluates shell commands sent to a paired Machine (`project_exec`). A forbidden command is denied before dispatch. A paired-Machine write (`project_write`), edit (`project_edit`), or shell execution (`project_exec`) claims an exact-call approval receipt for its arguments and Project binding captured at Turn admission. Guild rechecks the active Member and Project binding before dispatch.
 
 In an interactive Thread, a tool call that requires approval pauses the active Turn on a durable promise while Guild evaluates paired-Machine static command rules first: an allowed command resumes automatically and a forbidden command is rejected. Open decisions follow the Thread approval mode (`ask`, `approve_for_me`, `full_access`). `approve_for_me` uses the configured approval judge model (`GUILD_APPROVAL_JUDGE_MODEL`) through Guild Gateway to review the exact tool call and asks the Member when the judge declines or cannot decide. Guild settles the authoritative decision in PostgreSQL, resumes the waiting Turn, and consumes each exact-call receipt once before dispatch.
 
@@ -108,7 +108,7 @@ The upstream Identity Provider / SCIM directory supplies only users (and org `ad
 
 One Integration (for example, `slack` or `gitlab`) is a container holding:
 
-- **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection carries its own encrypted credentials, tool ceiling (`read`, `write`, or `admin`), optional per-tool overrides, Guild Team authorization (`audience_mode: "org" | "teams" | "admins"` and `allowed_teams`), an explicit **"Allow autonomous agents"** toggle (**off by default**), and an optional collapsed upstream URL override.
+- **0..N named Shared Connections** (`default`, `basic`, `extended`, etc.) explicitly ordered by admin-defined **strength priority** (higher priority = stronger). Each Shared Connection carries its own encrypted credentials, an optional tool ceiling (`read`, `write`, or `admin`; unset means no ceiling), optional per-tool overrides, Guild Team authorization (`audience_mode: "org" | "teams" | "admins"` and `allowed_teams`), an explicit **"Allow autonomous agents"** toggle (**off by default**), and an optional collapsed upstream URL override.
 - **Optional Member Auth ("Members can connect their own account")** on the same Integration, supporting three methods — **Automatic OAuth (DCR)** (no OAuth app registration required), **OAuth App (Static)** (Client ID/Secret + callback), or **Personal API token / header** — plus Guild Team authorization (`audience_mode: "org" | "teams" | "admins"` and `allowed_teams`) and `required_teams` onboarding prompts.
 
 ### Deterministic Priority Resolution (per tool)
@@ -116,7 +116,7 @@ One Integration (for example, `slack` or `gitlab`) is a container holding:
 When evaluating or executing a tool on an Integration for a Member, Guild Gateway resolves the executing connection deterministically per tool:
 
 1. **Personal connection first:** If the Member has a connected, healthy, and permitted personal connection that allows the tool, it always wins.
-2. **Strongest allowed Shared Connection:** Otherwise, Guild Gateway selects the highest-priority Shared Connection authorized for the Member's Guild Teams (or org-wide / admin) that permits the tool (respecting its tool ceiling and per-tool overrides).
+2. **Strongest allowed Shared Connection:** Otherwise, Guild Gateway selects the highest-priority Shared Connection authorized for the Member's Guild Teams (or org-wide / admin) that permits the tool (respecting its tool ceiling and per-tool overrides). A tool ceiling is optional; when a connection sets no ceiling, the class check is skipped and the connection permits every tool class. Tool curation and per-tool overrides still apply. An org admin override qualifies an org admin for a teams-restricted connection without changing that connection's ceiling.
 3. **Expired/errored personal fallback:** If the Member's personal connection is expired or errored, tools covered by an allowed Shared Connection gracefully fall back to the strongest allowed Shared Connection; personal-only tools return an explicit reconnect error.
 4. **Audit attribution:** Every `integration.tool_called` audit record logs the exact executing connection (`personal` or `shared:<name>`).
 

@@ -138,7 +138,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
 		       last_probed_at, updated_at,
 		       member_auth_enabled, member_auth_method, member_url_override,
-		       member_ceiling, member_audience_mode, COALESCE(member_allowed_teams, '{}'),
+		       COALESCE(member_ceiling, ''), member_audience_mode, COALESCE(member_allowed_teams, '{}'),
 		       COALESCE(required_teams, '{}')
 		FROM integrations
 		ORDER BY org_id, name ASC
@@ -165,7 +165,7 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 	// 2. Load all named shared connections.
 	cRows, err := s.pool.Query(ctx, `
 		SELECT org_id::text, integration_name, name, label, priority, enabled,
-		       url_override, ceiling, audience_mode, COALESCE(allowed_teams, '{}'),
+		       url_override, COALESCE(ceiling, ''), audience_mode, COALESCE(allowed_teams, '{}'),
 		       allow_autonomous, tool_overrides, config,
 		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
 		       updated_at
@@ -230,9 +230,9 @@ func (s *Store) RefreshCache(ctx context.Context) error {
 		return err
 	}
 	defer sRows.Close()
-	memberSecKeys := map[string]map[string][]string{}     // orgID -> slug -> []key
+	memberSecKeys := map[string]map[string][]string{}            // orgID -> slug -> []key
 	sharedSecKeys := map[string]map[string]map[string][]string{} // orgID -> slug -> connName -> []key
-	defaultOAuthFallback := map[string]map[string]string{} // orgID -> slug -> fallback oauth_client_secret from 'default'
+	defaultOAuthFallback := map[string]map[string]string{}       // orgID -> slug -> fallback oauth_client_secret from 'default'
 	for sRows.Next() {
 		var orgID, slug, connName, key, enc string
 		if err := sRows.Scan(&orgID, &slug, &connName, &key, &enc); err != nil {

@@ -60,23 +60,21 @@ type ActiveProjectBinding struct {
 
 // MCPConfig configures the read-only and write/exec paired-Machine Actor MCP endpoints.
 type MCPConfig struct {
-	Pool            *pgxpool.Pool
-	Resolver        ActorResolver
-	Dispatcher      *Dispatcher
-	Approvals       *ApprovalStore
-	Policy          *ExecPolicy
-	AllowShellTools bool
+	Pool       *pgxpool.Pool
+	Resolver   ActorResolver
+	Dispatcher *Dispatcher
+	Approvals  *ApprovalStore
+	Policy     *ExecPolicy
 }
 
 // MCPHandler serves POST /api/v1/internal/machine-tools (read-only) and
 // POST /api/v1/internal/machine-tools-write (write/edit/exec).
 type MCPHandler struct {
-	pool            *pgxpool.Pool
-	resolver        ActorResolver
-	dispatcher      *Dispatcher
-	approvals       *ApprovalStore
-	policy          *ExecPolicy
-	allowShellTools bool
+	pool       *pgxpool.Pool
+	resolver   ActorResolver
+	dispatcher *Dispatcher
+	approvals  *ApprovalStore
+	policy     *ExecPolicy
 }
 
 // NewMCPHandler creates an MCPHandler for paired-Machine Actor tools.
@@ -86,12 +84,11 @@ func NewMCPHandler(cfg MCPConfig) *MCPHandler {
 		approvals = NewApprovalStore(cfg.Pool)
 	}
 	return &MCPHandler{
-		pool:            cfg.Pool,
-		resolver:        cfg.Resolver,
-		dispatcher:      cfg.Dispatcher,
-		approvals:       approvals,
-		policy:          cfg.Policy,
-		allowShellTools: cfg.AllowShellTools,
+		pool:       cfg.Pool,
+		resolver:   cfg.Resolver,
+		dispatcher: cfg.Dispatcher,
+		approvals:  approvals,
+		policy:     cfg.Policy,
 	}
 }
 
@@ -367,22 +364,20 @@ func (h *MCPHandler) toolDefinitions(writeSurface bool) []map[string]any {
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
 		},
 	}
-	if h.allowShellTools {
-		tools = append(tools, map[string]any{
-			"name":        "project_exec",
-			"description": "Execute a shell command inside the bound Project folder (or relative subdirectory) on the paired Machine, gated by static exec policy and exact-call approval.",
-			"inputSchema": map[string]any{
-				"type":     "object",
-				"required": []string{"command"},
-				"properties": map[string]any{
-					"command":    map[string]any{"type": "string"},
-					"cwd":        map[string]any{"type": "string"},
-					"timeout_ms": map[string]any{"type": "integer", "minimum": 1000, "maximum": 30000},
-				},
+	tools = append(tools, map[string]any{
+		"name":        "project_exec",
+		"description": "Execute a shell command inside the bound Project folder (or relative subdirectory) on the paired Machine, gated by static exec policy and exact-call approval.",
+		"inputSchema": map[string]any{
+			"type":     "object",
+			"required": []string{"command"},
+			"properties": map[string]any{
+				"command":    map[string]any{"type": "string"},
+				"cwd":        map[string]any{"type": "string"},
+				"timeout_ms": map[string]any{"type": "integer", "minimum": 1000, "maximum": 30000},
 			},
-			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
-		})
-	}
+		},
+		"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false},
+	})
 	return tools
 }
 
@@ -1005,9 +1000,6 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 }
 
 func (h *MCPHandler) execProjectExec(ctx context.Context, b *ActiveProjectBinding, rawArgs json.RawMessage) mcpToolResult {
-	if !h.allowShellTools {
-		return mcpText("Paired-machine shell execution is disabled for this deployment.", true)
-	}
 	origArgs, err := decodeRawArgsMap(rawArgs)
 	if err != nil {
 		return mcpText("Invalid project_exec arguments.", true)

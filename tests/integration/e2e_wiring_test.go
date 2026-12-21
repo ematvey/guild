@@ -74,7 +74,6 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
 	cfg.MCPGatewayURL = mcpUpstream.URL
 	cfg.MCPAllowPrivate = true
-	cfg.AllowShellTools = true
 
 	pushSink := &noopPushSender{}
 

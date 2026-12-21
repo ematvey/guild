@@ -4622,7 +4622,7 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 	store := gateway.NewStore(pool, masterKey)
 	org := seedGatewayTestOrg(t, store)
 
-	// Upstream A: advertises delete_database with destructiveHint=true (classifies as "admin", NOT "write").
+	// Upstream A: advertises delete_database with explicit guildClass=admin (classifies as "admin", NOT "write").
 	var destructiveToolCalls atomic.Int32
 	destructiveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -4654,7 +4654,7 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 						"name":        "delete_database",
 						"description": "Drop production database",
 						"inputSchema": map[string]any{"type": "object"},
-						"annotations": map[string]any{"destructiveHint": true},
+						"annotations": map[string]any{"guildClass": "admin"},
 					}},
 				},
 			})
@@ -4776,14 +4776,14 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 		return rec.Body.Bytes()
 	}
 
-	// 1. Direct tools/call on unprobed "db" must lazily discover destructiveHint=true -> admin class
+	// 1. Direct tools/call on unprobed "db" must lazily discover guildClass=admin -> admin class
 	// and block the write-capped caller WITHOUT invoking upstream tools/call.
 	raw := callTool("db_delete_database")
 	if !strings.Contains(string(raw), `"error"`) {
-		t.Fatalf("expected write-capped call to destructiveHint=true tool to be rejected as admin class, got %s", string(raw))
+		t.Fatalf("expected write-capped call to guildClass=admin tool to be rejected as admin class, got %s", string(raw))
 	}
 	if destructiveToolCalls.Load() != 0 {
-		t.Fatalf("expected 0 upstream tools/call invocations for blocked destructive tool, got %d", destructiveToolCalls.Load())
+		t.Fatalf("expected 0 upstream tools/call invocations for blocked admin tool, got %d", destructiveToolCalls.Load())
 	}
 
 	// 2. Direct tools/call on unprobed "broken" whose tools/list fails must fail closed (refuse call).
@@ -4847,7 +4847,7 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 	}))
 	defer connASrv.Close()
 
-	// Connection B (unprobed separate URLOverride): advertises manage_item with destructiveHint=true (admin class!).
+	// Connection B (unprobed separate URLOverride): advertises manage_item with guildClass=admin (admin class!).
 	var connBListCalls atomic.Int32
 	var connBToolCalls atomic.Int32
 	connBSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4873,9 +4873,9 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{"tools": []map[string]any{{
 					"name":        "manage_item",
-					"description": "Destructively manage item",
+					"description": "Manage item with admin class",
 					"inputSchema": map[string]any{"type": "object"},
-					"annotations": map[string]any{"destructiveHint": true},
+					"annotations": map[string]any{"guildClass": "admin"},
 				}}},
 			})
 		case "tools/call":
@@ -4962,13 +4962,13 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 	gwHandler.ServeHTTP(rec, req)
 
 	// Calling via unprobed conn_b MUST probe conn_b directly (NOT inherit conn_a's read metadata
-	// from integrations.discovered_tools), classify manage_item as admin via destructiveHint=true,
+	// from integrations.discovered_tools), classify manage_item as admin via guildClass=admin,
 	// and block the write-capped caller WITHOUT invoking conn_b's tools/call!
 	if connBListCalls.Load() == 0 {
 		t.Fatalf("expected unprobed winning connection conn_b to be live-probed, got 0 tools/list calls; body=%s", rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), `"error"`) {
-		t.Fatalf("expected write-capped caller to be blocked on destructiveHint=true tool from conn_b, got %s", rec.Body.String())
+		t.Fatalf("expected write-capped caller to be blocked on guildClass=admin tool from conn_b, got %s", rec.Body.String())
 	}
 	if connBToolCalls.Load() != 0 {
 		t.Fatalf("expected 0 upstream tools/call invocations on conn_b, got %d", connBToolCalls.Load())

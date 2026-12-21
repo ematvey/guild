@@ -41,9 +41,11 @@ import { relativeTime } from "../../lib/relative-time";
 import { useApps } from "./apps-store";
 import { APPS_HOME, type AppsRoute } from "./apps-route";
 import { deleteApp, getAppDetail, type AppDetail } from "./apps-api";
+import { groupUnavailableFunctions, unavailableGroupMessage } from "./unavailable";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
 
@@ -73,20 +75,20 @@ function AccessStatusBadge({
 }) {
   if (!status || status === "ready") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-2xs font-medium text-emerald-700 dark:text-emerald-400">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-sm font-medium text-emerald-700 dark:text-emerald-400">
         <CheckCircle2 className="size-3" /> Ready
       </span>
     );
   }
   if (status === "needs_connection") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
         <Plug className="size-3" /> Connect {missingConnections?.join(", ") || "account"}
       </span>
     );
   }
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm font-medium text-muted-foreground">
       <AlertCircle className="size-3" /> Unavailable
     </span>
   );
@@ -98,12 +100,12 @@ function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
   }
   return (
     <div className="space-y-3">
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Preview of which teams can use this App based on current access settings and required personal connections.
       </p>
       <div className="divide-y divide-border rounded-lg border border-border bg-card">
         {teams.map((t) => (
-          <div key={t.team_id} className="space-y-1.5 px-3.5 py-2.5 text-xs">
+          <div key={t.team_id} className="space-y-1.5 px-3.5 py-2.5 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-sm text-foreground">{t.team_name}</span>
@@ -171,7 +173,7 @@ function AppRow({
       >
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-medium">{app.name}</span>
+            <FadeText className="text-sm font-medium">{app.name}</FadeText>
             {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
             {appHasLiveTools(app) && (
               <Badge variant="outline" className="gap-1 text-muted-foreground">
@@ -183,19 +185,17 @@ function AppRow({
             )}
           </span>
           {stripMarkdown(app.description) !== "" && (
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              {stripMarkdown(app.description)}
-            </span>
+            <FadeText className="mt-0.5 block text-sm text-muted-foreground">{stripMarkdown(app.description)}</FadeText>
           )}
-          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
             <span className="flex min-w-0 items-center gap-1.5">
               <Avatar
                 src={app.owner_avatar_url}
                 name={app.owner_label}
                 alt={app.owner_label}
-                className="size-5 text-3xs"
+                className="size-5 text-sm"
               />
-              <span className="truncate">{app.owner_label}</span>
+              <FadeText>{app.owner_label}</FadeText>
             </span>
             <span aria-hidden="true">·</span>
             <span>v{app.version}</span>
@@ -267,14 +267,14 @@ function AppHeader({
       setBusy(false);
     }
   };
-  const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available && !fn.needs_connection);
+  const unavailable = groupUnavailableFunctions(detail?.functions ?? []);
   const missingConnections = detail?.missing_connections ?? app.missing_connections ?? [];
   const work = true;
   const metadata = (
-    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
-        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-3xs" />
-        <span className="truncate font-medium text-foreground">{app.owner_label}</span>
+        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-sm" />
+        <FadeText className="font-medium text-foreground">{app.owner_label}</FadeText>
       </span>
       {app.agent_name !== null && <span>with {app.agent_name}</span>}
       <span aria-hidden="true">·</span>
@@ -395,14 +395,14 @@ function AppHeader({
       )}
       {error !== null && (
         <div className={work ? "px-3 pb-2" : undefined}>
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-sm text-destructive">
             {error}
           </p>
         </div>
       )}
       {missingConnections.length > 0 && (
         <div className={work ? "px-3 pb-2" : undefined}>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
             <span>
               Connect your personal account for <strong>{missingConnections.join(", ")}</strong> to load live data in
               this app.
@@ -416,11 +416,25 @@ function AppHeader({
         </div>
       )}
       {unavailable.length > 0 && (
-        <div className={work ? "px-3 pb-2" : undefined}>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Some data is not available to you:{" "}
-            {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
-          </p>
+        <div className={`min-w-0 space-y-0.5 text-sm text-muted-foreground ${work ? "px-3 pb-2" : ""}`}>
+          <p className="mt-2 font-medium text-foreground">Some data is unavailable</p>
+          {unavailable.map((group) => (
+            <p key={group.key}>{unavailableGroupMessage(group)}</p>
+          ))}
+          <details className="group">
+            <summary className="cursor-pointer list-none text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring">
+              Show details ({unavailable.reduce((sum, group) => sum + group.functions.length, 0)})
+            </summary>
+            <ul className="mt-1 space-y-1">
+              {unavailable.map((group) => (
+                <li key={group.key}>
+                  <span className="font-medium text-foreground">{group.label}</span>
+                  {": "}
+                  {group.functions.join(", ")}
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       )}
     </div>
@@ -620,7 +634,7 @@ export function AppsPage({
                 .filter(({ items }) => items.length > 0)
                 .map(({ label, items }) => (
                   <section key={label} className="space-y-2">
-                    <h2 className="text-base font-semibold">{label}</h2>
+                    <h2 className="text-sm font-semibold">{label}</h2>
                     <ul className="divide-y divide-border border-y border-border">
                       {items.map((app) => (
                         <AppRow
@@ -675,7 +689,7 @@ export function AppsPage({
             )}
           </span>
           {row.original.description && (
-            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+            <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
               {stripMarkdown(row.original.description)}
             </p>
           )}
@@ -692,9 +706,9 @@ export function AppsPage({
             src={row.original.owner_avatar_url}
             name={row.original.owner_label}
             alt={row.original.owner_label}
-            className="size-5 text-3xs"
+            className="size-5 text-sm"
           />
-          <span className="truncate">{row.original.owner_label}</span>
+          <FadeText>{row.original.owner_label}</FadeText>
         </span>
       ),
     },

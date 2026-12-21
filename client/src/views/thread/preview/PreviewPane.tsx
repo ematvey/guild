@@ -19,6 +19,7 @@ import { SpaceDocumentPreview } from "../../spaces/SpaceDocumentPreview";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
 import { previewViewOf, usePreviewSource, type PreviewMeta, type PreviewSource } from "./use-preview-source";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export interface PreviewTab {
   ref: PreviewRef;
@@ -127,20 +128,21 @@ function PreviewTabs({
         return (
           <div
             key={`${tab.ref.kind}:${tab.ref.id}`}
-            className={`group flex max-w-56 shrink-0 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-xs ${
+            className={`group flex max-w-56 shrink-0 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1 text-sm ${
               isActive
                 ? "border-border bg-background text-foreground"
                 : "border-transparent bg-secondary/50 text-muted-foreground hover:bg-secondary"
             }`}
           >
-            <button
+            <FadeText
+              as="button"
               type="button"
-              className="min-w-0 flex-1 truncate text-left"
+              className="min-w-0 flex-1 text-left"
               title={tab.meta?.filename}
               onClick={() => onSelect(tab.ref)}
             >
               {tab.meta?.filename ?? (tab.ref.kind === "space_doc" ? "Space document" : "Preview")}
-            </button>
+            </FadeText>
             <button
               type="button"
               title="Close"
@@ -206,12 +208,12 @@ export function PreviewPane(props: PreviewPaneProps) {
         ) : (
           <FileText className="size-4 shrink-0 text-muted-foreground" />
         )}
-        <span
-          className="min-w-0 flex-1 truncate text-sm font-medium"
+        <FadeText
+          className="min-w-0 flex-1 text-sm font-medium"
           title={isSpaceDoc ? (tab.meta?.filename ?? "Space document") : source?.filename}
         >
           {isSpaceDoc ? (tab.meta?.filename ?? "Space document") : (source?.filename ?? "Preview")}
-        </span>
+        </FadeText>
         <div
           role="group"
           aria-label="Preview controls"

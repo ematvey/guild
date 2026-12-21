@@ -296,8 +296,8 @@ export function CreateProjectDialog({
                       />
                       <HardDrive className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
-                        <FadeText className="text-sm font-medium">{m.name}</FadeText>
-                        <FadeText className="text-xs text-muted-foreground">
+                        <FadeText className="block text-sm font-medium">{m.name}</FadeText>
+                        <FadeText className="block text-xs text-muted-foreground">
                           {m.connected ? "Browse folders on this machine" : "Offline — start Guild on it"}
                         </FadeText>
                       </span>

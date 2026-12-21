@@ -66,6 +66,7 @@ import {
   type SCIMToken,
 } from "./identity-api";
 import { getAdminIdentity, useAdminIdentity } from "./identity-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type IdentityTab = "providers" | "scim";
 
@@ -475,16 +476,16 @@ function SwitchControl({
 
 function CopyableEndpoint({ label, url }: { label: string; url: string }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-1.5 text-sm">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
         <span className="shrink-0 font-medium text-muted-foreground">{label}</span>
-        <code className="min-w-0 break-all font-mono text-xs text-foreground">{url}</code>
+        <code className="min-w-0 break-all font-mono text-sm text-foreground">{url}</code>
       </div>
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        className="h-6 shrink-0 px-2 text-xs"
+        className="h-6 shrink-0 px-2 text-sm"
         aria-label={`Copy ${label}`}
         onClick={() => void copyText(url, `${label} copied`)}
       >
@@ -514,7 +515,7 @@ function TestResultBanner({ result }: { result: AuthProviderTestResult }) {
   return (
     <div
       role={result.ok ? "status" : "alert"}
-      className={`rounded-md border px-3 py-2.5 text-xs ${
+      className={`rounded-md border px-3 py-2.5 text-sm ${
         result.ok
           ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300"
           : "border-destructive/30 bg-destructive/5 text-destructive"
@@ -529,7 +530,7 @@ function TestResultBanner({ result }: { result: AuthProviderTestResult }) {
         <div className="min-w-0 space-y-1">
           <p className="font-medium">{result.message}</p>
           {highlights.length > 0 && (
-            <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs opacity-90">
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm opacity-90">
               {highlights.map((item) => (
                 <span key={item.label}>
                   <span className="font-medium">{item.label}:</span> <code className="font-mono">{item.value}</code>
@@ -878,8 +879,8 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
         <section role="tabpanel" aria-label="Authentication Providers" className="max-w-4xl space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold">Single Sign-On Providers</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <h2 className="text-sm font-semibold">Single Sign-On Providers</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 Configure one or more OIDC 1.0 or SAML 2.0 identity providers for workspace sign-in.
               </p>
             </div>
@@ -936,14 +937,14 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-sm font-semibold text-foreground">{provider.name}</h3>
-                          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                             {provider.slug}
                           </code>
-                          <Badge variant="outline" className="text-xs">
+                          <Badge variant="outline" className="text-sm">
                             {isSaml ? "SAML 2.0" : "OIDC"}
                           </Badge>
                           {provider.is_default && (
-                            <Badge variant="secondary" className="text-xs">
+                            <Badge variant="secondary" className="text-sm">
                               Default
                             </Badge>
                           )}
@@ -951,8 +952,8 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                             variant="outline"
                             className={
                               provider.enabled
-                                ? "border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300"
-                                : "text-xs text-muted-foreground"
+                                ? "border-emerald-500/30 bg-emerald-500/10 text-sm text-emerald-700 dark:text-emerald-300"
+                                : "text-sm text-muted-foreground"
                             }
                           >
                             {provider.enabled ? "Enabled" : "Disabled"}
@@ -960,17 +961,17 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                           {isEnv && (
                             <Badge
                               variant="outline"
-                              className="border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300"
+                              className="border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-300"
                             >
                               Environment
                             </Badge>
                           )}
                         </div>
-                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
                           {oidcCfg?.issuer && (
-                            <span className="truncate">
+                            <FadeText>
                               Issuer: <code className="font-mono text-foreground/85">{oidcCfg.issuer}</code>
-                            </span>
+                            </FadeText>
                           )}
                           {oidcCfg?.client_id && (
                             <span>
@@ -978,19 +979,19 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                             </span>
                           )}
                           {samlCfg?.idp_entity_id && (
-                            <span className="truncate">
+                            <FadeText>
                               IdP Entity ID:{" "}
                               <code className="font-mono text-foreground/85">{samlCfg.idp_entity_id}</code>
-                            </span>
+                            </FadeText>
                           )}
                           {samlCfg?.idp_sso_url && (
-                            <span className="truncate">
+                            <FadeText>
                               SSO URL: <code className="font-mono text-foreground/85">{samlCfg.idp_sso_url}</code>
-                            </span>
+                            </FadeText>
                           )}
                         </div>
                         {isEnv && (
-                          <p className="text-xs text-muted-foreground">
+                          <p className="text-sm text-muted-foreground">
                             Read-only environment configuration. Add a database provider to customize or override it.
                           </p>
                         )}
@@ -1064,10 +1065,10 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
           <div className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h2 className="flex items-center gap-2 text-base font-semibold">
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
                   <RefreshCw className="size-4 text-muted-foreground" /> SCIM 2.0 Endpoint
                 </h2>
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className="mt-1 text-sm text-muted-foreground">
                   Connect Okta, Microsoft Entra ID, Google Workspace, or Keycloak SCIM 2.0 to automatically
                   pre-provision users, profile details, groups, and instant offboarding.
                 </p>
@@ -1081,10 +1082,10 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4 sm:p-5"
           >
             <div>
-              <h2 className="flex items-center gap-2 text-base font-semibold">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <KeyRound className="size-4 text-muted-foreground" /> Create SCIM Bearer Token
               </h2>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-sm text-muted-foreground">
                 Paste the generated bearer token into your identity provider&apos;s SCIM 2.0 provisioning integration.
               </p>
             </div>
@@ -1124,7 +1125,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="font-semibold text-foreground">SCIM bearer token created: {createdToken.name}</h3>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
+                  <p className="mt-0.5 text-sm text-muted-foreground">
                     Copy this token now — for security, it will not be shown again once you dismiss this box.
                   </p>
                 </div>
@@ -1139,7 +1140,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <code className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-foreground">
+                <code className="min-w-0 flex-1 select-all break-all rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground">
                   {createdToken.token}
                 </code>
                 <Button type="button" size="sm" onClick={() => void copyText(createdToken.token, "SCIM token copied")}>
@@ -1152,8 +1153,8 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
 
           <div className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-4 sm:p-5">
             <div>
-              <h2 className="text-base font-semibold">SCIM Bearer Tokens</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <h2 className="text-sm font-semibold">SCIM Bearer Tokens</h2>
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 Active tokens authenticate requests against <code className="font-mono">/scim/v2/*</code>.
               </p>
             </div>
@@ -1183,29 +1184,29 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                   return (
                     <div
                       key={token.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 text-sm"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-medium text-foreground">{token.name}</span>
-                          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                             {token.token_prefix}
                           </code>
                           {status === "active" ? (
                             <Badge
                               variant="outline"
-                              className="border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300"
+                              className="border-emerald-500/30 bg-emerald-500/10 text-sm text-emerald-700 dark:text-emerald-300"
                             >
                               Active
                             </Badge>
                           ) : status === "revoked" ? (
-                            <Badge variant="outline" className="text-xs text-muted-foreground">
+                            <Badge variant="outline" className="text-sm text-muted-foreground">
                               Revoked
                             </Badge>
                           ) : (
                             <Badge
                               variant="outline"
-                              className="border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300"
+                              className="border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-300"
                             >
                               Expired
                             </Badge>
@@ -1252,7 +1253,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
           <form onSubmit={(e) => void handleSaveProvider(e)} className="space-y-5">
             {!editingProvider && (
               <div className="space-y-2">
-                <p className="text-xs font-medium text-muted-foreground">Quick-start presets</p>
+                <p className="text-sm font-medium text-muted-foreground">Quick-start presets</p>
                 <div className="flex flex-wrap gap-1.5">
                   {PROVIDER_PRESETS.map((preset) => (
                     <Button
@@ -1260,7 +1261,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       type="button"
                       size="sm"
                       variant={selectedPreset === preset.id ? "default" : "outline"}
-                      className="h-7 px-2.5 text-xs"
+                      className="h-7 px-2.5 text-sm"
                       onClick={() => applyPreset(preset)}
                     >
                       {preset.label}
@@ -1294,7 +1295,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 </div>
               </Field>
               <Field label="Status">
-                <div className="flex min-h-9 flex-wrap items-center gap-4 text-xs">
+                <div className="flex min-h-9 flex-wrap items-center gap-4 text-sm">
                   <label className="flex cursor-pointer items-center gap-2">
                     <SwitchControl
                       checked={form.enabled}
@@ -1375,7 +1376,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 </Field>
 
                 <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5">
-                  <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-foreground">
+                  <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium text-foreground">
                     <span>Claim Mappings &amp; Advanced</span>
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </summary>
@@ -1438,7 +1439,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       hint="Automatically redirect unauthenticated users to this provider."
                       className="sm:col-span-2"
                     >
-                      <div className="flex min-h-9 items-center gap-2 text-xs">
+                      <div className="flex min-h-9 items-center gap-2 text-sm">
                         <label className="flex cursor-pointer items-center gap-2">
                           <SwitchControl
                             checked={form.autoRedirect}
@@ -1471,7 +1472,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 <Field label="IdP Certificate (PEM)" hint="Paste the IdP X.509 signing certificate in PEM format.">
                   <Textarea
                     rows={5}
-                    className="font-mono text-xs"
+                    className="font-mono text-sm"
                     value={form.idpCertificatePem}
                     placeholder={"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
                     onChange={(e) => setForm((prev) => ({ ...prev, idpCertificatePem: e.target.value }))}
@@ -1489,7 +1490,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 </Field>
 
                 <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5">
-                  <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-medium text-foreground">
+                  <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium text-foreground">
                     <span>Attribute Mappings &amp; Advanced</span>
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </summary>
@@ -1580,7 +1581,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                       hint="Require the IdP to cryptographically sign each SAML Assertion."
                       className="sm:col-span-2"
                     >
-                      <div className="flex min-h-9 items-center gap-2 text-xs">
+                      <div className="flex min-h-9 items-center gap-2 text-sm">
                         <label className="flex cursor-pointer items-center gap-2">
                           <SwitchControl
                             checked={form.wantAssertionsSigned}

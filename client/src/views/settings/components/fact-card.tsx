@@ -8,8 +8,8 @@ import { cn } from "@guild/ui/lib/utils";
 export function FactCard({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
     <div className={cn("rounded-lg border border-border bg-card p-4", className)}>
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-      <div className="mt-2 text-base">{children}</div>
+      <p className="text-sm font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <div className="mt-2 text-sm">{children}</div>
     </div>
   );
 }

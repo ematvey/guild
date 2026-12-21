@@ -5,7 +5,22 @@
 
 import { request } from "../../../lib/api/request";
 
-export type ToolCeiling = "read" | "write" | "admin";
+export type ToolClass = "read" | "write" | "admin";
+export type ToolCeiling = "" | ToolClass;
+
+export const CEILING_NONE = "none";
+
+export function ceilingToSelectValue(ceiling: ToolCeiling | undefined): ToolCeiling | typeof CEILING_NONE {
+  return ceiling ? ceiling : CEILING_NONE;
+}
+
+export function ceilingFromSelectValue(value: string): ToolCeiling {
+  return value === CEILING_NONE ? "" : (value as ToolClass);
+}
+
+export function ceilingDisplayLabel(ceiling: ToolCeiling | undefined): string {
+  return ceiling ? ceiling : "No ceiling";
+}
 export type AudienceMode = "org" | "teams" | "admins";
 export type MemberAuthMethod = "oauth_dcr" | "oauth_static" | "personal_token";
 export type IntegrationMode = "shared" | "per_user_oauth" | "both";
@@ -35,14 +50,14 @@ export interface CatalogEntry {
 
 export interface ToolCuration {
   enabled?: boolean;
-  class?: ToolCeiling;
+  class?: ToolClass;
   always_ask?: boolean;
 }
 
 export interface DiscoveredTool {
   name: string;
   description?: string;
-  class: ToolCeiling;
+  class: ToolClass;
 }
 
 export interface OAuthClientConfig {
@@ -213,7 +228,7 @@ export interface AccessTestConnection {
 
 export interface AccessTestTool {
   name: string;
-  class: ToolCeiling;
+  class: ToolClass;
   enabled: boolean;
   always_ask?: boolean;
   allowed: boolean;
@@ -452,7 +467,7 @@ export function toMemberAuthInput(ma?: MemberAuthConfig): MemberAuthInput {
     enabled: Boolean(ma?.enabled),
     method: ma?.method ?? "oauth_dcr",
     url_override: ma?.url_override ?? "",
-    ceiling: ma?.ceiling ?? "write",
+    ceiling: ma?.ceiling ?? "",
     audience_mode: ma?.audience_mode ?? "org",
     allowed_teams: ma?.allowed_teams ?? [],
     oauth_config: ma?.oauth_config ?? {},

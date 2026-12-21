@@ -31,7 +31,7 @@ function UpdateToast() {
   if (!version) return null;
   return (
     <div className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-lg">
-      <span className="text-base">
+      <span className="text-sm">
         Update to <span className="font-medium">v{version}</span> ready
       </span>
       <Button
@@ -242,7 +242,7 @@ function DesktopApp() {
       <UpdateToast />
       <Card className="w-full max-w-sm">
         <CardHeader>
-          <CardTitle className="text-xl">{addWorkspace ? "Add workspace" : "Guild"}</CardTitle>
+          <CardTitle className="text-lg">{addWorkspace ? "Add workspace" : "Guild"}</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <Input
@@ -253,23 +253,23 @@ function DesktopApp() {
             autoFocus
           />
           {pairTarget && (
-            <p className={`text-xs ${pairTarget.insecure ? "text-destructive" : "text-muted-foreground"}`}>
+            <p className={`text-sm ${pairTarget.insecure ? "text-destructive" : "text-muted-foreground"}`}>
               Pairs with <span className="font-medium">{pairTarget.host}</span>
               {pairTarget.insecure &&
                 " over unencrypted http — refused unless GUILD_ALLOW_INSECURE_PAIRING=1. Only pair with a server you trust."}
             </p>
           )}
-          {error && <p className="text-base text-destructive">{error}</p>}
+          {error && <p className="text-sm text-destructive">{error}</p>}
           <Button onClick={pair} disabled={busy || !code.trim()}>
             {busy ? "Pairing…" : "Pair"}
           </Button>
-          <p className="text-center text-xs text-muted-foreground">
+          <p className="text-center text-sm text-muted-foreground">
             Generate a code in the web app (Settings → Connect desktop app)
           </p>
-          {appVersion && <p className="text-center text-xs text-muted-foreground/70">Guild v{appVersion}</p>}
+          {appVersion && <p className="text-center text-sm text-muted-foreground/70">Guild v{appVersion}</p>}
           {addWorkspace && (
             <button
-              className="text-xs text-muted-foreground outline-none hover:text-foreground"
+              className="text-sm text-muted-foreground outline-none hover:text-foreground"
               onClick={() => {
                 setAddWorkspace(false);
                 setError(null);

@@ -382,7 +382,7 @@ export function LLMGatewaySection() {
               <div
                 key={p.id}
                 onClick={() => startEditProvider(p)}
-                className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors hover:bg-muted/40 ${
+                className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm transition-colors hover:bg-muted/40 ${
                   selected ? "bg-muted/50 ring-1 ring-inset ring-primary/40" : ""
                 }`}
               >
@@ -423,7 +423,7 @@ export function LLMGatewaySection() {
             );
           })}
           {(providers ?? []).length === 0 && (
-            <div className="px-3 py-4 text-center text-xs text-muted-foreground">No providers configured yet.</div>
+            <div className="px-3 py-4 text-center text-sm text-muted-foreground">No providers configured yet.</div>
           )}
         </div>
 
@@ -494,7 +494,7 @@ export function LLMGatewaySection() {
               <div
                 key={r.model}
                 onClick={() => startEditRoute(r)}
-                className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs transition-colors hover:bg-muted/40 ${
+                className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm transition-colors hover:bg-muted/40 ${
                   selected ? "bg-muted/50 ring-1 ring-inset ring-primary/40" : ""
                 } ${!r.enabled ? "opacity-70" : ""}`}
               >
@@ -568,7 +568,7 @@ export function LLMGatewaySection() {
             );
           })}
           {(routes ?? []).length === 0 && (
-            <div className="px-3 py-4 text-center text-xs text-muted-foreground">No model routes configured yet.</div>
+            <div className="px-3 py-4 text-center text-sm text-muted-foreground">No model routes configured yet.</div>
           )}
         </div>
 
@@ -624,7 +624,7 @@ export function LLMGatewaySection() {
                     type="button"
                     size="sm"
                     variant={active ? "default" : "outline"}
-                    className="h-7 px-2.5 text-xs capitalize"
+                    className="h-7 px-2.5 text-sm capitalize"
                     onClick={() => toggleModality(mod)}
                   >
                     {mod}
@@ -634,7 +634,7 @@ export function LLMGatewaySection() {
             </div>
           </Field>
           <Field label="Flags">
-            <div className="flex min-h-9 flex-wrap items-center gap-4 text-xs">
+            <div className="flex min-h-9 flex-wrap items-center gap-4 text-sm">
               <label className="flex cursor-pointer items-center gap-2">
                 <SwitchControl checked={rReasoning} label="Reasoning model" onChange={setRReasoning} />
                 <span>Reasoning</span>
@@ -665,7 +665,7 @@ export function LLMGatewaySection() {
             <div className="flex items-center gap-2 font-medium text-sm">
               <ShieldCheck className="size-4 text-muted-foreground" /> Organization API keys
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               Mint org-wide <code className="rounded bg-muted px-1 py-0.5 text-[11px]">gk_…</code> keys for shared
               workloads, CI, and external clients, or revoke existing workspace keys.
             </p>
@@ -676,13 +676,13 @@ export function LLMGatewaySection() {
         </div>
 
         {keysError ? (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-destructive">
             {keysError}
           </p>
         ) : (
           <div className="divide-y divide-border rounded border border-border">
             {(orgKeys ?? []).map((k) => (
-              <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+              <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{k.name}</span>
@@ -714,7 +714,7 @@ export function LLMGatewaySection() {
               </div>
             ))}
             {(orgKeys ?? []).length === 0 && (
-              <div className="px-3 py-4 text-center text-xs text-muted-foreground">No API keys minted yet.</div>
+              <div className="px-3 py-4 text-center text-sm text-muted-foreground">No API keys minted yet.</div>
             )}
           </div>
         )}
@@ -725,9 +725,9 @@ export function LLMGatewaySection() {
           <DialogHeader>
             <DialogTitle>Mint organization API key</DialogTitle>
             <DialogDescription>
-              Org-wide <code className="rounded bg-muted px-1 py-0.5 text-xs">gk_…</code> keys authenticate against{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-xs">/v1/*</code> and{" "}
-              <code className="rounded bg-muted px-1 py-0.5 text-xs">/mcp</code> at the workspace level.
+              Org-wide <code className="rounded bg-muted px-1 py-0.5 text-sm">gk_…</code> keys authenticate against{" "}
+              <code className="rounded bg-muted px-1 py-0.5 text-sm">/v1/*</code> and{" "}
+              <code className="rounded bg-muted px-1 py-0.5 text-sm">/mcp</code> at the workspace level.
             </DialogDescription>
           </DialogHeader>
           <Input

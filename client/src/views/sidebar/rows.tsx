@@ -25,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Inline rename field: Enter or blur commits, Esc cancels; `onDone(null)`
  * means "no change". */
@@ -53,7 +54,7 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (value: str
         }
       }}
       onClick={(e) => e.stopPropagation()}
-      className="min-w-0 flex-1 rounded border border-border bg-background px-1 py-0.5 text-base outline-none"
+      className="min-w-0 flex-1 rounded border border-border bg-background px-1 py-0.5 text-sm outline-none"
     />
   );
 }
@@ -279,9 +280,9 @@ export function ChatListItem({
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
             {displayTitle === "" ? (
-              <span data-title-placeholder className="truncate text-muted-foreground">
+              <FadeText data-title-placeholder className="text-muted-foreground">
                 New thread
-              </span>
+              </FadeText>
             ) : (
               <FadeTitle text={displayTitle} fadeWidth={10} />
             )}
@@ -376,7 +377,7 @@ export function ProjectHeader({
     (machine?.name ? (
       <span
         title={machine.name}
-        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-base text-muted-foreground"
+        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
       >
         {machine.online !== undefined && (
           <span
@@ -390,7 +391,7 @@ export function ProjectHeader({
     ) : isCloudOnly ? (
       <span
         title="Cloud project"
-        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-base text-muted-foreground"
+        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
       >
         <Cloud aria-hidden="true" className="size-3.5 shrink-0" />
         <FadeTitle text="Cloud" fadeWidth={10} />

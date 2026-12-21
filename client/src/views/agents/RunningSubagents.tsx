@@ -8,6 +8,7 @@
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatSubagentNode } from "../../lib/api/chats";
 import { Frame } from "../frame";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export interface RunningSubagentNode {
   node: ChatSubagentNode;
@@ -89,7 +90,7 @@ function Row({
   const text = label(node);
   return (
     <>
-      <div className="flex items-stretch text-xs">
+      <div className="flex items-stretch text-sm">
         {guides.map((draw, i) => (
           <Guide key={i} draw={draw} />
         ))}
@@ -97,14 +98,15 @@ function Row({
           <span className={`absolute left-1/2 top-0 border-l border-border/60 ${isLast ? "h-1/2" : "inset-y-0"}`} />
           <span className="absolute left-1/2 top-1/2 w-1/2 border-t border-border/60" />
         </span>
-        <button
+        <FadeText
+          as="button"
           type="button"
           onClick={() => onOpen(node.chat_id)}
-          className="min-w-0 flex-1 truncate rounded py-0.5 text-left text-xs text-foreground/80 hover:text-foreground"
+          className="min-w-0 flex-1 rounded py-0.5 text-left text-sm text-foreground/80 hover:text-foreground"
           title={`Open ${text}`}
         >
           {text}
-        </button>
+        </FadeText>
       </div>
       {entry.children.map((child, i) => (
         <Row

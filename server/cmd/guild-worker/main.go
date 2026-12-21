@@ -134,20 +134,17 @@ func run(ctx context.Context) error {
 	if url, model := strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL_URL")), strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL")); url != "" && model != "" {
 		deps.TitleModel = &config.TitleModelConfig{URL: url, Model: model}
 	}
-	if os.Getenv("GUILD_ALLOW_SHELL_TOOLS") == "1" {
-		deps.AllowMachineShell = true
-		if path := os.Getenv("GUILD_EXEC_POLICY_RULES"); path != "" {
-			deps.MachineExecPolicy, err = machines.LoadExecPolicy(path, slog.Default())
-		} else {
-			var specs []machines.PrefixRuleSpec
-			specs, _, err = machines.ParseRulesFile(assets.ExecPolicyBaseRules)
-			if err == nil {
-				deps.MachineExecPolicy = machines.NewExecPolicyFromSpecs(specs)
-			}
+	if path := os.Getenv("GUILD_EXEC_POLICY_RULES"); path != "" {
+		deps.MachineExecPolicy, err = machines.LoadExecPolicy(path, slog.Default())
+	} else {
+		var specs []machines.PrefixRuleSpec
+		specs, _, err = machines.ParseRulesFile(assets.ExecPolicyBaseRules)
+		if err == nil {
+			deps.MachineExecPolicy = machines.NewExecPolicyFromSpecs(specs)
 		}
-		if err != nil {
-			return fmt.Errorf("load paired Machine shell policy: %w", err)
-		}
+	}
+	if err != nil {
+		return fmt.Errorf("load paired Machine shell policy: %w", err)
 	}
 	var objects s3.Store
 	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {

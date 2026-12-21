@@ -1,78 +1,56 @@
-import type * as React from "react";
-import { useEffect, useRef, useState } from "react";
+import {
+  createElement,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ElementType,
+  type ReactNode,
+} from "react";
 
 import { cn } from "../lib/utils";
 
-type FadeTextElement = "span" | "div" | "p" | "h1" | "h2" | "h3" | "dd";
-
-const resizeListeners = new WeakMap<Element, () => void>();
-let sharedObserver: ResizeObserver | null = null;
-
-function observeResize(el: Element, cb: () => void): () => void {
-  if (typeof ResizeObserver === "undefined") return () => {};
-  if (!sharedObserver) {
-    sharedObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        resizeListeners.get(entry.target)?.();
-      }
-    });
-  }
-  resizeListeners.set(el, cb);
-  sharedObserver.observe(el);
-  return () => {
-    resizeListeners.delete(el);
-    sharedObserver?.unobserve(el);
-  };
-}
-
-export interface FadeTextProps {
-  children: React.ReactNode;
-  as?: FadeTextElement;
+type FadeTextProps<T extends ElementType> = {
+  as?: T;
+  children?: ReactNode;
   className?: string;
   fadeWidth?: number;
-  title?: string;
-}
+} & Omit<ComponentPropsWithoutRef<T>, "as" | "children" | "className">;
 
-/**
- * Single-line label that fades its trailing edge when overflowing instead of
- * showing a CSS ellipsis (`docs/work-ui.md`). Preserves the full text in the
- * DOM for assistive technology and exposes a native title tooltip when
- * overflowing string content has no explicit `title`.
- */
-export function FadeText({ children, as = "span", className, fadeWidth = 18, title }: FadeTextProps) {
-  const ref = useRef<HTMLElement | null>(null);
+/** Text that fades out at its trailing edge when it overflows its box,
+ * instead of showing an ellipsis. The mask appears only while the text
+ * actually overflows, so short labels stay fully opaque. */
+export function FadeText<T extends ElementType = "span">({
+  as,
+  children,
+  className,
+  fadeWidth = 12,
+  style,
+  ...rest
+}: FadeTextProps<T>) {
+  const ref = useRef<HTMLElement>(null);
   const [overflowing, setOverflowing] = useState(false);
 
-  // Re-check overflow whenever the rendered content or fade width changes.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const check = () => {
-      const next = el.scrollWidth > el.clientWidth + 1;
-      setOverflowing((prev) => (prev === next ? prev : next));
-    };
+    const check = () => setOverflowing(el.scrollWidth > el.clientWidth);
     check();
-    return observeResize(el, check);
-  }, [children, fadeWidth]);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [children]);
 
-  const fadeStyle = overflowing
-    ? {
-        maskImage: `linear-gradient(to right, black calc(100% - ${fadeWidth}px), transparent)`,
-        WebkitMaskImage: `linear-gradient(to right, black calc(100% - ${fadeWidth}px), transparent)`,
-      }
-    : undefined;
-
-  const resolvedTitle = title ?? (overflowing && typeof children === "string" ? children : undefined);
-  const Tag = as;
-
-  return (
-    <Tag
-      ref={ref as React.RefObject<never>}
-      title={resolvedTitle}
-      className={cn("block min-w-0 overflow-hidden whitespace-nowrap", className)}
-      style={fadeStyle}
-    >
-      {children}
-    </Tag>
+  const mask = `linear-gradient(to right, black calc(100% - ${fadeWidth}px), transparent)`;
+  return createElement(
+    as ?? "span",
+    {
+      ...rest,
+      ref,
+      className: cn("min-w-0 overflow-hidden whitespace-nowrap", className),
+      style: overflowing ? { ...style, maskImage: mask, WebkitMaskImage: mask } : style,
+    },
+    children,
   );
 }

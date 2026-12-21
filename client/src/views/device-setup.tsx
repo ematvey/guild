@@ -11,6 +11,7 @@ import { downloadRelease, listReleases, type Release } from "../lib/api/releases
 import { serverUrl } from "../lib/session";
 import { formatBytes } from "../lib/format";
 import { useTransientFlag } from "../lib/use-transient";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type DesktopOs = "mac" | "windows" | "linux";
 
@@ -114,9 +115,9 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
               {installers?.map((r) => (
                 <div key={r.id} className="flex items-center gap-2 rounded-md border border-border px-2.5 py-2">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate" title={r.filename}>
+                    <FadeText as="p" className="" title={r.filename}>
                       {platformLabel(r.platform)}
-                    </p>
+                    </FadeText>
                     <p className="text-muted-foreground">
                       v{r.version} · {formatBytes(r.size_bytes, { binary: true })}
                     </p>
@@ -134,9 +135,13 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
             {pairCode ? (
               <div className="space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono" title={pairCode}>
+                  <FadeText
+                    as="code"
+                    className="min-w-0 flex-1 rounded-md bg-muted px-2 py-1.5 font-mono"
+                    title={pairCode}
+                  >
                     {pairCode}
-                  </code>
+                  </FadeText>
                   <Button
                     size="sm"
                     variant="outline"
@@ -160,7 +165,7 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
           </section>
 
           {os === "mac" && (
-            <div className="space-y-3 rounded-lg border border-primary/50 bg-primary/10 p-3 text-base text-foreground ring-1 ring-primary/20">
+            <div className="space-y-3 rounded-lg border border-primary/50 bg-primary/10 p-3 text-sm text-foreground ring-1 ring-primary/20">
               <h2 className="flex items-center gap-1.5 font-semibold text-primary">
                 <Download className="size-4" /> First install on macOS
               </h2>
@@ -188,7 +193,7 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
                 </li>
               </ol>
               <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-background px-2 py-1 font-mono text-base">
+                <code className="min-w-0 flex-1 whitespace-pre-wrap break-words rounded-md border border-primary/20 bg-background px-2 py-1 font-mono text-sm">
                   xattr -dr com.apple.quarantine /Applications/Guild.app
                 </code>
                 <Button
