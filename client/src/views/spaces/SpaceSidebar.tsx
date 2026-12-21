@@ -1171,7 +1171,7 @@ export function SpaceSidebar({
             title={!isProject && space.description ? `${sidebarTitle} — ${space.description}` : sidebarTitle}
             className="min-w-0 flex-1 rounded-md px-1.5 py-1 text-left font-semibold tracking-tight text-foreground transition-colors hover:bg-sidebar-accent/70"
           >
-            <FadeText fadeWidth={14}>{sidebarTitle}</FadeText>
+            <FadeText fadeWidth={14}>{isProject ? "Workspace" : sidebarTitle}</FadeText>
           </button>
         </div>
 

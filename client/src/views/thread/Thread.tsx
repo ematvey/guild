@@ -409,15 +409,23 @@ function ThreadView(props: ThreadProps) {
         onSelectDetail={(detail) => pushRoute({ connectionsPage: true, connectionDetail: detail })}
       />
     </RoutePage>
-  ) : route.projectId !== null && route.projectWorkspace !== undefined && route.projectWorkspace !== null ? (
-    <RoutePage title="Project workspace" onOpenDrawer={openDrawerFromContent}>
+  ) : route.projectId !== null &&
+    route.chatId === null &&
+    !route.newChat &&
+    ((route.projectWorkspace !== undefined && route.projectWorkspace !== null) || paneLayout.mainPane === "chat") ? (
+    <RoutePage title="Project" onOpenDrawer={openDrawerFromContent}>
       <ProjectWorkspaceView
         projectId={route.projectId}
-        workspace={route.projectWorkspace}
-        onNavigate={(next, opts) => pushRoute({ projectId: route.projectId, projectWorkspace: next }, opts)}
+        activeTab={route.projectWorkspace ? "workspace" : "chats"}
+        workspace={route.projectWorkspace ?? null}
+        chatId={route.chatId}
+        onNavigateWorkspace={(next, opts) => pushRoute({ projectId: route.projectId, projectWorkspace: next }, opts)}
         onOpenChats={openProject}
+        onOpenWorkspace={openProjectWorkspace}
+        onOpenChat={openChat}
         onNewChat={newChatInProject}
         onBackToProjects={backToProjects}
+        onOpenChatDeleted={leaveDeletedChat}
       />
     </RoutePage>
   ) : projectsDestination ? (
