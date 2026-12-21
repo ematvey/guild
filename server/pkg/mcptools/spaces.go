@@ -616,13 +616,20 @@ func (h *Handler) callSpaceReadDocument(ctx context.Context, actor *ActorIdentit
 	if docID == "" {
 		return toolError("document_id is required")
 	}
-	startChunk := 0
-	endChunk := 0
-	if v, ok := int64Arg(args, "start_chunk"); ok && v >= 0 {
-		startChunk = int(v)
+	var startChunk, endChunk *int
+	if v, ok := int64Arg(args, "start_chunk"); ok {
+		if v < 0 {
+			return toolError("start_chunk must be >= 0")
+		}
+		iv := int(v)
+		startChunk = &iv
 	}
-	if v, ok := int64Arg(args, "end_chunk"); ok && v >= 0 {
-		endChunk = int(v)
+	if v, ok := int64Arg(args, "end_chunk"); ok {
+		if v < 0 {
+			return toolError("end_chunk must be >= 0")
+		}
+		iv := int(v)
+		endChunk = &iv
 	}
 	maxChars := 16000
 	if v, ok := int64Arg(args, "max_chars"); ok && v > 0 {

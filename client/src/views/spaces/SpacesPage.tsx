@@ -84,7 +84,6 @@ import {
   updateSpaceDocument,
   updateSpaceFolder,
   uploadSpaceDocument,
-  type DocumentStatus,
   type SpaceDetail,
   type SpaceDocument,
   type SpaceFolder,
@@ -109,7 +108,13 @@ import {
   SpaceSidebar,
 } from "./SpaceSidebar";
 import { SPACES_HOME, type SpaceDocPanel, type SpacesFilter, type SpacesRoute } from "./spaces-route";
-import { applySpaceList, subscribeSpaceEvents, useSpaces } from "./spaces-store";
+import {
+  applySpaceList,
+  mergeSpaceEventWorkspace,
+  resolveSpaceEventNavigation,
+  subscribeSpaceEvents,
+  useSpaces,
+} from "./spaces-store";
 
 type Navigate = (next: SpacesRoute, opts?: { replace?: boolean }) => void;
 
@@ -1270,47 +1275,11 @@ export function SpaceWorkspace({
         return;
       }
 
-      setDetail((prev) => {
-        if (!prev) return prev;
-        const nextSpace = event.space ? { ...prev.space, ...event.space } : prev.space;
-        switch (event.kind) {
-          case "document_updated": {
-            let nextDocs = prev.documents;
-            if (event.document) {
-              const incoming = event.document as SpaceDocument;
-              const exists = prev.documents.some((d) => d.id === incoming.id);
-              const updated = exists
-                ? prev.documents.map((d) => (d.id === incoming.id ? incoming : d))
-                : [...prev.documents, incoming];
-              nextDocs = [...updated].sort(
-                (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title),
-              );
-            } else if (event.document_id && event.status) {
-              const nextStatus = event.status as DocumentStatus;
-              nextDocs = prev.documents.map((d) => (d.id === event.document_id ? { ...d, status: nextStatus } : d));
-            }
-            return { ...prev, space: nextSpace, documents: nextDocs };
-          }
-          case "document_deleted": {
-            const nextDocs = event.document_id
-              ? prev.documents.filter((d) => d.id !== event.document_id)
-              : prev.documents;
-            return { ...prev, space: nextSpace, documents: nextDocs };
-          }
-          case "folder_updated": {
-            const nextFolders = event.folders ? event.folders : prev.folders;
-            return { ...prev, space: nextSpace, folders: nextFolders };
-          }
-          case "space_updated": {
-            return { ...prev, space: nextSpace };
-          }
-          default:
-            return event.space ? { ...prev, space: nextSpace } : prev;
-        }
-      });
+      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event) : prev));
 
-      if (event.kind === "document_deleted" && event.document_id && docId === event.document_id) {
-        onNavigate({ spaceId, folderId: folderId ?? null, docId: null }, { replace: true });
+      const redirect = resolveSpaceEventNavigation(event, { docId, folderId });
+      if (redirect) {
+        onNavigate({ spaceId, folderId: redirect.folderId, docId: redirect.docId }, { replace: true });
       }
     });
   }, [spaceId, isProject, docId, folderId, onBack, onNavigate]);

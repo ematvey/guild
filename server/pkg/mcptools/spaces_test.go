@@ -1452,3 +1452,106 @@ func TestSpaceMCPTools_SearchSingularSpaceID(t *testing.T) {
 		t.Fatalf("union search missing expected docs: got %+v", gotDocs)
 	}
 }
+
+func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	sp, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Handbook", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	doc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Chunked Handbook",
+		Content: "# Zero\n\nAlpha chunk zero.\n\n## One\n\nBeta chunk one.\n\n## Two\n\nGamma chunk two.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+	if doc.CurrentVersionID == nil {
+		t.Fatalf("expected current_version_id")
+	}
+	if err := spaceStore.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, []spaces.ChunkDraft{
+		{ChunkIndex: 0, HeadingPath: "Zero", Content: "Alpha chunk zero."},
+		{ChunkIndex: 1, HeadingPath: "One", Content: "Beta chunk one."},
+		{ChunkIndex: 2, HeadingPath: "Two", Content: "Gamma chunk two."},
+	}, 1, "", 0); err != nil {
+		t.Fatalf("ReplaceDocumentChunks: %v", err)
+	}
+
+	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	aliceActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	// Explicit start_chunk: 0, end_chunk: 0 must return ONLY chunk 0 with end_chunk == 0.
+	zeroArgs, _ := json.Marshal(map[string]any{
+		"document_id": doc.ID,
+		"start_chunk": 0,
+		"end_chunk":   0,
+	})
+	zeroRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_read_document",
+		Arguments: string(zeroArgs),
+	})
+	if zeroRes.IsError {
+		t.Fatalf("space_read_document(0,0) error: %s", zeroRes.Content)
+	}
+	var out struct {
+		StartChunk int    `json:"start_chunk"`
+		EndChunk   int    `json:"end_chunk"`
+		Content    string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(zeroRes.Content), &out); err != nil {
+		t.Fatalf("decode space_read_document(0,0): %v", err)
+	}
+	if out.StartChunk != 0 || out.EndChunk != 0 {
+		t.Fatalf("expected start_chunk=0 end_chunk=0, got %d..%d", out.StartChunk, out.EndChunk)
+	}
+	if !strings.Contains(out.Content, "Alpha chunk zero.") || strings.Contains(out.Content, "Beta chunk one.") {
+		t.Fatalf("expected only chunk 0 content, got %q", out.Content)
+	}
+
+	// Omitted start_chunk and end_chunk returns full document (end_chunk == 2).
+	fullArgs, _ := json.Marshal(map[string]any{
+		"document_id": doc.ID,
+	})
+	fullRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_read_document",
+		Arguments: string(fullArgs),
+	})
+	if fullRes.IsError {
+		t.Fatalf("space_read_document(full) error: %s", fullRes.Content)
+	}
+	out = struct {
+		StartChunk int    `json:"start_chunk"`
+		EndChunk   int    `json:"end_chunk"`
+		Content    string `json:"content"`
+	}{}
+	if err := json.Unmarshal([]byte(fullRes.Content), &out); err != nil {
+		t.Fatalf("decode space_read_document(full): %v", err)
+	}
+	if out.StartChunk != 0 || out.EndChunk != 2 {
+		t.Fatalf("expected full doc start_chunk=0 end_chunk=2, got %d..%d", out.StartChunk, out.EndChunk)
+	}
+	if !strings.Contains(out.Content, "Alpha chunk zero.") || !strings.Contains(out.Content, "Gamma chunk two.") {
+		t.Fatalf("expected full document content, got %q", out.Content)
+	}
+}

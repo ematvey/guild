@@ -77,6 +77,7 @@
     "SpaceSummary": { "$ref": "#/$defs/SpaceSummary" },
     "SpaceFolder": { "$ref": "#/$defs/SpaceFolder" },
     "SpaceDocument": { "$ref": "#/$defs/SpaceDocument" },
+    "SpaceDocumentVersion": { "$ref": "#/$defs/SpaceDocumentVersion" },
     "SpaceRef": { "$ref": "#/$defs/SpaceRef" },
     "AccessEntry": { "$ref": "#/$defs/AccessEntry" },
     "AccessList": { "$ref": "#/$defs/AccessList" },
@@ -2091,6 +2092,44 @@
         "updated_by_name": { "type": "string" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "SpaceDocumentVersion": {
+      "description": "One immutable version of a SpaceDocument.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "space_id",
+        "document_id",
+        "version_num",
+        "filename",
+        "content_type",
+        "size_bytes",
+        "sha256",
+        "original_s3_key",
+        "markdown_s3_key",
+        "note",
+        "created_by",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "document_id": { "$ref": "#/$defs/Uuid" },
+        "version_num": { "type": "integer" },
+        "filename": { "type": "string" },
+        "content_type": { "type": "string" },
+        "size_bytes": { "type": "integer" },
+        "sha256": { "type": "string" },
+        "original_s3_key": { "type": "string" },
+        "markdown_s3_key": { "type": "string" },
+        "note": { "type": "string" },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "SpaceRef": {

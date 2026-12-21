@@ -3341,7 +3341,9 @@ func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
 
 	spaceJSON := json.RawMessage(`{"id":"` + projectSpaceID + `","name":"Project Workspace","kind":"project"}`)
 	docJSON := json.RawMessage(`{"id":"` + docID + `","space_id":"` + projectSpaceID + `","title":"Spec","status":"ready"}`)
+	versionJSON := json.RawMessage(`{"id":"018f0b7c-0000-7000-8000-000000000202","document_id":"` + docID + `","version_num":2}`)
 	foldersJSON := json.RawMessage(`[{"id":"018f0b7c-0000-7000-8000-000000000201","name":"Docs"}]`)
+	docsJSON := json.RawMessage(`[{"id":"` + docID + `","space_id":"` + projectSpaceID + `","title":"Spec","status":"ready"}]`)
 	settingsJSON := json.RawMessage(`{"creation_policy":"members","reindex_status":"idle"}`)
 
 	// Standalone space_list is empty for both Alice and Bob, while CanViewSpace authorizes Alice for projectSpaceID.
@@ -3352,20 +3354,38 @@ func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
 		CanViewSpace: func(_ context.Context, _, userID, spaceID string) (bool, error) {
 			return userID == aliceID && spaceID == projectSpaceID, nil
 		},
-		SpaceEventSnapshot: func(_ context.Context, _, userID, spaceID, documentID, kind string) (json.RawMessage, json.RawMessage, json.RawMessage, json.RawMessage, string, error) {
+		SpaceEventSnapshot: func(_ context.Context, _, userID, spaceID, documentID, kind string) (hub.SpaceEventSnapshotPayload, error) {
 			switch kind {
 			case "document_updated":
 				if userID == aliceID && spaceID == projectSpaceID && documentID == docID {
-					return spaceJSON, docJSON, foldersJSON, nil, "# Spec\n\nUpdated body", nil
+					return hub.SpaceEventSnapshotPayload{
+						Space:    spaceJSON,
+						Document: docJSON,
+						Version:  versionJSON,
+						Folders:  foldersJSON,
+						Markdown: "# Spec\n\nUpdated body",
+					}, nil
+				}
+			case "folder_updated":
+				if userID == aliceID && spaceID == projectSpaceID {
+					return hub.SpaceEventSnapshotPayload{
+						Space:     spaceJSON,
+						Folders:   foldersJSON,
+						Documents: docsJSON,
+					}, nil
 				}
 			case "space_updated":
 				if userID == aliceID && spaceID == projectSpaceID {
-					return spaceJSON, nil, nil, nil, "", nil
+					return hub.SpaceEventSnapshotPayload{
+						Space: spaceJSON,
+					}, nil
 				}
 			case "settings_updated":
-				return nil, nil, nil, settingsJSON, "", nil
+				return hub.SpaceEventSnapshotPayload{
+					Settings: settingsJSON,
+				}, nil
 			}
-			return nil, nil, nil, nil, "", nil
+			return hub.SpaceEventSnapshotPayload{}, nil
 		},
 	}, nil)
 	feed.Start()
@@ -3411,13 +3431,40 @@ func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
 		t.Fatalf("unexpected space_event metadata: %+v", aliceDocEvent)
 	}
 	if string(aliceDocEvent.Space) != string(spaceJSON) || string(aliceDocEvent.Document) != string(docJSON) ||
+		string(aliceDocEvent.Version) != string(versionJSON) ||
 		string(aliceDocEvent.Folders) != string(foldersJSON) || aliceDocEvent.Markdown != "# Spec\n\nUpdated body" {
-		t.Fatalf("expected snapshot fields on space_event, got space=%s doc=%s folders=%s markdown=%q",
-			string(aliceDocEvent.Space), string(aliceDocEvent.Document), string(aliceDocEvent.Folders), aliceDocEvent.Markdown)
+		t.Fatalf("expected snapshot fields on space_event, got space=%s doc=%s version=%s folders=%s markdown=%q",
+			string(aliceDocEvent.Space), string(aliceDocEvent.Document), string(aliceDocEvent.Version), string(aliceDocEvent.Folders), aliceDocEvent.Markdown)
 	}
 	for _, f := range drainTypes(bobSink) {
 		if f.Type == "space_event" {
 			t.Fatalf("unauthorized user bob should not receive project space_event, got %+v", f)
+		}
+	}
+
+	// 1b. folder_updated forwards both folders and documents snapshots to Alice only.
+	folderPayload := `{"org_id":"` + orgID + `","space_id":"` + projectSpaceID + `","action":"tree_reordered"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", folderPayload); err != nil {
+		t.Fatalf("db.Notify(tree_reordered): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(tree_reordered): %v", err)
+	}
+	var aliceFolderEvent *hub.ServerFrame
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_event" {
+			cp := f
+			aliceFolderEvent = &cp
+		}
+	}
+	if aliceFolderEvent == nil || aliceFolderEvent.Kind != "folder_updated" ||
+		string(aliceFolderEvent.Folders) != string(foldersJSON) ||
+		string(aliceFolderEvent.Documents) != string(docsJSON) {
+		t.Fatalf("expected folder_updated event with folders and documents for alice, got %+v", aliceFolderEvent)
+	}
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_event" {
+			t.Fatalf("unauthorized user bob should not receive folder_updated event, got %+v", f)
 		}
 	}
 

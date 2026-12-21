@@ -967,6 +967,23 @@
       "created_at": "2026-01-01T00:00:00.000Z",
       "updated_at": "2026-01-02T12:30:00.000Z"
     },
+    "version": {
+      "id": "018f0b7c-0000-7000-8000-000000000104",
+      "org_id": "018f0b7c-0000-7000-8000-000000000001",
+      "space_id": "018f0b7c-0000-7000-8000-000000000101",
+      "document_id": "018f0b7c-0000-7000-8000-000000000102",
+      "version_num": 2,
+      "filename": "runbook.md",
+      "content_type": "text/markdown",
+      "size_bytes": 1024,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "original_s3_key": "spaces/018f0b7c-0000-7000-8000-000000000001/018f0b7c-0000-7000-8000-000000000101/018f0b7c-0000-7000-8000-000000000102/v2/runbook.md",
+      "markdown_s3_key": "spaces/018f0b7c-0000-7000-8000-000000000001/018f0b7c-0000-7000-8000-000000000101/018f0b7c-0000-7000-8000-000000000102/v2/converted.md",
+      "note": "Updated rollout steps",
+      "created_by": "018f0b7c-0000-7000-8000-000000000002",
+      "created_by_name": "Alice",
+      "created_at": "2026-01-02T12:30:00.000Z"
+    },
     "folders": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000103",
@@ -981,6 +998,54 @@
       }
     ],
     "markdown": "# Runbook\n\nVerify service health before rollout."
+  },
+  {
+    "type": "space_event",
+    "space_id": "018f0b7c-0000-7000-8000-000000000101",
+    "kind": "folder_updated",
+    "folders": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000103",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "space_id": "018f0b7c-0000-7000-8000-000000000101",
+        "parent_id": null,
+        "name": "Operations",
+        "sort_order": 0,
+        "created_by": "018f0b7c-0000-7000-8000-000000000002",
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-02T12:30:00.000Z"
+      }
+    ],
+    "documents": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000102",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "space_id": "018f0b7c-0000-7000-8000-000000000101",
+        "folder_id": "018f0b7c-0000-7000-8000-000000000103",
+        "title": "Runbook",
+        "filename": "runbook.md",
+        "content_type": "text/markdown",
+        "file_ext": ".md",
+        "is_markdown": true,
+        "current_version_id": "018f0b7c-0000-7000-8000-000000000104",
+        "current_version_num": 2,
+        "size_bytes": 1024,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "status": "ready",
+        "status_message": "",
+        "chunk_count": 3,
+        "page_count": 1,
+        "embedding_model": "text-embedding-3-small",
+        "embedding_dims": 1536,
+        "sort_order": 0,
+        "created_by": "018f0b7c-0000-7000-8000-000000000002",
+        "created_by_name": "Alice",
+        "updated_by": "018f0b7c-0000-7000-8000-000000000002",
+        "updated_by_name": "Alice",
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-02T12:30:00.000Z"
+      }
+    ]
   },
   {
     "type": "space_event",

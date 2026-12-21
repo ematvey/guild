@@ -23,6 +23,17 @@ type SyncRequest struct {
 	RunID          string
 }
 
+// SpaceEventSnapshotPayload carries optional authoritative JSON payloads for a space_event frame.
+type SpaceEventSnapshotPayload struct {
+	Space     json.RawMessage
+	Document  json.RawMessage
+	Version   json.RawMessage
+	Folders   json.RawMessage
+	Documents json.RawMessage
+	Settings  json.RawMessage
+	Markdown  string
+}
+
 // SnapshotProviders supplies optional domain snapshots pushed by FeedForwarder.
 // Each field is nil-safe so packages can be wired incrementally in cmd/guild-server.
 type SnapshotProviders struct {
@@ -35,7 +46,7 @@ type SnapshotProviders struct {
 	Spaces               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
 	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
-	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (spaceRaw, docRaw, foldersRaw, settingsRaw json.RawMessage, markdown string, err error)
+	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (SpaceEventSnapshotPayload, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -701,21 +712,27 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 						Status:     msg.Status,
 					}
 					if f.providers.SpaceEventSnapshot != nil {
-						if spaceRaw, docRaw, foldersRaw, settingsRaw, markdown, err := f.providers.SpaceEventSnapshot(ctx, msg.OrgID, uid, msg.SpaceID, msg.DocumentID, eventKind); err == nil {
-							if len(spaceRaw) > 0 && string(spaceRaw) != "null" {
-								ev.Space = spaceRaw
+						if snap, err := f.providers.SpaceEventSnapshot(ctx, msg.OrgID, uid, msg.SpaceID, msg.DocumentID, eventKind); err == nil {
+							if len(snap.Space) > 0 && string(snap.Space) != "null" {
+								ev.Space = snap.Space
 							}
-							if len(docRaw) > 0 && string(docRaw) != "null" {
-								ev.Document = docRaw
+							if len(snap.Document) > 0 && string(snap.Document) != "null" {
+								ev.Document = snap.Document
 							}
-							if len(foldersRaw) > 0 && string(foldersRaw) != "null" {
-								ev.Folders = foldersRaw
+							if len(snap.Version) > 0 && string(snap.Version) != "null" {
+								ev.Version = snap.Version
 							}
-							if len(settingsRaw) > 0 && string(settingsRaw) != "null" {
-								ev.Settings = settingsRaw
+							if len(snap.Folders) > 0 && string(snap.Folders) != "null" {
+								ev.Folders = snap.Folders
 							}
-							if markdown != "" {
-								ev.Markdown = markdown
+							if len(snap.Documents) > 0 && string(snap.Documents) != "null" {
+								ev.Documents = snap.Documents
+							}
+							if len(snap.Settings) > 0 && string(snap.Settings) != "null" {
+								ev.Settings = snap.Settings
+							}
+							if snap.Markdown != "" {
+								ev.Markdown = snap.Markdown
 							}
 						}
 					}

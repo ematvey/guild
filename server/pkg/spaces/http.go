@@ -739,8 +739,23 @@ func (h *Handler) serveDocumentMarkdown(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	startChunk, _ := strconv.Atoi(r.URL.Query().Get("start_chunk"))
-	endChunk, _ := strconv.Atoi(r.URL.Query().Get("end_chunk"))
+	var startChunk, endChunk *int
+	if raw := strings.TrimSpace(r.URL.Query().Get("start_chunk")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeError(w, errBadRequest("invalid start_chunk"))
+			return
+		}
+		startChunk = &v
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("end_chunk")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeError(w, errBadRequest("invalid end_chunk"))
+			return
+		}
+		endChunk = &v
+	}
 	maxChars, _ := strconv.Atoi(r.URL.Query().Get("max_chars"))
 	if maxChars <= 0 {
 		maxChars = 200000

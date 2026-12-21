@@ -1215,6 +1215,25 @@ export interface SpaceDocument {
   updated_at: string;
 }
 
+/** One immutable version of a SpaceDocument. */
+export interface SpaceDocumentVersion {
+  id: string;
+  org_id: string;
+  space_id: string;
+  document_id: string;
+  version_num: number;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  original_s3_key: string;
+  markdown_s3_key: string;
+  note: string;
+  created_by: string;
+  created_by_name?: string;
+  created_at: string;
+}
+
 /** One Space or SpaceDocument pinned to a Turn via @mention. */
 export interface SpaceRef {
   kind: "space" | "document";

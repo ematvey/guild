@@ -3,7 +3,14 @@
 // session sign-out via `createStore`.
 
 import type { SpaceSummary } from "@guild/wire/rest";
-import type { SpaceDocument, SpaceFolder } from "../../lib/api/spaces";
+import type {
+  DocumentDetail,
+  DocumentStatus,
+  SpaceDetail,
+  SpaceDocument,
+  SpaceDocumentVersion,
+  SpaceFolder,
+} from "../../lib/api/spaces";
 import { createStore } from "../../lib/store";
 
 export interface SpacesState {
@@ -20,16 +27,165 @@ export type SpaceEventKind =
   | "space_deleted"
   | "space_updated";
 
+export type SpaceEventDocument = Omit<SpaceDocument, "status"> & { status: string };
+
 export interface SpaceEventPayload {
   space_id: string;
   kind: SpaceEventKind | (string & {});
   document_id?: string;
   status?: string;
   space?: SpaceSummary;
-  document?: Omit<SpaceDocument, "status"> & { status: string };
+  document?: SpaceEventDocument;
+  version?: SpaceDocumentVersion;
   folders?: SpaceFolder[];
+  documents?: SpaceEventDocument[];
   markdown?: string;
   settings?: unknown;
+}
+
+export type DocumentSaveState = "idle" | "dirty" | "saving_draft" | "draft_saved" | "publishing" | "conflict" | "error";
+
+export interface DocumentDraftProtectionState {
+  isEditMode: boolean;
+  saveState: DocumentSaveState;
+  hasUnpublishedDraft: boolean;
+  draftInFlight: boolean;
+  pendingDirty: boolean;
+  contentDiffersFromSaved: boolean;
+  titleDiffersFromSaved: boolean;
+}
+
+export interface SpaceEventNavigationRedirect {
+  folderId: string | null;
+  docId: null;
+}
+
+function sortSpaceDocuments(docs: SpaceDocument[]): SpaceDocument[] {
+  return [...docs].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title));
+}
+
+/** Upserts a version into a document's version list (replacing same id, sorted newest `version_num` first). */
+export function upsertSpaceDocumentVersion(
+  versions: SpaceDocumentVersion[],
+  incoming: SpaceDocumentVersion,
+): SpaceDocumentVersion[] {
+  const exists = versions.some((v) => v.id === incoming.id);
+  const next = exists ? versions.map((v) => (v.id === incoming.id ? incoming : v)) : [incoming, ...versions];
+  return [...next].sort((a, b) => b.version_num - a.version_num);
+}
+
+/**
+ * Returns true when local Markdown editor draft buffers must not be overwritten
+ * by an incoming remote `document_updated` event (including autosaved unpublished drafts).
+ */
+export function shouldPreserveLocalDraftBuffer(state: DocumentDraftProtectionState): boolean {
+  if (state.hasUnpublishedDraft) return true;
+  if (
+    state.saveState === "dirty" ||
+    state.saveState === "saving_draft" ||
+    state.saveState === "draft_saved" ||
+    state.saveState === "publishing" ||
+    state.saveState === "conflict"
+  ) {
+    return true;
+  }
+  return (
+    state.isEditMode &&
+    (state.draftInFlight ||
+      state.pendingDirty ||
+      state.saveState === "error" ||
+      state.contentDiffersFromSaved ||
+      state.titleDiffersFromSaved)
+  );
+}
+
+/** Applies a `document_updated` `space_event` onto an open `DocumentDetail` without an HTTP refetch. */
+export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: SpaceEventPayload): DocumentDetail {
+  if (event.kind !== "document_updated") return prev;
+  const incomingDoc = event.document as SpaceDocument | undefined;
+  const nextDoc: SpaceDocument = incomingDoc
+    ? { ...prev.document, ...incomingDoc }
+    : event.status
+      ? { ...prev.document, status: event.status as DocumentStatus }
+      : prev.document;
+  const nextVersions = event.version ? upsertSpaceDocumentVersion(prev.versions, event.version) : prev.versions;
+  const nextMarkdown = typeof event.markdown === "string" ? event.markdown : prev.markdown_content;
+
+  return {
+    ...prev,
+    document: nextDoc,
+    versions: nextVersions,
+    markdown_content: nextMarkdown,
+  };
+}
+
+/** Applies an authoritative `space_event` onto an open `SpaceDetail` workspace without an HTTP refetch. */
+export function mergeSpaceEventWorkspace(prev: SpaceDetail, event: SpaceEventPayload): SpaceDetail {
+  const nextSpace = event.space ? { ...prev.space, ...event.space } : prev.space;
+  switch (event.kind) {
+    case "document_updated": {
+      let nextDocs = prev.documents;
+      if (event.document) {
+        const incoming = event.document as SpaceDocument;
+        const exists = prev.documents.some((d) => d.id === incoming.id);
+        const updated = exists
+          ? prev.documents.map((d) => (d.id === incoming.id ? { ...d, ...incoming } : d))
+          : [...prev.documents, incoming];
+        nextDocs = sortSpaceDocuments(updated);
+      } else if (event.document_id && event.status) {
+        const nextStatus = event.status as DocumentStatus;
+        nextDocs = prev.documents.map((d) => (d.id === event.document_id ? { ...d, status: nextStatus } : d));
+      }
+      return { ...prev, space: nextSpace, documents: nextDocs };
+    }
+    case "document_deleted": {
+      const nextDocs = event.document_id ? prev.documents.filter((d) => d.id !== event.document_id) : prev.documents;
+      return { ...prev, space: nextSpace, documents: nextDocs };
+    }
+    case "folder_updated": {
+      const nextFolders = Array.isArray(event.folders) ? event.folders : prev.folders;
+      const nextDocs = Array.isArray(event.documents)
+        ? sortSpaceDocuments(event.documents as SpaceDocument[])
+        : prev.documents;
+      return { ...prev, space: nextSpace, folders: nextFolders, documents: nextDocs };
+    }
+    case "space_updated": {
+      return { ...prev, space: nextSpace };
+    }
+    default:
+      return event.space ? { ...prev, space: nextSpace } : prev;
+  }
+}
+
+/**
+ * Computes a redirect target when a live `space_event` deletes the currently
+ * selected document or folder, or returns `null` when the route stays valid.
+ */
+export function resolveSpaceEventNavigation(
+  event: SpaceEventPayload,
+  current: { docId?: string | null; folderId?: string | null },
+): SpaceEventNavigationRedirect | null {
+  if (event.kind === "document_deleted" && event.document_id && current.docId === event.document_id) {
+    return { folderId: current.folderId ?? null, docId: null };
+  }
+  if (event.kind === "folder_updated") {
+    const remainingFolderId =
+      current.folderId && (!Array.isArray(event.folders) || event.folders.some((f) => f.id === current.folderId))
+        ? current.folderId
+        : null;
+    if (current.docId && Array.isArray(event.documents) && !event.documents.some((d) => d.id === current.docId)) {
+      return { folderId: remainingFolderId, docId: null };
+    }
+    if (
+      !current.docId &&
+      current.folderId &&
+      Array.isArray(event.folders) &&
+      !event.folders.some((f) => f.id === current.folderId)
+    ) {
+      return { folderId: null, docId: null };
+    }
+  }
+  return null;
 }
 
 type SpaceEventListener = (event: SpaceEventPayload) => void;

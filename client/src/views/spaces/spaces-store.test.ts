@@ -3,12 +3,24 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SpaceSummary } from "@guild/wire/rest";
+import type {
+  DocumentDetail,
+  SpaceDetail,
+  SpaceDocument,
+  SpaceDocumentVersion,
+  SpaceFolder,
+} from "../../lib/api/spaces";
 import { resetSessionState } from "../../lib/session-reset";
 import {
   applySpaceEvent,
   applySpaceList,
+  mergeSpaceEventDocumentDetail,
+  mergeSpaceEventWorkspace,
+  resolveSpaceEventNavigation,
   setCanCreateSpaces,
+  shouldPreserveLocalDraftBuffer,
   subscribeSpaceEvents,
+  upsertSpaceDocumentVersion,
   useSpaceEventVersion,
   useSpaces,
   type SpaceEventPayload,
@@ -32,6 +44,90 @@ function makeSpace(overrides: Partial<SpaceSummary> = {}): SpaceSummary {
     total_size_bytes: 2048,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeFolder(overrides: Partial<SpaceFolder> = {}): SpaceFolder {
+  return {
+    id: "folder-1",
+    org_id: "org-1",
+    space_id: "space-1",
+    parent_id: null,
+    name: "Runbooks",
+    sort_order: 10,
+    created_by: "user-alice",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeDocument(overrides: Partial<SpaceDocument> = {}): SpaceDocument {
+  return {
+    id: "doc-1",
+    org_id: "org-1",
+    space_id: "space-1",
+    folder_id: null,
+    title: "Architecture",
+    filename: "architecture.md",
+    content_type: "text/markdown",
+    file_ext: ".md",
+    is_markdown: true,
+    current_version_id: "ver-1",
+    current_version_num: 1,
+    size_bytes: 512,
+    sha256: "abc123",
+    status: "ready",
+    status_message: "",
+    chunk_count: 4,
+    page_count: 1,
+    embedding_model: "text-embedding-3-small",
+    embedding_dims: 1536,
+    sort_order: 10,
+    created_by: "user-alice",
+    updated_by: "user-alice",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeVersion(overrides: Partial<SpaceDocumentVersion> = {}): SpaceDocumentVersion {
+  return {
+    id: "ver-1",
+    org_id: "org-1",
+    space_id: "space-1",
+    document_id: "doc-1",
+    version_num: 1,
+    filename: "architecture.md",
+    content_type: "text/markdown",
+    size_bytes: 512,
+    sha256: "abc123",
+    original_s3_key: "spaces/org-1/space-1/doc-1/v1.md",
+    markdown_s3_key: "spaces/org-1/space-1/doc-1/v1.md",
+    note: "Initial version",
+    created_by: "user-alice",
+    created_by_name: "Alice",
+    created_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeDocumentDetail(overrides: Partial<DocumentDetail> = {}): DocumentDetail {
+  const doc = overrides.document ?? makeDocument();
+  return {
+    document: doc,
+    space_name: "Engineering Docs",
+    can_edit: true,
+    can_delete: true,
+    versions: [
+      makeVersion({ id: doc.current_version_id ?? "ver-1", document_id: doc.id, version_num: doc.current_version_num }),
+    ],
+    markdown_content: "# Architecture\n\nPublished body.",
+    chunks_preview: [],
+    backlinks: [],
+    draft: null,
     ...overrides,
   };
 }
@@ -191,5 +287,238 @@ describe("spaces-store", () => {
 
     expect(listHook.current).toEqual({ spaces: [], ready: false, canCreate: false });
     expect(verHook.current).toBe(0);
+  });
+
+  it("forwards version and documents payloads through applySpaceEvent to subscribeSpaceEvents", () => {
+    const received: SpaceEventPayload[] = [];
+    const unsubscribe = subscribeSpaceEvents((event) => {
+      received.push(event);
+    });
+
+    const v2 = makeVersion({ id: "ver-2", version_num: 2, note: "Published v2" });
+    const docA = makeDocument({ id: "doc-a", folder_id: "folder-2", sort_order: 10 });
+    const docB = makeDocument({ id: "doc-b", folder_id: null, sort_order: 20 });
+
+    act(() => {
+      applySpaceEvent({
+        space_id: "space-1",
+        kind: "document_updated",
+        document_id: "doc-1",
+        document: makeDocument({ current_version_id: "ver-2", current_version_num: 2 }),
+        version: v2,
+        markdown: "# Updated v2",
+      });
+      applySpaceEvent({
+        space_id: "space-1",
+        kind: "folder_updated",
+        folders: [makeFolder({ id: "folder-2" })],
+        documents: [docA, docB],
+      });
+    });
+
+    expect(received).toHaveLength(2);
+    expect(received[0]?.version).toEqual(v2);
+    expect(received[1]?.documents).toEqual([docA, docB]);
+    unsubscribe();
+  });
+
+  it("preserves autosaved unpublished drafts on incoming document_updated events", () => {
+    // Autosaved draft in edit mode: dirty is false and buffers match last-saved draft,
+    // yet the unpublished draft must NOT be overwritten by a remote document_updated.
+    expect(
+      shouldPreserveLocalDraftBuffer({
+        isEditMode: true,
+        saveState: "draft_saved",
+        hasUnpublishedDraft: true,
+        draftInFlight: false,
+        pendingDirty: false,
+        contentDiffersFromSaved: false,
+        titleDiffersFromSaved: false,
+      }),
+    ).toBe(true);
+
+    // Even if detail.draft hasn't hydrated yet, saveState === "draft_saved" protects local draft buffers.
+    expect(
+      shouldPreserveLocalDraftBuffer({
+        isEditMode: true,
+        saveState: "draft_saved",
+        hasUnpublishedDraft: false,
+        draftInFlight: false,
+        pendingDirty: false,
+        contentDiffersFromSaved: false,
+        titleDiffersFromSaved: false,
+      }),
+    ).toBe(true);
+
+    // Existing unpublished draft while in view mode still protects the stored draft buffer.
+    expect(
+      shouldPreserveLocalDraftBuffer({
+        isEditMode: false,
+        saveState: "idle",
+        hasUnpublishedDraft: true,
+        draftInFlight: false,
+        pendingDirty: false,
+        contentDiffersFromSaved: false,
+        titleDiffersFromSaved: false,
+      }),
+    ).toBe(true);
+
+    // Clean editor with no unpublished draft and no local edits accepts remote updates.
+    expect(
+      shouldPreserveLocalDraftBuffer({
+        isEditMode: true,
+        saveState: "idle",
+        hasUnpublishedDraft: false,
+        draftInFlight: false,
+        pendingDirty: false,
+        contentDiffersFromSaved: false,
+        titleDiffersFromSaved: false,
+      }),
+    ).toBe(false);
+
+    // Merging document_updated updates published metadata/markdown while keeping detail.draft intact.
+    const existingDraft = {
+      document_id: "doc-1",
+      user_id: "user-alice",
+      title: "My Unpublished Title",
+      content: "My unpublished draft edits",
+      base_version_num: 1,
+      updated_at: "2026-01-03T00:00:00Z",
+    };
+    const prev = makeDocumentDetail({ draft: existingDraft });
+    const next = mergeSpaceEventDocumentDetail(prev, {
+      space_id: "space-1",
+      kind: "document_updated",
+      document_id: "doc-1",
+      document: makeDocument({ title: "Collaborator Rename", current_version_id: "ver-2", current_version_num: 2 }),
+      version: makeVersion({ id: "ver-2", version_num: 2, note: "Collaborator edit" }),
+      markdown: "# Collaborator Body",
+    });
+
+    expect(next.draft).toEqual(existingDraft);
+    expect(next.document.title).toBe("Collaborator Rename");
+    expect(next.markdown_content).toBe("# Collaborator Body");
+    expect(next.versions.map((v) => v.id)).toEqual(["ver-2", "ver-1"]);
+  });
+
+  it("upserts event.version into detail.versions so activeVersion tracks current_version_id", () => {
+    const v1 = makeVersion({ id: "ver-1", version_num: 1, note: "Initial" });
+    const prev = makeDocumentDetail({
+      document: makeDocument({ current_version_id: "ver-1", current_version_num: 1 }),
+      versions: [v1],
+    });
+
+    const v2 = makeVersion({ id: "ver-2", version_num: 2, filename: "architecture-v2.md", note: "Second" });
+    const merged = mergeSpaceEventDocumentDetail(prev, {
+      space_id: "space-1",
+      kind: "document_updated",
+      document_id: "doc-1",
+      document: makeDocument({ current_version_id: "ver-2", current_version_num: 2, filename: "architecture-v2.md" }),
+      version: v2,
+    });
+
+    expect(merged.versions.map((v) => v.id)).toEqual(["ver-2", "ver-1"]);
+    const activeVersion =
+      merged.versions.find((v) => v.id === merged.document.current_version_id) ?? merged.versions[0] ?? null;
+    const isHistoricalVersion = Boolean(
+      activeVersion && merged.document.current_version_id && activeVersion.id !== merged.document.current_version_id,
+    );
+    expect(activeVersion?.id).toBe("ver-2");
+    expect(isHistoricalVersion).toBe(false);
+
+    // Updating an existing version id replaces in place without duplicates and keeps descending order.
+    const v2Updated = makeVersion({ id: "ver-2", version_num: 2, note: "Coalesced edit" });
+    const deduped = upsertSpaceDocumentVersion(merged.versions, v2Updated);
+    expect(deduped).toHaveLength(2);
+    expect(deduped[0]).toEqual(v2Updated);
+    expect(deduped[1]).toEqual(v1);
+  });
+
+  it("updates detail.markdown_content live for non-markdown spreadsheets when ingestion finishes", () => {
+    const spreadsheetDoc = makeDocument({
+      id: "doc-sheet",
+      title: "Q1 Budget",
+      filename: "budget.xlsx",
+      content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      file_ext: ".xlsx",
+      is_markdown: false,
+      status: "converting",
+      current_version_id: "ver-sheet-1",
+      current_version_num: 1,
+    });
+    const sheetVersion = makeVersion({
+      id: "ver-sheet-1",
+      document_id: "doc-sheet",
+      version_num: 1,
+      filename: "budget.xlsx",
+      content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const prev = makeDocumentDetail({
+      document: spreadsheetDoc,
+      versions: [sheetVersion],
+      markdown_content: "",
+    });
+
+    const convertedMarkdown = "## Sheet1\n\n| Item | Amount |\n| --- | --- |\n| Hosting | 1200 |\n";
+    const next = mergeSpaceEventDocumentDetail(prev, {
+      space_id: "space-1",
+      kind: "document_updated",
+      document_id: "doc-sheet",
+      document: { ...spreadsheetDoc, status: "ready", chunk_count: 2 },
+      version: sheetVersion,
+      markdown: convertedMarkdown,
+    });
+
+    expect(next.document.is_markdown).toBe(false);
+    expect(next.document.status).toBe("ready");
+    expect(next.markdown_content).toBe(convertedMarkdown);
+  });
+
+  it("reconciles folder_updated documents on folder deletion and tree reorder and redirects deleted selection", () => {
+    const folderKeep = makeFolder({ id: "folder-keep", name: "Keep", sort_order: 10 });
+    const folderDrop = makeFolder({ id: "folder-drop", name: "Drop", sort_order: 20 });
+    const docKeep = makeDocument({ id: "doc-keep", folder_id: "folder-keep", title: "Keep Doc", sort_order: 20 });
+    const docDrop = makeDocument({ id: "doc-drop", folder_id: "folder-drop", title: "Drop Doc", sort_order: 10 });
+    const docRoot = makeDocument({ id: "doc-root", folder_id: null, title: "Root Doc", sort_order: 30 });
+
+    const prev: SpaceDetail = {
+      space: makeSpace({ document_count: 3 }),
+      folders: [folderKeep, folderDrop],
+      documents: [docDrop, docKeep, docRoot],
+    };
+
+    const movedRoot: SpaceDocument = { ...docRoot, folder_id: "folder-keep", sort_order: 10 };
+    const reorderedKeep: SpaceDocument = { ...docKeep, sort_order: 20 };
+
+    const folderEvent: SpaceEventPayload = {
+      space_id: "space-1",
+      kind: "folder_updated",
+      space: makeSpace({ document_count: 2 }),
+      folders: [folderKeep],
+      documents: [reorderedKeep, movedRoot],
+    };
+
+    const next = mergeSpaceEventWorkspace(prev, folderEvent);
+
+    expect(next.folders.map((f) => f.id)).toEqual(["folder-keep"]);
+    // Deleted-folder document is gone; remaining documents reflect new folder_id and sort_order.
+    expect(next.documents.map((d) => ({ id: d.id, folder_id: d.folder_id, sort_order: d.sort_order }))).toEqual([
+      { id: "doc-root", folder_id: "folder-keep", sort_order: 10 },
+      { id: "doc-keep", folder_id: "folder-keep", sort_order: 20 },
+    ]);
+    expect(next.space.document_count).toBe(2);
+
+    // Selected document that was inside the deleted folder redirects cleanly back to Space root.
+    expect(resolveSpaceEventNavigation(folderEvent, { docId: "doc-drop", folderId: null })).toEqual({
+      folderId: null,
+      docId: null,
+    });
+    // Selected document that still exists (moved/reordered) does not redirect.
+    expect(resolveSpaceEventNavigation(folderEvent, { docId: "doc-root", folderId: null })).toBeNull();
+    // Selected folder that was deleted redirects cleanly back to Space root.
+    expect(resolveSpaceEventNavigation(folderEvent, { docId: null, folderId: "folder-drop" })).toEqual({
+      folderId: null,
+      docId: null,
+    });
   });
 });

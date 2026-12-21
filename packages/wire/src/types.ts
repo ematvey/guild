@@ -11,6 +11,7 @@ import type {
   Agent,
   App,
   SpaceDocument,
+  SpaceDocumentVersion,
   SpaceFolder,
   SpaceSummary,
   AgentRoutine,
@@ -244,7 +245,9 @@ export type ServerFrame =
       status?: string;
       space?: SpaceSummary;
       document?: SpaceDocument;
+      version?: SpaceDocumentVersion;
       folders?: SpaceFolder[];
+      documents?: SpaceDocument[];
       markdown?: string;
       settings?: Json;
     }

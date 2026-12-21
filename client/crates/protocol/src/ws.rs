@@ -356,7 +356,11 @@ pub enum WsServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document: Option<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         folders: Option<Vec<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        documents: Option<Vec<serde_json::Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         markdown: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

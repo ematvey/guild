@@ -820,9 +820,9 @@ func NewApp(
 		}
 		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
 	}
-	providers.SpaceEventSnapshot = func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (json.RawMessage, json.RawMessage, json.RawMessage, json.RawMessage, string, error) {
+	providers.SpaceEventSnapshot = func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (hub.SpaceEventSnapshotPayload, error) {
 		if spacesSvc == nil {
-			return nil, nil, nil, nil, "", nil
+			return hub.SpaceEventSnapshotPayload{}, nil
 		}
 		viewer := spaces.Viewer{
 			OrgID:  orgID,
@@ -835,7 +835,19 @@ func NewApp(
 				viewer.Role = u.Role
 			}
 		}
-		return spacesSvc.BuildSpaceEventSnapshot(ctx, viewer, spaceID, documentID, kind)
+		snap, err := spacesSvc.BuildSpaceEventSnapshot(ctx, viewer, spaceID, documentID, kind)
+		if err != nil {
+			return hub.SpaceEventSnapshotPayload{}, err
+		}
+		return hub.SpaceEventSnapshotPayload{
+			Space:     snap.Space,
+			Document:  snap.Document,
+			Version:   snap.Version,
+			Folders:   snap.Folders,
+			Documents: snap.Documents,
+			Settings:  snap.Settings,
+			Markdown:  snap.Markdown,
+		}, nil
 	}
 	if adapter != nil {
 		providers.LiveBuffers = liveHub.LiveBuffers

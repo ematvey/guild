@@ -80,7 +80,6 @@ import {
   saveSpaceMarkdown,
   updateSpaceDocument,
   type DocumentDetail,
-  type DocumentStatus,
   type SpaceChunk,
   type SpaceDocument,
   type SpaceDocumentVersion,
@@ -97,13 +96,18 @@ import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 import { SheetTableViewer } from "./SheetTableViewer";
 import type { SpaceWorkspaceNavigateTarget } from "./SpacesPage";
 import { spacesRoutePath, type SpaceDocPanel } from "./spaces-route";
-import { subscribeSpaceEvents } from "./spaces-store";
+import {
+  type DocumentSaveState,
+  mergeSpaceEventDocumentDetail,
+  shouldPreserveLocalDraftBuffer,
+  subscribeSpaceEvents,
+} from "./spaces-store";
 
 const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
 
 const DRAFT_AUTOSAVE_DEBOUNCE_MS = 1000;
 
-type SaveState = "idle" | "dirty" | "saving_draft" | "draft_saved" | "publishing" | "conflict" | "error";
+type SaveState = DocumentSaveState;
 
 function formatHeaderDate(iso?: string): string {
   if (!iso) return "";
@@ -403,6 +407,8 @@ export function DocumentViewer({
   const saveStateRef = useRef<SaveState>("idle");
   saveStateRef.current = saveState;
   const isEditModeRef = useRef(false);
+  const hasUnpublishedDraftRef = useRef(false);
+  hasUnpublishedDraftRef.current = Boolean(detail?.draft);
   const pendingDraftRef = useRef<{
     spaceId: string;
     documentId: string;
@@ -498,8 +504,11 @@ export function DocumentViewer({
         baseVersionNum,
         dirty: false,
       };
+      const nextSaveState: SaveState = draft ? "draft_saved" : "idle";
+      hasUnpublishedDraftRef.current = Boolean(draft);
+      saveStateRef.current = nextSaveState;
       setMarkdownSeed(activeContent);
-      setSaveState(draft ? "draft_saved" : "idle");
+      setSaveState(nextSaveState);
       if (forceBump) {
         setEditorResetKey((k) => k + 1);
       }
@@ -514,18 +523,17 @@ export function DocumentViewer({
         setDetail(res);
         setError(null);
 
-        const editingLocally =
-          isEditModeRef.current &&
-          (draftInFlightRef.current ||
-            pendingDraftRef.current.dirty ||
-            saveStateRef.current === "dirty" ||
-            saveStateRef.current === "saving_draft" ||
-            saveStateRef.current === "publishing" ||
-            saveStateRef.current === "conflict" ||
-            contentDraftRef.current !== lastSavedDraftContentRef.current ||
-            titleDraftRef.current !== lastSavedDraftTitleRef.current);
+        const preserveLocalDraft = shouldPreserveLocalDraftBuffer({
+          isEditMode: isEditModeRef.current,
+          saveState: saveStateRef.current,
+          hasUnpublishedDraft: hasUnpublishedDraftRef.current,
+          draftInFlight: draftInFlightRef.current,
+          pendingDirty: pendingDraftRef.current.dirty,
+          contentDiffersFromSaved: contentDraftRef.current !== lastSavedDraftContentRef.current,
+          titleDiffersFromSaved: titleDraftRef.current !== lastSavedDraftTitleRef.current,
+        });
 
-        if (opts?.forceHydrate || !editingLocally) {
+        if (opts?.forceHydrate || !preserveLocalDraft) {
           if (opts?.forceHydrate) {
             hydrateEditorBuffer(
               res.document.title,
@@ -550,6 +558,9 @@ export function DocumentViewer({
               );
             }
           }
+        } else {
+          publishedTitleRef.current = res.document.title;
+          publishedContentRef.current = res.markdown_content;
         }
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Could not load document.");
@@ -563,6 +574,8 @@ export function DocumentViewer({
   // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
   useEffect(() => {
     clearAutosaveTimer();
+    hasUnpublishedDraftRef.current = false;
+    saveStateRef.current = "idle";
     setLoading(true);
     setDetail(null);
     setPdfBytes(null);
@@ -595,8 +608,22 @@ export function DocumentViewer({
       if (event.kind === "space_deleted") {
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
+        hasUnpublishedDraftRef.current = false;
         setDetail(null);
         setError("This space was deleted.");
+        return;
+      }
+
+      if (
+        event.kind === "folder_updated" &&
+        Array.isArray(event.documents) &&
+        !event.documents.some((d) => d.id === docId)
+      ) {
+        clearAutosaveTimer();
+        pendingDraftRef.current.dirty = false;
+        hasUnpublishedDraftRef.current = false;
+        setDetail(null);
+        setError("This document was deleted.");
         return;
       }
 
@@ -606,6 +633,7 @@ export function DocumentViewer({
       if (event.kind === "document_deleted") {
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
+        hasUnpublishedDraftRef.current = false;
         setDetail(null);
         setError("This document was deleted.");
         return;
@@ -615,40 +643,29 @@ export function DocumentViewer({
         const incomingDoc = event.document as SpaceDocument | undefined;
         const incomingMarkdown = typeof event.markdown === "string" ? event.markdown : undefined;
 
-        setDetail((prev) => {
-          if (!prev) return prev;
-          const nextDoc: SpaceDocument = incomingDoc
-            ? { ...prev.document, ...incomingDoc }
-            : event.status
-              ? { ...prev.document, status: event.status as DocumentStatus }
-              : prev.document;
-          return {
-            ...prev,
-            document: nextDoc,
-            ...(incomingMarkdown !== undefined ? { markdown_content: incomingMarkdown } : {}),
-          };
-        });
+        setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
 
-        const editingLocally =
-          isEditModeRef.current &&
-          (draftInFlightRef.current ||
-            pendingDraftRef.current.dirty ||
-            saveStateRef.current === "dirty" ||
-            saveStateRef.current === "saving_draft" ||
-            saveStateRef.current === "publishing" ||
-            saveStateRef.current === "conflict" ||
-            contentDraftRef.current !== lastSavedDraftContentRef.current ||
-            titleDraftRef.current !== lastSavedDraftTitleRef.current);
+        const preserveLocalDraft = shouldPreserveLocalDraftBuffer({
+          isEditMode: isEditModeRef.current,
+          saveState: saveStateRef.current,
+          hasUnpublishedDraft: hasUnpublishedDraftRef.current,
+          draftInFlight: draftInFlightRef.current,
+          pendingDirty: pendingDraftRef.current.dirty,
+          contentDiffersFromSaved: contentDraftRef.current !== lastSavedDraftContentRef.current,
+          titleDiffersFromSaved: titleDraftRef.current !== lastSavedDraftTitleRef.current,
+        });
 
         if (incomingDoc) {
           publishedTitleRef.current = incomingDoc.title;
-          lastKnownUpdatedAtRef.current = incomingDoc.updated_at;
+          if (!preserveLocalDraft) {
+            lastKnownUpdatedAtRef.current = incomingDoc.updated_at;
+          }
         }
         if (incomingMarkdown !== undefined) {
           publishedContentRef.current = incomingMarkdown;
         }
 
-        if (!editingLocally) {
+        if (!preserveLocalDraft) {
           const nextTitle = incomingDoc?.title ?? publishedTitleRef.current;
           const nextContent = incomingMarkdown ?? publishedContentRef.current;
           if (incomingDoc) {
@@ -881,14 +898,17 @@ export function DocumentViewer({
 
         lastSavedDraftTitleRef.current = nextTitle;
         lastSavedDraftContentRef.current = nextContent;
+        hasUnpublishedDraftRef.current = true;
         setDetail((prev) => (prev ? { ...prev, draft: savedDraft } : prev));
 
         if (contentDraftRef.current !== nextContent || titleDraftRef.current !== nextTitle) {
+          saveStateRef.current = "dirty";
           setSaveState("dirty");
           autosaveTimerRef.current = setTimeout(() => {
             void saveDraftNow();
           }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
         } else {
+          saveStateRef.current = "draft_saved";
           setSaveState("draft_saved");
         }
         if (opts?.showToast) {
@@ -971,6 +991,8 @@ export function DocumentViewer({
         lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
         setTitleDraft(updatedDoc.title);
         titleDraftRef.current = updatedDoc.title;
+        hasUnpublishedDraftRef.current = false;
+        saveStateRef.current = "idle";
         setDetail((prev) =>
           prev
             ? {
@@ -1026,9 +1048,10 @@ export function DocumentViewer({
         hydrateEditorBuffer(
           publishedTitleRef.current,
           publishedContentRef.current,
-          lastKnownUpdatedAtRef.current,
+          doc.updated_at,
           null,
           true,
+          doc.current_version_num,
         );
         if (opts?.exitEditMode) {
           setRawSourceMode(false);

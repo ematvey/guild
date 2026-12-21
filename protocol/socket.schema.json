@@ -707,9 +707,14 @@
         "status": { "type": "string" },
         "space": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceSummary" },
         "document": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceDocument" },
+        "version": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceDocumentVersion" },
         "folders": {
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceFolder" }
+        },
+        "documents": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceDocument" }
         },
         "markdown": { "type": "string" },
         "settings": { "$ref": "#/$defs/Json" }

@@ -85,7 +85,9 @@ type ServerFrame struct {
 	Status               string          `json:"status,omitempty"`
 	Space                json.RawMessage `json:"space,omitempty"`
 	Document             json.RawMessage `json:"document,omitempty"`
+	Version              json.RawMessage `json:"version,omitempty"`
 	Folders              json.RawMessage `json:"folders,omitempty"`
+	Documents            json.RawMessage `json:"documents,omitempty"`
 	Markdown             string          `json:"markdown,omitempty"`
 	Settings             json.RawMessage `json:"settings,omitempty"`
 	RequiredMissingCount *int            `json:"required_missing_count,omitempty"`

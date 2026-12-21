@@ -616,11 +616,15 @@ func (s *Store) Delete(ctx context.Context, orgID, spaceID, userID string, isAdm
 	return s3Keys, nil
 }
 
-// OrgStorageUsageBytes returns total current-document bytes stored across an organization's spaces.
+// OrgStorageUsageBytes returns total bytes stored across an organization's spaces,
+// counting both document versions and inline image assets.
 func (s *Store) OrgStorageUsageBytes(ctx context.Context, orgID string) (int64, error) {
 	var total int64
 	err := s.pool.QueryRow(ctx,
-		`SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM space_document_versions WHERE org_id = $1::uuid`,
+		`SELECT (
+			COALESCE((SELECT SUM(size_bytes) FROM space_document_versions WHERE org_id = $1::uuid), 0)
+			+ COALESCE((SELECT SUM(size_bytes) FROM space_assets WHERE org_id = $1::uuid), 0)
+		)::bigint`,
 		orgID,
 	).Scan(&total)
 	return total, err
@@ -2184,15 +2188,22 @@ func parseBBoxesJSON(raw string) []ChunkBBox {
 }
 
 // ListChunks loads chunks of docID's current version, optionally bounded by chunk index range and limit.
-func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk, endChunk, limit int) ([]SpaceChunk, error) {
+func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk, endChunk *int, limit int) ([]SpaceChunk, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
+	}
+	minChunk := 0
+	if startChunk != nil && *startChunk > 0 {
+		minChunk = *startChunk
 	}
 	var (
 		rows pgx.Rows
 		err  error
 	)
-	if endChunk >= startChunk && endChunk > 0 {
+	if endChunk != nil {
+		if *endChunk < minChunk {
+			return []SpaceChunk{}, nil
+		}
 		rows, err = s.pool.Query(ctx,
 			`SELECT `+chunkSelectColumns+`
 			 FROM space_chunks c
@@ -2201,7 +2212,7 @@ func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk,
 			   AND c.chunk_index >= $3 AND c.chunk_index <= $4
 			 ORDER BY c.chunk_index ASC
 			 LIMIT $5`,
-			orgID, docID, max(0, startChunk), endChunk, limit,
+			orgID, docID, minChunk, *endChunk, limit,
 		)
 	} else {
 		rows, err = s.pool.Query(ctx,
@@ -2212,7 +2223,7 @@ func (s *Store) ListChunks(ctx context.Context, orgID, docID string, startChunk,
 			   AND c.chunk_index >= $3
 			 ORDER BY c.chunk_index ASC
 			 LIMIT $4`,
-			orgID, docID, max(0, startChunk), limit,
+			orgID, docID, minChunk, limit,
 		)
 	}
 	if err != nil {
@@ -2553,6 +2564,7 @@ func (s *Store) Search(
 	isAdmin bool,
 	req SearchRequest,
 	queryEmbedding []float32,
+	embeddingModel string,
 ) (*SearchResponse, error) {
 	limit := req.Limit
 	if limit <= 0 {
@@ -2561,7 +2573,7 @@ func (s *Store) Search(
 	if limit > MaxSearchLimit {
 		limit = MaxSearchLimit
 	}
-	return s.SearchCandidates(ctx, orgID, userID, isAdmin, req, queryEmbedding, limit)
+	return s.SearchCandidates(ctx, orgID, userID, isAdmin, req, queryEmbedding, embeddingModel, limit)
 }
 
 // SearchChunks is an alias for Search.
@@ -2571,8 +2583,9 @@ func (s *Store) SearchChunks(
 	isAdmin bool,
 	req SearchRequest,
 	queryEmbedding []float32,
+	embeddingModel string,
 ) (*SearchResponse, error) {
-	return s.Search(ctx, orgID, userID, isAdmin, req, queryEmbedding)
+	return s.Search(ctx, orgID, userID, isAdmin, req, queryEmbedding, embeddingModel)
 }
 
 // SearchCandidates executes authorized hybrid search and returns up to fuseLimit RRF-fused candidates
@@ -2583,6 +2596,7 @@ func (s *Store) SearchCandidates(
 	isAdmin bool,
 	req SearchRequest,
 	queryEmbedding []float32,
+	embeddingModel string,
 	fuseLimit int,
 ) (*SearchResponse, error) {
 	query := strings.TrimSpace(req.Query)
@@ -2655,7 +2669,7 @@ func (s *Store) SearchCandidates(
 	}
 
 	if runVec {
-		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, req.SpaceIDs, includeSpaceIDs, req.FolderIDs, req.DocumentIDs, fetchCap, autoSearchOnly)
+		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, embeddingModel, req.SpaceIDs, includeSpaceIDs, req.FolderIDs, req.DocumentIDs, fetchCap, autoSearchOnly)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("vector search failed; degrading to FTS", "err", err)
@@ -2961,21 +2975,8 @@ func (s *Store) searchLikeFallback(
 	return hits, nil
 }
 
-func (s *Store) searchVector(
-	ctx context.Context,
-	orgID, userID string,
-	isAdmin bool,
-	query string,
-	queryEmbedding []float32,
-	spaceIDs, includeSpaceIDs, folderIDs, documentIDs []string,
-	limit int,
-	autoSearchOnly bool,
-) ([]SearchHit, error) {
-	vecLit := FormatVectorLiteral(queryEmbedding)
-	dims := len(queryEmbedding)
-	scopePred := spaceScopePredicate("$6", "$8", "$10", "$11")
-	rows, err := s.pool.Query(ctx,
-		`WITH RECURSIVE scope_folders AS (
+func searchVectorQuery(scopePred string) string {
+	return `WITH RECURSIVE scope_folders AS (
 			SELECT id FROM space_folders
 			WHERE org_id = $1::uuid AND cardinality($7::uuid[]) > 0 AND id = ANY($7::uuid[])
 			UNION ALL
@@ -3003,16 +3004,36 @@ func (s *Store) searchVector(
 		 JOIN space_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
 		 JOIN spaces s ON s.id = d.space_id
 		 WHERE s.org_id = $1::uuid
-		   AND `+canViewSQL+`
-		   AND `+scopePred+`
+		   AND ` + canViewSQL + `
+		   AND ` + scopePred + `
 		   AND c.embedding IS NOT NULL
 		   AND c.embedding_dims = $5
+		   AND ($12::text = '' OR c.embedding_model = $12::text)
 		   AND (cardinality($7::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
 		   AND (cardinality($8::uuid[]) = 0 OR d.id = ANY($8::uuid[]))
 		 ORDER BY c.embedding <=> $4::vector ASC
-		 LIMIT $9`,
+		 LIMIT $9`
+}
+
+func (s *Store) searchVector(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	query string,
+	queryEmbedding []float32,
+	embeddingModel string,
+	spaceIDs, includeSpaceIDs, folderIDs, documentIDs []string,
+	limit int,
+	autoSearchOnly bool,
+) ([]SearchHit, error) {
+	vecLit := FormatVectorLiteral(queryEmbedding)
+	dims := len(queryEmbedding)
+	model := strings.TrimSpace(embeddingModel)
+	scopePred := spaceScopePredicate("$6", "$8", "$10", "$11")
+	rows, err := s.pool.Query(ctx,
+		searchVectorQuery(scopePred),
 		orgID, isAdmin, userID, vecLit, dims,
-		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs),
+		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs), model,
 	)
 	if err != nil {
 		return nil, err

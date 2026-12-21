@@ -280,30 +280,45 @@ func (s *Service) CanViewSpace(ctx context.Context, orgID, userID string, isAdmi
 	return s.store.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
 }
 
+// maxLiveSnapshotMarkdownBytes caps the converted Markdown size embedded inline in a live space_event frame.
+const maxLiveSnapshotMarkdownBytes = 512 * 1024
+
+// SpaceEventSnapshot holds authoritative JSON payloads attached to a live space_event WebSocket frame.
+type SpaceEventSnapshot struct {
+	Space     json.RawMessage
+	Document  json.RawMessage
+	Version   json.RawMessage
+	Folders   json.RawMessage
+	Documents json.RawMessage
+	Settings  json.RawMessage
+	Markdown  string
+}
+
 // BuildSpaceEventSnapshot builds authoritative JSON payloads for a live space_event WebSocket frame.
 // Harmless not-found conditions return empty raw messages with a nil error so live delivery never fails fatally.
 func (s *Service) BuildSpaceEventSnapshot(
 	ctx context.Context,
 	v Viewer,
 	spaceID, documentID, kind string,
-) (spaceRaw, docRaw, foldersRaw, settingsRaw json.RawMessage, markdown string, err error) {
+) (SpaceEventSnapshot, error) {
+	var snap SpaceEventSnapshot
 	if s == nil || s.store == nil {
-		return nil, nil, nil, nil, "", nil
+		return snap, nil
 	}
 	if kind == "settings_updated" || kind == "reindex_progress" {
 		if settings, serr := s.GetOrgSettings(ctx, v); serr == nil && settings != nil {
 			if raw, merr := json.Marshal(settings); merr == nil {
-				settingsRaw = json.RawMessage(raw)
+				snap.Settings = json.RawMessage(raw)
 			}
 		}
 	}
 	if spaceID != "" && kind != "space_deleted" && crypto.IsUUID(spaceID) {
 		sp, gerr := s.store.GetVisible(ctx, v.OrgID, spaceID, v.UserID, v.IsAdmin())
 		if gerr != nil || sp == nil {
-			return spaceRaw, docRaw, foldersRaw, settingsRaw, markdown, nil
+			return snap, nil
 		}
 		if raw, merr := json.Marshal(sp); merr == nil {
-			spaceRaw = json.RawMessage(raw)
+			snap.Space = json.RawMessage(raw)
 		}
 
 		isDocEvent := kind == "document_updated" ||
@@ -314,17 +329,22 @@ func (s *Service) BuildSpaceEventSnapshot(
 		if isDocEvent && documentID != "" && crypto.IsUUID(documentID) {
 			if doc, derr := s.store.GetDocument(ctx, v.OrgID, spaceID, documentID); derr == nil && doc != nil {
 				if raw, merr := json.Marshal(doc); merr == nil {
-					docRaw = json.RawMessage(raw)
+					snap.Document = json.RawMessage(raw)
 				}
-				if doc.IsMarkdown && doc.SizeBytes <= 256*1024 && s.objects != nil && doc.CurrentVersionID != nil {
+				if doc.CurrentVersionID != nil {
 					if ver, verr := s.store.GetVersion(ctx, doc.OrgID, doc.SpaceID, doc.ID, *doc.CurrentVersionID); verr == nil && ver != nil {
+						if raw, merr := json.Marshal(ver); merr == nil {
+							snap.Version = json.RawMessage(raw)
+						}
 						key := ver.MarkdownS3Key
-						if key == "" {
+						if key == "" && doc.IsMarkdown {
 							key = ver.OriginalS3Key
 						}
-						if key != "" {
-							if body, oerr := s.objects.Get(ctx, key); oerr == nil {
-								markdown = string(body)
+						if key != "" && s.objects != nil {
+							if size, _, herr := s.objects.Head(ctx, key); herr == nil && size <= maxLiveSnapshotMarkdownBytes {
+								if body, oerr := s.objects.Get(ctx, key); oerr == nil && len(body) <= maxLiveSnapshotMarkdownBytes {
+									snap.Markdown = string(body)
+								}
 							}
 						}
 					}
@@ -339,12 +359,17 @@ func (s *Service) BuildSpaceEventSnapshot(
 		if isFolderEvent {
 			if folders, ferr := s.store.ListFolders(ctx, v.OrgID, spaceID); ferr == nil {
 				if raw, merr := json.Marshal(folders); merr == nil {
-					foldersRaw = json.RawMessage(raw)
+					snap.Folders = json.RawMessage(raw)
+				}
+			}
+			if docs, derr := s.store.ListDocuments(ctx, v.OrgID, spaceID, nil, true); derr == nil {
+				if raw, merr := json.Marshal(docs); merr == nil {
+					snap.Documents = json.RawMessage(raw)
 				}
 			}
 		}
 	}
-	return spaceRaw, docRaw, foldersRaw, settingsRaw, markdown, nil
+	return snap, nil
 }
 
 // GetDetail returns one visible Space together with its folders and documents.
@@ -1275,7 +1300,7 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *SpaceDocument, l
 	if err != nil {
 		return nil, err
 	}
-	chunks, err := s.store.ListChunks(ctx, doc.OrgID, doc.ID, 0, 0, 50)
+	chunks, err := s.store.ListChunks(ctx, doc.OrgID, doc.ID, nil, nil, 50)
 	if err != nil {
 		return nil, err
 	}
@@ -1367,6 +1392,9 @@ func (s *Service) UploadAsset(
 	}
 	if int64(len(data)) > MaxAssetSizeBytes {
 		return nil, errPayloadTooLarge(fmt.Sprintf("asset exceeds maximum allowed size of %d bytes", MaxAssetSizeBytes))
+	}
+	if err := s.checkStorageQuota(ctx, viewer.OrgID, int64(len(data))); err != nil {
+		return nil, err
 	}
 
 	var docIDPtr *string
@@ -1607,7 +1635,8 @@ func (s *Service) ReadDocumentMarkdown(
 	orgID, userID string,
 	isAdmin bool,
 	docID string,
-	startChunk, endChunk, maxChars int,
+	startChunk, endChunk *int,
+	maxChars int,
 ) (*DocumentReadResult, error) {
 	if !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid document id")
@@ -1625,31 +1654,43 @@ func (s *Service) ReadDocumentMarkdown(
 	}
 
 	res := &DocumentReadResult{
-		DocumentID:  doc.ID,
-		SpaceID:   doc.SpaceID,
-		SpaceName: lib.Name,
-		Title:       doc.Title,
-		Filename:    doc.Filename,
-		VersionNum:  doc.CurrentVersionNum,
-		ChunkCount:  doc.ChunkCount,
-		PageCount:   doc.PageCount,
+		DocumentID: doc.ID,
+		SpaceID:    doc.SpaceID,
+		SpaceName:  lib.Name,
+		Title:      doc.Title,
+		Filename:   doc.Filename,
+		VersionNum: doc.CurrentVersionNum,
+		ChunkCount: doc.ChunkCount,
+		PageCount:  doc.PageCount,
 	}
 
-	// Chunk-range mode when caller requests a specific slice of chunks.
-	if startChunk > 0 || endChunk > 0 {
-		if startChunk < 0 {
-			startChunk = 0
+	// Chunk-range mode when caller requests a specific slice of chunks (including chunk 0).
+	if startChunk != nil || endChunk != nil {
+		reqStart := 0
+		if startChunk != nil {
+			if *startChunk < 0 {
+				return nil, errBadRequest("start_chunk must be >= 0")
+			}
+			reqStart = *startChunk
 		}
-		if endChunk > 0 && endChunk < startChunk {
-			return nil, errBadRequest("end_chunk must be >= start_chunk")
+		var reqEnd *int
+		if endChunk != nil {
+			if *endChunk < 0 {
+				return nil, errBadRequest("end_chunk must be >= 0")
+			}
+			if *endChunk < reqStart {
+				return nil, errBadRequest("end_chunk must be >= start_chunk")
+			}
+			v := *endChunk
+			reqEnd = &v
 		}
-		chunks, err := s.store.ListChunks(ctx, orgID, docID, startChunk, endChunk, 200)
+		chunks, err := s.store.ListChunks(ctx, orgID, docID, &reqStart, reqEnd, 200)
 		if err != nil {
 			return nil, err
 		}
 		var b strings.Builder
-		actualStart := startChunk
-		actualEnd := startChunk
+		actualStart := reqStart
+		actualEnd := reqStart
 		for i, c := range chunks {
 			if i == 0 {
 				actualStart = c.ChunkIndex
@@ -1688,7 +1729,7 @@ func (s *Service) ReadDocumentMarkdown(
 		}
 	}
 	if fullMD == "" {
-		chunks, cerr := s.store.ListChunks(ctx, orgID, docID, 0, 0, 500)
+		chunks, cerr := s.store.ListChunks(ctx, orgID, docID, nil, nil, 500)
 		if cerr == nil && len(chunks) > 0 {
 			parts := make([]string, len(chunks))
 			for i, c := range chunks {
@@ -2093,6 +2134,7 @@ func (s *Service) Search(ctx context.Context, viewer Viewer, req SearchRequest) 
 	}
 
 	var queryVec []float32
+	var queryEmbeddingModel string
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode != "fts" && s.embedder != nil && settings != nil && settings.EmbeddingModelRoute != "" && s.store.HasVectorExtension(ctx) {
 		vecs, eerr := s.embedder.Embed(ctx, viewer.OrgID, viewer.UserID, settings.EmbeddingModelRoute, []string{query}, settings.EmbeddingDimensions)
@@ -2100,16 +2142,17 @@ func (s *Service) Search(ctx context.Context, viewer Viewer, req SearchRequest) 
 			s.logger.Warn("query embedding failed; falling back to FTS", "org_id", viewer.OrgID, "err", eerr)
 		} else if len(vecs) > 0 && len(vecs[0]) > 0 {
 			queryVec = vecs[0]
+			queryEmbeddingModel = settings.EmbeddingModelRoute
 		}
 	}
 
 	wantRerank := settings != nil && settings.RerankModelRoute != "" && (s.reranker != nil || s.completer != nil)
 	if !wantRerank {
-		return s.store.Search(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec)
+		return s.store.Search(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec, queryEmbeddingModel)
 	}
 
 	fuseLimit := min(max(limit*3, 25), searchCandidateCap)
-	res, err := s.store.SearchCandidates(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec, fuseLimit)
+	res, err := s.store.SearchCandidates(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), req, queryVec, queryEmbeddingModel, fuseLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -2439,6 +2482,27 @@ func (s *Service) requireEditableSpace(ctx context.Context, viewer Viewer, space
 	return lib, nil
 }
 
+func (s *Service) checkStorageQuota(ctx context.Context, orgID string, sizeBytes int64) error {
+	settings, err := s.store.GetOrgSettings(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	return s.checkStorageQuotaWithSettings(ctx, orgID, settings, sizeBytes)
+}
+
+func (s *Service) checkStorageQuotaWithSettings(ctx context.Context, orgID string, settings *OrgSpaceSettings, sizeBytes int64) error {
+	if settings != nil && settings.StorageQuotaBytes > 0 {
+		used, err := s.store.OrgStorageUsageBytes(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		if used+sizeBytes > settings.StorageQuotaBytes {
+			return errPayloadTooLarge("organization space storage quota exceeded")
+		}
+	}
+	return nil
+}
+
 func (s *Service) checkUploadLimits(ctx context.Context, orgID string, sizeBytes int64) error {
 	settings, err := s.store.GetOrgSettings(ctx, orgID)
 	if err != nil {
@@ -2451,16 +2515,7 @@ func (s *Service) checkUploadLimits(ctx context.Context, orgID string, sizeBytes
 	if sizeBytes > maxFile {
 		return errPayloadTooLarge(fmt.Sprintf("file exceeds maximum allowed size of %d bytes", maxFile))
 	}
-	if settings.StorageQuotaBytes > 0 {
-		used, err := s.store.OrgStorageUsageBytes(ctx, orgID)
-		if err != nil {
-			return err
-		}
-		if used+sizeBytes > settings.StorageQuotaBytes {
-			return errPayloadTooLarge("organization space storage quota exceeded")
-		}
-	}
-	return nil
+	return s.checkStorageQuotaWithSettings(ctx, orgID, settings, sizeBytes)
 }
 
 func (s *Service) dispatchIngest(ctx context.Context, job IngestJob) {

@@ -1144,7 +1144,7 @@ func TestSpaces_EndToEndStoreServiceHTTP(t *testing.T) {
 	}
 
 	// 9. ReadDocumentMarkdown works for full and chunk-range reads.
-	readRes, err := svc.ReadDocumentMarkdown(ctx, alice.OrgID, alice.ID, false, mdDoc.ID, 0, 0, 4000)
+	readRes, err := svc.ReadDocumentMarkdown(ctx, alice.OrgID, alice.ID, false, mdDoc.ID, nil, nil, 4000)
 	if err != nil {
 		t.Fatalf("ReadDocumentMarkdown: %v", err)
 	}
@@ -1242,7 +1242,8 @@ func TestSpaces_CreationPolicy(t *testing.T) {
 	_, alice, _, adminUser := seedLibraryUsers(t, pool)
 
 	store := spaces.NewStore(pool)
-	svc := spaces.NewService(store, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
 
 	var currentUserMu sync.RWMutex
 	currentUser := alice
@@ -2384,7 +2385,8 @@ func TestSpaces_KindProjectExclusionSearchScopingAndVersions(t *testing.T) {
 
 	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
 	store := spaces.NewStore(pool)
-	svc := spaces.NewService(store, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
 
 	var mu sync.RWMutex
 	curUser := adminUser
@@ -2816,7 +2818,7 @@ func TestSpaces_StaleVersionIngestionRejected(t *testing.T) {
 	if afterDoc.Status != spaces.StatusReady || afterDoc.StatusMessage != "" || afterDoc.CurrentVersionID == nil || *afterDoc.CurrentVersionID != v2ID {
 		t.Fatalf("stale job corrupted document state: status=%q msg=%q curVer=%v", afterDoc.Status, afterDoc.StatusMessage, afterDoc.CurrentVersionID)
 	}
-	chunks, err := store.ListChunks(ctx, orgID, docV1.ID, 0, 0, 50)
+	chunks, err := store.ListChunks(ctx, orgID, docV1.ID, nil, nil, 50)
 	if err != nil {
 		t.Fatalf("ListChunks: %v", err)
 	}
@@ -2839,7 +2841,8 @@ func TestSpaces_VisibilityAuthzAndProjectSpaceIsolation(t *testing.T) {
 
 	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
 	store := spaces.NewStore(pool)
-	svc := spaces.NewService(store, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
 
 	membersPolicy := spaces.CreationPolicyMembers
 	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
@@ -2960,7 +2963,8 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 
 	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
 	store := spaces.NewStore(pool)
-	svc := spaces.NewService(store, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
 
 	membersPolicy := spaces.CreationPolicyMembers
 	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
@@ -3018,32 +3022,361 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 	}
 
 	// BuildSpaceEventSnapshot for settings_updated.
-	_, _, _, settingsRaw, _, err := svc.BuildSpaceEventSnapshot(ctx, adminViewer, "", "", "settings_updated")
-	if err != nil || len(settingsRaw) == 0 {
-		t.Fatalf("settings_updated snapshot = (%s, %v), want non-empty JSON", string(settingsRaw), err)
+	snap, err := svc.BuildSpaceEventSnapshot(ctx, adminViewer, "", "", "settings_updated")
+	if err != nil || len(snap.Settings) == 0 {
+		t.Fatalf("settings_updated snapshot = (%s, %v), want non-empty JSON", string(snap.Settings), err)
 	}
 
-	// BuildSpaceEventSnapshot for document_updated on Project Space includes space, doc, and markdown.
-	spaceRaw, docRaw, _, _, md, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, projDoc.ID, "document_updated")
+	// BuildSpaceEventSnapshot for document_updated on Project Space includes space, doc, version, and markdown.
+	snap, err = svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, projDoc.ID, "document_updated")
 	if err != nil {
 		t.Fatalf("document_updated snapshot err: %v", err)
 	}
-	if len(spaceRaw) == 0 || len(docRaw) == 0 || md != "# Plan\n\nLive markdown snapshot body." {
-		t.Fatalf("unexpected document_updated snapshot: space=%s doc=%s md=%q", string(spaceRaw), string(docRaw), md)
+	if len(snap.Space) == 0 || len(snap.Document) == 0 || len(snap.Version) == 0 || snap.Markdown != "# Plan\n\nLive markdown snapshot body." {
+		t.Fatalf("unexpected document_updated snapshot: space=%s doc=%s version=%s md=%q",
+			string(snap.Space), string(snap.Document), string(snap.Version), snap.Markdown)
 	}
 
-	// BuildSpaceEventSnapshot for folder_updated includes space and folders.
-	spaceRaw, _, foldersRaw, _, _, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, "", "folder_updated")
+	// Converted non-markdown document (e.g. .xlsx with IsMarkdown=false and MarkdownS3Key set)
+	// returns both version and converted markdown in BuildSpaceEventSnapshot.
+	xlsxDocID := crypto.UUIDv7()
+	xlsxVerID := crypto.UUIDv7()
+	xlsxOrigKey := spaces.OriginalS3Key(orgID, projSpaceID, xlsxDocID, xlsxVerID, "budget.xlsx")
+	xlsxMDKey := spaces.MarkdownS3Key(orgID, projSpaceID, xlsxDocID, xlsxVerID)
+	convertedTable := "# Budget Q1\n\n| Item | Cost |\n|---|---|\n| Compute | $1200 |"
+	if err := objStore.Put(ctx, xlsxOrigKey, []byte("PK\x03\x04fake-xlsx"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); err != nil {
+		t.Fatalf("put xlsx original: %v", err)
+	}
+	if err := objStore.Put(ctx, xlsxMDKey, []byte(convertedTable), "text/markdown"); err != nil {
+		t.Fatalf("put xlsx converted md: %v", err)
+	}
+	xlsxDoc, xlsxVer, err := store.CreateDocumentVersion(ctx, spaces.CreateDocumentVersionInput{
+		DocumentID:    xlsxDocID,
+		VersionID:     xlsxVerID,
+		OrgID:         orgID,
+		SpaceID:       projSpaceID,
+		Title:         "Budget Q1",
+		Filename:      "budget.xlsx",
+		ContentType:   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		FileExt:       ".xlsx",
+		IsMarkdown:    false,
+		SizeBytes:     int64(len("PK\x03\x04fake-xlsx")),
+		SHA256:        crypto.SHA256Hex([]byte("PK\x03\x04fake-xlsx")),
+		OriginalS3Key: xlsxOrigKey,
+		MarkdownS3Key: xlsxMDKey,
+		Note:          "Initial spreadsheet upload",
+		UserID:        alice.ID,
+		InitialStatus: spaces.StatusReady,
+	})
+	if err != nil {
+		t.Fatalf("CreateDocumentVersion(xlsx): %v", err)
+	}
+	snap, err = svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, xlsxDoc.ID, "document_updated")
+	if err != nil {
+		t.Fatalf("document_updated(xlsx) snapshot err: %v", err)
+	}
+	if len(snap.Version) == 0 || !strings.Contains(string(snap.Version), xlsxVer.ID) {
+		t.Fatalf("expected version %s on xlsx document_updated snapshot, got %s", xlsxVer.ID, string(snap.Version))
+	}
+	if snap.Markdown != convertedTable {
+		t.Fatalf("expected converted markdown for non-markdown xlsx doc, got %q", snap.Markdown)
+	}
+
+	// Oversized converted markdown (> 512 KiB) is omitted cleanly while version is still included.
+	bigMD := strings.Repeat("x", 512*1024+1)
+	if err := objStore.Put(ctx, xlsxMDKey, []byte(bigMD), "text/markdown"); err != nil {
+		t.Fatalf("put oversized xlsx md: %v", err)
+	}
+	snap, err = svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, xlsxDoc.ID, "document_updated")
+	if err != nil {
+		t.Fatalf("document_updated(oversized xlsx) snapshot err: %v", err)
+	}
+	if len(snap.Version) == 0 || snap.Markdown != "" {
+		t.Fatalf("expected version present and oversized markdown omitted, got version=%s mdLen=%d", string(snap.Version), len(snap.Markdown))
+	}
+
+	// BuildSpaceEventSnapshot for folder_updated includes space, folders, AND documents.
+	snap, err = svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, "", "folder_updated")
 	if err != nil {
 		t.Fatalf("folder_updated snapshot err: %v", err)
 	}
-	if len(spaceRaw) == 0 || !strings.Contains(string(foldersRaw), `"Specs"`) {
-		t.Fatalf("unexpected folder_updated snapshot: space=%s folders=%s", string(spaceRaw), string(foldersRaw))
+	if len(snap.Space) == 0 || !strings.Contains(string(snap.Folders), `"Specs"`) {
+		t.Fatalf("unexpected folder_updated snapshot: space=%s folders=%s", string(snap.Space), string(snap.Folders))
+	}
+	if !strings.Contains(string(snap.Documents), projDoc.ID) || !strings.Contains(string(snap.Documents), xlsxDoc.ID) {
+		t.Fatalf("expected folder_updated snapshot documents to include space docs, got %s", string(snap.Documents))
 	}
 
 	// Invisible / missing space returns nil error and empty payloads.
-	spaceRaw, docRaw, foldersRaw, settingsRaw, md, err = svc.BuildSpaceEventSnapshot(ctx, bobViewer, projSpaceID, projDoc.ID, "document_updated")
-	if err != nil || len(spaceRaw) != 0 || len(docRaw) != 0 || len(foldersRaw) != 0 || len(settingsRaw) != 0 || md != "" {
-		t.Fatalf("expected empty nil-error snapshot for invisible space, got err=%v", err)
+	snap, err = svc.BuildSpaceEventSnapshot(ctx, bobViewer, projSpaceID, projDoc.ID, "document_updated")
+	if err != nil || len(snap.Space) != 0 || len(snap.Document) != 0 || len(snap.Version) != 0 ||
+		len(snap.Folders) != 0 || len(snap.Documents) != 0 || len(snap.Settings) != 0 || snap.Markdown != "" {
+		t.Fatalf("expected empty nil-error snapshot for invisible space, got snap=%+v err=%v", snap, err)
+	}
+}
+
+func TestSpaces_ReadDocumentMarkdownChunkZeroVsOmitted(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Chunk Range Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	doc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Multi Chunk Guide",
+		Content: "# Intro\n\nChunk zero alpha marker.\n\n## Second\n\nChunk one beta marker.\n\n## Third\n\nChunk two gamma marker.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+	if doc.CurrentVersionID == nil {
+		t.Fatalf("expected current_version_id")
+	}
+	// Replace with 3 explicit deterministic chunks so chunk 0 vs chunk 1 vs chunk 2 is unambiguous.
+	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, []spaces.ChunkDraft{
+		{ChunkIndex: 0, HeadingPath: "Intro", Content: "Chunk zero alpha marker."},
+		{ChunkIndex: 1, HeadingPath: "Second", Content: "Chunk one beta marker."},
+		{ChunkIndex: 2, HeadingPath: "Third", Content: "Chunk two gamma marker."},
+	}, 1, "", 0); err != nil {
+		t.Fatalf("ReplaceDocumentChunks: %v", err)
+	}
+
+	// Explicit start_chunk=0, end_chunk=0 returns ONLY chunk 0 with end_chunk == 0.
+	zero := 0
+	onlyZero, err := svc.ReadDocumentMarkdown(ctx, orgID, alice.ID, false, doc.ID, &zero, &zero, 4000)
+	if err != nil {
+		t.Fatalf("ReadDocumentMarkdown(0,0): %v", err)
+	}
+	if onlyZero.StartChunk != 0 || onlyZero.EndChunk != 0 {
+		t.Fatalf("expected StartChunk=0 EndChunk=0, got %d..%d", onlyZero.StartChunk, onlyZero.EndChunk)
+	}
+	if !strings.Contains(onlyZero.Content, "Chunk zero alpha marker.") {
+		t.Fatalf("expected chunk 0 content, got %q", onlyZero.Content)
+	}
+	if strings.Contains(onlyZero.Content, "Chunk one beta marker.") || strings.Contains(onlyZero.Content, "Chunk two gamma marker.") {
+		t.Fatalf("start_chunk=0,end_chunk=0 must not return subsequent chunks: %q", onlyZero.Content)
+	}
+
+	// Store.ListChunks with &0, &0 also returns strictly chunk 0.
+	chunksZero, err := store.ListChunks(ctx, orgID, doc.ID, &zero, &zero, 50)
+	if err != nil {
+		t.Fatalf("ListChunks(0,0): %v", err)
+	}
+	if len(chunksZero) != 1 || chunksZero[0].ChunkIndex != 0 {
+		t.Fatalf("expected only chunk 0 from ListChunks(&0,&0), got %+v", chunksZero)
+	}
+
+	// Omitted bounds (nil, nil) returns the full document.
+	fullDoc, err := svc.ReadDocumentMarkdown(ctx, orgID, alice.ID, false, doc.ID, nil, nil, 4000)
+	if err != nil {
+		t.Fatalf("ReadDocumentMarkdown(nil,nil): %v", err)
+	}
+	if fullDoc.StartChunk != 0 || fullDoc.EndChunk != 2 {
+		t.Fatalf("expected full doc range 0..2, got %d..%d", fullDoc.StartChunk, fullDoc.EndChunk)
+	}
+	if !strings.Contains(fullDoc.Content, "Chunk zero alpha marker.") || !strings.Contains(fullDoc.Content, "Chunk two gamma marker.") {
+		t.Fatalf("expected full document content, got %q", fullDoc.Content)
+	}
+}
+
+func TestSpaces_AssetStorageQuota(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	quotaBytes := int64(200)
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy:    &membersPolicy,
+		StorageQuotaBytes: &quotaBytes,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Quota Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+
+	// Minimal valid PNG bytes (~90 bytes) fits under 200-byte org quota.
+	pngPrefix := []byte("\x89PNG\r\n\x1a\n")
+	smallPNG := append(append([]byte{}, pngPrefix...), bytes.Repeat([]byte("a"), 80)...)
+	asset1, err := svc.UploadAsset(ctx, aliceViewer, sp.ID, "", "small.png", "image/png", smallPNG)
+	if err != nil {
+		t.Fatalf("UploadAsset(small): %v", err)
+	}
+
+	// OrgStorageUsageBytes must include space_assets.
+	used, err := store.OrgStorageUsageBytes(ctx, orgID)
+	if err != nil {
+		t.Fatalf("OrgStorageUsageBytes: %v", err)
+	}
+	if used != int64(len(smallPNG)) {
+		t.Fatalf("expected OrgStorageUsageBytes=%d (counting asset %s), got %d", len(smallPNG), asset1.ID, used)
+	}
+
+	// Second asset pushing total over 200 bytes must be rejected with 413 before writing to S3.
+	overQuotaPNG := append(append([]byte{}, pngPrefix...), bytes.Repeat([]byte("b"), 140)...)
+	_, err = svc.UploadAsset(ctx, aliceViewer, sp.ID, "", "over.png", "image/png", overQuotaPNG)
+	if err == nil {
+		t.Fatalf("expected UploadAsset over org quota to fail")
+	}
+	var apiErr *spaces.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 APIError for quota exceeded, got %v", err)
+	}
+
+	// Usage must remain unchanged after rejected upload.
+	usedAfter, err := store.OrgStorageUsageBytes(ctx, orgID)
+	if err != nil {
+		t.Fatalf("OrgStorageUsageBytes after rejection: %v", err)
+	}
+	if usedAfter != used {
+		t.Fatalf("expected storage usage to remain %d after rejected asset, got %d", used, usedAfter)
+	}
+}
+
+func TestSpaces_VectorSearchFiltersByEmbeddingModel(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Model Filter Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	docA, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Model A Note",
+		Content: "# Model A\n\nQuantum flux capacitor calibration guide.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+	if docA.CurrentVersionID == nil {
+		t.Fatalf("expected current_version_id")
+	}
+
+	// Embed docA's chunk with "model-a" (4 dimensions).
+	vec := []float32{0.9, 0.1, 0.0, 0.0}
+	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docA.ID, *docA.CurrentVersionID, []spaces.ChunkDraft{
+		{
+			ChunkIndex:  0,
+			HeadingPath: "Model A",
+			Content:     "Quantum flux capacitor calibration guide.",
+			Embedding:   vec,
+		},
+	}, 1, "model-a", 4); err != nil {
+		t.Fatalf("ReplaceDocumentChunks(model-a): %v", err)
+	}
+
+	// Verify stored chunk metadata carries model-a and dims=4.
+	storedChunks, err := store.ListChunks(ctx, orgID, docA.ID, nil, nil, 10)
+	if err != nil || len(storedChunks) != 1 || storedChunks[0].EmbeddingModel != "model-a" || storedChunks[0].EmbeddingDims != 4 {
+		t.Fatalf("unexpected stored chunks: %+v err=%v", storedChunks, err)
+	}
+
+	// Hybrid search with "model-b" still matches lexically via FTS even though vector candidates exclude model-a.
+	hybridB, err := store.Search(ctx, orgID, alice.ID, false, spaces.SearchRequest{
+		Query:    "quantum flux capacitor",
+		SpaceIDs: []string{sp.ID},
+		Mode:     "hybrid",
+	}, vec, "model-b")
+	if err != nil {
+		t.Fatalf("store.Search(hybrid, model-b): %v", err)
+	}
+	if len(hybridB.Hits) != 1 || hybridB.Hits[0].DocumentID != docA.ID || hybridB.Hits[0].MatchMode != "fts" {
+		t.Fatalf("expected 1 FTS-only hit in hybrid search with mismatched embedding model, got %+v", hybridB.Hits)
+	}
+
+	if store.HasVectorExtension(ctx) {
+		// Vector-only search with "model-b" (same 4 dimensions!) must exclude "model-a" chunks.
+		vecOnlyB, err := store.Search(ctx, orgID, alice.ID, false, spaces.SearchRequest{
+			Query:    "completely unrelated semantic probe",
+			SpaceIDs: []string{sp.ID},
+			Mode:     "vector",
+		}, vec, "model-b")
+		if err != nil {
+			t.Fatalf("store.Search(vector, model-b): %v", err)
+		}
+		if len(vecOnlyB.Hits) != 0 {
+			t.Fatalf("expected 0 vector hits when searching with model-b against model-a chunks, got %+v", vecOnlyB.Hits)
+		}
+
+		// Vector-only search with matching "model-a" finds the chunk.
+		vecOnlyA, err := store.Search(ctx, orgID, alice.ID, false, spaces.SearchRequest{
+			Query:    "completely unrelated semantic probe",
+			SpaceIDs: []string{sp.ID},
+			Mode:     "vector",
+		}, vec, "model-a")
+		if err != nil {
+			t.Fatalf("store.Search(vector, model-a): %v", err)
+		}
+		if len(vecOnlyA.Hits) != 1 || vecOnlyA.Hits[0].DocumentID != docA.ID {
+			t.Fatalf("expected 1 vector hit with model-a, got %+v", vecOnlyA.Hits)
+		}
+	} else {
+		// Verify the exact embedding_model filter predicate against live Postgres rows even when pgvector is absent.
+		var countModelB, countModelA int
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM space_chunks c
+			 WHERE c.org_id = $1::uuid AND c.document_id = $2::uuid
+			   AND c.embedding_dims = $3
+			   AND ($4::text = '' OR c.embedding_model = $4::text)`,
+			orgID, docA.ID, 4, "model-b",
+		).Scan(&countModelB); err != nil {
+			t.Fatalf("query model-b filter: %v", err)
+		}
+		if err := pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM space_chunks c
+			 WHERE c.org_id = $1::uuid AND c.document_id = $2::uuid
+			   AND c.embedding_dims = $3
+			   AND ($4::text = '' OR c.embedding_model = $4::text)`,
+			orgID, docA.ID, 4, "model-a",
+		).Scan(&countModelA); err != nil {
+			t.Fatalf("query model-a filter: %v", err)
+		}
+		if countModelB != 0 || countModelA != 1 {
+			t.Fatalf("expected model filter counts (model-b=0, model-a=1), got (%d, %d)", countModelB, countModelA)
+		}
 	}
 }
