@@ -1,7 +1,7 @@
 import { UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { useMemberProfile } from "../../lib/profile-store";
-import { useTheme, useWorkAppearance, workFonts, workPalettes, type Theme } from "../../theme";
+import { useTheme, useWorkAppearance, workFonts, workPalettes, workTextSizes, type Theme } from "../../theme";
 import { PageHeader } from "../../components/page-header";
 import { MachineSection } from "./sections/MachineSection";
 import { AboutSection } from "./sections/AboutSection";
@@ -134,6 +134,23 @@ function AppearanceSection() {
             </Button>
           ))}
         </div>
+      </section>
+      <section className="space-y-2 border-b border-border pb-4">
+        <h2 className="font-semibold">Text size</h2>
+        <div role="group" aria-label="Text size" className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {workTextSizes.map(({ id, label }) => (
+            <Button
+              key={id}
+              variant="outline"
+              className={appearance.textSize === id ? "border-primary bg-accent text-primary" : undefined}
+              aria-pressed={appearance.textSize === id}
+              onClick={() => setAppearance({ textSize: id })}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        <p className="text-muted-foreground">Use Command/Control with + or − to change size. Press 0 to reset.</p>
       </section>
     </div>
   );

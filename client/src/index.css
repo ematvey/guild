@@ -239,10 +239,49 @@ html:hover .work-sidebar-scroll,
   padding-inline: 1rem;
 }
 
-/* Work has one text size, including menus and dialogs portaled to the body. */
+/* Work has one global text size, including menus and dialogs portaled to the
+   body. Appearance chooses one of five fixed steps; the middle step is the
+   theme default, so it needs no override. Each step is a fixed +2 px on the
+   base text and +3 px on page titles, and the narrow-screen shift still adds
+   2 px and 3 px to the chosen step. */
 html[data-work-ui] body,
 html[data-work-ui] body :where(*) {
   font-size: var(--text-base);
+}
+
+html[data-work-text-size="xs"] {
+  --text-base: 11px;
+  --text-2xl: 18px;
+}
+html[data-work-text-size="sm"] {
+  --text-base: 13px;
+  --text-2xl: 21px;
+}
+html[data-work-text-size="lg"] {
+  --text-base: 17px;
+  --text-2xl: 27px;
+}
+html[data-work-text-size="xl"] {
+  --text-base: 19px;
+  --text-2xl: 30px;
+}
+@media (max-width: 640px) {
+  html[data-work-text-size="xs"] {
+    --text-base: 13px;
+    --text-2xl: 20px;
+  }
+  html[data-work-text-size="sm"] {
+    --text-base: 15px;
+    --text-2xl: 23px;
+  }
+  html[data-work-text-size="lg"] {
+    --text-base: 19px;
+    --text-2xl: 29px;
+  }
+  html[data-work-text-size="xl"] {
+    --text-base: 21px;
+    --text-2xl: 32px;
+  }
 }
 
 /* Non-chat Work page headings sit larger than the base body scale. */
