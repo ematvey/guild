@@ -925,7 +925,9 @@ const docSelectColumns = `
 	d.size_bytes, d.sha256, d.status, d.status_message,
 	d.chunk_count, d.page_count, d.embedding_model, d.embedding_dims,
 	COALESCE(d.created_by::text, '') AS created_by,
+	COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), u.email) FROM users u WHERE u.id = d.created_by), '') AS created_by_name,
 	COALESCE(d.updated_by::text, '') AS updated_by,
+	COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), u.email) FROM users u WHERE u.id = d.updated_by), '') AS updated_by_name,
 	to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
 	to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`
 
@@ -938,7 +940,7 @@ func scanDocument(row pgx.Row) (LibraryDocument, error) {
 		&d.CurrentVersionID, &d.CurrentVersionNum,
 		&d.SizeBytes, &d.SHA256, &status, &d.StatusMessage,
 		&d.ChunkCount, &d.PageCount, &d.EmbeddingModel, &d.EmbeddingDims,
-		&d.CreatedBy, &d.UpdatedBy, &d.CreatedAt, &d.UpdatedAt,
+		&d.CreatedBy, &d.CreatedByName, &d.UpdatedBy, &d.UpdatedByName, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return LibraryDocument{}, err
@@ -952,6 +954,7 @@ const versionSelectColumns = `
 	filename, content_type, size_bytes, sha256,
 	original_s3_key, markdown_s3_key, note,
 	COALESCE(created_by::text, '') AS created_by,
+	COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), u.email) FROM users u WHERE u.id = created_by), '') AS created_by_name,
 	to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at`
 
 func scanVersion(row pgx.Row) (LibraryDocumentVersion, error) {
@@ -959,7 +962,7 @@ func scanVersion(row pgx.Row) (LibraryDocumentVersion, error) {
 	err := row.Scan(
 		&v.ID, &v.OrgID, &v.LibraryID, &v.DocumentID, &v.VersionNum,
 		&v.Filename, &v.ContentType, &v.SizeBytes, &v.SHA256,
-		&v.OriginalS3Key, &v.MarkdownS3Key, &v.Note, &v.CreatedBy, &v.CreatedAt,
+		&v.OriginalS3Key, &v.MarkdownS3Key, &v.Note, &v.CreatedBy, &v.CreatedByName, &v.CreatedAt,
 	)
 	return v, err
 }

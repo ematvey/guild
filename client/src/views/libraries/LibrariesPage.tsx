@@ -1220,7 +1220,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         setExpandedFolders((prev) => ({ ...prev, [folderId]: true }));
       }
       await fetchWorkspace();
-      onNavigate({ libraryId, docId: created.id });
+      onNavigate({ libraryId, docId: created.id, mode: "edit" });
     } catch (err: unknown) {
       toast.error("Could not create page", {
         description: err instanceof Error ? err.message : String(err),

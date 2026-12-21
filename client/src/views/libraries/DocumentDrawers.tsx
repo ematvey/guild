@@ -108,7 +108,8 @@ export function VersionHistoryDrawer({
                           </div>
                           {ver.note && <p className="break-words text-xs font-medium text-foreground">{ver.note}</p>}
                           <p className="text-2xs text-muted-foreground">
-                            {relativeTime(ver.created_at)} · {formatBytes(ver.size_bytes)}
+                            {relativeTime(ver.created_at)}
+                            {ver.created_by_name ? ` · ${ver.created_by_name}` : ""} · {formatBytes(ver.size_bytes)}
                           </p>
                         </div>
                       </div>
@@ -424,8 +425,26 @@ export function RagDetailsDrawer({
                   </div>
                 )}
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-                  <dt className="text-muted-foreground">Updated</dt>
-                  <dd className="text-foreground">{relativeTime(doc.updated_at)}</dd>
+                  <dt className="text-muted-foreground">Created</dt>
+                  <dd className="min-w-0 truncate text-foreground">
+                    {new Intl.DateTimeFormat(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    }).format(new Date(doc.created_at))}
+                    {doc.created_by_name ? ` · ${doc.created_by_name}` : ""}
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
+                  <dt className="text-muted-foreground">Last edited</dt>
+                  <dd className="min-w-0 truncate text-foreground">
+                    {new Intl.DateTimeFormat(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    }).format(new Date(doc.updated_at))}
+                    {doc.updated_by_name ? ` · ${doc.updated_by_name}` : ""}
+                  </dd>
                 </div>
               </dl>
             </section>

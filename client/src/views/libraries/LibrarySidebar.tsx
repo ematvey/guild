@@ -42,8 +42,6 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { Input } from "@guild/ui/components/input";
 import type { LibraryDocument, LibraryFolder, LibrarySummary, SearchHit } from "../../lib/api/libraries";
-import { count, formatBytes } from "../../lib/format";
-import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { classifyDocument, isIndexingStatus } from "./file-helpers";
 import { LIBRARIES_HOME, type LibrariesRoute } from "./libraries-route";
 
@@ -403,128 +401,124 @@ export function LibrarySidebar({
       ? "flex min-h-0 w-full flex-col bg-sidebar/40 md:hidden"
       : "relative flex min-h-0 w-full flex-col bg-sidebar/40 md:shrink-0 md:border-r md:border-border";
 
-  const accessLabel = resolveAccessSummary(library);
-
   return (
     <aside
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
       className={`${asideClass} md:w-[var(--sidebar-w)]`}
     >
-      {/* Top Identity & Actions */}
-      <div className="shrink-0 space-y-2.5 border-b border-border/80 px-3 py-2.5">
-        <div className="flex items-center justify-between gap-1.5">
-          <button
+      {/* Unified h-12 Header Bar (pixel-aligned with the document top bar) */}
+      <div
+        onDragOver={(e) => handleTargetDragOver(e, "root")}
+        onDragLeave={(e) => handleTargetDragLeave(e, "root")}
+        onDrop={(e) => handleTargetDrop(e, null)}
+        className={`flex h-12 shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2.5 transition-colors ${
+          dropTargetId === "root" ? "bg-primary/10 ring-2 ring-inset ring-primary/50" : ""
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={() => onNavigate(LIBRARIES_HOME)}
-            className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            title="All libraries"
+            aria-label="Back to all libraries"
+            className="size-7 shrink-0 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
           >
-            <ArrowLeft className="size-3.5" />
-            Libraries
-          </button>
+            <ArrowLeft className="size-4" />
+          </Button>
 
-          <div className="flex items-center gap-0.5">
-            {(library.can_edit || library.can_delete) && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-10"
-                    aria-label="Library options"
-                  >
-                    <MoreHorizontal className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
-                    <Share2 className="size-3.5" />
-                    Share &amp; settings
-                  </DropdownMenuItem>
-                  {library.can_edit && (
-                    <>
-                      <DropdownMenuItem onSelect={onOpenEditLibrary} className="text-sm">
-                        <Pencil className="size-3.5" />
-                        Rename &amp; description
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
-                        <FolderPlus className="size-3.5" />
-                        New folder
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
-                        <FolderUp className="size-3.5" />
-                        Upload folder
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                  {library.can_delete && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={onOpenDeleteLibrary}
-                        className="text-sm text-destructive focus:text-destructive"
-                      >
-                        <Trash2 className="size-3.5" />
-                        Delete library
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={onToggleCollapsed}
-              title="Collapse sidebar"
-              aria-label="Collapse sidebar"
-              className="hidden size-7 text-muted-foreground hover:text-foreground md:inline-flex"
-            >
-              <PanelLeftClose className="size-4" />
-            </Button>
-          </div>
-        </div>
-
-        {/* Library Root Header (also a drop target to move docs to root) */}
-        <div
-          onDragOver={(e) => handleTargetDragOver(e, "root")}
-          onDragLeave={(e) => handleTargetDragLeave(e, "root")}
-          onDrop={(e) => handleTargetDrop(e, null)}
-          className={`space-y-1.5 rounded-lg px-1.5 py-1 transition-colors ${
-            dropTargetId === "root" ? "bg-primary/10 ring-2 ring-primary/50" : ""
-          }`}
-        >
           <button
             type="button"
             onClick={() => onNavigate({ libraryId: library.id })}
-            className="block w-full text-left"
+            title={library.description ? `${library.name} — ${library.description}` : library.name}
+            className="min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left font-semibold tracking-tight text-foreground transition-colors hover:bg-sidebar-accent/70"
           >
-            <h2 className="truncate text-base font-semibold tracking-tight text-foreground">{library.name}</h2>
-            {library.description && (
-              <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{library.description}</p>
-            )}
+            {library.name}
           </button>
-
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <AccessSummaryPill label={accessLabel} onClick={onOpenShare} title="Manage sharing & library behavior" />
-            <span className="text-2xs text-muted-foreground md:hidden">
-              {count(documents.length, "doc")} · {formatBytes(library.total_size_bytes)}
-            </span>
-          </div>
         </div>
 
-        {/* Filter / In-Library RAG Search Input */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {(library.can_edit || library.can_delete) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-9"
+                  aria-label="Library options"
+                >
+                  <MoreHorizontal className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
+                  <Share2 className="size-3.5" />
+                  Share &amp; settings
+                </DropdownMenuItem>
+                {library.can_edit && (
+                  <>
+                    <DropdownMenuItem onSelect={onOpenEditLibrary} className="text-sm">
+                      <Pencil className="size-3.5" />
+                      Rename &amp; description
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
+                      <FolderPlus className="size-3.5" />
+                      New folder
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
+                      <Upload className="size-3.5" />
+                      Upload files
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
+                      <FolderUp className="size-3.5" />
+                      Upload folder
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {library.can_delete && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={onOpenDeleteLibrary}
+                      className="text-sm text-destructive focus:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                      Delete library
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={onToggleCollapsed}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="hidden size-7 text-muted-foreground hover:text-foreground md:inline-flex"
+          >
+            <PanelLeftClose className="size-4" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Quiet Search Input & Upload Progress */}
+      <div className="shrink-0 space-y-2 px-2.5 pt-2.5 pb-1">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
           <Input
             type="search"
             aria-label="Filter or search library"
-            placeholder="Filter or search…"
+            placeholder="Search…"
             value={filterText}
             onChange={(e) => onFilterTextChange(e.target.value)}
-            className="h-8 bg-background/90 pl-8 pr-7 text-xs"
+            className="h-8 border-transparent bg-muted/45 pl-8 pr-7 shadow-none transition-colors focus-visible:border-border focus-visible:bg-background"
           />
           {filterText && (
             <button
@@ -533,64 +527,14 @@ export function LibrarySidebar({
               onClick={() => onFilterTextChange("")}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
             >
-              <X className="size-3" />
+              <X className="size-3.5" />
             </button>
           )}
         </div>
 
-        {/* Compact Primary Action Row */}
-        {library.can_edit && (
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={creatingPage}
-              onClick={() => onCreateInstantPage(activeFolderId)}
-              className="h-8 flex-1 justify-center gap-1.5 px-2.5 text-xs font-medium md:h-7"
-            >
-              {creatingPage ? (
-                <Loader2 className="size-3.5 shrink-0 animate-spin" />
-              ) : (
-                <Plus className="size-3.5 shrink-0" />
-              )}
-              <span>New page</span>
-            </Button>
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-8 gap-1 px-2.5 text-xs font-medium md:h-7"
-                >
-                  <Upload className="size-3.5 shrink-0" />
-                  <span>Upload</span>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
-                  <Upload className="size-3.5" />
-                  Upload files
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
-                  <FolderUp className="size-3.5" />
-                  Upload folder
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
-                  <FolderPlus className="size-3.5" />
-                  New folder
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        )}
-
         {/* Upload Progress Banner */}
         {uploadProgress && (
-          <div className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs">
+          <div className="rounded-md border border-border/80 bg-background px-2.5 py-1.5 text-xs">
             <div className="flex items-center justify-between gap-2 text-foreground">
               <span className="flex items-center gap-1.5 truncate">
                 <Loader2 className="size-3 shrink-0 animate-spin" />
@@ -604,7 +548,7 @@ export function LibrarySidebar({
         )}
       </div>
 
-      {/* Folder & Document Tree + In-Library Search Hits */}
+      {/* Quiet Section Header + Tree */}
       <div
         data-scrollable
         onDragOver={(e) => {
@@ -616,15 +560,79 @@ export function LibrarySidebar({
         onDrop={(e) => {
           if (e.target === e.currentTarget) handleTargetDrop(e, null);
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5"
+        className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
       >
+        <div className="mb-1 flex items-center justify-between gap-1 px-1.5">
+          <span className="text-xs font-medium text-muted-foreground/80">Pages</span>
+          {library.can_edit && (
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                disabled={creatingPage}
+                onClick={() => onCreateInstantPage(activeFolderId)}
+                title="New page"
+                aria-label="New page"
+                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:opacity-50 pointer-coarse:size-8"
+              >
+                {creatingPage ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+              </button>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    title="Upload files or folder"
+                    aria-label="Upload files or folder"
+                    className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-8"
+                  >
+                    <Upload className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => onTriggerUploadFiles(activeFolderId)} className="text-sm">
+                    <Upload className="size-3.5" />
+                    Upload files
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onTriggerUploadFolder(activeFolderId)} className="text-sm">
+                    <FolderUp className="size-3.5" />
+                    Upload folder
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              <button
+                type="button"
+                onClick={() => onOpenNewFolder(activeFolderId)}
+                title="New folder"
+                aria-label="New folder"
+                className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground pointer-coarse:size-8"
+              >
+                <FolderPlus className="size-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
         {folders.length === 0 && documents.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-            No pages or files yet. Click <span className="font-medium text-foreground">New page</span> or drop files
+            No pages or files yet. Click <span className="font-medium text-foreground">+</span> above or drop files
             here.
           </div>
         ) : (
-          renderTree(null)
+          <>
+            {renderTree(null)}
+            {library.can_edit && !needle && (
+              <button
+                type="button"
+                disabled={creatingPage}
+                onClick={() => onCreateInstantPage(activeFolderId)}
+                className="mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-muted-foreground/80 transition-colors hover:bg-sidebar-accent/60 hover:text-foreground disabled:opacity-50"
+              >
+                <Plus className="size-3.5 shrink-0" />
+                <span>New page</span>
+              </button>
+            )}
+          </>
         )}
 
         {/* In-Library Semantic/Keyword Passages */}

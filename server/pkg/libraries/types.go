@@ -242,7 +242,9 @@ type LibraryDocument struct {
 	EmbeddingModel    string         `json:"embedding_model"`
 	EmbeddingDims     int            `json:"embedding_dims"`
 	CreatedBy         string         `json:"created_by"`
+	CreatedByName     string         `json:"created_by_name,omitempty"`
 	UpdatedBy         string         `json:"updated_by"`
+	UpdatedByName     string         `json:"updated_by_name,omitempty"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }
@@ -262,6 +264,7 @@ type LibraryDocumentVersion struct {
 	MarkdownS3Key string `json:"markdown_s3_key"`
 	Note          string `json:"note"`
 	CreatedBy     string `json:"created_by"`
+	CreatedByName string `json:"created_by_name,omitempty"`
 	CreatedAt     string `json:"created_at"`
 }
 

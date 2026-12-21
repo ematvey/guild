@@ -28,8 +28,8 @@ import {
   Link2,
   Loader2,
   MoreHorizontal,
-  PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Save,
@@ -103,6 +103,30 @@ const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 
 type SaveState = "idle" | "unsaved" | "saving" | "saved" | "conflict" | "error";
+
+function formatHeaderDate(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
+}
+
+function formatFullDateTime(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
 
 export interface DocumentViewerProps {
   libraryId: string;
@@ -318,6 +342,7 @@ export function DocumentViewer({
   folderPath = [],
   libraryDocs = [],
   versionId,
+  mode,
   chunk,
   page,
   sidebarCollapsed = false,
@@ -495,7 +520,9 @@ export function DocumentViewer({
     activeVersion && doc?.current_version_id && activeVersion.id !== doc.current_version_id,
   );
   const versionParam = isHistoricalVersion && activeVersion ? String(activeVersion.version_num) : undefined;
-  const isEditableMarkdown = Boolean(kind === "markdown" && detail?.can_edit && !isHistoricalVersion);
+  const canEnterEditMode = Boolean(detail?.can_edit && !isHistoricalVersion);
+  const isEditMode = Boolean(canEnterEditMode && mode === "edit");
+  const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
 
   // Fetch historical version markdown if viewing an older version.
   useEffect(() => {
@@ -889,6 +916,34 @@ export function DocumentViewer({
     setRagDrawerOpen(true);
   };
 
+  const handleToggleEditMode = useCallback(async () => {
+    if (!doc || !canEnterEditMode) return;
+    if (isEditMode) {
+      if (kind === "markdown") {
+        await performSave({ coalesce: true });
+      } else {
+        await saveOpaqueTitle();
+      }
+      setRawSourceMode(false);
+      onNavigate({ libraryId, docId: doc.id });
+    } else {
+      onNavigate({ libraryId, docId: doc.id, mode: "edit" });
+    }
+  }, [canEnterEditMode, doc, isEditMode, kind, libraryId, onNavigate, performSave, saveOpaqueTitle]);
+
+  // Cmd/Ctrl+E lightly toggles View <-> Edit mode for editable documents.
+  useEffect(() => {
+    if (!canEnterEditMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        void handleToggleEditMode();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canEnterEditMode, handleToggleEditMode]);
+
   const scrollToHeadingIndex = (idx: number) => {
     const el = editorSurfaceRef.current?.querySelectorAll("h1, h2, h3")[idx];
     if (el instanceof HTMLElement) {
@@ -959,6 +1014,19 @@ export function DocumentViewer({
   const activePdfPage = activeHighlightChunk?.page_number ?? activeHighlightChunk?.bboxes?.[0]?.page ?? page;
   const shareLabel = accessSummary || "Share";
   const showFloatingToc = kind === "markdown" && !rawSourceMode && headings.length >= 3;
+  const updatedDateLabel = formatHeaderDate(doc.updated_at);
+  const lastAuthorName = doc.updated_by_name?.trim() || doc.created_by_name?.trim() || "";
+  const createdAuthorName = doc.created_by_name?.trim() || "";
+  const headerMetaTooltip = [
+    doc.created_at
+      ? `Created ${formatFullDateTime(doc.created_at)}${createdAuthorName ? ` by ${createdAuthorName}` : ""}`
+      : "",
+    doc.updated_at
+      ? `Last edited ${formatFullDateTime(doc.updated_at)}${lastAuthorName ? ` by ${lastAuthorName}` : ""}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -990,17 +1058,17 @@ export function DocumentViewer({
             </button>
           )}
 
-          {onToggleSidebar && (
+          {onToggleSidebar && sidebarCollapsed && (
             <Button
               type="button"
               variant="ghost"
               size="icon"
               onClick={onToggleSidebar}
-              title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
-              aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              title="Show sidebar"
+              aria-label="Show sidebar"
               className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
             >
-              {sidebarCollapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+              <PanelLeftOpen className="size-4" />
             </Button>
           )}
 
@@ -1030,10 +1098,10 @@ export function DocumentViewer({
           </nav>
         </div>
 
-        {/* Right: Quiet Autosave + Share + RAG Pill + Overflow Menu */}
+        {/* Right: Updated date + author, Edit/Done boundary, Share, RAG Pill, Overflow Menu */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Quiet Autosave Indicator */}
-          {(isEditableMarkdown || (detail.can_edit && !isHistoricalVersion && saveState !== "idle")) && (
+          {/* Quiet Autosave Indicator (Edit mode) or Last-Edited Date + Author (View mode) */}
+          {isEditMode ? (
             <div className="flex items-center">
               {saveState === "conflict" ? (
                 <Button
@@ -1069,8 +1137,50 @@ export function DocumentViewer({
                 >
                   Retry save
                 </button>
+              ) : updatedDateLabel ? (
+                <span
+                  title={headerMetaTooltip}
+                  className="hidden max-w-64 truncate px-1.5 text-xs text-muted-foreground/85 lg:inline"
+                >
+                  {updatedDateLabel}
+                  {lastAuthorName ? ` · ${lastAuthorName}` : ""}
+                </span>
               ) : null}
             </div>
+          ) : (
+            updatedDateLabel && (
+              <span
+                title={headerMetaTooltip}
+                className="hidden max-w-64 truncate px-1.5 text-xs text-muted-foreground/85 md:inline"
+              >
+                Edited {updatedDateLabel}
+                {lastAuthorName ? ` · ${lastAuthorName}` : ""}
+              </span>
+            )
+          )}
+
+          {/* Light View <-> Edit Mode Boundary */}
+          {canEnterEditMode && (
+            <Button
+              type="button"
+              variant={isEditMode ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => void handleToggleEditMode()}
+              title={isEditMode ? "Finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
+              className="h-7 gap-1.5 px-2.5 text-xs font-medium"
+            >
+              {isEditMode ? (
+                <>
+                  <Check className="size-3.5" />
+                  <span>Done</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="size-3.5" />
+                  <span>Edit</span>
+                </>
+              )}
+            </Button>
           )}
 
           {/* Share Button */}
@@ -1308,7 +1418,7 @@ export function DocumentViewer({
         <div className="flex min-h-0 flex-1 flex-col">
           {/* Inline borderless canvas title for opaque PDF */}
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            {detail.can_edit && !isHistoricalVersion ? (
+            {isEditMode ? (
               <input
                 type="text"
                 aria-label="Document title"
@@ -1363,7 +1473,7 @@ export function DocumentViewer({
       ) : kind === "tabular" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            {detail.can_edit && !isHistoricalVersion ? (
+            {isEditMode ? (
               <input
                 type="text"
                 aria-label="Document title"
@@ -1404,7 +1514,7 @@ export function DocumentViewer({
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
-            {detail.can_edit && !isHistoricalVersion ? (
+            {isEditMode ? (
               <input
                 type="text"
                 aria-label="Document title"
@@ -1510,7 +1620,7 @@ export function DocumentViewer({
       ) : kind === "code" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
           <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-            {detail.can_edit && !isHistoricalVersion ? (
+            {isEditMode ? (
               <input
                 type="text"
                 aria-label="Document title"
@@ -1576,7 +1686,7 @@ export function DocumentViewer({
         /* Office Documents (Word, PowerPoint, RTF, ODT) */
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
           <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-            {detail.can_edit && !isHistoricalVersion ? (
+            {isEditMode ? (
               <input
                 type="text"
                 aria-label="Document title"

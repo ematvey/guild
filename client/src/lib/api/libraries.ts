@@ -52,7 +52,9 @@ export interface LibraryDocument {
   embedding_model: string;
   embedding_dims: number;
   created_by: string;
+  created_by_name?: string;
   updated_by: string;
+  updated_by_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -71,6 +73,7 @@ export interface LibraryDocumentVersion {
   markdown_s3_key: string;
   note: string;
   created_by: string;
+  created_by_name?: string;
   created_at: string;
 }
 
