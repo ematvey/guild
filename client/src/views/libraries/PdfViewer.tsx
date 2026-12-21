@@ -104,13 +104,13 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     };
   }, [data]);
 
-  // Jump smoothly when the caller updates initialPage (e.g. clicking another citation).
+  // Jump smoothly when the caller updates initialPage or selects a new citation highlight.
   useEffect(() => {
     if (!initialPage || initialPage < 1 || numPages === 0) return;
     const clamped = Math.min(initialPage, numPages);
     setPage(clamped);
     setPageInput(String(clamped));
-  }, [initialPage, numPages]);
+  }, [initialPage, highlights, numPages]);
 
   // Render the active page onto the HiDPI canvas.
   useEffect(() => {

@@ -529,7 +529,7 @@ export function DocumentViewer({
     activeVersion && doc?.current_version_id && activeVersion.id !== doc.current_version_id,
   );
   const versionParam = isHistoricalVersion && activeVersion ? String(activeVersion.version_num) : undefined;
-  const canEnterEditMode = Boolean(detail?.can_edit && !isHistoricalVersion);
+  const canEnterEditMode = Boolean(kind === "markdown" && detail?.can_edit && !isHistoricalVersion);
   const isEditMode = Boolean(canEnterEditMode && mode === "edit");
   isEditModeRef.current = isEditMode;
   const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
@@ -904,12 +904,6 @@ export function DocumentViewer({
     [saveDraftNow],
   );
 
-  const handleOpaqueTitleChange = (next: string) => {
-    setTitleDraft(next);
-    titleDraftRef.current = next;
-    scheduleDraftAutosave();
-  };
-
   const handleSaveCheckpoint = async (note: string) => {
     setSavingCheckpoint(true);
     try {
@@ -1282,35 +1276,69 @@ export function DocumentViewer({
             )
           )}
 
-          {/* Borderless View <-> Edit Mode Boundary (Done publishes the draft) */}
-          {canEnterEditMode && (
-            <button
-              type="button"
-              disabled={saveState === "publishing"}
-              onClick={() => void handleToggleEditMode()}
-              title={isEditMode ? "Publish draft & finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                isEditMode
-                  ? "bg-foreground text-background hover:bg-foreground/90"
-                  : "bg-muted/65 text-foreground hover:bg-muted"
-              }`}
-            >
-              {isEditMode ? (
-                <>
-                  {saveState === "publishing" ? (
+          {/* Markdown: View <-> Edit boundary; Non-Markdown: Download & Replace */}
+          {kind === "markdown" ? (
+            canEnterEditMode && (
+              <button
+                type="button"
+                disabled={saveState === "publishing"}
+                onClick={() => void handleToggleEditMode()}
+                title={isEditMode ? "Publish draft & finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
+                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  isEditMode
+                    ? "bg-foreground text-background hover:bg-foreground/90"
+                    : "bg-muted/65 text-foreground hover:bg-muted"
+                }`}
+              >
+                {isEditMode ? (
+                  <>
+                    {saveState === "publishing" ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Check className="size-3.5" />
+                    )}
+                    <span>Done</span>
+                  </>
+                ) : (
+                  <>
+                    <Pencil className="size-3.5 text-muted-foreground" />
+                    <span>{detail.draft ? "Resume edit" : "Edit"}</span>
+                  </>
+                )}
+              </button>
+            )
+          ) : (
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadLibraryOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                }
+                title="Download original file"
+                aria-label="Download original file"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Download className="size-3.5" />
+                <span className="hidden sm:inline">Download</span>
+              </button>
+              {detail.can_edit && !isHistoricalVersion && (
+                <button
+                  type="button"
+                  disabled={replacing}
+                  onClick={() => replaceInputRef.current?.click()}
+                  title="Replace with a newer file version"
+                  aria-label="Replace file"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-muted/65 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                >
+                  {replacing ? (
                     <Loader2 className="size-3.5 animate-spin" />
                   ) : (
-                    <Check className="size-3.5" />
+                    <Upload className="size-3.5 text-muted-foreground" />
                   )}
-                  <span>Done</span>
-                </>
-              ) : (
-                <>
-                  <Pencil className="size-3.5 text-muted-foreground" />
-                  <span>{detail.draft ? "Resume edit" : "Edit"}</span>
-                </>
+                  <span className="hidden sm:inline">Replace</span>
+                </button>
               )}
-            </button>
+            </div>
           )}
 
           {/* Share Button (hidden on narrow mobile in Edit mode; still available in ••• menu) */}
@@ -1606,28 +1634,9 @@ export function DocumentViewer({
         </div>
       ) : kind === "pdf" ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          {/* Inline borderless canvas title for opaque PDF */}
+          {/* Canvas title for opaque PDF */}
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            {isEditMode ? (
-              <input
-                type="text"
-                aria-label="Document title"
-                value={titleDraft}
-                maxLength={240}
-                placeholder="Untitled"
-                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveDraftNow()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
-              />
-            ) : (
-              <h1 className="guild-inline-title truncate">{doc.title}</h1>
-            )}
+            <h1 className="guild-inline-title truncate">{doc.title}</h1>
           </div>
           {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
           {activeHighlightChunk && (
@@ -1663,26 +1672,7 @@ export function DocumentViewer({
       ) : kind === "tabular" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            {isEditMode ? (
-              <input
-                type="text"
-                aria-label="Document title"
-                value={titleDraft}
-                maxLength={240}
-                placeholder="Untitled"
-                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveDraftNow()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
-              />
-            ) : (
-              <h1 className="guild-inline-title truncate">{doc.title}</h1>
-            )}
+            <h1 className="guild-inline-title truncate">{doc.title}</h1>
           </div>
           <SheetTableViewer
             filename={activeVersion?.filename ?? doc.filename}
@@ -1704,26 +1694,7 @@ export function DocumentViewer({
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
-            {isEditMode ? (
-              <input
-                type="text"
-                aria-label="Document title"
-                value={titleDraft}
-                maxLength={240}
-                placeholder="Untitled"
-                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveDraftNow()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
-              />
-            ) : (
-              <h1 className="guild-inline-title truncate">{doc.title}</h1>
-            )}
+            <h1 className="guild-inline-title truncate">{doc.title}</h1>
           </div>
           {/* Discreet Original Strip + Zoom */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
@@ -1810,26 +1781,7 @@ export function DocumentViewer({
       ) : kind === "code" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
           <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-            {isEditMode ? (
-              <input
-                type="text"
-                aria-label="Document title"
-                value={titleDraft}
-                maxLength={240}
-                placeholder="Untitled"
-                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveDraftNow()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
-              />
-            ) : (
-              <h1 className="guild-inline-title">{doc.title}</h1>
-            )}
+            <h1 className="guild-inline-title">{doc.title}</h1>
             {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
             <div className="overflow-hidden rounded-xl border border-border bg-card">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
@@ -1876,26 +1828,7 @@ export function DocumentViewer({
         /* Office Documents (Word, PowerPoint, RTF, ODT) */
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
           <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-            {isEditMode ? (
-              <input
-                type="text"
-                aria-label="Document title"
-                value={titleDraft}
-                maxLength={240}
-                placeholder="Untitled"
-                onChange={(e) => handleOpaqueTitleChange(e.target.value)}
-                onBlur={() => void saveDraftNow()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    e.currentTarget.blur();
-                  }
-                }}
-                className="guild-inline-title w-full placeholder:text-muted-foreground/40"
-              />
-            ) : (
-              <h1 className="guild-inline-title">{doc.title}</h1>
-            )}
+            <h1 className="guild-inline-title">{doc.title}</h1>
             {/* Discreet Original File Strip */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
               <span className="min-w-0 truncate">
@@ -1929,8 +1862,6 @@ export function DocumentViewer({
                 )}
               </div>
             </div>
-
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">{doc.title}</h1>
 
             {citedChunk && <CitedChunkBanner chunk={citedChunk} onClear={clearCitation} />}
 

@@ -22,6 +22,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsUpDown,
+  Download,
   FileCode2,
   FileImage,
   FilePlus2,
@@ -49,7 +50,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
-import type { LibraryDocument, LibraryFolder, LibrarySummary, SearchHit } from "../../lib/api/libraries";
+import {
+  downloadLibraryOriginal,
+  type LibraryDocument,
+  type LibraryFolder,
+  type LibrarySummary,
+  type SearchHit,
+} from "../../lib/api/libraries";
 import { classifyDocument, isIndexingStatus } from "./file-helpers";
 import { LIBRARIES_HOME, type LibrariesRoute } from "./libraries-route";
 
@@ -146,6 +153,7 @@ export interface LibrarySidebarProps {
     orderedIds: string[];
   }) => void;
   onDeleteDocument?: (doc: LibraryDocument) => void;
+  onReplaceDocument?: (doc: LibraryDocument) => void;
 }
 
 export function LibrarySidebar({
@@ -182,6 +190,7 @@ export function LibrarySidebar({
   onMoveDocument,
   onReorderItem,
   onDeleteDocument,
+  onReplaceDocument,
 }: LibrarySidebarProps) {
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadStoredSidebarWidth);
   const [resizing, setResizing] = useState(false);
@@ -489,7 +498,7 @@ export function LibrarySidebar({
                 onDragEnd={handleDragEnd}
                 onDragOver={(e) => handleFolderDragOver(e, folder)}
                 onDrop={(e) => handleFolderDrop(e, folder)}
-                className={`group flex items-center gap-0.5 rounded-md py-1 pl-1 pr-1 text-sm transition-colors ${
+                className={`group relative flex items-center gap-0.5 rounded-md py-1 pl-1 pr-1 text-sm transition-colors ${
                   isDraggingThis ? "opacity-40" : ""
                 } ${
                   dropPos === "inside"
@@ -525,8 +534,10 @@ export function LibrarySidebar({
 
                 {!isExpanded && directCount > 0 && (
                   <span
-                    className={`shrink-0 px-1 text-xs tabular-nums text-muted-foreground/70 ${
-                      library.can_edit ? "group-hover:hidden" : ""
+                    className={`shrink-0 px-1 text-xs tabular-nums text-muted-foreground/70 transition-opacity ${
+                      library.can_edit
+                        ? "md:group-hover:opacity-0 md:group-focus-within:opacity-0 md:group-has-[[data-state=open]]:opacity-0"
+                        : ""
                     }`}
                   >
                     {directCount}
@@ -534,7 +545,7 @@ export function LibrarySidebar({
                 )}
 
                 {library.can_edit && (
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity md:hidden md:group-hover:flex md:group-focus-within:flex">
+                  <div className="flex shrink-0 items-center gap-0.5 transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:px-0.5 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
@@ -639,7 +650,7 @@ export function LibrarySidebar({
               )}
 
               <div
-                className={`group flex items-center gap-0.5 rounded-md pr-1 transition-colors ${
+                className={`group relative flex items-center gap-0.5 rounded-md pr-1 transition-colors ${
                   isDraggingThis ? "opacity-40" : ""
                 } ${
                   isSelected
@@ -660,8 +671,8 @@ export function LibrarySidebar({
                   <DocStatusDot status={doc.status} />
                 </button>
 
-                {library.can_edit && (
-                  <div className="flex shrink-0 items-center opacity-100 transition-opacity md:hidden md:group-hover:flex md:group-focus-within:flex">
+                {(library.can_edit || classifyDocument(doc) !== "markdown") && (
+                  <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
@@ -673,14 +684,34 @@ export function LibrarySidebar({
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="max-h-72 w-52 overflow-y-auto">
-                        <DropdownMenuItem
-                          onSelect={() => onNavigate({ libraryId: library.id, docId: doc.id, mode: "edit" })}
-                          className="text-sm"
-                        >
-                          <Pencil className="size-3.5" />
-                          Edit
-                        </DropdownMenuItem>
-                        {folders.length > 0 && (
+                        {classifyDocument(doc) === "markdown" ? (
+                          library.can_edit && (
+                            <DropdownMenuItem
+                              onSelect={() => onNavigate({ libraryId: library.id, docId: doc.id, mode: "edit" })}
+                              className="text-sm"
+                            >
+                              <Pencil className="size-3.5" />
+                              Edit
+                            </DropdownMenuItem>
+                          )
+                        ) : (
+                          <>
+                            <DropdownMenuItem
+                              onSelect={() => void downloadLibraryOriginal(doc.id, doc.filename)}
+                              className="text-sm"
+                            >
+                              <Download className="size-3.5" />
+                              Download
+                            </DropdownMenuItem>
+                            {library.can_edit && onReplaceDocument && (
+                              <DropdownMenuItem onSelect={() => onReplaceDocument(doc)} className="text-sm">
+                                <Upload className="size-3.5" />
+                                Replace file
+                              </DropdownMenuItem>
+                            )}
+                          </>
+                        )}
+                        {library.can_edit && folders.length > 0 && (
                           <>
                             <DropdownMenuSeparator />
                             <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
@@ -718,7 +749,7 @@ export function LibrarySidebar({
                             })}
                           </>
                         )}
-                        {onDeleteDocument && (
+                        {library.can_edit && onDeleteDocument && (
                           <>
                             <DropdownMenuSeparator />
                             <DropdownMenuItem
@@ -1014,37 +1045,10 @@ export function LibrarySidebar({
 
         {folders.length === 0 && documents.length === 0 ? (
           <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-            Empty library. Drop files here or create a page below.
+            Empty library. Drop files here or use + above to add a page.
           </div>
         ) : (
           renderTree(null)
-        )}
-
-        {/* Quiet, borderless Notion/Guild-style quick actions below tree */}
-        {library.can_edit && !needle && (
-          <div className="mt-2 space-y-0.5">
-            <button
-              type="button"
-              disabled={creatingPage}
-              onClick={() => onCreateInstantPage(activeFolderId)}
-              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-6 pr-2 text-left text-sm text-muted-foreground/80 transition-colors hover:bg-sidebar-accent/60 hover:text-foreground disabled:opacity-50"
-            >
-              {creatingPage ? (
-                <Loader2 className="size-3.5 shrink-0 animate-spin" />
-              ) : (
-                <Plus className="size-3.5 shrink-0" />
-              )}
-              <span>New page</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onTriggerUploadFiles(activeFolderId)}
-              className="flex w-full items-center gap-2 rounded-md py-1.5 pl-6 pr-2 text-left text-sm text-muted-foreground/80 transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
-            >
-              <Upload className="size-3.5 shrink-0" />
-              <span>Upload files</span>
-            </button>
-          </div>
         )}
 
         {/* In-Library Semantic/Keyword Passages */}

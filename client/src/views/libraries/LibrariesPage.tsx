@@ -65,6 +65,7 @@ import {
   getLibraryPolicy,
   listLibraries,
   reorderLibraryTreeItem,
+  replaceLibraryDocument,
   searchLibraries,
   updateLibrary,
   updateLibraryDocument,
@@ -1032,6 +1033,8 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceDocInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetDocRef = useRef<LibraryDocument | null>(null);
 
   useEffect(() => {
     const el = folderInputRef.current;
@@ -1382,6 +1385,26 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     folderInputRef.current?.click();
   };
 
+  const triggerReplaceDocument = (doc: LibraryDocument) => {
+    replaceTargetDocRef.current = doc;
+    replaceDocInputRef.current?.click();
+  };
+
+  const handleReplaceSidebarDocument = async (file: File) => {
+    const target = replaceTargetDocRef.current;
+    replaceTargetDocRef.current = null;
+    if (!target) return;
+    try {
+      await replaceLibraryDocument(libraryId, target.id, file);
+      await fetchWorkspace();
+      toast.success(`Replaced "${target.title}"`, { description: "Re-indexing in the background." });
+    } catch (err: unknown) {
+      toast.error("Could not replace file", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const handleUpdateLibrary = async (values: { name: string; description: string }) => {
     await updateLibrary(libraryId, { name: values.name, description: values.description });
     await fetchWorkspace();
@@ -1508,6 +1531,17 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         }}
       />
 
+      <input
+        ref={replaceDocInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void handleReplaceSidebarDocument(f);
+        }}
+      />
+
       {/* Full-workspace External File Drag & Drop Overlay */}
       {isDraggingFiles && library.can_edit && (
         <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/85 p-6 backdrop-blur-xs">
@@ -1560,6 +1594,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         onMoveDocument={(docId, targetFolderId) => void handleMoveDocument(docId, targetFolderId)}
         onReorderItem={(payload) => void handleReorderTreeItem(payload)}
         onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+        onReplaceDocument={triggerReplaceDocument}
       />
 
       {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
