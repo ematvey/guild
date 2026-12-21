@@ -523,7 +523,7 @@ export function ThreadComposer({
                   >
                     <span className="shrink-0 text-sm font-medium text-foreground">/{sk.name}</span>
                     {subtitle && (
-                      <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={16}>
+                      <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
                         {subtitle}
                       </FadeText>
                     )}
@@ -565,7 +565,7 @@ export function ThreadComposer({
                       {item.name}
                     </FadeText>
                     {subtitle && (
-                      <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={16}>
+                      <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
                         {subtitle}
                       </FadeText>
                     )}
@@ -736,7 +736,7 @@ export function ThreadComposer({
                       >
                         <Paperclip className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="shrink-0 text-sm font-medium text-foreground">Add photos & files</span>
-                        <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={14}>
+                        <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={14}>
                           Upload from computer
                         </FadeText>
                       </DropdownMenuItem>
@@ -752,7 +752,7 @@ export function ThreadComposer({
                           <span className="shrink-0 text-sm font-medium text-foreground">
                             Reference a space or project
                           </span>
-                          <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={14}>
+                          <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={14}>
                             Browse
                           </FadeText>
                           <ChevronRight className="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -766,7 +766,7 @@ export function ThreadComposer({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-7 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                          className="h-7 gap-1 px-1.5 text-sm text-muted-foreground hover:text-foreground"
                           onClick={() => {
                             setAddMenuView("root");
                             setSpacePickerQuery("");
@@ -797,7 +797,7 @@ export function ThreadComposer({
                       )}
                       <div data-scrollable className="max-h-56 overflow-y-auto">
                         {filteredPickerSpaces.length === 0 ? (
-                          <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+                          <div className="px-2 py-3 text-center text-sm text-muted-foreground">
                             No matching spaces or projects
                           </div>
                         ) : (
@@ -832,7 +832,7 @@ export function ThreadComposer({
                                   {item.name}
                                 </FadeText>
                                 {subtitle && (
-                                  <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={14}>
+                                  <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={14}>
                                     {subtitle}
                                   </FadeText>
                                 )}

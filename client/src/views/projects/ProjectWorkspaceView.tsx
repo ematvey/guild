@@ -22,7 +22,8 @@ import { Spinner } from "@guild/ui/components/spinner";
 import { ensureProjectSpace } from "../../lib/api/projects";
 import { useMachines } from "../../lib/machines-store";
 import { ChatListItem } from "../sidebar/rows";
-import { SpaceWorkspace } from "../spaces/SpacesPage";
+import { SpaceWorkspace, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
+import type { SpacesRoute } from "../spaces/spaces-route";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
 import type { ProjectWorkspaceRoute } from "../thread/route";
@@ -34,6 +35,12 @@ export interface ProjectWorkspaceViewProps {
   workspace: ProjectWorkspaceRoute | null;
   chatId?: string | null;
   onNavigateWorkspace: (next: ProjectWorkspaceRoute, opts?: { replace?: boolean }) => void;
+  onNavigateProjectWorkspace?: (
+    targetProjectId: string,
+    next: ProjectWorkspaceRoute,
+    opts?: { replace?: boolean },
+  ) => void;
+  onNavigateSpace?: (next: SpacesRoute, opts?: { replace?: boolean }) => void;
   onOpenChats: (projectId: string) => void;
   onOpenWorkspace: (projectId: string) => void;
   onOpenChat: (chatId: string) => void;
@@ -48,6 +55,8 @@ export function ProjectWorkspaceView({
   workspace,
   chatId = null,
   onNavigateWorkspace,
+  onNavigateProjectWorkspace,
+  onNavigateSpace,
   onOpenChats,
   onOpenWorkspace,
   onOpenChat,
@@ -123,17 +132,7 @@ export function ProjectWorkspaceView({
   }, [projectChats, chatQuery]);
 
   const handleWorkspaceNavigate = useCallback(
-    (
-      next: {
-        folderId?: string | null;
-        docId?: string | null;
-        versionId?: string | null;
-        mode?: "view" | "edit";
-        chunk?: number | null;
-        page?: number | null;
-      },
-      opts?: { replace?: boolean },
-    ) => {
+    (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
       const patch: ProjectWorkspaceRoute = {};
       if (next.docId) {
         patch.docId = next.docId;
@@ -141,12 +140,29 @@ export function ProjectWorkspaceView({
         if (next.mode === "edit") patch.mode = "edit";
         if (typeof next.chunk === "number") patch.chunk = next.chunk;
         if (typeof next.page === "number") patch.page = next.page;
+        if (next.panel) patch.panel = next.panel;
       } else if (next.folderId) {
         patch.folderId = next.folderId;
       }
+
+      if (next.spaceId && effectiveSpaceId && next.spaceId !== effectiveSpaceId) {
+        const otherProject =
+          projects?.find((p) => p.space_id === next.spaceId) ??
+          archivedProjects?.find((p) => p.space_id === next.spaceId) ??
+          null;
+        if (otherProject && onNavigateProjectWorkspace) {
+          onNavigateProjectWorkspace(otherProject.id, patch, opts);
+          return;
+        }
+        if (onNavigateSpace) {
+          onNavigateSpace({ spaceId: next.spaceId, ...patch }, opts);
+          return;
+        }
+      }
+
       onNavigateWorkspace(patch, opts);
     },
-    [onNavigateWorkspace],
+    [archivedProjects, effectiveSpaceId, onNavigateProjectWorkspace, onNavigateSpace, onNavigateWorkspace, projects],
   );
 
   if (projects === null) {
@@ -204,14 +220,14 @@ export function ProjectWorkspaceView({
             {project.name}
           </FadeText>
           {isCloudOnly ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-sm font-medium text-muted-foreground">
               <Cloud className="size-3 shrink-0" aria-hidden="true" />
               <span>Cloud</span>
             </span>
           ) : (
             (machineLabel || project.folder) && (
               <span
-                className="hidden min-w-0 items-center gap-1.5 text-xs text-muted-foreground md:flex"
+                className="hidden min-w-0 items-center gap-1.5 text-sm text-muted-foreground md:flex"
                 title={project.folder || machineLabel || undefined}
               >
                 {machineLabel && (
@@ -228,7 +244,7 @@ export function ProjectWorkspaceView({
                 )}
                 {machineLabel && project.folder && <span aria-hidden="true">·</span>}
                 {project.folder && (
-                  <FadeText className="max-w-64 font-mono text-2xs" fadeWidth={14}>
+                  <FadeText className="max-w-64 font-mono text-sm" fadeWidth={14}>
                     {project.folder}
                   </FadeText>
                 )}
@@ -241,7 +257,7 @@ export function ProjectWorkspaceView({
           <div
             role="tablist"
             aria-label="Project view"
-            className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-xs"
+            className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-sm"
           >
             <button
               type="button"
@@ -284,7 +300,7 @@ export function ProjectWorkspaceView({
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 gap-1 px-2.5 text-xs"
+              className="h-7 gap-1 px-2.5 text-sm"
               onClick={() => onNewChat(pickedProject)}
             >
               <Plus className="size-3.5" aria-hidden="true" />
@@ -373,7 +389,7 @@ export function ProjectWorkspaceView({
                   <MessageSquare className="size-4" aria-hidden="true" />
                 </div>
                 <p className="text-sm font-medium text-foreground">No chats in {project.name} yet</p>
-                <p className="mt-1 max-w-md text-xs text-muted-foreground">
+                <p className="mt-1 max-w-md text-sm text-muted-foreground">
                   {isCloudOnly
                     ? "Start a conversation here — agents automatically search and can write to this project's workspace."
                     : "Start a conversation bound to this folder and project workspace."}
@@ -401,6 +417,7 @@ export function ProjectWorkspaceView({
               mode={workspace?.mode}
               chunk={workspace?.chunk}
               page={workspace?.page}
+              panel={workspace?.panel}
               onNavigate={handleWorkspaceNavigate}
             />
           ) : provisionError ? (

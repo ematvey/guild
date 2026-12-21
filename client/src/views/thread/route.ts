@@ -52,8 +52,10 @@ import { appsRoutePath, parseAppsRoute, type AppsRoute } from "../apps/apps-rout
 import {
   SPACES_HOME,
   clampSpacesRoute,
+  parseSpaceDocPanel,
   spacesRoutePath,
   parseSpacesRoute,
+  type SpaceDocPanel,
   type SpacesRoute,
 } from "../spaces/spaces-route";
 import { DEFAULT_USAGE, parseUsageQuery, usageQueryString, type UsageQuery } from "../settings/usage-route";
@@ -88,6 +90,7 @@ export interface ProjectWorkspaceRoute {
   mode?: "view" | "edit";
   chunk?: number | null;
   page?: number | null;
+  panel?: SpaceDocPanel | null;
 }
 
 export interface ChatRoute {
@@ -576,12 +579,14 @@ function parseProjectWorkspaceRoute(segments: string[], search: string): Project
     const chunk = parsePreviewInt(params.get("chunk"));
     const rawPage = parsePreviewInt(params.get("page"));
     const page = rawPage !== undefined && rawPage >= 1 ? rawPage : undefined;
+    const panel = parseSpaceDocPanel(params.get("panel"));
     return {
       docId: segments[1],
       ...(versionId ? { versionId } : {}),
       ...(mode ? { mode } : {}),
       ...(chunk !== undefined ? { chunk } : {}),
       ...(page !== undefined ? { page } : {}),
+      ...(panel ? { panel } : {}),
     };
   }
   return {};
@@ -599,6 +604,8 @@ function projectWorkspacePath(projectId: string, ws: ProjectWorkspaceRoute): str
     if (typeof ws.page === "number" && Number.isInteger(ws.page) && ws.page >= 1) {
       params.set("page", String(ws.page));
     }
+    const panel = parseSpaceDocPanel(ws.panel ?? null);
+    if (panel) params.set("panel", panel);
     const qs = params.toString();
     return `${base}/doc/${encodeURIComponent(ws.docId)}${qs ? `?${qs}` : ""}`;
   }
@@ -891,16 +898,18 @@ const pathSegments = (pathname: string): string[] | null => {
  *  parser read past, or an old alias. Null when the address already is the
  *  canonical one, or the route is none of those surfaces. */
 export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string | null => {
+  const hasProjectWorkspace = Boolean(route.projectId && (route.projectWorkspace ?? null) !== null);
   if (
     route.agents === null &&
     route.skills === null &&
     (route.apps ?? null) === null &&
-    (route.spaces ?? null) === null
+    (route.spaces ?? null) === null &&
+    !hasProjectWorkspace
   )
     return null;
   const canonical = chatRoutePath(
     null,
-    null,
+    hasProjectWorkspace ? route.projectId : null,
     null,
     route.skills,
     "chats",
@@ -911,6 +920,7 @@ export const canonicalSurfacePath = (route: ChatRoute, pathname: string): string
     DEFAULT_USAGE,
     route.apps ?? null,
     route.spaces ?? null,
+    hasProjectWorkspace ? (route.projectWorkspace ?? null) : null,
   ).split("?")[0];
   const want = pathSegments(canonical);
   const have = pathSegments(pathname);

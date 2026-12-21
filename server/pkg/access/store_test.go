@@ -294,3 +294,110 @@ func TestSpaceCanManageAndHTTPAuthority(t *testing.T) {
 		t.Fatalf("PUT space access by admin status = %d body = %s", putAdmin.Code, putAdmin.Body.String())
 	}
 }
+
+func TestProjectSpaceAccessRejected(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	ownerID := crypto.UUIDv7()
+	coworkerID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	projSpaceID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Project Space Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1, $4, 'owner@example.com', 'hash', 'member', 'Owner'),
+		       ($2, $4, 'coworker@example.com', 'hash', 'member', 'Coworker'),
+		       ($3, $4, 'admin@example.com', 'hash', 'admin', 'Admin')`,
+		ownerID, coworkerID, adminID, orgID)
+	mustExec(`INSERT INTO spaces (id, org_id, owner_user_id, name, visibility, auto_search, agent_writable, kind)
+		VALUES ($1, $2, $3, 'Owner Project Space', 'private', false, true, 'project')`,
+		projSpaceID, orgID, ownerID)
+
+	store := access.NewStore(pool)
+
+	// Level: owner has edit; admin and coworker see nothing (project spaces stay strictly owner-scoped).
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, projSpaceID, ownerID, false); err != nil || lv != access.LevelEdit {
+		t.Fatalf("owner Level(project space) = (%q, %v), want edit", lv, err)
+	}
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, projSpaceID, adminID, true); err != nil || lv != "" {
+		t.Fatalf("admin Level(project space) = (%q, %v), want empty", lv, err)
+	}
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, projSpaceID, coworkerID, false); err != nil || lv != "" {
+		t.Fatalf("coworker Level(project space) = (%q, %v), want empty", lv, err)
+	}
+
+	// CanManage, Entries, and Replace all reject kind='project' Spaces.
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, projSpaceID, ownerID, false); err == nil || ok {
+		t.Fatalf("owner CanManage(project space) = (%v, %v), want (false, forbidden err)", ok, err)
+	}
+	if _, err := store.Entries(ctx, orgID, access.KindSpace, projSpaceID); err == nil {
+		t.Fatalf("Entries(project space) unexpectedly succeeded")
+	}
+	if err := store.Replace(ctx, orgID, access.KindSpace, projSpaceID, []access.Input{
+		{SubjectKind: access.SubjectOrg, Level: access.LevelRead},
+	}); err == nil {
+		t.Fatalf("Replace(project space -> org) unexpectedly succeeded")
+	}
+	if err := store.Replace(ctx, orgID, access.KindSpace, projSpaceID, []access.Input{
+		{SubjectKind: access.SubjectUser, SubjectID: &coworkerID, Level: access.LevelRead},
+	}); err == nil {
+		t.Fatalf("Replace(project space -> user) unexpectedly succeeded")
+	}
+
+	// HTTP /api/v1/access/space/{id} rejects GET and PUT on Project Spaces.
+	var caller access.Caller
+	h := access.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (access.Caller, bool) { return caller, true },
+	)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	caller = access.Caller{OrgID: orgID, UserID: ownerID, IsAdmin: false}
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/access/space/"+projSpaceID, nil))
+	if getRec.Code != http.StatusForbidden {
+		t.Fatalf("owner GET /api/v1/access/space/{projectSpaceID} status = %d, want 403; body=%s", getRec.Code, getRec.Body.String())
+	}
+
+	putRec := httptest.NewRecorder()
+	mux.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+projSpaceID,
+		bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
+	if putRec.Code != http.StatusForbidden {
+		t.Fatalf("owner PUT /api/v1/access/space/{projectSpaceID} status = %d, want 403; body=%s", putRec.Code, putRec.Body.String())
+	}
+
+	caller = access.Caller{OrgID: orgID, UserID: adminID, IsAdmin: true}
+	adminPutRec := httptest.NewRecorder()
+	mux.ServeHTTP(adminPutRec, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+projSpaceID,
+		bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
+	if adminPutRec.Code != http.StatusNotFound {
+		t.Fatalf("admin PUT /api/v1/access/space/{projectSpaceID} status = %d, want 404; body=%s", adminPutRec.Code, adminPutRec.Body.String())
+	}
+
+	// Confirm DB stayed private with zero grants.
+	var vis string
+	var grantCount int
+	if err := pool.QueryRow(ctx, `SELECT visibility FROM spaces WHERE id = $1`, projSpaceID).Scan(&vis); err != nil {
+		t.Fatalf("query visibility: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM space_access WHERE space_id = $1`, projSpaceID).Scan(&grantCount); err != nil {
+		t.Fatalf("query grants: %v", err)
+	}
+	if vis != "private" || grantCount != 0 {
+		t.Fatalf("project space access mutated: visibility=%q grants=%d", vis, grantCount)
+	}
+}

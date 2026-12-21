@@ -668,7 +668,7 @@ export function RichMarkdownEditor({
       {uploadingCount > 0 && (
         <div
           role="status"
-          className="mb-3 inline-flex items-center gap-2 self-start rounded-md border border-border bg-card px-2.5 py-1 text-xs text-muted-foreground shadow-xs"
+          className="mb-3 inline-flex items-center gap-2 self-start rounded-md border border-border bg-card px-2.5 py-1 text-sm text-muted-foreground shadow-xs"
         >
           <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
           <span>{uploadingCount === 1 ? "Uploading image…" : `Uploading ${uploadingCount} images…`}</span>
@@ -678,7 +678,7 @@ export function RichMarkdownEditor({
       {uploadError && (
         <div
           role="alert"
-          className="mb-3 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
+          className="mb-3 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-1.5 text-sm text-destructive"
         >
           <span>{uploadError}</span>
           <button

@@ -245,7 +245,7 @@ the last applied view.
 A command (send, approval, project change) is written to the durable
 PostgreSQL log first; after commit, the writer publishes a notification on Core
 NATS (`guild.notify.<channel>`, such as `guild.notify.guild_thread_committed`
-and `guild.notify.space.*`),
+and `guild.notify.guild_spaces`),
 and every `guild-server` replica's hub feed (`server/pkg/hub/feed.go`)
 re-captures and broadcasts authorized frames to every socket of the Member.
 PostgreSQL is the source of truth; Core NATS and the socket are fan-out only.
@@ -622,7 +622,7 @@ TypeScript, Rust, and Go wire types in lockstep; Rust engine tests verify
 Any state a user sees change in Work or Control Center is pushed as a
 `ServerFrame` (`WsServerMsg`) on the member socket: the first view inside the
 `sync` bracket, later changes over the Core NATS real-time bus
-(`guild.notify.*`, `guild.notify.space.*`, `guild.live.*`, `guild.machine.*`). This covers messages
+(`guild.notify.*`, `guild.live.*`, `guild.machine.*`). This covers messages
 (`thread_state`, `thread_events`), Turn progress, Run status, context
 occupancy, compaction availability, the Thread list, Machine presence,
 Routines, Apps, Spaces (`space_list`, `space_event`), Skills, and the Thread subtree (`subagent_tree`). A client

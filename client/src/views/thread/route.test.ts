@@ -8,8 +8,17 @@ import {
   extractSpaceRefsFromPrompt,
   findInlineSpaceMentions,
   type MentionableSpace,
+  type PickedSpaceMention,
 } from "./hooks/use-composer";
-import { applyRoutePatch, canonicalRoute, chatRoutePath, isOrgRoute, parseChatRoute, previewQuery } from "./route";
+import {
+  applyRoutePatch,
+  canonicalRoute,
+  canonicalSurfacePath,
+  chatRoutePath,
+  isOrgRoute,
+  parseChatRoute,
+  previewQuery,
+} from "./route";
 
 describe("preview pane in the address", () => {
   const id = "018f2c4e-0000-7000-8000-000000000001";
@@ -128,8 +137,15 @@ describe("project workspace routing", () => {
       ),
     ).toBe("/project/p-1/workspace/folder/f-2");
 
-    const doc = parseChatRoute("/project/p-1/workspace/doc/d-3", "?v=v2&mode=edit&chunk=4&page=2");
-    expect(doc.projectWorkspace).toEqual({ docId: "d-3", versionId: "v2", mode: "edit", chunk: 4, page: 2 });
+    const doc = parseChatRoute("/project/p-1/workspace/doc/d-3", "?v=v2&mode=edit&chunk=4&page=2&panel=chunks");
+    expect(doc.projectWorkspace).toEqual({
+      docId: "d-3",
+      versionId: "v2",
+      mode: "edit",
+      chunk: 4,
+      page: 2,
+      panel: "chunks",
+    });
     expect(
       chatRoutePath(
         null,
@@ -146,7 +162,15 @@ describe("project workspace routing", () => {
         null,
         doc.projectWorkspace ?? null,
       ),
-    ).toBe("/project/p-1/workspace/doc/d-3?v=v2&mode=edit&chunk=4&page=2");
+    ).toBe("/project/p-1/workspace/doc/d-3?v=v2&mode=edit&chunk=4&page=2&panel=chunks");
+
+    // canonicalSurfacePath keeps valid project workspace paths and normalizes malformed trailing segments.
+    expect(canonicalSurfacePath(doc, "/project/p-1/workspace/doc/d-3")).toBeNull();
+    const malformed = parseChatRoute("/project/p-1/workspace/unknown/extra");
+    expect(canonicalSurfacePath(malformed, "/project/p-1/workspace/unknown/extra")).toBe("/project/p-1/workspace");
+    expect(
+      canonicalRoute(malformed, { role: "member", hasEngine: false, pathname: "/project/p-1/workspace/unknown/extra" }),
+    ).toEqual({});
   });
 
   it("clears projectWorkspace when leaving the project or opening a chat/new chat", () => {
@@ -240,6 +264,36 @@ describe("detectSpaceMention & inline mention extraction", () => {
       { kind: "space", id: "s2", label: "Docs Archive" },
       { kind: "space", id: "p1", label: "Q3 Launch" },
       { kind: "space", id: "s1", label: "Docs" },
+    ]);
+  });
+
+  it("preserves exact picked resource ID when a Space and Project share the same display name", () => {
+    const items: MentionableSpace[] = [
+      { id: "space-research", name: "Research", kind: "space" },
+      { id: "project-research-space", name: "Research", kind: "project", projectId: "proj-1" },
+    ];
+
+    // Picking the 2nd "Research" (Project) resolves to its exact space ID instead of the 1st catalog entry.
+    const pickedProjectOnly: PickedSpaceMention[] = [
+      { spaceId: "project-research-space", name: "Research", kind: "project", projectId: "proj-1" },
+    ];
+    expect(extractSpaceRefsFromPrompt("Summarize @Research notes", items, pickedProjectOnly)).toEqual([
+      { kind: "space", id: "project-research-space", label: "Research" },
+    ]);
+
+    // Picking both attaches both distinct space IDs in order.
+    const pickedBoth: PickedSpaceMention[] = [
+      { spaceId: "project-research-space", name: "Research", kind: "project", projectId: "proj-1" },
+      { spaceId: "space-research", name: "Research", kind: "space" },
+    ];
+    expect(extractSpaceRefsFromPrompt("Compare @Research and @Research", items, pickedBoth)).toEqual([
+      { kind: "space", id: "project-research-space", label: "Research" },
+      { kind: "space", id: "space-research", label: "Research" },
+    ]);
+
+    // Manually typed mention with no picked entry falls back to catalog lookup.
+    expect(extractSpaceRefsFromPrompt("Check @Research", items, [])).toEqual([
+      { kind: "space", id: "space-research", label: "Research" },
     ]);
   });
 });

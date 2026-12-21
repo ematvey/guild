@@ -133,18 +133,18 @@ func (s *Service) WithLogger(logger *slog.Logger) *Service {
 func (s *Service) Store() *Store { return s.store }
 
 // OriginalS3Key returns the canonical S3 object key for a document version's original file.
-func OriginalS3Key(orgID, spaceID, docID string, versionNum int, safeFilename string) string {
-	return fmt.Sprintf("spaces/%s/%s/%s/v%d/%s", orgID, spaceID, docID, versionNum, safeFilename)
+func OriginalS3Key(orgID, spaceID, docID, versionID, safeFilename string) string {
+	return fmt.Sprintf("spaces/%s/%s/%s/%s/%s", orgID, spaceID, docID, versionID, safeFilename)
 }
 
 // MarkdownS3Key returns the canonical S3 object key for a document version's converted Markdown.
-func MarkdownS3Key(orgID, spaceID, docID string, versionNum int) string {
-	return fmt.Sprintf("spaces/%s/%s/%s/v%d/converted.md", orgID, spaceID, docID, versionNum)
+func MarkdownS3Key(orgID, spaceID, docID, versionID string) string {
+	return fmt.Sprintf("spaces/%s/%s/%s/%s/converted.md", orgID, spaceID, docID, versionID)
 }
 
 // SpansS3Key returns the canonical S3 object key for a document version's Docling text-span bounding boxes.
-func SpansS3Key(orgID, spaceID, docID string, versionNum int) string {
-	return fmt.Sprintf("spaces/%s/%s/%s/v%d/spans.json", orgID, spaceID, docID, versionNum)
+func SpansS3Key(orgID, spaceID, docID, versionID string) string {
+	return fmt.Sprintf("spaces/%s/%s/%s/%s/spans.json", orgID, spaceID, docID, versionID)
 }
 
 // SafeFilename sanitizes a filename for S3 object keys while preserving Unicode letters/digits.
@@ -272,7 +272,82 @@ func (s *Service) GetSummary(ctx context.Context, viewer Viewer, spaceID string)
 	return s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
 }
 
-// GetDetail returns one visible Library together with its folders and documents.
+// CanViewSpace reports whether the viewer may view spaceID (standalone or Project Space).
+func (s *Service) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, nil
+	}
+	return s.store.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
+}
+
+// BuildSpaceEventSnapshot builds authoritative JSON payloads for a live space_event WebSocket frame.
+// Harmless not-found conditions return empty raw messages with a nil error so live delivery never fails fatally.
+func (s *Service) BuildSpaceEventSnapshot(
+	ctx context.Context,
+	v Viewer,
+	spaceID, documentID, kind string,
+) (spaceRaw, docRaw, foldersRaw, settingsRaw json.RawMessage, markdown string, err error) {
+	if s == nil || s.store == nil {
+		return nil, nil, nil, nil, "", nil
+	}
+	if kind == "settings_updated" || kind == "reindex_progress" {
+		if settings, serr := s.GetOrgSettings(ctx, v); serr == nil && settings != nil {
+			if raw, merr := json.Marshal(settings); merr == nil {
+				settingsRaw = json.RawMessage(raw)
+			}
+		}
+	}
+	if spaceID != "" && kind != "space_deleted" && crypto.IsUUID(spaceID) {
+		sp, gerr := s.store.GetVisible(ctx, v.OrgID, spaceID, v.UserID, v.IsAdmin())
+		if gerr != nil || sp == nil {
+			return spaceRaw, docRaw, foldersRaw, settingsRaw, markdown, nil
+		}
+		if raw, merr := json.Marshal(sp); merr == nil {
+			spaceRaw = json.RawMessage(raw)
+		}
+
+		isDocEvent := kind == "document_updated" ||
+			kind == "document_created" ||
+			kind == "document_version_created" ||
+			kind == "document_status" ||
+			kind == "document_ready"
+		if isDocEvent && documentID != "" && crypto.IsUUID(documentID) {
+			if doc, derr := s.store.GetDocument(ctx, v.OrgID, spaceID, documentID); derr == nil && doc != nil {
+				if raw, merr := json.Marshal(doc); merr == nil {
+					docRaw = json.RawMessage(raw)
+				}
+				if doc.IsMarkdown && doc.SizeBytes <= 256*1024 && s.objects != nil && doc.CurrentVersionID != nil {
+					if ver, verr := s.store.GetVersion(ctx, doc.OrgID, doc.SpaceID, doc.ID, *doc.CurrentVersionID); verr == nil && ver != nil {
+						key := ver.MarkdownS3Key
+						if key == "" {
+							key = ver.OriginalS3Key
+						}
+						if key != "" {
+							if body, oerr := s.objects.Get(ctx, key); oerr == nil {
+								markdown = string(body)
+							}
+						}
+					}
+				}
+			}
+		}
+
+		isFolderEvent := kind == "folder_updated" ||
+			kind == "folder_created" ||
+			kind == "folder_deleted" ||
+			kind == "tree_reordered"
+		if isFolderEvent {
+			if folders, ferr := s.store.ListFolders(ctx, v.OrgID, spaceID); ferr == nil {
+				if raw, merr := json.Marshal(folders); merr == nil {
+					foldersRaw = json.RawMessage(raw)
+				}
+			}
+		}
+	}
+	return spaceRaw, docRaw, foldersRaw, settingsRaw, markdown, nil
+}
+
+// GetDetail returns one visible Space together with its folders and documents.
 func (s *Service) GetDetail(ctx context.Context, viewer Viewer, spaceID string) (*SpaceDetail, error) {
 	if !crypto.IsUUID(spaceID) {
 		return nil, errBadRequest("invalid space id")
@@ -296,7 +371,7 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, spaceID string) 
 	}, nil
 }
 
-// CanCreateSpace reports whether a Member in orgID may create a new Library,
+// CanCreateSpace reports whether a Member in orgID may create a new Space,
 // together with the effective organization creation_policy ("admins" or "members").
 func (s *Service) CanCreateSpace(ctx context.Context, orgID string, isAdmin bool) (bool, string, error) {
 	settings, err := s.store.GetOrgSettings(ctx, orgID)
@@ -313,7 +388,7 @@ func (s *Service) CanCreateSpace(ctx context.Context, orgID string, isAdmin bool
 	return policy == CreationPolicyMembers, policy, nil
 }
 
-// CreateSpace creates a new Library owned by viewer.
+// CreateSpace creates a new Space owned by viewer.
 func (s *Service) CreateSpace(ctx context.Context, viewer Viewer, name, description string, visibility Visibility) (*SpaceSummary, error) {
 	canCreate, _, err := s.CanCreateSpace(ctx, viewer.OrgID, viewer.IsAdmin())
 	if err != nil {
@@ -339,7 +414,7 @@ func (s *Service) CreateSpace(ctx context.Context, viewer Viewer, name, descript
 	return s.store.Create(ctx, viewer.OrgID, viewer.UserID, name, description, visibility, viewer.IsAdmin())
 }
 
-// UpdateSpace updates a Library's metadata and governance fields.
+// UpdateSpace updates a Space's metadata and governance fields.
 // Auto-search requires owner or admin; ownership transfer requires an org admin.
 func (s *Service) UpdateSpace(
 	ctx context.Context,
@@ -380,7 +455,7 @@ func (s *Service) UpdateSpace(
 	return s.store.Update(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), in)
 }
 
-// DeleteSpace deletes a Library (owner or admin only) and purges its S3 objects.
+// DeleteSpace deletes a Space (owner or admin only) and purges its S3 objects.
 func (s *Service) DeleteSpace(ctx context.Context, viewer Viewer, spaceID string) error {
 	if !crypto.IsUUID(spaceID) {
 		return errBadRequest("invalid space id")
@@ -395,7 +470,7 @@ func (s *Service) DeleteSpace(ctx context.Context, viewer Viewer, spaceID string
 
 // --- Folder CRUD ---
 
-// CreateFolder creates a folder inside an editable Library.
+// CreateFolder creates a folder inside an editable Space.
 func (s *Service) CreateFolder(ctx context.Context, viewer Viewer, spaceID string, parentID *string, name string) (*SpaceFolder, error) {
 	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
 		return nil, err
@@ -410,7 +485,7 @@ func (s *Service) CreateFolder(ctx context.Context, viewer Viewer, spaceID strin
 	return s.store.CreateFolder(ctx, viewer.OrgID, spaceID, parentID, name, viewer.UserID)
 }
 
-// UpdateFolder renames or moves a folder inside an editable Library.
+// UpdateFolder renames or moves a folder inside an editable Space.
 func (s *Service) UpdateFolder(
 	ctx context.Context,
 	viewer Viewer,
@@ -549,7 +624,6 @@ func (s *Service) UploadDocument(ctx context.Context, viewer Viewer, spaceID str
 	}
 
 	var docID string
-	nextVer := 1
 
 	switch onConflict {
 	case "version":
@@ -559,7 +633,6 @@ func (s *Service) UploadDocument(ctx context.Context, viewer Viewer, spaceID str
 		}
 		if existing != nil {
 			docID = existing.ID
-			nextVer = existing.CurrentVersionNum + 1
 		}
 	case "rename":
 		resolved, err := ResolveRenameConflict(filename, func(cand string) (bool, error) {
@@ -587,24 +660,29 @@ func (s *Service) UploadDocument(ctx context.Context, viewer Viewer, spaceID str
 		title = string([]rune(title)[:MaxDocumentTitle])
 	}
 
-	origKey := OriginalS3Key(viewer.OrgID, spaceID, docID, nextVer, filename)
+	versionID := crypto.UUIDv7()
+	origKey := OriginalS3Key(viewer.OrgID, spaceID, docID, versionID, filename)
 	if err := s.objects.Put(ctx, origKey, in.Data, ct); err != nil {
 		return nil, errInternal("object store write failed: " + err.Error())
 	}
+	uploadedKeys := []string{origKey}
 
 	mdKey := ""
 	if isMD {
-		mdKey = MarkdownS3Key(viewer.OrgID, spaceID, docID, nextVer)
+		mdKey = MarkdownS3Key(viewer.OrgID, spaceID, docID, versionID)
 		cleaned := cleanUTF8(in.Data)
 		if err := s.objects.Put(ctx, mdKey, []byte(cleaned), "text/markdown; charset=utf-8"); err != nil {
+			s.purgeS3Keys(uploadedKeys)
 			return nil, errInternal("object store write failed: " + err.Error())
 		}
+		uploadedKeys = append(uploadedKeys, mdKey)
 	}
 
 	doc, ver, err := s.store.CreateDocumentVersion(ctx, CreateDocumentVersionInput{
 		DocumentID:    docID,
+		VersionID:     versionID,
 		OrgID:         viewer.OrgID,
-		SpaceID:     spaceID,
+		SpaceID:       spaceID,
 		FolderID:      targetFolderID,
 		Title:         title,
 		Filename:      filename,
@@ -620,6 +698,7 @@ func (s *Service) UploadDocument(ctx context.Context, viewer Viewer, spaceID str
 		InitialStatus: StatusPending,
 	})
 	if err != nil {
+		s.purgeS3Keys(uploadedKeys)
 		return nil, err
 	}
 
@@ -692,15 +771,17 @@ func (s *Service) CreateMarkdownDocument(ctx context.Context, viewer Viewer, spa
 	}
 
 	docID := crypto.UUIDv7()
-	origKey := OriginalS3Key(viewer.OrgID, spaceID, docID, 1, resolvedFilename)
+	versionID := crypto.UUIDv7()
+	origKey := OriginalS3Key(viewer.OrgID, spaceID, docID, versionID, resolvedFilename)
 	if err := s.objects.Put(ctx, origKey, data, "text/markdown; charset=utf-8"); err != nil {
 		return nil, errInternal("object store write failed: " + err.Error())
 	}
 
 	doc, ver, err := s.store.CreateDocumentVersion(ctx, CreateDocumentVersionInput{
 		DocumentID:    docID,
+		VersionID:     versionID,
 		OrgID:         viewer.OrgID,
-		SpaceID:     spaceID,
+		SpaceID:       spaceID,
 		FolderID:      nullableUUID(in.FolderID),
 		Title:         title,
 		Filename:      resolvedFilename,
@@ -716,6 +797,7 @@ func (s *Service) CreateMarkdownDocument(ctx context.Context, viewer Viewer, spa
 		InitialStatus: StatusEmbedding,
 	})
 	if err != nil {
+		s.purgeS3Keys([]string{origKey})
 		return nil, err
 	}
 
@@ -758,6 +840,12 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 	}
 
 	note := strings.TrimSpace(in.Note)
+	versionID := crypto.UUIDv7()
+	origKey := OriginalS3Key(viewer.OrgID, spaceID, existing.ID, versionID, existing.Filename)
+	if err := s.objects.Put(ctx, origKey, data, "text/markdown; charset=utf-8"); err != nil {
+		return nil, errInternal("object store write failed: " + err.Error())
+	}
+
 	if in.Coalesce && note == "" && existing.IsMarkdown && existing.CurrentVersionID != nil {
 		if latestVer, verr := s.store.GetVersion(ctx, viewer.OrgID, spaceID, existing.ID, *existing.CurrentVersionID); verr == nil &&
 			latestVer != nil &&
@@ -765,39 +853,31 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 			latestVer.Note == "" &&
 			latestVer.OriginalS3Key != "" {
 			if createdAt, perr := time.Parse(time.RFC3339Nano, latestVer.CreatedAt); perr == nil && time.Since(createdAt) <= autosaveCoalesceWindow {
-				if err := s.objects.Put(ctx, latestVer.OriginalS3Key, data, "text/markdown; charset=utf-8"); err != nil {
-					return nil, errInternal("object store write failed: " + err.Error())
-				}
-				if latestVer.MarkdownS3Key != "" && latestVer.MarkdownS3Key != latestVer.OriginalS3Key {
-					if err := s.objects.Put(ctx, latestVer.MarkdownS3Key, data, "text/markdown; charset=utf-8"); err != nil {
-						return nil, errInternal("object store write failed: " + err.Error())
-					}
-				}
-				doc, ver, err := s.store.CoalesceLatestMarkdownVersion(
+				doc, ver, oldKeys, err := s.store.CoalesceLatestMarkdownVersion(
 					ctx, viewer.OrgID, spaceID, existing.ID, latestVer.ID,
 					existing.Title, existing.Filename, "text/markdown; charset=utf-8",
-					int64(len(data)), crypto.SHA256Hex(data), viewer.UserID,
+					int64(len(data)), crypto.SHA256Hex(data), origKey, origKey, viewer.UserID,
 				)
-				if err != nil {
+				if err == nil {
+					s.purgeS3Keys(oldKeys)
+					_ = s.store.DeleteDocumentDraft(ctx, viewer.OrgID, spaceID, doc.ID, viewer.UserID)
+					s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.SpaceID, doc.ID, cleaned)
+					return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
+				}
+				if !errors.Is(err, ErrStaleVersion) {
+					s.purgeS3Keys([]string{origKey})
 					return nil, err
 				}
-				_ = s.store.DeleteDocumentDraft(ctx, viewer.OrgID, spaceID, doc.ID, viewer.UserID)
-				s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.SpaceID, doc.ID, cleaned)
-				return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
+				// Another version was committed concurrently; fall through to create a new version with origKey.
 			}
 		}
 	}
 
-	nextVer := existing.CurrentVersionNum + 1
-	origKey := OriginalS3Key(viewer.OrgID, spaceID, existing.ID, nextVer, existing.Filename)
-	if err := s.objects.Put(ctx, origKey, data, "text/markdown; charset=utf-8"); err != nil {
-		return nil, errInternal("object store write failed: " + err.Error())
-	}
-
 	doc, ver, err := s.store.CreateDocumentVersion(ctx, CreateDocumentVersionInput{
 		DocumentID:    existing.ID,
+		VersionID:     versionID,
 		OrgID:         viewer.OrgID,
-		SpaceID:     spaceID,
+		SpaceID:       spaceID,
 		FolderID:      existing.FolderID,
 		Title:         existing.Title,
 		Filename:      existing.Filename,
@@ -813,6 +893,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 		InitialStatus: StatusEmbedding,
 	})
 	if err != nil {
+		s.purgeS3Keys([]string{origKey})
 		return nil, err
 	}
 
@@ -885,24 +966,28 @@ func (s *Service) ReplaceDocument(
 	ct := normalizeContentType(rawContentType, ext)
 	isMD := IsMarkdownFile(filename, ct)
 
-	nextVer := existing.CurrentVersionNum + 1
-	origKey := OriginalS3Key(viewer.OrgID, spaceID, existing.ID, nextVer, filename)
+	versionID := crypto.UUIDv7()
+	origKey := OriginalS3Key(viewer.OrgID, spaceID, existing.ID, versionID, filename)
 	if err := s.objects.Put(ctx, origKey, data, ct); err != nil {
 		return nil, errInternal("object store write failed: " + err.Error())
 	}
+	uploadedKeys := []string{origKey}
 
 	mdKey := ""
 	if isMD {
-		mdKey = MarkdownS3Key(viewer.OrgID, spaceID, existing.ID, nextVer)
+		mdKey = MarkdownS3Key(viewer.OrgID, spaceID, existing.ID, versionID)
 		if err := s.objects.Put(ctx, mdKey, []byte(cleanUTF8(data)), "text/markdown; charset=utf-8"); err != nil {
+			s.purgeS3Keys(uploadedKeys)
 			return nil, errInternal("object store write failed: " + err.Error())
 		}
+		uploadedKeys = append(uploadedKeys, mdKey)
 	}
 
 	doc, ver, err := s.store.CreateDocumentVersion(ctx, CreateDocumentVersionInput{
 		DocumentID:    existing.ID,
+		VersionID:     versionID,
 		OrgID:         viewer.OrgID,
-		SpaceID:     spaceID,
+		SpaceID:       spaceID,
 		FolderID:      existing.FolderID,
 		Title:         existing.Title,
 		Filename:      filename,
@@ -918,6 +1003,7 @@ func (s *Service) ReplaceDocument(
 		InitialStatus: StatusPending,
 	})
 	if err != nil {
+		s.purgeS3Keys(uploadedKeys)
 		return nil, err
 	}
 
@@ -961,22 +1047,29 @@ func (s *Service) RestoreVersion(ctx context.Context, viewer Viewer, spaceID, do
 		return nil, errInternal("object store read failed: " + err.Error())
 	}
 
-	nextVer := existing.CurrentVersionNum + 1
-	origKey := OriginalS3Key(viewer.OrgID, spaceID, existing.ID, nextVer, target.Filename)
+	newVersionID := crypto.UUIDv7()
+	origKey := OriginalS3Key(viewer.OrgID, spaceID, existing.ID, newVersionID, target.Filename)
 	if err := s.objects.Put(ctx, origKey, origBytes, target.ContentType); err != nil {
 		return nil, errInternal("object store write failed: " + err.Error())
 	}
+	uploadedKeys := []string{origKey}
 
 	mdKey := ""
 	if target.MarkdownS3Key != "" {
 		if mdBytes, merr := s.objects.Get(ctx, target.MarkdownS3Key); merr == nil {
-			mdKey = MarkdownS3Key(viewer.OrgID, spaceID, existing.ID, nextVer)
-			_ = s.objects.Put(ctx, mdKey, mdBytes, "text/markdown; charset=utf-8")
+			candMDKey := MarkdownS3Key(viewer.OrgID, spaceID, existing.ID, newVersionID)
+			if perr := s.objects.Put(ctx, candMDKey, mdBytes, "text/markdown; charset=utf-8"); perr == nil {
+				mdKey = candMDKey
+				uploadedKeys = append(uploadedKeys, mdKey)
+			}
 		}
 		if strings.HasSuffix(target.MarkdownS3Key, "/converted.md") {
 			oldSpansKey := strings.TrimSuffix(target.MarkdownS3Key, "/converted.md") + "/spans.json"
 			if spBytes, serr := s.objects.Get(ctx, oldSpansKey); serr == nil {
-				_ = s.objects.Put(ctx, SpansS3Key(viewer.OrgID, spaceID, existing.ID, nextVer), spBytes, "application/json")
+				newSpansKey := SpansS3Key(viewer.OrgID, spaceID, existing.ID, newVersionID)
+				if perr := s.objects.Put(ctx, newSpansKey, spBytes, "application/json"); perr == nil {
+					uploadedKeys = append(uploadedKeys, newSpansKey)
+				}
 			}
 		}
 	}
@@ -987,8 +1080,9 @@ func (s *Service) RestoreVersion(ctx context.Context, viewer Viewer, spaceID, do
 
 	doc, ver, err := s.store.CreateDocumentVersion(ctx, CreateDocumentVersionInput{
 		DocumentID:    existing.ID,
+		VersionID:     newVersionID,
 		OrgID:         viewer.OrgID,
-		SpaceID:     spaceID,
+		SpaceID:       spaceID,
 		FolderID:      existing.FolderID,
 		Title:         existing.Title,
 		Filename:      target.Filename,
@@ -1004,6 +1098,7 @@ func (s *Service) RestoreVersion(ctx context.Context, viewer Viewer, spaceID, do
 		InitialStatus: StatusPending,
 	})
 	if err != nil {
+		s.purgeS3Keys(uploadedKeys)
 		return nil, err
 	}
 
@@ -1019,7 +1114,7 @@ func (s *Service) RestoreVersion(ctx context.Context, viewer Viewer, spaceID, do
 	return doc, nil
 }
 
-// UpdateDocumentMeta renames or moves a document inside an editable Library.
+// UpdateDocumentMeta renames or moves a document inside an editable Space.
 func (s *Service) UpdateDocumentMeta(ctx context.Context, viewer Viewer, spaceID, docID string, in UpdateDocumentMetaInput) (*SpaceDocument, error) {
 	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
 		return nil, err
@@ -1302,7 +1397,7 @@ func (s *Service) UploadAsset(
 		return nil, errInternal("object store write failed: " + err.Error())
 	}
 
-	return s.store.CreateAsset(
+	asset, err := s.store.CreateAsset(
 		ctx,
 		assetID,
 		viewer.OrgID,
@@ -1315,9 +1410,14 @@ func (s *Service) UploadAsset(
 		s3Key,
 		viewer.UserID,
 	)
+	if err != nil {
+		s.purgeS3Keys([]string{s3Key})
+		return nil, err
+	}
+	return asset, nil
 }
 
-// OpenAsset verifies Library read access and streams an inline image asset from S3.
+// OpenAsset verifies Space read access and streams an inline image asset from S3.
 func (s *Service) OpenAsset(
 	ctx context.Context,
 	viewer Viewer,
@@ -1349,7 +1449,7 @@ func (s *Service) OpenAsset(
 	return rc, ct, asset.Filename, size, nil
 }
 
-// ListDocumentChunks returns a paginated slice of indexed chunks for a document after enforcing library read access.
+// ListDocumentChunks returns a paginated slice of indexed chunks for a document after enforcing Space read access.
 func (s *Service) ListDocumentChunks(
 	ctx context.Context,
 	viewer Viewer,
@@ -1494,14 +1594,14 @@ func (s *Service) VerifyPreviewToken(token, docID string) error {
 		}
 		return errUnauthorized("invalid preview token")
 	}
-	if (claims.Sub != "space-doc-preview" && claims.Sub != "library-doc-preview") || claims.DocID != docID {
+	if claims.Sub != "space-doc-preview" || claims.DocID != docID {
 		return errUnauthorized("invalid preview token")
 	}
 	return nil
 }
 
 // ReadDocumentMarkdown returns converted Markdown (or a specific chunk slice) for a visible document.
-// Designed for both the Agent library_read_document tool and the UI document viewer.
+// Designed for both the Agent space_read_document tool and the UI document viewer.
 func (s *Service) ReadDocumentMarkdown(
 	ctx context.Context,
 	orgID, userID string,
@@ -1616,7 +1716,13 @@ func (s *Service) ConvertVersion(ctx context.Context, job IngestJob) (*ConvertSt
 	if s.objects == nil {
 		return nil, errors.New("object store is not configured")
 	}
-	_ = s.store.SetDocumentStatus(ctx, job.OrgID, job.SpaceID, job.DocumentID, StatusConverting, "", nil, nil, job.VersionID)
+	if err := s.store.SetDocumentStatus(ctx, job.OrgID, job.SpaceID, job.DocumentID, StatusConverting, "", nil, nil, job.VersionID); err != nil {
+		if errors.Is(err, ErrStaleVersion) {
+			s.logger.Info("skipping conversion for superseded document version", "doc_id", job.DocumentID, "version_id", job.VersionID)
+			return &ConvertStepResult{}, nil
+		}
+		return nil, err
+	}
 
 	ver, err := s.store.GetVersion(ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID)
 	if err != nil {
@@ -1648,25 +1754,33 @@ func (s *Service) ConvertVersion(ctx context.Context, job IngestJob) (*ConvertSt
 		return nil, err
 	}
 
-	mdKey := MarkdownS3Key(job.OrgID, job.SpaceID, job.DocumentID, ver.VersionNum)
+	mdKey := MarkdownS3Key(job.OrgID, job.SpaceID, job.DocumentID, ver.ID)
 	if err := s.objects.Put(ctx, mdKey, []byte(res.Markdown), "text/markdown; charset=utf-8"); err != nil {
 		s.markFailed(ctx, job, fmt.Errorf("upload markdown: %w", err))
 		return nil, err
 	}
+	uploadedKeys := []string{mdKey}
 
 	// Best-effort persist Docling text-span bounding boxes as a small sibling JSON object in S3
 	// so ConvertStepResult stays compact for durable workflow journals.
 	if len(res.TextSpans) > 0 {
 		if rawSpans, merr := json.Marshal(res.TextSpans); merr == nil {
-			spansKey := SpansS3Key(job.OrgID, job.SpaceID, job.DocumentID, ver.VersionNum)
+			spansKey := SpansS3Key(job.OrgID, job.SpaceID, job.DocumentID, ver.ID)
 			if perr := s.objects.Put(ctx, spansKey, rawSpans, "application/json"); perr != nil {
 				s.logger.Warn("failed to upload docling spans.json", "key", spansKey, "err", perr)
+			} else {
+				uploadedKeys = append(uploadedKeys, spansKey)
 			}
 		}
 	}
 
 	pageCount := res.PageCount
 	if err := s.store.SetDocumentStatus(ctx, job.OrgID, job.SpaceID, job.DocumentID, StatusEmbedding, "", &pageCount, &mdKey, job.VersionID); err != nil {
+		if errors.Is(err, ErrStaleVersion) {
+			s.purgeS3Keys(uploadedKeys)
+			s.logger.Info("discarded conversion output for superseded document version", "doc_id", job.DocumentID, "version_id", job.VersionID)
+			return &ConvertStepResult{}, nil
+		}
 		return nil, err
 	}
 
@@ -1684,12 +1798,22 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 	if s.objects == nil {
 		return nil, errors.New("object store is not configured")
 	}
-	_ = s.store.SetDocumentStatus(ctx, job.OrgID, job.SpaceID, job.DocumentID, StatusEmbedding, "", nil, nil, job.VersionID)
+	if err := s.store.SetDocumentStatus(ctx, job.OrgID, job.SpaceID, job.DocumentID, StatusEmbedding, "", nil, nil, job.VersionID); err != nil {
+		if errors.Is(err, ErrStaleVersion) {
+			s.logger.Info("skipping indexing for superseded document version", "doc_id", job.DocumentID, "version_id", job.VersionID)
+			return &IndexStepResult{}, nil
+		}
+		return nil, err
+	}
 
 	doc, err := s.store.GetDocument(ctx, job.OrgID, job.SpaceID, job.DocumentID)
 	if err != nil {
 		s.markFailed(ctx, job, err)
 		return nil, err
+	}
+	if doc.CurrentVersionID == nil || *doc.CurrentVersionID != job.VersionID {
+		s.logger.Info("skipping indexing for superseded document version", "doc_id", job.DocumentID, "version_id", job.VersionID)
+		return &IndexStepResult{}, nil
 	}
 	if markdownS3Key == "" {
 		ver, verr := s.store.GetVersion(ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID)
@@ -1703,6 +1827,9 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 			convRes, cerr := s.ConvertVersion(ctx, job)
 			if cerr != nil {
 				return nil, cerr
+			}
+			if convRes == nil || convRes.MarkdownS3Key == "" {
+				return &IndexStepResult{}, nil
 			}
 			markdownS3Key = convRes.MarkdownS3Key
 			pageCount = convRes.PageCount
@@ -1718,10 +1845,10 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 	// Best-effort load Docling text-span bounding boxes from sibling spans.json.
 	var spans []TextSpanBBox
 	spansKey := ""
-	if job.VersionNum > 0 {
-		spansKey = SpansS3Key(job.OrgID, job.SpaceID, job.DocumentID, job.VersionNum)
-	} else if strings.HasSuffix(markdownS3Key, "/converted.md") {
+	if strings.HasSuffix(markdownS3Key, "/converted.md") {
 		spansKey = strings.TrimSuffix(markdownS3Key, "/converted.md") + "/spans.json"
+	} else if job.VersionID != "" {
+		spansKey = SpansS3Key(job.OrgID, job.SpaceID, job.DocumentID, job.VersionID)
 	}
 	if spansKey != "" {
 		if rawSpans, serr := s.objects.Get(ctx, spansKey); serr == nil && len(rawSpans) > 0 {
@@ -1796,6 +1923,10 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 		ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID,
 		chunks, pageCount, embeddingModel, embeddingDims,
 	); err != nil {
+		if errors.Is(err, ErrStaleVersion) {
+			s.logger.Info("discarded chunks for superseded document version", "doc_id", job.DocumentID, "version_id", job.VersionID)
+			return &IndexStepResult{}, nil
+		}
 		s.markFailed(ctx, job, err)
 		return nil, err
 	}
@@ -1928,6 +2059,9 @@ func (s *Service) IngestVersion(ctx context.Context, job IngestJob) error {
 		if err != nil {
 			return err
 		}
+		if convRes == nil || convRes.MarkdownS3Key == "" {
+			return nil
+		}
 		mdKey = convRes.MarkdownS3Key
 		pageCount = convRes.PageCount
 	}
@@ -1938,7 +2072,7 @@ func (s *Service) IngestVersion(ctx context.Context, job IngestJob) error {
 // --- Search ---
 
 // Search runs authorized hybrid search (FTS + optional vector + RRF + optional second-stage reranking)
-// across all Libraries visible to viewer.
+// across all Spaces visible to viewer.
 func (s *Service) Search(ctx context.Context, viewer Viewer, req SearchRequest) (*SearchResponse, error) {
 	query := strings.TrimSpace(req.Query)
 	if query == "" {
@@ -2166,7 +2300,7 @@ func extractJSONObject(raw string) string {
 
 // --- Reindex & Org Settings ---
 
-// ReindexDocument triggers re-indexing for a single document inside an editable Library.
+// ReindexDocument triggers re-indexing for a single document inside an editable Space.
 func (s *Service) ReindexDocument(ctx context.Context, viewer Viewer, spaceID, docID string) error {
 	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
 		return err
@@ -2269,12 +2403,12 @@ func (s *Service) RunOrgReindex(ctx context.Context, job ReindexJob) error {
 	return s.store.UpdateReindexProgress(ctx, job.OrgID, ReindexIdle, total, completed, "")
 }
 
-// GetOrgSettings returns the organization's Library settings.
+// GetOrgSettings returns the organization's Space settings.
 func (s *Service) GetOrgSettings(ctx context.Context, viewer Viewer) (*OrgSpaceSettings, error) {
 	return s.store.GetOrgSettings(ctx, viewer.OrgID)
 }
 
-// UpdateOrgSettings updates the organization's Library settings (admin only).
+// UpdateOrgSettings updates the organization's Space settings (admin only).
 func (s *Service) UpdateOrgSettings(ctx context.Context, viewer Viewer, in UpdateOrgSettingsInput) (*OrgSpaceSettings, error) {
 	if !viewer.IsAdmin() {
 		return nil, errForbidden("admin access required")
@@ -2350,6 +2484,11 @@ func (s *Service) markFailed(ctx context.Context, job IngestJob, err error) {
 		msg = msg[:1000]
 	}
 	_ = s.store.SetDocumentStatus(ctx, job.OrgID, job.SpaceID, job.DocumentID, StatusFailed, msg, nil, nil, job.VersionID)
+}
+
+// PurgeObjectKeys best-effort deletes the specified S3 object keys asynchronously.
+func (s *Service) PurgeObjectKeys(_ context.Context, keys []string) {
+	s.purgeS3Keys(keys)
 }
 
 func (s *Service) purgeS3Keys(keys []string) {

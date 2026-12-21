@@ -88,12 +88,19 @@ func FolderBasename(folder string) string {
 
 // Store manages Member-owned Projects in PostgreSQL.
 type Store struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	purgeKeys func(ctx context.Context, keys []string)
 }
 
 // NewStore creates a projects Store.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// WithObjectPurger attaches a post-commit S3 object key purger invoked when deleting a Project
+// removes its project-owned workspace Space and associated documents/assets.
+func (s *Store) WithObjectPurger(fn func(ctx context.Context, keys []string)) {
+	s.purgeKeys = fn
 }
 
 const projectSelectColumns = `
@@ -460,8 +467,10 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 }
 
 // Delete removes a Member-owned Project, its project-owned workspace Space, and unlinks referencing chats in one transaction.
+// Any S3 objects belonging to the deleted Project Space are purged after the transaction commits.
 func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) error {
-	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	var s3Keys []string
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var spaceID *string
 		err := tx.QueryRow(ctx,
 			`DELETE FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3 RETURNING space_id::text`,
@@ -474,6 +483,17 @@ func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) err
 			return err
 		}
 		if spaceID != nil && *spaceID != "" {
+			keys, err := collectProjectSpaceS3Keys(ctx, tx, orgID, *spaceID)
+			if err != nil {
+				return err
+			}
+			s3Keys = keys
+			if _, err := tx.Exec(ctx,
+				`UPDATE space_documents SET current_version_id = NULL WHERE org_id = $1::uuid AND space_id = $2::uuid`,
+				orgID, *spaceID,
+			); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx,
 				`DELETE FROM spaces WHERE org_id = $1 AND id = $2::uuid AND kind = 'project'`,
 				orgID, *spaceID,
@@ -489,6 +509,81 @@ func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) err
 		}
 		return notifyProjectsTx(ctx, tx, orgID, userID, projectID, "deleted")
 	})
+	if err != nil {
+		return err
+	}
+	if len(s3Keys) > 0 && s.purgeKeys != nil {
+		s.purgeKeys(ctx, s3Keys)
+	}
+	return nil
+}
+
+func collectProjectSpaceS3Keys(ctx context.Context, tx pgx.Tx, orgID, spaceID string) ([]string, error) {
+	seen := make(map[string]struct{})
+	var keys []string
+	addKey := func(k string) {
+		if k == "" {
+			return
+		}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+
+	verRows, err := tx.Query(ctx,
+		`SELECT v.original_s3_key, v.markdown_s3_key
+		 FROM space_document_versions v
+		 JOIN spaces s ON s.id = v.space_id
+		 WHERE s.org_id = $1::uuid AND s.id = $2::uuid AND s.kind = 'project'`,
+		orgID, spaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for verRows.Next() {
+		var origKey, mdKey string
+		if err := verRows.Scan(&origKey, &mdKey); err != nil {
+			verRows.Close()
+			return nil, err
+		}
+		addKey(origKey)
+		addKey(mdKey)
+		if strings.HasSuffix(mdKey, "/converted.md") {
+			addKey(strings.TrimSuffix(mdKey, "/converted.md") + "/spans.json")
+		}
+	}
+	if err := verRows.Err(); err != nil {
+		verRows.Close()
+		return nil, err
+	}
+	verRows.Close()
+
+	assetRows, err := tx.Query(ctx,
+		`SELECT a.s3_key
+		 FROM space_assets a
+		 JOIN spaces s ON s.id = a.space_id
+		 WHERE s.org_id = $1::uuid AND s.id = $2::uuid AND s.kind = 'project'`,
+		orgID, spaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for assetRows.Next() {
+		var k string
+		if err := assetRows.Scan(&k); err != nil {
+			assetRows.Close()
+			return nil, err
+		}
+		addKey(k)
+	}
+	if err := assetRows.Err(); err != nil {
+		assetRows.Close()
+		return nil, err
+	}
+	assetRows.Close()
+	return keys, nil
 }
 
 // ReadProjectAgentsMD fetches AGENTS.md from the paired Machine's bound Project folder

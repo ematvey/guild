@@ -178,18 +178,76 @@ export function parseDelimitedTable(
   return { rows, truncated };
 }
 
+/**
+ * Deterministic O(N) state-machine stripper that removes HTML comments
+ * (including nested `<!-- ... -->` sequences), `<...>` tags (respecting quoted
+ * attributes), and any remaining bare `<` / `>` characters without regex
+ * multi-character sanitization.
+ */
+export function stripHtmlToPlainText(input: string, replacement = ""): string {
+  if (!input.includes("<") && !input.includes(">")) return input;
+  let out = "";
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    if (input.startsWith("<!--", i)) {
+      let depth = 1;
+      i += 4;
+      while (i < len && depth > 0) {
+        if (input.startsWith("<!--", i)) {
+          depth += 1;
+          i += 4;
+        } else if (input.startsWith("-->", i)) {
+          depth -= 1;
+          i += 3;
+        } else {
+          i += 1;
+        }
+      }
+      if (replacement) out += replacement;
+      continue;
+    }
+
+    const ch = input[i];
+    if (ch === "<") {
+      i += 1;
+      let quote: "'" | '"' | null = null;
+      while (i < len) {
+        const c = input[i];
+        if (quote !== null) {
+          if (c === quote) quote = null;
+        } else if (c === "'" || c === '"') {
+          quote = c;
+        } else if (c === ">") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      if (replacement) out += replacement;
+      continue;
+    }
+
+    if (ch === ">") {
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
 /** Strips HTML comments/tags from plain-text search snippets defensively. */
 export function stripSnippetHtml(text: string): string {
-  return text
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?\/?>/g, "")
-    .trim();
+  return stripHtmlToPlainText(text, "").trim();
 }
 
 function normalizeMatchText(s: string): string {
-  return s
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*?)?\/?>/g, " ")
+  return stripHtmlToPlainText(s, " ")
     .replace(/```[^\n]*\n?/g, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/[#*_~`>|]/g, " ")

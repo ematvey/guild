@@ -66,11 +66,11 @@ function ChunkCard({
       {/* Card Header */}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Badge variant="outline" className="shrink-0 font-mono text-2xs tabular-nums text-foreground">
+          <Badge variant="outline" className="shrink-0 font-mono text-sm tabular-nums text-foreground">
             #{chunk.chunk_index}
           </Badge>
           {chunk.heading_path && (
-            <FadeText className="max-w-full text-xs font-medium text-foreground">{chunk.heading_path}</FadeText>
+            <FadeText className="max-w-full text-sm font-medium text-foreground">{chunk.heading_path}</FadeText>
           )}
           {targetPage !== null &&
             pageLabel &&
@@ -83,13 +83,13 @@ function ChunkCard({
                     ? `Jump to ${pageLabel} and highlight excerpt on PDF`
                     : `Jump to ${pageLabel} on PDF`
                 }
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/15"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-primary/15"
               >
                 <FileText className="size-3" />
                 {pageLabel}
               </button>
             ) : (
-              <Badge variant="secondary" className="shrink-0 text-2xs">
+              <Badge variant="secondary" className="shrink-0 text-sm">
                 {pageLabel}
               </Badge>
             ))}
@@ -98,7 +98,7 @@ function ChunkCard({
               type="button"
               onClick={() => onHighlightPdfChunk(chunk)}
               title="Highlight this passage in the document"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/15"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-primary/15"
             >
               <FileText className="size-3" />
               Highlight
@@ -106,10 +106,10 @@ function ChunkCard({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
           {chunk.token_count > 0 && <span className="tabular-nums">~{chunk.token_count} tokens</span>}
           {embeddingLabel && (
-            <Badge variant="secondary" className="max-w-52 font-mono text-2xs font-normal text-muted-foreground">
+            <Badge variant="secondary" className="max-w-52 font-mono text-sm font-normal text-muted-foreground">
               <FadeText fadeWidth={12}>{embeddingLabel}</FadeText>
             </Badge>
           )}
@@ -118,7 +118,7 @@ function ChunkCard({
 
       {/* Contextual Retrieval Prefix Pill */}
       {chunk.context_prefix && chunk.context_prefix.trim() !== "" && (
-        <div className="mb-2.5 flex items-start gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground">
+        <div className="mb-2.5 flex items-start gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-sm text-muted-foreground">
           <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary/70" />
           <span className="min-w-0 break-words leading-snug">{chunk.context_prefix}</span>
         </div>
@@ -133,13 +133,13 @@ function ChunkCard({
           <button
             type="button"
             onClick={() => setParentOpen((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
             {parentOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
             <span>Parent section</span>
           </button>
           {parentOpen && (
-            <div className="mt-2 whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
+            <div className="mt-2 whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/30 p-3 text-sm leading-relaxed text-muted-foreground">
               {chunk.parent_content}
             </div>
           )}
@@ -234,7 +234,7 @@ export function ChunksInspector({
               placeholder="Filter chunks by text, heading, or page…"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              className="h-8 pl-8 pr-7 text-xs"
+              className="h-8 pl-8 pr-7 text-sm"
             />
             {filter && (
               <button
@@ -247,7 +247,7 @@ export function ChunksInspector({
               </button>
             )}
           </div>
-          <span className="text-xs tabular-nums text-muted-foreground">
+          <span className="text-sm tabular-nums text-muted-foreground">
             {filter.trim()
               ? `${filteredChunks.length} matching of ${chunks.length} loaded (${total} total)`
               : `Loaded ${chunks.length} of ${total} ${total === 1 ? "chunk" : "chunks"}`}
@@ -264,12 +264,12 @@ export function ChunksInspector({
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-destructive/40 bg-destructive/5 p-6 text-center">
             <AlertCircle className="size-5 text-destructive" />
             <p className="text-sm font-medium text-foreground">Unable to load chunks</p>
-            <p className="text-xs text-muted-foreground">{error}</p>
+            <p className="text-sm text-muted-foreground">{error}</p>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="mt-1 text-xs"
+              className="mt-1 text-sm"
               onClick={() => void loadPage(0, false)}
             >
               Retry
@@ -285,7 +285,7 @@ export function ChunksInspector({
             <p className="text-sm font-medium text-foreground">
               {isIndexing ? "Indexing document…" : "No indexed chunks yet"}
             </p>
-            <p className="text-xs text-muted-foreground">Chunks appear here once indexing completes.</p>
+            <p className="text-sm text-muted-foreground">Chunks appear here once indexing completes.</p>
           </div>
         ) : filteredChunks.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
@@ -316,7 +316,7 @@ export function ChunksInspector({
               variant="outline"
               size="sm"
               disabled={loadingMore}
-              className="gap-1.5 text-xs"
+              className="gap-1.5 text-sm"
               onClick={() => void loadPage(chunks.length, true)}
             >
               {loadingMore && <Loader2 className="size-3.5 animate-spin" />}

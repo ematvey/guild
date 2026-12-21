@@ -143,8 +143,8 @@ curl -X PUT http://localhost:8080/api/v1/access/space/$SPACE_ID \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"entries":[{"subject":"org","level":"read"}]}'
 
-# Resolve a Project's 1:1 cloud Space workspace (projects.space_id):
-curl http://localhost:8080/api/v1/projects/$PROJECT_ID/space \
+# Resolve or provision a Project's 1:1 cloud Space workspace (projects.space_id):
+curl -X POST http://localhost:8080/api/v1/projects/$PROJECT_ID/space \
   -H "authorization: Bearer $TOKEN"
 ```
 
@@ -155,10 +155,10 @@ inline `guild-asset://` images, and regular
 `agent_writable = false`; Project Spaces set `auto_search = false` globally
 (included automatically on Turns bound to that Project) and default to
 `agent_writable = true`. Hosted Agents access permitted Spaces through
-`/api/v1/internal/guild-tools` (`spaces_list`, `spaces_search`,
+`/api/v1/internal/guild-tools` (`spaces_list`, `spaces_search` scoped optionally by `space_id`, `space_ids`, or `document_ids`,
 `space_list_documents`, `space_read_document`, `space_create_document`,
 `space_update_document`), and live metadata, access, and ingestion updates push over Core NATS
-(`guild.notify.space.*`) as `space_list` and `space_event` member-socket
+(`guild.notify.guild_spaces`) as `space_list` and `space_event` member-socket
 frames.
 
 ## Skills and Registry

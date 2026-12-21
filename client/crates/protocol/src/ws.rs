@@ -351,6 +351,16 @@ pub enum WsServerMsg {
         document_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folders: Option<Vec<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        markdown: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<serde_json::Value>,
     },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek

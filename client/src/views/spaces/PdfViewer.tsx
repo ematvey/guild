@@ -254,7 +254,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
           >
             <ChevronLeft className="size-4" />
           </Button>
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
             <Input
               type="text"
               inputMode="numeric"
@@ -266,7 +266,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
               onKeyDown={(e) => {
                 if (e.key === "Enter") commitPageInput();
               }}
-              className="h-7 w-11 px-1.5 text-center text-xs tabular-nums"
+              className="h-7 w-11 px-1.5 text-center text-sm tabular-nums"
             />
             <span className="tabular-nums">/ {numPages || "—"}</span>
           </div>
@@ -282,7 +282,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
             <ChevronRight className="size-4" />
           </Button>
           {highlightedPages.length > 1 ? (
-            <div className="ml-1 inline-flex flex-wrap items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+            <div className="ml-1 inline-flex flex-wrap items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
               <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
               <span className="hidden sm:inline">Highlighted:</span>
               {highlightedPages.map((p) => (
@@ -302,7 +302,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
             </div>
           ) : highlightedPages.length === 1 ? (
             pageHighlights.length > 0 ? (
-              <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+              <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
                 <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                 Highlighted excerpt
               </span>
@@ -310,7 +310,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
               <button
                 type="button"
                 onClick={() => goToPage(highlightedPages[0])}
-                className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-2xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
               >
                 <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                 Highlight on p. {highlightedPages[0]}
@@ -335,7 +335,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
             type="button"
             onClick={resetZoom}
             title="Reset zoom to 100%"
-            className="min-w-12 rounded-md px-2 py-1 text-center text-xs tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="min-w-12 rounded-md px-2 py-1 text-center text-sm tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             {zoomPercent}%
           </button>
@@ -354,7 +354,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
             type="button"
             variant={fitWidth ? "secondary" : "ghost"}
             size="sm"
-            className="h-7 gap-1 px-2 text-xs"
+            className="h-7 gap-1 px-2 text-sm"
             onClick={() => setFitWidth((prev) => !prev)}
             title="Fit page width"
           >
@@ -378,7 +378,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
           <div className="flex max-w-md flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
             <AlertCircle className="size-5 text-destructive" />
             <p className="text-sm font-medium text-foreground">Unable to display PDF</p>
-            <p className="text-xs text-muted-foreground">{error}</p>
+            <p className="text-sm text-muted-foreground">{error}</p>
           </div>
         ) : !data ? (
           <div className="flex flex-1 items-center justify-center py-16 text-sm text-muted-foreground">

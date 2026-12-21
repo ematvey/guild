@@ -3,6 +3,7 @@
 // session sign-out via `createStore`.
 
 import type { SpaceSummary } from "@guild/wire/rest";
+import type { SpaceDocument, SpaceFolder } from "../../lib/api/spaces";
 import { createStore } from "../../lib/store";
 
 export interface SpacesState {
@@ -10,6 +11,28 @@ export interface SpacesState {
   ready: boolean;
   canCreate: boolean;
 }
+
+export type SpaceEventKind =
+  | "document_updated"
+  | "document_deleted"
+  | "folder_updated"
+  | "settings_updated"
+  | "space_deleted"
+  | "space_updated";
+
+export interface SpaceEventPayload {
+  space_id: string;
+  kind: SpaceEventKind | (string & {});
+  document_id?: string;
+  status?: string;
+  space?: SpaceSummary;
+  document?: Omit<SpaceDocument, "status"> & { status: string };
+  folders?: SpaceFolder[];
+  markdown?: string;
+  settings?: unknown;
+}
+
+type SpaceEventListener = (event: SpaceEventPayload) => void;
 
 interface SpaceEventVersions {
   global: number;
@@ -29,6 +52,7 @@ const INITIAL_VERSIONS: SpaceEventVersions = {
 
 const spacesStore = createStore<SpacesState>(INITIAL_SPACES);
 const versionsStore = createStore<SpaceEventVersions>(INITIAL_VERSIONS);
+const spaceEventListeners = new Set<SpaceEventListener>();
 
 /** Replaces the visible Spaces list (called on the `space_list` frame). */
 export function applySpaceList(spaces: SpaceSummary[], canCreate?: boolean): void {
@@ -44,13 +68,16 @@ export function setCanCreateSpaces(canCreate: boolean): void {
   spacesStore.update((prev) => (prev.canCreate === canCreate ? prev : { ...prev, canCreate }));
 }
 
-/** Records an incremental `space_event` frame so open views refresh live without polling. */
-export function applySpaceEvent(event: {
-  space_id: string;
-  kind: string;
-  document_id?: string;
-  status?: string;
-}): void {
+/** Subscribes directly to authoritative `space_event` frames without HTTP refetches. */
+export function subscribeSpaceEvents(listener: SpaceEventListener): () => void {
+  spaceEventListeners.add(listener);
+  return () => {
+    spaceEventListeners.delete(listener);
+  };
+}
+
+/** Applies an authoritative `space_event` frame directly into local stores and notifies open views. */
+export function applySpaceEvent(event: SpaceEventPayload): void {
   versionsStore.update((prev) => {
     const nextGlobal = prev.global + 1;
     if (!event.space_id) {
@@ -73,6 +100,23 @@ export function applySpaceEvent(event: {
         spaces: prev.spaces.filter((space) => space.id !== event.space_id),
       };
     });
+  } else if (event.space) {
+    const incomingSpace = event.space;
+    const isProjectSpace = (incomingSpace as SpaceSummary & { kind?: string }).kind === "project";
+    spacesStore.update((prev) => {
+      const idx = prev.spaces.findIndex((space) => space.id === incomingSpace.id);
+      if (idx >= 0) {
+        const nextSpaces = [...prev.spaces];
+        nextSpaces[idx] = { ...prev.spaces[idx], ...incomingSpace };
+        return { ...prev, spaces: nextSpaces };
+      }
+      if (isProjectSpace) return prev;
+      return { ...prev, spaces: [incomingSpace, ...prev.spaces] };
+    });
+  }
+
+  for (const listener of spaceEventListeners) {
+    listener(event);
   }
 }
 

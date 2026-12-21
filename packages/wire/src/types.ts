@@ -10,6 +10,8 @@
 import type {
   Agent,
   App,
+  SpaceDocument,
+  SpaceFolder,
   SpaceSummary,
   AgentRoutine,
   AgentRun,
@@ -231,9 +233,20 @@ export type ServerFrame =
   | {
       type: "space_event";
       space_id: string;
-      kind: "document_updated" | "document_deleted" | "folder_updated" | "settings_updated" | "space_deleted";
+      kind:
+        | "document_updated"
+        | "document_deleted"
+        | "folder_updated"
+        | "settings_updated"
+        | "space_deleted"
+        | "space_updated";
       document_id?: string;
       status?: string;
+      space?: SpaceSummary;
+      document?: SpaceDocument;
+      folders?: SpaceFolder[];
+      markdown?: string;
+      settings?: Json;
     }
   /** The member's personal OAuth and org-managed integration connections. */
   | {

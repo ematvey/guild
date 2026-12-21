@@ -4,7 +4,7 @@
 //      org-wide re-index trigger with live progress bar).
 //   2. Organization Spaces management table with Open & Delete actions.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertCircle, Bot, ExternalLink, Layers, Loader2, RefreshCw, Save, Share2, Trash2 } from "lucide-react";
 import {
@@ -43,7 +43,7 @@ import { useAdminLLMConfig } from "../org/integrations/llm-config-store";
 import { Field } from "../settings/components/field";
 import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { SpaceShareDialog } from "./SpaceShareDialog";
-import { useSpaceEventVersion } from "./spaces-store";
+import { subscribeSpaceEvents, useSpaces } from "./spaces-store";
 
 const NONE_ROUTE = "__none__";
 const BYTES_PER_MB = 1024 * 1024;
@@ -79,10 +79,11 @@ function routeValue(route: LLMModelRouteRow): string {
 
 export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: string) => void }) {
   const { providers: llmProviders, routes: llmRoutes } = useAdminLLMConfig();
-  const eventVersion = useSpaceEventVersion();
+  const { spaces: liveSpaces, ready: liveSpacesReady } = useSpaces();
 
   const [settings, setSettings] = useState<OrgSpaceSettings | null>(null);
-  const [spaces, setSpaces] = useState<SpaceSummary[] | null>(null);
+  const [seededSpaces, setSeededSpaces] = useState<SpaceSummary[] | null>(null);
+  const spaces = liveSpacesReady ? liveSpaces : seededSpaces;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -98,7 +99,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
   const [creationPolicy, setCreationPolicy] = useState<SpaceCreationPolicy>("admins");
   const [maxFileMb, setMaxFileMb] = useState("50");
   const [quotaGb, setQuotaGb] = useState("0");
-  const [formSynced, setFormSynced] = useState(false);
+  const formDirtyRef = useRef(false);
 
   const [saving, setSaving] = useState(false);
   const [reindexing, setReindexing] = useState(false);
@@ -120,7 +121,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
     setQuotaGb(
       st.storage_quota_bytes > 0 ? String(Math.round((st.storage_quota_bytes / BYTES_PER_GB) * 10) / 10) : "0",
     );
-    setFormSynced(true);
+    formDirtyRef.current = false;
   }, []);
 
   const loadAll = useCallback(
@@ -128,7 +129,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
       try {
         const [st, rows] = await Promise.all([getOrgSpaceSettings(), listOrgSpaces()]);
         setSettings(st);
-        setSpaces(rows);
+        setSeededSpaces(rows);
         if (syncForm) hydrateForm(st);
         setError(null);
       } catch (err: unknown) {
@@ -144,11 +145,18 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
     void loadAll(true);
   }, [loadAll]);
 
-  // Refresh live settings progress & org space stats when WS space_event fires.
+  // Apply authoritative settings_updated frames directly without HTTP refetches.
   useEffect(() => {
-    if (eventVersion === 0) return;
-    void loadAll(!formSynced);
-  }, [eventVersion, loadAll, formSynced]);
+    return subscribeSpaceEvents((event) => {
+      if (event.kind === "settings_updated" && event.settings && typeof event.settings === "object") {
+        const nextSettings = event.settings as OrgSpaceSettings;
+        setSettings(nextSettings);
+        if (!formDirtyRef.current) {
+          hydrateForm(nextSettings);
+        }
+      }
+    });
+  }, [hydrateForm]);
 
   const providerProtocolByName = useMemo(() => {
     const map = new Map<string, string>();
@@ -299,7 +307,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
           <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-foreground">RAG & Indexing Configuration</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
+              <p className="mt-0.5 text-sm text-muted-foreground">
                 Select model routes from the LLM Gateway for vector embeddings, reranking, contextual retrieval, vision
                 captioning, and PDF OCR behavior.
               </p>
@@ -332,7 +340,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                 >
                   <Select
                     value={embeddingRoute || NONE_ROUTE}
-                    onValueChange={(val) => setEmbeddingRoute(val === NONE_ROUTE ? "" : val)}
+                    onValueChange={(val) => {
+                      formDirtyRef.current = true;
+                      setEmbeddingRoute(val === NONE_ROUTE ? "" : val);
+                    }}
                     disabled={saving}
                   >
                     <SelectTrigger className="w-full text-sm">
@@ -355,7 +366,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                             <span className="flex items-center gap-2">
                               <span>{val}</span>
                               {tagged && (
-                                <Badge variant="secondary" className="text-3xs">
+                                <Badge variant="secondary" className="text-sm">
                                   embedding
                                 </Badge>
                               )}
@@ -377,7 +388,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                     max={4096}
                     value={embeddingDims}
                     disabled={saving}
-                    onChange={(e) => setEmbeddingDims(e.target.value)}
+                    onChange={(e) => {
+                      formDirtyRef.current = true;
+                      setEmbeddingDims(e.target.value);
+                    }}
                     className="text-sm"
                   />
                 </Field>
@@ -388,7 +402,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                 >
                   <Select
                     value={visionRoute || NONE_ROUTE}
-                    onValueChange={(val) => setVisionRoute(val === NONE_ROUTE ? "" : val)}
+                    onValueChange={(val) => {
+                      formDirtyRef.current = true;
+                      setVisionRoute(val === NONE_ROUTE ? "" : val);
+                    }}
                     disabled={saving}
                   >
                     <SelectTrigger className="w-full text-sm">
@@ -411,7 +428,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                             <span className="flex items-center gap-2">
                               <span>{val}</span>
                               {vision && (
-                                <Badge variant="secondary" className="text-3xs">
+                                <Badge variant="secondary" className="text-sm">
                                   vision
                                 </Badge>
                               )}
@@ -429,7 +446,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                 >
                   <Select
                     value={rerankRoute || NONE_ROUTE}
-                    onValueChange={(val) => setRerankRoute(val === NONE_ROUTE ? "" : val)}
+                    onValueChange={(val) => {
+                      formDirtyRef.current = true;
+                      setRerankRoute(val === NONE_ROUTE ? "" : val);
+                    }}
                     disabled={saving}
                   >
                     <SelectTrigger className="w-full text-sm">
@@ -452,7 +472,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                             <span className="flex items-center gap-2">
                               <span>{val}</span>
                               {tagged && (
-                                <Badge variant="secondary" className="text-3xs">
+                                <Badge variant="secondary" className="text-sm">
                                   rerank
                                 </Badge>
                               )}
@@ -470,7 +490,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                 >
                   <Select
                     value={contextRoute || NONE_ROUTE}
-                    onValueChange={(val) => setContextRoute(val === NONE_ROUTE ? "" : val)}
+                    onValueChange={(val) => {
+                      formDirtyRef.current = true;
+                      setContextRoute(val === NONE_ROUTE ? "" : val);
+                    }}
                     disabled={saving}
                   >
                     <SelectTrigger className="w-full text-sm">
@@ -498,7 +521,14 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                 </Field>
 
                 <Field label="PDF OCR Mode" hint="Controls optical character recognition during PDF text extraction.">
-                  <Select value={ocrMode} onValueChange={(val) => setOcrMode(normalizeOCRMode(val))} disabled={saving}>
+                  <Select
+                    value={ocrMode}
+                    onValueChange={(val) => {
+                      formDirtyRef.current = true;
+                      setOcrMode(normalizeOCRMode(val));
+                    }}
+                    disabled={saving}
+                  >
                     <SelectTrigger className="w-full text-sm">
                       <SelectValue />
                     </SelectTrigger>
@@ -524,7 +554,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                     step="0.05"
                     value={minRelevanceScore}
                     disabled={saving}
-                    onChange={(e) => setMinRelevanceScore(e.target.value)}
+                    onChange={(e) => {
+                      formDirtyRef.current = true;
+                      setMinRelevanceScore(e.target.value);
+                    }}
                     className="text-sm"
                   />
                 </Field>
@@ -535,7 +568,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                 >
                   <Select
                     value={creationPolicy}
-                    onValueChange={(val) => setCreationPolicy(val === "members" ? "members" : "admins")}
+                    onValueChange={(val) => {
+                      formDirtyRef.current = true;
+                      setCreationPolicy(val === "members" ? "members" : "admins");
+                    }}
                     disabled={saving}
                   >
                     <SelectTrigger className="w-full text-sm">
@@ -559,7 +595,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                     max={512}
                     value={maxFileMb}
                     disabled={saving}
-                    onChange={(e) => setMaxFileMb(e.target.value)}
+                    onChange={(e) => {
+                      formDirtyRef.current = true;
+                      setMaxFileMb(e.target.value);
+                    }}
                     className="text-sm"
                   />
                 </Field>
@@ -571,7 +610,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                     step="0.5"
                     value={quotaGb}
                     disabled={saving}
-                    onChange={(e) => setQuotaGb(e.target.value)}
+                    onChange={(e) => {
+                      formDirtyRef.current = true;
+                      setQuotaGb(e.target.value);
+                    }}
                     className="text-sm"
                   />
                 </Field>
@@ -582,14 +624,17 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                       type="checkbox"
                       checked={captionEmbeddedImages}
                       disabled={saving}
-                      onChange={(e) => setCaptionEmbeddedImages(e.target.checked)}
+                      onChange={(e) => {
+                        formDirtyRef.current = true;
+                        setCaptionEmbeddedImages(e.target.checked);
+                      }}
                       className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
                     />
                     <span className="min-w-0 space-y-0.5">
                       <span className="block text-sm font-medium leading-snug text-foreground">
                         Caption Embedded Figures
                       </span>
-                      <span className="block text-xs text-muted-foreground">
+                      <span className="block text-sm text-muted-foreground">
                         Describes charts &amp; diagrams inside PDFs/Office docs using Vision Model Route
                       </span>
                     </span>
@@ -600,7 +645,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
               {/* Live Re-index Progress Bar */}
               {settings && (settings.reindex_status === "running" || settings.reindex_status === "failed") && (
                 <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                     <span className="flex items-center gap-1.5 font-medium text-foreground">
                       {settings.reindex_status === "running" ? (
                         <>
@@ -626,7 +671,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                       style={{ width: `${reindexPercent}%` }}
                     />
                   </div>
-                  {settings.reindex_error && <p className="text-xs text-destructive">{settings.reindex_error}</p>}
+                  {settings.reindex_error && <p className="text-sm text-destructive">{settings.reindex_error}</p>}
                 </div>
               )}
 
@@ -645,7 +690,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-foreground">Organization Spaces</h2>
             {spaces && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-sm text-muted-foreground">
                 {spaces.length} {spaces.length === 1 ? "space" : "spaces"}
               </span>
             )}
@@ -665,7 +710,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
             <div className="overflow-x-auto rounded-xl border border-border bg-card">
               <table className="w-full border-collapse text-left">
                 <thead>
-                  <tr className="border-b border-border bg-muted/30 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <tr className="border-b border-border bg-muted/30 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                     <th className="min-w-44 px-4 py-2.5">Name</th>
                     <th className="whitespace-nowrap px-4 py-2.5">Owner</th>
                     <th className="whitespace-nowrap px-4 py-2.5">Access</th>
@@ -685,12 +730,12 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                           {space.name}
                         </FadeText>
                         {space.description && (
-                          <FadeText as="div" className="mt-0.5 text-xs text-muted-foreground">
+                          <FadeText as="div" className="mt-0.5 text-sm text-muted-foreground">
                             {space.description}
                           </FadeText>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">
+                      <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
                         {space.owner_label || "—"}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
@@ -698,36 +743,36 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={space.auto_search === false ? "outline" : "secondary"} className="text-2xs">
+                          <Badge variant={space.auto_search === false ? "outline" : "secondary"} className="text-sm">
                             {space.auto_search === false ? "On-demand" : "Auto-search"}
                           </Badge>
                           {space.agent_writable && (
-                            <Badge variant="outline" className="gap-1 text-2xs text-muted-foreground">
+                            <Badge variant="outline" className="gap-1 text-sm text-muted-foreground">
                               <Bot className="size-3" />
                               Agent write
                             </Badge>
                           )}
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums text-foreground">
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-foreground">
                         {space.document_count}
                         {space.indexing_count > 0 && (
-                          <span className="ml-1.5 text-2xs text-amber-600 dark:text-amber-400">
+                          <span className="ml-1.5 text-sm text-amber-600 dark:text-amber-400">
                             ({space.indexing_count} indexing)
                           </span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums">
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums">
                         {space.failed_count > 0 ? (
                           <span className="font-medium text-destructive">{space.failed_count}</span>
                         ) : (
                           <span className="text-muted-foreground">0</span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums text-muted-foreground">
+                      <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-muted-foreground">
                         {formatBytes(space.total_size_bytes)}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">
+                      <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
                         {relativeTime(space.updated_at)}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
@@ -736,7 +781,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-7 gap-1 px-2 text-xs"
+                            className="h-7 gap-1 px-2 text-sm"
                             onClick={() => setShareTarget(space)}
                           >
                             <Share2 className="size-3" />
@@ -747,7 +792,7 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                               type="button"
                               variant="ghost"
                               size="sm"
-                              className="h-7 gap-1 px-2 text-xs"
+                              className="h-7 gap-1 px-2 text-sm"
                               onClick={() => onOpenSpace(space.id)}
                             >
                               <ExternalLink className="size-3" />

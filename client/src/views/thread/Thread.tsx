@@ -33,7 +33,7 @@ import { SidebarSurface } from "./surfaces/sidebar-surface";
 import { SkillsPage } from "./surfaces/skills-page";
 import { ThreadSidebar } from "./surfaces/ThreadSidebar";
 import { ChatPanel, type ChatBridge } from "./ChatPanel";
-import { archivedChatsStore, chatsStore, resetChatStores } from "./chat-stores";
+import { archivedChatsStore, archivedProjectsStore, chatsStore, projectsStore, resetChatStores } from "./chat-stores";
 import { tabPaneLayout } from "./status";
 import { CHAT_ROOT, SURFACE_BASE, isOrgRoute, isPersonalSettingsRoute, type ChatRoute } from "./route";
 import { useThreadRoute } from "./hooks/use-thread-route";
@@ -250,6 +250,23 @@ function ThreadView(props: ThreadProps) {
   }, [isMobile, pushRoute]);
   const openSpaceDoc = useCallback(
     (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => {
+      const ownerProject =
+        projectsStore.get()?.find((p) => p.space_id === spaceId) ??
+        archivedProjectsStore.get()?.find((p) => p.space_id === spaceId) ??
+        null;
+      if (ownerProject) {
+        pushRoute({
+          ...CHAT_ROOT,
+          tab: "chats",
+          projectId: ownerProject.id,
+          projectWorkspace: {
+            docId,
+            ...(chunk !== undefined && chunk !== null ? { chunk } : {}),
+            ...(page !== undefined && page !== null ? { page } : {}),
+          },
+        });
+        return;
+      }
       pushRoute({
         spaces: {
           spaceId,
@@ -420,6 +437,10 @@ function ThreadView(props: ThreadProps) {
         workspace={route.projectWorkspace ?? null}
         chatId={route.chatId}
         onNavigateWorkspace={(next, opts) => pushRoute({ projectId: route.projectId, projectWorkspace: next }, opts)}
+        onNavigateProjectWorkspace={(targetProjectId, next, opts) =>
+          pushRoute({ ...CHAT_ROOT, tab: "chats", projectId: targetProjectId, projectWorkspace: next }, opts)
+        }
+        onNavigateSpace={(next, opts) => pushRoute({ spaces: next }, opts)}
         onOpenChats={openProject}
         onOpenWorkspace={openProjectWorkspace}
         onOpenChat={openChat}

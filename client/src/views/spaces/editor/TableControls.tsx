@@ -108,7 +108,7 @@ function TableActionButton({
         e.preventDefault();
         onClick();
       }}
-      className={`inline-flex h-6 items-center justify-center gap-1 rounded px-1.5 text-xs transition-colors ${
+      className={`inline-flex h-6 items-center justify-center gap-1 rounded px-1.5 text-sm transition-colors ${
         active
           ? "bg-secondary text-foreground font-medium"
           : danger
@@ -203,7 +203,7 @@ export function TableControls({ editor, containerRef, editable, disabled = false
         </TableActionButton>
         <TableActionButton label="Delete current row" danger onClick={() => editor.chain().focus().deleteRow().run()}>
           <Minus className="size-3" aria-hidden="true" />
-          <span className="text-2xs">Row</span>
+          <span className="text-sm">Row</span>
         </TableActionButton>
 
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
@@ -220,7 +220,7 @@ export function TableControls({ editor, containerRef, editable, disabled = false
           onClick={() => editor.chain().focus().deleteColumn().run()}
         >
           <Minus className="size-3" aria-hidden="true" />
-          <span className="text-2xs">Col</span>
+          <span className="text-sm">Col</span>
         </TableActionButton>
 
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
@@ -231,7 +231,7 @@ export function TableControls({ editor, containerRef, editable, disabled = false
           onClick={() => editor.chain().focus().toggleHeaderRow().run()}
         >
           <PanelTop className="size-3.5" aria-hidden="true" />
-          <span className="hidden text-2xs sm:inline">Header</span>
+          <span className="hidden text-sm sm:inline">Header</span>
         </TableActionButton>
 
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />

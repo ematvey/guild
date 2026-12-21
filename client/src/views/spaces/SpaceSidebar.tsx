@@ -272,7 +272,7 @@ export function MoveToFolderDialog({
                   <FadeText className="flex-1" fadeWidth={14}>
                     {folder.name}
                   </FadeText>
-                  {isCurrent && <span className="shrink-0 text-2xs text-muted-foreground">Current</span>}
+                  {isCurrent && <span className="shrink-0 text-sm text-muted-foreground">Current</span>}
                   {isSelected && <Check className="size-3.5 shrink-0 text-foreground" />}
                 </button>
               </div>
@@ -294,7 +294,7 @@ export function MoveToFolderDialog({
           <DialogTitle className="min-w-0 text-base font-semibold">
             <FadeText>{`Move “${target?.label ?? ""}”`}</FadeText>
           </DialogTitle>
-          <DialogDescription className="text-xs">Choose a destination folder in {spaceName}.</DialogDescription>
+          <DialogDescription className="text-sm">Choose a destination folder in {spaceName}.</DialogDescription>
         </DialogHeader>
 
         {/* Hairline filter strip */}
@@ -341,7 +341,7 @@ export function MoveToFolderDialog({
                 {`${spaceName} (root)`}
               </FadeText>
               {target?.currentParentId === null && (
-                <span className="shrink-0 text-2xs text-muted-foreground">Current</span>
+                <span className="shrink-0 text-sm text-muted-foreground">Current</span>
               )}
               {selectedParentId === null && <Check className="size-3.5 shrink-0 text-foreground" />}
             </button>
@@ -350,7 +350,7 @@ export function MoveToFolderDialog({
           {renderBranch(null)}
 
           {visibleFolderIds && visibleFolderIds.size === 0 && !rootMatches && (
-            <p className="py-8 text-center text-xs text-muted-foreground">No folders match “{query.trim()}”.</p>
+            <p className="py-8 text-center text-sm text-muted-foreground">No folders match “{query.trim()}”.</p>
           )}
         </div>
 
@@ -965,7 +965,7 @@ export function SpaceSidebar({
 
                 {!isExpanded && directCount > 0 && (
                   <span
-                    className={`shrink-0 px-1 text-xs tabular-nums text-muted-foreground/70 transition-opacity ${
+                    className={`shrink-0 px-1 text-sm tabular-nums text-muted-foreground/70 transition-opacity ${
                       space.can_edit
                         ? "md:group-hover:opacity-0 md:group-focus-within:opacity-0 md:group-has-[[data-state=open]]:opacity-0"
                         : ""
@@ -1266,7 +1266,7 @@ export function SpaceSidebar({
 
       {/* Upload Progress Banner */}
       {uploadProgress && (
-        <div className="mx-2.5 mt-2 shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs">
+        <div className="mx-2.5 mt-2 shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-sm">
           <div className="flex items-center justify-between gap-2 text-foreground">
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               <Loader2 className="size-3 shrink-0 animate-spin" />
@@ -1301,7 +1301,7 @@ export function SpaceSidebar({
         className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
       >
         <div className="mb-1 flex items-center justify-between gap-1 px-1.5">
-          <span className="text-xs font-medium text-muted-foreground/75">Pages</span>
+          <span className="text-sm font-medium text-muted-foreground/75">Pages</span>
           <div className="flex items-center gap-0.5">
             {space.can_edit && (
               <>
@@ -1366,7 +1366,7 @@ export function SpaceSidebar({
         </div>
 
         {folders.length === 0 && documents.length === 0 ? (
-          <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+          <div className="px-3 py-8 text-center text-sm text-muted-foreground">
             {isProject
               ? "Empty workspace. Drop files here or use + above to add a page."
               : "Empty space. Drop files here or use + above to add a page."}
@@ -1378,7 +1378,7 @@ export function SpaceSidebar({
         {/* In-Space Semantic/Keyword Passages */}
         {debouncedFilter.length >= 2 && (
           <div className="mt-4 border-t border-border/70 pt-3">
-            <div className="mb-1.5 flex items-center justify-between px-2 text-xs font-medium text-muted-foreground/80">
+            <div className="mb-1.5 flex items-center justify-between px-2 text-sm font-medium text-muted-foreground/80">
               <span>Content matches</span>
               {inSpaceSearching && <Loader2 className="size-3 animate-spin" />}
             </div>
@@ -1399,7 +1399,7 @@ export function SpaceSidebar({
                     }
                     className="w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
                   >
-                    <div className="flex items-center justify-between gap-1 text-xs font-medium text-foreground">
+                    <div className="flex items-center justify-between gap-1 text-sm font-medium text-foreground">
                       <FadeText className="flex-1" fadeWidth={12}>
                         {hit.title || hit.filename}
                       </FadeText>
@@ -1407,14 +1407,14 @@ export function SpaceSidebar({
                         <span className="shrink-0 tabular-nums text-muted-foreground">p. {hit.page_number}</span>
                       )}
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                    <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
                       {stripSnippetHtml(hit.snippet || hit.content)}
                     </p>
                   </button>
                 ))}
               </div>
             ) : !inSpaceSearching ? (
-              <p className="px-2 text-xs text-muted-foreground">No content matches.</p>
+              <p className="px-2 text-sm text-muted-foreground">No content matches.</p>
             ) : null}
           </div>
         )}

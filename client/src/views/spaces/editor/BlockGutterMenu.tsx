@@ -425,7 +425,7 @@ export function BlockGutterMenu({
           style={{ top: menuCoords.top, left: menuCoords.left, width: 264 }}
           className="fixed z-50 max-h-[22rem] overflow-y-auto rounded-lg border border-border bg-card p-1 text-foreground shadow-xl"
         >
-          <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">Media &amp; data</div>
+          <div className="px-2 py-1 text-sm font-medium text-muted-foreground">Media &amp; data</div>
           {mediaItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -447,7 +447,7 @@ export function BlockGutterMenu({
                   <FadeText fadeWidth={12} className="text-sm font-medium">
                     {item.label}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>
@@ -456,7 +456,7 @@ export function BlockGutterMenu({
           })}
 
           <div className="my-1 border-t border-border/60" />
-          <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">Basic blocks</div>
+          <div className="px-2 py-1 text-sm font-medium text-muted-foreground">Basic blocks</div>
           {basicItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -478,7 +478,7 @@ export function BlockGutterMenu({
                   <FadeText fadeWidth={12} className="text-sm font-medium">
                     {item.label}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>

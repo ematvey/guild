@@ -41,7 +41,16 @@ export interface MentionableSpace {
   name: string;
   description?: string;
   kind: "space" | "project";
+  projectId?: string;
   documentCount?: number;
+}
+
+/** An explicitly picked `@` mention from the picker, preserving exact resource ID across duplicate names. */
+export interface PickedSpaceMention {
+  spaceId: string;
+  name: string;
+  kind: "space" | "project";
+  projectId?: string;
 }
 
 /** One matched `@Name` span inside the composer prompt text. */
@@ -66,12 +75,51 @@ export function detectSpaceMention(text: string, caret: number): MentionSpan | n
 /**
  * Finds all non-overlapping `@Name` spans in `text` matching known Spaces or
  * Projects, matching longest names first on word/punctuation boundaries.
+ * Explicitly picked mentions are matched first in order by case-insensitive
+ * name so resources sharing a display name resolve to their exact picked ID.
  */
-export function findInlineSpaceMentions(text: string, items: readonly MentionableSpace[]): InlineSpaceMentionMatch[] {
-  if (!text || items.length === 0 || !text.includes("@")) return [];
-  const sorted = [...items].filter((item) => item.name.trim().length > 0).sort((a, b) => b.name.length - a.name.length);
-  if (sorted.length === 0) return [];
+export function findInlineSpaceMentions(
+  text: string,
+  items: readonly MentionableSpace[],
+  pickedMentions: readonly PickedSpaceMention[] = [],
+): InlineSpaceMentionMatch[] {
+  if (!text || (items.length === 0 && pickedMentions.length === 0) || !text.includes("@")) return [];
 
+  const byId = new Map<string, MentionableSpace>();
+  for (const item of items) {
+    byId.set(item.id, item);
+  }
+
+  const candidateNames = new Map<string, { name: string; fallback: MentionableSpace }>();
+  for (const item of items) {
+    const trimmed = item.name.trim();
+    if (!trimmed) continue;
+    const key = item.name.toLowerCase();
+    if (!candidateNames.has(key)) {
+      candidateNames.set(key, { name: item.name, fallback: item });
+    }
+  }
+  for (const picked of pickedMentions) {
+    const trimmed = picked.name.trim();
+    if (!trimmed) continue;
+    const key = picked.name.toLowerCase();
+    if (!candidateNames.has(key)) {
+      candidateNames.set(key, {
+        name: picked.name,
+        fallback: byId.get(picked.spaceId) ?? {
+          id: picked.spaceId,
+          name: picked.name,
+          kind: picked.kind,
+          ...(picked.projectId ? { projectId: picked.projectId } : {}),
+        },
+      });
+    }
+  }
+
+  const sortedNames = [...candidateNames.values()].sort((a, b) => b.name.length - a.name.length);
+  if (sortedNames.length === 0) return [];
+
+  const remainingPicked = [...pickedMentions];
   const matches: InlineSpaceMentionMatch[] = [];
   let pos = 0;
   while (pos < text.length) {
@@ -81,18 +129,30 @@ export function findInlineSpaceMentions(text: string, items: readonly Mentionabl
       pos = at + 1;
       continue;
     }
-    let matched: MentionableSpace | null = null;
-    for (const item of sorted) {
-      const end = at + 1 + item.name.length;
+    let matchedCandidate: { name: string; fallback: MentionableSpace } | null = null;
+    for (const candidate of sortedNames) {
+      const end = at + 1 + candidate.name.length;
       if (end > text.length) continue;
-      if (text.slice(at + 1, end).toLowerCase() !== item.name.toLowerCase()) continue;
+      if (text.slice(at + 1, end).toLowerCase() !== candidate.name.toLowerCase()) continue;
       if (end < text.length && !/[\s.,;:!?)\]}"']/.test(text[end]!)) continue;
-      matched = item;
+      matchedCandidate = candidate;
       break;
     }
-    if (matched) {
-      const end = at + 1 + matched.name.length;
-      matches.push({ start: at, end, item: matched });
+    if (matchedCandidate) {
+      const end = at + 1 + matchedCandidate.name.length;
+      const key = matchedCandidate.name.toLowerCase();
+      const pickIdx = remainingPicked.findIndex((p) => p.name.toLowerCase() === key);
+      let resolved = matchedCandidate.fallback;
+      if (pickIdx >= 0) {
+        const picked = remainingPicked.splice(pickIdx, 1)[0]!;
+        resolved = byId.get(picked.spaceId) ?? {
+          id: picked.spaceId,
+          name: picked.name,
+          kind: picked.kind,
+          ...(picked.projectId ? { projectId: picked.projectId } : {}),
+        };
+      }
+      matches.push({ start: at, end, item: resolved });
       pos = end;
     } else {
       pos = at + 1;
@@ -102,8 +162,12 @@ export function findInlineSpaceMentions(text: string, items: readonly Mentionabl
 }
 
 /** Derives deduplicated `SpaceRef[]` directly from inline `@Name` tokens in `text`. */
-export function extractSpaceRefsFromPrompt(text: string, items: readonly MentionableSpace[]): SpaceRef[] {
-  const matches = findInlineSpaceMentions(text, items);
+export function extractSpaceRefsFromPrompt(
+  text: string,
+  items: readonly MentionableSpace[],
+  pickedMentions: readonly PickedSpaceMention[] = [],
+): SpaceRef[] {
+  const matches = findInlineSpaceMentions(text, items, pickedMentions);
   if (matches.length === 0) return [];
   const seen = new Set<string>();
   const refs: SpaceRef[] = [];
@@ -174,9 +238,33 @@ export function useComposer({
       .finally(onSignOut);
   }, [onSignOut, draftStorage, fileStore, outgoingScope]);
 
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPromptState] = useState("");
   const promptRef = useRef(prompt);
   promptRef.current = prompt;
+
+  const [pickedMentions, setPickedMentionsState] = useState<PickedSpaceMention[]>([]);
+  const pickedMentionsRef = useRef<PickedSpaceMention[]>(pickedMentions);
+  pickedMentionsRef.current = pickedMentions;
+
+  const updatePickedMentions = useCallback(
+    (next: PickedSpaceMention[] | ((prev: PickedSpaceMention[]) => PickedSpaceMention[])) => {
+      const resolved = typeof next === "function" ? next(pickedMentionsRef.current) : next;
+      pickedMentionsRef.current = resolved;
+      setPickedMentionsState(resolved);
+    },
+    [],
+  );
+
+  const setPrompt = useCallback((next: string | ((prev: string) => string)) => {
+    setPromptState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (!resolved.includes("@") && pickedMentionsRef.current.length > 0) {
+        pickedMentionsRef.current = [];
+        setPickedMentionsState([]);
+      }
+      return resolved;
+    });
+  }, []);
 
   const [restoredOutgoing] = useState(() => restoreCommands(localStorage, outgoingScope));
   const outgoingRef = useRef(restoredOutgoing);
@@ -282,6 +370,7 @@ export function useComposer({
         name: p.name,
         description: p.folder || "Project workspace",
         kind: "project",
+        projectId: p.id,
       });
     }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
@@ -290,13 +379,50 @@ export function useComposer({
   mentionableSpacesRef.current = mentionableSpaces;
 
   const inlineSpaceMatches = useMemo(
-    () => findInlineSpaceMentions(prompt, mentionableSpaces),
-    [prompt, mentionableSpaces],
+    () => findInlineSpaceMentions(prompt, mentionableSpaces, pickedMentions),
+    [prompt, mentionableSpaces, pickedMentions],
   );
-  const spaceRefs = useMemo(() => extractSpaceRefsFromPrompt(prompt, mentionableSpaces), [prompt, mentionableSpaces]);
+  const spaceRefs = useMemo(
+    () => extractSpaceRefsFromPrompt(prompt, mentionableSpaces, pickedMentions),
+    [prompt, mentionableSpaces, pickedMentions],
+  );
   const getSpaceRefs = useCallback(
-    () => extractSpaceRefsFromPrompt(promptRef.current, mentionableSpacesRef.current),
+    () => extractSpaceRefsFromPrompt(promptRef.current, mentionableSpacesRef.current, pickedMentionsRef.current),
     [],
+  );
+
+  const insertPickedMentionAt = useCallback(
+    (beforeText: string, item: Pick<MentionableSpace, "id" | "name" | "kind" | "projectId">) => {
+      const nameLower = item.name.toLowerCase();
+      const priorMatches = findInlineSpaceMentions(
+        beforeText,
+        mentionableSpacesRef.current,
+        pickedMentionsRef.current,
+      ).filter((m) => m.item.name.toLowerCase() === nameLower);
+      const entry: PickedSpaceMention = {
+        spaceId: item.id,
+        name: item.name,
+        kind: item.kind,
+        ...(item.projectId ? { projectId: item.projectId } : {}),
+      };
+      updatePickedMentions((prev) => {
+        const next = [...prev];
+        let seenSameName = 0;
+        let insertIdx = next.length;
+        for (let i = 0; i < next.length; i += 1) {
+          if (next[i]!.name.toLowerCase() === nameLower) {
+            if (seenSameName === priorMatches.length) {
+              insertIdx = i;
+              break;
+            }
+            seenSameName += 1;
+          }
+        }
+        next.splice(insertIdx, 0, entry);
+        return next;
+      });
+    },
+    [updatePickedMentions],
   );
 
   const [spaceMentionDismissed, setSpaceMentionDismissed] = useState(false);
@@ -321,7 +447,7 @@ export function useComposer({
   }, [spaceMention?.start]);
 
   const acceptSpaceMention = useCallback(
-    (item: Pick<MentionableSpace, "id" | "name">) => {
+    (item: Pick<MentionableSpace, "id" | "name" | "kind" | "projectId">) => {
       const span = detectSpaceMention(promptRef.current, caret);
       if (span) {
         const before = promptRef.current.slice(0, span.start);
@@ -330,6 +456,7 @@ export function useComposer({
         const trailing = after.startsWith(" ") ? "" : " ";
         const nextText = `${before}${token}${trailing}${after}`;
         const nextCaret = before.length + token.length + 1;
+        insertPickedMentionAt(before, item);
         promptRef.current = nextText;
         setPrompt(nextText);
         setCaret(nextCaret);
@@ -341,13 +468,13 @@ export function useComposer({
       }
       setSpaceMentionIndex(0);
     },
-    [caret],
+    [caret, insertPickedMentionAt, setPrompt],
   );
 
   const toggleSpaceMentionInline = useCallback(
     (item: MentionableSpace) => {
       const current = promptRef.current;
-      const matches = findInlineSpaceMentions(current, mentionableSpacesRef.current).filter(
+      const matches = findInlineSpaceMentions(current, mentionableSpacesRef.current, pickedMentionsRef.current).filter(
         (m) => m.item.id === item.id,
       );
       if (matches.length > 0) {
@@ -366,6 +493,7 @@ export function useComposer({
             nextText = before + after;
           }
         }
+        updatePickedMentions((prev) => prev.filter((p) => p.spaceId !== item.id));
         const nextCaret = Math.min(caret, nextText.length);
         promptRef.current = nextText;
         setPrompt(nextText);
@@ -385,6 +513,7 @@ export function useComposer({
       const trailing = after.startsWith(" ") ? "" : " ";
       const nextText = `${before}${leading}${token}${trailing}${after}`;
       const nextCaret = before.length + leading.length + token.length + 1;
+      insertPickedMentionAt(before, item);
       promptRef.current = nextText;
       setPrompt(nextText);
       setCaret(nextCaret);
@@ -394,7 +523,7 @@ export function useComposer({
         autoGrow();
       });
     },
-    [caret],
+    [caret, insertPickedMentionAt, setPrompt, updatePickedMentions],
   );
 
   // Composer attachments: strip of previews above the input — image
@@ -456,6 +585,7 @@ export function useComposer({
    *  Runs from the chatId effect, which owns navigation. */
   const restoreForChat = (cid: string | null) => {
     const restored = readDraft(draftStorage, cid);
+    updatePickedMentions([]);
     promptRef.current = restored;
     pendingChatRef.current = cid;
     pendingRef.current = pendingDraftsRef.current.get(cid) ?? [];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { classifyDocument, isDelimitedFile, isReadmeDocument } from "./file-helpers";
-import { parseMarkdownSheets } from "./SheetTableViewer";
+import { extractFirstMarkdownTable, parseMarkdownSheets } from "./SheetTableViewer";
 
 describe("parseMarkdownSheets", () => {
   it("parses multi-sheet xlsx markdown with page comments and ## headings", () => {
@@ -63,6 +63,27 @@ describe("parseMarkdownSheets", () => {
       ["Team", "Count"],
       ["Eng", "12"],
     ]);
+    expect(sheets[0].truncated).toBe(false);
+    expect(sheets[1].truncated).toBe(false);
+  });
+
+  it("reports truncated: true when a markdown table exceeds 500 data rows", () => {
+    const lines = ["## BigSheet", "", "| Row | Value |", "| --- | --- |"];
+    for (let i = 1; i <= 505; i++) {
+      lines.push(`| ${i} | val-${i} |`);
+    }
+    const md = lines.join("\n");
+
+    const extracted = extractFirstMarkdownTable(md);
+    expect(extracted).not.toBeNull();
+    expect(extracted!.headers).toEqual(["Row", "Value"]);
+    expect(extracted!.rows).toHaveLength(500);
+    expect(extracted!.truncated).toBe(true);
+
+    const sheets = parseMarkdownSheets(md);
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0].truncated).toBe(true);
+    expect(sheets[0].rows).toHaveLength(501); // header + 500 data rows
   });
 });
 

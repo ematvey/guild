@@ -64,7 +64,7 @@ export function VersionHistoryDrawer({
             <History className="size-4 text-muted-foreground" />
             Version history
           </SheetTitle>
-          <SheetDescription className="mt-0.5 min-w-0 text-xs">
+          <SheetDescription className="mt-0.5 min-w-0 text-sm">
             <FadeText>{`${docTitle} · ${count(versions.length, "version")}`}</FadeText>
           </SheetDescription>
         </div>
@@ -97,18 +97,18 @@ export function VersionHistoryDrawer({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-sm font-semibold text-foreground">v{ver.version_num}</span>
                             {isCurrent && (
-                              <Badge variant="secondary" className="text-3xs">
+                              <Badge variant="secondary" className="text-sm">
                                 Latest
                               </Badge>
                             )}
                             {isViewing && !isCurrent && (
-                              <Badge variant="outline" className="text-3xs text-amber-700 dark:text-amber-300">
+                              <Badge variant="outline" className="text-sm text-amber-700 dark:text-amber-300">
                                 Previewing
                               </Badge>
                             )}
                           </div>
-                          {ver.note && <p className="break-words text-xs font-medium text-foreground">{ver.note}</p>}
-                          <p className="text-2xs text-muted-foreground">
+                          {ver.note && <p className="break-words text-sm font-medium text-foreground">{ver.note}</p>}
+                          <p className="text-sm text-muted-foreground">
                             {relativeTime(ver.created_at)}
                             {ver.created_by_name ? ` · ${ver.created_by_name}` : ""} · {formatBytes(ver.size_bytes)}
                           </p>
@@ -120,7 +120,7 @@ export function VersionHistoryDrawer({
                           type="button"
                           variant={isViewing ? "secondary" : "outline"}
                           size="sm"
-                          className="h-7 gap-1 px-2.5 text-xs"
+                          className="h-7 gap-1 px-2.5 text-sm"
                           onClick={() => {
                             onPreviewVersion(ver, isCurrent);
                             onOpenChange(false);
@@ -135,7 +135,7 @@ export function VersionHistoryDrawer({
                             variant="outline"
                             size="sm"
                             disabled={restoringId === ver.id}
-                            className="h-7 gap-1 px-2.5 text-xs"
+                            className="h-7 gap-1 px-2.5 text-sm"
                             onClick={() => onRestoreVersion(ver)}
                           >
                             {restoringId === ver.id ? (
@@ -167,6 +167,8 @@ export interface RagDetailsDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: RagDrawerTab;
+  tab?: RagDrawerTab;
+  onTabChange?: (tab: RagDrawerTab) => void;
   spaceId: string;
   detail: DocumentDetail;
   isMarkdown: boolean;
@@ -183,6 +185,8 @@ export function RagDetailsDrawer({
   open,
   onOpenChange,
   initialTab = "chunks",
+  tab: controlledTab,
+  onTabChange,
   spaceId,
   detail,
   isMarkdown,
@@ -194,15 +198,22 @@ export function RagDetailsDrawer({
   onHighlightPdfChunk,
   onOpenBacklink,
 }: RagDetailsDrawerProps) {
-  const [tab, setTab] = useState<RagDrawerTab>(initialTab);
+  const [uncontrolledTab, setUncontrolledTab] = useState<RagDrawerTab>(initialTab);
+  const rawTab = controlledTab ?? uncontrolledTab;
+  const tab: RagDrawerTab = rawTab === "extracted" && isMarkdown ? "chunks" : rawTab;
+  const selectTab = (next: RagDrawerTab) => {
+    const normalized: RagDrawerTab = next === "extracted" && isMarkdown ? "chunks" : next;
+    setUncontrolledTab(normalized);
+    onTabChange?.(normalized);
+  };
   const [copiedSha, setCopiedSha] = useState(false);
   const [liveChunkTotal, setLiveChunkTotal] = useState<number | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setTab(initialTab === "extracted" && isMarkdown ? "chunks" : initialTab);
+    if (open && controlledTab === undefined) {
+      setUncontrolledTab(initialTab === "extracted" && isMarkdown ? "chunks" : initialTab);
     }
-  }, [open, initialTab, isMarkdown]);
+  }, [open, initialTab, isMarkdown, controlledTab]);
 
   const doc = detail.document;
   const backlinks = detail.backlinks ?? [];
@@ -230,7 +241,7 @@ export function RagDetailsDrawer({
             <SheetTitle className="min-w-0 text-base font-semibold">
               <FadeText>RAG &amp; Details</FadeText>
             </SheetTitle>
-            <SheetDescription className="mt-0.5 min-w-0 text-xs">
+            <SheetDescription className="mt-0.5 min-w-0 text-sm">
               <FadeText>
                 {doc.title} · {statusLabel(doc.status)}
                 {displayedChunkCount > 0 ? ` · ${count(displayedChunkCount, "chunk")}` : ""}
@@ -242,8 +253,8 @@ export function RagDetailsDrawer({
           <div className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border bg-muted/30 p-0.5">
             <button
               type="button"
-              onClick={() => setTab("chunks")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              onClick={() => selectTab("chunks")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors ${
                 tab === "chunks"
                   ? "bg-background text-foreground shadow-2xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -255,8 +266,8 @@ export function RagDetailsDrawer({
             {!isMarkdown && (
               <button
                 type="button"
-                onClick={() => setTab("extracted")}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                onClick={() => selectTab("extracted")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors ${
                   tab === "extracted"
                     ? "bg-background text-foreground shadow-2xs"
                     : "text-muted-foreground hover:text-foreground"
@@ -268,8 +279,8 @@ export function RagDetailsDrawer({
             )}
             <button
               type="button"
-              onClick={() => setTab("info")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+              onClick={() => selectTab("info")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-sm font-medium transition-colors ${
                 tab === "info"
                   ? "bg-background text-foreground shadow-2xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -278,7 +289,7 @@ export function RagDetailsDrawer({
               <Info className="size-3.5" />
               Backlinks &amp; Info
               {backlinks.length > 0 && (
-                <span className="rounded-full bg-muted px-1.5 py-0.2 text-3xs tabular-nums text-foreground">
+                <span className="rounded-full bg-muted px-1.5 py-0.2 text-sm tabular-nums text-foreground">
                   {backlinks.length}
                 </span>
               )}
@@ -323,13 +334,13 @@ export function RagDetailsDrawer({
             {/* Backlinks */}
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                   <Link2 className="size-3.5" />
                   Backlinks ({backlinks.length})
                 </h3>
               </div>
               {backlinks.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-xs text-muted-foreground">
+                <p className="rounded-xl border border-dashed border-border px-4 py-5 text-center text-sm text-muted-foreground">
                   No other pages link here yet. Type <code className="rounded bg-muted px-1 py-0.5 font-mono">[[</code>{" "}
                   in any Markdown page to link to this document.
                 </p>
@@ -351,7 +362,7 @@ export function RagDetailsDrawer({
                           {bl.title || bl.filename}
                         </FadeText>
                       </span>
-                      <span className="shrink-0 text-2xs text-muted-foreground">{relativeTime(bl.updated_at)}</span>
+                      <span className="shrink-0 text-sm text-muted-foreground">{relativeTime(bl.updated_at)}</span>
                     </button>
                   ))}
                 </div>
@@ -361,7 +372,7 @@ export function RagDetailsDrawer({
             {/* Indexing & File Metadata */}
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Document info</h3>
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Document info</h3>
                 {detail.can_edit && (
                   <Button
                     type="button"
@@ -369,7 +380,7 @@ export function RagDetailsDrawer({
                     size="sm"
                     disabled={retrying || isIndexingStatus(doc.status)}
                     onClick={onRetryIndex}
-                    className="h-7 gap-1.5 px-2.5 text-xs"
+                    className="h-7 gap-1.5 px-2.5 text-sm"
                   >
                     {retrying || isIndexingStatus(doc.status) ? (
                       <Loader2 className="size-3 animate-spin" />
@@ -382,12 +393,12 @@ export function RagDetailsDrawer({
               </div>
 
               {doc.status === "failed" && doc.status_message && (
-                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive">
                   {doc.status_message}
                 </div>
               )}
 
-              <dl className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-background text-xs">
+              <dl className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-background text-sm">
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Filename</dt>
                   <FadeText as="dd" className="font-mono text-foreground">
@@ -428,7 +439,7 @@ export function RagDetailsDrawer({
                   <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                     <dt className="text-muted-foreground">SHA-256</dt>
                     <dd className="flex min-w-0 items-center gap-1.5">
-                      <FadeText className="font-mono text-2xs text-foreground">{doc.sha256.slice(0, 16)}</FadeText>
+                      <FadeText className="font-mono text-sm text-foreground">{doc.sha256.slice(0, 16)}</FadeText>
                       <button
                         type="button"
                         onClick={copySha}

@@ -909,5 +909,110 @@
     "kind": "document_updated",
     "document_id": "018f0b7c-0000-7000-8000-000000000102",
     "status": "ready"
+  },
+  {
+    "type": "space_event",
+    "space_id": "018f0b7c-0000-7000-8000-000000000101",
+    "kind": "document_updated",
+    "document_id": "018f0b7c-0000-7000-8000-000000000102",
+    "status": "ready",
+    "space": {
+      "id": "018f0b7c-0000-7000-8000-000000000101",
+      "org_id": "018f0b7c-0000-7000-8000-000000000001",
+      "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+      "owner_label": "Alice",
+      "name": "Engineering Docs",
+      "description": "Architecture notes and runbooks",
+      "kind": "standalone",
+      "visibility": "org",
+      "access_level": "owner",
+      "can_edit": true,
+      "can_delete": true,
+      "can_manage": true,
+      "auto_search": true,
+      "agent_writable": false,
+      "access_summary": "Everyone in org",
+      "document_count": 4,
+      "indexing_count": 0,
+      "failed_count": 0,
+      "total_size_bytes": 245760,
+      "created_at": "2026-01-01T00:00:00.000Z",
+      "updated_at": "2026-01-02T12:30:00.000Z"
+    },
+    "document": {
+      "id": "018f0b7c-0000-7000-8000-000000000102",
+      "org_id": "018f0b7c-0000-7000-8000-000000000001",
+      "space_id": "018f0b7c-0000-7000-8000-000000000101",
+      "folder_id": "018f0b7c-0000-7000-8000-000000000103",
+      "title": "Runbook",
+      "filename": "runbook.md",
+      "content_type": "text/markdown",
+      "file_ext": ".md",
+      "is_markdown": true,
+      "current_version_id": "018f0b7c-0000-7000-8000-000000000104",
+      "current_version_num": 2,
+      "size_bytes": 1024,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "status": "ready",
+      "status_message": "",
+      "chunk_count": 3,
+      "page_count": 1,
+      "embedding_model": "text-embedding-3-small",
+      "embedding_dims": 1536,
+      "sort_order": 0,
+      "created_by": "018f0b7c-0000-7000-8000-000000000002",
+      "created_by_name": "Alice",
+      "updated_by": "018f0b7c-0000-7000-8000-000000000002",
+      "updated_by_name": "Alice",
+      "created_at": "2026-01-01T00:00:00.000Z",
+      "updated_at": "2026-01-02T12:30:00.000Z"
+    },
+    "folders": [
+      {
+        "id": "018f0b7c-0000-7000-8000-000000000103",
+        "org_id": "018f0b7c-0000-7000-8000-000000000001",
+        "space_id": "018f0b7c-0000-7000-8000-000000000101",
+        "parent_id": null,
+        "name": "Operations",
+        "sort_order": 0,
+        "created_by": "018f0b7c-0000-7000-8000-000000000002",
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-02T12:30:00.000Z"
+      }
+    ],
+    "markdown": "# Runbook\n\nVerify service health before rollout."
+  },
+  {
+    "type": "space_event",
+    "space_id": "",
+    "kind": "settings_updated",
+    "settings": {
+      "creation_policy": "members",
+      "reindex_status": "idle"
+    }
+  },
+  {
+    "type": "space_event",
+    "space_id": "018f0b7c-0000-7000-8000-000000000105",
+    "kind": "space_updated",
+    "space": {
+      "id": "018f0b7c-0000-7000-8000-000000000105",
+      "org_id": "018f0b7c-0000-7000-8000-000000000001",
+      "owner_user_id": "018f0b7c-0000-7000-8000-000000000002",
+      "owner_label": "Alice",
+      "name": "Project Workspace",
+      "description": "",
+      "kind": "project",
+      "visibility": "private",
+      "access_level": "owner",
+      "can_edit": true,
+      "can_delete": true,
+      "document_count": 1,
+      "indexing_count": 0,
+      "failed_count": 0,
+      "total_size_bytes": 512,
+      "created_at": "2026-01-01T00:00:00.000Z",
+      "updated_at": "2026-01-02T12:30:00.000Z"
+    }
   }
 ]

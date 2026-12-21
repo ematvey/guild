@@ -191,7 +191,7 @@ export function ProgressiveMarkdown({ content, className, highlightText }: Progr
 
       {truncated && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 px-4 py-3">
-          <span className="text-xs font-medium text-muted-foreground tabular-nums">
+          <span className="text-sm font-medium text-muted-foreground tabular-nums">
             Showing {percent}% of extracted text
           </span>
           <div className="flex flex-wrap items-center gap-2">
@@ -199,7 +199,7 @@ export function ProgressiveMarkdown({ content, className, highlightText }: Progr
               type="button"
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5 text-xs"
+              className="h-8 gap-1.5 text-sm"
               onClick={() => setVisibleSlices((prev) => Math.min(slices.length, prev + 2))}
             >
               <ChevronDown className="size-3.5" />
@@ -209,7 +209,7 @@ export function ProgressiveMarkdown({ content, className, highlightText }: Progr
               type="button"
               variant="ghost"
               size="sm"
-              className="h-8 text-xs"
+              className="h-8 text-sm"
               onClick={() => setVisibleSlices(slices.length)}
             >
               Show all

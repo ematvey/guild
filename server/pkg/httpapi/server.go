@@ -486,6 +486,7 @@ func NewApp(
 			WithTextCompleter(spacesGWAdapter)
 	}
 	spacesHandler := spaces.NewHandler(spacesSvc, authHandler.RequireUser, authHandler.RequireAdmin)
+	projectsStore.WithObjectPurger(spacesSvc.PurgeObjectKeys)
 
 	// 9. Skills (CRUD, S3 bundles, PG skill_read_events read_stats, skills.sync_v1 fan-out to paired Machines).
 	skillsStore := skills.NewStore(pool)
@@ -807,6 +808,35 @@ func NewApp(
 		gwClient,
 	)
 	providers.ServerVersion = build.Version
+	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
+		if spacesSvc == nil {
+			return false, nil
+		}
+		isAdmin := false
+		if authStore != nil {
+			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+				isAdmin = u.Role == "admin"
+			}
+		}
+		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
+	}
+	providers.SpaceEventSnapshot = func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (json.RawMessage, json.RawMessage, json.RawMessage, json.RawMessage, string, error) {
+		if spacesSvc == nil {
+			return nil, nil, nil, nil, "", nil
+		}
+		viewer := spaces.Viewer{
+			OrgID:  orgID,
+			UserID: userID,
+			Role:   "member",
+		}
+		if authStore != nil {
+			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+				viewer.Email = u.Email
+				viewer.Role = u.Role
+			}
+		}
+		return spacesSvc.BuildSpaceEventSnapshot(ctx, viewer, spaceID, documentID, kind)
+	}
 	if adapter != nil {
 		providers.LiveBuffers = liveHub.LiveBuffers
 		providers.LiveBuffersCtx = liveHub.LiveBuffersOrFetch

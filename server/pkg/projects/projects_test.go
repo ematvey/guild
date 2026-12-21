@@ -476,6 +476,19 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 		t.Fatalf("unexpected attached project: %+v", attached)
 	}
 
+	// GET /api/v1/projects/{id}/space and POST /api/v1/projects/{id}/space are both registered and idempotent.
+	rec = doReq(mux, alice, http.MethodGet, "/api/v1/projects/"+cloud1.ID+"/space", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET ensure existing space: %d %s", rec.Code, rec.Body.String())
+	}
+	var getSpaceResp struct {
+		SpaceID string `json:"space_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &getSpaceResp)
+	if getSpaceResp.SpaceID != *cloud1.SpaceID {
+		t.Fatalf("GET /space returned %q want %q", getSpaceResp.SpaceID, *cloud1.SpaceID)
+	}
+
 	// POST /api/v1/projects/{id}/space is idempotent when space_id already exists.
 	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+cloud1.ID+"/space", nil)
 	if rec.Code != http.StatusOK {
@@ -567,5 +580,77 @@ func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
 	}
 	if remainingFolders != 0 {
 		t.Fatalf("expected project space folders to cascade delete, found %d", remainingFolders)
+	}
+}
+
+func TestProjectDeletePurgesSpaceS3Objects(t *testing.T) {
+	pool, store, _, _, orgID, aliceID, _, _ := setupProjectFixture(t)
+	ctx := context.Background()
+
+	var purged []string
+	store.WithObjectPurger(func(_ context.Context, keys []string) {
+		purged = append(purged, keys...)
+	})
+
+	proj, err := store.Create(ctx, orgID, aliceID, "Purge Me", "", "")
+	if err != nil {
+		t.Fatalf("Create project: %v", err)
+	}
+	if proj.SpaceID == nil || *proj.SpaceID == "" {
+		t.Fatalf("expected auto-created space_id")
+	}
+	spaceID := *proj.SpaceID
+
+	docID := crypto.UUIDv7()
+	verID := crypto.UUIDv7()
+	assetID := crypto.UUIDv7()
+	origKey := "spaces/" + orgID + "/" + spaceID + "/" + docID + "/" + verID + "/spec.pdf"
+	mdKey := "spaces/" + orgID + "/" + spaceID + "/" + docID + "/" + verID + "/converted.md"
+	spansKey := "spaces/" + orgID + "/" + spaceID + "/" + docID + "/" + verID + "/spans.json"
+	assetKey := "spaces/" + orgID + "/" + spaceID + "/assets/" + assetID + "/diagram.png"
+
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_documents (id, org_id, space_id, title, filename, content_type, file_ext, current_version_num, status)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Spec', 'spec.pdf', 'application/pdf', 'pdf', 1, 'ready')`,
+		docID, orgID, spaceID,
+	); err != nil {
+		t.Fatalf("insert space_document: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_document_versions (id, org_id, space_id, document_id, version_num, filename, content_type, size_bytes, sha256, original_s3_key, markdown_s3_key)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 1, 'spec.pdf', 'application/pdf', 128, 'abc', $5, $6)`,
+		verID, orgID, spaceID, docID, origKey, mdKey,
+	); err != nil {
+		t.Fatalf("insert space_document_version: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE space_documents SET current_version_id = $1::uuid WHERE id = $2::uuid`,
+		verID, docID,
+	); err != nil {
+		t.Fatalf("set current_version_id: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_assets (id, org_id, space_id, document_id, filename, content_type, size_bytes, sha256, s3_key)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'diagram.png', 'image/png', 64, 'def', $5)`,
+		assetID, orgID, spaceID, docID, assetKey,
+	); err != nil {
+		t.Fatalf("insert space_asset: %v", err)
+	}
+
+	if err := store.Delete(ctx, orgID, proj.ID, aliceID); err != nil {
+		t.Fatalf("Delete project: %v", err)
+	}
+
+	got := make(map[string]bool, len(purged))
+	for _, k := range purged {
+		got[k] = true
+	}
+	for _, want := range []string{origKey, mdKey, spansKey, assetKey} {
+		if !got[want] {
+			t.Fatalf("expected purger to receive key %q, got %v", want, purged)
+		}
+	}
+	if len(purged) != 4 {
+		t.Fatalf("expected exactly 4 purged keys, got %d: %v", len(purged), purged)
 	}
 }

@@ -1327,3 +1327,128 @@ func TestSpaceMCPTools_ListDocumentsAndCreateWithPath(t *testing.T) {
 		t.Fatalf("expected bob access to alice's private space to fail, got %+v", bobRes)
 	}
 }
+
+func TestSpaceMCPTools_SearchSingularSpaceID(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
+	projStore := projects.NewStore(pool)
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+	standalone, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Company Docs", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	standaloneDoc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, standalone.ID, spaces.CreateMarkdownInput{
+		Title:   "Standalone Pulsar Note",
+		Content: "# Standalone\n\nShared pulsar telemetry metric in standalone space.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument standalone: %v", err)
+	}
+
+	proj, err := projStore.Create(ctx, orgID, aliceID, "Pulsar Project", "", "")
+	if err != nil {
+		t.Fatalf("Create project: %v", err)
+	}
+	projSpaceID := *proj.SpaceID
+	projDoc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, projSpaceID, spaces.CreateMarkdownInput{
+		Title:   "Project Pulsar Spec",
+		Content: "# Project\n\nShared pulsar telemetry metric inside project space.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument project: %v", err)
+	}
+
+	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	aliceActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	// 1. Verify spaces_search schema declares optional singular space_id string parameter.
+	var foundSpaceIDProp bool
+	for _, def := range h.RestateToolDefinitions(aliceActor) {
+		if def.Name == "spaces_search" {
+			var schema struct {
+				Properties map[string]map[string]any `json:"properties"`
+			}
+			if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
+				t.Fatalf("unmarshal spaces_search InputSchema: %v", err)
+			}
+			if spProp, ok := schema.Properties["space_id"]; ok && spProp["type"] == "string" {
+				foundSpaceIDProp = true
+			}
+		}
+	}
+	if !foundSpaceIDProp {
+		t.Fatalf("spaces_search tool schema missing space_id string property")
+	}
+
+	// 2. Singular space_id targeting the Project Space returns ONLY the Project Space doc.
+	projArgs, _ := json.Marshal(map[string]any{
+		"query":    "pulsar telemetry",
+		"space_id": projSpaceID,
+	})
+	projRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "spaces_search",
+		Arguments: string(projArgs),
+	})
+	if projRes.IsError {
+		t.Fatalf("spaces_search(space_id=project) error: %s", projRes.Content)
+	}
+	var out struct {
+		Hits []struct {
+			DocumentID string `json:"document_id"`
+			SpaceID    string `json:"space_id"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(projRes.Content), &out); err != nil {
+		t.Fatalf("decode project search: %v", err)
+	}
+	if len(out.Hits) != 1 || out.Hits[0].DocumentID != projDoc.ID || out.Hits[0].SpaceID != projSpaceID {
+		t.Fatalf("expected only project doc hit for space_id=%s, got %+v", projSpaceID, out.Hits)
+	}
+
+	// 3. Singular space_id combined with space_ids deduplicates and searches the union.
+	unionArgs, _ := json.Marshal(map[string]any{
+		"query":     "pulsar telemetry",
+		"space_id":  projSpaceID,
+		"space_ids": []string{standalone.ID, projSpaceID},
+	})
+	unionRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "spaces_search",
+		Arguments: string(unionArgs),
+	})
+	if unionRes.IsError {
+		t.Fatalf("spaces_search(space_id+space_ids) error: %s", unionRes.Content)
+	}
+	out.Hits = nil
+	if err := json.Unmarshal([]byte(unionRes.Content), &out); err != nil {
+		t.Fatalf("decode union search: %v", err)
+	}
+	if len(out.Hits) != 2 {
+		t.Fatalf("expected 2 hits across union of space_id and space_ids, got %d: %+v", len(out.Hits), out.Hits)
+	}
+	gotDocs := map[string]bool{}
+	for _, hit := range out.Hits {
+		gotDocs[hit.DocumentID] = true
+	}
+	if !gotDocs[standaloneDoc.ID] || !gotDocs[projDoc.ID] {
+		t.Fatalf("union search missing expected docs: got %+v", gotDocs)
+	}
+}

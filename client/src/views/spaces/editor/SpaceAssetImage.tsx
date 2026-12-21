@@ -73,7 +73,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
       <span
         role="status"
         aria-label="Loading image"
-        className={`my-2 flex h-48 w-full max-w-lg animate-pulse items-center justify-center rounded-lg border border-border/70 bg-muted/60 text-xs text-muted-foreground ${className ?? ""}`}
+        className={`my-2 flex h-48 w-full max-w-lg animate-pulse items-center justify-center rounded-lg border border-border/70 bg-muted/60 text-sm text-muted-foreground ${className ?? ""}`}
       >
         Loading image…
       </span>
@@ -85,7 +85,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
   if (failed || !resolvedSrc) {
     return (
       <span
-        className={`my-2 inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground ${className ?? ""}`}
+        className={`my-2 inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground ${className ?? ""}`}
       >
         <ImageOff className="size-3.5 shrink-0" aria-hidden="true" />
         <FadeText fadeWidth={12}>{alt?.trim() || "Image unavailable"}</FadeText>
@@ -279,7 +279,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
           aria-label="Image caption"
           autoFocus
           contentEditable={false}
-          className="mt-1.5 w-full max-w-lg border-0 bg-transparent text-xs text-muted-foreground outline-none placeholder:text-muted-foreground/60"
+          className="mt-1.5 w-full max-w-lg border-0 bg-transparent text-sm text-muted-foreground outline-none placeholder:text-muted-foreground/60"
         />
       ) : alt.trim() !== "" ? (
         <button
@@ -288,7 +288,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
           onClick={() => {
             if (isEditable) setEditingCaption(true);
           }}
-          className="mt-1.5 text-left text-xs text-muted-foreground hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"
+          className="mt-1.5 text-left text-sm text-muted-foreground hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"
         >
           {alt}
         </button>

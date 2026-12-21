@@ -14,10 +14,13 @@ describe("spaces-route", () => {
     expect(parseSpacesRoute([], `?${search}`)).toEqual(filtered);
   });
 
-  it("omits default filter 'all' and empty query strings", () => {
+  it("omits default filter 'all', unsupported filters, and empty query strings", () => {
     expect(parseSpacesRoute([], "?filter=all&q=")).toEqual(SPACES_HOME);
     expect(spacesRoutePath({ spaceId: null, filter: "all", q: "" })).toBe("/spaces");
     expect(parseSpacesRoute([], "?filter=invalid")).toEqual(SPACES_HOME);
+    expect(parseSpacesRoute([], "?filter=org")).toEqual(SPACES_HOME);
+    expect(parseSpacesRoute([], "?filter=shared")).toEqual(SPACES_HOME);
+    expect(parseSpacesRoute([], "?filter=mine")).toEqual(SPACES_HOME);
   });
 
   it("round-trips space root and folder routes", () => {
@@ -32,7 +35,7 @@ describe("spaces-route", () => {
     expect(parseSpacesRoute(["space-1", "folder", "fold-2"], `?${search}`)).toEqual(folderRoute);
   });
 
-  it("round-trips document routes with version, mode, chunk, and page", () => {
+  it("round-trips document routes with version, mode, chunk, page, and panel", () => {
     const docRoute: SpacesRoute = {
       spaceId: "space-1",
       docId: "doc-42",
@@ -40,12 +43,28 @@ describe("spaces-route", () => {
       mode: "edit",
       chunk: 0,
       page: 5,
+      panel: "history",
     };
     const path = spacesRoutePath(docRoute);
-    expect(path).toBe("/spaces/space-1/doc/doc-42?v=ver-3&mode=edit&chunk=0&page=5");
+    expect(path).toBe("/spaces/space-1/doc/doc-42?v=ver-3&mode=edit&chunk=0&page=5&panel=history");
 
     const [, search = ""] = path.split("?");
     expect(parseSpacesRoute(["space-1", "doc", "doc-42"], `?${search}`)).toEqual(docRoute);
+
+    expect(parseSpacesRoute(["space-1", "doc", "doc-42"], "?panel=chunks")).toEqual({
+      spaceId: "space-1",
+      docId: "doc-42",
+      panel: "chunks",
+    });
+    expect(parseSpacesRoute(["space-1", "doc", "doc-42"], "?panel=parsed")).toEqual({
+      spaceId: "space-1",
+      docId: "doc-42",
+      panel: "parsed",
+    });
+    expect(parseSpacesRoute(["space-1", "doc", "doc-42"], "?panel=bogus")).toEqual({
+      spaceId: "space-1",
+      docId: "doc-42",
+    });
   });
 
   it("ignores invalid numeric query params and default view mode", () => {

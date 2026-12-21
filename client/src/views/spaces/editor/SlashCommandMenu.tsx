@@ -285,12 +285,12 @@ export function SlashCommandMenu({
       style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
       className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
     >
-      <div className="border-b border-border/70 px-2.5 py-1.5 text-2xs font-medium text-muted-foreground">
+      <div className="border-b border-border/70 px-2.5 py-1.5 text-sm font-medium text-muted-foreground">
         Insert block
       </div>
       <div ref={listRef} className="max-h-72 overflow-y-auto p-1">
         {filtered.length === 0 ? (
-          <div className="px-2.5 py-3 text-xs text-muted-foreground">No matching commands</div>
+          <div className="px-2.5 py-3 text-sm text-muted-foreground">No matching commands</div>
         ) : (
           filtered.map((item, idx) => {
             const Icon = item.icon;
@@ -318,12 +318,12 @@ export function SlashCommandMenu({
                   <FadeText fadeWidth={12} className="text-sm font-medium">
                     {item.title}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>
                 {item.shortcut && (
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                     {item.shortcut}
                   </span>
                 )}

@@ -41,6 +41,7 @@ export interface RawInit {
   body?: BodyInit;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  keepalive?: boolean;
 }
 
 /** Sends one request and returns the successful response; throws ApiError
@@ -53,6 +54,7 @@ export async function requestResponse(method: string, path: string, init: RawIni
       method,
       body: init.body,
       ...(init.signal !== undefined ? { signal: init.signal } : {}),
+      ...(init.keepalive !== undefined ? { keepalive: init.keepalive } : {}),
       headers: {
         ...init.headers,
         ...guildSurfaceHeaders(path),

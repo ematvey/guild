@@ -12,6 +12,7 @@ import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 export interface ParsedSheet {
   name: string;
   rows: string[][] | null;
+  truncated: boolean;
   markdown: string;
 }
 
@@ -41,20 +42,29 @@ function splitPipeRow(line: string): string[] {
   return cells;
 }
 
-function extractFirstMarkdownTable(markdown: string, maxRows = 500): string[][] | null {
+export function extractFirstMarkdownTable(
+  markdown: string,
+  maxRows = 500,
+): { headers: string[]; rows: string[][]; truncated: boolean } | null {
   const lines = markdown.split(/\r?\n/);
   for (let i = 0; i < lines.length - 1; i++) {
     const headerLine = lines[i].trim();
     const sepLine = lines[i + 1].trim();
     if (!headerLine.includes("|") || !TABLE_SEP_RE.test(sepLine)) continue;
 
-    const rows: string[][] = [splitPipeRow(headerLine)];
-    for (let j = i + 2; j < lines.length && rows.length < maxRows; j++) {
+    const headers = splitPipeRow(headerLine);
+    const rows: string[][] = [];
+    let truncated = false;
+    for (let j = i + 2; j < lines.length; j++) {
       const rowLine = lines[j].trim();
       if (!rowLine?.includes("|")) break;
+      if (rows.length >= maxRows) {
+        truncated = true;
+        break;
+      }
       rows.push(splitPipeRow(rowLine));
     }
-    if (rows.length > 0) return rows;
+    return { headers, rows, truncated };
   }
   return null;
 }
@@ -112,9 +122,11 @@ export function parseMarkdownSheets(markdown: string): ParsedSheet[] {
 
   return nonEmpty.map((sec) => {
     const md = sec.lines.join("\n").trim();
+    const parsed = extractFirstMarkdownTable(md);
     return {
       name: sec.name,
-      rows: extractFirstMarkdownTable(md),
+      rows: parsed ? [parsed.headers, ...parsed.rows] : null,
+      truncated: parsed?.truncated ?? false,
       markdown: md,
     };
   });
@@ -128,10 +140,10 @@ function DataGrid({ rows, truncated }: { rows: string[][]; truncated?: boolean }
   return (
     <div className="space-y-2">
       <div className="overflow-auto rounded-xl border border-border bg-card shadow-2xs">
-        <table className="w-full border-collapse text-xs">
+        <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 z-10 bg-muted/70 backdrop-blur-xs">
             <tr className="border-b border-border">
-              <th className="w-10 select-none border-r border-border/70 px-2.5 py-2 text-right font-mono text-2xs font-normal text-muted-foreground">
+              <th className="w-10 select-none border-r border-border/70 px-2.5 py-2 text-right font-mono text-sm font-normal text-muted-foreground">
                 #
               </th>
               {Array.from({ length: colCount }).map((_, idx) => (
@@ -147,7 +159,7 @@ function DataGrid({ rows, truncated }: { rows: string[][]; truncated?: boolean }
           <tbody className="divide-y divide-border/70">
             {body.map((row, rIdx) => (
               <tr key={rIdx} className="transition-colors odd:bg-background even:bg-muted/15 hover:bg-accent/40">
-                <td className="select-none border-r border-border/70 px-2.5 py-1.5 text-right font-mono text-2xs tabular-nums text-muted-foreground">
+                <td className="select-none border-r border-border/70 px-2.5 py-1.5 text-right font-mono text-sm tabular-nums text-muted-foreground">
                   {rIdx + 1}
                 </td>
                 {Array.from({ length: colCount }).map((_, cIdx) => (
@@ -164,7 +176,7 @@ function DataGrid({ rows, truncated }: { rows: string[][]; truncated?: boolean }
         </table>
       </div>
       {truncated && (
-        <p className="text-right text-xs text-muted-foreground">
+        <p className="text-right text-sm text-muted-foreground">
           Showing first 500 rows. Download the original file to inspect all rows.
         </p>
       )}
@@ -227,8 +239,8 @@ export function SheetTableViewer({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <FileSpreadsheet className="size-3.5 shrink-0 text-muted-foreground" />
-          <FadeText className="text-xs font-medium text-foreground">{filename}</FadeText>
-          <span className="text-xs text-muted-foreground">
+          <FadeText className="text-sm font-medium text-foreground">{filename}</FadeText>
+          <span className="text-sm text-muted-foreground">
             ({formatBytes(sizeBytes)} · v{versionNum})
           </span>
         </div>
@@ -239,7 +251,7 @@ export function SheetTableViewer({
               <button
                 type="button"
                 onClick={() => setShowRaw(false)}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-medium transition-colors ${
                   !showRaw ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -249,7 +261,7 @@ export function SheetTableViewer({
               <button
                 type="button"
                 onClick={() => setShowRaw(true)}
-                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-medium transition-colors ${
                   showRaw ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -258,7 +270,7 @@ export function SheetTableViewer({
               </button>
             </div>
           )}
-          <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={onDownload}>
+          <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-sm" onClick={onDownload}>
             <Download className="size-3.5" />
             Download
           </Button>
@@ -267,7 +279,7 @@ export function SheetTableViewer({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-7 gap-1 px-2 text-xs"
+              className="h-7 gap-1 px-2 text-sm"
               disabled={replacing}
               onClick={onReplace}
             >
@@ -288,7 +300,7 @@ export function SheetTableViewer({
                 key={`${sheet.name}-${idx}`}
                 type="button"
                 onClick={() => setActiveSheetIdx(idx)}
-                className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`shrink-0 rounded-md px-2.5 py-1 text-sm font-medium transition-colors ${
                   active
                     ? "bg-secondary text-foreground"
                     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -329,7 +341,7 @@ export function SheetTableViewer({
           )
         ) : activeSheet ? (
           activeSheet.rows && activeSheet.rows.length > 0 ? (
-            <DataGrid rows={activeSheet.rows} />
+            <DataGrid rows={activeSheet.rows} truncated={activeSheet.truncated} />
           ) : (
             <div className="mx-auto max-w-4xl">
               <ProgressiveMarkdown content={activeSheet.markdown} />

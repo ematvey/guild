@@ -80,7 +80,9 @@ import {
   saveSpaceMarkdown,
   updateSpaceDocument,
   type DocumentDetail,
+  type DocumentStatus,
   type SpaceChunk,
+  type SpaceDocument,
   type SpaceDocumentVersion,
 } from "../../lib/api/spaces";
 import { ApiError } from "../../lib/api/request";
@@ -94,8 +96,8 @@ import { PdfViewer } from "./PdfViewer";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 import { SheetTableViewer } from "./SheetTableViewer";
 import type { SpaceWorkspaceNavigateTarget } from "./SpacesPage";
-import { spacesRoutePath } from "./spaces-route";
-import { useSpaceEventVersion } from "./spaces-store";
+import { spacesRoutePath, type SpaceDocPanel } from "./spaces-route";
+import { subscribeSpaceEvents } from "./spaces-store";
 
 const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
 
@@ -139,6 +141,7 @@ export interface DocumentViewerProps {
   mode?: "view" | "edit";
   chunk?: number | null;
   page?: number | null;
+  panel?: SpaceDocPanel | null;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onOpenShare?: () => void;
@@ -163,7 +166,7 @@ function QuietRagPill({
         type="button"
         onClick={onClick}
         title="Indexing in progress — click to inspect status"
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/10 dark:text-amber-400"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-amber-600 transition-colors hover:bg-amber-500/10 dark:text-amber-400"
       >
         <Loader2 className="size-3 animate-spin" />
         <span className="hidden sm:inline">{statusLabel(status)}</span>
@@ -176,7 +179,7 @@ function QuietRagPill({
         type="button"
         onClick={onClick}
         title={statusMessage || "Indexing failed — click for details"}
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium text-destructive transition-colors hover:bg-destructive/10"
       >
         <AlertCircle className="size-3" />
         <span>Failed</span>
@@ -188,7 +191,7 @@ function QuietRagPill({
 
 function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => void }) {
   return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
       <FadeText className="flex-1">
         Highlighting chunk #{chunk.chunk_index}
         {chunk.heading_path ? ` · ${chunk.heading_path}` : ""}
@@ -196,7 +199,7 @@ function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => 
       <button
         type="button"
         onClick={onClear}
-        className="shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium transition-colors hover:bg-amber-500/20"
+        className="shrink-0 rounded px-1.5 py-0.5 text-sm font-medium transition-colors hover:bg-amber-500/20"
       >
         Clear
       </button>
@@ -280,7 +283,7 @@ function NamedCheckpointDialog({
       <DialogContent className="w-[calc(100vw-2rem)] max-w-sm">
         <DialogHeader>
           <DialogTitle className="text-base font-semibold">Save named checkpoint</DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-sm">
             Creates an immutable version in Version History with an optional description.
           </DialogDescription>
         </DialogHeader>
@@ -296,7 +299,7 @@ function NamedCheckpointDialog({
             className="text-sm"
           />
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -327,6 +330,7 @@ export function DocumentViewer({
   mode,
   chunk,
   page,
+  panel,
   sidebarCollapsed = false,
   onToggleSidebar,
   onOpenShare,
@@ -337,16 +341,42 @@ export function DocumentViewer({
 }: DocumentViewerProps) {
   const isProject = surface === "project";
   const showShare = !isProject && Boolean(onOpenShare);
-  const eventVersion = useSpaceEventVersion(spaceId);
 
   const [detail, setDetail] = useState<DocumentDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Drawers & Modals
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [ragDrawerOpen, setRagDrawerOpen] = useState(false);
-  const [ragDrawerInitialTab, setRagDrawerInitialTab] = useState<RagDrawerTab>("chunks");
+  // URL-driven slide-over panels (`?panel=history|chunks|parsed`)
+  const historyOpen = panel === "history";
+  const ragDrawerOpen = panel === "chunks" || panel === "parsed";
+  const [ragDrawerInfoOverride, setRagDrawerInfoOverride] = useState(false);
+  const ragDrawerTab: RagDrawerTab = panel === "parsed" ? "extracted" : ragDrawerInfoOverride ? "info" : "chunks";
+
+  useEffect(() => {
+    if (panel !== "chunks") {
+      setRagDrawerInfoOverride(false);
+    }
+  }, [panel]);
+
+  const setUrlPanel = useCallback(
+    (nextPanel: SpaceDocPanel | null, opts?: { replace?: boolean }) => {
+      onNavigate(
+        {
+          spaceId,
+          docId,
+          folderId: null,
+          versionId: versionId ?? null,
+          mode,
+          chunk: chunk ?? null,
+          page: page ?? null,
+          panel: nextPanel,
+        },
+        opts,
+      );
+    },
+    [onNavigate, spaceId, docId, versionId, mode, chunk, page],
+  );
+
   const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [savingCheckpoint, setSavingCheckpoint] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -373,6 +403,21 @@ export function DocumentViewer({
   const saveStateRef = useRef<SaveState>("idle");
   saveStateRef.current = saveState;
   const isEditModeRef = useRef(false);
+  const pendingDraftRef = useRef<{
+    spaceId: string;
+    documentId: string;
+    title: string;
+    markdown: string;
+    baseVersionNum: number;
+    dirty: boolean;
+  }>({
+    spaceId,
+    documentId: docId,
+    title: "",
+    markdown: "",
+    baseVersionNum: 0,
+    dirty: false,
+  });
   const [discardingDraft, setDiscardingDraft] = useState(false);
 
   // Highlight / deep-cited chunk state
@@ -403,6 +448,26 @@ export function DocumentViewer({
     }
   }, []);
 
+  const flushPendingDraft = useCallback(() => {
+    const pending = pendingDraftRef.current;
+    if (!pending.dirty || !pending.spaceId || !pending.documentId) return;
+    clearAutosaveTimer();
+    const snapshot = { ...pending };
+    pendingDraftRef.current = { ...pending, dirty: false };
+    void saveSpaceDocumentDraft(
+      snapshot.spaceId,
+      snapshot.documentId,
+      {
+        title: snapshot.title,
+        content: snapshot.markdown,
+        base_version_num: snapshot.baseVersionNum,
+      },
+      { keepalive: true },
+    ).catch(() => {
+      // Best-effort draft flush on navigation or unmount.
+    });
+  }, [clearAutosaveTimer]);
+
   const hydrateEditorBuffer = useCallback(
     (
       publishedTitle: string,
@@ -410,6 +475,7 @@ export function DocumentViewer({
       updatedAt: string | undefined,
       draft: DocumentDetail["draft"],
       forceBump = false,
+      baseVersionNum = 0,
     ) => {
       clearAutosaveTimer();
       publishedTitleRef.current = publishedTitle;
@@ -424,13 +490,21 @@ export function DocumentViewer({
       contentDraftRef.current = activeContent;
       lastSavedDraftTitleRef.current = activeTitle;
       lastSavedDraftContentRef.current = activeContent;
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: docId,
+        title: activeTitle,
+        markdown: activeContent,
+        baseVersionNum,
+        dirty: false,
+      };
       setMarkdownSeed(activeContent);
       setSaveState(draft ? "draft_saved" : "idle");
       if (forceBump) {
         setEditorResetKey((k) => k + 1);
       }
     },
-    [clearAutosaveTimer],
+    [clearAutosaveTimer, spaceId, docId],
   );
 
   const fetchDetail = useCallback(
@@ -443,6 +517,7 @@ export function DocumentViewer({
         const editingLocally =
           isEditModeRef.current &&
           (draftInFlightRef.current ||
+            pendingDraftRef.current.dirty ||
             saveStateRef.current === "dirty" ||
             saveStateRef.current === "saving_draft" ||
             saveStateRef.current === "publishing" ||
@@ -452,13 +527,27 @@ export function DocumentViewer({
 
         if (opts?.forceHydrate || !editingLocally) {
           if (opts?.forceHydrate) {
-            hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, res.draft, true);
+            hydrateEditorBuffer(
+              res.document.title,
+              res.markdown_content,
+              res.document.updated_at,
+              res.draft,
+              true,
+              res.document.current_version_num,
+            );
           } else {
             publishedTitleRef.current = res.document.title;
             publishedContentRef.current = res.markdown_content;
             lastKnownUpdatedAtRef.current = res.document.updated_at;
             if (!isEditModeRef.current) {
-              hydrateEditorBuffer(res.document.title, res.markdown_content, res.document.updated_at, res.draft, false);
+              hydrateEditorBuffer(
+                res.document.title,
+                res.markdown_content,
+                res.document.updated_at,
+                res.draft,
+                false,
+                res.document.current_version_num,
+              );
             }
           }
         }
@@ -471,7 +560,7 @@ export function DocumentViewer({
     [spaceId, docId, hydrateEditorBuffer],
   );
 
-  // Reset per-document state on docId/spaceId change.
+  // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
   useEffect(() => {
     clearAutosaveTimer();
     setLoading(true);
@@ -487,15 +576,95 @@ export function DocumentViewer({
     setSaveState("idle");
     void fetchDetail({ forceHydrate: true });
     return () => {
+      flushPendingDraft();
       clearAutosaveTimer();
     };
-  }, [fetchDetail, clearAutosaveTimer]);
+  }, [fetchDetail, clearAutosaveTimer, flushPendingDraft]);
 
-  // Live refresh on WebSocket space_event (conversion / embedding / external edits).
+  // Best-effort flush on tab close/backgrounding so recent edits inside the debounce window aren't lost.
   useEffect(() => {
-    if (eventVersion === 0) return;
-    void fetchDetail();
-  }, [eventVersion, fetchDetail]);
+    const onPageHide = () => flushPendingDraft();
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [flushPendingDraft]);
+
+  // Apply authoritative WebSocket space_event frames directly without HTTP refetches.
+  useEffect(() => {
+    return subscribeSpaceEvents((event) => {
+      if (event.space_id !== spaceId) return;
+      if (event.kind === "space_deleted") {
+        clearAutosaveTimer();
+        pendingDraftRef.current.dirty = false;
+        setDetail(null);
+        setError("This space was deleted.");
+        return;
+      }
+
+      const matchesDoc = event.document_id === docId || event.document?.id === docId;
+      if (!matchesDoc) return;
+
+      if (event.kind === "document_deleted") {
+        clearAutosaveTimer();
+        pendingDraftRef.current.dirty = false;
+        setDetail(null);
+        setError("This document was deleted.");
+        return;
+      }
+
+      if (event.kind === "document_updated") {
+        const incomingDoc = event.document as SpaceDocument | undefined;
+        const incomingMarkdown = typeof event.markdown === "string" ? event.markdown : undefined;
+
+        setDetail((prev) => {
+          if (!prev) return prev;
+          const nextDoc: SpaceDocument = incomingDoc
+            ? { ...prev.document, ...incomingDoc }
+            : event.status
+              ? { ...prev.document, status: event.status as DocumentStatus }
+              : prev.document;
+          return {
+            ...prev,
+            document: nextDoc,
+            ...(incomingMarkdown !== undefined ? { markdown_content: incomingMarkdown } : {}),
+          };
+        });
+
+        const editingLocally =
+          isEditModeRef.current &&
+          (draftInFlightRef.current ||
+            pendingDraftRef.current.dirty ||
+            saveStateRef.current === "dirty" ||
+            saveStateRef.current === "saving_draft" ||
+            saveStateRef.current === "publishing" ||
+            saveStateRef.current === "conflict" ||
+            contentDraftRef.current !== lastSavedDraftContentRef.current ||
+            titleDraftRef.current !== lastSavedDraftTitleRef.current);
+
+        if (incomingDoc) {
+          publishedTitleRef.current = incomingDoc.title;
+          lastKnownUpdatedAtRef.current = incomingDoc.updated_at;
+        }
+        if (incomingMarkdown !== undefined) {
+          publishedContentRef.current = incomingMarkdown;
+        }
+
+        if (!editingLocally) {
+          const nextTitle = incomingDoc?.title ?? publishedTitleRef.current;
+          const nextContent = incomingMarkdown ?? publishedContentRef.current;
+          if (incomingDoc) {
+            setTitleDraft(nextTitle);
+            titleDraftRef.current = nextTitle;
+            lastSavedDraftTitleRef.current = nextTitle;
+          }
+          if (incomingMarkdown !== undefined) {
+            contentDraftRef.current = nextContent;
+            lastSavedDraftContentRef.current = nextContent;
+            setMarkdownSeed(nextContent);
+          }
+        }
+      }
+    });
+  }, [spaceId, docId, clearAutosaveTimer]);
 
   const doc = detail?.document ?? null;
   const kind = useMemo(() => (doc ? classifyDocument(doc) : null), [doc]);
@@ -517,12 +686,16 @@ export function DocumentViewer({
   isEditModeRef.current = isEditMode;
   const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
 
-  // When transitioning from View -> Edit mode, hydrate the editor cleanly from the
-  // saved draft (if one exists) or the published document.
+  // When transitioning View <-> Edit mode, flush pending edits when leaving Edit
+  // mode and hydrate cleanly from the saved draft or published document when entering.
   const prevEditModeRef = useRef(isEditMode);
   useEffect(() => {
     const enteringEdit = isEditMode && !prevEditModeRef.current;
+    const exitingEdit = !isEditMode && prevEditModeRef.current;
     prevEditModeRef.current = isEditMode;
+    if (exitingEdit) {
+      flushPendingDraft();
+    }
     if (enteringEdit && detail) {
       hydrateEditorBuffer(
         detail.document.title,
@@ -530,9 +703,10 @@ export function DocumentViewer({
         detail.document.updated_at,
         detail.draft,
         true,
+        detail.document.current_version_num,
       );
     }
-  }, [detail, hydrateEditorBuffer, isEditMode]);
+  }, [detail, flushPendingDraft, hydrateEditorBuffer, isEditMode]);
 
   // Fetch historical version markdown if viewing an older version.
   useEffect(() => {
@@ -687,6 +861,14 @@ export function DocumentViewer({
       }
 
       clearAutosaveTimer();
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: doc.id,
+        title: nextTitle,
+        markdown: kind === "markdown" ? nextContent : "",
+        baseVersionNum: doc.current_version_num,
+        dirty: false,
+      };
       draftInFlightRef.current = true;
       setSaveState("saving_draft");
 
@@ -745,6 +927,7 @@ export function DocumentViewer({
     }) => {
       if (!doc || !canEnterEditMode) return false;
       clearAutosaveTimer();
+      pendingDraftRef.current.dirty = false;
 
       const nextContent = contentDraftRef.current;
       const nextTitle = titleDraftRef.current.trim() || doc.title;
@@ -833,6 +1016,7 @@ export function DocumentViewer({
     async (opts?: { exitEditMode?: boolean }) => {
       if (!doc) return;
       clearAutosaveTimer();
+      pendingDraftRef.current.dirty = false;
       setDiscardingDraft(true);
       try {
         if (detail?.draft) {
@@ -866,17 +1050,33 @@ export function DocumentViewer({
     (nextTitle: string) => {
       setTitleDraft(nextTitle);
       titleDraftRef.current = nextTitle;
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: docId,
+        title: nextTitle,
+        markdown: contentDraftRef.current,
+        baseVersionNum: doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        dirty: true,
+      };
       scheduleDraftAutosave();
     },
-    [scheduleDraftAutosave],
+    [scheduleDraftAutosave, spaceId, docId, doc?.current_version_num],
   );
 
   const handleEditorChange = useCallback(
     (nextMarkdown: string) => {
       contentDraftRef.current = nextMarkdown;
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: docId,
+        title: titleDraftRef.current,
+        markdown: nextMarkdown,
+        baseVersionNum: doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        dirty: true,
+      };
       scheduleDraftAutosave();
     },
-    [scheduleDraftAutosave],
+    [scheduleDraftAutosave, spaceId, docId, doc?.current_version_num],
   );
 
   const handleEditorSaveImmediate = useCallback(
@@ -920,8 +1120,7 @@ export function DocumentViewer({
     setRestoringId(ver.id);
     try {
       await restoreSpaceDocumentVersion(spaceId, doc.id, ver.id);
-      setHistoryOpen(false);
-      onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null }, { replace: true });
+      onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null, panel: null }, { replace: true });
       await fetchDetail({ forceHydrate: true });
       onUpdated?.();
       toast.success(`Restored version v${ver.version_num}`);
@@ -994,8 +1193,13 @@ export function DocumentViewer({
   };
 
   const openRagDrawer = (initialTab: RagDrawerTab = "chunks") => {
-    setRagDrawerInitialTab(initialTab);
-    setRagDrawerOpen(true);
+    if (initialTab === "extracted" && kind !== "markdown") {
+      setRagDrawerInfoOverride(false);
+      setUrlPanel("parsed");
+      return;
+    }
+    setRagDrawerInfoOverride(initialTab === "info");
+    setUrlPanel("chunks");
   };
 
   const handleToggleEditMode = useCallback(async () => {
@@ -1121,10 +1325,10 @@ export function DocumentViewer({
 
   const docActionMenuItems = (
     <>
-      <DropdownMenuItem onSelect={() => setHistoryOpen(true)} className="text-sm">
+      <DropdownMenuItem onSelect={() => setUrlPanel("history")} className="text-sm">
         <History className="size-3.5" />
         Version history
-        <span className="ml-auto font-mono text-2xs text-muted-foreground">v{doc.current_version_num}</span>
+        <span className="ml-auto font-mono text-sm text-muted-foreground">v{doc.current_version_num}</span>
       </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => openRagDrawer("chunks")} className="text-sm">
         <Layers className="size-3.5" />
@@ -1234,7 +1438,7 @@ export function DocumentViewer({
               type="button"
               onClick={onBack}
               aria-label={isProject ? "Back to workspace" : "Back to space"}
-              className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+              className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
             >
               <ArrowLeft className="size-4 shrink-0" />
               {!isEditMode && <FadeText>{rootTitle}</FadeText>}
@@ -1257,7 +1461,7 @@ export function DocumentViewer({
 
           <nav
             aria-label="Breadcrumb"
-            className="hidden min-w-0 items-center gap-1 text-xs text-muted-foreground md:flex"
+            className="hidden min-w-0 items-center gap-1 text-sm text-muted-foreground md:flex"
           >
             <button
               type="button"
@@ -1292,7 +1496,7 @@ export function DocumentViewer({
                     variant="outline"
                     size="sm"
                     onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
-                    className="h-7 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-xs text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                    className="h-7 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-sm text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
                   >
                     Overwrite
                   </Button>
@@ -1301,19 +1505,19 @@ export function DocumentViewer({
                     variant="ghost"
                     size="sm"
                     onClick={() => void handleDiscardDraft({ exitEditMode: true })}
-                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
                   >
                     <RefreshCw className="size-3" />
                     Reload
                   </Button>
                 </>
               ) : saveState === "publishing" ? (
-                <span className="inline-flex items-center gap-1 px-1.5 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
                   <Loader2 className="size-3 animate-spin" />
                   <span className="hidden sm:inline">Publishing…</span>
                 </span>
               ) : saveState === "saving_draft" ? (
-                <span className="inline-flex items-center gap-1 px-1.5 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
                   <Loader2 className="size-3 animate-spin" />
                   <span className="hidden sm:inline">Saving draft…</span>
                 </span>
@@ -1321,17 +1525,17 @@ export function DocumentViewer({
                 <button
                   type="button"
                   onClick={() => void saveDraftNow({ showToast: true })}
-                  className="hidden rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-block"
+                  className="hidden rounded px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-block"
                 >
                   Draft unsaved
                 </button>
               ) : saveState === "draft_saved" ? (
-                <span className="hidden px-1.5 text-xs text-muted-foreground/80 sm:inline">Draft saved</span>
+                <span className="hidden px-1.5 text-sm text-muted-foreground/80 sm:inline">Draft saved</span>
               ) : saveState === "error" ? (
                 <button
                   type="button"
                   onClick={() => void saveDraftNow({ showToast: true })}
-                  className="rounded px-1.5 py-0.5 text-xs text-destructive hover:bg-destructive/10"
+                  className="rounded px-1.5 py-0.5 text-sm text-destructive hover:bg-destructive/10"
                 >
                   Retry draft
                 </button>
@@ -1357,7 +1561,7 @@ export function DocumentViewer({
                     onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
                   }
                 }}
-                className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                className="h-7 px-2 text-sm text-muted-foreground hover:text-foreground"
               >
                 {detail.draft || saveState === "dirty" || saveState === "draft_saved" ? "Discard" : "Cancel"}
               </Button>
@@ -1367,7 +1571,7 @@ export function DocumentViewer({
               <FadeText
                 title={headerMetaTooltip}
                 fadeWidth={14}
-                className="hidden max-w-64 px-1.5 text-xs text-muted-foreground/85 md:block"
+                className="hidden max-w-64 px-1.5 text-sm text-muted-foreground/85 md:block"
               >
                 Edited {updatedDateLabel}
                 {lastAuthorName ? ` · ${lastAuthorName}` : ""}
@@ -1383,7 +1587,7 @@ export function DocumentViewer({
                 disabled={saveState === "publishing"}
                 onClick={() => void handleToggleEditMode()}
                 title={isEditMode ? "Publish draft & finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
-                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors disabled:opacity-50 ${
                   isEditMode
                     ? "bg-foreground text-background hover:bg-foreground/90"
                     : "bg-muted/65 text-foreground hover:bg-muted"
@@ -1415,7 +1619,7 @@ export function DocumentViewer({
                 }
                 title="Download original file"
                 aria-label="Download original file"
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               >
                 <Download className="size-3.5" />
                 <span className="hidden sm:inline">Download</span>
@@ -1427,7 +1631,7 @@ export function DocumentViewer({
                   onClick={() => replaceInputRef.current?.click()}
                   title="Replace with a newer file version"
                   aria-label="Replace file"
-                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-muted/65 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-muted/65 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                 >
                   {replacing ? (
                     <Loader2 className="size-3.5 animate-spin" />
@@ -1448,7 +1652,7 @@ export function DocumentViewer({
               size="sm"
               onClick={onOpenShare}
               title={`${shareLabel} — Manage sharing & settings`}
-              className={`h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground ${
+              className={`h-7 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground ${
                 isEditMode ? "hidden sm:inline-flex" : ""
               }`}
             >
@@ -1495,7 +1699,7 @@ export function DocumentViewer({
 
       {/* Unpublished Draft Banner (View mode only — View always renders published version) */}
       {!isEditMode && canEnterEditMode && detail.draft && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-xs text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-sm text-muted-foreground">
           <span>
             You have an unpublished draft (saved {relativeTime(detail.draft.updated_at)}). Showing the published
             version.
@@ -1506,14 +1710,14 @@ export function DocumentViewer({
               variant="ghost"
               size="sm"
               disabled={discardingDraft}
-              className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+              className="h-6 px-2 text-sm text-muted-foreground hover:text-foreground"
               onClick={() => void handleDiscardDraft()}
             >
               Discard draft
             </Button>
             <button
               type="button"
-              className="inline-flex h-6 items-center rounded-md bg-muted/80 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              className="inline-flex h-6 items-center rounded-md bg-muted/80 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
               onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "edit" })}
             >
               Resume editing
@@ -1524,7 +1728,7 @@ export function DocumentViewer({
 
       {/* Historical Version Banner */}
       {isHistoricalVersion && activeVersion && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-300">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300">
           <span>
             Previewing version <strong>v{activeVersion.version_num}</strong> ({relativeTime(activeVersion.created_at)}
             {activeVersion.note ? ` · ${activeVersion.note}` : ""}).
@@ -1534,7 +1738,7 @@ export function DocumentViewer({
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 px-2 text-xs"
+              className="h-6 px-2 text-sm"
               onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null }, { replace: true })}
             >
               Back to latest
@@ -1545,7 +1749,7 @@ export function DocumentViewer({
                 variant="outline"
                 size="sm"
                 disabled={restoringId === activeVersion.id}
-                className="h-6 gap-1 px-2 text-xs"
+                className="h-6 gap-1 px-2 text-sm"
                 onClick={() => void handleRestoreVersion(activeVersion)}
               >
                 {restoringId === activeVersion.id ? (
@@ -1571,7 +1775,7 @@ export function DocumentViewer({
               {/* Primary Reading / Editing Column */}
               <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
                 {rawSourceMode && (
-                  <div className="mb-4 flex items-center gap-2 text-xs text-muted-foreground">
+                  <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
                     <span>Editing raw Markdown source</span>
                     <button
                       type="button"
@@ -1599,10 +1803,10 @@ export function DocumentViewer({
                         pm?.focus();
                       }
                     }}
-                    className="guild-inline-title mb-4 w-full placeholder:text-muted-foreground/40"
+                    className="guild-inline-title mb-4 w-full text-2xl placeholder:text-muted-foreground/40"
                   />
                 ) : (
-                  <h1 className="guild-inline-title mb-4">{doc.title}</h1>
+                  <h1 className="guild-inline-title mb-4 text-2xl">{doc.title}</h1>
                 )}
 
                 {/* Lazy-loaded TipTap Rich Markdown Editor */}
@@ -1644,7 +1848,7 @@ export function DocumentViewer({
               {showFloatingToc && (
                 <aside className="hidden w-48 shrink-0 xl:block">
                   <div className="sticky top-8 space-y-2 border-l border-border/70 pl-3.5">
-                    <div className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                       On this page
                     </div>
                     <nav aria-label="Table of contents" className="space-y-1">
@@ -1653,7 +1857,7 @@ export function DocumentViewer({
                           key={h.id}
                           type="button"
                           onClick={() => scrollToHeadingIndex(idx)}
-                          className={`block w-full text-left text-xs leading-snug text-muted-foreground transition-colors hover:text-foreground ${
+                          className={`block w-full text-left text-sm leading-snug text-muted-foreground transition-colors hover:text-foreground ${
                             h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
                           }`}
                         >
@@ -1671,13 +1875,13 @@ export function DocumentViewer({
         <div className="flex min-h-0 flex-1 flex-col">
           {/* Canvas title for opaque PDF */}
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            <FadeText as="h1" className="guild-inline-title">
+            <FadeText as="h1" className="guild-inline-title text-2xl">
               {doc.title}
             </FadeText>
           </div>
           {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
           {activeHighlightChunk && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
               <span>
                 Highlighting chunk #{activeHighlightChunk.chunk_index}
                 {activePdfPageLabel ? ` · ${activePdfPageLabel}` : ""}
@@ -1685,7 +1889,7 @@ export function DocumentViewer({
               <button
                 type="button"
                 onClick={clearCitation}
-                className="rounded px-1.5 py-0.5 text-2xs font-medium transition-colors hover:bg-amber-500/20"
+                className="rounded px-1.5 py-0.5 text-sm font-medium transition-colors hover:bg-amber-500/20"
               >
                 Clear
               </button>
@@ -1709,7 +1913,7 @@ export function DocumentViewer({
       ) : kind === "tabular" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            <FadeText as="h1" className="guild-inline-title">
+            <FadeText as="h1" className="guild-inline-title text-2xl">
               {doc.title}
             </FadeText>
           </div>
@@ -1731,13 +1935,13 @@ export function DocumentViewer({
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
-            <FadeText as="h1" className="guild-inline-title">
+            <FadeText as="h1" className="guild-inline-title text-2xl">
               {doc.title}
             </FadeText>
           </div>
           {/* Discreet Original Strip + Zoom */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
-            <FadeText className="flex-1 text-xs text-muted-foreground">
+            <FadeText className="flex-1 text-sm text-muted-foreground">
               Original: <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
               {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
             </FadeText>
@@ -1755,7 +1959,7 @@ export function DocumentViewer({
               <button
                 type="button"
                 onClick={() => setImageZoom(1)}
-                className="min-w-11 rounded px-1.5 py-0.5 text-center text-2xs tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="min-w-11 rounded px-1.5 py-0.5 text-center text-sm tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 {Math.round(imageZoom * 100)}%
               </button>
@@ -1774,7 +1978,7 @@ export function DocumentViewer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-7 gap-1 px-2 text-xs"
+                className="h-7 gap-1 px-2 text-sm"
                 onClick={() =>
                   void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
                 }
@@ -1787,7 +1991,7 @@ export function DocumentViewer({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 gap-1 px-2 text-xs"
+                  className="h-7 gap-1 px-2 text-sm"
                   disabled={replacing}
                   onClick={() => replaceInputRef.current?.click()}
                 >
@@ -1822,10 +2026,10 @@ export function DocumentViewer({
           {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
           <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
             <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-              <h1 className="guild-inline-title">{doc.title}</h1>
+              <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
               <div className="overflow-hidden rounded-xl border border-border bg-card">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
-                  <FadeText className="flex-1 font-mono text-xs text-muted-foreground">
+                  <FadeText className="flex-1 font-mono text-sm text-muted-foreground">
                     {activeVersion?.filename ?? doc.filename} ·{" "}
                     {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
                   </FadeText>
@@ -1834,7 +2038,7 @@ export function DocumentViewer({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-7 gap-1 px-2 text-xs"
+                      className="h-7 gap-1 px-2 text-sm"
                       onClick={() => {
                         void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
                           setCopiedCode(true);
@@ -1849,7 +2053,7 @@ export function DocumentViewer({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="h-7 gap-1 px-2 text-xs"
+                      className="h-7 gap-1 px-2 text-sm"
                       onClick={() =>
                         void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
                       }
@@ -1870,9 +2074,9 @@ export function DocumentViewer({
           {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
             <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-              <h1 className="guild-inline-title">{doc.title}</h1>
+              <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
               {/* Discreet Original File Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-sm text-muted-foreground">
                 <FadeText className="flex-1">
                   Original:{" "}
                   <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
@@ -1927,7 +2131,7 @@ export function DocumentViewer({
       {/* Slide-Over Drawers */}
       <VersionHistoryDrawer
         open={historyOpen}
-        onOpenChange={setHistoryOpen}
+        onOpenChange={(open) => setUrlPanel(open ? "history" : null)}
         docTitle={doc.title}
         currentVersionId={doc.current_version_id}
         activeVersionId={activeVersion?.id ?? null}
@@ -1941,6 +2145,7 @@ export function DocumentViewer({
               docId: doc.id,
               folderId: null,
               versionId: isCurrent ? null : ver.id,
+              panel: null,
             },
             { replace: true },
           );
@@ -1950,8 +2155,27 @@ export function DocumentViewer({
 
       <RagDetailsDrawer
         open={ragDrawerOpen}
-        onOpenChange={setRagDrawerOpen}
-        initialTab={ragDrawerInitialTab}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRagDrawerInfoOverride(false);
+            setUrlPanel(null);
+          } else {
+            setUrlPanel(ragDrawerTab === "extracted" ? "parsed" : "chunks");
+          }
+        }}
+        tab={ragDrawerTab}
+        onTabChange={(nextTab) => {
+          if (nextTab === "extracted" && kind !== "markdown") {
+            setRagDrawerInfoOverride(false);
+            setUrlPanel("parsed");
+          } else if (nextTab === "info") {
+            setRagDrawerInfoOverride(true);
+            if (panel !== "chunks") setUrlPanel("chunks", { replace: true });
+          } else {
+            setRagDrawerInfoOverride(false);
+            if (panel !== "chunks") setUrlPanel("chunks");
+          }
+        }}
         spaceId={spaceId}
         detail={detail}
         isMarkdown={kind === "markdown"}

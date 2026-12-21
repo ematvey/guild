@@ -37,7 +37,7 @@ export function AccessSummaryPill({
   className?: string;
 }) {
   const base =
-    "inline-flex max-w-full items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground";
+    "inline-flex max-w-full items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-sm font-medium text-muted-foreground";
   if (onClick) {
     return (
       <button

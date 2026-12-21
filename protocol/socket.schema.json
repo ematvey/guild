@@ -693,7 +693,7 @@
       }
     },
     "SpaceEvent": {
-      "description": "An incremental Space mutation notice pushed to members who can access the affected Space (or org admins for settings updates).",
+      "description": "An incremental Space mutation notice pushed to members who can access the affected Space (or org admins for settings updates), carrying the authoritative updated snapshot when available.",
       "type": "object",
       "required": ["type", "space_id", "kind"],
       "additionalProperties": false,
@@ -701,10 +701,18 @@
         "type": { "const": "space_event" },
         "space_id": { "type": "string" },
         "kind": {
-          "enum": ["document_updated", "document_deleted", "folder_updated", "settings_updated", "space_deleted"]
+          "enum": ["document_updated", "document_deleted", "folder_updated", "settings_updated", "space_deleted", "space_updated"]
         },
         "document_id": { "type": "string" },
-        "status": { "type": "string" }
+        "status": { "type": "string" },
+        "space": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceSummary" },
+        "document": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceDocument" },
+        "folders": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceFolder" }
+        },
+        "markdown": { "type": "string" },
+        "settings": { "$ref": "#/$defs/Json" }
       }
     },
     "MemberConnections": {

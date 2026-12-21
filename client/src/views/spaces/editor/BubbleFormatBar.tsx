@@ -292,7 +292,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               placeholder="https://example.com"
               aria-label="Link URL"
               autoFocus
-              className="h-7 w-48 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+              className="h-7 w-48 rounded-md border border-border bg-background px-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             <button
               type="submit"
@@ -342,7 +342,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                   e.preventDefault();
                   setTurnIntoOpen((open) => !open);
                 }}
-                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-sm font-medium whitespace-nowrap transition-colors ${
                   turnIntoOpen
                     ? "bg-secondary text-foreground"
                     : "text-foreground/90 hover:bg-muted hover:text-foreground"
@@ -358,7 +358,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                   aria-label="Turn into"
                   className="absolute top-full left-0 z-50 mt-1.5 w-48 overflow-hidden rounded-lg border border-border bg-card p-1 text-foreground shadow-xl"
                 >
-                  <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">Turn into</div>
+                  <div className="px-2 py-1 text-sm font-medium text-muted-foreground">Turn into</div>
                   {BLOCK_TYPE_OPTIONS.map((opt) => {
                     const Icon = opt.icon;
                     const active = opt.id === activeOption.id;
@@ -373,7 +373,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                           opt.apply(editor);
                           setTurnIntoOpen(false);
                         }}
-                        className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                        className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors ${
                           active ? "bg-accent text-accent-foreground font-medium" : "text-foreground hover:bg-muted/70"
                         }`}
                       >

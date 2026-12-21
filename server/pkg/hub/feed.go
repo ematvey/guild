@@ -34,6 +34,8 @@ type SnapshotProviders struct {
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Spaces               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
+	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
+	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (spaceRaw, docRaw, foldersRaw, settingsRaw json.RawMessage, markdown string, err error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -665,29 +667,59 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			Action     string `json:"action"`
 			Status     string `json:"status"`
 		}
-		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.Spaces != nil {
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" &&
+			(f.providers.Spaces != nil || f.providers.CanViewSpace != nil || f.providers.SpaceEventSnapshot != nil) {
 			eventKind := normalizeSpaceEventKind(msg.Kind, msg.Action)
 			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-				raw, err := f.providers.Spaces(ctx, msg.OrgID, uid)
-				if err != nil {
-					continue
+				var spacesRaw json.RawMessage
+				if f.providers.Spaces != nil {
+					raw, err := f.providers.Spaces(ctx, msg.OrgID, uid)
+					if err != nil {
+						continue
+					}
+					frame := f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw)
+					spacesRaw = frame.Spaces
+					f.sendToUser(uid, frame)
 				}
-				frame := f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw)
-				f.sendToUser(uid, frame)
 				if eventKind == "" {
 					continue
 				}
 				shouldSendEvent := eventKind == "settings_updated" ||
 					eventKind == "space_deleted" ||
-					(msg.SpaceID != "" && spaceListContainsID(frame.Spaces, msg.SpaceID))
+					(msg.SpaceID != "" && spaceListContainsID(spacesRaw, msg.SpaceID))
+				if !shouldSendEvent && msg.SpaceID != "" && f.providers.CanViewSpace != nil {
+					if ok, err := f.providers.CanViewSpace(ctx, msg.OrgID, uid, msg.SpaceID); err == nil && ok {
+						shouldSendEvent = true
+					}
+				}
 				if shouldSendEvent {
-					f.sendToUser(uid, ServerFrame{
+					ev := ServerFrame{
 						Type:       "space_event",
 						SpaceID:    msg.SpaceID,
 						Kind:       eventKind,
 						DocumentID: msg.DocumentID,
 						Status:     msg.Status,
-					})
+					}
+					if f.providers.SpaceEventSnapshot != nil {
+						if spaceRaw, docRaw, foldersRaw, settingsRaw, markdown, err := f.providers.SpaceEventSnapshot(ctx, msg.OrgID, uid, msg.SpaceID, msg.DocumentID, eventKind); err == nil {
+							if len(spaceRaw) > 0 && string(spaceRaw) != "null" {
+								ev.Space = spaceRaw
+							}
+							if len(docRaw) > 0 && string(docRaw) != "null" {
+								ev.Document = docRaw
+							}
+							if len(foldersRaw) > 0 && string(foldersRaw) != "null" {
+								ev.Folders = foldersRaw
+							}
+							if len(settingsRaw) > 0 && string(settingsRaw) != "null" {
+								ev.Settings = settingsRaw
+							}
+							if markdown != "" {
+								ev.Markdown = markdown
+							}
+						}
+					}
+					f.sendToUser(uid, ev)
 				}
 			}
 		}
@@ -1699,7 +1731,7 @@ func (f *FeedForwarder) buildSpaceListFrame(ctx context.Context, orgID, userID s
 
 func normalizeSpaceEventKind(kind, action string) string {
 	switch strings.TrimSpace(kind) {
-	case "document_updated", "document_deleted", "folder_updated", "settings_updated", "space_deleted":
+	case "document_updated", "document_deleted", "folder_updated", "settings_updated", "space_deleted", "space_updated":
 		return strings.TrimSpace(kind)
 	}
 	switch strings.TrimSpace(action) {
@@ -1707,10 +1739,12 @@ func normalizeSpaceEventKind(kind, action string) string {
 		return "document_updated"
 	case "document_deleted":
 		return "document_deleted"
-	case "folder_created", "folder_updated", "folder_deleted":
+	case "folder_created", "folder_updated", "folder_deleted", "tree_reordered":
 		return "folder_updated"
 	case "space_deleted":
 		return "space_deleted"
+	case "space_updated", "space_created", "access_updated":
+		return "space_updated"
 	case "settings_updated", "reindex_progress":
 		return "settings_updated"
 	default:

@@ -15,6 +15,7 @@ import {
   type SpaceChunk,
 } from "../../lib/api/spaces";
 import { MD_CLASS, MD_TABLE_CLASS } from "../markdown";
+import { archivedProjectsStore, projectsStore } from "../thread/chat-stores";
 import { classifyDocument, fileExtBadgeLabel } from "./file-helpers";
 import { PdfViewer } from "./PdfViewer";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -27,6 +28,8 @@ export interface SpaceDocumentPreviewProps {
 }
 
 export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: SpaceDocumentPreviewProps) {
+  const projects = projectsStore.use();
+  const archivedProjects = archivedProjectsStore.use();
   const [detail, setDetail] = useState<DocumentDetail | null>(null);
   const [fetchedCitedChunk, setFetchedCitedChunk] = useState<SpaceChunk | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,6 +76,14 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
 
   const doc = detail?.document ?? null;
   const kind = useMemo(() => (doc ? classifyDocument(doc) : null), [doc]);
+  const ownerProject = useMemo(() => {
+    if (!doc?.space_id) return null;
+    return (
+      projects?.find((p) => p.space_id === doc.space_id) ??
+      archivedProjects?.find((p) => p.space_id === doc.space_id) ??
+      null
+    );
+  }, [doc?.space_id, projects, archivedProjects]);
 
   const previewCitedChunk = useMemo(() => {
     if (chunk === undefined || chunk === null || !detail) return null;
@@ -136,7 +147,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
       <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 p-6 text-center">
         <AlertCircle className="size-5 text-destructive" />
         <p className="text-sm font-medium text-foreground">Unable to preview document</p>
-        <p className="text-xs text-muted-foreground">{error ?? "You may no longer have access to this space."}</p>
+        <p className="text-sm text-muted-foreground">{error ?? "You may no longer have access to this space."}</p>
       </div>
     );
   }
@@ -151,11 +162,11 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
               <FadeText as="h2" className="text-sm font-semibold text-foreground">
                 {doc.title}
               </FadeText>
-              <Badge variant="outline" className="shrink-0 text-3xs uppercase text-muted-foreground">
+              <Badge variant="outline" className="shrink-0 text-sm uppercase text-muted-foreground">
                 {fileExtBadgeLabel(doc)}
               </Badge>
             </div>
-            <FadeText as="p" className="mt-0.5 text-xs text-muted-foreground">
+            <FadeText as="p" className="mt-0.5 text-sm text-muted-foreground">
               {detail.space_name}
               {page && page >= 1 ? ` · Page ${page}` : ""}
               {chunk !== undefined && chunk !== null ? ` · Chunk #${chunk}` : ""}
@@ -167,11 +178,11 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 gap-1 px-2 text-xs"
+                className="h-7 gap-1 px-2 text-sm"
                 onClick={() => onOpenInSpace(doc.space_id, doc.id, chunk, page)}
               >
                 <ExternalLink className="size-3" />
-                Open in Space
+                {ownerProject ? "Open in Workspace" : "Open in Space"}
               </Button>
             )}
             <Button
@@ -193,7 +204,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
             <button
               type="button"
               onClick={() => setPdfTab("pdf")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-medium transition-colors ${
                 pdfTab === "pdf"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -205,7 +216,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
             <button
               type="button"
               onClick={() => setPdfTab("markdown")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-2xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-medium transition-colors ${
                 pdfTab === "markdown"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
@@ -229,7 +240,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           {citedChunk && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
               <FadeText className="flex-1">
                 Highlighting chunk #{citedChunk.chunk_index}
                 {citedChunk.heading_path ? ` · ${citedChunk.heading_path}` : ""}

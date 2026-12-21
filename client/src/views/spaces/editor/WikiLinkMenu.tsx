@@ -189,13 +189,13 @@ export function WikiLinkMenu({
       style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
       className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
     >
-      <div className="flex items-center justify-between border-b border-border/70 px-2.5 py-1.5 text-2xs font-medium text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-border/70 px-2.5 py-1.5 text-sm font-medium text-muted-foreground">
         <span>Link to document</span>
-        <span className="font-mono text-3xs">[[</span>
+        <span className="font-mono text-sm">[[</span>
       </div>
       <div ref={listRef} className="max-h-60 overflow-y-auto p-1">
         {filtered.length === 0 ? (
-          <div className="px-2.5 py-3 text-xs text-muted-foreground">
+          <div className="px-2.5 py-3 text-sm text-muted-foreground">
             {docs.length <= 1 ? "No other documents in this space" : "No matching documents"}
           </div>
         ) : (
@@ -228,7 +228,7 @@ export function WikiLinkMenu({
                     {title}
                   </FadeText>
                   {doc.filename && doc.filename !== title && (
-                    <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                    <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
                       {doc.filename}
                     </FadeText>
                   )}

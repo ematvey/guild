@@ -2,8 +2,13 @@ package spaces
 
 import (
 	"context"
+	"errors"
 	"net/http"
 )
+
+// ErrStaleVersion is returned when an ingestion or status update targets a document version
+// that is no longer the document's current_version_id (or when the document was deleted).
+var ErrStaleVersion = errors.New("stale document version")
 
 // Space kind values distinguishing standalone Spaces from Project-owned workspace Spaces.
 const (

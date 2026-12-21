@@ -284,7 +284,7 @@ export function SpaceShareDialog({
             </DialogTitle>
             <AccessSummaryPill label={liveSummary} />
           </div>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-sm">
             Manage who can browse, edit, and search this space, and how agents interact with it.
           </DialogDescription>
         </DialogHeader>
@@ -298,7 +298,7 @@ export function SpaceShareDialog({
           <div data-scrollable className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
             {/* Read-only notice for non-managers */}
             {!effectiveCanManage && (
-              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2.5 text-xs text-muted-foreground">
+              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2.5 text-sm text-muted-foreground">
                 <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                 <span>
                   View-only access. Only the space owner and organization admins can change sharing or space behavior.
@@ -308,7 +308,7 @@ export function SpaceShareDialog({
 
             {/* Access Section */}
             <section className="space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Access</div>
+              <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Access</div>
 
               {/* Everyone in the organization can read */}
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/20 px-3.5 py-3 sm:items-center">
@@ -318,7 +318,7 @@ export function SpaceShareDialog({
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Everyone in the organization can read</div>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-sm text-muted-foreground">
                       All organization members can browse and search this space.
                     </p>
                   </div>
@@ -352,7 +352,7 @@ export function SpaceShareDialog({
                       className="max-h-44 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xs"
                     >
                       {filteredCandidates.length === 0 ? (
-                        <p className="px-2.5 py-2 text-xs text-muted-foreground">No matching people or teams.</p>
+                        <p className="px-2.5 py-2 text-sm text-muted-foreground">No matching people or teams.</p>
                       ) : (
                         filteredCandidates.map((cand) => (
                           <button
@@ -370,16 +370,16 @@ export function SpaceShareDialog({
                                 src={cand.avatarUrl}
                                 name={cand.label}
                                 email={cand.email}
-                                className="size-6 text-2xs"
+                                className="size-6 text-sm"
                               />
                             )}
                             <span className="min-w-0 flex-1">
                               <FadeText className="text-sm font-medium text-foreground">{cand.label}</FadeText>
                               {cand.email && cand.email.toLowerCase() !== cand.label.toLowerCase() && (
-                                <FadeText className="text-xs text-muted-foreground">{cand.email}</FadeText>
+                                <FadeText className="text-sm text-muted-foreground">{cand.email}</FadeText>
                               )}
                             </span>
-                            <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
                               <UserPlus className="size-3" />
                               {cand.kind === "team" ? "Team" : "Member"}
                             </span>
@@ -393,9 +393,9 @@ export function SpaceShareDialog({
 
               {/* Explicit Grants List */}
               <div className="space-y-1.5">
-                <div className="text-xs font-medium text-muted-foreground">People &amp; teams</div>
+                <div className="text-sm font-medium text-muted-foreground">People &amp; teams</div>
                 {namedEntries.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-border px-3.5 py-3.5 text-center text-xs text-muted-foreground">
+                  <p className="rounded-lg border border-dashed border-border px-3.5 py-3.5 text-center text-sm text-muted-foreground">
                     {hasOrgRead
                       ? "No individual people or teams added. Everyone in the organization has read access."
                       : "Only the space owner and organization admins have access."}
@@ -424,7 +424,7 @@ export function SpaceShareDialog({
                                 src={entry.subject_avatar_url}
                                 name={entry.subject_label}
                                 email={entry.subject_email}
-                                className="size-6 text-2xs"
+                                className="size-6 text-sm"
                               />
                             )}
                             <div className="min-w-0 flex-1">
@@ -432,7 +432,7 @@ export function SpaceShareDialog({
                                 {entry.subject_label}
                               </FadeText>
                               {emailSubtitle && (
-                                <FadeText as="div" className="text-xs text-muted-foreground">
+                                <FadeText as="div" className="text-sm text-muted-foreground">
                                   {emailSubtitle}
                                 </FadeText>
                               )}
@@ -471,7 +471,7 @@ export function SpaceShareDialog({
                                 </Button>
                               </>
                             ) : (
-                              <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                              <span className="shrink-0 whitespace-nowrap rounded-md border border-border bg-muted/40 px-2.5 py-1 text-sm font-medium text-muted-foreground">
                                 {entry.level === "edit" ? "Can edit" : "Can read"}
                               </span>
                             )}
@@ -481,7 +481,7 @@ export function SpaceShareDialog({
                     })}
                   </ul>
                 )}
-                <p className="pt-0.5 text-xs text-muted-foreground">
+                <p className="pt-0.5 text-sm text-muted-foreground">
                   Editors can create, edit, and organize pages and files. Only the owner and organization admins can
                   change sharing.
                 </p>
@@ -490,7 +490,7 @@ export function SpaceShareDialog({
 
             {/* Space Behavior Section */}
             <section className="space-y-2.5 border-t border-border/70 pt-4">
-              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Space behavior</div>
+              <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Space behavior</div>
 
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
                 <div className="flex min-w-0 items-start gap-2.5">
@@ -499,7 +499,7 @@ export function SpaceShareDialog({
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Include in chat search by default</div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">
                       Agents search this space automatically in chats. Turn off for reference archives that should only
                       be searched when @-mentioned.
                     </p>
@@ -522,7 +522,7 @@ export function SpaceShareDialog({
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Allow agents to create &amp; edit pages</div>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">
                       When enabled, agents acting for members with Edit access can create and update Markdown pages
                       (every edit saves an immutable version).
                     </p>
@@ -540,7 +540,7 @@ export function SpaceShareDialog({
             </section>
 
             {error && (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
             )}

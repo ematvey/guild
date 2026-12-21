@@ -4,7 +4,15 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SpaceSummary } from "@guild/wire/rest";
 import { resetSessionState } from "../../lib/session-reset";
-import { applySpaceEvent, applySpaceList, setCanCreateSpaces, useSpaceEventVersion, useSpaces } from "./spaces-store";
+import {
+  applySpaceEvent,
+  applySpaceList,
+  setCanCreateSpaces,
+  subscribeSpaceEvents,
+  useSpaceEventVersion,
+  useSpaces,
+  type SpaceEventPayload,
+} from "./spaces-store";
 
 function makeSpace(overrides: Partial<SpaceSummary> = {}): SpaceSummary {
   return {
@@ -115,6 +123,53 @@ describe("spaces-store", () => {
     });
 
     expect(result.current.spaces.map((s) => s.id)).toEqual(["space-b"]);
+  });
+
+  it("delivers authoritative payloads to subscribeSpaceEvents and updates spacesStore live", () => {
+    const { result } = renderHook(() => useSpaces());
+    const received: SpaceEventPayload[] = [];
+    const unsubscribe = subscribeSpaceEvents((event) => {
+      received.push(event);
+    });
+
+    act(() => {
+      applySpaceList([makeSpace({ id: "space-a", name: "Old Name", document_count: 1 })]);
+    });
+
+    const updatedSpace = makeSpace({ id: "space-a", name: "Renamed Docs", document_count: 4 });
+    act(() => {
+      applySpaceEvent({
+        space_id: "space-a",
+        kind: "space_updated",
+        space: updatedSpace,
+      });
+    });
+
+    expect(result.current.spaces).toEqual([updatedSpace]);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      space_id: "space-a",
+      kind: "space_updated",
+      space: updatedSpace,
+    });
+
+    // Upserts a new standalone space, while ignoring project-kind spaces in standalone list.
+    const newStandalone = makeSpace({ id: "space-new", name: "New Standalone" });
+    const projectSpace = { ...makeSpace({ id: "space-proj", name: "Proj Space" }), kind: "project" } as SpaceSummary;
+    act(() => {
+      applySpaceEvent({ space_id: "space-new", kind: "space_updated", space: newStandalone });
+      applySpaceEvent({ space_id: "space-proj", kind: "document_updated", space: projectSpace, markdown: "# Hello" });
+    });
+
+    expect(result.current.spaces.map((s) => s.id)).toEqual(["space-new", "space-a"]);
+    expect(received).toHaveLength(3);
+    expect(received[2]?.markdown).toBe("# Hello");
+
+    unsubscribe();
+    act(() => {
+      applySpaceEvent({ space_id: "", kind: "settings_updated", settings: { ocr_mode: "always" } });
+    });
+    expect(received).toHaveLength(3);
   });
 
   it("resets list and event versions on session sign-out", () => {

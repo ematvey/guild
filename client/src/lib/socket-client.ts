@@ -255,14 +255,11 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "space_list":
       handlers.onSpaceList?.(message.spaces, message.can_create);
       return;
-    case "space_event":
-      handlers.onSpaceEvent?.({
-        space_id: message.space_id,
-        kind: message.kind,
-        ...(message.document_id !== undefined ? { document_id: message.document_id } : {}),
-        ...(message.status !== undefined ? { status: message.status } : {}),
-      });
+    case "space_event": {
+      const { type: _type, ...event } = message;
+      handlers.onSpaceEvent?.(event);
       return;
+    }
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);
       return;

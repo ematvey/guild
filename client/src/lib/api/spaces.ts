@@ -408,8 +408,9 @@ export function saveSpaceDocumentDraft(
     content: string;
     base_version_num?: number;
   },
+  init?: { keepalive?: boolean },
 ): Promise<SpaceDocumentDraft> {
-  return request<SpaceDocumentDraft>("PUT", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}/draft`, body);
+  return request<SpaceDocumentDraft>("PUT", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}/draft`, body, init);
 }
 
 export async function discardSpaceDocumentDraft(spaceId: string, docId: string): Promise<void> {

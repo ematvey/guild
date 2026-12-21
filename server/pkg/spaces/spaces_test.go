@@ -2564,3 +2564,486 @@ func TestSpaces_KindProjectExclusionSearchScopingAndVersions(t *testing.T) {
 		t.Fatalf("expected 0 hits for Bob explicitly searching Alice's project space, got %+v", bobExplicit.Hits)
 	}
 }
+
+type noopIngestDispatcher struct{}
+
+func (noopIngestDispatcher) DispatchIngest(context.Context, spaces.IngestJob) error  { return nil }
+func (noopIngestDispatcher) DispatchReindex(context.Context, spaces.ReindexJob) error { return nil }
+
+func TestSpaces_ConcurrentWritesReserveDistinctS3Keys(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil)).WithDispatcher(noopIngestDispatcher{})
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Concurrent Docs", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+
+	doc, err := svc.UploadDocument(ctx, aliceViewer, sp.ID, spaces.UploadDocumentInput{
+		Filename:    "report.txt",
+		ContentType: "text/plain",
+		Data:        []byte("initial-v1"),
+	})
+	if err != nil {
+		t.Fatalf("UploadDocument v1: %v", err)
+	}
+
+	// Launch two concurrent ReplaceDocument calls with distinct payloads.
+	payloadA := []byte("concurrent-payload-alpha-11111")
+	payloadB := []byte("concurrent-payload-beta-222222")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, tc := range []struct {
+		note string
+		data []byte
+	}{
+		{"writer-a", payloadA},
+		{"writer-b", payloadB},
+	} {
+		wg.Add(1)
+		go func(note string, data []byte) {
+			defer wg.Done()
+			<-start
+			_, err := svc.ReplaceDocument(ctx, aliceViewer, sp.ID, doc.ID, "report.txt", "text/plain", data, note)
+			if err != nil {
+				errs <- err
+			}
+		}(tc.note, tc.data)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent ReplaceDocument failed: %v", err)
+	}
+
+	versions, err := store.ListVersions(ctx, orgID, sp.ID, doc.ID)
+	if err != nil {
+		t.Fatalf("ListVersions: %v", err)
+	}
+	if len(versions) != 3 {
+		t.Fatalf("expected 3 versions after 2 concurrent replaces, got %d", len(versions))
+	}
+
+	seenKeys := make(map[string]string, len(versions))
+	gotByNote := make(map[string]string, 2)
+	for _, v := range versions {
+		if prev, dup := seenKeys[v.OriginalS3Key]; dup {
+			t.Fatalf("duplicate OriginalS3Key %q shared by versions %s and %s", v.OriginalS3Key, prev, v.ID)
+		}
+		seenKeys[v.OriginalS3Key] = v.ID
+		raw, err := objStore.Get(ctx, v.OriginalS3Key)
+		if err != nil {
+			t.Fatalf("missing S3 object %q for version %d: %v", v.OriginalS3Key, v.VersionNum, err)
+		}
+		if v.Note != "" {
+			gotByNote[v.Note] = string(raw)
+		}
+	}
+	if gotByNote["writer-a"] != string(payloadA) {
+		t.Fatalf("writer-a S3 object corrupted: got %q want %q", gotByNote["writer-a"], string(payloadA))
+	}
+	if gotByNote["writer-b"] != string(payloadB) {
+		t.Fatalf("writer-b S3 object corrupted: got %q want %q", gotByNote["writer-b"], string(payloadB))
+	}
+
+	// Also verify concurrent SaveMarkdownContent writes produce distinct S3 keys with intact bodies.
+	mdDoc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Concurrent Note",
+		Content: "# v1\n\ninitial body",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+	mdStart := make(chan struct{})
+	mdErrs := make(chan error, 2)
+	for _, tc := range []struct {
+		note, body string
+	}{
+		{"md-a", "# vA\n\nalpha content"},
+		{"md-b", "# vB\n\nbeta content"},
+	} {
+		wg.Add(1)
+		go func(note, body string) {
+			defer wg.Done()
+			<-mdStart
+			_, err := svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, mdDoc.ID, spaces.SaveMarkdownInput{
+				Content:  body,
+				Note:     note,
+				Coalesce: false,
+			})
+			if err != nil {
+				mdErrs <- err
+			}
+		}(tc.note, tc.body)
+	}
+	close(mdStart)
+	wg.Wait()
+	close(mdErrs)
+	for err := range mdErrs {
+		t.Fatalf("concurrent SaveMarkdownContent failed: %v", err)
+	}
+
+	mdVersions, err := store.ListVersions(ctx, orgID, sp.ID, mdDoc.ID)
+	if err != nil {
+		t.Fatalf("ListVersions md: %v", err)
+	}
+	if len(mdVersions) != 3 {
+		t.Fatalf("expected 3 md versions, got %d", len(mdVersions))
+	}
+	seenMDKeys := make(map[string]bool, 3)
+	gotMDByNote := make(map[string]string, 2)
+	for _, v := range mdVersions {
+		if seenMDKeys[v.OriginalS3Key] {
+			t.Fatalf("duplicate OriginalS3Key %q across markdown versions", v.OriginalS3Key)
+		}
+		seenMDKeys[v.OriginalS3Key] = true
+		raw, err := objStore.Get(ctx, v.OriginalS3Key)
+		if err != nil {
+			t.Fatalf("missing md S3 object %q: %v", v.OriginalS3Key, err)
+		}
+		if v.Note != "" {
+			gotMDByNote[v.Note] = string(raw)
+		}
+	}
+	if gotMDByNote["md-a"] != "# vA\n\nalpha content" || gotMDByNote["md-b"] != "# vB\n\nbeta content" {
+		t.Fatalf("concurrent markdown bodies corrupted: %+v", gotMDByNote)
+	}
+}
+
+func TestSpaces_StaleVersionIngestionRejected(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Stale Test Space", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+
+	docV1, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Runbook",
+		Content: "# Runbook v1\n\nOld obsolete content from version one.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument v1: %v", err)
+	}
+	v1ID := *docV1.CurrentVersionID
+
+	docV2, err := svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, docV1.ID, spaces.SaveMarkdownInput{
+		Content:  "# Runbook v2\n\nFresh authoritative content from version two.",
+		Note:     "v2",
+		Coalesce: false,
+	})
+	if err != nil {
+		t.Fatalf("SaveMarkdownContent v2: %v", err)
+	}
+	v2ID := *docV2.CurrentVersionID
+	if v1ID == v2ID {
+		t.Fatalf("expected distinct version IDs for v1 and v2")
+	}
+
+	// 1. Direct Store.SetDocumentStatus with stale v1ID must fail with ErrStaleVersion and leave v2 status intact.
+	err = store.SetDocumentStatus(ctx, orgID, sp.ID, docV1.ID, spaces.StatusFailed, "obsolete failure", nil, nil, v1ID)
+	if !errors.Is(err, spaces.ErrStaleVersion) {
+		t.Fatalf("SetDocumentStatus(v1) err = %v, want ErrStaleVersion", err)
+	}
+
+	// 2. Direct Store.ReplaceDocumentChunks with stale v1ID must fail with ErrStaleVersion and leave v2 chunks intact.
+	err = store.ReplaceDocumentChunks(ctx, orgID, sp.ID, docV1.ID, v1ID, []spaces.ChunkDraft{
+		{ChunkIndex: 0, Content: "stale v1 chunk should never land"},
+	}, 1, "", 0)
+	if !errors.Is(err, spaces.ErrStaleVersion) {
+		t.Fatalf("ReplaceDocumentChunks(v1) err = %v, want ErrStaleVersion", err)
+	}
+
+	// 3. Service.ConvertVersion / EmbedAndIndexVersion / IngestVersion for stale v1ID must be clean no-ops (nil error, not failed).
+	staleJob := spaces.IngestJob{
+		OrgID:      orgID,
+		SpaceID:    sp.ID,
+		DocumentID: docV1.ID,
+		VersionID:  v1ID,
+		VersionNum: 1,
+		UserID:     alice.ID,
+	}
+	if _, err := svc.ConvertVersion(ctx, staleJob); err != nil {
+		t.Fatalf("ConvertVersion(stale) returned unexpected error: %v", err)
+	}
+	if _, err := svc.EmbedAndIndexVersion(ctx, staleJob, "", 0); err != nil {
+		t.Fatalf("EmbedAndIndexVersion(stale) returned unexpected error: %v", err)
+	}
+	if err := svc.IngestVersion(ctx, staleJob); err != nil {
+		t.Fatalf("IngestVersion(stale) returned unexpected error: %v", err)
+	}
+
+	// Verify document remains ready on v2 with v2's chunks untouched.
+	afterDoc, err := store.GetDocument(ctx, orgID, sp.ID, docV1.ID)
+	if err != nil {
+		t.Fatalf("GetDocument: %v", err)
+	}
+	if afterDoc.Status != spaces.StatusReady || afterDoc.StatusMessage != "" || afterDoc.CurrentVersionID == nil || *afterDoc.CurrentVersionID != v2ID {
+		t.Fatalf("stale job corrupted document state: status=%q msg=%q curVer=%v", afterDoc.Status, afterDoc.StatusMessage, afterDoc.CurrentVersionID)
+	}
+	chunks, err := store.ListChunks(ctx, orgID, docV1.ID, 0, 0, 50)
+	if err != nil {
+		t.Fatalf("ListChunks: %v", err)
+	}
+	if len(chunks) == 0 {
+		t.Fatalf("expected v2 chunks to remain intact")
+	}
+	for _, c := range chunks {
+		if c.VersionID != v2ID || !strings.Contains(c.Content, "version two") {
+			t.Fatalf("found non-v2 chunk after stale rejection: %+v", c)
+		}
+	}
+}
+
+func TestSpaces_VisibilityAuthzAndProjectSpaceIsolation(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	svc := spaces.NewService(store, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	var mu sync.RWMutex
+	curUser := alice
+	setUser := func(u *auth.User) {
+		mu.Lock()
+		curUser = u
+		mu.Unlock()
+	}
+	injectAuth := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.RLock()
+			u := curUser
+			mu.RUnlock()
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	mux := http.NewServeMux()
+	spaces.NewHandler(svc, injectAuth, injectAuth).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Private Team Space", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	// Grant Bob edit access on Alice's standalone Space.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_access (space_id, user_id, level) VALUES ($1::uuid, $2::uuid, 'edit')`,
+		sp.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("grant bob edit: %v", err)
+	}
+
+	// (a) Regular edit collaborator Bob CANNOT widen visibility to 'org' (403).
+	setUser(bob)
+	bobVisResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+sp.ID, map[string]any{
+		"visibility": "org",
+	})
+	if bobVisResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner editor changing visibility, got %d body=%s", bobVisResp.StatusCode, readBody(t, bobVisResp))
+	}
+	_ = bobVisResp.Body.Close()
+
+	// Verify visibility remained private.
+	checkSP, err := store.GetVisible(ctx, orgID, sp.ID, alice.ID, false)
+	if err != nil || checkSP.Visibility != spaces.VisibilityPrivate {
+		t.Fatalf("expected visibility to stay private, got sp=%+v err=%v", checkSP, err)
+	}
+
+	// Owner Alice and Admin CAN change visibility on standalone Space.
+	setUser(alice)
+	var updated spaces.SpaceSummary
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+sp.ID, map[string]any{
+		"visibility": "org",
+	}), &updated)
+	if updated.Visibility != spaces.VisibilityOrg {
+		t.Fatalf("expected owner to widen visibility to org, got %q", updated.Visibility)
+	}
+	_ = adminUser
+
+	// (b) Project Space rejects visibility/auto_search mutations and direct DELETE.
+	projSpaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Alice Project Space', '', 'private', false, true, 'project')`,
+		projSpaceID, orgID, alice.ID,
+	); err != nil {
+		t.Fatalf("insert project space: %v", err)
+	}
+
+	setUser(alice)
+	projVisResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+projSpaceID, map[string]any{
+		"visibility": "org",
+	})
+	if projVisResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 changing project space visibility, got %d body=%s", projVisResp.StatusCode, readBody(t, projVisResp))
+	}
+	_ = projVisResp.Body.Close()
+
+	projAutoResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/spaces/"+projSpaceID, map[string]any{
+		"auto_search": true,
+	})
+	if projAutoResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 changing project space auto_search, got %d body=%s", projAutoResp.StatusCode, readBody(t, projAutoResp))
+	}
+	_ = projAutoResp.Body.Close()
+
+	projDelResp := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/spaces/"+projSpaceID, nil)
+	if projDelResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 directly deleting project space, got %d body=%s", projDelResp.StatusCode, readBody(t, projDelResp))
+	}
+	_ = projDelResp.Body.Close()
+
+	// Project Space must still exist with original visibility='private' and auto_search=false.
+	projAfter, err := store.GetVisible(ctx, orgID, projSpaceID, alice.ID, false)
+	if err != nil {
+		t.Fatalf("project space should still exist: %v", err)
+	}
+	if projAfter.Visibility != spaces.VisibilityPrivate || projAfter.AutoSearch {
+		t.Fatalf("project space invariants violated: %+v", projAfter)
+	}
+}
+
+func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	svc := spaces.NewService(store, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	bobViewer := spaces.Viewer{OrgID: orgID, UserID: bob.ID, Email: bob.Email, Role: bob.Role}
+	adminViewer := spaces.Viewer{OrgID: orgID, UserID: adminUser.ID, Email: adminUser.Email, Role: adminUser.Role}
+
+	standalone, err := svc.CreateSpace(ctx, aliceViewer, "Standalone", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	projSpaceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'Proj Workspace', '', 'private', false, true, 'project')`,
+		projSpaceID, orgID, alice.ID,
+	); err != nil {
+		t.Fatalf("insert project space: %v", err)
+	}
+	if _, err := svc.CreateFolder(ctx, aliceViewer, projSpaceID, nil, "Specs"); err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	projDoc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, projSpaceID, spaces.CreateMarkdownInput{
+		Title:   "Plan",
+		Content: "# Plan\n\nLive markdown snapshot body.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+
+	// CanViewSpace checks both standalone and project spaces properly.
+	for _, tc := range []struct {
+		name    string
+		userID  string
+		isAdmin bool
+		spaceID string
+		want    bool
+	}{
+		{"standalone owner", alice.ID, false, standalone.ID, true},
+		{"standalone admin", adminUser.ID, true, standalone.ID, true},
+		{"standalone outsider", bob.ID, false, standalone.ID, false},
+		{"project owner", alice.ID, false, projSpaceID, true},
+		{"project admin denied", adminUser.ID, true, projSpaceID, false},
+		{"project outsider denied", bob.ID, false, projSpaceID, false},
+	} {
+		got, err := svc.CanViewSpace(ctx, orgID, tc.userID, tc.isAdmin, tc.spaceID)
+		if err != nil || got != tc.want {
+			t.Fatalf("CanViewSpace(%s) = (%v, %v), want (%v, nil)", tc.name, got, err, tc.want)
+		}
+	}
+
+	// BuildSpaceEventSnapshot for settings_updated.
+	_, _, _, settingsRaw, _, err := svc.BuildSpaceEventSnapshot(ctx, adminViewer, "", "", "settings_updated")
+	if err != nil || len(settingsRaw) == 0 {
+		t.Fatalf("settings_updated snapshot = (%s, %v), want non-empty JSON", string(settingsRaw), err)
+	}
+
+	// BuildSpaceEventSnapshot for document_updated on Project Space includes space, doc, and markdown.
+	spaceRaw, docRaw, _, _, md, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, projDoc.ID, "document_updated")
+	if err != nil {
+		t.Fatalf("document_updated snapshot err: %v", err)
+	}
+	if len(spaceRaw) == 0 || len(docRaw) == 0 || md != "# Plan\n\nLive markdown snapshot body." {
+		t.Fatalf("unexpected document_updated snapshot: space=%s doc=%s md=%q", string(spaceRaw), string(docRaw), md)
+	}
+
+	// BuildSpaceEventSnapshot for folder_updated includes space and folders.
+	spaceRaw, _, foldersRaw, _, _, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, "", "folder_updated")
+	if err != nil {
+		t.Fatalf("folder_updated snapshot err: %v", err)
+	}
+	if len(spaceRaw) == 0 || !strings.Contains(string(foldersRaw), `"Specs"`) {
+		t.Fatalf("unexpected folder_updated snapshot: space=%s folders=%s", string(spaceRaw), string(foldersRaw))
+	}
+
+	// Invisible / missing space returns nil error and empty payloads.
+	spaceRaw, docRaw, foldersRaw, settingsRaw, md, err = svc.BuildSpaceEventSnapshot(ctx, bobViewer, projSpaceID, projDoc.ID, "document_updated")
+	if err != nil || len(spaceRaw) != 0 || len(docRaw) != 0 || len(foldersRaw) != 0 || len(settingsRaw) != 0 || md != "" {
+		t.Fatalf("expected empty nil-error snapshot for invisible space, got err=%v", err)
+	}
+}

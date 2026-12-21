@@ -84,6 +84,7 @@ import {
   updateSpaceDocument,
   updateSpaceFolder,
   uploadSpaceDocument,
+  type DocumentStatus,
   type SpaceDetail,
   type SpaceDocument,
   type SpaceFolder,
@@ -107,8 +108,8 @@ import {
   type MoveTarget,
   SpaceSidebar,
 } from "./SpaceSidebar";
-import { SPACES_HOME, type SpacesFilter, type SpacesRoute } from "./spaces-route";
-import { applySpaceList, useSpaceEventVersion, useSpaces } from "./spaces-store";
+import { SPACES_HOME, type SpaceDocPanel, type SpacesFilter, type SpacesRoute } from "./spaces-route";
+import { applySpaceList, subscribeSpaceEvents, useSpaces } from "./spaces-store";
 
 type Navigate = (next: SpacesRoute, opts?: { replace?: boolean }) => void;
 
@@ -120,6 +121,7 @@ export interface SpaceWorkspaceNavigateTarget {
   mode?: "view" | "edit";
   chunk?: number | null;
   page?: number | null;
+  panel?: SpaceDocPanel | null;
 }
 
 export interface SpaceWorkspaceProps {
@@ -130,6 +132,7 @@ export interface SpaceWorkspaceProps {
   mode?: "view" | "edit";
   chunk?: number | null;
   page?: number | null;
+  panel?: SpaceDocPanel | null;
   /** "space" (default, standalone Spaces surface) or "project" (embedded inside a Project). */
   surface?: "space" | "project";
   /** Display title override when embedded inside a Project. */
@@ -309,7 +312,7 @@ function SpaceFormDialog({
           <DialogTitle className="text-base font-semibold">
             {isEditing ? "Rename & description" : "New space"}
           </DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogDescription className="text-sm">
             {isEditing
               ? "Update this space’s name and description."
               : "Create a workspace for pages and files. You can share it with people, teams, or everyone in your organization right after."}
@@ -361,8 +364,8 @@ function SpaceFormDialog({
                   className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
                 />
                 <span className="min-w-0">
-                  <span className="block text-xs font-medium text-foreground">Include in chat search by default</span>
-                  <span className="block text-2xs text-muted-foreground">
+                  <span className="block text-sm font-medium text-foreground">Include in chat search by default</span>
+                  <span className="block text-sm text-muted-foreground">
                     Agents search this space automatically unless turned off for reference archives.
                   </span>
                 </span>
@@ -377,8 +380,8 @@ function SpaceFormDialog({
                   className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
                 />
                 <span className="min-w-0">
-                  <span className="block text-xs font-medium text-foreground">Allow agents to write</span>
-                  <span className="block text-2xs text-muted-foreground">
+                  <span className="block text-sm font-medium text-foreground">Allow agents to write</span>
+                  <span className="block text-sm text-muted-foreground">
                     Let agents acting for editors create and update versioned Markdown pages.
                   </span>
                 </span>
@@ -387,7 +390,7 @@ function SpaceFormDialog({
           )}
 
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -469,7 +472,7 @@ function FolderDialog({
             className="text-sm"
           />
           {error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-sm text-destructive">
               {error}
             </p>
           )}
@@ -528,7 +531,7 @@ function FolderReadmeSection({
         <button
           type="button"
           onClick={() => onOpenDoc(readmeDoc.id)}
-          className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           <Layers className="size-3.5 shrink-0" />
           <FadeText>{readmeDoc.filename || readmeDoc.title}</FadeText>
@@ -538,7 +541,7 @@ function FolderReadmeSection({
           variant="ghost"
           size="sm"
           onClick={() => onOpenDoc(readmeDoc.id)}
-          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+          className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
         >
           <Pencil className="size-3" />
           {canEdit ? "Edit page" : "Open page"}
@@ -546,7 +549,7 @@ function FolderReadmeSection({
       </div>
 
       {loading ? (
-        <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+        <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
           <Loader2 className="size-3.5 animate-spin" />
           Loading README…
         </div>
@@ -841,7 +844,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                     <X className="size-4" />
                   </button>
                 ) : (
-                  <kbd className="pointer-events-none hidden select-none items-center gap-0.5 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground sm:inline-flex">
+                  <kbd className="pointer-events-none hidden select-none items-center gap-0.5 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-sm text-muted-foreground sm:inline-flex">
                     ⌘K
                   </kbd>
                 )}
@@ -849,7 +852,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
             </form>
 
             {searchError && (
-              <p role="alert" className="text-xs text-destructive">
+              <p role="alert" className="text-sm text-destructive">
                 {searchError}
               </p>
             )}
@@ -871,7 +874,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                           : `${count(searchResult.hits.length, "passage")} found`}
                       </span>
                     </div>
-                    <span className="text-xs text-muted-foreground">{matchModeLabel(searchResult.mode)}</span>
+                    <span className="text-sm text-muted-foreground">{matchModeLabel(searchResult.mode)}</span>
                   </div>
 
                   {searchResult.hits.length === 0 ? (
@@ -898,13 +901,13 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                             <FadeText className="flex-1 font-medium text-foreground group-hover:underline">
                               {hit.title || hit.filename}
                             </FadeText>
-                            <FadeText fadeWidth={12} className="max-w-44 shrink-0 text-xs text-muted-foreground">
+                            <FadeText fadeWidth={12} className="max-w-44 shrink-0 text-sm text-muted-foreground">
                               {hit.space_name}
                               {hit.page_number !== null ? ` · p. ${hit.page_number}` : ""}
                             </FadeText>
                           </div>
                           {hit.heading_path && (
-                            <FadeText className="text-xs text-muted-foreground/80">{hit.heading_path}</FadeText>
+                            <FadeText className="text-sm text-muted-foreground/80">{hit.heading_path}</FadeText>
                           )}
                           <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
                             <HighlightedSnippet text={hit.snippet || hit.content} query={searchResult.query} />
@@ -937,7 +940,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                             key={id}
                             type="button"
                             onClick={() => updateUrlQuery(queryInput, id)}
-                            className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                            className={`rounded-md px-3 py-1 text-sm font-medium transition-colors ${
                               selected
                                 ? "bg-background text-foreground shadow-2xs"
                                 : "text-muted-foreground hover:text-foreground"
@@ -952,7 +955,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                     <div />
                   )}
                   {ready && (
-                    <span className="shrink-0 text-xs text-muted-foreground">
+                    <span className="shrink-0 text-sm text-muted-foreground">
                       {count(filteredSpaces.length, "space", "spaces")}
                     </span>
                   )}
@@ -1031,7 +1034,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                             {space.agent_writable && (
                               <span
                                 title="Agents can create and edit Markdown pages"
-                                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                                className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-sm font-medium text-muted-foreground"
                               >
                                 <Bot className="size-3" />
                                 Agent write
@@ -1040,7 +1043,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                             {space.auto_search === false && (
                               <span
                                 title="Searched only when @-mentioned in chat"
-                                className="inline-flex items-center rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                                className="inline-flex items-center rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-sm font-medium text-muted-foreground"
                               >
                                 On-demand
                               </span>
@@ -1052,13 +1055,13 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                           {(space.indexing_count > 0 || space.failed_count > 0) && (
                             <div className="flex flex-wrap items-center gap-1.5">
                               {space.indexing_count > 0 && (
-                                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-700 dark:text-amber-300">
+                                <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-sm font-medium text-amber-700 dark:text-amber-300">
                                   <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
                                   {space.indexing_count} indexing
                                 </span>
                               )}
                               {space.failed_count > 0 && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-2xs font-medium text-destructive">
+                                <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-sm font-medium text-destructive">
                                   <AlertCircle className="size-3" />
                                   {space.failed_count} failed
                                 </span>
@@ -1066,7 +1069,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                             </div>
                           )}
 
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-sm text-muted-foreground">
                             <span>
                               {count(space.document_count, "doc")} · {formatBytes(space.total_size_bytes)}
                             </span>
@@ -1178,13 +1181,13 @@ export function SpaceWorkspace({
   mode,
   chunk,
   page,
+  panel,
   surface = "space",
   projectTitle,
   onBack,
   onNavigate,
 }: SpaceWorkspaceProps) {
   const isProject = surface === "project";
-  const eventVersion = useSpaceEventVersion(spaceId);
 
   const [detail, setDetail] = useState<SpaceDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1252,11 +1255,65 @@ export function SpaceWorkspace({
     void fetchWorkspace();
   }, [fetchWorkspace]);
 
-  // Live refresh on WebSocket space_event.
+  // Apply authoritative WebSocket space_event frames directly without HTTP refetches.
   useEffect(() => {
-    if (eventVersion === 0) return;
-    void fetchWorkspace();
-  }, [eventVersion, fetchWorkspace]);
+    return subscribeSpaceEvents((event) => {
+      if (event.space_id !== spaceId) return;
+
+      if (event.kind === "space_deleted") {
+        setDetail(null);
+        setError(isProject ? "This workspace was deleted." : "This space was deleted.");
+        if (!isProject) {
+          if (onBack) onBack();
+          else onNavigate({ spaceId: undefined, folderId: null, docId: null }, { replace: true });
+        }
+        return;
+      }
+
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const nextSpace = event.space ? { ...prev.space, ...event.space } : prev.space;
+        switch (event.kind) {
+          case "document_updated": {
+            let nextDocs = prev.documents;
+            if (event.document) {
+              const incoming = event.document as SpaceDocument;
+              const exists = prev.documents.some((d) => d.id === incoming.id);
+              const updated = exists
+                ? prev.documents.map((d) => (d.id === incoming.id ? incoming : d))
+                : [...prev.documents, incoming];
+              nextDocs = [...updated].sort(
+                (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title),
+              );
+            } else if (event.document_id && event.status) {
+              const nextStatus = event.status as DocumentStatus;
+              nextDocs = prev.documents.map((d) => (d.id === event.document_id ? { ...d, status: nextStatus } : d));
+            }
+            return { ...prev, space: nextSpace, documents: nextDocs };
+          }
+          case "document_deleted": {
+            const nextDocs = event.document_id
+              ? prev.documents.filter((d) => d.id !== event.document_id)
+              : prev.documents;
+            return { ...prev, space: nextSpace, documents: nextDocs };
+          }
+          case "folder_updated": {
+            const nextFolders = event.folders ? event.folders : prev.folders;
+            return { ...prev, space: nextSpace, folders: nextFolders };
+          }
+          case "space_updated": {
+            return { ...prev, space: nextSpace };
+          }
+          default:
+            return event.space ? { ...prev, space: nextSpace } : prev;
+        }
+      });
+
+      if (event.kind === "document_deleted" && event.document_id && docId === event.document_id) {
+        onNavigate({ spaceId, folderId: folderId ?? null, docId: null }, { replace: true });
+      }
+    });
+  }, [spaceId, isProject, docId, folderId, onBack, onNavigate]);
 
   // In-space RAG search when sidebar filter has >= 2 characters.
   useEffect(() => {
@@ -1823,6 +1880,7 @@ export function SpaceWorkspace({
             mode={mode}
             chunk={chunk}
             page={page}
+            panel={panel}
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
             onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
@@ -1849,7 +1907,7 @@ export function SpaceWorkspace({
                     <ChevronsRight className="size-4" />
                   </Button>
                 )}
-                <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
                   <button
                     type="button"
                     onClick={() => onNavigate({ spaceId, folderId: null, docId: null })}
@@ -1887,7 +1945,7 @@ export function SpaceWorkspace({
                     variant="ghost"
                     size="sm"
                     onClick={() => setShareOpen(true)}
-                    className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    className="h-7 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground"
                   >
                     <AccessIcon label={accessLabel} className="size-3.5" />
                     <span>{accessLabel}</span>
@@ -1908,7 +1966,7 @@ export function SpaceWorkspace({
                     {!currentFolder && !isProject && space.description && (
                       <p className="max-w-2xl text-sm text-muted-foreground">{space.description}</p>
                     )}
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-sm text-muted-foreground">
                       {count(overviewFolders.length, "folder")} · {count(overviewDocs.length, "item")}
                       {!currentFolder && ` · ${formatBytes(space.total_size_bytes)}`}
                     </p>
@@ -2021,9 +2079,7 @@ export function SpaceWorkspace({
                     {/* Contained Subfolders */}
                     {overviewFolders.length > 0 && (
                       <section className="space-y-2.5">
-                        <h2 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-                          Folders
-                        </h2>
+                        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Folders</h2>
                         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                           {overviewFolders.map((folder) => (
                             <button
@@ -2050,7 +2106,7 @@ export function SpaceWorkspace({
                     {/* Contained Pages & Files */}
                     {overviewDocs.length > 0 && (
                       <section className="space-y-2.5">
-                        <h2 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                           Pages &amp; files
                         </h2>
                         <div className="divide-y divide-border/80 overflow-hidden rounded-xl border border-border bg-card">
@@ -2073,13 +2129,13 @@ export function SpaceWorkspace({
                                     {!doc.is_markdown && (
                                       <Badge
                                         variant="outline"
-                                        className="shrink-0 text-3xs uppercase text-muted-foreground"
+                                        className="shrink-0 text-sm uppercase text-muted-foreground"
                                       >
                                         {fileExtBadgeLabel(doc)}
                                       </Badge>
                                     )}
                                   </div>
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
                                     <span>v{doc.current_version_num}</span>
                                     <span aria-hidden="true">·</span>
                                     <span>{formatBytes(doc.size_bytes)}</span>
@@ -2090,7 +2146,7 @@ export function SpaceWorkspace({
                               </div>
                               <div className="flex shrink-0 items-center gap-2">
                                 <DocStatusDot status={doc.status} />
-                                <span className="hidden text-xs text-muted-foreground sm:inline">
+                                <span className="hidden text-sm text-muted-foreground sm:inline">
                                   {doc.status === "ready"
                                     ? count(doc.chunk_count, "chunk")
                                     : doc.status === "failed"
@@ -2400,6 +2456,7 @@ export function SpacesPage({ route, onNavigate }: { route: SpacesRoute; onNaviga
         ...(next.mode === "edit" ? { mode: "edit" } : {}),
         ...(next.chunk !== undefined && next.chunk !== null ? { chunk: next.chunk } : {}),
         ...(next.page !== undefined && next.page !== null ? { page: next.page } : {}),
+        ...(next.panel ? { panel: next.panel } : {}),
       };
       onNavigate(nextRoute, opts);
     },
@@ -2419,6 +2476,7 @@ export function SpacesPage({ route, onNavigate }: { route: SpacesRoute; onNaviga
       mode={route.mode}
       chunk={route.chunk}
       page={route.page}
+      panel={route.panel}
       surface="space"
       onBack={() => onNavigate(SPACES_HOME)}
       onNavigate={handleWorkspaceNavigate}

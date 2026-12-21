@@ -682,7 +682,7 @@ func TestProtocolSchemaContracts(t *testing.T) {
 		}, []string{
 			"sync_begin", "workspace_identity", "member_profile",
 			"thread_list", "archived_thread_list", "agent_list",
-			"routine_list", "app_list", "library_list", "skill_catalog",
+			"routine_list", "app_list", "space_list", "skill_catalog",
 			"project_list", "machine_list", "thread_state", "sync_done",
 		}, true)
 
@@ -693,7 +693,7 @@ func TestProtocolSchemaContracts(t *testing.T) {
 			"run_id":           runID,
 		}, []string{
 			"workspace_identity", "member_profile",
-			"agent_list", "routine_list", "app_list", "library_list", "skill_catalog",
+			"agent_list", "routine_list", "app_list", "space_list", "skill_catalog",
 			"activity_list", "activity_conversation", "activity_run",
 		}, false)
 	})

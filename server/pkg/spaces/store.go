@@ -174,36 +174,40 @@ func (s *Store) EnsureVectorIndex(ctx context.Context, dims int) error {
 }
 
 // canEditSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may edit space alias "s".
-// Organization admins have edit access on standalone Spaces; project Spaces remain owner-scoped.
+// Organization admins and sharing grants apply to standalone Spaces; project Spaces remain strictly owner-scoped.
 const canEditSQL = `(
-	(s.kind = 'standalone' AND $2::boolean)
-	OR s.owner_user_id = $3::uuid
-	OR EXISTS (
-		SELECT 1 FROM space_access g
-		WHERE g.space_id = s.id AND g.level = 'edit' AND (
-			g.user_id = $3::uuid
-			OR (g.team_id IS NOT NULL AND EXISTS (
-				SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
-			))
+	s.owner_user_id = $3::uuid
+	OR (s.kind = 'standalone' AND (
+		$2::boolean
+		OR EXISTS (
+			SELECT 1 FROM space_access g
+			WHERE g.space_id = s.id AND g.level = 'edit' AND (
+				g.user_id = $3::uuid
+				OR (g.team_id IS NOT NULL AND EXISTS (
+					SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
+				))
+			)
 		)
-	)
+	))
 )`
 
 // canViewSQL checks whether ($2::boolean isAdmin, $3::uuid userID) may view space alias "s".
-// Organization admins have view access on standalone Spaces; project Spaces remain owner-scoped.
+// Organization admins, org visibility, and sharing grants apply to standalone Spaces; project Spaces remain strictly owner-scoped.
 const canViewSQL = `(
-	(s.kind = 'standalone' AND $2::boolean)
-	OR s.owner_user_id = $3::uuid
-	OR s.visibility = 'org'
-	OR EXISTS (
-		SELECT 1 FROM space_access g
-		WHERE g.space_id = s.id AND (
-			g.user_id = $3::uuid
-			OR (g.team_id IS NOT NULL AND EXISTS (
-				SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
-			))
+	s.owner_user_id = $3::uuid
+	OR (s.kind = 'standalone' AND (
+		$2::boolean
+		OR s.visibility = 'org'
+		OR EXISTS (
+			SELECT 1 FROM space_access g
+			WHERE g.space_id = s.id AND (
+				g.user_id = $3::uuid
+				OR (g.team_id IS NOT NULL AND EXISTS (
+					SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3::uuid
+				))
+			)
 		)
-	)
+	))
 )`
 
 const spaceSummarySelect = `
@@ -373,6 +377,22 @@ func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string) ([]Sp
 	return out, rows.Err()
 }
 
+// CanViewSpace reports whether (userID, isAdmin) within orgID may view spaceID (standalone or project Space).
+func (s *Store) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string) (bool, error) {
+	if !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) || !crypto.IsUUID(spaceID) {
+		return false, nil
+	}
+	var ok bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM spaces s
+			WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND `+canViewSQL+`
+		)`,
+		orgID, isAdmin, userID, spaceID,
+	).Scan(&ok)
+	return ok, err
+}
+
 // GetVisible returns one Space (standalone or project) visible to (userID, isAdmin), or 404 when missing or invisible.
 func (s *Store) GetVisible(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) (*SpaceSummary, error) {
 	r, err := scanSpaceSummary(s.pool.QueryRow(ctx,
@@ -417,8 +437,9 @@ func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, descriptio
 }
 
 // Update modifies a Space's metadata and governance fields.
-// Name/description/visibility require edit access; auto_search and agent_writable require owner or admin;
+// Name and description require edit access; visibility, auto_search, and agent_writable require owner or admin;
 // owner_user_id transfer requires an organization admin and an active member of the same org.
+// Project Spaces remain private to their Project with auto_search=false.
 func (s *Store) Update(
 	ctx context.Context,
 	orgID, spaceID, userID string,
@@ -446,6 +467,9 @@ func (s *Store) Update(
 		}
 		canManage := curOwnerID == userID || (curKind == KindStandalone && isAdmin)
 		if in.AutoSearch != nil {
+			if curKind == KindProject {
+				return errForbidden("project workspace auto-search cannot be changed; project spaces remain scoped to their project")
+			}
 			if !canManage {
 				return errForbidden("only the space owner or an organization admin can change auto-search")
 			}
@@ -487,6 +511,12 @@ func (s *Store) Update(
 			curDesc = *in.Description
 		}
 		if in.Visibility != nil {
+			if curKind == KindProject {
+				return errForbidden("project workspace visibility cannot be changed; project spaces remain scoped to their project")
+			}
+			if !canManage {
+				return errForbidden("only the space owner or an organization admin can change space visibility")
+			}
 			curVis = string(*in.Visibility)
 		}
 		if _, err := tx.Exec(ctx,
@@ -526,6 +556,9 @@ func (s *Store) Delete(ctx context.Context, orgID, spaceID, userID string, isAdm
 		}
 		if ownerID != userID && !(kind == KindStandalone && isAdmin) {
 			return errForbidden("only the space owner or an admin can delete this space")
+		}
+		if kind == KindProject {
+			return errForbidden("project workspace spaces cannot be deleted directly; delete the project instead")
 		}
 
 		keys, err := collectVersionS3Keys(ctx, tx,
@@ -607,7 +640,7 @@ func scanFolder(row pgx.Row) (SpaceFolder, error) {
 	return f, err
 }
 
-// ListFolders returns all folders inside a Library ordered by manual sort_order then name.
+// ListFolders returns all folders inside a Space ordered by manual sort_order then name.
 func (s *Store) ListFolders(ctx context.Context, orgID, spaceID string) ([]SpaceFolder, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+folderSelectColumns+`
@@ -799,7 +832,7 @@ func (s *Store) UpdateFolder(
 				if *newParent == folderID {
 					return errBadRequest("folder cannot be its own parent")
 				}
-				// Verify target parent exists in the same library and is not a descendant of folderID.
+				// Verify target parent exists in the same Space and is not a descendant of folderID.
 				var targetExists bool
 				if err := tx.QueryRow(ctx,
 					`SELECT EXISTS (
@@ -1301,26 +1334,61 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 }
 
 // CoalesceLatestMarkdownVersion updates the latest Markdown version and document rows in-place
-// for 10-minute autosave coalescing, preserving version_num and emitting a guild_spaces notify.
+// for 10-minute autosave coalescing, preserving version_num, atomically swapping S3 object keys,
+// and returning any superseded S3 keys for post-commit cleanup.
+// Returns ErrStaleVersion if current_version_id has moved past versionID.
 func (s *Store) CoalesceLatestMarkdownVersion(
 	ctx context.Context,
 	orgID, spaceID, docID, versionID, title, filename, contentType string,
 	sizeBytes int64,
-	sha256, updatedBy string,
-) (*SpaceDocument, *SpaceDocumentVersion, error) {
+	sha256, originalS3Key, markdownS3Key, updatedBy string,
+) (*SpaceDocument, *SpaceDocumentVersion, []string, error) {
 	var doc SpaceDocument
 	var ver SpaceDocumentVersion
+	var oldKeys []string
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var curVersionID *string
+		err := tx.QueryRow(ctx,
+			`SELECT current_version_id::text FROM space_documents
+			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+			 FOR UPDATE`,
+			orgID, spaceID, docID,
+		).Scan(&curVersionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such document")
+		}
+		if err != nil {
+			return err
+		}
+		if curVersionID == nil || *curVersionID != versionID {
+			return ErrStaleVersion
+		}
+
+		var prevOrigKey, prevMDKey string
+		if err := tx.QueryRow(ctx,
+			`SELECT original_s3_key, markdown_s3_key FROM space_document_versions
+			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND document_id = $3::uuid AND id = $4::uuid
+			 FOR UPDATE`,
+			orgID, spaceID, docID, versionID,
+		).Scan(&prevOrigKey, &prevMDKey); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such document version")
+			}
+			return err
+		}
+
 		v, err := scanVersion(tx.QueryRow(ctx,
 			`UPDATE space_document_versions
 			 SET filename = $5,
 			     content_type = $6,
 			     size_bytes = $7,
-			     sha256 = $8
+			     sha256 = $8,
+			     original_s3_key = $9,
+			     markdown_s3_key = $10
 			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND document_id = $3::uuid AND id = $4::uuid
 			 RETURNING `+versionSelectColumns,
-			orgID, spaceID, docID, versionID, filename, contentType, sizeBytes, sha256,
+			orgID, spaceID, docID, versionID, filename, contentType, sizeBytes, sha256, originalS3Key, markdownS3Key,
 		))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such document version")
@@ -1329,6 +1397,17 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 			return err
 		}
 		ver = v
+
+		seen := make(map[string]struct{}, 2)
+		for _, k := range []string{prevOrigKey, prevMDKey} {
+			if k == "" || k == originalS3Key || k == markdownS3Key {
+				continue
+			}
+			if _, dup := seen[k]; !dup {
+				seen[k] = struct{}{}
+				oldKeys = append(oldKeys, k)
+			}
+		}
 
 		d, err := scanDocument(tx.QueryRow(ctx,
 			`UPDATE space_documents d
@@ -1356,16 +1435,16 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: doc.ID,
 			Action:     "document_updated",
 			Status:     string(doc.Status),
 		})
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return &doc, &ver, nil
+	return &doc, &ver, oldKeys, nil
 }
 
 // --- Inline Image Assets ---
@@ -1521,7 +1600,7 @@ func (s *Store) ListBacklinks(ctx context.Context, orgID, spaceID, targetDocID s
 	return out, rows.Err()
 }
 
-// UpdateDocumentMeta renames a document and/or moves it to another folder in the same library.
+// UpdateDocumentMeta renames a document and/or moves it to another folder in the same Space.
 func (s *Store) UpdateDocumentMeta(
 	ctx context.Context,
 	orgID, spaceID, docID, updatedBy string,
@@ -1658,7 +1737,7 @@ func (s *Store) DeleteDocumentDraft(ctx context.Context, orgID, spaceID, docID, 
 	return err
 }
 
-// ReorderTreeItem atomically moves a folder or document to targetParentID (nil = library root)
+// ReorderTreeItem atomically moves a folder or document to targetParentID (nil = space root)
 // and updates sort_order across orderedIDs in that target parent.
 func (s *Store) ReorderTreeItem(
 	ctx context.Context,
@@ -1792,6 +1871,7 @@ func (s *Store) ReorderTreeItem(
 }
 
 // SetDocumentStatus updates a document's ingestion status (and optionally page_count and version markdown_s3_key).
+// Locks space_documents FOR UPDATE and returns ErrStaleVersion if current_version_id is NULL or != versionID.
 func (s *Store) SetDocumentStatus(
 	ctx context.Context,
 	orgID, spaceID, docID string,
@@ -1802,6 +1882,23 @@ func (s *Store) SetDocumentStatus(
 	versionID string,
 ) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var curVersionID *string
+		err := tx.QueryRow(ctx,
+			`SELECT current_version_id::text FROM space_documents
+			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+			 FOR UPDATE`,
+			orgID, spaceID, docID,
+		).Scan(&curVersionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrStaleVersion
+		}
+		if err != nil {
+			return err
+		}
+		if curVersionID == nil || *curVersionID != versionID {
+			return ErrStaleVersion
+		}
+
 		if markdownS3Key != nil && versionID != "" {
 			if _, err := tx.Exec(ctx,
 				`UPDATE space_document_versions
@@ -1833,7 +1930,7 @@ func (s *Store) SetDocumentStatus(
 		}
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: docID,
 			Action:     "document_status",
 			Status:     string(status),
@@ -1843,6 +1940,8 @@ func (s *Store) SetDocumentStatus(
 
 // ReplaceDocumentChunks replaces all indexed chunks for docID with the provided drafts,
 // populating search_tsv via guild_fts_tsv(...) and embedding vector when pgvector is available.
+// Locks space_documents FOR UPDATE and returns ErrStaleVersion without modifying chunks or status
+// if current_version_id is NULL or != versionID.
 func (s *Store) ReplaceDocumentChunks(
 	ctx context.Context,
 	orgID, spaceID, docID, versionID string,
@@ -1854,6 +1953,23 @@ func (s *Store) ReplaceDocumentChunks(
 	hasVec := s.HasVectorExtension(ctx)
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var curVersionID *string
+		err := tx.QueryRow(ctx,
+			`SELECT current_version_id::text FROM space_documents
+			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+			 FOR UPDATE`,
+			orgID, spaceID, docID,
+		).Scan(&curVersionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrStaleVersion
+		}
+		if err != nil {
+			return err
+		}
+		if curVersionID == nil || *curVersionID != versionID {
+			return ErrStaleVersion
+		}
+
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM space_chunks WHERE org_id = $1::uuid AND document_id = $2::uuid`,
 			orgID, docID,

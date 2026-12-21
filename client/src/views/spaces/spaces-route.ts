@@ -2,10 +2,11 @@
 //   /spaces                                   — index (?q=...&filter=...)
 //   /spaces/<spaceId>                         — space root (?q=...)
 //   /spaces/<spaceId>/folder/<folderId>       — folder view (?q=...)
-//   /spaces/<spaceId>/doc/<docId>             — document view (?v=&mode=edit&chunk=&page=)
+//   /spaces/<spaceId>/doc/<docId>             — document view (?v=&mode=edit&chunk=&page=&panel=)
 //   /org/spaces                               — Control Center admin view (management: true)
 
-export type SpacesFilter = "all" | "editable" | "org" | "shared" | "mine";
+export type SpacesFilter = "all" | "editable";
+export type SpaceDocPanel = "history" | "chunks" | "parsed";
 
 export interface SpacesRoute {
   spaceId: string | null;
@@ -15,6 +16,7 @@ export interface SpacesRoute {
   mode?: "view" | "edit";
   chunk?: number | null;
   page?: number | null;
+  panel?: SpaceDocPanel | null;
   q?: string;
   filter?: SpacesFilter;
   management?: true;
@@ -22,7 +24,12 @@ export interface SpacesRoute {
 
 export const SPACES_HOME: SpacesRoute = { spaceId: null };
 
-const VALID_FILTERS: readonly SpacesFilter[] = ["all", "editable", "org", "shared", "mine"];
+const VALID_FILTERS: readonly SpacesFilter[] = ["all", "editable"];
+const VALID_PANELS: readonly SpaceDocPanel[] = ["history", "chunks", "parsed"];
+
+export function parseSpaceDocPanel(raw: string | null): SpaceDocPanel | undefined {
+  return raw && VALID_PANELS.includes(raw as SpaceDocPanel) ? (raw as SpaceDocPanel) : undefined;
+}
 
 function parseNonNegInt(raw: string | null): number | null {
   if (raw === null || raw === "") return null;
@@ -89,6 +96,7 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
     const mode = params.get("mode") === "edit" ? "edit" : undefined;
     const chunk = parseNonNegInt(params.get("chunk"));
     const page = parsePosInt(params.get("page"));
+    const panel = parseSpaceDocPanel(params.get("panel"));
     return {
       spaceId,
       docId,
@@ -96,6 +104,7 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
       ...(mode ? { mode } : {}),
       ...(chunk !== null ? { chunk } : {}),
       ...(page !== null ? { page } : {}),
+      ...(panel ? { panel } : {}),
       ...mgmt,
     };
   }
@@ -126,6 +135,9 @@ export function spacesRoutePath(route: SpacesRoute): string {
     }
     if (route.page !== undefined && route.page !== null && Number.isInteger(route.page) && route.page >= 1) {
       params.set("page", String(route.page));
+    }
+    if (route.panel && VALID_PANELS.includes(route.panel)) {
+      params.set("panel", route.panel);
     }
     const qs = params.toString();
     return `${base}/doc/${encodeURIComponent(route.docId)}${qs ? `?${qs}` : ""}`;

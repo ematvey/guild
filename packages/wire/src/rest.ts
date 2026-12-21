@@ -1155,6 +1155,7 @@ export interface SpaceSummary {
   owner_label: string;
   name: string;
   description: string;
+  kind?: "standalone" | "project";
   visibility: "private" | "org";
   access_level: "owner" | "admin" | "edit" | "read";
   can_edit: boolean;
@@ -1167,6 +1168,49 @@ export interface SpaceSummary {
   indexing_count: number;
   failed_count: number;
   total_size_bytes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One hierarchical folder inside a Space. */
+export interface SpaceFolder {
+  id: string;
+  org_id: string;
+  space_id: string;
+  parent_id: string | null;
+  name: string;
+  sort_order: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One versioned document inside a Space. */
+export interface SpaceDocument {
+  id: string;
+  org_id: string;
+  space_id: string;
+  folder_id: string | null;
+  title: string;
+  filename: string;
+  content_type: string;
+  file_ext: string;
+  is_markdown: boolean;
+  current_version_id: string | null;
+  current_version_num: number;
+  size_bytes: number;
+  sha256: string;
+  status: "pending" | "converting" | "embedding" | "ready" | "failed";
+  status_message: string;
+  chunk_count: number;
+  page_count: number;
+  embedding_model: string;
+  embedding_dims: number;
+  sort_order: number;
+  created_by: string;
+  created_by_name?: string;
+  updated_by: string;
+  updated_by_name?: string;
   created_at: string;
   updated_at: string;
 }

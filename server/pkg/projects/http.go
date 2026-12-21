@@ -43,6 +43,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("PUT /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
+	mux.Handle("GET /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
 	mux.Handle("POST /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
 }
 

@@ -58,6 +58,10 @@ func spaceToolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Search query across accessible Space and Project workspace documents.",
 					},
+					"space_id": map[string]any{
+						"type":        "string",
+						"description": "Optional single Space ID (standalone or Project Space) to search.",
+					},
 					"space_ids": map[string]any{
 						"type":        "array",
 						"items":       map[string]any{"type": "string"},
@@ -486,6 +490,25 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 	spaceIDs, err := strSliceArg(args, "space_ids")
 	if err != nil {
 		return toolError("space_ids: " + err.Error())
+	}
+	if singleSpaceID := strings.TrimSpace(strArg(args, "space_id")); singleSpaceID != "" {
+		seen := make(map[string]struct{}, len(spaceIDs)+1)
+		dedup := make([]string, 0, len(spaceIDs)+1)
+		for _, id := range spaceIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			dedup = append(dedup, id)
+		}
+		if _, dup := seen[singleSpaceID]; !dup {
+			dedup = append(dedup, singleSpaceID)
+		}
+		spaceIDs = dedup
 	}
 	documentIDs, err := strSliceArg(args, "document_ids")
 	if err != nil {
