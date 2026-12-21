@@ -151,7 +151,7 @@ func startMockGitLabMCP(
 							"name":        "delete_project",
 							"description": "Delete a GitLab project",
 							"inputSchema": map[string]any{"type": "object"},
-							"annotations": map[string]any{"destructiveHint": true},
+							"annotations": map[string]any{"guildClass": "admin"},
 						},
 					},
 				},
