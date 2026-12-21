@@ -620,3 +620,314 @@ func TestLibrarySearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t
 		t.Fatalf("expected at least one hit with real page_number and &page= citation")
 	}
 }
+
+func TestLibraryMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	libStore := libraries.NewStore(pool)
+	libSvc := libraries.NewService(libStore, newMemLibraryS3(), libraries.NewConverter("", nil))
+	viewer := libraries.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	autoLib, err := libSvc.CreateLibrary(ctx, viewer, "Active Docs", "Always searched", libraries.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateLibrary auto: %v", err)
+	}
+	archiveLib, err := libSvc.CreateLibrary(ctx, viewer, "Legacy Archive", "Historical notes", libraries.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateLibrary archive: %v", err)
+	}
+	falseVal := false
+	if _, err := libSvc.UpdateLibrary(ctx, viewer, archiveLib.ID, libraries.UpdateLibraryInput{
+		AutoSearch: &falseVal,
+	}); err != nil {
+		t.Fatalf("UpdateLibrary auto_search=false: %v", err)
+	}
+
+	autoDoc, err := libSvc.CreateMarkdownDocument(ctx, viewer, autoLib.ID, libraries.CreateMarkdownInput{
+		Title:   "Current Protocol",
+		Content: "# Current Protocol\n\nQuantum telemetry calibration uses phase-locked sampling.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument auto: %v", err)
+	}
+	archiveDoc, err := libSvc.CreateMarkdownDocument(ctx, viewer, archiveLib.ID, libraries.CreateMarkdownInput{
+		Title:   "Deprecated Protocol",
+		Content: "# Deprecated Protocol\n\nQuantum telemetry calibration originally used legacy polling.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument archive: %v", err)
+	}
+
+	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+	h := mcptools.NewHandler(mcptools.Deps{Libraries: libSvc})
+
+	// 1. Unscoped library_search excludes auto_search=false library.
+	unscopedArgs, _ := json.Marshal(map[string]any{"query": "Quantum telemetry calibration"})
+	unscopedRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
+		Name:      "library_search",
+		Arguments: string(unscopedArgs),
+	})
+	if unscopedRes.IsError {
+		t.Fatalf("unscoped library_search error: %s", unscopedRes.Content)
+	}
+	if !strings.Contains(unscopedRes.Content, autoDoc.ID) {
+		t.Fatalf("expected autoDoc (%s) in unscoped search, got: %s", autoDoc.ID, unscopedRes.Content)
+	}
+	if strings.Contains(unscopedRes.Content, archiveDoc.ID) {
+		t.Fatalf("expected auto_search=false archiveDoc (%s) excluded from unscoped search, got: %s", archiveDoc.ID, unscopedRes.Content)
+	}
+
+	// 2. Explicitly passing archiveLib in library_ids includes archiveDoc.
+	scopedArgs, _ := json.Marshal(map[string]any{
+		"query":       "Quantum telemetry calibration",
+		"library_ids": []string{archiveLib.ID},
+	})
+	scopedRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
+		Name:      "library_search",
+		Arguments: string(scopedArgs),
+	})
+	if scopedRes.IsError {
+		t.Fatalf("scoped library_search error: %s", scopedRes.Content)
+	}
+	if !strings.Contains(scopedRes.Content, archiveDoc.ID) {
+		t.Fatalf("expected archiveDoc (%s) in explicitly scoped search, got: %s", archiveDoc.ID, scopedRes.Content)
+	}
+
+	// 3. BuildLibrariesPromptSection tags auto_search=false library as on-demand.
+	prompt := h.BuildLibrariesPromptSection(ctx, actor, nil, nil)
+	if !strings.Contains(prompt, "(on-demand; pass library_ids to search)") {
+		t.Fatalf("expected prompt section to tag on-demand library:\n%s", prompt)
+	}
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.Contains(line, "Active Docs") && strings.Contains(line, "on-demand") {
+			t.Fatalf("auto_search=true library should not be tagged on-demand: %q", line)
+		}
+		if strings.Contains(line, "Legacy Archive") && !strings.Contains(line, "(on-demand; pass library_ids to search)") {
+			t.Fatalf("auto_search=false library missing on-demand tag: %q", line)
+		}
+	}
+}
+
+func TestLibraryMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	editorID := crypto.UUIDv7()
+	readerID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	for _, u := range []struct {
+		id, email, role string
+	}{
+		{adminID, "admin@example.com", "admin"},
+		{editorID, "editor@example.com", "member"},
+		{readerID, "reader@example.com", "member"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, $3, '', $4)`,
+			u.id, orgID, u.email, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.email, err)
+		}
+	}
+
+	libStore := libraries.NewStore(pool)
+	libSvc := libraries.NewService(libStore, newMemLibraryS3(), libraries.NewConverter("", nil))
+	adminViewer := libraries.Viewer{OrgID: orgID, UserID: adminID, Email: "admin@example.com", Role: "admin"}
+
+	lib, err := libSvc.CreateLibrary(ctx, adminViewer, "Ops Wiki", "Operational runbooks", libraries.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateLibrary: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO library_access (library_id, user_id, level) VALUES ($1, $2, 'edit')`,
+		lib.ID, editorID,
+	); err != nil {
+		t.Fatalf("grant editor: %v", err)
+	}
+
+	seedDoc, err := libSvc.CreateMarkdownDocument(ctx, adminViewer, lib.ID, libraries.CreateMarkdownInput{
+		Title:   "Seed Runbook",
+		Content: "# Seed Runbook\n\nInitial version.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument seed: %v", err)
+	}
+
+	adminActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: adminID, Email: "admin@example.com", Role: "admin"}
+	editorActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: editorID, Email: "editor@example.com", Role: "member"}
+	readerActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: readerID, Email: "reader@example.com", Role: "member"}
+
+	h := mcptools.NewHandler(mcptools.Deps{Libraries: libSvc})
+
+	// ToolPolicy.Allows covers both write tools under DisableLibraryTools.
+	disabledPolicy := agentloop.ToolPolicy{DisableLibraryTools: true}
+	for _, toolName := range []string{"library_create_document", "library_update_document"} {
+		if disabledPolicy.Allows("guild-tools", toolName) {
+			t.Fatalf("ToolPolicy with DisableLibraryTools=true must deny %s", toolName)
+		}
+	}
+
+	// Definitions include both write tools when enabled and exclude them when disabled.
+	defs := h.RestateToolDefinitions(adminActor)
+	seenDefs := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		seenDefs[d.Name] = true
+	}
+	for _, name := range []string{"library_create_document", "library_update_document"} {
+		if !seenDefs[name] {
+			t.Fatalf("expected %q in RestateToolDefinitions", name)
+		}
+	}
+
+	// 1. Gate 1: When agent_writable == false (default), BOTH tools FAIL even for org admin.
+	createArgs, _ := json.Marshal(map[string]any{
+		"library_id": lib.ID,
+		"title":      "Blocked Doc",
+		"content":    "# Blocked",
+	})
+	res := h.ExecuteRestateTool(ctx, adminActor, agentloop.ToolCall{
+		Name:      "library_create_document",
+		Arguments: string(createArgs),
+	})
+	if !res.IsError || !strings.Contains(res.Content, "library is read-only for agents") {
+		t.Fatalf("expected agent_writable=false create error for admin, got %+v", res)
+	}
+
+	updateArgs, _ := json.Marshal(map[string]any{
+		"library_id":  lib.ID,
+		"document_id": seedDoc.ID,
+		"content":     "# Updated Blocked",
+	})
+	res = h.ExecuteRestateTool(ctx, adminActor, agentloop.ToolCall{
+		Name:      "library_update_document",
+		Arguments: string(updateArgs),
+	})
+	if !res.IsError || !strings.Contains(res.Content, "library is read-only for agents") {
+		t.Fatalf("expected agent_writable=false update error for admin, got %+v", res)
+	}
+
+	// Enable agent_writable on the library.
+	trueVal := true
+	if _, err := libSvc.UpdateLibrary(ctx, adminViewer, lib.ID, libraries.UpdateLibraryInput{
+		AgentWritable: &trueVal,
+	}); err != nil {
+		t.Fatalf("enable agent_writable: %v", err)
+	}
+
+	// 2. Gate 2: When agent_writable == true, reader (read-only org visibility) STILL FAILS both tools.
+	res = h.ExecuteRestateTool(ctx, readerActor, agentloop.ToolCall{
+		Name:      "library_create_document",
+		Arguments: string(createArgs),
+	})
+	if !res.IsError || !strings.Contains(res.Content, "permission to edit") {
+		t.Fatalf("expected permission error for read-only member create, got %+v", res)
+	}
+	res = h.ExecuteRestateTool(ctx, readerActor, agentloop.ToolCall{
+		Name:      "library_update_document",
+		Arguments: string(updateArgs),
+	})
+	if !res.IsError || !strings.Contains(res.Content, "permission to edit") {
+		t.Fatalf("expected permission error for read-only member update, got %+v", res)
+	}
+
+	// Prompt annotates (agent-writable) for editor but NOT for reader.
+	editorPrompt := h.BuildLibrariesPromptSection(ctx, editorActor, nil, nil)
+	if !strings.Contains(editorPrompt, "(agent-writable)") {
+		t.Fatalf("expected (agent-writable) in editor prompt:\n%s", editorPrompt)
+	}
+	readerPrompt := h.BuildLibrariesPromptSection(ctx, readerActor, nil, nil)
+	if strings.Contains(readerPrompt, "(agent-writable)") {
+		t.Fatalf("did not expect (agent-writable) in read-only member prompt:\n%s", readerPrompt)
+	}
+
+	// library_list exposes agent_writable=true.
+	listRes := h.ExecuteRestateTool(ctx, editorActor, agentloop.ToolCall{Name: "library_list", Arguments: `{}`})
+	if listRes.IsError || !strings.Contains(listRes.Content, `"agent_writable":true`) {
+		t.Fatalf("expected agent_writable=true in library_list output: %+v", listRes)
+	}
+
+	// 3. Both gates satisfied (agent_writable=true AND editor has edit access): create & update SUCCEED with immutable versions.
+	createOKArgs, _ := json.Marshal(map[string]any{
+		"library_id": lib.ID,
+		"title":      "Incident Checklist",
+		"content":    "# Incident Checklist\n\nStep 1: Verify alerts.",
+	})
+	createRes := h.ExecuteRestateTool(ctx, editorActor, agentloop.ToolCall{
+		Name:      "library_create_document",
+		Arguments: string(createOKArgs),
+	})
+	if createRes.IsError {
+		t.Fatalf("editor library_create_document failed: %s", createRes.Content)
+	}
+	var createdOut struct {
+		DocumentID string `json:"document_id"`
+		VersionNum int    `json:"version_num"`
+		Title      string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(createRes.Content), &createdOut); err != nil {
+		t.Fatalf("decode create output: %v", err)
+	}
+	if createdOut.DocumentID == "" || createdOut.VersionNum != 1 || createdOut.Title != "Incident Checklist" {
+		t.Fatalf("unexpected create output: %+v", createdOut)
+	}
+
+	// Immediate update by the same editor MUST create immutable v2 (Coalesce: false) and update title.
+	updateOKArgs, _ := json.Marshal(map[string]any{
+		"library_id":  lib.ID,
+		"document_id": createdOut.DocumentID,
+		"title":       "Incident Checklist v2",
+		"content":     "# Incident Checklist v2\n\nStep 1: Verify alerts.\nStep 2: Page on-call.",
+	})
+	updateRes := h.ExecuteRestateTool(ctx, editorActor, agentloop.ToolCall{
+		Name:      "library_update_document",
+		Arguments: string(updateOKArgs),
+	})
+	if updateRes.IsError {
+		t.Fatalf("editor library_update_document failed: %s", updateRes.Content)
+	}
+	var updatedOut struct {
+		DocumentID string `json:"document_id"`
+		VersionNum int    `json:"version_num"`
+		Title      string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(updateRes.Content), &updatedOut); err != nil {
+		t.Fatalf("decode update output: %v", err)
+	}
+	if updatedOut.VersionNum != 2 || updatedOut.Title != "Incident Checklist v2" {
+		t.Fatalf("expected immutable v2 with updated title, got %+v", updatedOut)
+	}
+
+	detail, err := libSvc.GetDocumentDetail(ctx, adminViewer, lib.ID, createdOut.DocumentID)
+	if err != nil {
+		t.Fatalf("GetDocumentDetail: %v", err)
+	}
+	if len(detail.Versions) != 2 {
+		t.Fatalf("expected 2 immutable versions, got %d", len(detail.Versions))
+	}
+	if detail.Versions[0].Note != "Updated by agent" || detail.Versions[1].Note != "Created by agent" {
+		t.Fatalf("unexpected default agent notes: v2=%q v1=%q", detail.Versions[0].Note, detail.Versions[1].Note)
+	}
+}

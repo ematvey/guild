@@ -18,7 +18,11 @@ type LibraryRefPrompt struct {
 }
 
 func isLibraryTool(name string) bool {
-	return name == "library_list" || name == "library_search" || name == "library_read_document"
+	return name == "library_list" ||
+		name == "library_search" ||
+		name == "library_read_document" ||
+		name == "library_create_document" ||
+		name == "library_update_document"
 }
 
 func libraryViewer(a *ActorIdentity) libraries.Viewer {
@@ -34,7 +38,7 @@ func libraryToolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "library_list",
-			Description: "List organization Libraries accessible to the active Member (id, name, description, document_count, indexing_count).",
+			Description: "List organization Libraries accessible to the active Member (id, name, description, auto_search, agent_writable, document_count, indexing_count).",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -94,6 +98,70 @@ func libraryToolDefinitions() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "library_create_document",
+			Description: "Create a new Markdown document inside a Library that has 'Allow agents to write' enabled and where the active Member holds edit access.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"library_id", "title", "content"},
+				"properties": map[string]any{
+					"library_id": map[string]any{
+						"type":        "string",
+						"description": "Target Library UUID (must have agent_writable=true and edit access).",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Document title.",
+					},
+					"content": map[string]any{
+						"type":        "string",
+						"description": "Full Markdown document body.",
+					},
+					"filename": map[string]any{
+						"type":        "string",
+						"description": "Optional Markdown filename (defaults to '<title>.md').",
+					},
+					"folder_id": map[string]any{
+						"type":        "string",
+						"description": "Optional target folder UUID inside the Library.",
+					},
+					"note": map[string]any{
+						"type":        "string",
+						"description": "Optional version note (defaults to 'Created by agent').",
+					},
+				},
+			},
+		},
+		{
+			Name:        "library_update_document",
+			Description: "Save a new immutable version of an existing Markdown document inside a Library that has 'Allow agents to write' enabled and where the active Member holds edit access.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"library_id", "document_id", "content"},
+				"properties": map[string]any{
+					"library_id": map[string]any{
+						"type":        "string",
+						"description": "Target Library UUID (must have agent_writable=true and edit access).",
+					},
+					"document_id": map[string]any{
+						"type":        "string",
+						"description": "Target Markdown LibraryDocument UUID.",
+					},
+					"content": map[string]any{
+						"type":        "string",
+						"description": "Updated full Markdown document body.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional updated document title.",
+					},
+					"note": map[string]any{
+						"type":        "string",
+						"description": "Optional version note (defaults to 'Updated by agent').",
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -101,6 +169,8 @@ type libraryListItem struct {
 	ID            string `json:"id"`
 	Name          string `json:"name"`
 	Description   string `json:"description"`
+	AutoSearch    bool   `json:"auto_search"`
+	AgentWritable bool   `json:"agent_writable"`
 	DocumentCount int    `json:"document_count"`
 	IndexingCount int    `json:"indexing_count"`
 }
@@ -119,6 +189,8 @@ func (h *Handler) callLibraryList(ctx context.Context, actor *ActorIdentity) map
 			ID:            r.ID,
 			Name:          r.Name,
 			Description:   r.Description,
+			AutoSearch:    r.AutoSearch,
+			AgentWritable: r.AgentWritable,
 			DocumentCount: r.DocumentCount,
 			IndexingCount: r.IndexingCount,
 		})
@@ -192,10 +264,11 @@ func (h *Handler) callLibrarySearch(ctx context.Context, actor *ActorIdentity, a
 		}
 	}
 	resp, err := h.deps.Libraries.Search(ctx, libraryViewer(actor), libraries.SearchRequest{
-		Query:       query,
-		LibraryIDs:  libraryIDs,
-		DocumentIDs: documentIDs,
-		Limit:       limit,
+		Query:          query,
+		LibraryIDs:     libraryIDs,
+		DocumentIDs:    documentIDs,
+		Limit:          limit,
+		AutoSearchOnly: len(libraryIDs) == 0 && len(documentIDs) == 0,
 	})
 	if err != nil {
 		return toolError(err.Error())
@@ -294,6 +367,144 @@ func (h *Handler) callLibraryReadDocument(ctx context.Context, actor *ActorIdent
 	})
 }
 
+const errLibraryReadOnlyForAgents = "library is read-only for agents; enable 'Allow agents to write' in library settings"
+
+func (h *Handler) requireAgentWritableLibrary(ctx context.Context, viewer libraries.Viewer, libraryID string) (*libraries.LibrarySummary, string) {
+	lib, err := h.deps.Libraries.GetSummary(ctx, viewer, libraryID)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if !lib.AgentWritable {
+		return nil, errLibraryReadOnlyForAgents
+	}
+	if !lib.CanEdit {
+		return nil, "you do not have permission to edit this library"
+	}
+	return lib, ""
+}
+
+func (h *Handler) callLibraryCreateDocument(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Libraries == nil {
+		return toolError("libraries service is not configured")
+	}
+	libraryID := strings.TrimSpace(strArg(args, "library_id"))
+	if libraryID == "" {
+		return toolError("library_id is required")
+	}
+	title := strings.TrimSpace(strArg(args, "title"))
+	if title == "" {
+		return toolError("title is required")
+	}
+	rawContent, hasContent := args["content"]
+	content, ok := rawContent.(string)
+	if !hasContent || !ok {
+		return toolError("content is required")
+	}
+
+	viewer := libraryViewer(actor)
+	lib, denyMsg := h.requireAgentWritableLibrary(ctx, viewer, libraryID)
+	if denyMsg != "" {
+		return toolError(denyMsg)
+	}
+
+	note := strings.TrimSpace(strArg(args, "note"))
+	if note == "" {
+		note = "Created by agent"
+	}
+	var folderID *string
+	if rawFolder := strings.TrimSpace(strArg(args, "folder_id")); rawFolder != "" {
+		folderID = &rawFolder
+	}
+
+	doc, err := h.deps.Libraries.CreateMarkdownDocument(ctx, viewer, libraryID, libraries.CreateMarkdownInput{
+		FolderID: folderID,
+		Title:    title,
+		Filename: strings.TrimSpace(strArg(args, "filename")),
+		Content:  content,
+		Note:     note,
+	})
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"document_id":       doc.ID,
+		"library_id":        doc.LibraryID,
+		"library_name":      lib.Name,
+		"title":             doc.Title,
+		"filename":          doc.Filename,
+		"version_num":       doc.CurrentVersionNum,
+		"status":            doc.Status,
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.ID, 0, nil),
+	})
+}
+
+func (h *Handler) callLibraryUpdateDocument(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Libraries == nil {
+		return toolError("libraries service is not configured")
+	}
+	libraryID := strings.TrimSpace(strArg(args, "library_id"))
+	if libraryID == "" {
+		return toolError("library_id is required")
+	}
+	docID := strings.TrimSpace(strArg(args, "document_id"))
+	if docID == "" {
+		return toolError("document_id is required")
+	}
+	rawContent, hasContent := args["content"]
+	content, ok := rawContent.(string)
+	if !hasContent || !ok {
+		return toolError("content is required")
+	}
+
+	viewer := libraryViewer(actor)
+	lib, denyMsg := h.requireAgentWritableLibrary(ctx, viewer, libraryID)
+	if denyMsg != "" {
+		return toolError(denyMsg)
+	}
+
+	newTitle := strings.TrimSpace(strArg(args, "title"))
+	if newTitle != "" {
+		detail, err := h.deps.Libraries.GetDocumentDetail(ctx, viewer, libraryID, docID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		if !detail.Document.IsMarkdown {
+			return toolError("inline content editing is only supported for Markdown documents")
+		}
+		if newTitle != detail.Document.Title {
+			if _, err := h.deps.Libraries.UpdateDocumentMeta(ctx, viewer, libraryID, docID, libraries.UpdateDocumentMetaInput{
+				Title: &newTitle,
+			}); err != nil {
+				return toolError(err.Error())
+			}
+		}
+	}
+
+	note := strings.TrimSpace(strArg(args, "note"))
+	if note == "" {
+		note = "Updated by agent"
+	}
+
+	doc, err := h.deps.Libraries.SaveMarkdownContent(ctx, viewer, libraryID, docID, libraries.SaveMarkdownInput{
+		Content:  content,
+		Note:     note,
+		Coalesce: false,
+	})
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"document_id":       doc.ID,
+		"library_id":        doc.LibraryID,
+		"library_name":      lib.Name,
+		"title":             doc.Title,
+		"filename":          doc.Filename,
+		"version_num":       doc.CurrentVersionNum,
+		"status":            doc.Status,
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.ID, 0, nil),
+	})
+}
+
 func formatDocumentCitation(title, docID string, chunkIndex int, pageNumber *int) string {
 	label := strings.TrimSpace(strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(title))
 	if label == "" {
@@ -383,9 +594,19 @@ func (h *Handler) BuildLibrariesPromptSection(
 		for _, lib := range libs[:shown] {
 			name := sanitizePromptLine(lib.Name, 80)
 			desc := sanitizePromptLine(lib.Description, 120)
-			tag := ""
+			var tags []string
 			if defaultSet[lib.ID] {
-				tag = " [profile default]"
+				tags = append(tags, "[profile default]")
+			}
+			if !lib.AutoSearch {
+				tags = append(tags, "(on-demand; pass library_ids to search)")
+			}
+			if lib.AgentWritable && lib.CanEdit {
+				tags = append(tags, "(agent-writable)")
+			}
+			tag := ""
+			if len(tags) > 0 {
+				tag = " " + strings.Join(tags, " ")
 			}
 			docWord := "documents"
 			if lib.DocumentCount == 1 {

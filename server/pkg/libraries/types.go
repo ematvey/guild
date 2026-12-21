@@ -53,6 +53,9 @@ const (
 	// DefaultMaxFileSizeBytes is the default per-file upload limit (50 MiB).
 	DefaultMaxFileSizeBytes int64 = 50 * 1024 * 1024
 
+	// MaxAssetSizeBytes is the maximum size of an inline image asset uploaded to a Library (15 MiB).
+	MaxAssetSizeBytes int64 = 15 * 1024 * 1024
+
 	// PreviewTokenTTLSeconds is the lifetime of a signed document preview token.
 	PreviewTokenTTLSeconds = 600
 
@@ -169,12 +172,40 @@ type LibrarySummary struct {
 	AccessLevel    string     `json:"access_level"` // "owner" | "admin" | "edit" | "read"
 	CanEdit        bool       `json:"can_edit"`
 	CanDelete      bool       `json:"can_delete"`
+	CanManage      bool       `json:"can_manage"`
+	AutoSearch     bool       `json:"auto_search"`
+	AgentWritable  bool       `json:"agent_writable"`
+	AccessSummary  string     `json:"access_summary"`
 	DocumentCount  int        `json:"document_count"`
 	IndexingCount  int        `json:"indexing_count"`
 	FailedCount    int        `json:"failed_count"`
 	TotalSizeBytes int64      `json:"total_size_bytes"`
 	CreatedAt      string     `json:"created_at"`
 	UpdatedAt      string     `json:"updated_at"`
+}
+
+// LibraryAsset represents an inline image asset uploaded to a Library.
+type LibraryAsset struct {
+	ID          string  `json:"id"`
+	OrgID       string  `json:"org_id"`
+	LibraryID   string  `json:"library_id"`
+	DocumentID  *string `json:"document_id"`
+	Filename    string  `json:"filename"`
+	ContentType string  `json:"content_type"`
+	SizeBytes   int64   `json:"size_bytes"`
+	SHA256      string  `json:"sha256"`
+	S3Key       string  `json:"-"`
+	URL         string  `json:"url"`
+	CreatedAt   string  `json:"created_at"`
+}
+
+// DocumentBacklink represents an inbound guild-doc:// link from another document in the same Library.
+type DocumentBacklink struct {
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	Filename  string  `json:"filename"`
+	FolderID  *string `json:"folder_id"`
+	UpdatedAt string  `json:"updated_at"`
 }
 
 // LibraryFolder represents a hierarchical folder inside a Library.
@@ -313,6 +344,7 @@ type DocumentDetail struct {
 	Versions        []LibraryDocumentVersion `json:"versions"`
 	MarkdownContent string                   `json:"markdown_content"`
 	ChunksPreview   []LibraryChunk           `json:"chunks_preview"`
+	Backlinks       []DocumentBacklink       `json:"backlinks"`
 }
 
 // DocumentReadResult is returned by Service.ReadDocumentMarkdown for agent tools and viewers.
@@ -333,12 +365,13 @@ type DocumentReadResult struct {
 
 // SearchRequest specifies filters and query parameters for hybrid library search.
 type SearchRequest struct {
-	Query       string   `json:"query"`
-	LibraryIDs  []string `json:"library_ids,omitempty"`
-	FolderIDs   []string `json:"folder_ids,omitempty"`
-	DocumentIDs []string `json:"document_ids,omitempty"`
-	Limit       int      `json:"limit,omitempty"`
-	Mode        string   `json:"mode,omitempty"` // "" | "hybrid" | "fts" | "vector"
+	Query          string   `json:"query"`
+	LibraryIDs     []string `json:"library_ids,omitempty"`
+	FolderIDs      []string `json:"folder_ids,omitempty"`
+	DocumentIDs    []string `json:"document_ids,omitempty"`
+	Limit          int      `json:"limit,omitempty"`
+	Mode           string   `json:"mode,omitempty"` // "" | "hybrid" | "fts" | "vector"
+	AutoSearchOnly bool     `json:"auto_search_only,omitempty"`
 }
 
 // SearchHit is one ranked chunk returned by hybrid library search.
@@ -423,6 +456,24 @@ type UploadDocumentInput struct {
 	Data         []byte
 	OnConflict   string // "version" (default) | "rename"
 	Note         string
+}
+
+// UpdateLibraryInput holds mutable metadata and governance fields for PATCH /api/v1/libraries/{id}.
+type UpdateLibraryInput struct {
+	Name          *string     `json:"name,omitempty"`
+	Description   *string     `json:"description,omitempty"`
+	Visibility    *Visibility `json:"visibility,omitempty"`
+	AutoSearch    *bool       `json:"auto_search,omitempty"`
+	AgentWritable *bool       `json:"agent_writable,omitempty"`
+	OwnerUserID   *string     `json:"owner_user_id,omitempty"`
+}
+
+// SaveMarkdownInput holds inputs for PUT /api/v1/libraries/{id}/documents/{docId}/content.
+type SaveMarkdownInput struct {
+	Content           string  `json:"content"`
+	Note              string  `json:"note,omitempty"`
+	Coalesce          bool    `json:"coalesce,omitempty"`
+	ExpectedUpdatedAt *string `json:"expected_updated_at,omitempty"`
 }
 
 // CreateMarkdownInput holds inputs for creating an inline Markdown document.

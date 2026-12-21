@@ -1,9 +1,10 @@
-// Share dialog for a Library backed by `/api/v1/access/library/{id}`:
-// org-wide read toggle, searchable team & member picker, read/edit roles,
-// and explicit Save.
+// Unified Sharing & Library Settings dialog backed by `/api/v1/access/library/{id}`
+// and `PATCH /api/v1/libraries/{id}`: Access section (org-wide read toggle,
+// searchable people & teams picker, read/edit roles, read-only view for non-managers)
+// and Library behavior toggles (`auto_search`, `agent_writable`).
 
 import { useEffect, useMemo, useState } from "react";
-import { Globe, Loader2, Search, Trash2, UserPlus, Users } from "lucide-react";
+import { Bot, Globe, Info, Loader2, Search, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -22,13 +23,19 @@ import {
   listLibraryAccessPeople,
   listLibraryAccessTeams,
   putLibraryAccess,
+  updateLibrary,
 } from "../../lib/api/libraries";
+import { AccessSummaryPill } from "./access-pill";
 
 export interface LibraryShareDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   libraryId: string;
   libraryName: string;
+  canManage?: boolean;
+  autoSearch?: boolean;
+  agentWritable?: boolean;
+  accessSummary?: string;
   onSaved?: () => void;
 }
 
@@ -36,16 +43,78 @@ function entryKey(e: AccessEntry): string {
   return `${e.subject_kind}:${e.subject_id ?? ""}`;
 }
 
-export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName, onSaved }: LibraryShareDialogProps) {
+function summarizeEntries(entries: AccessEntry[]): string {
+  if (entries.some((e) => e.subject_kind === "org")) {
+    return "Everyone in org";
+  }
+  const teamCount = entries.filter((e) => e.subject_kind === "team").length;
+  const userCount = entries.filter((e) => e.subject_kind === "user").length;
+  if (teamCount === 0 && userCount === 0) return "Private";
+  const parts: string[] = [];
+  if (teamCount > 0) parts.push(`${teamCount} ${teamCount === 1 ? "team" : "teams"}`);
+  if (userCount > 0) parts.push(`${userCount} ${userCount === 1 ? "person" : "people"}`);
+  return parts.length > 0 ? `Shared · ${parts.join(", ")}` : "Shared";
+}
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  label,
+  onToggle,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  label: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onToggle}
+      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked ? "bg-primary" : "bg-input"
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none block size-4 rounded-full shadow-xs transition-transform ${
+          checked ? "translate-x-4 bg-primary-foreground" : "translate-x-0.5 bg-background"
+        }`}
+      />
+    </button>
+  );
+}
+
+export function LibraryShareDialog({
+  open,
+  onOpenChange,
+  libraryId,
+  libraryName,
+  canManage,
+  autoSearch = true,
+  agentWritable = false,
+  accessSummary,
+  onSaved,
+}: LibraryShareDialogProps) {
   const [entries, setEntries] = useState<AccessEntry[]>([]);
   const [initialSig, setInitialSig] = useState("");
-  const [canEdit, setCanEdit] = useState(false);
+  const [accessCanEdit, setAccessCanEdit] = useState(false);
   const [people, setPeople] = useState<AccessPerson[]>([]);
   const [teams, setTeams] = useState<AccessTeam[]>([]);
   const [pickerQuery, setPickerQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Library behavior settings
+  const [autoSearchDraft, setAutoSearchDraft] = useState(autoSearch);
+  const [initialAutoSearch, setInitialAutoSearch] = useState(autoSearch);
+  const [agentWritableDraft, setAgentWritableDraft] = useState(agentWritable);
+  const [initialAgentWritable, setInitialAgentWritable] = useState(agentWritable);
 
   const serializeEntries = (rows: AccessEntry[]) =>
     JSON.stringify(
@@ -60,6 +129,10 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
     setLoading(true);
     setError(null);
     setPickerQuery("");
+    setAutoSearchDraft(autoSearch);
+    setInitialAutoSearch(autoSearch);
+    setAgentWritableDraft(agentWritable);
+    setInitialAgentWritable(agentWritable);
 
     Promise.all([
       getLibraryAccess(libraryId),
@@ -71,12 +144,12 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
         const rows = access.entries ?? [];
         setEntries(rows);
         setInitialSig(serializeEntries(rows));
-        setCanEdit(access.can_edit);
+        setAccessCanEdit(access.can_edit);
         setPeople(peopleRows);
         setTeams(teamRows);
       })
       .catch((err: unknown) => {
-        if (!dead) setError(err instanceof Error ? err.message : "Could not load access settings.");
+        if (!dead) setError(err instanceof Error ? err.message : "Could not load sharing settings.");
       })
       .finally(() => {
         if (!dead) setLoading(false);
@@ -85,11 +158,14 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
     return () => {
       dead = true;
     };
-  }, [open, libraryId]);
+  }, [open, libraryId, autoSearch, agentWritable]);
 
+  const effectiveCanManage = canManage !== undefined ? canManage && accessCanEdit : accessCanEdit;
   const hasOrgRead = entries.some((e) => e.subject_kind === "org");
   const namedEntries = useMemo(() => entries.filter((e) => e.subject_kind !== "org"), [entries]);
   const existingKeys = useMemo(() => new Set(entries.map(entryKey)), [entries]);
+
+  const liveSummary = loading && accessSummary ? accessSummary : summarizeEntries(entries);
 
   const filteredCandidates = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
@@ -116,10 +192,14 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
     return [...teamMatches, ...personMatches].slice(0, 12);
   }, [teams, people, existingKeys, pickerQuery]);
 
-  const isDirty = serializeEntries(entries) !== initialSig;
+  const accessDirty = serializeEntries(entries) !== initialSig;
+  const autoSearchDirty = autoSearchDraft !== initialAutoSearch;
+  const agentWritableDirty = agentWritableDraft !== initialAgentWritable;
+  const behaviorDirty = autoSearchDirty || agentWritableDirty;
+  const isDirty = accessDirty || behaviorDirty;
 
   const toggleOrgAccess = () => {
-    if (!canEdit || saving) return;
+    if (!effectiveCanManage || saving) return;
     if (hasOrgRead) {
       setEntries((prev) => prev.filter((e) => e.subject_kind !== "org"));
     } else {
@@ -167,16 +247,27 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
   };
 
   const handleSave = async () => {
+    if (!effectiveCanManage || !isDirty) return;
     setSaving(true);
     setError(null);
     try {
-      const updated = await putLibraryAccess(libraryId, entries);
-      setEntries(updated.entries ?? []);
-      setInitialSig(serializeEntries(updated.entries ?? []));
+      if (accessDirty) {
+        const updated = await putLibraryAccess(libraryId, entries);
+        setEntries(updated.entries ?? []);
+        setInitialSig(serializeEntries(updated.entries ?? []));
+      }
+      if (behaviorDirty) {
+        await updateLibrary(libraryId, {
+          ...(autoSearchDirty ? { auto_search: autoSearchDraft } : {}),
+          ...(agentWritableDirty ? { agent_writable: agentWritableDraft } : {}),
+        });
+        setInitialAutoSearch(autoSearchDraft);
+        setInitialAgentWritable(agentWritableDraft);
+      }
       onSaved?.();
       onOpenChange(false);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not save access changes.");
+      setError(err instanceof Error ? err.message : "Could not save library settings.");
     } finally {
       setSaving(false);
     }
@@ -184,193 +275,265 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-2rem)] max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Share “{libraryName}”</DialogTitle>
-          <DialogDescription>Choose who can browse, search, or edit documents in this library.</DialogDescription>
+      <DialogContent className="flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-lg flex-col gap-0 overflow-hidden p-0">
+        <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4">
+          <div className="flex flex-wrap items-center gap-2 pr-6">
+            <DialogTitle className="truncate text-base font-semibold">Share “{libraryName}”</DialogTitle>
+            <AccessSummaryPill label={liveSummary} />
+          </div>
+          <DialogDescription className="text-xs">
+            Manage who can browse, edit, and search this library, and how agents interact with it.
+          </DialogDescription>
         </DialogHeader>
 
         {loading ? (
-          <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
-            Loading access…
+            Loading sharing settings…
           </div>
         ) : (
-          <div className="space-y-4">
-            {/* Organization-wide read toggle */}
-            <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/25 px-3.5 py-3 sm:items-center">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background border border-border">
-                  <Globe className="size-4 text-muted-foreground" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">Organization-wide read access</div>
-                  <p className="text-xs text-muted-foreground">
-                    Everyone in your organization can view and search this library.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={hasOrgRead}
-                aria-label="Organization-wide read access"
-                disabled={!canEdit || saving}
-                onClick={toggleOrgAccess}
-                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
-                  hasOrgRead ? "bg-primary" : "bg-input"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none block size-4 rounded-full shadow-xs transition-transform ${
-                    hasOrgRead ? "translate-x-4 bg-primary-foreground" : "translate-x-0.5 bg-background"
-                  }`}
-                />
-              </button>
-            </div>
-
-            {/* Search & Add Teams or Members */}
-            {canEdit && (
-              <div className="space-y-2">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    type="search"
-                    value={pickerQuery}
-                    disabled={saving}
-                    onChange={(e) => setPickerQuery(e.target.value)}
-                    placeholder="Add people or teams…"
-                    aria-label="Search people or teams"
-                    className="h-9 pl-8 text-sm"
-                  />
-                </div>
-                {pickerQuery.trim() !== "" && (
-                  <div
-                    data-scrollable
-                    className="max-h-44 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xs"
-                  >
-                    {filteredCandidates.length === 0 ? (
-                      <p className="px-2.5 py-2 text-xs text-muted-foreground">No matching people or teams.</p>
-                    ) : (
-                      filteredCandidates.map((cand) => (
-                        <button
-                          key={`${cand.kind}:${cand.id}`}
-                          type="button"
-                          onClick={() => addCandidate(cand)}
-                          className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-accent"
-                        >
-                          {cand.kind === "team" ? (
-                            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
-                              <Users className="size-3.5 text-muted-foreground" />
-                            </span>
-                          ) : (
-                            <Avatar
-                              src={cand.avatarUrl}
-                              name={cand.label}
-                              email={cand.email}
-                              className="size-6 text-2xs"
-                            />
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-medium text-foreground">{cand.label}</span>
-                            {cand.email && cand.email.toLowerCase() !== cand.label.toLowerCase() && (
-                              <span className="block truncate text-xs text-muted-foreground">{cand.email}</span>
-                            )}
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
-                            <UserPlus className="size-3" />
-                            {cand.kind === "team" ? "Team" : "Member"}
-                          </span>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                )}
+          <div data-scrollable className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
+            {/* Read-only notice for non-managers */}
+            {!effectiveCanManage && (
+              <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/35 px-3 py-2.5 text-xs text-muted-foreground">
+                <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                <span>
+                  View-only access. Only the library owner and organization admins can change sharing or library
+                  behavior.
+                </span>
               </div>
             )}
 
-            {/* Explicit Grants List */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-muted-foreground">People & teams with access</div>
-              {namedEntries.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border px-3.5 py-4 text-center text-xs text-muted-foreground">
-                  {hasOrgRead
-                    ? "No additional teams or editors added. Everyone in the org has read access."
-                    : "Only the owner and admins can access this library."}
-                </p>
-              ) : (
-                <ul data-scrollable className="max-h-56 space-y-1.5 overflow-y-auto">
-                  {namedEntries.map((entry) => {
-                    const emailSubtitle =
-                      entry.subject_kind === "user" &&
-                      entry.subject_email &&
-                      entry.subject_email.trim().toLowerCase() !== entry.subject_label.trim().toLowerCase()
-                        ? entry.subject_email.trim()
-                        : null;
-                    return (
-                      <li
-                        key={entryKey(entry)}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 sm:flex-nowrap"
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          {entry.subject_kind === "team" ? (
-                            <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
-                              <Users className="size-3.5 text-muted-foreground" />
+            {/* Access Section */}
+            <section className="space-y-3">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Access</div>
+
+              {/* Everyone in the organization can read */}
+              <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/20 px-3.5 py-3 sm:items-center">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background">
+                    <Globe className="size-4 text-muted-foreground" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">Everyone in the organization can read</div>
+                    <p className="text-xs text-muted-foreground">
+                      All organization members can browse and search this library.
+                    </p>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={hasOrgRead}
+                  disabled={!effectiveCanManage || saving}
+                  label="Everyone in the organization can read"
+                  onToggle={toggleOrgAccess}
+                />
+              </div>
+
+              {/* Search & Add People or Teams */}
+              {effectiveCanManage && (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      type="search"
+                      value={pickerQuery}
+                      disabled={saving}
+                      onChange={(e) => setPickerQuery(e.target.value)}
+                      placeholder="Add people or teams…"
+                      aria-label="Search people or teams"
+                      className="h-9 pl-8 text-sm"
+                    />
+                  </div>
+                  {pickerQuery.trim() !== "" && (
+                    <div
+                      data-scrollable
+                      className="max-h-44 overflow-y-auto rounded-lg border border-border bg-background p-1 shadow-xs"
+                    >
+                      {filteredCandidates.length === 0 ? (
+                        <p className="px-2.5 py-2 text-xs text-muted-foreground">No matching people or teams.</p>
+                      ) : (
+                        filteredCandidates.map((cand) => (
+                          <button
+                            key={`${cand.kind}:${cand.id}`}
+                            type="button"
+                            onClick={() => addCandidate(cand)}
+                            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-accent"
+                          >
+                            {cand.kind === "team" ? (
+                              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
+                                <Users className="size-3.5 text-muted-foreground" />
+                              </span>
+                            ) : (
+                              <Avatar
+                                src={cand.avatarUrl}
+                                name={cand.label}
+                                email={cand.email}
+                                className="size-6 text-2xs"
+                              />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-sm font-medium text-foreground">{cand.label}</span>
+                              {cand.email && cand.email.toLowerCase() !== cand.label.toLowerCase() && (
+                                <span className="block truncate text-xs text-muted-foreground">{cand.email}</span>
+                              )}
                             </span>
-                          ) : (
-                            <Avatar
-                              src={entry.subject_avatar_url}
-                              name={entry.subject_label}
-                              email={entry.subject_email}
-                              className="size-6 text-2xs"
-                            />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium text-foreground">{entry.subject_label}</div>
-                            {emailSubtitle && (
-                              <div className="truncate text-xs text-muted-foreground">{emailSubtitle}</div>
+                            <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
+                              <UserPlus className="size-3" />
+                              {cand.kind === "team" ? "Team" : "Member"}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Explicit Grants List */}
+              <div className="space-y-1.5">
+                <div className="text-xs font-medium text-muted-foreground">People &amp; teams</div>
+                {namedEntries.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border px-3.5 py-3.5 text-center text-xs text-muted-foreground">
+                    {hasOrgRead
+                      ? "No individual people or teams added. Everyone in the organization has read access."
+                      : "Only the library owner and organization admins have access."}
+                  </p>
+                ) : (
+                  <ul data-scrollable className="max-h-48 space-y-1.5 overflow-y-auto">
+                    {namedEntries.map((entry) => {
+                      const emailSubtitle =
+                        entry.subject_kind === "user" &&
+                        entry.subject_email &&
+                        entry.subject_email.trim().toLowerCase() !== entry.subject_label.trim().toLowerCase()
+                          ? entry.subject_email.trim()
+                          : null;
+                      return (
+                        <li
+                          key={entryKey(entry)}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 sm:flex-nowrap"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                            {entry.subject_kind === "team" ? (
+                              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted">
+                                <Users className="size-3.5 text-muted-foreground" />
+                              </span>
+                            ) : (
+                              <Avatar
+                                src={entry.subject_avatar_url}
+                                name={entry.subject_label}
+                                email={entry.subject_email}
+                                className="size-6 text-2xs"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-medium text-foreground">{entry.subject_label}</div>
+                              {emailSubtitle && (
+                                <div className="truncate text-xs text-muted-foreground">{emailSubtitle}</div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5 pl-8 sm:pl-0">
+                            {effectiveCanManage ? (
+                              <>
+                                <Select
+                                  value={entry.level}
+                                  disabled={saving}
+                                  onValueChange={(value) => updateLevel(entry, value as AccessLevel)}
+                                >
+                                  <SelectTrigger className="h-8 w-28 shrink-0 text-xs">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="read" className="text-sm">
+                                      Can read
+                                    </SelectItem>
+                                    <SelectItem value="edit" className="text-sm">
+                                      Can edit
+                                    </SelectItem>
+                                  </SelectContent>
+                                </Select>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8 shrink-0 text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+                                  aria-label={`Remove ${entry.subject_label}`}
+                                  disabled={saving}
+                                  onClick={() => removeEntry(entry)}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </>
+                            ) : (
+                              <span className="rounded-md border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                                {entry.level === "edit" ? "Can edit" : "Can read"}
+                              </span>
                             )}
                           </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5 pl-8 sm:pl-0">
-                          <Select
-                            value={entry.level}
-                            disabled={!canEdit || saving}
-                            onValueChange={(value) => updateLevel(entry, value as AccessLevel)}
-                          >
-                            <SelectTrigger className="h-8 w-28 shrink-0 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="read" className="text-sm">
-                                Can read
-                              </SelectItem>
-                              <SelectItem value="edit" className="text-sm">
-                                Can edit
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
-                          {canEdit && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="size-8 shrink-0 text-muted-foreground hover:text-destructive pointer-coarse:size-10"
-                              aria-label={`Remove ${entry.subject_label}`}
-                              disabled={saving}
-                              onClick={() => removeEntry(entry)}
-                            >
-                              <Trash2 className="size-3.5" />
-                            </Button>
-                          )}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                <p className="pt-0.5 text-xs text-muted-foreground">
+                  Editors can create, edit, and organize pages and files. Only the owner and organization admins can
+                  change sharing.
+                </p>
+              </div>
+            </section>
+
+            {/* Library Behavior Section */}
+            <section className="space-y-2.5 border-t border-border/70 pt-4">
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Library behavior
+              </div>
+
+              <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
+                    <Sparkles className="size-3.5 text-muted-foreground" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">Include in chat search by default</div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      Agents search this library automatically in chats. Turn off for reference archives that should
+                      only be searched when @-mentioned.
+                    </p>
+                  </div>
+                </div>
+                <div className="pt-0.5">
+                  <ToggleSwitch
+                    checked={autoSearchDraft}
+                    disabled={!effectiveCanManage || saving}
+                    label="Include in chat search by default"
+                    onToggle={() => setAutoSearchDraft((prev) => !prev)}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
+                    <Bot className="size-3.5 text-muted-foreground" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-foreground">Allow agents to create &amp; edit pages</div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      When enabled, agents acting for members with Edit access can create and update Markdown pages
+                      (every edit saves an immutable version).
+                    </p>
+                  </div>
+                </div>
+                <div className="pt-0.5">
+                  <ToggleSwitch
+                    checked={agentWritableDraft}
+                    disabled={!effectiveCanManage || saving}
+                    label="Allow agents to create and edit pages"
+                    onToggle={() => setAgentWritableDraft((prev) => !prev)}
+                  />
+                </div>
+              </div>
+            </section>
 
             {error && (
               <p role="alert" className="text-xs text-destructive">
@@ -380,14 +543,14 @@ export function LibraryShareDialog({ open, onOpenChange, libraryId, libraryName,
           </div>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0 border-t border-border/70 px-5 py-3">
           <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>
-            Cancel
+            {effectiveCanManage ? "Cancel" : "Close"}
           </Button>
-          {canEdit && (
-            <Button type="button" size="sm" disabled={loading || saving || !isDirty} onClick={handleSave}>
+          {effectiveCanManage && (
+            <Button type="button" size="sm" disabled={loading || saving || !isDirty} onClick={() => void handleSave()}>
               {saving && <Loader2 className="size-3.5 animate-spin" />}
-              Save
+              Save changes
             </Button>
           )}
         </DialogFooter>

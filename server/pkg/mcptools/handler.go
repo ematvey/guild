@@ -539,6 +539,10 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callLibrarySearch(ctx, actor, args), nil
 	case "library_read_document":
 		return h.callLibraryReadDocument(ctx, actor, args), nil
+	case "library_create_document":
+		return h.callLibraryCreateDocument(ctx, actor, args), nil
+	case "library_update_document":
+		return h.callLibraryUpdateDocument(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

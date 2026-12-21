@@ -7,7 +7,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 
 export const PROGRESSIVE_MARKDOWN_THRESHOLD = 28_000;
 export const DEFAULT_MARKDOWN_SLICE_CHARS = 24_000;
@@ -119,7 +119,7 @@ export function splitMarkdownSlices(content: string, sliceChars = DEFAULT_MARKDO
 
 const MarkdownSlice = memo(function MarkdownSlice({ source }: { source: string }) {
   return (
-    <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+    <Markdown remarkPlugins={CHAT_MD_PLUGINS} urlTransform={chatUrlTransform} components={mdComponents}>
       {source}
     </Markdown>
   );

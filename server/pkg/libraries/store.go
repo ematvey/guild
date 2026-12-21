@@ -212,6 +212,10 @@ const librarySummarySelect = `
 	l.name,
 	l.description,
 	l.visibility,
+	l.auto_search,
+	l.agent_writable,
+	COALESCE(ac.team_count, 0) AS team_count,
+	COALESCE(ac.user_count, 0) AS user_count,
 	COALESCE(ds.document_count, 0) AS document_count,
 	COALESCE(ds.indexing_count, 0) AS indexing_count,
 	COALESCE(ds.failed_count, 0) AS failed_count,
@@ -225,6 +229,14 @@ const librarySummaryFrom = `
 	LEFT JOIN (
 		SELECT
 			library_id,
+			COUNT(*) FILTER (WHERE team_id IS NOT NULL)::int AS team_count,
+			COUNT(*) FILTER (WHERE user_id IS NOT NULL)::int AS user_count
+		FROM library_access
+		GROUP BY library_id
+	) ac ON ac.library_id = l.id
+	LEFT JOIN (
+		SELECT
+			library_id,
 			COUNT(*)::int AS document_count,
 			COUNT(*) FILTER (WHERE status IN ('pending', 'converting', 'embedding'))::int AS indexing_count,
 			COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_count,
@@ -233,13 +245,35 @@ const librarySummaryFrom = `
 		GROUP BY library_id
 	) ds ON ds.library_id = l.id`
 
+func formatAccessSummary(vis Visibility, teamCount, userCount int) string {
+	if vis == VisibilityOrg {
+		return "Everyone in org"
+	}
+	if teamCount == 0 && userCount == 0 {
+		return "Private"
+	}
+	var parts []string
+	if teamCount == 1 {
+		parts = append(parts, "1 team")
+	} else if teamCount > 1 {
+		parts = append(parts, fmt.Sprintf("%d teams", teamCount))
+	}
+	if userCount == 1 {
+		parts = append(parts, "1 person")
+	} else if userCount > 1 {
+		parts = append(parts, fmt.Sprintf("%d people", userCount))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func scanLibrarySummary(row pgx.Row, userID string, isAdmin bool) (LibrarySummary, error) {
 	var r LibrarySummary
 	var vis string
+	var teamCount, userCount int
 	var canEdit bool
 	err := row.Scan(
 		&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel,
-		&r.Name, &r.Description, &vis,
+		&r.Name, &r.Description, &vis, &r.AutoSearch, &r.AgentWritable, &teamCount, &userCount,
 		&r.DocumentCount, &r.IndexingCount, &r.FailedCount, &r.TotalSizeBytes,
 		&r.CreatedAt, &r.UpdatedAt, &canEdit,
 	)
@@ -248,6 +282,8 @@ func scanLibrarySummary(row pgx.Row, userID string, isAdmin bool) (LibrarySummar
 	}
 	r.Visibility = Visibility(vis)
 	r.CanEdit = canEdit
+	r.CanManage = isAdmin || r.OwnerUserID == userID
+	r.AccessSummary = formatAccessSummary(r.Visibility, teamCount, userCount)
 	switch {
 	case r.OwnerUserID == userID:
 		r.AccessLevel = "owner"
@@ -371,24 +407,25 @@ func (s *Store) Create(ctx context.Context, orgID, ownerUserID, name, descriptio
 	return s.GetVisible(ctx, orgID, id, ownerUserID, isAdmin)
 }
 
-// Update modifies a Library's name, description, and/or visibility (requires edit permission).
+// Update modifies a Library's metadata and governance fields.
+// Name/description/visibility require edit access; auto_search and agent_writable require owner or admin;
+// owner_user_id transfer requires an organization admin and an active member of the same org.
 func (s *Store) Update(
 	ctx context.Context,
 	orgID, libraryID, userID string,
 	isAdmin bool,
-	name, description *string,
-	visibility *Visibility,
+	in UpdateLibraryInput,
 ) (*LibrarySummary, error) {
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var curName, curDesc, curVis string
-		var canEdit bool
+		var curName, curDesc, curVis, curOwnerID string
+		var curAutoSearch, curAgentWritable, canEdit bool
 		err := tx.QueryRow(ctx,
-			`SELECT l.name, l.description, l.visibility, `+canEditSQL+` AS can_edit
+			`SELECT l.name, l.description, l.visibility, l.auto_search, l.agent_writable, l.owner_user_id::text, `+canEditSQL+` AS can_edit
 			 FROM libraries l
 			 WHERE l.org_id = $1::uuid AND l.id = $4::uuid AND `+canViewSQL+`
 			 FOR UPDATE OF l`,
 			orgID, isAdmin, userID, libraryID,
-		).Scan(&curName, &curDesc, &curVis, &canEdit)
+		).Scan(&curName, &curDesc, &curVis, &curAutoSearch, &curAgentWritable, &curOwnerID, &canEdit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such library")
 		}
@@ -398,19 +435,53 @@ func (s *Store) Update(
 		if !canEdit {
 			return errForbidden("you do not have permission to edit this library")
 		}
-		if name != nil {
-			curName = *name
+		canManage := isAdmin || curOwnerID == userID
+		if in.AutoSearch != nil {
+			if !canManage {
+				return errForbidden("only the library owner or an organization admin can change auto-search")
+			}
+			curAutoSearch = *in.AutoSearch
 		}
-		if description != nil {
-			curDesc = *description
+		if in.AgentWritable != nil {
+			if !canManage {
+				return errForbidden("only the library owner or an organization admin can change agent write access")
+			}
+			curAgentWritable = *in.AgentWritable
 		}
-		if visibility != nil {
-			curVis = string(*visibility)
+		if in.OwnerUserID != nil {
+			if !isAdmin {
+				return errForbidden("only an organization admin can transfer library ownership")
+			}
+			targetOwner := strings.TrimSpace(*in.OwnerUserID)
+			var active bool
+			if err := tx.QueryRow(ctx,
+				`SELECT active FROM users WHERE org_id = $1::uuid AND id = $2::uuid`,
+				orgID, targetOwner,
+			).Scan(&active); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errBadRequest("target owner is not a member of this organization")
+				}
+				return err
+			}
+			if !active {
+				return errBadRequest("target owner account is inactive")
+			}
+			curOwnerID = targetOwner
+		}
+		if in.Name != nil {
+			curName = *in.Name
+		}
+		if in.Description != nil {
+			curDesc = *in.Description
+		}
+		if in.Visibility != nil {
+			curVis = string(*in.Visibility)
 		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE libraries SET name = $3, description = $4, visibility = $5, updated_at = now()
+			`UPDATE libraries
+			 SET name = $3, description = $4, visibility = $5, auto_search = $6, agent_writable = $7, owner_user_id = $8::uuid, updated_at = now()
 			 WHERE org_id = $1::uuid AND id = $2::uuid`,
-			orgID, libraryID, curName, curDesc, curVis,
+			orgID, libraryID, curName, curDesc, curVis, curAutoSearch, curAgentWritable, curOwnerID,
 		); err != nil {
 			return err
 		}
@@ -452,6 +523,28 @@ func (s *Store) Delete(ctx context.Context, orgID, libraryID, userID string, isA
 		if err != nil {
 			return err
 		}
+		assetRows, err := tx.Query(ctx,
+			`SELECT s3_key FROM library_assets WHERE org_id = $1::uuid AND library_id = $2::uuid`,
+			orgID, libraryID,
+		)
+		if err != nil {
+			return err
+		}
+		for assetRows.Next() {
+			var k string
+			if err := assetRows.Scan(&k); err != nil {
+				assetRows.Close()
+				return err
+			}
+			if k != "" {
+				keys = append(keys, k)
+			}
+		}
+		if err := assetRows.Err(); err != nil {
+			assetRows.Close()
+			return err
+		}
+		assetRows.Close()
 		s3Keys = keys
 
 		if _, err := tx.Exec(ctx,
@@ -1170,6 +1263,227 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 		return nil, nil, err
 	}
 	return &doc, &ver, nil
+}
+
+// CoalesceLatestMarkdownVersion updates the latest Markdown version and document rows in-place
+// for 10-minute autosave coalescing, preserving version_num and emitting a guild_libraries notify.
+func (s *Store) CoalesceLatestMarkdownVersion(
+	ctx context.Context,
+	orgID, libraryID, docID, versionID, title, filename, contentType string,
+	sizeBytes int64,
+	sha256, updatedBy string,
+) (*LibraryDocument, *LibraryDocumentVersion, error) {
+	var doc LibraryDocument
+	var ver LibraryDocumentVersion
+
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		v, err := scanVersion(tx.QueryRow(ctx,
+			`UPDATE library_document_versions
+			 SET filename = $5,
+			     content_type = $6,
+			     size_bytes = $7,
+			     sha256 = $8
+			 WHERE org_id = $1::uuid AND library_id = $2::uuid AND document_id = $3::uuid AND id = $4::uuid
+			 RETURNING `+versionSelectColumns,
+			orgID, libraryID, docID, versionID, filename, contentType, sizeBytes, sha256,
+		))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such document version")
+		}
+		if err != nil {
+			return err
+		}
+		ver = v
+
+		d, err := scanDocument(tx.QueryRow(ctx,
+			`UPDATE library_documents d
+			 SET title = $4,
+			     filename = $5,
+			     content_type = $6,
+			     size_bytes = $7,
+			     sha256 = $8,
+			     status = 'embedding',
+			     status_message = '',
+			     updated_by = NULLIF($9, '')::uuid,
+			     updated_at = now()
+			 WHERE d.org_id = $1::uuid AND d.library_id = $2::uuid AND d.id = $3::uuid
+			 RETURNING `+docSelectColumns,
+			orgID, libraryID, docID, title, filename, contentType, sizeBytes, sha256, updatedBy,
+		))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such document")
+		}
+		if err != nil {
+			return err
+		}
+		doc = d
+
+		_, _ = tx.Exec(ctx, `UPDATE libraries SET updated_at = now() WHERE id = $1::uuid`, libraryID)
+		return notifyLibrary(ctx, tx, LibraryNotifyEvent{
+			OrgID:      orgID,
+			LibraryID:  libraryID,
+			DocumentID: doc.ID,
+			Action:     "document_updated",
+			Status:     string(doc.Status),
+		})
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return &doc, &ver, nil
+}
+
+// --- Inline Image Assets ---
+
+const assetSelectColumns = `
+	id::text, org_id::text, library_id::text, document_id::text,
+	filename, content_type, size_bytes, sha256, s3_key,
+	to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at`
+
+func scanAsset(row pgx.Row) (LibraryAsset, error) {
+	var a LibraryAsset
+	err := row.Scan(
+		&a.ID, &a.OrgID, &a.LibraryID, &a.DocumentID,
+		&a.Filename, &a.ContentType, &a.SizeBytes, &a.SHA256, &a.S3Key, &a.CreatedAt,
+	)
+	if err != nil {
+		return LibraryAsset{}, err
+	}
+	a.URL = fmt.Sprintf("/api/v1/libraries/%s/assets/%s", a.LibraryID, a.ID)
+	return a, nil
+}
+
+// CreateAsset inserts a new inline image asset record in library_assets.
+func (s *Store) CreateAsset(
+	ctx context.Context,
+	assetID, orgID, libraryID string,
+	docID *string,
+	filename, contentType string,
+	sizeBytes int64,
+	sha256, s3Key, createdBy string,
+) (*LibraryAsset, error) {
+	if assetID == "" {
+		assetID = crypto.UUIDv7()
+	}
+	a, err := scanAsset(s.pool.QueryRow(ctx,
+		`INSERT INTO library_assets (
+			id, org_id, library_id, document_id, filename, content_type,
+			size_bytes, sha256, s3_key, created_by
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6,
+			$7, $8, $9, NULLIF($10, '')::uuid
+		) RETURNING `+assetSelectColumns,
+		assetID, orgID, libraryID, nullableUUID(docID), filename, contentType,
+		sizeBytes, sha256, s3Key, createdBy,
+	))
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// GetAsset loads one asset scoped to (orgID, libraryID).
+func (s *Store) GetAsset(ctx context.Context, orgID, libraryID, assetID string) (*LibraryAsset, error) {
+	a, err := scanAsset(s.pool.QueryRow(ctx,
+		`SELECT `+assetSelectColumns+`
+		 FROM library_assets
+		 WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid`,
+		orgID, libraryID, assetID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound("no such asset")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// ListLibraryAssetKeys returns all S3 object keys belonging to assets inside libraryID.
+func (s *Store) ListLibraryAssetKeys(ctx context.Context, orgID, libraryID string) ([]string, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT s3_key FROM library_assets WHERE org_id = $1::uuid AND library_id = $2::uuid`,
+		orgID, libraryID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := make([]string, 0)
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	return keys, rows.Err()
+}
+
+// --- Wiki-Links & Backlinks ---
+
+// ReplaceDocumentLinks atomically replaces outbound guild-doc:// links from sourceDocID,
+// keeping only target documents that exist in the same organization and library.
+func (s *Store) ReplaceDocumentLinks(ctx context.Context, orgID, libraryID, sourceDocID string, targetDocIDs []string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM library_doc_links
+			 WHERE org_id = $1::uuid AND library_id = $2::uuid AND source_doc_id = $3::uuid`,
+			orgID, libraryID, sourceDocID,
+		); err != nil {
+			return err
+		}
+		validTargets := make([]string, 0, len(targetDocIDs))
+		for _, id := range targetDocIDs {
+			id = strings.TrimSpace(id)
+			if crypto.IsUUID(id) && !strings.EqualFold(id, sourceDocID) {
+				validTargets = append(validTargets, id)
+			}
+		}
+		if len(validTargets) == 0 {
+			return nil
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO library_doc_links (org_id, library_id, source_doc_id, target_doc_id)
+			 SELECT $1::uuid, $2::uuid, $3::uuid, d.id
+			 FROM library_documents d
+			 WHERE d.org_id = $1::uuid
+			   AND d.library_id = $2::uuid
+			   AND d.id = ANY($4::uuid[])
+			   AND d.id <> $3::uuid
+			 ON CONFLICT (source_doc_id, target_doc_id) DO NOTHING`,
+			orgID, libraryID, sourceDocID, validTargets,
+		)
+		return err
+	})
+}
+
+// ListBacklinks returns all documents in the same Library that link to targetDocID via guild-doc://.
+func (s *Store) ListBacklinks(ctx context.Context, orgID, libraryID, targetDocID string) ([]DocumentBacklink, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT d.id::text, d.title, d.filename, d.folder_id::text,
+		        to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+		 FROM library_doc_links l
+		 JOIN library_documents d ON d.id = l.source_doc_id
+		 WHERE l.org_id = $1::uuid AND l.library_id = $2::uuid AND l.target_doc_id = $3::uuid
+		 ORDER BY d.updated_at DESC, d.id`,
+		orgID, libraryID, targetDocID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]DocumentBacklink, 0)
+	for rows.Next() {
+		var b DocumentBacklink
+		if err := rows.Scan(&b.ID, &b.Title, &b.Filename, &b.FolderID, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
 }
 
 // UpdateDocumentMeta renames a document and/or moves it to another folder in the same library.
@@ -1961,16 +2275,17 @@ func (s *Store) SearchCandidates(
 
 	runFTS := mode != "vector"
 	runVec := mode != "fts" && len(queryEmbedding) > 0 && s.HasVectorExtension(ctx)
+	autoSearchOnly := req.AutoSearchOnly && len(req.LibraryIDs) == 0 && len(req.DocumentIDs) == 0
 
 	if runFTS {
-		ftsHits, err = s.searchFTS(ctx, orgID, userID, isAdmin, query, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, fetchCap)
+		ftsHits, err = s.searchFTS(ctx, orgID, userID, isAdmin, query, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, fetchCap, autoSearchOnly)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	if runVec {
-		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, fetchCap)
+		vecHits, err = s.searchVector(ctx, orgID, userID, isAdmin, query, queryEmbedding, req.LibraryIDs, req.FolderIDs, req.DocumentIDs, fetchCap, autoSearchOnly)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("vector search failed; degrading to FTS", "err", err)
@@ -2003,6 +2318,7 @@ func (s *Store) searchFTS(
 	query string,
 	libraryIDs, folderIDs, documentIDs []string,
 	limit int,
+	autoSearchOnly bool,
 ) ([]SearchHit, error) {
 	hasTrgm := s.HasTrgmExtension(ctx)
 
@@ -2055,6 +2371,7 @@ func (s *Store) searchFTS(
 		 CROSS JOIN tsq
 		 WHERE l.org_id = $1::uuid
 		   AND ` + canViewSQL + `
+		   AND (NOT $9::boolean OR l.auto_search = true)
 		   AND (cardinality($5::uuid[]) = 0 OR l.id = ANY($5::uuid[]))
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
 		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
@@ -2115,6 +2432,7 @@ func (s *Store) searchFTS(
 		 WHERE numnode(tsq.q) > 0
 		   AND l.org_id = $1::uuid
 		   AND ` + canViewSQL + `
+		   AND (NOT $9::boolean OR l.auto_search = true)
 		   AND (cardinality($5::uuid[]) = 0 OR l.id = ANY($5::uuid[]))
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
 		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
@@ -2129,7 +2447,7 @@ func (s *Store) searchFTS(
 	rows, err := s.pool.Query(ctx,
 		sqlQuery,
 		orgID, isAdmin, userID, query,
-		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit,
+		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -2155,7 +2473,7 @@ func (s *Store) searchFTS(
 		`SELECT numnode(websearch_to_tsquery('public.guild_fts'::regconfig, $1)) > 0`,
 		query,
 	).Scan(&hasFTS); qerr == nil && !hasFTS {
-		return s.searchLikeFallback(ctx, orgID, userID, isAdmin, query, libraryIDs, folderIDs, documentIDs, limit)
+		return s.searchLikeFallback(ctx, orgID, userID, isAdmin, query, libraryIDs, folderIDs, documentIDs, limit, autoSearchOnly)
 	}
 	return hits, nil
 }
@@ -2167,6 +2485,7 @@ func (s *Store) searchLikeFallback(
 	query string,
 	libraryIDs, folderIDs, documentIDs []string,
 	limit int,
+	autoSearchOnly bool,
 ) ([]SearchHit, error) {
 	pattern := "%" + escapeLike(query) + "%"
 	rows, err := s.pool.Query(ctx,
@@ -2204,6 +2523,7 @@ func (s *Store) searchLikeFallback(
 		 JOIN libraries l ON l.id = d.library_id
 		 WHERE l.org_id = $1::uuid
 		   AND `+canViewSQL+`
+		   AND (NOT $9::boolean OR l.auto_search = true)
 		   AND (cardinality($5::uuid[]) = 0 OR l.id = ANY($5::uuid[]))
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
 		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
@@ -2216,7 +2536,7 @@ func (s *Store) searchLikeFallback(
 		 ORDER BY score DESC, d.updated_at DESC, c.chunk_index ASC
 		 LIMIT $8`,
 		orgID, isAdmin, userID, pattern,
-		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit,
+		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -2241,6 +2561,7 @@ func (s *Store) searchVector(
 	queryEmbedding []float32,
 	libraryIDs, folderIDs, documentIDs []string,
 	limit int,
+	autoSearchOnly bool,
 ) ([]SearchHit, error) {
 	vecLit := FormatVectorLiteral(queryEmbedding)
 	dims := len(queryEmbedding)
@@ -2274,6 +2595,7 @@ func (s *Store) searchVector(
 		 JOIN libraries l ON l.id = d.library_id
 		 WHERE l.org_id = $1::uuid
 		   AND `+canViewSQL+`
+		   AND (NOT $10::boolean OR l.auto_search = true)
 		   AND c.embedding IS NOT NULL
 		   AND c.embedding_dims = $5
 		   AND (cardinality($6::uuid[]) = 0 OR l.id = ANY($6::uuid[]))
@@ -2282,7 +2604,7 @@ func (s *Store) searchVector(
 		 ORDER BY c.embedding <=> $4::vector ASC
 		 LIMIT $9`,
 		orgID, isAdmin, userID, vecLit, dims,
-		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit,
+		uuidSliceArg(libraryIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly,
 	)
 	if err != nil {
 		return nil, err

@@ -211,6 +211,34 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 	return "", nil
 }
 
+// CanManage reports whether the caller may edit sharing grants on (kind, itemID).
+// Libraries restrict sharing management to the library owner and organization admins;
+// apps and agents allow any edit-level collaborator.
+func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (bool, error) {
+	if _, ok := itemTables[kind]; !ok {
+		return false, errBadRequest("kind must be agent, app, or library")
+	}
+	if kind == KindLibrary {
+		var ownerID string
+		err := s.pool.QueryRow(ctx,
+			`SELECT owner_user_id::text FROM libraries WHERE org_id = $1 AND id = $2`,
+			orgID, itemID,
+		).Scan(&ownerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return isAdmin || ownerID == userID, nil
+	}
+	lv, err := s.Level(ctx, orgID, kind, itemID, userID, isAdmin)
+	if err != nil {
+		return false, err
+	}
+	return lv == LevelEdit, nil
+}
+
 // Entries lists the current access entries for (kind, itemID).
 func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID string) ([]Entry, error) {
 	meta, ok := itemTables[kind]

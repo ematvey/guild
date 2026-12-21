@@ -70,6 +70,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Documents CRUD, Versioning & Content
 	mux.Handle("POST /api/v1/libraries/{id}/documents", h.wrapUser(h.handleUploadDocument))
 	mux.Handle("POST /api/v1/libraries/{id}/documents/markdown", h.wrapUser(h.handleCreateMarkdown))
+	mux.Handle("POST /api/v1/libraries/{id}/assets", h.wrapUser(h.handleUploadAsset))
+	mux.Handle("GET /api/v1/libraries/{id}/assets/{assetId}", h.wrapUser(h.handleGetAsset))
 	mux.Handle("GET /api/v1/libraries/{id}/documents/{docId}", h.wrapUser(h.handleGetDocument))
 	mux.Handle("PATCH /api/v1/libraries/{id}/documents/{docId}", h.wrapUser(h.handleUpdateDocument))
 	mux.Handle("PUT /api/v1/libraries/{id}/documents/{docId}/content", h.wrapUser(h.handleSaveMarkdownContent))
@@ -185,16 +187,12 @@ func (h *Handler) handleUpdateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	var body struct {
-		Name        *string     `json:"name"`
-		Description *string     `json:"description"`
-		Visibility  *Visibility `json:"visibility"`
-	}
+	var body UpdateLibraryInput
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	lib, err := h.svc.UpdateLibrary(r.Context(), v, r.PathValue("id"), body.Name, body.Description, body.Visibility)
+	lib, err := h.svc.UpdateLibrary(r.Context(), v, r.PathValue("id"), body)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -397,20 +395,66 @@ func (h *Handler) handleSaveMarkdownContent(w http.ResponseWriter, r *http.Reque
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	var body struct {
-		Content string `json:"content"`
-		Note    string `json:"note"`
-	}
+	var body SaveMarkdownInput
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, err)
 		return
 	}
-	doc, err := h.svc.SaveMarkdownContent(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), body.Content, body.Note)
+	doc, err := h.svc.SaveMarkdownContent(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), body)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)
+}
+
+func (h *Handler) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	docID, filename, contentType, data, err := parseAssetUploadRequest(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	asset, err := h.svc.UploadAsset(r.Context(), v, r.PathValue("id"), docID, filename, contentType, data)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, asset)
+}
+
+func (h *Handler) handleGetAsset(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	rc, contentType, filename, size, err := h.svc.OpenAsset(r.Context(), v, r.PathValue("id"), r.PathValue("assetId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	defer rc.Close()
+
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", ContentDisposition(filename, "inline"))
+	if strings.EqualFold(strings.TrimSpace(strings.Split(contentType, ";")[0]), "image/svg+xml") {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	}
+	if size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
 }
 
 func (h *Handler) handleReplaceDocument(w http.ResponseWriter, r *http.Request) {
@@ -838,6 +882,77 @@ func parseUploadRequest(r *http.Request) (UploadDocumentInput, error) {
 		OnConflict:   q.Get("on_conflict"),
 		Note:         q.Get("note"),
 	}, nil
+}
+
+func parseAssetUploadRequest(r *http.Request) (docID, filename, contentType string, data []byte, err error) {
+	maxRead := MaxAssetSizeBytes + 1
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		mr, merr := r.MultipartReader()
+		if merr != nil {
+			return "", "", "", nil, errBadRequest("invalid multipart upload: " + merr.Error())
+		}
+		var gotFile bool
+		for {
+			part, perr := mr.NextPart()
+			if errors.Is(perr, io.EOF) {
+				break
+			}
+			if perr != nil {
+				return "", "", "", nil, errBadRequest("failed to read multipart upload: " + perr.Error())
+			}
+			name := part.FormName()
+			if name == "file" {
+				b, rerr := io.ReadAll(io.LimitReader(part, maxRead))
+				_ = part.Close()
+				if rerr != nil {
+					return "", "", "", nil, errBadRequest("failed to read uploaded asset")
+				}
+				data = b
+				if filename == "" {
+					filename = part.FileName()
+				}
+				if contentType == "" {
+					contentType = part.Header.Get("Content-Type")
+				}
+				gotFile = true
+				continue
+			}
+			valBytes, rerr := io.ReadAll(io.LimitReader(part, 64<<10))
+			_ = part.Close()
+			if rerr != nil {
+				return "", "", "", nil, errBadRequest("failed to read form field")
+			}
+			val := strings.TrimSpace(string(valBytes))
+			switch name {
+			case "document_id":
+				docID = val
+			case "filename":
+				if val != "" {
+					filename = val
+				}
+			case "content_type":
+				if val != "" {
+					contentType = val
+				}
+			}
+		}
+		if !gotFile {
+			return "", "", "", nil, errBadRequest("missing 'file' part in multipart upload")
+		}
+		return docID, filename, contentType, data, nil
+	}
+
+	q := r.URL.Query()
+	b, rerr := io.ReadAll(io.LimitReader(r.Body, maxRead))
+	if rerr != nil {
+		return "", "", "", nil, errBadRequest("failed to read asset upload body")
+	}
+	contentType = q.Get("content_type")
+	if contentType == "" {
+		contentType = r.Header.Get("Content-Type")
+	}
+	return strings.TrimSpace(q.Get("document_id")), q.Get("filename"), contentType, b, nil
 }
 
 func decodeJSON(r *http.Request, dst any) error {

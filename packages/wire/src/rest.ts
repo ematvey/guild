@@ -1155,6 +1155,10 @@ export interface LibrarySummary {
   access_level: "owner" | "admin" | "edit" | "read";
   can_edit: boolean;
   can_delete: boolean;
+  can_manage?: boolean;
+  auto_search?: boolean;
+  agent_writable?: boolean;
+  access_summary?: string;
   document_count: number;
   indexing_count: number;
   failed_count: number;

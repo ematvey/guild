@@ -75,9 +75,14 @@ func (h *Handler) handleGetAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	canManage, err := h.store.CanManage(r.Context(), c.OrgID, kind, id, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries":  entries,
-		"can_edit": lv == LevelEdit,
+		"can_edit": canManage,
 	})
 }
 
@@ -106,8 +111,17 @@ func (h *Handler) handlePutAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errNotFound(fmt.Sprintf("no such %s", kind)))
 		return
 	}
-	if lv != LevelEdit {
-		writeError(w, errForbidden("you do not have permission to edit access"))
+	canManage, err := h.store.CanManage(r.Context(), c.OrgID, kind, id, c.UserID, c.IsAdmin)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if !canManage {
+		if kind == KindLibrary {
+			writeError(w, errForbidden("only the owner or an organization admin can change library sharing"))
+		} else {
+			writeError(w, errForbidden("you do not have permission to edit access"))
+		}
 		return
 	}
 

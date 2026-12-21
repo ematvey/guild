@@ -1,10 +1,11 @@
 // Libraries surface:
-//   - Index (/libraries): global hybrid RAG search, filter pills, card grid,
-//     and Create Library dialog.
-//   - Workspace (/libraries/<id>[/folder/<fid>|/doc/<did>]): calm two-pane
-//     layout with collapsible folder/document tree, drag-and-drop file & folder
-//     uploads, inline Markdown creation, in-library search, sharing, and
-//     DocumentViewer.
+//   - Index (/libraries): unified library cards (no Private/Org split),
+//     Cmd/Ctrl+K global hybrid RAG search, minimal All | Can edit filter,
+//     and clean New Library dialog.
+//   - Workspace (/libraries/<id>[/folder/<fid>|/doc/<did>]): resizable
+//     collapsible Notion/Confluence sidebar, drag-and-drop doc moves & OS
+//     file/folder uploads, instant Markdown page creation, folder README
+//     auto-display, and whisper-quiet DocumentViewer.
 
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -12,29 +13,19 @@ import {
   AlertCircle,
   ArrowLeft,
   BookOpen,
-  ChevronDown,
+  Bot,
   ChevronRight,
-  FileCode2,
-  FileImage,
   FilePlus2,
-  FileSpreadsheet,
-  FileText,
   Folder,
-  FolderOpen,
   FolderPlus,
   FolderUp,
-  Globe,
   Loader2,
-  Lock,
-  MoreHorizontal,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Search,
-  Share2,
   Sparkles,
-  Trash2,
   Upload,
-  Users,
   X,
 } from "lucide-react";
 import {
@@ -57,13 +48,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@guild/ui/components/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@guild/ui/components/dropdown-menu";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -76,29 +60,31 @@ import {
   deleteLibrary,
   deleteLibraryFolder,
   getLibrary,
+  getLibraryDocumentMarkdown,
   getLibraryPolicy,
   listLibraries,
   searchLibraries,
   updateLibrary,
+  updateLibraryDocument,
   updateLibraryFolder,
   uploadLibraryDocument,
   type LibraryDetail,
   type LibraryDocument,
   type LibraryFolder,
-  type LibrarySummary,
-  type LibraryVisibility,
   type SearchHit,
   type SearchResponse,
 } from "../../lib/api/libraries";
 import { count, formatBytes } from "../../lib/format";
-import { useMemberProfile } from "../../lib/profile-store";
 import { relativeTime } from "../../lib/relative-time";
 import { useDebounced } from "../../lib/use-debounced";
+import { AccessIcon, AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { DocumentViewer } from "./DocumentViewer";
-import { classifyDocument, fileExtBadgeLabel, isIndexingStatus } from "./file-helpers";
+import { fileExtBadgeLabel, isReadmeDocument } from "./file-helpers";
 import { LIBRARIES_HOME, type LibrariesFilter, type LibrariesRoute } from "./libraries-route";
 import { applyLibraryList, useLibraries, useLibraryEventVersion } from "./libraries-store";
 import { LibraryShareDialog } from "./LibraryShareDialog";
+import { DocStatusDot, DocTypeIcon, INTERNAL_DOC_DRAG_MIME, LibrarySidebar } from "./LibrarySidebar";
+import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 
 type Navigate = (next: LibrariesRoute, opts?: { replace?: boolean }) => void;
 
@@ -185,55 +171,9 @@ async function extractDroppedFiles(dataTransfer: DataTransfer): Promise<DroppedF
   }));
 }
 
-// --- Shared Small Visual Helpers ---
-
-function DocTypeIcon({ doc, className = "size-3.5" }: { doc: LibraryDocument; className?: string }) {
-  const kind = classifyDocument(doc);
-  switch (kind) {
-    case "image":
-      return <FileImage className={`${className} shrink-0 text-muted-foreground`} />;
-    case "tabular":
-      return <FileSpreadsheet className={`${className} shrink-0 text-muted-foreground`} />;
-    case "code":
-      return <FileCode2 className={`${className} shrink-0 text-muted-foreground`} />;
-    default:
-      return <FileText className={`${className} shrink-0 text-muted-foreground`} />;
-  }
-}
-
-function DocStatusDot({ status }: { status: LibraryDocument["status"] }) {
-  if (isIndexingStatus(status)) {
-    return <span title="Indexing in progress" className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />;
-  }
-  if (status === "failed") {
-    return <span title="Indexing failed" className="size-1.5 shrink-0 rounded-full bg-destructive" />;
-  }
-  return <span title="Indexed" className="size-1.5 shrink-0 rounded-full bg-emerald-500/80" />;
-}
-
-function VisibilityBadge({ library, isMine }: { library: LibrarySummary; isMine: boolean }) {
-  if (library.visibility === "org") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-        <Globe className="size-3" />
-        Org
-      </span>
-    );
-  }
-  if (!isMine) {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-        <Users className="size-3" />
-        Shared
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-2xs font-medium text-muted-foreground">
-      <Lock className="size-3" />
-      Private
-    </span>
-  );
+function isExternalFileDrag(e: DragEvent): boolean {
+  const types = Array.from(e.dataTransfer.types ?? []);
+  return types.includes("Files") && !types.includes(INTERNAL_DOC_DRAG_MIME);
 }
 
 function matchModeLabel(mode: string): string {
@@ -255,7 +195,7 @@ function matchModeLabel(mode: string): string {
   }
 }
 
-// --- Create / Edit Library Modal ---
+// --- Create / Edit Library Modal (Unified: No Private/Org Split) ---
 
 function LibraryFormDialog({
   open,
@@ -265,12 +205,19 @@ function LibraryFormDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  initial?: { name: string; description: string; visibility: LibraryVisibility };
-  onSubmit: (values: { name: string; description: string; visibility: LibraryVisibility }) => Promise<void>;
+  initial?: { name: string; description: string };
+  onSubmit: (values: {
+    name: string;
+    description: string;
+    auto_search?: boolean;
+    agent_writable?: boolean;
+  }) => Promise<void>;
 }) {
+  const isEditing = Boolean(initial);
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
-  const [visibility, setVisibility] = useState<LibraryVisibility>(initial?.visibility ?? "private");
+  const [autoSearch, setAutoSearch] = useState(true);
+  const [agentWritable, setAgentWritable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -278,9 +225,10 @@ function LibraryFormDialog({
     if (!open) return;
     setName(initial?.name ?? "");
     setDescription(initial?.description ?? "");
-    setVisibility(initial?.visibility ?? "private");
+    setAutoSearch(true);
+    setAgentWritable(false);
     setError(null);
-  }, [open, initial?.name, initial?.description, initial?.visibility]);
+  }, [open, initial?.name, initial?.description]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,7 +239,11 @@ function LibraryFormDialog({
     setSaving(true);
     setError(null);
     try {
-      await onSubmit({ name: name.trim(), description: description.trim(), visibility });
+      await onSubmit({
+        name: name.trim(),
+        description: description.trim(),
+        ...(!isEditing ? { auto_search: autoSearch, agent_writable: agentWritable } : {}),
+      });
       onOpenChange(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Could not save library.");
@@ -304,11 +256,13 @@ function LibraryFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-md">
         <DialogHeader>
-          <DialogTitle>{initial ? "Edit library" : "New library"}</DialogTitle>
-          <DialogDescription>
-            {initial
-              ? "Update this library’s name, description, or base visibility."
-              : "Create a knowledge library for documents your team and agents can search."}
+          <DialogTitle className="text-base font-semibold">
+            {isEditing ? "Rename & description" : "New library"}
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            {isEditing
+              ? "Update this library’s name and description."
+              : "Create a workspace for pages and files. You can share it with people, teams, or everyone in your organization right after."}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
@@ -346,35 +300,41 @@ function LibraryFormDialog({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <span className="block text-sm font-medium text-foreground">Visibility</span>
-            <div className="grid grid-cols-2 gap-2">
-              {(
-                [
-                  { id: "private", label: "Private", hint: "Only you & shared members", icon: Lock },
-                  { id: "org", label: "Organization", hint: "Readable by everyone in org", icon: Globe },
-                ] as const
-              ).map(({ id, label, hint, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
+          {!isEditing && (
+            <div className="space-y-2 border-t border-border/70 pt-3">
+              <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={autoSearch}
                   disabled={saving}
-                  onClick={() => setVisibility(id)}
-                  className={`flex flex-col items-start gap-1 rounded-lg border p-3 text-left transition-colors ${
-                    visibility === id
-                      ? "border-primary bg-primary/5 text-foreground"
-                      : "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground"
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-                    <Icon className="size-3.5" />
-                    {label}
+                  onChange={(e) => setAutoSearch(e.target.checked)}
+                  className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium text-foreground">Include in chat search by default</span>
+                  <span className="block text-2xs text-muted-foreground">
+                    Agents search this library automatically unless turned off for reference archives.
                   </span>
-                  <span className="text-xs text-muted-foreground">{hint}</span>
-                </button>
-              ))}
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={agentWritable}
+                  disabled={saving}
+                  onChange={(e) => setAgentWritable(e.target.checked)}
+                  className="mt-0.5 size-4 shrink-0 rounded border-border accent-primary"
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium text-foreground">Allow agents to write</span>
+                  <span className="block text-2xs text-muted-foreground">
+                    Let agents acting for editors create and update versioned Markdown pages.
+                  </span>
+                </span>
+              </label>
             </div>
-          </div>
+          )}
 
           {error && (
             <p role="alert" className="text-xs text-destructive">
@@ -388,89 +348,7 @@ function LibraryFormDialog({
             </Button>
             <Button type="submit" size="sm" disabled={saving || !name.trim()}>
               {saving && <Loader2 className="size-3.5 animate-spin" />}
-              {initial ? "Save changes" : "Create library"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// --- New Markdown Document Modal ---
-
-function NewMarkdownDialog({
-  open,
-  onOpenChange,
-  folderName,
-  onCreate,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  folderName: string | null;
-  onCreate: (title: string) => Promise<void>;
-}) {
-  const [title, setTitle] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setTitle("");
-      setError(null);
-    }
-  }, [open]);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await onCreate(title.trim());
-      onOpenChange(false);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not create document.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-2rem)] max-w-sm">
-        <DialogHeader>
-          <DialogTitle>New Markdown document</DialogTitle>
-          <DialogDescription>
-            {folderName
-              ? `Create a Markdown document inside “${folderName}”.`
-              : "Create a Markdown document at the library root."}
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={(e) => void submit(e)} className="space-y-4">
-          <Input
-            type="text"
-            autoFocus
-            required
-            maxLength={240}
-            placeholder="Document title"
-            value={title}
-            disabled={saving}
-            onChange={(e) => setTitle(e.target.value)}
-            className="text-sm"
-          />
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" size="sm" disabled={saving || !title.trim()}>
-              {saving && <Loader2 className="size-3.5 animate-spin" />}
-              Create & edit
+              {isEditing ? "Save changes" : "Create library"}
             </Button>
           </DialogFooter>
         </form>
@@ -526,7 +404,7 @@ function FolderDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-sm">
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className="text-base font-semibold">{title}</DialogTitle>
         </DialogHeader>
         <form onSubmit={(e) => void submit(e)} className="space-y-4">
           <Input
@@ -560,11 +438,81 @@ function FolderDialog({
   );
 }
 
+// --- Folder README Auto-Display Card ---
+
+function FolderReadmeSection({
+  libraryId,
+  readmeDoc,
+  canEdit,
+  onOpenDoc,
+}: {
+  libraryId: string;
+  readmeDoc: LibraryDocument;
+  canEdit: boolean;
+  onOpenDoc: (docId: string) => void;
+}) {
+  const [content, setContent] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let dead = false;
+    setLoading(true);
+    getLibraryDocumentMarkdown(libraryId, readmeDoc.id)
+      .then((text) => {
+        if (!dead) setContent(text);
+      })
+      .catch(() => {
+        if (!dead) setContent(null);
+      })
+      .finally(() => {
+        if (!dead) setLoading(false);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [libraryId, readmeDoc.id, readmeDoc.updated_at]);
+
+  return (
+    <section className="rounded-2xl border border-border/80 bg-card/40 px-6 py-6 sm:px-8 sm:py-7">
+      <div className="mb-4 flex items-center justify-between gap-2 border-b border-border/60 pb-3">
+        <button
+          type="button"
+          onClick={() => onOpenDoc(readmeDoc.id)}
+          className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <BookOpen className="size-3.5 shrink-0" />
+          <span className="truncate">{readmeDoc.filename || readmeDoc.title}</span>
+        </button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => onOpenDoc(readmeDoc.id)}
+          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <Pencil className="size-3" />
+          {canEdit ? "Edit page" : "Open page"}
+        </Button>
+      </div>
+
+      {loading ? (
+        <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" />
+          Loading README…
+        </div>
+      ) : content && content.trim() !== "" ? (
+        <ProgressiveMarkdown content={content} />
+      ) : (
+        <p className="text-sm text-muted-foreground">This README is empty.</p>
+      )}
+    </section>
+  );
+}
+
 // --- Index View (/libraries) ---
 
 function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNavigate: Navigate }) {
   const { libraries, ready, canCreate } = useLibraries();
-  const me = useMemberProfile();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [queryInput, setQueryInput] = useState(route.q ?? "");
@@ -572,8 +520,9 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeFilter: LibrariesFilter = route.filter ?? "all";
+  const activeFilter: "all" | "editable" = route.filter === "editable" ? "editable" : "all";
 
   // Seed list and creation policy once via HTTP if the WebSocket hasn't pushed library_list yet.
   useEffect(() => {
@@ -595,6 +544,23 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
   useEffect(() => {
     setQueryInput(route.q ?? "");
   }, [route.q]);
+
+  // Cmd/Ctrl+K focuses the global library search input.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        const active = document.activeElement;
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+          if (active !== searchInputRef.current) return;
+        }
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Execute global hybrid RAG search whenever query settles.
   const runSearch = useCallback(async (q: string) => {
@@ -632,22 +598,50 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
     );
   };
 
+  // Only show the All | Can edit filter when the user has both read-only and editable libraries.
+  const showEditFilter = useMemo(() => {
+    let hasEditable = false;
+    let hasReadOnly = false;
+    for (const lib of libraries) {
+      if (lib.can_edit) hasEditable = true;
+      else hasReadOnly = true;
+      if (hasEditable && hasReadOnly) return true;
+    }
+    return false;
+  }, [libraries]);
+
   const filteredLibraries = useMemo(() => {
     const q = queryInput.trim().toLowerCase();
     return libraries.filter((lib) => {
-      if (activeFilter === "org" && lib.visibility !== "org") return false;
-      if (activeFilter === "mine" && lib.owner_user_id !== me?.id) return false;
-      if (activeFilter === "shared" && (lib.owner_user_id === me?.id || lib.visibility === "org")) return false;
+      if (activeFilter === "editable" && !lib.can_edit) return false;
       if (q && !`${lib.name} ${lib.description} ${lib.owner_label}`.toLowerCase().includes(q)) {
-        // Still allow hybrid search hits to show above even if library titles don't match.
         return false;
       }
       return true;
     });
-  }, [libraries, activeFilter, me?.id, queryInput]);
+  }, [libraries, activeFilter, queryInput]);
 
-  const handleCreate = async (values: { name: string; description: string; visibility: LibraryVisibility }) => {
-    const created = await createLibrary(values);
+  const handleCreate = async (values: {
+    name: string;
+    description: string;
+    auto_search?: boolean;
+    agent_writable?: boolean;
+  }) => {
+    const created = await createLibrary({
+      name: values.name,
+      description: values.description,
+      auto_search: values.auto_search,
+      agent_writable: values.agent_writable,
+    });
+    // Persist non-default behavior flags via PATCH in case POST ignores them.
+    if (values.auto_search === false || values.agent_writable === true) {
+      await updateLibrary(created.id, {
+        ...(values.auto_search === false ? { auto_search: false } : {}),
+        ...(values.agent_writable === true ? { agent_writable: true } : {}),
+      }).catch(() => {
+        // Non-fatal if server already applied them or flag is unsupported.
+      });
+    }
     toast.success("Library created", { description: created.name });
     onNavigate({ libraryId: created.id });
   };
@@ -658,19 +652,19 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
         <PageHeader
           variant="work"
           title="Libraries"
-          description="Upload, organize, and search shared knowledge across your organization."
+          description="Write pages, organize documents, and search shared knowledge with citations."
           actions={
             canCreate ? (
               <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
                 <Plus className="size-4" />
-                New Library
+                New library
               </Button>
             ) : undefined
           }
         />
 
-        <div className="work-page-content space-y-6 pb-12 pt-2">
-          {/* Global Hybrid Search Bar */}
+        <div className="work-page-content space-y-6 pb-14 pt-2">
+          {/* Prominent Global Hybrid Search Bar (Cmd/Ctrl+K) */}
           <div className="space-y-3">
             <form
               onSubmit={(e) => {
@@ -682,20 +676,21 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
             >
               <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
+                ref={searchInputRef}
                 type="search"
                 aria-label="Search across all libraries"
-                placeholder="Search documents, concepts, or ask a question across all libraries…"
+                placeholder="Search pages, PDFs, or ask a question across all libraries…"
                 value={queryInput}
                 onChange={(e) => {
                   const val = e.target.value;
                   setQueryInput(val);
                   updateUrlQuery(val, activeFilter);
                 }}
-                className="h-11 rounded-xl border-border bg-card pl-10 pr-20 text-sm shadow-xs"
+                className="h-11 rounded-xl border-border bg-card pl-10 pr-24 text-sm shadow-2xs"
               />
               <div className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1.5">
                 {searching && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
-                {queryInput && (
+                {queryInput ? (
                   <button
                     type="button"
                     aria-label="Clear search"
@@ -708,11 +703,14 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                   >
                     <X className="size-3.5" />
                   </button>
+                ) : (
+                  <kbd className="pointer-events-none hidden select-none items-center gap-0.5 rounded-md border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground sm:inline-flex">
+                    ⌘K
+                  </kbd>
                 )}
               </div>
             </form>
 
-            {/* Search Results Panel */}
             {searchError && (
               <p role="alert" className="text-xs text-destructive">
                 {searchError}
@@ -792,42 +790,46 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
             )}
           </div>
 
-          {/* Filter Pills */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5">
-              {(
-                [
-                  { id: "all", label: "All" },
-                  { id: "org", label: "Organization" },
-                  { id: "shared", label: "Shared" },
-                  { id: "mine", label: "Mine" },
-                ] as const
-              ).map(({ id, label }) => {
-                const selected = activeFilter === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => updateUrlQuery(queryInput, id)}
-                    className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                      selected
-                        ? "bg-primary text-primary-foreground"
-                        : "border border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+          {/* Minimal Filter Bar (All | Can edit — only when user has both) */}
+          {(showEditFilter || ready) && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {showEditFilter ? (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/30 p-0.5">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "editable", label: "Can edit" },
+                    ] as const
+                  ).map(({ id, label }) => {
+                    const selected = activeFilter === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => updateUrlQuery(queryInput, id)}
+                        className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                          selected
+                            ? "bg-background text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div />
+              )}
+              {ready && (
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {count(filteredLibraries.length, "library", "libraries")}
+                </span>
+              )}
             </div>
-            {ready && (
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {count(filteredLibraries.length, "library", "libraries")}
-              </span>
-            )}
-          </div>
+          )}
 
-          {/* Libraries Card Grid */}
+          {/* Spacious Library Cards */}
           {!ready ? (
             <SkeletonRows rows={4} />
           ) : libraries.length === 0 ? (
@@ -837,14 +839,14 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                 title="No libraries yet"
                 hint={
                   canCreate
-                    ? "Create a library to upload PDFs, Office docs, and Markdown notes that your team and agents can search with citations."
+                    ? "Create a library to write pages and upload PDFs, Office docs, and spreadsheets your team and agents can search."
                     : "No libraries available yet. Ask an organization admin to create or share a library."
                 }
                 action={
                   canCreate ? (
                     <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
                       <Plus className="size-4" />
-                      New Library
+                      New library
                     </Button>
                   ) : undefined
                 }
@@ -855,13 +857,13 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
               <EmptyState
                 icon={BookOpen}
                 title="No matching libraries"
-                hint={canCreate ? "Try another filter or create a new library." : "Try another filter or search term."}
+                hint={canCreate ? "Try another filter or create a new library." : "Try another search term."}
               />
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {filteredLibraries.map((lib) => {
-                const isMine = lib.owner_user_id === me?.id;
+                const accessLabel = resolveAccessSummary(lib);
                 return (
                   <button
                     key={lib.id}
@@ -870,21 +872,44 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                     className="group flex min-w-0 flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 text-left transition-all hover:border-foreground/25 hover:shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="min-w-0 space-y-2.5">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex items-start justify-between gap-2.5">
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
+                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-muted/40 text-foreground">
                             <BookOpen className="size-4" />
                           </span>
-                          <h3 className="truncate text-base font-semibold text-foreground">{lib.name}</h3>
+                          <h3 className="truncate text-base font-semibold tracking-tight text-foreground">
+                            {lib.name}
+                          </h3>
                         </div>
-                        <VisibilityBadge library={lib} isMine={isMine} />
                       </div>
 
                       {lib.description ? (
-                        <p className="line-clamp-2 text-sm text-muted-foreground">{lib.description}</p>
+                        <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">{lib.description}</p>
                       ) : (
-                        <p className="text-sm italic text-muted-foreground/60">No description</p>
+                        <p className="text-sm text-muted-foreground/50">No description</p>
                       )}
+
+                      {/* Subtle Sharing & Behavior Badges */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <AccessSummaryPill label={accessLabel} />
+                        {lib.agent_writable && (
+                          <span
+                            title="Agents can create and edit Markdown pages"
+                            className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                          >
+                            <Bot className="size-3" />
+                            Agent write
+                          </span>
+                        )}
+                        {lib.auto_search === false && (
+                          <span
+                            title="Searched only when @-mentioned in chat"
+                            className="inline-flex items-center rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground"
+                          >
+                            On-demand
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="space-y-2 pt-1">
@@ -905,7 +930,7 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
                         <span>
                           {count(lib.document_count, "doc")} · {formatBytes(lib.total_size_bytes)}
                         </span>
@@ -935,31 +960,32 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [filterText, setFilterText] = useState("");
   const debouncedFilter = useDebounced(filterText.trim(), 300);
   const [inLibHits, setInLibHits] = useState<SearchHit[] | null>(null);
   const [inLibSearching, setInLibSearching] = useState(false);
 
-  // Dialog states
+  // Dialog & action states
   const [shareOpen, setShareOpen] = useState(false);
   const [editLibraryOpen, setEditLibraryOpen] = useState(false);
   const [deleteLibraryOpen, setDeleteLibraryOpen] = useState(false);
   const [deletingLibrary, setDeletingLibrary] = useState(false);
-  const [newMarkdownOpen, setNewMarkdownOpen] = useState(false);
+  const [creatingPage, setCreatingPage] = useState(false);
   const [newFolderParentId, setNewFolderParentId] = useState<string | null | undefined>(undefined);
   const [renamingFolder, setRenamingFolder] = useState<LibraryFolder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<LibraryFolder | null>(null);
 
   // Upload & Drag-and-Drop states
-  const [isDragging, setIsDragging] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
+  const uploadTargetFolderRef = useRef<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number; current: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Set webkitdirectory imperatively on the hidden folder input.
   useEffect(() => {
     const el = folderInputRef.current;
     if (el) {
@@ -1033,7 +1059,6 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     [documents, route.docId],
   );
 
-  // Effective folder context (for breadcrumbs and uploading into the right place).
   const activeFolderId = route.folderId ?? activeDoc?.folder_id ?? null;
 
   const buildFolderPath = useCallback(
@@ -1073,7 +1098,6 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
 
   const needle = filterText.trim().toLowerCase();
 
-  // Compute which folders have matching descendants when filtering.
   const matchingFolderIds = useMemo(() => {
     if (!needle) return null;
     const set = new Set<string>();
@@ -1111,6 +1135,11 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     [documents, needle],
   );
 
+  const libraryWikiDocs = useMemo(
+    () => documents.map((d) => ({ id: d.id, title: d.title, filename: d.filename, is_markdown: d.is_markdown })),
+    [documents],
+  );
+
   // Upload batch helper
   const uploadItems = async (items: DroppedFileItem[], targetFolderId: string | null) => {
     if (!library?.can_edit || items.length === 0) return;
@@ -1145,51 +1174,90 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     }
   };
 
+  // External OS file/folder drag-and-drop (strictly ignores internal tree doc drag!)
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
-    if (!library?.can_edit) return;
+    if (!library?.can_edit || !isExternalFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current++;
-    if (e.dataTransfer.types.includes("Files")) {
-      setIsDragging(true);
-    }
+    setIsDraggingFiles(true);
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!library?.can_edit) return;
+    if (!library?.can_edit || !isExternalFileDrag(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   };
 
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (!library?.can_edit) return;
+    if (!library?.can_edit || !isExternalFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) setIsDragging(false);
+    if (dragDepthRef.current === 0) setIsDraggingFiles(false);
   };
 
   const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
-    if (!library?.can_edit) return;
+    if (!library?.can_edit || !isExternalFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current = 0;
-    setIsDragging(false);
+    setIsDraggingFiles(false);
     const items = await extractDroppedFiles(e.dataTransfer);
     if (items.length > 0) {
       await uploadItems(items, activeFolderId);
     }
   };
 
-  const handleCreateMarkdown = async (title: string) => {
-    const doc = await createLibraryMarkdown(libraryId, {
-      title,
-      folder_id: activeFolderId,
-      content: `# ${title}\n\n`,
-    });
-    await fetchWorkspace();
-    onNavigate({ libraryId, docId: doc.id, mode: "edit" });
+  // Notion-style instant Markdown page creation (no blocking modal!)
+  const handleCreateInstantPage = async (folderId: string | null) => {
+    if (!library?.can_edit || creatingPage) return;
+    setCreatingPage(true);
+    try {
+      const created = await createLibraryMarkdown(libraryId, {
+        title: "Untitled",
+        folder_id: folderId,
+        content: "",
+      });
+      if (folderId) {
+        setExpandedFolders((prev) => ({ ...prev, [folderId]: true }));
+      }
+      await fetchWorkspace();
+      onNavigate({ libraryId, docId: created.id });
+    } catch (err: unknown) {
+      toast.error("Could not create page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCreatingPage(false);
+    }
   };
 
-  const handleUpdateLibrary = async (values: { name: string; description: string; visibility: LibraryVisibility }) => {
-    await updateLibrary(libraryId, values);
+  const handleMoveDocument = async (docId: string, targetFolderId: string | null) => {
+    try {
+      await updateLibraryDocument(libraryId, docId, {
+        folder_id: targetFolderId,
+        move_to_root: targetFolderId === null,
+      });
+      await fetchWorkspace();
+      const folderName = targetFolderId ? folderById.get(targetFolderId)?.name : library?.name;
+      toast.success(folderName ? `Moved to ${folderName}` : "Document moved");
+    } catch (err: unknown) {
+      toast.error("Could not move document", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const triggerUploadFiles = (targetFolderId: string | null) => {
+    uploadTargetFolderRef.current = targetFolderId;
+    fileInputRef.current?.click();
+  };
+
+  const triggerUploadFolder = (targetFolderId: string | null) => {
+    uploadTargetFolderRef.current = targetFolderId;
+    folderInputRef.current?.click();
+  };
+
+  const handleUpdateLibrary = async (values: { name: string; description: string }) => {
+    await updateLibrary(libraryId, { name: values.name, description: values.description });
     await fetchWorkspace();
     toast.success("Library updated");
   };
@@ -1246,111 +1314,6 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
     }
   };
 
-  const renderTree = (parentId: string | null, depth = 0) => {
-    const subFolders = childrenFolders(parentId);
-    const docs = childrenDocs(parentId);
-
-    return (
-      <div className="space-y-0.5">
-        {subFolders.map((folder) => {
-          const isExpanded = Boolean(needle) || Boolean(expandedFolders[folder.id]);
-          const isSelected = route.folderId === folder.id && !route.docId;
-          return (
-            <div key={folder.id}>
-              <div
-                style={{ paddingLeft: `${depth * 14 + 8}px` }}
-                className={`group flex items-center gap-1 rounded-md pr-1.5 py-1.5 text-sm transition-colors ${
-                  isSelected
-                    ? "bg-sidebar-accent font-medium text-foreground"
-                    : "text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-label={isExpanded ? "Collapse folder" : "Expand folder"}
-                  onClick={() => setExpandedFolders((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))}
-                  className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-                >
-                  {isExpanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
-                    onNavigate({ libraryId, folderId: folder.id });
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                >
-                  {isExpanded ? (
-                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <Folder className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className="truncate text-sm">{folder.name}</span>
-                </button>
-
-                {library?.can_edit && (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={`Folder actions for ${folder.name}`}
-                        className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 pointer-coarse:size-8 md:opacity-0 md:group-hover:opacity-100"
-                      >
-                        <MoreHorizontal className="size-3.5" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem onSelect={() => setNewFolderParentId(folder.id)} className="text-sm">
-                        <FolderPlus className="size-3.5" />
-                        New subfolder
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => setRenamingFolder(folder)} className="text-sm">
-                        <Pencil className="size-3.5" />
-                        Rename
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={() => setDeletingFolder(folder)}
-                        className="text-sm text-destructive focus:text-destructive"
-                      >
-                        <Trash2 className="size-3.5" />
-                        Delete folder
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-              </div>
-
-              {isExpanded && renderTree(folder.id, depth + 1)}
-            </div>
-          );
-        })}
-
-        {docs.map((doc) => {
-          const isSelected = route.docId === doc.id;
-          return (
-            <button
-              key={doc.id}
-              type="button"
-              style={{ paddingLeft: `${depth * 14 + 28}px` }}
-              onClick={() => onNavigate({ libraryId, docId: doc.id })}
-              className={`flex w-full items-center gap-2 rounded-md pr-2.5 py-1.5 text-left text-sm transition-colors ${
-                isSelected
-                  ? "bg-sidebar-accent font-medium text-foreground"
-                  : "text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
-              }`}
-            >
-              <DocTypeIcon doc={doc} />
-              <span className="min-w-0 flex-1 truncate text-sm">{doc.title}</span>
-              <DocStatusDot status={doc.status} />
-            </button>
-          );
-        })}
-      </div>
-    );
-  };
-
   if (loading) {
     return (
       <div className="flex h-full min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -1381,6 +1344,8 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
   const overviewFolders = childrenFolders(route.folderId ?? null);
   const overviewDocs = childrenDocs(route.folderId ?? null);
   const overviewBreadcrumbs = buildFolderPath(route.folderId ?? null);
+  const readmeDoc = overviewDocs.find((d) => isReadmeDocument(d)) ?? null;
+  const accessLabel = resolveAccessSummary(library);
 
   return (
     <div
@@ -1399,7 +1364,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []).map((file) => ({ file }));
           e.target.value = "";
-          if (files.length > 0) void uploadItems(files, activeFolderId);
+          if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
         }}
       />
       <input
@@ -1413,12 +1378,12 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
             relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || undefined,
           }));
           e.target.value = "";
-          if (files.length > 0) void uploadItems(files, activeFolderId);
+          if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
         }}
       />
 
-      {/* Full-workspace Drag & Drop Overlay */}
-      {isDragging && library.can_edit && (
+      {/* Full-workspace External File Drag & Drop Overlay */}
+      {isDraggingFiles && library.can_edit && (
         <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/85 p-6 backdrop-blur-xs">
           <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-card px-10 py-8 text-center shadow-md">
             <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -1434,230 +1399,39 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         </div>
       )}
 
-      {/* Left Sidebar (full-width master list on mobile when no doc is open; fixed split sidebar on md+) */}
-      <aside
-        className={
-          hasOpenDoc
-            ? "hidden min-h-0 flex-col bg-sidebar/40 md:flex md:w-72 md:shrink-0 md:border-r md:border-border"
-            : "flex min-h-0 w-full flex-col bg-sidebar/40 md:w-72 md:shrink-0 md:border-r md:border-border"
-        }
-      >
-        {/* Back + Library Identity */}
-        <div className="shrink-0 space-y-3 border-b border-border px-3.5 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate(LIBRARIES_HOME)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ArrowLeft className="size-3.5" />
-              Libraries
-            </button>
-
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 gap-1 px-2 text-xs"
-                onClick={() => setShareOpen(true)}
-              >
-                <Share2 className="size-3.5" />
-                Share
-              </Button>
-              {(library.can_edit || library.can_delete) && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-7 pointer-coarse:size-10"
-                      aria-label="Library options"
-                    >
-                      <MoreHorizontal className="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {library.can_edit && (
-                      <>
-                        <DropdownMenuItem onSelect={() => setEditLibraryOpen(true)} className="text-sm">
-                          <Pencil className="size-3.5" />
-                          Edit library
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => setNewFolderParentId(activeFolderId)} className="text-sm">
-                          <FolderPlus className="size-3.5" />
-                          New folder
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                    {library.can_delete && (
-                      <>
-                        {library.can_edit && <DropdownMenuSeparator />}
-                        <DropdownMenuItem
-                          onSelect={() => setDeleteLibraryOpen(true)}
-                          className="text-sm text-destructive focus:text-destructive"
-                        >
-                          <Trash2 className="size-3.5" />
-                          Delete library
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </div>
-          </div>
-
-          <button type="button" onClick={() => onNavigate({ libraryId })} className="block w-full text-left">
-            <h2 className="truncate text-base font-semibold text-foreground">{library.name}</h2>
-            {library.description && (
-              <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{library.description}</p>
-            )}
-            <p className="mt-1 text-xs text-muted-foreground md:hidden">
-              {count(folders.length, "folder")} · {count(documents.length, "doc")} ·{" "}
-              {formatBytes(library.total_size_bytes)}
-            </p>
-          </button>
-
-          {/* Filter / In-Library RAG Search Input */}
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="search"
-              aria-label="Filter or search library"
-              placeholder="Filter or search…"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              className="h-8 bg-background pl-8 pr-7 text-xs"
-            />
-            {filterText && (
-              <button
-                type="button"
-                aria-label="Clear filter"
-                onClick={() => setFilterText("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3" />
-              </button>
-            )}
-          </div>
-
-          {/* Editor Quick Actions */}
-          {library.can_edit && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 flex-1 gap-1 px-2 text-xs md:h-7"
-                onClick={() => setNewMarkdownOpen(true)}
-              >
-                <FilePlus2 className="size-3.5 shrink-0" />
-                <span>Markdown</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 flex-1 gap-1 px-2 text-xs md:h-7"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload className="size-3.5 shrink-0" />
-                <span>Upload</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 flex-1 gap-1 px-2 text-xs md:hidden"
-                onClick={() => setNewFolderParentId(activeFolderId)}
-              >
-                <FolderPlus className="size-3.5 shrink-0" />
-                <span>Folder</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="size-8 shrink-0 pointer-coarse:size-10 md:size-7"
-                title="Upload folder"
-                aria-label="Upload folder"
-                onClick={() => folderInputRef.current?.click()}
-              >
-                <FolderUp className="size-3.5" />
-              </Button>
-            </div>
-          )}
-
-          {/* Upload Progress Banner */}
-          {uploadProgress && (
-            <div className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs">
-              <div className="flex items-center justify-between gap-2 text-foreground">
-                <span className="flex items-center gap-1.5 truncate">
-                  <Loader2 className="size-3 shrink-0 animate-spin" />
-                  <span className="truncate">{uploadProgress.current}</span>
-                </span>
-                <span className="shrink-0 tabular-nums text-muted-foreground">
-                  {uploadProgress.done + 1}/{uploadProgress.total}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Folder & Document Tree + In-Library Search Hits */}
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
-          {folders.length === 0 && documents.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-              No files yet. Drop files here or use the buttons above.
-            </div>
-          ) : (
-            renderTree(null)
-          )}
-
-          {/* In-Library Semantic/Keyword Passages */}
-          {debouncedFilter.length >= 2 && (
-            <div className="mt-4 border-t border-border pt-3">
-              <div className="mb-2 flex items-center justify-between px-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                <span>Content matches</span>
-                {inLibSearching && <Loader2 className="size-3 animate-spin" />}
-              </div>
-              {inLibHits && inLibHits.length > 0 ? (
-                <div className="space-y-1">
-                  {inLibHits.map((hit) => (
-                    <button
-                      key={hit.chunk_id}
-                      type="button"
-                      onClick={() =>
-                        onNavigate({
-                          libraryId,
-                          docId: hit.document_id,
-                          chunk: hit.chunk_index,
-                          ...(hit.page_number !== null ? { page: hit.page_number } : {}),
-                        })
-                      }
-                      className="w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
-                    >
-                      <div className="flex items-center justify-between gap-1 text-xs font-medium text-foreground">
-                        <span className="truncate">{hit.title || hit.filename}</span>
-                        {hit.page_number !== null && (
-                          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-                            p. {hit.page_number}
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground">{hit.snippet || hit.content}</p>
-                    </button>
-                  ))}
-                </div>
-              ) : !inLibSearching ? (
-                <p className="px-2 text-xs text-muted-foreground">No content matches.</p>
-              ) : null}
-            </div>
-          )}
-        </div>
-      </aside>
+      {/* Resizable Collapsible Notion/Confluence Sidebar */}
+      <LibrarySidebar
+        library={library}
+        folders={folders}
+        documents={documents}
+        route={route}
+        hasOpenDoc={hasOpenDoc}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
+        expandedFolders={expandedFolders}
+        onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
+        onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
+        filterText={filterText}
+        onFilterTextChange={setFilterText}
+        debouncedFilter={debouncedFilter}
+        inLibHits={inLibHits}
+        inLibSearching={inLibSearching}
+        childrenFolders={childrenFolders}
+        childrenDocs={childrenDocs}
+        uploadProgress={uploadProgress}
+        creatingPage={creatingPage}
+        onNavigate={onNavigate}
+        onOpenShare={() => setShareOpen(true)}
+        onOpenEditLibrary={() => setEditLibraryOpen(true)}
+        onOpenDeleteLibrary={() => setDeleteLibraryOpen(true)}
+        onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
+        onTriggerUploadFiles={triggerUploadFiles}
+        onTriggerUploadFolder={triggerUploadFolder}
+        onOpenNewFolder={(pid) => setNewFolderParentId(pid)}
+        onRenameFolder={(f) => setRenamingFolder(f)}
+        onDeleteFolder={(f) => setDeletingFolder(f)}
+        onMoveDocument={(docId, targetFolderId) => void handleMoveDocument(docId, targetFolderId)}
+      />
 
       {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
       <main
@@ -1670,211 +1444,282 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         {route.docId ? (
           <DocumentViewer
             libraryId={libraryId}
-            libraryName={detail?.library.name ?? ""}
+            libraryName={library.name}
+            accessSummary={accessLabel}
             docId={route.docId}
             folderPath={buildFolderPath(activeDoc?.folder_id ?? null)}
+            libraryDocs={libraryWikiDocs}
             versionId={route.versionId}
             mode={route.mode}
             chunk={route.chunk}
             page={route.page}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+            onOpenShare={() => setShareOpen(true)}
             onBack={() => onNavigate({ libraryId, folderId: route.folderId ?? null })}
             onNavigate={onNavigate}
             onDeleted={() => void fetchWorkspace()}
             onUpdated={() => void fetchWorkspace()}
           />
         ) : (
-          /* Folder Overview / Empty Drop State */
-          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-6 sm:px-8">
-            <div className="mx-auto max-w-4xl space-y-6">
-              {/* Folder Header & Breadcrumbs */}
-              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-4">
-                <div className="min-w-0 space-y-1">
-                  {overviewBreadcrumbs.length > 0 && (
-                    <nav
-                      aria-label="Breadcrumb"
-                      className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onNavigate({ libraryId })}
-                        className="transition-colors hover:text-foreground"
-                      >
-                        {library.name}
-                      </button>
-                      {overviewBreadcrumbs.map((b, idx) => (
-                        <span key={b.id} className="inline-flex items-center gap-1">
-                          <ChevronRight className="size-3" />
-                          {idx === overviewBreadcrumbs.length - 1 ? (
-                            <span className="text-foreground">{b.name}</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onNavigate({ libraryId, folderId: b.id })}
-                              className="transition-colors hover:text-foreground"
-                            >
-                              {b.name}
-                            </button>
-                          )}
-                        </span>
-                      ))}
-                    </nav>
-                  )}
-                  <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
-                    {currentFolder ? currentFolder.name : library.name}
-                  </h1>
-                  <p className="text-xs text-muted-foreground">
-                    {count(overviewFolders.length, "folder")} · {count(overviewDocs.length, "document")}
-                    {!currentFolder && ` · ${formatBytes(library.total_size_bytes)} total`}
-                  </p>
-                </div>
-
-                {library.can_edit && (
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="text-sm"
-                      onClick={() => setNewFolderParentId(route.folderId ?? null)}
-                    >
-                      <FolderPlus className="size-3.5" />
-                      New folder
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="text-sm"
-                      onClick={() => setNewMarkdownOpen(true)}
-                    >
-                      <FilePlus2 className="size-3.5" />
-                      New Markdown
-                    </Button>
-                    <Button type="button" size="sm" className="text-sm" onClick={() => fileInputRef.current?.click()}>
-                      <Upload className="size-3.5" />
-                      Upload files
-                    </Button>
-                  </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            {/* Whisper-quiet Folder Top Bar (always gives access to expand collapsed sidebar & Share) */}
+            <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {sidebarCollapsed && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setSidebarCollapsed(false)}
+                    title="Show sidebar"
+                    aria-label="Show sidebar"
+                    className="size-7 text-muted-foreground hover:text-foreground"
+                  >
+                    <PanelLeftOpen className="size-4" />
+                  </Button>
                 )}
+                <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate({ libraryId })}
+                    className={`truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${
+                      overviewBreadcrumbs.length === 0 ? "font-medium text-foreground" : ""
+                    }`}
+                  >
+                    {library.name}
+                  </button>
+                  {overviewBreadcrumbs.map((b, idx) => (
+                    <span key={b.id} className="inline-flex min-w-0 items-center gap-1">
+                      <ChevronRight className="size-3 shrink-0 opacity-60" />
+                      {idx === overviewBreadcrumbs.length - 1 ? (
+                        <span className="truncate font-medium text-foreground">{b.name}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate({ libraryId, folderId: b.id })}
+                          className="truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                        >
+                          {b.name}
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </nav>
               </div>
 
-              {/* Empty Drop-to-Upload Zone */}
-              {overviewFolders.length === 0 && overviewDocs.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/15 px-6 py-16 text-center">
-                  <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
-                    <Upload className="size-5" />
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShareOpen(true)}
+                  className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <AccessIcon label={accessLabel} className="size-3.5" />
+                  <span>{accessLabel}</span>
+                </Button>
+              </div>
+            </header>
+
+            {/* Folder Overview / Auto-Displayed README */}
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 sm:py-10">
+              <div className="mx-auto max-w-4xl space-y-8">
+                {/* Calm Folder Title & Quick Actions */}
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground">
+                      {currentFolder ? currentFolder.name : library.name}
+                    </h1>
+                    {!currentFolder && library.description && (
+                      <p className="max-w-2xl text-sm text-muted-foreground">{library.description}</p>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {count(overviewFolders.length, "folder")} · {count(overviewDocs.length, "item")}
+                      {!currentFolder && ` · ${formatBytes(library.total_size_bytes)}`}
+                    </p>
                   </div>
-                  <h2 className="text-base font-semibold text-foreground">
-                    {currentFolder ? "This folder is empty" : "Drop files or folders here"}
-                  </h2>
-                  <p className="mt-1 max-w-md text-sm text-muted-foreground">
-                    Upload PDFs, Word documents, spreadsheets, slides, images, or write Markdown directly. Everything is
-                    automatically indexed for hybrid search.
-                  </p>
+
                   {library.can_edit && (
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                      <Button type="button" size="sm" className="text-sm" onClick={() => fileInputRef.current?.click()}>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={creatingPage}
+                        className="text-sm"
+                        onClick={() => void handleCreateInstantPage(route.folderId ?? null)}
+                      >
+                        {creatingPage ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <FilePlus2 className="size-3.5" />
+                        )}
+                        New page
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="text-sm"
+                        onClick={() => triggerUploadFiles(route.folderId ?? null)}
+                      >
                         <Upload className="size-3.5" />
-                        Upload files
+                        Upload
                       </Button>
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="ghost"
                         size="sm"
-                        className="text-sm"
-                        onClick={() => folderInputRef.current?.click()}
+                        className="text-sm text-muted-foreground hover:text-foreground"
+                        onClick={() => setNewFolderParentId(route.folderId ?? null)}
                       >
-                        <FolderUp className="size-3.5" />
-                        Upload folder
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="text-sm"
-                        onClick={() => setNewMarkdownOpen(true)}
-                      >
-                        <FilePlus2 className="size-3.5" />
-                        New Markdown
+                        <FolderPlus className="size-3.5" />
+                        New folder
                       </Button>
                     </div>
                   )}
                 </div>
-              ) : (
-                <div className="space-y-6">
-                  {/* Subfolders Grid */}
-                  {overviewFolders.length > 0 && (
-                    <section className="space-y-2.5">
-                      <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Folders</h2>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                        {overviewFolders.map((folder) => (
-                          <button
-                            key={folder.id}
-                            type="button"
-                            onClick={() => {
-                              setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
-                              onNavigate({ libraryId, folderId: folder.id });
-                            }}
-                            className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-3 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
-                          >
-                            <Folder className="size-4 shrink-0 text-muted-foreground" />
-                            <span className="truncate text-sm font-medium text-foreground">{folder.name}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  )}
 
-                  {/* Documents List */}
-                  {overviewDocs.length > 0 && (
-                    <section className="space-y-2.5">
-                      <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Documents</h2>
-                      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-                        {overviewDocs.map((doc) => (
-                          <button
-                            key={doc.id}
-                            type="button"
-                            onClick={() => onNavigate({ libraryId, docId: doc.id })}
-                            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-accent/40"
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-3">
-                              <DocTypeIcon doc={doc} className="size-4" />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="truncate text-sm font-medium text-foreground">{doc.title}</span>
-                                  <Badge
-                                    variant="outline"
-                                    className="shrink-0 text-3xs uppercase text-muted-foreground"
-                                  >
-                                    {fileExtBadgeLabel(doc)}
-                                  </Badge>
-                                </div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                  <span>v{doc.current_version_num}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{formatBytes(doc.size_bytes)}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{relativeTime(doc.updated_at)}</span>
+                {/* Auto-Displayed README.md / index.md */}
+                {readmeDoc && (
+                  <FolderReadmeSection
+                    libraryId={libraryId}
+                    readmeDoc={readmeDoc}
+                    canEdit={library.can_edit}
+                    onOpenDoc={(id) => onNavigate({ libraryId, docId: id })}
+                  />
+                )}
+
+                {/* Empty Folder / Drop-to-Upload Card */}
+                {overviewFolders.length === 0 && overviewDocs.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/15 px-6 py-16 text-center">
+                    <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
+                      <Upload className="size-5" />
+                    </div>
+                    <h2 className="text-base font-semibold text-foreground">
+                      {currentFolder ? "This folder is empty" : "Start building your library"}
+                    </h2>
+                    <p className="mt-1 max-w-md text-sm text-muted-foreground">
+                      Write rich Markdown pages or drop PDFs, Word documents, spreadsheets, slides, and images here.
+                      Everything is automatically indexed for search.
+                    </p>
+                    {library.can_edit && (
+                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={creatingPage}
+                          className="text-sm"
+                          onClick={() => void handleCreateInstantPage(route.folderId ?? null)}
+                        >
+                          <FilePlus2 className="size-3.5" />
+                          New page
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="text-sm"
+                          onClick={() => triggerUploadFiles(route.folderId ?? null)}
+                        >
+                          <Upload className="size-3.5" />
+                          Upload files
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="text-sm"
+                          onClick={() => triggerUploadFolder(route.folderId ?? null)}
+                        >
+                          <FolderUp className="size-3.5" />
+                          Upload folder
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {/* Contained Subfolders */}
+                    {overviewFolders.length > 0 && (
+                      <section className="space-y-2.5">
+                        <h2 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          Folders
+                        </h2>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                          {overviewFolders.map((folder) => (
+                            <button
+                              key={folder.id}
+                              type="button"
+                              onClick={() => {
+                                setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
+                                onNavigate({ libraryId, folderId: folder.id });
+                              }}
+                              className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
+                            >
+                              <Folder className="size-4 shrink-0 text-muted-foreground" />
+                              <span className="truncate text-sm font-medium text-foreground">{folder.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* Contained Pages & Files */}
+                    {overviewDocs.length > 0 && (
+                      <section className="space-y-2.5">
+                        <h2 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                          Pages &amp; files
+                        </h2>
+                        <div className="divide-y divide-border/80 overflow-hidden rounded-xl border border-border bg-card">
+                          {overviewDocs.map((doc) => (
+                            <button
+                              key={doc.id}
+                              type="button"
+                              onClick={() => onNavigate({ libraryId, docId: doc.id })}
+                              className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent/40"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <DocTypeIcon doc={doc} className="size-4" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="truncate text-sm font-medium text-foreground">{doc.title}</span>
+                                    {!doc.is_markdown && (
+                                      <Badge
+                                        variant="outline"
+                                        className="shrink-0 text-3xs uppercase text-muted-foreground"
+                                      >
+                                        {fileExtBadgeLabel(doc)}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                                    <span>v{doc.current_version_num}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{formatBytes(doc.size_bytes)}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{relativeTime(doc.updated_at)}</span>
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <DocStatusDot status={doc.status} />
-                              <span className="hidden text-xs text-muted-foreground sm:inline">
-                                {doc.status === "ready"
-                                  ? count(doc.chunk_count, "chunk")
-                                  : doc.status === "failed"
-                                    ? "Failed"
-                                    : "Indexing…"}
-                              </span>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                </div>
-              )}
+                              <div className="flex shrink-0 items-center gap-2">
+                                <DocStatusDot status={doc.status} />
+                                <span className="hidden text-xs text-muted-foreground sm:inline">
+                                  {doc.status === "ready"
+                                    ? count(doc.chunk_count, "chunk")
+                                    : doc.status === "failed"
+                                      ? "Failed"
+                                      : "Indexing…"}
+                                </span>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1886,6 +1731,10 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         onOpenChange={setShareOpen}
         libraryId={libraryId}
         libraryName={library.name}
+        canManage={library.can_manage}
+        autoSearch={library.auto_search ?? true}
+        agentWritable={library.agent_writable ?? false}
+        accessSummary={accessLabel}
         onSaved={() => void fetchWorkspace()}
       />
 
@@ -1895,16 +1744,8 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         initial={{
           name: library.name,
           description: library.description,
-          visibility: library.visibility,
         }}
         onSubmit={handleUpdateLibrary}
-      />
-
-      <NewMarkdownDialog
-        open={newMarkdownOpen}
-        onOpenChange={setNewMarkdownOpen}
-        folderName={currentFolder?.name ?? null}
-        onCreate={handleCreateMarkdown}
       />
 
       <FolderDialog

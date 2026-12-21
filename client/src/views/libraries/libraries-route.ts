@@ -5,7 +5,7 @@
 //   /libraries/<libraryId>/doc/<docId>           — document view (?v=&mode=edit&chunk=&page=)
 //   /org/libraries                               — Control Center admin view (management: true)
 
-export type LibrariesFilter = "all" | "org" | "shared" | "mine";
+export type LibrariesFilter = "all" | "editable" | "org" | "shared" | "mine";
 
 export interface LibrariesRoute {
   libraryId: string | null;
@@ -22,7 +22,7 @@ export interface LibrariesRoute {
 
 export const LIBRARIES_HOME: LibrariesRoute = { libraryId: null };
 
-const VALID_FILTERS: readonly LibrariesFilter[] = ["all", "org", "shared", "mine"];
+const VALID_FILTERS: readonly LibrariesFilter[] = ["all", "editable", "org", "shared", "mine"];
 
 function parseNonNegInt(raw: string | null): number | null {
   if (raw === null || raw === "") return null;

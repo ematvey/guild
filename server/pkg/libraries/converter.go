@@ -355,10 +355,24 @@ func (c *Converter) convertWithDocling(
 		{"do_ocr", strconv.FormatBool(doOCR)},
 		{"do_table_structure", "true"},
 		{"table_mode", "fast"},
+		{"do_pdf_heading_hierarchy", "true"},
 		{"md_page_break_placeholder", doclingPageBreakPlaceholder},
+	}
+	if !doOCR {
+		orderedFields = append(orderedFields,
+			kv{"pdf_backend", "pypdfium2"},
+			kv{"images_scale", "1.0"},
+		)
+	} else {
+		orderedFields = append(orderedFields,
+			kv{"images_scale", "1.5"},
+		)
 	}
 	if embedImages {
 		orderedFields = append(orderedFields, kv{"image_export_mode", "embedded"})
+	}
+	if !opts.CaptionEmbeddedImages {
+		orderedFields = append(orderedFields, kv{"include_images", "false"})
 	}
 	for _, f := range orderedFields {
 		if err := mw.WriteField(f.k, f.v); err != nil {

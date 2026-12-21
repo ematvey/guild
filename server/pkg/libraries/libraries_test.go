@@ -1556,6 +1556,418 @@ func TestLibraries_SotaRerankContextEnrichmentAndChunkPagination(t *testing.T) {
 	}
 }
 
+func TestConverter_DoclingFastPDFFlags(t *testing.T) {
+	ctx := context.Background()
+	type capturedCall struct {
+		doOCR                 string
+		pdfBackend            string
+		imagesScale           string
+		doPDFHeadingHierarchy string
+		includeImages         string
+		imageExportMode       string
+	}
+	var mu sync.Mutex
+	var calls []capturedCall
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		calls = append(calls, capturedCall{
+			doOCR:                 r.FormValue("do_ocr"),
+			pdfBackend:            r.FormValue("pdf_backend"),
+			imagesScale:           r.FormValue("images_scale"),
+			doPDFHeadingHierarchy: r.FormValue("do_pdf_heading_hierarchy"),
+			includeImages:         r.FormValue("include_images"),
+			imageExportMode:       r.FormValue("image_export_mode"),
+		})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"document": map[string]any{
+				"md_content": "# Heading One\n\n" + strings.Repeat("Digital PDF extracted body text with rich technical content. ", 4),
+				"json_content": map[string]any{
+					"pages": map[string]any{"1": map[string]any{"page_no": 1, "size": map[string]any{"width": 600.0, "height": 800.0}}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	conv := libraries.NewConverter(srv.URL, nil)
+
+	// 1. Fast non-OCR path (OCRModeOff, CaptionEmbeddedImages=false)
+	if _, err := conv.ConvertWithOptions(ctx, "org", "u", "digital.pdf", "application/pdf", []byte("%PDF-1.7"), libraries.ConvertOptions{
+		OCRMode:               libraries.OCRModeOff,
+		CaptionEmbeddedImages: false,
+	}); err != nil {
+		t.Fatalf("fast non-OCR convert: %v", err)
+	}
+	// 2. OCR path (OCRModeAlways, CaptionEmbeddedImages=true)
+	if _, err := conv.ConvertWithOptions(ctx, "org", "u", "scanned.pdf", "application/pdf", []byte("%PDF-1.7"), libraries.ConvertOptions{
+		OCRMode:               libraries.OCRModeAlways,
+		CaptionEmbeddedImages: true,
+	}); err != nil {
+		t.Fatalf("OCR convert: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 docling calls, got %d", len(calls))
+	}
+	fast := calls[0]
+	if fast.doOCR != "false" || fast.pdfBackend != "pypdfium2" || fast.imagesScale != "1.0" ||
+		fast.doPDFHeadingHierarchy != "true" || fast.includeImages != "false" {
+		t.Fatalf("unexpected fast PDF flags: %+v", fast)
+	}
+	ocr := calls[1]
+	if ocr.doOCR != "true" || ocr.pdfBackend != "" || ocr.imagesScale != "1.5" ||
+		ocr.doPDFHeadingHierarchy != "true" || ocr.includeImages != "" {
+		t.Fatalf("unexpected OCR PDF flags: %+v", ocr)
+	}
+}
+
+func TestLibraries_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+
+	orgID, alice, bob, adminUser := seedLibraryUsers(t, pool)
+	carolID := crypto.UUIDv7()
+	teamID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'carol@example.com', '', 'Carol', 'member')`,
+		carolID, orgID,
+	); err != nil {
+		t.Fatalf("insert carol: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Platform')`, teamID, orgID); err != nil {
+		t.Fatalf("insert team: %v", err)
+	}
+
+	objects := s3.NewMemoryStore()
+	store := libraries.NewStore(pool)
+	svc := libraries.NewService(store, objects, libraries.NewConverter("", nil))
+	svc.WithDispatcher(&syncDispatcher{svc: svc})
+
+	membersPolicy := libraries.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, libraries.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	var currentUserMu sync.RWMutex
+	currentUser := alice
+	setUser := func(u *auth.User) {
+		currentUserMu.Lock()
+		currentUser = u
+		currentUserMu.Unlock()
+	}
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			currentUserMu.RLock()
+			u := currentUser
+			currentUserMu.RUnlock()
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	}
+	mux := http.NewServeMux()
+	libraries.NewHandler(svc, requireUser, requireUser).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	// 1. access_summary, can_manage, auto_search default & governance.
+	setUser(alice)
+	var lib libraries.LibrarySummary
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Workspace v2 Docs",
+		"visibility": "private",
+	}), &lib)
+	if !lib.CanManage || !lib.AutoSearch || lib.AgentWritable || lib.AccessSummary != "Private" {
+		t.Fatalf("unexpected initial library summary: can_manage=%v auto_search=%v agent_writable=%v access_summary=%q",
+			lib.CanManage, lib.AutoSearch, lib.AgentWritable, lib.AccessSummary)
+	}
+
+	// Grant Bob edit access, Carol read access, and Platform team read access.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO library_access (library_id, user_id, level) VALUES ($1, $2, 'edit'), ($1, $3, 'read')`,
+		lib.ID, bob.ID, carolID,
+	); err != nil {
+		t.Fatalf("grant user access: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO library_access (library_id, team_id, level) VALUES ($1, $2, 'read')`,
+		lib.ID, teamID,
+	); err != nil {
+		t.Fatalf("grant team access: %v", err)
+	}
+
+	// Bob (non-owner edit collaborator) sees can_edit=true, can_manage=false, access_summary="1 team · 2 people".
+	setUser(bob)
+	var bobDetail libraries.LibraryDetail
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID, nil), &bobDetail)
+	if !bobDetail.Library.CanEdit || bobDetail.Library.CanManage || bobDetail.Library.AccessSummary != "1 team · 2 people" {
+		t.Fatalf("unexpected bob library detail: can_edit=%v can_manage=%v access_summary=%q",
+			bobDetail.Library.CanEdit, bobDetail.Library.CanManage, bobDetail.Library.AccessSummary)
+	}
+
+	// Bob cannot toggle auto_search, agent_writable, or transfer ownership (403).
+	bobAutoResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"auto_search": false,
+	})
+	if bobAutoResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner editor toggling auto_search, got %d body=%s", bobAutoResp.StatusCode, readBody(t, bobAutoResp))
+	}
+	_ = bobAutoResp.Body.Close()
+
+	bobWriteResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"agent_writable": true,
+	})
+	if bobWriteResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner editor toggling agent_writable, got %d body=%s", bobWriteResp.StatusCode, readBody(t, bobWriteResp))
+	}
+	_ = bobWriteResp.Body.Close()
+
+	// Alice (owner) can toggle auto_search, but cannot transfer ownership (admin only).
+	setUser(alice)
+	aliceTransferResp := doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"owner_user_id": bob.ID,
+	})
+	if aliceTransferResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin owner transfer, got %d", aliceTransferResp.StatusCode)
+	}
+	_ = aliceTransferResp.Body.Close()
+
+	var updatedLib libraries.LibrarySummary
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"auto_search":    false,
+		"agent_writable": true,
+	}), &updatedLib)
+	if updatedLib.AutoSearch || !updatedLib.AgentWritable {
+		t.Fatalf("expected auto_search=false & agent_writable=true after owner PATCH, got %+v", updatedLib)
+	}
+
+	// Admin can inspect can_manage=true and change visibility to org -> "Everyone in org".
+	setUser(adminUser)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"visibility": "org",
+	}), &updatedLib)
+	if !updatedLib.CanManage || updatedLib.AccessSummary != "Everyone in org" {
+		t.Fatalf("expected admin can_manage=true & Everyone in org, got %+v", updatedLib)
+	}
+	// Restore private visibility for asset access check below.
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"visibility": "private",
+	}), &updatedLib)
+
+	// 2. 10-minute autosave coalescing + optimistic concurrency conflict (409).
+	setUser(alice)
+	var docA libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+		"title":   "Target Spec",
+		"content": "# Target Spec\n\nAlpha baseline content for nebula calibration.",
+	}), &docA)
+	if docA.CurrentVersionNum != 1 {
+		t.Fatalf("expected initial v1, got v%d", docA.CurrentVersionNum)
+	}
+
+	// Same author with coalesce=true and empty note coalesces into v1.
+	var coalesced libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docA.ID+"/content", map[string]any{
+		"content":             "# Target Spec\n\nAlpha updated content for nebula calibration.",
+		"coalesce":            true,
+		"expected_updated_at": docA.UpdatedAt,
+	}), &coalesced)
+	if coalesced.CurrentVersionNum != 1 {
+		t.Fatalf("expected coalesced save to stay at v1, got v%d", coalesced.CurrentVersionNum)
+	}
+	var detailA libraries.DocumentDetail
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docA.ID, nil), &detailA)
+	if len(detailA.Versions) != 1 || !strings.Contains(detailA.MarkdownContent, "Alpha updated content") {
+		t.Fatalf("expected 1 version with updated content, got versions=%d md=%q", len(detailA.Versions), detailA.MarkdownContent)
+	}
+
+	// Stale expected_updated_at returns 409 Conflict.
+	staleResp := doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docA.ID+"/content", map[string]any{
+		"content":             "# Stale Write",
+		"coalesce":            true,
+		"expected_updated_at": "2020-01-01T00:00:00.000Z",
+	})
+	if staleResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for stale expected_updated_at, got %d body=%s", staleResp.StatusCode, readBody(t, staleResp))
+	}
+	_ = staleResp.Body.Close()
+
+	// Named version note creates v2 even with coalesce=true.
+	var namedV2 libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docA.ID+"/content", map[string]any{
+		"content":  "# Target Spec\n\nMilestone v2 nebula calibration.",
+		"note":     "Checkpoint v2",
+		"coalesce": true,
+	}), &namedV2)
+	if namedV2.CurrentVersionNum != 2 {
+		t.Fatalf("expected named note save to create v2, got v%d", namedV2.CurrentVersionNum)
+	}
+
+	// 3. guild-doc:// wiki-link extraction & Backlinks.
+	fakeOtherDoc := crypto.UUIDv7()
+	extracted := libraries.ExtractWikiLinkDocIDs(fmt.Sprintf(
+		"See [Spec](guild-doc://%s?chunk=0&page=1) and duplicate [Spec](guild-doc://%s) and missing [Other](guild-doc://%s).",
+		docA.ID, docA.ID, fakeOtherDoc,
+	))
+	if len(extracted) != 2 || extracted[0] != docA.ID || extracted[1] != fakeOtherDoc {
+		t.Fatalf("unexpected ExtractWikiLinkDocIDs result: %v", extracted)
+	}
+
+	var docB libraries.LibraryDocument
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+		"title":   "Caller Guide",
+		"content": fmt.Sprintf("# Caller Guide\n\nRefer to [Target Spec](guild-doc://%s?chunk=0) and non-existent [Ghost](guild-doc://%s).", docA.ID, fakeOtherDoc),
+	}), &docB)
+
+	var targetDetail libraries.DocumentDetail
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docA.ID, nil), &targetDetail)
+	if len(targetDetail.Backlinks) != 1 || targetDetail.Backlinks[0].ID != docB.ID || targetDetail.Backlinks[0].Title != "Caller Guide" {
+		t.Fatalf("expected 1 backlink from docB, got %+v", targetDetail.Backlinks)
+	}
+
+	// Removing the link from docB clears backlinks on docA.
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPut, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/"+docB.ID+"/content", map[string]any{
+		"content":  "# Caller Guide\n\nNo longer linking anywhere.",
+		"coalesce": true,
+	}), &docB)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/library_documents/"+docA.ID, nil), &targetDetail)
+	if len(targetDetail.Backlinks) != 0 {
+		t.Fatalf("expected 0 backlinks after removing link, got %+v", targetDetail.Backlinks)
+	}
+
+	// 4. auto_search filtering in Search.
+	var excludedRes libraries.SearchResponse
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query":            "nebula calibration",
+		"auto_search_only": true,
+	}), &excludedRes)
+	if len(excludedRes.Hits) != 0 {
+		t.Fatalf("expected 0 hits for auto_search=false library when auto_search_only=true, got %d", len(excludedRes.Hits))
+	}
+	var explicitRes libraries.SearchResponse
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/search", map[string]any{
+		"query":            "nebula calibration",
+		"library_ids":      []string{lib.ID},
+		"auto_search_only": true,
+	}), &explicitRes)
+	if len(explicitRes.Hits) == 0 || explicitRes.Hits[0].DocumentID != docA.ID {
+		t.Fatalf("expected hit when library_ids explicitly scopes auto_search=false library, got %+v", explicitRes)
+	}
+
+	// 5. Inline image asset upload + fetch (authorized read vs non-member 404, MIME validation, SVG CSP).
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	_ = mw.WriteField("document_id", docA.ID)
+	fw, _ := mw.CreateFormFile("file", "diagram.png")
+	_, _ = fw.Write(pngBytes)
+	_ = mw.Close()
+
+	assetReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/assets", &mpBuf)
+	assetReq.Header.Set("Content-Type", mw.FormDataContentType())
+	assetResp, err := ts.Client().Do(assetReq)
+	if err != nil {
+		t.Fatalf("upload asset: %v", err)
+	}
+	var asset libraries.LibraryAsset
+	decodeBody(t, assetResp, &asset)
+	if asset.ContentType != "image/png" || asset.SizeBytes != int64(len(pngBytes)) || asset.URL != "/api/v1/libraries/"+lib.ID+"/assets/"+asset.ID {
+		t.Fatalf("unexpected uploaded asset: %+v", asset)
+	}
+
+	// Unsupported MIME type rejected with 400.
+	badAssetReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/assets?filename=evil.html&content_type=text/html", strings.NewReader("<script>alert(1)</script>"))
+	badAssetResp, err := ts.Client().Do(badAssetReq)
+	if err != nil {
+		t.Fatalf("bad asset upload: %v", err)
+	}
+	if badAssetResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported asset MIME, got %d", badAssetResp.StatusCode)
+	}
+	_ = badAssetResp.Body.Close()
+
+	// SVG upload allowed and served with sandbox CSP.
+	svgReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/assets?filename=icon.svg&content_type=image/svg+xml", strings.NewReader(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`))
+	svgResp, err := ts.Client().Do(svgReq)
+	if err != nil {
+		t.Fatalf("svg asset upload: %v", err)
+	}
+	var svgAsset libraries.LibraryAsset
+	decodeBody(t, svgResp, &svgAsset)
+
+	// Bob (authorized member) can GET PNG asset with immutable cache headers & SVG with CSP.
+	setUser(bob)
+	getAssetResp, err := ts.Client().Get(ts.URL + asset.URL)
+	if err != nil {
+		t.Fatalf("get asset: %v", err)
+	}
+	gotAssetBytes, _ := io.ReadAll(getAssetResp.Body)
+	_ = getAssetResp.Body.Close()
+	if getAssetResp.StatusCode != http.StatusOK || !bytes.Equal(gotAssetBytes, pngBytes) {
+		t.Fatalf("unexpected asset GET: status=%d len=%d", getAssetResp.StatusCode, len(gotAssetBytes))
+	}
+	if getAssetResp.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" ||
+		getAssetResp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unexpected asset headers: cache=%q nosniff=%q",
+			getAssetResp.Header.Get("Cache-Control"), getAssetResp.Header.Get("X-Content-Type-Options"))
+	}
+
+	getSVGResp, err := ts.Client().Get(ts.URL + svgAsset.URL)
+	if err != nil {
+		t.Fatalf("get svg asset: %v", err)
+	}
+	_ = getSVGResp.Body.Close()
+	if !strings.Contains(getSVGResp.Header.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected sandbox CSP header on SVG asset, got %q", getSVGResp.Header.Get("Content-Security-Policy"))
+	}
+
+	// Non-member (fresh user with no access) gets 404.
+	outsiderID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, display_name, role) VALUES ($1, $2, 'outsider@example.com', '', 'Outsider', 'member')`,
+		outsiderID, orgID,
+	); err != nil {
+		t.Fatalf("insert outsider: %v", err)
+	}
+	setUser(&auth.User{ID: outsiderID, OrgID: orgID, Email: "outsider@example.com", Role: "member"})
+	outsiderResp, err := ts.Client().Get(ts.URL + asset.URL)
+	if err != nil {
+		t.Fatalf("outsider get asset: %v", err)
+	}
+	if outsiderResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-member asset GET, got %d", outsiderResp.StatusCode)
+	}
+	_ = outsiderResp.Body.Close()
+
+	// Admin transfers ownership to Bob, then verifies Bob now has can_manage=true.
+	setUser(adminUser)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPatch, ts.URL+"/api/v1/libraries/"+lib.ID, map[string]any{
+		"owner_user_id": bob.ID,
+	}), &updatedLib)
+	if updatedLib.OwnerUserID != bob.ID {
+		t.Fatalf("expected owner_user_id=%s, got %s", bob.ID, updatedLib.OwnerUserID)
+	}
+	setUser(bob)
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID, nil), &bobDetail)
+	if !bobDetail.Library.CanManage || bobDetail.Library.AccessLevel != "owner" {
+		t.Fatalf("expected bob to be owner with can_manage=true after transfer, got %+v", bobDetail.Library)
+	}
+}
+
 // --- Test Helpers ---
 
 func makeZipBytes(t *testing.T, files map[string]string) []byte {

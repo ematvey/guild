@@ -1507,12 +1507,16 @@ func notifyAdminIdentity(ctx context.Context, pool *pgxpool.Pool, feed *hub.Feed
 }
 
 func isLibraryUploadPath(p string) bool {
+	if strings.HasSuffix(p, "/assets") && strings.Contains(p, "/libraries/") {
+		return true
+	}
 	for _, prefix := range []string{"/api/v1/libraries/", "/api/v1/work/libraries/", "/api/v1/control/libraries/"} {
 		if strings.HasPrefix(p, prefix) {
 			return strings.HasSuffix(p, "/documents") ||
 				strings.HasSuffix(p, "/replace") ||
 				strings.HasSuffix(p, "/documents/markdown") ||
-				strings.HasSuffix(p, "/content")
+				strings.HasSuffix(p, "/content") ||
+				strings.HasSuffix(p, "/assets")
 		}
 	}
 	return false

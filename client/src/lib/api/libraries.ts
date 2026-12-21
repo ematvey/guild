@@ -109,6 +109,14 @@ export interface LibraryDetail {
   documents: LibraryDocument[];
 }
 
+export interface DocumentBacklink {
+  id: string;
+  title: string;
+  filename: string;
+  folder_id?: string | null;
+  updated_at: string;
+}
+
 export interface DocumentDetail {
   document: LibraryDocument;
   library_name: string;
@@ -117,6 +125,7 @@ export interface DocumentDetail {
   versions: LibraryDocumentVersion[];
   markdown_content: string;
   chunks_preview: LibraryChunk[];
+  backlinks?: DocumentBacklink[];
 }
 
 export interface SearchHit {
@@ -203,6 +212,8 @@ export function createLibrary(body: {
   name: string;
   description?: string;
   visibility?: LibraryVisibility;
+  auto_search?: boolean;
+  agent_writable?: boolean;
 }): Promise<LibrarySummary> {
   return request<LibrarySummary>("POST", "/api/v1/libraries", body);
 }
@@ -218,7 +229,14 @@ export async function getLibrary(id: string): Promise<LibraryDetail> {
 
 export function updateLibrary(
   id: string,
-  body: { name?: string; description?: string; visibility?: LibraryVisibility },
+  body: {
+    name?: string;
+    description?: string;
+    visibility?: LibraryVisibility;
+    auto_search?: boolean;
+    agent_writable?: boolean;
+    owner_user_id?: string;
+  },
 ): Promise<LibrarySummary> {
   return request<LibrarySummary>("PATCH", `/api/v1/libraries/${enc(id)}`, body);
 }
@@ -289,6 +307,7 @@ export async function getLibraryDocument(libraryId: string, docId: string): Prom
     ...res,
     versions: res.versions ?? [],
     chunks_preview: res.chunks_preview ?? [],
+    backlinks: res.backlinks ?? [],
   };
 }
 
@@ -298,6 +317,7 @@ export async function getLibraryDocumentByID(docId: string): Promise<DocumentDet
     ...res,
     versions: res.versions ?? [],
     chunks_preview: res.chunks_preview ?? [],
+    backlinks: res.backlinks ?? [],
   };
 }
 
@@ -319,12 +339,30 @@ export function updateLibraryDocument(
 export async function saveLibraryMarkdown(
   libraryId: string,
   docId: string,
-  body: { content: string; title?: string; note?: string },
+  body: {
+    content: string;
+    title?: string;
+    note?: string;
+    coalesce?: boolean;
+    expected_updated_at?: string;
+  },
 ): Promise<LibraryDocument> {
+  const payload: {
+    content: string;
+    note: string;
+    coalesce?: boolean;
+    expected_updated_at?: string;
+  } = {
+    content: body.content,
+    note: body.note ?? "",
+  };
+  if (body.coalesce !== undefined) payload.coalesce = body.coalesce;
+  if (body.expected_updated_at !== undefined) payload.expected_updated_at = body.expected_updated_at;
+
   let doc = await request<LibraryDocument>(
     "PUT",
     `/api/v1/libraries/${enc(libraryId)}/documents/${enc(docId)}/content`,
-    { content: body.content, note: body.note ?? "" },
+    payload,
   );
   if (body.title !== undefined && body.title.trim() !== "" && body.title.trim() !== doc.title) {
     doc = await updateLibraryDocument(libraryId, docId, { title: body.title.trim() });

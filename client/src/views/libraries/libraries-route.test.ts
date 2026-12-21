@@ -12,9 +12,9 @@ describe("libraries-route", () => {
     expect(parseLibrariesRoute([])).toEqual(LIBRARIES_HOME);
     expect(librariesRoutePath(LIBRARIES_HOME)).toBe("/libraries");
 
-    const filtered: LibrariesRoute = { libraryId: null, q: "quarterly report", filter: "org" };
+    const filtered: LibrariesRoute = { libraryId: null, q: "quarterly report", filter: "editable" };
     const path = librariesRoutePath(filtered);
-    expect(path).toBe("/libraries?q=quarterly+report&filter=org");
+    expect(path).toBe("/libraries?q=quarterly+report&filter=editable");
 
     const [, search = ""] = path.split("?");
     expect(parseLibrariesRoute([], `?${search}`)).toEqual(filtered);

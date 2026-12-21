@@ -6,7 +6,9 @@ import type { DocumentStatus, LibraryDocument } from "../../lib/api/libraries";
 export type DocumentKind = "markdown" | "pdf" | "image" | "tabular" | "code" | "office";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"]);
-const TABULAR_EXTS = new Set(["csv", "tsv"]);
+const DELIMITED_EXTS = new Set(["csv", "tsv"]);
+const SPREADSHEET_EXTS = new Set(["xlsx", "xls", "ods"]);
+const TABULAR_EXTS = new Set([...DELIMITED_EXTS, ...SPREADSHEET_EXTS]);
 const CODE_EXTS = new Set([
   "txt",
   "json",
@@ -64,9 +66,36 @@ export function classifyDocument(
   if (doc.is_markdown || MARKDOWN_EXTS.has(ext) || ct.startsWith("text/markdown")) return "markdown";
   if (ext === "pdf" || ct === "application/pdf") return "pdf";
   if (IMAGE_EXTS.has(ext) || ct.startsWith("image/")) return "image";
-  if (TABULAR_EXTS.has(ext) || ct === "text/csv" || ct === "text/tab-separated-values") return "tabular";
+  if (
+    TABULAR_EXTS.has(ext) ||
+    ct === "text/csv" ||
+    ct === "text/tab-separated-values" ||
+    ct === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    ct === "application/vnd.ms-excel" ||
+    ct === "application/vnd.oasis.opendocument.spreadsheet"
+  ) {
+    return "tabular";
+  }
   if (CODE_EXTS.has(ext) || ct.startsWith("text/") || ct === "application/json" || ct.endsWith("+xml")) return "code";
   return "office";
+}
+
+export function isDelimitedFile(doc: Pick<LibraryDocument, "file_ext" | "filename" | "content_type">): boolean {
+  const ext = normalizedExt(doc);
+  const ct = (doc.content_type ?? "").toLowerCase();
+  return DELIMITED_EXTS.has(ext) || ct === "text/csv" || ct === "text/tab-separated-values";
+}
+
+export function isReadmeDocument(
+  doc: Pick<LibraryDocument, "is_markdown" | "file_ext" | "filename" | "title">,
+): boolean {
+  const ext = normalizedExt(doc);
+  if (!doc.is_markdown && !MARKDOWN_EXTS.has(ext)) return false;
+  const base = doc.filename.trim().toLowerCase();
+  const title = doc.title.trim().toLowerCase();
+  return (
+    base === "readme.md" || base === "index.md" || title === "readme" || title === "readme.md" || title === "index"
+  );
 }
 
 export function fileExtBadgeLabel(doc: Pick<LibraryDocument, "is_markdown" | "file_ext" | "filename">): string {

@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { AlertCircle, BookOpen, ExternalLink, Globe, Loader2, Lock, RefreshCw, Save, Trash2 } from "lucide-react";
+import { AlertCircle, BookOpen, Bot, ExternalLink, Loader2, RefreshCw, Save, Share2, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -40,7 +40,9 @@ import { relativeTime } from "../../lib/relative-time";
 import type { LLMModelRouteRow } from "../org/integrations/gateway-api";
 import { useAdminLLMConfig } from "../org/integrations/llm-config-store";
 import { Field } from "../settings/components/field";
+import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { useLibraryEventVersion } from "./libraries-store";
+import { LibraryShareDialog } from "./LibraryShareDialog";
 
 const NONE_ROUTE = "__none__";
 const BYTES_PER_MB = 1024 * 1024;
@@ -99,6 +101,7 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
 
   const [saving, setSaving] = useState(false);
   const [reindexing, setReindexing] = useState(false);
+  const [shareTarget, setShareTarget] = useState<LibrarySummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LibrarySummary | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -664,7 +667,8 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                   <tr className="border-b border-border bg-muted/30 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
                     <th className="min-w-44 px-4 py-2.5">Name</th>
                     <th className="whitespace-nowrap px-4 py-2.5">Owner</th>
-                    <th className="whitespace-nowrap px-4 py-2.5">Visibility</th>
+                    <th className="whitespace-nowrap px-4 py-2.5">Access</th>
+                    <th className="whitespace-nowrap px-4 py-2.5">Behavior</th>
                     <th className="whitespace-nowrap px-4 py-2.5 text-right">Documents</th>
                     <th className="whitespace-nowrap px-4 py-2.5 text-right">Failed</th>
                     <th className="whitespace-nowrap px-4 py-2.5 text-right">Size</th>
@@ -685,17 +689,20 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                         {lib.owner_label || "—"}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
-                        {lib.visibility === "org" ? (
-                          <Badge variant="secondary" className="gap-1 text-2xs">
-                            <Globe className="size-3" />
-                            Org
+                        <AccessSummaryPill label={resolveAccessSummary(lib)} />
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant={lib.auto_search === false ? "outline" : "secondary"} className="text-2xs">
+                            {lib.auto_search === false ? "On-demand" : "Auto-search"}
                           </Badge>
-                        ) : (
-                          <Badge variant="outline" className="gap-1 text-2xs text-muted-foreground">
-                            <Lock className="size-3" />
-                            Private
-                          </Badge>
-                        )}
+                          {lib.agent_writable && (
+                            <Badge variant="outline" className="gap-1 text-2xs text-muted-foreground">
+                              <Bot className="size-3" />
+                              Agent write
+                            </Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-xs tabular-nums text-foreground">
                         {lib.document_count}
@@ -720,6 +727,16 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => setShareTarget(lib)}
+                          >
+                            <Share2 className="size-3" />
+                            Sharing
+                          </Button>
                           {onOpenLibrary && (
                             <Button
                               type="button"
@@ -752,6 +769,23 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
           )}
         </div>
       </div>
+
+      {/* Inline Sharing & Behavior Dialog */}
+      {shareTarget && (
+        <LibraryShareDialog
+          open={shareTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setShareTarget(null);
+          }}
+          libraryId={shareTarget.id}
+          libraryName={shareTarget.name}
+          canManage={shareTarget.can_manage ?? true}
+          autoSearch={shareTarget.auto_search ?? true}
+          agentWritable={shareTarget.agent_writable ?? false}
+          accessSummary={resolveAccessSummary(shareTarget)}
+          onSaved={() => void loadAll(false)}
+        />
+      )}
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>

@@ -141,6 +141,9 @@ func TestSurfaceAllowlistsAndBodyLimitsForLibraries(t *testing.T) {
 		"/api/v1/control/libraries/123/documents",
 		"/api/v1/libraries/123/documents/456/replace",
 		"/api/v1/work/libraries/123/documents/456/replace",
+		"/api/v1/libraries/123/assets",
+		"/api/v1/work/libraries/123/assets",
+		"/api/v1/control/libraries/123/assets",
 	} {
 		if !isLibraryUploadPath(p) {
 			t.Errorf("isLibraryUploadPath(%q) = false, want true", p)

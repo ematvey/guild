@@ -1,8 +1,12 @@
 package access_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"guild.dev/server/pkg/access"
@@ -165,5 +169,125 @@ func TestLibraryAccessKind(t *testing.T) {
 	}
 	if len(entries) != 2 {
 		t.Fatalf("expected 2 library access entries, got %d: %+v", len(entries), entries)
+	}
+}
+
+func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	ownerID := crypto.UUIDv7()
+	editorID := crypto.UUIDv7()
+	readerID := crypto.UUIDv7()
+	adminID := crypto.UUIDv7()
+	libID := crypto.UUIDv7()
+	agentID := crypto.UUIDv7()
+
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Authority Org')`, orgID)
+	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
+		VALUES ($1, $5, 'owner@example.com', 'hash', 'member', 'Owner'),
+		       ($2, $5, 'editor@example.com', 'hash', 'member', 'Editor'),
+		       ($3, $5, 'reader@example.com', 'hash', 'member', 'Reader'),
+		       ($4, $5, 'admin@example.com', 'hash', 'admin', 'Admin')`,
+		ownerID, editorID, readerID, adminID, orgID)
+	mustExec(`INSERT INTO libraries (id, org_id, owner_user_id, name, visibility)
+		VALUES ($1, $2, $3, 'Controlled Library', 'private')`, libID, orgID, ownerID)
+	mustExec(`INSERT INTO library_access (library_id, user_id, level) VALUES ($1, $2, 'edit'), ($1, $3, 'read')`, libID, editorID, readerID)
+	mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility)
+		VALUES ($1, $2, $3, 'Shared Agent', 'gpt-5', 'private')`, agentID, orgID, ownerID)
+	mustExec(`INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')`, agentID, editorID)
+
+	store := access.NewStore(pool)
+
+	// KindLibrary: edit collaborator gets CanManage == false; owner & org admin get true.
+	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, editorID, false); err != nil || ok {
+		t.Fatalf("editor CanManage(library) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, readerID, false); err != nil || ok {
+		t.Fatalf("reader CanManage(library) = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, ownerID, false); err != nil || !ok {
+		t.Fatalf("owner CanManage(library) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, adminID, true); err != nil || !ok {
+		t.Fatalf("admin CanManage(library) = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, crypto.UUIDv7(), adminID, true); err != nil || ok {
+		t.Fatalf("missing library CanManage = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	// KindAgent preserves existing behavior: edit collaborator gets CanManage == true.
+	if ok, err := store.CanManage(ctx, orgID, access.KindAgent, agentID, editorID, false); err != nil || !ok {
+		t.Fatalf("editor CanManage(agent) = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	// Verify HTTP GET / PUT sharing authority on KindLibrary.
+	var caller access.Caller
+	h := access.NewHandler(
+		store,
+		func(next http.Handler) http.Handler { return next },
+		func(context.Context) (access.Caller, bool) { return caller, true },
+	)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	// Non-owner editor gets can_edit=false on GET and 403 on PUT.
+	caller = access.Caller{OrgID: orgID, UserID: editorID, IsAdmin: false}
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/access/library/"+libID, nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET library access status = %d body = %s", getRec.Code, getRec.Body.String())
+	}
+	var getBody struct {
+		CanEdit bool `json:"can_edit"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &getBody); err != nil {
+		t.Fatalf("decode GET access: %v", err)
+	}
+	if getBody.CanEdit {
+		t.Fatalf("expected can_edit=false for non-owner library editor")
+	}
+
+	putPayload := bytes.NewBufferString(`{"entries":[]}`)
+	putRec := httptest.NewRecorder()
+	mux.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/access/library/"+libID, putPayload))
+	if putRec.Code != http.StatusForbidden {
+		t.Fatalf("PUT library access by non-owner editor status = %d, want 403; body = %s", putRec.Code, putRec.Body.String())
+	}
+	if !strings.Contains(putRec.Body.String(), "only the owner or an organization admin can change library sharing") {
+		t.Fatalf("unexpected 403 body: %s", putRec.Body.String())
+	}
+
+	// Owner gets can_edit=true and can PUT.
+	caller = access.Caller{OrgID: orgID, UserID: ownerID, IsAdmin: false}
+	getOwner := httptest.NewRecorder()
+	mux.ServeHTTP(getOwner, httptest.NewRequest(http.MethodGet, "/api/v1/access/library/"+libID, nil))
+	_ = json.Unmarshal(getOwner.Body.Bytes(), &getBody)
+	if !getBody.CanEdit {
+		t.Fatalf("expected can_edit=true for library owner")
+	}
+	putOwner := httptest.NewRecorder()
+	mux.ServeHTTP(putOwner, httptest.NewRequest(http.MethodPut, "/api/v1/access/library/"+libID, bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
+	if putOwner.Code != http.StatusOK {
+		t.Fatalf("PUT library access by owner status = %d body = %s", putOwner.Code, putOwner.Body.String())
+	}
+
+	// Org admin also succeeds.
+	caller = access.Caller{OrgID: orgID, UserID: adminID, IsAdmin: true}
+	putAdmin := httptest.NewRecorder()
+	mux.ServeHTTP(putAdmin, httptest.NewRequest(http.MethodPut, "/api/v1/access/library/"+libID, bytes.NewBufferString(`{"entries":[]}`)))
+	if putAdmin.Code != http.StatusOK {
+		t.Fatalf("PUT library access by admin status = %d body = %s", putAdmin.Code, putAdmin.Body.String())
 	}
 }

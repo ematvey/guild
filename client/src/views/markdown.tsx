@@ -11,6 +11,8 @@ import remarkGfm from "remark-gfm";
 import { openExternal } from "../lib/open-external";
 import { GenuiBlock, isGenuiLanguage } from "./genui/genui-block";
 import { ContentImage } from "./genui/image";
+import { AuthedLibraryImage } from "./libraries/editor/LibraryAssetImage";
+import { parseGuildAssetUrl } from "./libraries/editor/library-asset-url";
 import { usePreview } from "./thread/preview/PreviewContext";
 
 const GUILD_DOC_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,9 +47,10 @@ export function parseGuildDocCitation(href: string | undefined): GuildDocCitatio
   return citation;
 }
 
-/** Allows `guild-doc://` citation links through react-markdown's URL sanitizer. */
+/** Allows `guild-doc://` citation links and `guild-asset://` library images through react-markdown's URL sanitizer. */
 export const chatUrlTransform: UrlTransform = (url, key) => {
   if (key === "href" && url.startsWith("guild-doc://")) return url;
+  if (key === "src" && url.startsWith("guild-asset://")) return url;
   return defaultUrlTransform(url);
 };
 
@@ -124,14 +127,21 @@ export const mdComponents: Components = {
     return <pre {...rest}>{children}</pre>;
   },
   a: MarkdownAnchor,
-  // Images follow the deployment's remote-image policy (see genui/image.tsx).
-  img: ({ node: _node, src, alt }) => (
-    <ContentImage
-      src={typeof src === "string" ? src : undefined}
-      alt={alt}
-      className="my-2 max-h-[28rem] max-w-full rounded-lg border border-border object-contain"
-    />
-  ),
+  // Authenticated library images (`guild-asset://`) load through AuthedLibraryImage;
+  // other images follow the deployment's remote-image policy (see genui/image.tsx).
+  img: ({ node: _node, src, alt }) => {
+    const rawSrc = typeof src === "string" ? src : undefined;
+    if (rawSrc && parseGuildAssetUrl(rawSrc)) {
+      return <AuthedLibraryImage src={rawSrc} alt={alt} className="my-3 max-w-full rounded-lg border border-border" />;
+    }
+    return (
+      <ContentImage
+        src={rawSrc}
+        alt={alt}
+        className="my-2 max-h-[28rem] max-w-full rounded-lg border border-border object-contain"
+      />
+    );
+  },
   // Keep <table> as a native table inside a scroll wrapper so columns share
   // the container width and wrap properly, while genuinely wide tables still
   // scroll horizontally inside the chat column.

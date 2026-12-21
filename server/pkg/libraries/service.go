@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,7 +29,40 @@ const (
 	rerankLLMTimeout           = 20 * time.Second
 	rerankCandidateMaxChars    = 1200
 	rerankLLMCandidateMaxChars = 500
+	autosaveCoalesceWindow     = 10 * time.Minute
 )
+
+var reGuildDocLink = regexp.MustCompile(`guild-doc://([0-9a-fA-F-]{36})`)
+
+// ExtractWikiLinkDocIDs returns deduplicated LibraryDocument UUIDs referenced by guild-doc:// links in markdown.
+func ExtractWikiLinkDocIDs(markdown string) []string {
+	matches := reGuildDocLink.FindAllStringSubmatch(markdown, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		id := strings.ToLower(strings.TrimSpace(m[1]))
+		if !crypto.IsUUID(id) {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// AssetS3Key returns the canonical S3 object key for an inline image asset inside a Library.
+func AssetS3Key(orgID, libraryID, assetID, safeFilename string) string {
+	return fmt.Sprintf("libraries/%s/%s/assets/%s/%s", orgID, libraryID, assetID, safeFilename)
+}
 
 // Service orchestrates Libraries CRUD, folder hierarchies, S3 storage,
 // document conversion/chunking/embedding, hybrid search, and org-wide reindexing.
@@ -224,6 +259,14 @@ func (s *Service) ListAllOrg(ctx context.Context, viewer Viewer) ([]LibrarySumma
 	return s.store.ListAllOrg(ctx, viewer.OrgID, viewer.UserID)
 }
 
+// GetSummary returns one visible LibrarySummary for viewer.
+func (s *Service) GetSummary(ctx context.Context, viewer Viewer, libraryID string) (*LibrarySummary, error) {
+	if !crypto.IsUUID(libraryID) {
+		return nil, errBadRequest("invalid library id")
+	}
+	return s.store.GetVisible(ctx, viewer.OrgID, libraryID, viewer.UserID, viewer.IsAdmin())
+}
+
 // GetDetail returns one visible Library together with its folders and documents.
 func (s *Service) GetDetail(ctx context.Context, viewer Viewer, libraryID string) (*LibraryDetail, error) {
 	if !crypto.IsUUID(libraryID) {
@@ -291,35 +334,45 @@ func (s *Service) CreateLibrary(ctx context.Context, viewer Viewer, name, descri
 	return s.store.Create(ctx, viewer.OrgID, viewer.UserID, name, description, visibility, viewer.IsAdmin())
 }
 
-// UpdateLibrary updates a Library's metadata (requires edit permission).
+// UpdateLibrary updates a Library's metadata and governance fields.
+// Auto-search requires owner or admin; ownership transfer requires an org admin.
 func (s *Service) UpdateLibrary(
 	ctx context.Context,
 	viewer Viewer,
 	libraryID string,
-	name, description *string,
-	visibility *Visibility,
+	in UpdateLibraryInput,
 ) (*LibrarySummary, error) {
 	if !crypto.IsUUID(libraryID) {
 		return nil, errBadRequest("invalid library id")
 	}
-	if name != nil {
-		trimmed := strings.TrimSpace(*name)
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
 		if trimmed == "" || len([]rune(trimmed)) > MaxLibraryName {
 			return nil, errBadRequest(fmt.Sprintf("name must be 1-%d characters", MaxLibraryName))
 		}
-		name = &trimmed
+		in.Name = &trimmed
 	}
-	if description != nil {
-		trimmed := strings.TrimSpace(*description)
+	if in.Description != nil {
+		trimmed := strings.TrimSpace(*in.Description)
 		if len([]rune(trimmed)) > MaxLibraryDesc {
 			return nil, errBadRequest(fmt.Sprintf("description must be at most %d characters", MaxLibraryDesc))
 		}
-		description = &trimmed
+		in.Description = &trimmed
 	}
-	if visibility != nil && *visibility != VisibilityPrivate && *visibility != VisibilityOrg {
+	if in.Visibility != nil && *in.Visibility != VisibilityPrivate && *in.Visibility != VisibilityOrg {
 		return nil, errBadRequest("visibility must be private or org")
 	}
-	return s.store.Update(ctx, viewer.OrgID, libraryID, viewer.UserID, viewer.IsAdmin(), name, description, visibility)
+	if in.OwnerUserID != nil {
+		if !viewer.IsAdmin() {
+			return nil, errForbidden("only an organization admin can transfer library ownership")
+		}
+		trimmed := strings.TrimSpace(*in.OwnerUserID)
+		if !crypto.IsUUID(trimmed) {
+			return nil, errBadRequest("invalid owner_user_id")
+		}
+		in.OwnerUserID = &trimmed
+	}
+	return s.store.Update(ctx, viewer.OrgID, libraryID, viewer.UserID, viewer.IsAdmin(), in)
 }
 
 // DeleteLibrary deletes a Library (owner or admin only) and purges its S3 objects.
@@ -661,12 +714,14 @@ func (s *Service) CreateMarkdownDocument(ctx context.Context, viewer Viewer, lib
 		return nil, err
 	}
 
+	s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.LibraryID, doc.ID, cleaned)
 	return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
 }
 
-// SaveMarkdownContent saves updated Markdown content as the next immutable version of a Markdown document
-// and indexes it immediately.
-func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, libraryID, docID, content, note string) (*LibraryDocument, error) {
+// SaveMarkdownContent saves updated Markdown content for a Markdown document and indexes it immediately.
+// When in.Coalesce is true and no version note is supplied, edits by the same author within 10 minutes
+// update the latest version in-place instead of creating a new version row.
+func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, libraryID, docID string, in SaveMarkdownInput) (*LibraryDocument, error) {
 	if _, err := s.requireEditableLibrary(ctx, viewer, libraryID); err != nil {
 		return nil, err
 	}
@@ -683,11 +738,47 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, librar
 	if !existing.IsMarkdown {
 		return nil, errBadRequest("inline content editing is only supported for Markdown documents")
 	}
+	if in.ExpectedUpdatedAt != nil {
+		expected := strings.TrimSpace(*in.ExpectedUpdatedAt)
+		if expected != "" && existing.UpdatedAt != expected {
+			return nil, errConflict("conflict", "document was modified by another session; reload to review latest changes")
+		}
+	}
 
-	cleaned := normalizeNewlines(content)
+	cleaned := normalizeNewlines(in.Content)
 	data := []byte(cleaned)
 	if err := s.checkUploadLimits(ctx, viewer.OrgID, int64(len(data))); err != nil {
 		return nil, err
+	}
+
+	note := strings.TrimSpace(in.Note)
+	if in.Coalesce && note == "" && existing.IsMarkdown && existing.CurrentVersionID != nil {
+		if latestVer, verr := s.store.GetVersion(ctx, viewer.OrgID, libraryID, existing.ID, *existing.CurrentVersionID); verr == nil &&
+			latestVer != nil &&
+			latestVer.CreatedBy == viewer.UserID &&
+			latestVer.Note == "" &&
+			latestVer.OriginalS3Key != "" {
+			if createdAt, perr := time.Parse(time.RFC3339Nano, latestVer.CreatedAt); perr == nil && time.Since(createdAt) <= autosaveCoalesceWindow {
+				if err := s.objects.Put(ctx, latestVer.OriginalS3Key, data, "text/markdown; charset=utf-8"); err != nil {
+					return nil, errInternal("object store write failed: " + err.Error())
+				}
+				if latestVer.MarkdownS3Key != "" && latestVer.MarkdownS3Key != latestVer.OriginalS3Key {
+					if err := s.objects.Put(ctx, latestVer.MarkdownS3Key, data, "text/markdown; charset=utf-8"); err != nil {
+						return nil, errInternal("object store write failed: " + err.Error())
+					}
+				}
+				doc, ver, err := s.store.CoalesceLatestMarkdownVersion(
+					ctx, viewer.OrgID, libraryID, existing.ID, latestVer.ID,
+					existing.Title, existing.Filename, "text/markdown; charset=utf-8",
+					int64(len(data)), crypto.SHA256Hex(data), viewer.UserID,
+				)
+				if err != nil {
+					return nil, err
+				}
+				s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.LibraryID, doc.ID, cleaned)
+				return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
+			}
+		}
 	}
 
 	nextVer := existing.CurrentVersionNum + 1
@@ -710,7 +801,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, librar
 		SHA256:        crypto.SHA256Hex(data),
 		OriginalS3Key: origKey,
 		MarkdownS3Key: origKey,
-		Note:          strings.TrimSpace(note),
+		Note:          note,
 		UserID:        viewer.UserID,
 		InitialStatus: StatusEmbedding,
 	})
@@ -718,6 +809,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, librar
 		return nil, err
 	}
 
+	s.syncDocumentWikiLinks(ctx, doc.OrgID, doc.LibraryID, doc.ID, cleaned)
 	return s.indexInlineMarkdown(ctx, doc, ver, viewer.UserID)
 }
 
@@ -995,6 +1087,10 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument,
 	if err != nil {
 		return nil, err
 	}
+	backlinks, err := s.store.ListBacklinks(ctx, doc.OrgID, doc.LibraryID, doc.ID)
+	if err != nil {
+		return nil, err
+	}
 	mdContent := ""
 	if s.objects != nil {
 		for _, v := range versions {
@@ -1014,7 +1110,139 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *LibraryDocument,
 		Versions:        versions,
 		MarkdownContent: mdContent,
 		ChunksPreview:   chunks,
+		Backlinks:       backlinks,
 	}, nil
+}
+
+// --- Inline Image Assets ---
+
+var allowedAssetMIMEs = map[string]string{
+	"image/png":     ".png",
+	"image/jpeg":    ".jpg",
+	"image/webp":    ".webp",
+	"image/gif":     ".gif",
+	"image/svg+xml": ".svg",
+}
+
+func resolveAssetContentType(rawCT, filename string, data []byte) string {
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(rawCT, ";")[0]))
+	if _, ok := allowedAssetMIMEs[ct]; ok {
+		return ct
+	}
+	switch FileExt(filename) {
+	case "png":
+		return "image/png"
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	case "webp":
+		return "image/webp"
+	case "gif":
+		return "image/gif"
+	case "svg":
+		return "image/svg+xml"
+	}
+	if len(data) > 0 {
+		detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
+		if _, ok := allowedAssetMIMEs[detected]; ok {
+			return detected
+		}
+	}
+	return ct
+}
+
+// UploadAsset stores an inline image asset in S3 and records it in library_assets.
+func (s *Service) UploadAsset(
+	ctx context.Context,
+	viewer Viewer,
+	libraryID, docID, filename, contentType string,
+	data []byte,
+) (*LibraryAsset, error) {
+	if _, err := s.requireEditableLibrary(ctx, viewer, libraryID); err != nil {
+		return nil, err
+	}
+	if s.objects == nil {
+		return nil, errInternal("object store is not configured")
+	}
+	if len(data) == 0 {
+		return nil, errBadRequest("empty asset upload")
+	}
+	if int64(len(data)) > MaxAssetSizeBytes {
+		return nil, errPayloadTooLarge(fmt.Sprintf("asset exceeds maximum allowed size of %d bytes", MaxAssetSizeBytes))
+	}
+
+	var docIDPtr *string
+	if trimmedDoc := strings.TrimSpace(docID); trimmedDoc != "" {
+		if !crypto.IsUUID(trimmedDoc) {
+			return nil, errBadRequest("invalid document_id")
+		}
+		if _, err := s.store.GetDocument(ctx, viewer.OrgID, libraryID, trimmedDoc); err != nil {
+			return nil, err
+		}
+		docIDPtr = &trimmedDoc
+	}
+
+	ct := resolveAssetContentType(contentType, filename, data)
+	defaultExt, allowed := allowedAssetMIMEs[ct]
+	if !allowed {
+		return nil, errBadRequest("unsupported asset content type; allowed types are image/png, image/jpeg, image/webp, image/gif, and image/svg+xml")
+	}
+
+	safeName, ok := SafeFilename(filename)
+	if !ok {
+		safeName = "image" + defaultExt
+	}
+
+	assetID := crypto.UUIDv7()
+	s3Key := AssetS3Key(viewer.OrgID, libraryID, assetID, safeName)
+	if err := s.objects.Put(ctx, s3Key, data, ct); err != nil {
+		return nil, errInternal("object store write failed: " + err.Error())
+	}
+
+	return s.store.CreateAsset(
+		ctx,
+		assetID,
+		viewer.OrgID,
+		libraryID,
+		docIDPtr,
+		safeName,
+		ct,
+		int64(len(data)),
+		crypto.SHA256Hex(data),
+		s3Key,
+		viewer.UserID,
+	)
+}
+
+// OpenAsset verifies Library read access and streams an inline image asset from S3.
+func (s *Service) OpenAsset(
+	ctx context.Context,
+	viewer Viewer,
+	libraryID, assetID string,
+) (io.ReadCloser, string, string, int64, error) {
+	if !crypto.IsUUID(libraryID) || !crypto.IsUUID(assetID) {
+		return nil, "", "", 0, errBadRequest("invalid library or asset id")
+	}
+	if s.objects == nil {
+		return nil, "", "", 0, errInternal("object store is not configured")
+	}
+	if _, err := s.store.GetVisible(ctx, viewer.OrgID, libraryID, viewer.UserID, viewer.IsAdmin()); err != nil {
+		return nil, "", "", 0, err
+	}
+	asset, err := s.store.GetAsset(ctx, viewer.OrgID, libraryID, assetID)
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	rc, ct, size, err := s.objects.GetStream(ctx, asset.S3Key)
+	if err != nil {
+		if errors.Is(err, s3.ErrNotFound) {
+			return nil, "", "", 0, errNotFound("asset object not found")
+		}
+		return nil, "", "", 0, errInternal("object store read failed")
+	}
+	if asset.ContentType != "" {
+		ct = asset.ContentType
+	}
+	return rc, ct, asset.Filename, size, nil
 }
 
 // ListDocumentChunks returns a paginated slice of indexed chunks for a document after enforcing library read access.
@@ -1398,6 +1626,7 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 	}
 
 	mdText := string(mdBytes)
+	s.syncDocumentWikiLinks(ctx, job.OrgID, job.LibraryID, job.DocumentID, mdText)
 	chunks, detectedPages := ChunkMarkdownHierarchical(mdText, doc.Title, spans)
 	if detectedPages > pageCount {
 		pageCount = detectedPages
@@ -1950,6 +2179,13 @@ func (s *Service) UpdateOrgSettings(ctx context.Context, viewer Viewer, in Updat
 }
 
 // --- Internal Helpers ---
+
+func (s *Service) syncDocumentWikiLinks(ctx context.Context, orgID, libraryID, sourceDocID, markdown string) {
+	targetIDs := ExtractWikiLinkDocIDs(markdown)
+	if err := s.store.ReplaceDocumentLinks(ctx, orgID, libraryID, sourceDocID, targetIDs); err != nil {
+		s.logger.Warn("failed to sync document wiki links", "doc_id", sourceDocID, "err", err)
+	}
+}
 
 func (s *Service) requireEditableLibrary(ctx context.Context, viewer Viewer, libraryID string) (*LibrarySummary, error) {
 	if !crypto.IsUUID(libraryID) {
