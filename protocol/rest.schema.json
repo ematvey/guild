@@ -1422,7 +1422,7 @@
         "account_label": { "type": "string" },
         "last_error": { "type": "string" },
         "connected_at": { "oneOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] },
-        "ceiling": { "type": "string" },
+        "ceiling": { "type": "string", "description": "Tool ceiling: read, write, admin, or an empty string for no ceiling." },
         "tool_count": { "type": "integer", "minimum": 0 },
         "connection_name": { "type": "string" },
         "connection_label": { "type": "string" },

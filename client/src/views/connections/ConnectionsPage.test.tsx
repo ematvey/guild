@@ -508,6 +508,54 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect(screen.getByText("list_messages")).toBeTruthy();
   });
 
+  it("displays No ceiling when a connection has an empty ceiling", async () => {
+    const noCeilingConn = {
+      integration: "noceil",
+      kind: "custom",
+      label: "No Ceiling Integration",
+      mode: "shared" as const,
+      auth_method: "shared" as const,
+      required: false,
+      status: "org_managed" as const,
+      ceiling: "" as const,
+      tool_count: 1,
+      connection_name: "default",
+      connection_label: "Default",
+      connection_source: "shared:default",
+      oauth_configured: true,
+    };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 0, connections: [noCeilingConn] });
+      }
+      if (url === "/api/v1/connections/noceil?scope=shared%3Adefault") {
+        return Response.json({
+          ...noCeilingConn,
+          tools: [{ name: "list_items", description: "List items", class: "read" }],
+        });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const onSelectDetail = vi.fn();
+    const { rerender } = render(<ConnectionsPage selectedDetail={null} onSelectDetail={onSelectDetail} />);
+    expect(await screen.findByText("No Ceiling Integration")).toBeTruthy();
+    expect(screen.getByText(/No ceiling/)).toBeTruthy();
+
+    rerender(
+      <ConnectionsPage
+        selectedDetail={{ kind: "integration", id: "noceil", scope: "shared:default" }}
+        onSelectDetail={onSelectDetail}
+      />,
+    );
+    expect(await screen.findByText("Access level")).toBeTruthy();
+    expect(screen.getAllByText("No ceiling").length).toBeGreaterThanOrEqual(1);
+  });
+
   it("renders personal and multiple shared connections of the same integration in separate sections with isolated detail scopes", async () => {
     const personalHubspot = {
       integration: "hubspot",

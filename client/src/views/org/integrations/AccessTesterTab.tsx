@@ -397,7 +397,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant="secondary" className="text-[11px]">
-                              {c.ceiling}
+                              {c.ceiling || "No ceiling"}
                             </Badge>
                             {c.audience_mode === "teams" ? (
                               c.allowed_teams?.length > 0 ? (

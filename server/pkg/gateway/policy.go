@@ -29,13 +29,30 @@ func ValidateConnectionName(name string) error {
 	return nil
 }
 
-func normalizeCeiling(c, fallback string) string {
+// normalizeCeiling maps a stored ceiling to its canonical value. "" means no ceiling.
+func normalizeCeiling(c string) string {
 	switch c {
 	case "read", "write", "admin":
 		return c
 	default:
-		return fallback
+		return ""
 	}
+}
+
+// ceilingAllows reports whether a ceiling permits a tool class. "" means no ceiling.
+func ceilingAllows(toolClass, ceiling string) bool {
+	if ceiling == "" {
+		return true
+	}
+	return classRank(toolClass) <= classRank(ceiling)
+}
+
+// formatCeilingReason formats the ceiling clause for a resolved connection reason.
+func formatCeilingReason(ceiling string) string {
+	if ceiling == "" {
+		return "no ceiling"
+	}
+	return "ceiling: " + ceiling
 }
 
 func normalizeAudienceMode(m, fallback string) string {
@@ -100,7 +117,7 @@ func normalizeIntegration(it *IntegrationRow) {
 	sortSharedConnections(it.SharedConnections)
 	for i := range it.SharedConnections {
 		it.SharedConnections[i].AudienceMode = normalizeAudienceMode(it.SharedConnections[i].AudienceMode, "teams")
-		it.SharedConnections[i].Ceiling = normalizeCeiling(it.SharedConnections[i].Ceiling, "read")
+		it.SharedConnections[i].Ceiling = normalizeCeiling(it.SharedConnections[i].Ceiling)
 		if it.SharedConnections[i].AllowedTeams == nil {
 			it.SharedConnections[i].AllowedTeams = []string{}
 		}
@@ -127,7 +144,7 @@ func normalizeIntegration(it *IntegrationRow) {
 		it.MemberAuth.SecretKeys = []string{}
 	}
 	it.MemberAuth.Method = normalizeMemberAuthMethod(it.MemberAuth.Method)
-	it.MemberAuth.Ceiling = normalizeCeiling(it.MemberAuth.Ceiling, "write")
+	it.MemberAuth.Ceiling = normalizeCeiling(it.MemberAuth.Ceiling)
 	it.MemberAuth.AudienceMode = normalizeAudienceMode(it.MemberAuth.AudienceMode, "org")
 	it.MemberAuth.OAuthConfig = it.OAuthConfig
 	it.Mode = DeriveIntegrationMode(it)
@@ -215,7 +232,7 @@ func EvaluateSharedConnection(
 	if conn == nil || !conn.Enabled {
 		return false, "", "connection is disabled", false
 	}
-	connCeiling := normalizeCeiling(conn.Ceiling, "read")
+	connCeiling := normalizeCeiling(conn.Ceiling)
 	if caller == nil {
 		return false, "", "missing caller identity", false
 	}
@@ -252,7 +269,7 @@ func EvaluateSharedConnection(
 			return true, connCeiling, fmt.Sprintf("matched team %q", matched), false
 		}
 		if caller.Role == "admin" {
-			return true, "admin", adminOverrideTeamsReason(allowedTeams), true
+			return true, connCeiling, adminOverrideTeamsReason(allowedTeams), true
 		}
 		return false, "", missingTeamsReason(allowedTeams), false
 	}
@@ -269,7 +286,7 @@ func EvaluateMemberAuth(
 	if caller == nil || caller.IsBot {
 		return false, "", "personal connections are restricted to human members", false
 	}
-	maCeiling := normalizeCeiling(it.MemberAuth.Ceiling, "write")
+	maCeiling := normalizeCeiling(it.MemberAuth.Ceiling)
 	mode := normalizeAudienceMode(it.MemberAuth.AudienceMode, "org")
 	switch mode {
 	case "org":
@@ -285,7 +302,7 @@ func EvaluateMemberAuth(
 			return true, maCeiling, fmt.Sprintf("matched team %q", matched), false
 		}
 		if caller.Role == "admin" {
-			return true, "admin", adminOverrideTeamsReason(allowedTeams), true
+			return true, maCeiling, adminOverrideTeamsReason(allowedTeams), true
 		}
 		return false, "", missingTeamsReason(allowedTeams), false
 	}
@@ -313,7 +330,7 @@ type WinningConnection struct {
 	SharedConn          *SharedConnectionRow // non-nil when HasWinner && !UsePersonal
 	ConnectionLabel     string               // "personal" | "shared:<name>"
 	UpstreamURL         string
-	Ceiling             string // effective ceiling for the winning connection ("read" | "write" | "admin")
+	Ceiling             string // effective ceiling for the winning connection ("" means no ceiling; otherwise "read" | "write" | "admin")
 	AdminOverride       bool
 	NeedsConnection     bool   // true when no connection is active and Personal Auth is qualified but not connected
 	NeedsReconnect      bool   // true when no connection is active and Personal Auth is qualified but expired/error
@@ -350,9 +367,6 @@ func SelectWinningConnection(
 		mQual, mCeil, _, mAdminOvr := EvaluateMemberAuth(it, caller)
 		if mQual {
 			effCeil := mCeil
-			if mAdminOvr {
-				effCeil = "admin"
-			}
 			st := memberConnStatus(memberConn)
 			if st == "connected" {
 				return WinningConnection{
@@ -362,7 +376,7 @@ func SelectWinningConnection(
 					UpstreamURL:     firstNonEmpty(it.MemberAuth.URLOverride, it.URL),
 					Ceiling:         effCeil,
 					AdminOverride:   mAdminOvr,
-					Reason:          fmt.Sprintf("personal (%s, ceiling: %s)", it.MemberAuth.Method, effCeil),
+					Reason:          fmt.Sprintf("personal (%s, %s)", it.MemberAuth.Method, formatCeilingReason(effCeil)),
 				}
 			}
 			pendingPersonal = st
@@ -381,9 +395,6 @@ func SelectWinningConnection(
 			continue
 		}
 		effCeil := sCeil
-		if sAdminOvr {
-			effCeil = "admin"
-		}
 		return WinningConnection{
 			HasWinner:           true,
 			UsePersonal:         false,
@@ -394,7 +405,7 @@ func SelectWinningConnection(
 			AdminOverride:       sAdminOvr,
 			PendingPersonal:     pendingPersonal,
 			PendingPersonalCeil: pendingPersonalCeil,
-			Reason:              fmt.Sprintf("shared:%s (ceiling: %s)", conn.Name, effCeil),
+			Reason:              fmt.Sprintf("shared:%s (%s)", conn.Name, formatCeilingReason(effCeil)),
 		}
 	}
 
@@ -476,7 +487,7 @@ func ResolveToolForWinner(
 	}
 
 	if win.UsePersonal {
-		if classRank(cls) <= classRank(win.Ceiling) {
+		if ceilingAllows(cls, win.Ceiling) {
 			return ToolResolution{
 				Allowed:         true,
 				UsePersonal:     true,
@@ -517,7 +528,7 @@ func ResolveToolForWinner(
 			Reason:          fmt.Sprintf("allowed via shared:%s (tool override)", conn.Name),
 		}
 	}
-	if classRank(cls) <= classRank(win.Ceiling) {
+	if ceilingAllows(cls, win.Ceiling) {
 		return ToolResolution{
 			Allowed:         true,
 			UsePersonal:     false,
@@ -532,7 +543,7 @@ func ResolveToolForWinner(
 
 	// Denied by the winning shared connection's ceiling. If caller qualifies for Personal Auth
 	// with a sufficient ceiling, guide them to connect/reconnect their personal account.
-	if win.PendingPersonal != "" && classRank(cls) <= classRank(win.PendingPersonalCeil) {
+	if win.PendingPersonal != "" && ceilingAllows(cls, win.PendingPersonalCeil) {
 		if win.PendingPersonal == "expired" || win.PendingPersonal == "error" {
 			return ToolResolution{
 				Allowed:        false,
@@ -639,9 +650,6 @@ func EvaluateIntegrationForCaller(
 			st = "disabled"
 		}
 		isWinner := win.HasWinner && !win.UsePersonal && win.SharedConn != nil && win.SharedConn.Name == sc.Name
-		if sCeil == "" {
-			sCeil = normalizeCeiling(sc.Ceiling, "read")
-		}
 		conns = append(conns, AccessTestConnectionResult{
 			Name:             sc.Name,
 			Kind:             "shared",

@@ -37,6 +37,10 @@ import {
   type OrgTeamRow,
   type SharedConnectionRow,
   type ToolCeiling,
+  ceilingDisplayLabel,
+  ceilingFromSelectValue,
+  ceilingToSelectValue,
+  CEILING_NONE,
 } from "./gateway-api";
 
 export function CapabilityBadge({ label, compact = false }: { label: string; compact?: boolean }) {
@@ -318,7 +322,7 @@ function SharedConnectionCard({
             </Badge>
           )}
           <Badge variant="secondary" className="text-[11px]">
-            {conn.ceiling}
+            {ceilingDisplayLabel(conn.ceiling)}
           </Badge>
           <span className="hidden truncate text-xs text-muted-foreground sm:inline">
             {conn.audience_mode === "teams"
@@ -372,11 +376,15 @@ function SharedConnectionCard({
               <Input value={label} onChange={(e) => setLabel(e.target.value)} />
             </Field>
             <Field label="Tool ceiling">
-              <Select value={ceiling} onValueChange={(v) => setCeiling(v as ToolCeiling)}>
+              <Select
+                value={ceilingToSelectValue(ceiling)}
+                onValueChange={(v) => setCeiling(ceilingFromSelectValue(v))}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value={CEILING_NONE}>No ceiling</SelectItem>
                   <SelectItem value="read">Read only</SelectItem>
                   <SelectItem value="write">Read &amp; write</SelectItem>
                   <SelectItem value="admin">Admin (all tools)</SelectItem>
@@ -499,7 +507,7 @@ function AddSharedConnectionForm({
   const [name, setName] = useState(defaultName);
   const [label, setLabel] = useState(defaultName ? "Default" : "");
   const [enabled, setEnabled] = useState(true);
-  const [ceiling, setCeiling] = useState<ToolCeiling>("read");
+  const [ceiling, setCeiling] = useState<ToolCeiling>("");
   const [audienceMode, setAudienceMode] = useState<AudienceMode>("teams");
   const [teamsText, setTeamsText] = useState("");
   const [allowAutonomous, setAllowAutonomous] = useState(false);
@@ -562,11 +570,12 @@ function AddSharedConnectionForm({
           <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Extended" />
         </Field>
         <Field label="Tool ceiling">
-          <Select value={ceiling} onValueChange={(v) => setCeiling(v as ToolCeiling)}>
+          <Select value={ceilingToSelectValue(ceiling)} onValueChange={(v) => setCeiling(ceilingFromSelectValue(v))}>
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value={CEILING_NONE}>No ceiling</SelectItem>
               <SelectItem value="read">Read only</SelectItem>
               <SelectItem value="write">Read &amp; write</SelectItem>
               <SelectItem value="admin">Admin (all tools)</SelectItem>
@@ -685,7 +694,7 @@ export function ConnectionsTab({
 
   const [maEnabled, setMaEnabled] = useState(memberAuthAllowed && Boolean(ma?.enabled));
   const [maMethod, setMaMethod] = useState<MemberAuthMethod>(() => resolveInitialMethod(row));
-  const [maCeiling, setMaCeiling] = useState<ToolCeiling>(ma?.ceiling ?? "write");
+  const [maCeiling, setMaCeiling] = useState<ToolCeiling>(ma?.ceiling ?? "");
   const [maAudienceMode, setMaAudienceMode] = useState<AudienceMode>(ma?.audience_mode ?? "org");
   const [maTeamsText, setMaTeamsText] = useState((ma?.allowed_teams ?? []).join(", "));
   const [maRequiredTeams, setMaRequiredTeams] = useState<string[]>(ma?.required_teams ?? []);
@@ -715,7 +724,7 @@ export function ConnectionsTab({
           ? nextMa.method
           : (modes[0] ?? getDefaultMemberAuthMethod(row)),
     );
-    setMaCeiling(nextMa?.ceiling ?? "write");
+    setMaCeiling(nextMa?.ceiling ?? "");
     setMaAudienceMode(nextMa?.audience_mode ?? "org");
     setMaTeamsText((nextMa?.allowed_teams ?? []).join(", "));
     setMaRequiredTeams(nextMa?.required_teams ?? []);
@@ -750,7 +759,7 @@ export function ConnectionsTab({
           ? nextMa.method
           : (modes[0] ?? getDefaultMemberAuthMethod(row)),
     );
-    setMaCeiling(nextMa?.ceiling ?? "write");
+    setMaCeiling(nextMa?.ceiling ?? "");
     setMaAudienceMode(nextMa?.audience_mode ?? "org");
     setMaTeamsText((nextMa?.allowed_teams ?? []).join(", "));
     setMaRequiredTeams(nextMa?.required_teams ?? []);
@@ -1222,16 +1231,17 @@ export function ConnectionsTab({
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Member tool ceiling">
                   <Select
-                    value={maCeiling}
+                    value={ceilingToSelectValue(maCeiling)}
                     onValueChange={(v) => {
                       setMemberDirty(true);
-                      setMaCeiling(v as ToolCeiling);
+                      setMaCeiling(ceilingFromSelectValue(v));
                     }}
                   >
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value={CEILING_NONE}>No ceiling</SelectItem>
                       <SelectItem value="read">Read only</SelectItem>
                       <SelectItem value="write">Read &amp; write</SelectItem>
                       <SelectItem value="admin">Admin (all tools)</SelectItem>
