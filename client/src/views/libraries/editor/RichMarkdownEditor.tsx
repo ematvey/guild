@@ -22,10 +22,12 @@ import { common, createLowlight } from "lowlight";
 import { Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openExternal } from "../../../lib/open-external";
+import { BlockGutterMenu } from "./BlockGutterMenu";
 import { BubbleFormatBar } from "./BubbleFormatBar";
-import { LibraryImageExtension } from "./LibraryAssetImage";
+import { LibraryImageExtension, type LibraryImageExtensionOptions } from "./LibraryAssetImage";
 import { uploadLibraryImageAsset } from "./library-asset-url";
 import { findSlashTrigger, SlashCommandMenu, type SlashTriggerMatch } from "./SlashCommandMenu";
+import { TableControls } from "./TableControls";
 import { findWikiLinkTrigger, type WikiDocItem, WikiLinkMenu, type WikiLinkTriggerMatch } from "./WikiLinkMenu";
 
 export type { WikiDocItem };
@@ -57,7 +59,10 @@ const lowlight = createLowlight(common);
 const GUILD_DOC_SCHEME = "guild-doc://";
 
 /** Creates the canonical TipTap v3 + Markdown extension set for Library documents. */
-export function createLibraryMarkdownExtensions(placeholder?: string): AnyExtension[] {
+export function createLibraryMarkdownExtensions(
+  placeholder?: string,
+  imageOptions?: LibraryImageExtensionOptions,
+): AnyExtension[] {
   return [
     StarterKit.configure({
       codeBlock: false,
@@ -96,12 +101,12 @@ export function createLibraryMarkdownExtensions(placeholder?: string): AnyExtens
           return "Untitled";
         }
         if (node.type.name === "paragraph" && pos <= 4) {
-          return placeholder ?? "Start writing, type '/' for commands, or '[[' to link a page…";
+          return placeholder ?? "Start writing, type '/' for commands, or click '+' to insert tables & images…";
         }
         return "";
       },
     }),
-    LibraryImageExtension,
+    imageOptions ? LibraryImageExtension.configure(imageOptions) : LibraryImageExtension,
     Markdown.configure({
       markedOptions: {
         gfm: true,
@@ -260,6 +265,7 @@ export function RichMarkdownEditor({
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const editorRef = useRef<Editor | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImageRangeRef = useRef<{ from: number; to: number } | null>(null);
   const slashKeyHandlerRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
@@ -356,7 +362,12 @@ export function RichMarkdownEditor({
         if (!currentEditor || currentEditor.isDestroyed || uploadedNodes.length === 0) return;
 
         if (opts?.replaceRange) {
-          currentEditor.chain().focus().deleteRange(opts.replaceRange).insertContent(uploadedNodes).run();
+          if (opts.replaceRange.from < opts.replaceRange.to) {
+            currentEditor.chain().focus().deleteRange(opts.replaceRange).insertContent(uploadedNodes).run();
+          } else {
+            const safePos = Math.min(opts.replaceRange.from, currentEditor.state.doc.content.size);
+            currentEditor.chain().focus().setTextSelection(safePos).insertContent(uploadedNodes).run();
+          }
         } else if (typeof opts?.dropPos === "number") {
           currentEditor.chain().focus().insertContentAt(opts.dropPos, uploadedNodes).run();
         } else {
@@ -373,7 +384,12 @@ export function RichMarkdownEditor({
   );
 
   const editor = useEditor({
-    extensions: createLibraryMarkdownExtensions(placeholder),
+    extensions: createLibraryMarkdownExtensions(placeholder, {
+      onReplaceImage: async (file) => {
+        const uploaded = await uploadLibraryImageAsset(libraryIdRef.current, file, docIdRef.current);
+        return { assetUrl: uploaded.assetUrl, filename: uploaded.filename };
+      },
+    }),
     content: initialMarkdown,
     contentType: "markdown",
     editable,
@@ -582,7 +598,7 @@ export function RichMarkdownEditor({
   }, [wikiTrigger]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={containerRef} className="relative flex min-h-0 flex-1 flex-col">
       <input
         ref={fileInputRef}
         type="file"
@@ -637,6 +653,17 @@ export function RichMarkdownEditor({
         <>
           {editor && (
             <>
+              <BlockGutterMenu
+                editor={editor}
+                containerRef={containerRef}
+                disabled={slashTrigger !== null || wikiTrigger !== null}
+                onTriggerImageUpload={handleTriggerImageUpload}
+              />
+              <TableControls
+                editor={editor}
+                containerRef={containerRef}
+                disabled={slashTrigger !== null || wikiTrigger !== null}
+              />
               <BubbleFormatBar editor={editor} disabled={slashTrigger !== null || wikiTrigger !== null} />
               <SlashCommandMenu
                 editor={editor}

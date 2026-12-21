@@ -1,5 +1,6 @@
-// Floating formatting toolbar for selected text and contextual table controls
-// inside RichMarkdownEditor (edit mode only).
+// Notion-style floating formatting toolbar for selected text inside
+// RichMarkdownEditor (edit mode only), featuring a "Turn into" block dropdown,
+// inline formatting marks, and inline link editing.
 
 import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
@@ -7,47 +8,157 @@ import { BubbleMenu } from "@tiptap/react/menus";
 import {
   Bold,
   Check,
+  CheckSquare,
+  ChevronDown,
   Code,
-  Columns2,
+  Code2,
   Heading1,
   Heading2,
   Heading3,
   Highlighter,
   Italic,
   Link2,
+  List,
+  ListOrdered,
+  type LucideIcon,
   Pilcrow,
-  Plus,
-  Rows2,
+  Quote,
   Strikethrough,
-  Trash2,
   Unlink,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface BubbleFormatBarProps {
   editor: Editor;
   disabled?: boolean;
 }
 
+interface BlockTypeOption {
+  id: string;
+  label: string;
+  shortLabel: string;
+  icon: LucideIcon;
+  isActive: (editor: Editor) => boolean;
+  apply: (editor: Editor) => void;
+}
+
+const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
+  {
+    id: "paragraph",
+    label: "Text",
+    shortLabel: "Text",
+    icon: Pilcrow,
+    isActive: (ed) =>
+      ed.isActive("paragraph") &&
+      !ed.isActive("bulletList") &&
+      !ed.isActive("orderedList") &&
+      !ed.isActive("taskList") &&
+      !ed.isActive("blockquote"),
+    apply: (ed) => {
+      ed.chain().focus().clearNodes().setParagraph().run();
+    },
+  },
+  {
+    id: "h1",
+    label: "Heading 1",
+    shortLabel: "Heading 1",
+    icon: Heading1,
+    isActive: (ed) => ed.isActive("heading", { level: 1 }),
+    apply: (ed) => {
+      ed.chain().focus().clearNodes().setHeading({ level: 1 }).run();
+    },
+  },
+  {
+    id: "h2",
+    label: "Heading 2",
+    shortLabel: "Heading 2",
+    icon: Heading2,
+    isActive: (ed) => ed.isActive("heading", { level: 2 }),
+    apply: (ed) => {
+      ed.chain().focus().clearNodes().setHeading({ level: 2 }).run();
+    },
+  },
+  {
+    id: "h3",
+    label: "Heading 3",
+    shortLabel: "Heading 3",
+    icon: Heading3,
+    isActive: (ed) => ed.isActive("heading", { level: 3 }),
+    apply: (ed) => {
+      ed.chain().focus().clearNodes().setHeading({ level: 3 }).run();
+    },
+  },
+  {
+    id: "bullet-list",
+    label: "Bulleted list",
+    shortLabel: "Bulleted list",
+    icon: List,
+    isActive: (ed) => ed.isActive("bulletList"),
+    apply: (ed) => {
+      ed.chain().focus().toggleBulletList().run();
+    },
+  },
+  {
+    id: "ordered-list",
+    label: "Numbered list",
+    shortLabel: "Numbered list",
+    icon: ListOrdered,
+    isActive: (ed) => ed.isActive("orderedList"),
+    apply: (ed) => {
+      ed.chain().focus().toggleOrderedList().run();
+    },
+  },
+  {
+    id: "task-list",
+    label: "To-do list",
+    shortLabel: "To-do",
+    icon: CheckSquare,
+    isActive: (ed) => ed.isActive("taskList"),
+    apply: (ed) => {
+      ed.chain().focus().toggleTaskList().run();
+    },
+  },
+  {
+    id: "blockquote",
+    label: "Quote",
+    shortLabel: "Quote",
+    icon: Quote,
+    isActive: (ed) => ed.isActive("blockquote"),
+    apply: (ed) => {
+      ed.chain().focus().toggleBlockquote().run();
+    },
+  },
+  {
+    id: "code-block",
+    label: "Code block",
+    shortLabel: "Code",
+    icon: Code2,
+    isActive: (ed) => ed.isActive("codeBlock"),
+    apply: (ed) => {
+      ed.chain().focus().toggleCodeBlock().run();
+    },
+  },
+];
+
 function ToolbarButton({
   active = false,
   danger = false,
-  title,
+  label,
   onClick,
   children,
 }: {
   active?: boolean;
   danger?: boolean;
-  title: string;
+  label: string;
   onClick: () => void;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
-      title={title}
-      aria-label={title}
+      title={label}
+      aria-label={label}
       aria-pressed={active}
       onMouseDown={(e) => {
         e.preventDefault();
@@ -67,9 +178,11 @@ function ToolbarButton({
 }
 
 export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarProps) {
+  const [turnIntoOpen, setTurnIntoOpen] = useState(false);
   const [linkMode, setLinkMode] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
   const [, setTick] = useState(0);
+  const barRef = useRef<HTMLDivElement | null>(null);
 
   // Re-render toolbar active states on editor transactions.
   useEffect(() => {
@@ -82,11 +195,12 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
     };
   }, [editor]);
 
-  // Close inline link editor when selection collapses.
+  // Close popovers when selection collapses.
   useEffect(() => {
     const onSelectionUpdate = () => {
       if (editor.state.selection.empty) {
         setLinkMode(false);
+        setTurnIntoOpen(false);
       }
     };
     editor.on("selectionUpdate", onSelectionUpdate);
@@ -95,21 +209,31 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
     };
   }, [editor]);
 
-  const cycleBlockType = () => {
-    if (editor.isActive("heading", { level: 1 })) {
-      editor.chain().focus().setHeading({ level: 2 }).run();
-    } else if (editor.isActive("heading", { level: 2 })) {
-      editor.chain().focus().setHeading({ level: 3 }).run();
-    } else if (editor.isActive("heading", { level: 3 })) {
-      editor.chain().focus().setParagraph().run();
-    } else {
-      editor.chain().focus().setHeading({ level: 1 }).run();
-    }
-  };
+  // Close "Turn into" dropdown on outside click or Escape.
+  useEffect(() => {
+    if (!turnIntoOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setTurnIntoOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTurnIntoOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [turnIntoOpen]);
 
   const openLinkInput = () => {
     const existing = editor.getAttributes("link").href;
     setLinkUrl(typeof existing === "string" ? existing : "");
+    setTurnIntoOpen(false);
     setLinkMode(true);
   };
 
@@ -125,42 +249,26 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
     setLinkMode(false);
   };
 
-  const hasSelection = !editor.state.selection.empty;
-  const inTable = editor.isActive("table");
   const isLinkActive = editor.isActive("link");
-
-  const activeHeadingIcon = editor.isActive("heading", { level: 1 }) ? (
-    <Heading1 className="size-3.5" aria-hidden="true" />
-  ) : editor.isActive("heading", { level: 2 }) ? (
-    <Heading2 className="size-3.5" aria-hidden="true" />
-  ) : editor.isActive("heading", { level: 3 }) ? (
-    <Heading3 className="size-3.5" aria-hidden="true" />
-  ) : (
-    <Pilcrow className="size-3.5" aria-hidden="true" />
-  );
-
-  const headingLabel = editor.isActive("heading", { level: 1 })
-    ? "Heading 1 (click for Heading 2)"
-    : editor.isActive("heading", { level: 2 })
-      ? "Heading 2 (click for Heading 3)"
-      : editor.isActive("heading", { level: 3 })
-        ? "Heading 3 (click for Paragraph)"
-        : "Paragraph (click for Heading 1)";
+  const activeOption = BLOCK_TYPE_OPTIONS.find((opt) => opt.isActive(editor)) ?? BLOCK_TYPE_OPTIONS[0];
 
   return (
     <BubbleMenu
       editor={editor}
       pluginKey="guildBubbleFormatBar"
       updateDelay={80}
-      options={{ placement: "top", offset: 8 }}
+      options={{ placement: "top", offset: 10 }}
       shouldShow={({ editor: ed, state }) => {
         if (disabled || !ed.isEditable) return false;
         if (state.selection instanceof NodeSelection) return false;
         if (ed.isActive("codeBlock")) return false;
-        return !state.selection.empty || ed.isActive("table");
+        return !state.selection.empty;
       }}
     >
-      <div className="flex items-center gap-0.5 rounded-lg border border-border bg-card p-1 text-foreground shadow-lg">
+      <div
+        ref={barRef}
+        className="relative flex items-center gap-0.5 rounded-lg border border-border bg-card p-1 text-foreground shadow-lg"
+      >
         {linkMode ? (
           <form
             className="flex items-center gap-1 px-1"
@@ -222,81 +330,102 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
           </form>
         ) : (
           <>
-            {hasSelection && (
-              <>
-                <ToolbarButton title={headingLabel} active={editor.isActive("heading")} onClick={cycleBlockType}>
-                  {activeHeadingIcon}
-                </ToolbarButton>
+            {/* Notion-style "Turn into" block type dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Turn into block type"
+                aria-haspopup="menu"
+                aria-expanded={turnIntoOpen}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setTurnIntoOpen((open) => !open);
+                }}
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                  turnIntoOpen
+                    ? "bg-secondary text-foreground"
+                    : "text-foreground/90 hover:bg-muted hover:text-foreground"
+                }`}
+              >
+                <span>{activeOption.shortLabel}</span>
+                <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+              </button>
 
-                <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
+              {turnIntoOpen && (
+                <div
+                  role="menu"
+                  aria-label="Turn into"
+                  className="absolute top-full left-0 z-50 mt-1.5 w-48 overflow-hidden rounded-lg border border-border bg-card p-1 text-foreground shadow-xl"
+                >
+                  <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">Turn into</div>
+                  {BLOCK_TYPE_OPTIONS.map((opt) => {
+                    const Icon = opt.icon;
+                    const active = opt.id === activeOption.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          opt.apply(editor);
+                          setTurnIntoOpen(false);
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                          active ? "bg-accent text-accent-foreground font-medium" : "text-foreground hover:bg-muted/70"
+                        }`}
+                      >
+                        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="flex-1 truncate">{opt.label}</span>
+                        {active && <Check className="size-3 shrink-0 text-foreground" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
-                <ToolbarButton
-                  title="Bold"
-                  active={editor.isActive("bold")}
-                  onClick={() => editor.chain().focus().toggleBold().run()}
-                >
-                  <Bold className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-                <ToolbarButton
-                  title="Italic"
-                  active={editor.isActive("italic")}
-                  onClick={() => editor.chain().focus().toggleItalic().run()}
-                >
-                  <Italic className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-                <ToolbarButton
-                  title="Strikethrough"
-                  active={editor.isActive("strike")}
-                  onClick={() => editor.chain().focus().toggleStrike().run()}
-                >
-                  <Strikethrough className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-                <ToolbarButton
-                  title="Inline code"
-                  active={editor.isActive("code")}
-                  onClick={() => editor.chain().focus().toggleCode().run()}
-                >
-                  <Code className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-                <ToolbarButton
-                  title="Highlight"
-                  active={editor.isActive("highlight")}
-                  onClick={() => editor.chain().focus().toggleHighlight().run()}
-                >
-                  <Highlighter className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-                <ToolbarButton title="Link" active={isLinkActive} onClick={openLinkInput}>
-                  <Link2 className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-              </>
-            )}
+            <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
 
-            {inTable && (
-              <>
-                {hasSelection && <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />}
-                <ToolbarButton title="Add row below" onClick={() => editor.chain().focus().addRowAfter().run()}>
-                  <span className="relative inline-flex items-center">
-                    <Rows2 className="size-3.5" aria-hidden="true" />
-                    <Plus className="size-2.5" aria-hidden="true" />
-                  </span>
-                </ToolbarButton>
-                <ToolbarButton title="Add column right" onClick={() => editor.chain().focus().addColumnAfter().run()}>
-                  <span className="relative inline-flex items-center">
-                    <Columns2 className="size-3.5" aria-hidden="true" />
-                    <Plus className="size-2.5" aria-hidden="true" />
-                  </span>
-                </ToolbarButton>
-                <ToolbarButton title="Delete row" danger onClick={() => editor.chain().focus().deleteRow().run()}>
-                  <span className="inline-flex items-center text-2xs font-medium">-R</span>
-                </ToolbarButton>
-                <ToolbarButton title="Delete column" danger onClick={() => editor.chain().focus().deleteColumn().run()}>
-                  <span className="inline-flex items-center text-2xs font-medium">-C</span>
-                </ToolbarButton>
-                <ToolbarButton title="Delete table" danger onClick={() => editor.chain().focus().deleteTable().run()}>
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                </ToolbarButton>
-              </>
-            )}
+            <ToolbarButton
+              label="Bold"
+              active={editor.isActive("bold")}
+              onClick={() => editor.chain().focus().toggleBold().run()}
+            >
+              <Bold className="size-3.5" aria-hidden="true" />
+            </ToolbarButton>
+            <ToolbarButton
+              label="Italic"
+              active={editor.isActive("italic")}
+              onClick={() => editor.chain().focus().toggleItalic().run()}
+            >
+              <Italic className="size-3.5" aria-hidden="true" />
+            </ToolbarButton>
+            <ToolbarButton
+              label="Strikethrough"
+              active={editor.isActive("strike")}
+              onClick={() => editor.chain().focus().toggleStrike().run()}
+            >
+              <Strikethrough className="size-3.5" aria-hidden="true" />
+            </ToolbarButton>
+            <ToolbarButton
+              label="Inline code"
+              active={editor.isActive("code")}
+              onClick={() => editor.chain().focus().toggleCode().run()}
+            >
+              <Code className="size-3.5" aria-hidden="true" />
+            </ToolbarButton>
+            <ToolbarButton
+              label="Highlight"
+              active={editor.isActive("highlight")}
+              onClick={() => editor.chain().focus().toggleHighlight().run()}
+            >
+              <Highlighter className="size-3.5" aria-hidden="true" />
+            </ToolbarButton>
+            <ToolbarButton label="Link" active={isLinkActive} onClick={openLinkInput}>
+              <Link2 className="size-3.5" aria-hidden="true" />
+            </ToolbarButton>
           </>
         )}
       </div>
