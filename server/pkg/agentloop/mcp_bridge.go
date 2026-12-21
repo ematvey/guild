@@ -98,7 +98,7 @@ func (p ToolPolicy) Allows(server, tool string) bool {
 	if p.DisableHistoryTools && server == "guild-tools" && (tool == "thread_history" || tool == "thread_search" || tool == "recent_threads") {
 		return false
 	}
-	if p.DisableSpaceTools && server == "guild-tools" && (tool == "space_list" || tool == "space_search" || tool == "space_read_document" || tool == "space_create_document" || tool == "space_update_document") {
+	if p.DisableSpaceTools && server == "guild-tools" && (tool == "spaces_list" || tool == "spaces_search" || tool == "space_list_documents" || tool == "space_read_document" || tool == "space_create_document" || tool == "space_update_document") {
 		return false
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))

@@ -1,7 +1,7 @@
 // MIT TipTap v3 rich Markdown editor for Guild Spaces.
 // Uses @tiptap/markdown as the single source of truth so WYSIWYG editing,
-// raw Markdown source mode, wiki-links (`guild-doc://`), and authenticated
-// space images (`guild-asset://`) round-trip cleanly.
+// raw Markdown source mode, wiki-links (`/spaces/<spaceId>/doc/<docId>`), and
+// authenticated space images (`guild-asset://`) round-trip cleanly.
 
 import type { AnyExtension, Editor } from "@tiptap/core";
 import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
@@ -22,6 +22,7 @@ import { common, createLowlight } from "lowlight";
 import { Loader2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openExternal } from "../../../lib/open-external";
+import { parseSpaceDocCitation } from "../../markdown";
 import { applyInlineCitationHighlight } from "../file-helpers";
 import { BlockGutterMenu } from "./BlockGutterMenu";
 import { BubbleFormatBar } from "./BubbleFormatBar";
@@ -50,7 +51,7 @@ export interface RichMarkdownEditorProps {
   spaceDocs?: WikiDocItem[];
   onChangeMarkdown?: (markdown: string) => void;
   onSaveImmediate?: (markdown: string) => void;
-  onOpenDocLink?: (docId: string, opts?: { chunk?: number; page?: number }) => void;
+  onOpenDocLink?: (docId: string, opts?: { spaceId?: string; chunk?: number; page?: number }) => void;
   onHeadingsChange?: (headings: TocHeading[]) => void;
   placeholder?: string;
   /** Optional cited chunk content to highlight inline in View mode. */
@@ -58,8 +59,6 @@ export interface RichMarkdownEditorProps {
 }
 
 const lowlight = createLowlight(common);
-
-const GUILD_DOC_SCHEME = "guild-doc://";
 
 /** Creates the canonical TipTap v3 + Markdown extension set for Space documents. */
 export function createSpaceMarkdownExtensions(
@@ -73,8 +72,8 @@ export function createSpaceMarkdownExtensions(
         openOnClick: false,
         autolink: true,
         linkOnPaste: true,
-        protocols: ["guild-doc"],
-        isAllowedUri: (url, ctx) => url.startsWith(GUILD_DOC_SCHEME) || ctx.defaultValidate(url),
+        isAllowedUri: (url, ctx) =>
+          url.startsWith("/spaces/") || url.startsWith("/project/") || ctx.defaultValidate(url),
         HTMLAttributes: {
           target: null,
           rel: "noopener noreferrer",
@@ -190,37 +189,24 @@ function headingsEqual(a: TocHeading[], b: TocHeading[]): boolean {
   return true;
 }
 
-interface GuildDocLinkTarget {
+interface SpaceDocLinkTarget {
   docId: string;
+  spaceId?: string;
+  projectId?: string;
   chunk?: number;
   page?: number;
 }
 
-function parseGuildDocLink(href: string): GuildDocLinkTarget | null {
-  if (!href.startsWith(GUILD_DOC_SCHEME)) return null;
-  const rest = href.slice(GUILD_DOC_SCHEME.length);
-  const queryIdx = rest.indexOf("?");
-  const hashIdx = rest.indexOf("#");
-  const stopIdx = queryIdx === -1 ? hashIdx : hashIdx === -1 ? queryIdx : Math.min(queryIdx, hashIdx);
-  const docId = (stopIdx === -1 ? rest : rest.slice(0, stopIdx)).replace(/\/+$/, "");
-  if (!docId) return null;
-
-  const target: GuildDocLinkTarget = { docId };
-  if (queryIdx !== -1 && (hashIdx === -1 || queryIdx < hashIdx)) {
-    const queryStr = hashIdx === -1 ? rest.slice(queryIdx + 1) : rest.slice(queryIdx + 1, hashIdx);
-    const params = new URLSearchParams(queryStr);
-    const rawChunk = params.get("chunk");
-    if (rawChunk !== null && /^\d+$/.test(rawChunk)) {
-      const n = Number.parseInt(rawChunk, 10);
-      if (Number.isSafeInteger(n)) target.chunk = n;
-    }
-    const rawPage = params.get("page");
-    if (rawPage !== null && /^\d+$/.test(rawPage)) {
-      const n = Number.parseInt(rawPage, 10);
-      if (Number.isSafeInteger(n)) target.page = n;
-    }
-  }
-  return target;
+function parseSpaceDocLink(href: string): SpaceDocLinkTarget | null {
+  const citation = parseSpaceDocCitation(href);
+  if (!citation) return null;
+  return {
+    docId: citation.id,
+    ...(citation.spaceId !== undefined ? { spaceId: citation.spaceId } : {}),
+    ...(citation.projectId !== undefined ? { projectId: citation.projectId } : {}),
+    ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
+    ...(citation.page !== undefined ? { page: citation.page } : {}),
+  };
 }
 
 function closestLinkFromEvent(event: Event): HTMLAnchorElement | null {
@@ -471,12 +457,27 @@ export function RichMarkdownEditor({
           if (!anchor) return false;
 
           const href = anchor.getAttribute("href") ?? "";
-          const targetLink = parseGuildDocLink(href);
+          const targetLink = parseSpaceDocLink(href);
           if (targetLink) {
+            if (!editableRef.current) {
+              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                onOpenDocLinkRef.current?.(targetLink.docId, {
+                  spaceId: targetLink.spaceId,
+                  chunk: targetLink.chunk,
+                  page: targetLink.page,
+                });
+                return true;
+              }
+              return false;
+            }
+
             event.preventDefault();
-            event.stopPropagation();
-            if (!editableRef.current || event.metaKey || event.ctrlKey) {
+            if (event.metaKey || event.ctrlKey) {
+              event.stopPropagation();
               onOpenDocLinkRef.current?.(targetLink.docId, {
+                spaceId: targetLink.spaceId,
                 chunk: targetLink.chunk,
                 page: targetLink.page,
               });
@@ -495,25 +496,6 @@ export function RichMarkdownEditor({
             return false;
           }
 
-          return false;
-        },
-        auxclick: (_view: EditorView, event: MouseEvent) => {
-          const anchor = closestLinkFromEvent(event);
-          if (!anchor) return false;
-
-          const href = anchor.getAttribute("href") ?? "";
-          const targetLink = parseGuildDocLink(href);
-          if (targetLink) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (event.button === 1) {
-              onOpenDocLinkRef.current?.(targetLink.docId, {
-                chunk: targetLink.chunk,
-                page: targetLink.page,
-              });
-            }
-            return true;
-          }
           return false;
         },
       },
@@ -749,6 +731,7 @@ export function RichMarkdownEditor({
               />
               <WikiLinkMenu
                 editor={editor}
+                spaceId={spaceId}
                 trigger={wikiTrigger}
                 docs={spaceDocs}
                 currentDocId={docId}

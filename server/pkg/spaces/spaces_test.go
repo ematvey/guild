@@ -1898,20 +1898,22 @@ func TestSpaces_WorkspaceV2_AccessSummaryCoalescingAssetsBacklinksAndAutoSearch(
 		t.Fatalf("expected named note save to create v2, got v%d", namedV2.CurrentVersionNum)
 	}
 
-	// 3. guild-doc:// wiki-link extraction & Backlinks.
+	// 3. Space & Project workspace document URL wiki-link extraction & Backlinks.
 	fakeOtherDoc := crypto.UUIDv7()
+	fakeProjectID := crypto.UUIDv7()
+	projLinkedDoc := crypto.UUIDv7()
 	extracted := spaces.ExtractWikiLinkDocIDs(fmt.Sprintf(
-		"See [Spec](guild-doc://%s?chunk=0&page=1) and duplicate [Spec](guild-doc://%s) and missing [Other](guild-doc://%s).",
-		docA.ID, docA.ID, fakeOtherDoc,
+		"See [Spec](/spaces/%s/doc/%s?chunk=0&page=1) and duplicate [Spec](https://guild.example.com/spaces/%s/doc/%s) and project [Plan](/project/%s/workspace/doc/%s?chunk=2) and missing [Other](/spaces/%s/doc/%s).",
+		lib.ID, docA.ID, lib.ID, docA.ID, fakeProjectID, projLinkedDoc, lib.ID, fakeOtherDoc,
 	))
-	if len(extracted) != 2 || extracted[0] != docA.ID || extracted[1] != fakeOtherDoc {
+	if len(extracted) != 3 || extracted[0] != docA.ID || extracted[1] != projLinkedDoc || extracted[2] != fakeOtherDoc {
 		t.Fatalf("unexpected ExtractWikiLinkDocIDs result: %v", extracted)
 	}
 
 	var docB spaces.SpaceDocument
 	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces/"+lib.ID+"/documents/markdown", map[string]any{
 		"title":   "Caller Guide",
-		"content": fmt.Sprintf("# Caller Guide\n\nRefer to [Target Spec](guild-doc://%s?chunk=0) and non-existent [Ghost](guild-doc://%s).", docA.ID, fakeOtherDoc),
+		"content": fmt.Sprintf("# Caller Guide\n\nRefer to [Target Spec](/spaces/%s/doc/%s?chunk=0) and non-existent [Ghost](/spaces/%s/doc/%s).", lib.ID, docA.ID, lib.ID, fakeOtherDoc),
 	}), &docB)
 
 	var targetDetail spaces.DocumentDetail

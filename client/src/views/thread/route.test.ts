@@ -1,7 +1,7 @@
 // The preview pane is address state: a file opens at its own URL, and
 // leaving the thread closes it.
 import { describe, expect, it } from "vitest";
-import { parseGuildDocCitation } from "../markdown";
+import { parseSpaceDocCitation } from "../markdown";
 import { SPACES_HOME } from "../spaces/spaces-route";
 import {
   detectSpaceMention,
@@ -169,19 +169,48 @@ describe("project workspace routing", () => {
   });
 });
 
-describe("parseGuildDocCitation", () => {
+describe("parseSpaceDocCitation", () => {
+  const spaceId = "018f2c4e-0000-7000-8000-000000000009";
+  const projectId = "018f2c4e-0000-7000-8000-00000000000a";
   const id = "018f2c4e-0000-7000-8000-000000000001";
 
-  it("parses valid guild-doc:// citations with optional chunk and page", () => {
-    expect(parseGuildDocCitation(`guild-doc://${id}?chunk=2&page=4`)).toEqual({ id, chunk: 2, page: 4 });
-    expect(parseGuildDocCitation(`guild-doc://${id}?chunk=0`)).toEqual({ id, chunk: 0 });
-    expect(parseGuildDocCitation(`guild-doc://${id}`)).toEqual({ id });
+  it("parses relative Space and Project workspace document URLs with optional chunk and page", () => {
+    expect(parseSpaceDocCitation(`/spaces/${spaceId}/doc/${id}?chunk=2&page=4`)).toEqual({
+      id,
+      spaceId,
+      chunk: 2,
+      page: 4,
+    });
+    expect(parseSpaceDocCitation(`/spaces/${spaceId}/doc/${id}?chunk=0`)).toEqual({ id, spaceId, chunk: 0 });
+    expect(parseSpaceDocCitation(`/spaces/${spaceId}/doc/${id}`)).toEqual({ id, spaceId });
+    expect(parseSpaceDocCitation(`/project/${projectId}/workspace/doc/${id}?chunk=1&page=3`)).toEqual({
+      id,
+      projectId,
+      chunk: 1,
+      page: 3,
+    });
   });
 
-  it("rejects non-citation or malformed URIs", () => {
-    expect(parseGuildDocCitation("https://example.com")).toBeNull();
-    expect(parseGuildDocCitation("guild-doc://not-a-uuid")).toBeNull();
-    expect(parseGuildDocCitation(undefined)).toBeNull();
+  it("parses absolute URLs matching Space document paths", () => {
+    const origin =
+      typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://guild.example.com";
+    expect(parseSpaceDocCitation(`${origin}/spaces/${spaceId}/doc/${id}?page=5`)).toEqual({
+      id,
+      spaceId,
+      page: 5,
+    });
+    expect(parseSpaceDocCitation(`${origin}/project/${projectId}/workspace/doc/${id}`)).toEqual({
+      id,
+      projectId,
+    });
+  });
+
+  it("rejects non-citation, cross-origin, or malformed URLs", () => {
+    expect(parseSpaceDocCitation("https://example.com")).toBeNull();
+    expect(parseSpaceDocCitation(`/spaces/not-a-uuid/doc/${id}`)).toBeNull();
+    expect(parseSpaceDocCitation(`/spaces/${spaceId}/doc/not-a-uuid`)).toBeNull();
+    expect(parseSpaceDocCitation(`//guild.example.com/spaces/${spaceId}/doc/${id}`)).toBeNull();
+    expect(parseSpaceDocCitation(undefined)).toBeNull();
   });
 });
 

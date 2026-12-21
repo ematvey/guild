@@ -33,7 +33,7 @@ describe("space-asset-url helpers", () => {
     expect(parseGuildAssetUrl("")).toBeNull();
     expect(parseGuildAssetUrl("https://example.com/image.png")).toBeNull();
     expect(parseGuildAssetUrl("guild-asset://not-a-uuid/also-bad")).toBeNull();
-    expect(parseGuildAssetUrl(`guild-doc://${DOC_ID}`)).toBeNull();
+    expect(parseGuildAssetUrl(`/spaces/${SPACE_ID}/doc/${DOC_ID}`)).toBeNull();
   });
 });
 
@@ -50,7 +50,7 @@ describe("TipTap v3 @tiptap/markdown round-trip", () => {
       "",
       "### References",
       "",
-      `Read **Alice's** *notes*, ==key decisions==, and see [Onboarding Guide](guild-doc://${DOC_ID}).`,
+      `Read **Alice's** *notes*, ==key decisions==, and see [Onboarding Guide](/spaces/${SPACE_ID}/doc/${DOC_ID}).`,
     ].join("\n");
 
     const doc = manager.parse(input);
@@ -62,7 +62,7 @@ describe("TipTap v3 @tiptap/markdown round-trip", () => {
     expect(out).toContain("**Alice's**");
     expect(out).toContain("*notes*");
     expect(out).toContain("==key decisions==");
-    expect(out).toContain(`[Onboarding Guide](guild-doc://${DOC_ID})`);
+    expect(out).toContain(`[Onboarding Guide](/spaces/${SPACE_ID}/doc/${DOC_ID})`);
   });
 
   it("round-trips GFM tables cleanly", () => {
@@ -124,7 +124,9 @@ describe("inline Markdown canvas title helpers", () => {
   it("extracts title from the first H1 heading and ignores code fences", () => {
     expect(extractTitleFromMarkdown("# Architecture Overview\n\nDetails", "Fallback")).toBe("Architecture Overview");
     expect(extractTitleFromMarkdown("```md\n# Not a title\n```\n\n# Real Title\n", "Fallback")).toBe("Real Title");
-    expect(extractTitleFromMarkdown("# [Spec](guild-doc://123) **v2**\n", "Fallback")).toBe("Spec v2");
+    expect(extractTitleFromMarkdown(`# [Spec](/spaces/${SPACE_ID}/doc/${DOC_ID}) **v2**\n`, "Fallback")).toBe(
+      "Spec v2",
+    );
     expect(extractTitleFromMarkdown("# \n\n", "Untitled")).toBe("Untitled");
   });
 });

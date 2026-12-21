@@ -245,7 +245,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
       setLinkMode(false);
       return;
     }
-    const href = /^(?:https?:\/\/|mailto:|guild-doc:\/\/)/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const href = /^(?:https?:\/\/|mailto:|\/(?!\/))/i.test(trimmed) ? trimmed : `https://${trimmed}`;
     editor.chain().focus().extendMarkRange("link").setLink({ href }).run();
     setLinkMode(false);
   };

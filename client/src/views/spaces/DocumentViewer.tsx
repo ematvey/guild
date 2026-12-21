@@ -1626,7 +1626,7 @@ export function DocumentViewer({
                     onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
                     onOpenDocLink={(targetId, opts) =>
                       onNavigate({
-                        spaceId,
+                        spaceId: opts?.spaceId ?? spaceId,
                         docId: targetId,
                         folderId: null,
                         ...(opts?.chunk !== undefined ? { chunk: opts.chunk } : {}),

@@ -32,11 +32,11 @@ const (
 	autosaveCoalesceWindow     = 10 * time.Minute
 )
 
-var reGuildDocLink = regexp.MustCompile(`guild-doc://([0-9a-fA-F-]{36})`)
+var reSpaceDocLink = regexp.MustCompile(`(?:https?://[^\s)\]"'>]+)?/(?:spaces/[0-9a-fA-F-]{36}/doc|project/[0-9a-fA-F-]{36}/workspace/doc)/([0-9a-fA-F-]{36})`)
 
-// ExtractWikiLinkDocIDs returns deduplicated SpaceDocument UUIDs referenced by guild-doc:// links in markdown.
+// ExtractWikiLinkDocIDs returns deduplicated SpaceDocument UUIDs referenced by Space or Project workspace document URLs in markdown.
 func ExtractWikiLinkDocIDs(markdown string) []string {
-	matches := reGuildDocLink.FindAllStringSubmatch(markdown, -1)
+	matches := reSpaceDocLink.FindAllStringSubmatch(markdown, -1)
 	if len(matches) == 0 {
 		return nil
 	}

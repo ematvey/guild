@@ -536,10 +536,12 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callUpdateRoutine(ctx, actor, args), nil
 	case "delete_routine":
 		return h.callDeleteRoutine(ctx, actor, args), nil
-	case "space_list":
+	case "spaces_list":
 		return h.callSpaceList(ctx, actor), nil
-	case "space_search":
+	case "spaces_search":
 		return h.callSpaceSearch(ctx, actor, args), nil
+	case "space_list_documents":
+		return h.callSpaceListDocuments(ctx, actor, args), nil
 	case "space_read_document":
 		return h.callSpaceReadDocument(ctx, actor, args), nil
 	case "space_create_document":

@@ -641,23 +641,23 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 		t.Fatalf("expected 0 machine tools for cloud-only project, got %+v", mTools)
 	}
 
-	// 3. GuildToolPath space_search (unscoped) automatically finds BOTH the Project workspace doc and the @-tagged Space doc.
+	// 3. GuildToolPath spaces_search (unscoped) automatically finds BOTH the Project workspace doc and the @-tagged Space doc.
 	rec = postJSON(restateexec.GuildToolPath, restateexec.GuildToolRequest{
 		Turn: submitReq,
 		Call: agentloop.ToolCall{
-			Name:      "space_search",
+			Name:      "spaces_search",
 			Arguments: `{"query":"orbital telemetry"}`,
 		},
 	})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GuildToolPath space_search: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GuildToolPath spaces_search: %d %s", rec.Code, rec.Body.String())
 	}
 	var searchRes agentloop.ToolResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &searchRes); err != nil {
-		t.Fatalf("decode space_search result: %v", err)
+		t.Fatalf("decode spaces_search result: %v", err)
 	}
 	if searchRes.IsError {
-		t.Fatalf("space_search returned error: %s", searchRes.Content)
+		t.Fatalf("spaces_search returned error: %s", searchRes.Content)
 	}
 	if !strings.Contains(searchRes.Content, projDoc.ID) || !strings.Contains(searchRes.Content, taggedDoc.ID) {
 		t.Fatalf("expected both project doc (%s) and tagged doc (%s) in search results, got: %s", projDoc.ID, taggedDoc.ID, searchRes.Content)

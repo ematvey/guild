@@ -860,7 +860,7 @@ func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testin
 	if !policy.SpaceToolsDisabled() {
 		t.Fatal("expected SpaceToolsDisabled() to be true")
 	}
-	for _, tool := range []string{"space_list", "space_search", "space_read_document", "space_create_document", "space_update_document"} {
+	for _, tool := range []string{"spaces_list", "spaces_search", "space_list_documents", "space_read_document", "space_create_document", "space_update_document"} {
 		if policy.Allows("guild-tools", tool) {
 			t.Fatalf("DisableSpaceTools must block guild-tools/%s", tool)
 		}
@@ -873,8 +873,8 @@ func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testin
 	if !inherited.SpaceToolsDisabled() {
 		t.Fatal("expected inherited SpaceToolsDisabled() to be true")
 	}
-	if inherited.Allows("guild-tools", "space_search") {
-		t.Fatal("inherited DisableSpaceTools must block guild-tools/space_search")
+	if inherited.Allows("guild-tools", "spaces_search") {
+		t.Fatal("inherited DisableSpaceTools must block guild-tools/spaces_search")
 	}
 }
 

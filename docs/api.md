@@ -150,14 +150,14 @@ curl http://localhost:8080/api/v1/projects/$PROJECT_ID/space \
 
 Spaces store folders, immutable versioned files in S3, collaborative Markdown
 pages with per-author unpublished drafts in PostgreSQL and named checkpoints,
-inline `guild-asset://` images, and `guild-doc://` wiki-links with automatic
-backlinks. Standalone Spaces default to `auto_search = true` and
+inline `guild-asset://` images, and regular
+`/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks. Standalone Spaces default to `auto_search = true` and
 `agent_writable = false`; Project Spaces set `auto_search = false` globally
 (included automatically on Turns bound to that Project) and default to
 `agent_writable = true`. Hosted Agents access permitted Spaces through
-`/api/v1/internal/guild-tools` (`space_list`, `space_search`,
-`space_read_document`, `space_create_document`, `space_update_document`), and
-live metadata, access, and ingestion updates push over Core NATS
+`/api/v1/internal/guild-tools` (`spaces_list`, `spaces_search`,
+`space_list_documents`, `space_read_document`, `space_create_document`,
+`space_update_document`), and live metadata, access, and ingestion updates push over Core NATS
 (`guild.notify.space.*`) as `space_list` and `space_event` member-socket
 frames.
 

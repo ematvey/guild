@@ -53,16 +53,20 @@ describe("chat markdown", () => {
     expect(html).toContain("• two");
   });
 
-  it("renders guild-doc:// links as clickable citation pills without stripping the protocol", () => {
+  it("renders Space document URLs as clickable citation links preserving href", () => {
+    const spaceId = "018f2c4e-0000-7000-8000-000000000009";
     const docId = "018f2c4e-0000-7000-8000-000000000001";
+    const href = `/spaces/${spaceId}/doc/${docId}?chunk=2&page=4`;
     const html = renderToStaticMarkup(
       <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
-        {`See [Runbook](guild-doc://${docId}?chunk=2&page=4) for details.`}
+        {`See [Runbook](${href}) for details.`}
       </Markdown>,
     );
-    expect(html).toContain("<button");
+    expect(html).toContain("<a ");
+    expect(html).toContain(`href="/spaces/${spaceId}/doc/${docId}?chunk=2&amp;page=4"`);
+    expect(html).toContain('data-space-citation="true"');
     expect(html).toContain("Runbook");
-    expect(html).not.toContain("<a ");
+    expect(html).not.toContain("<button");
   });
 });
 

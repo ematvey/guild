@@ -186,7 +186,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	for _, d := range defs {
 		found[d.Name] = true
 	}
-	for _, name := range []string{"space_list", "space_search", "space_read_document", "space_create_document", "space_update_document"} {
+	for _, name := range []string{"spaces_list", "spaces_search", "space_list_documents", "space_read_document", "space_create_document", "space_update_document"} {
 		if !found[name] {
 			t.Fatalf("expected tool %q in RestateToolDefinitions", name)
 		}
@@ -195,31 +195,31 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	disabledActor := *aliceActor
 	disabledActor.DisableSpaceTools = true
 	for _, d := range h.RestateToolDefinitions(&disabledActor) {
-		if strings.HasPrefix(d.Name, "space_") {
+		if strings.HasPrefix(d.Name, "space_") || strings.HasPrefix(d.Name, "spaces_") {
 			t.Fatalf("unexpected space tool %q when DisableSpaceTools=true", d.Name)
 		}
 	}
 	deniedRes := h.ExecuteRestateTool(ctx, &disabledActor, agentloop.ToolCall{
-		Name:      "space_list",
+		Name:      "spaces_list",
 		Arguments: `{}`,
 	})
 	if !deniedRes.IsError {
-		t.Fatalf("expected error executing space_list when disabled, got %+v", deniedRes)
+		t.Fatalf("expected error executing spaces_list when disabled, got %+v", deniedRes)
 	}
 
 	// Verify HTTP JSON-RPC ?spaces=0 policy gate too.
 	rpcReq := httptest.NewRequest(http.MethodPost, "/api/v1/internal/guild-tools?spaces=0",
-		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"space_list","arguments":{}}}`))
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spaces_list","arguments":{}}}`))
 	rpcRec := httptest.NewRecorder()
 	h.ServeHTTP(rpcRec, rpcReq)
 	if !strings.Contains(rpcRec.Body.String(), "disabled by profile policy") {
 		t.Fatalf("expected profile policy error on ?spaces=0, got %s", rpcRec.Body.String())
 	}
 
-	// 2. space_list enforces visibility: Alice sees only orgSpace; Bob & Admin see both.
-	listRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{Name: "space_list", Arguments: `{}`})
+	// 2. spaces_list enforces visibility: Alice sees only orgSpace; Bob & Admin see both.
+	listRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
 	if listRes.IsError {
-		t.Fatalf("alice space_list error: %s", listRes.Content)
+		t.Fatalf("alice spaces_list error: %s", listRes.Content)
 	}
 	var aliceList struct {
 		Spaces []struct {
@@ -230,15 +230,15 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		} `json:"spaces"`
 	}
 	if err := json.Unmarshal([]byte(listRes.Content), &aliceList); err != nil {
-		t.Fatalf("decode alice space_list: %v", err)
+		t.Fatalf("decode alice spaces_list: %v", err)
 	}
 	if len(aliceList.Spaces) != 1 || aliceList.Spaces[0].ID != orgSpace.ID || aliceList.Spaces[0].DocumentCount != 1 || aliceList.Spaces[0].Kind != spaces.KindStandalone {
 		t.Fatalf("unexpected alice spaces: %+v", aliceList.Spaces)
 	}
 
-	adminListRes := h.ExecuteRestateTool(ctx, adminActor, agentloop.ToolCall{Name: "space_list", Arguments: `{}`})
+	adminListRes := h.ExecuteRestateTool(ctx, adminActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
 	if adminListRes.IsError {
-		t.Fatalf("admin space_list error: %s", adminListRes.Content)
+		t.Fatalf("admin spaces_list error: %s", adminListRes.Content)
 	}
 	var adminList struct {
 		Spaces []struct {
@@ -246,23 +246,23 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		} `json:"spaces"`
 	}
 	if err := json.Unmarshal([]byte(adminListRes.Content), &adminList); err != nil {
-		t.Fatalf("decode admin space_list: %v", err)
+		t.Fatalf("decode admin spaces_list: %v", err)
 	}
 	if len(adminList.Spaces) != 2 {
 		t.Fatalf("expected admin to see 2 spaces, got %d", len(adminList.Spaces))
 	}
 
-	// 3. space_search returns structured hits with guild-doc:// citations and enforces access control.
+	// 3. spaces_search returns structured hits with /spaces/<sid>/doc/<did> citations and enforces access control.
 	searchArgs, _ := json.Marshal(map[string]any{
 		"query": "helm rollback",
 		"limit": 5,
 	})
 	aliceSearch := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(searchArgs),
 	})
 	if aliceSearch.IsError {
-		t.Fatalf("alice space_search error: %s", aliceSearch.Content)
+		t.Fatalf("alice spaces_search error: %s", aliceSearch.Content)
 	}
 	var searchOut struct {
 		Hits []struct {
@@ -270,13 +270,14 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 			SpaceID          string `json:"space_id"`
 			SpaceName        string `json:"space_name"`
 			Title            string `json:"title"`
+			URL              string `json:"url"`
 			ChunkIndex       int    `json:"chunk_index"`
 			PageNumber       *int   `json:"page_number"`
 			CitationMarkdown string `json:"citation_markdown"`
 		} `json:"hits"`
 	}
 	if err := json.Unmarshal([]byte(aliceSearch.Content), &searchOut); err != nil {
-		t.Fatalf("decode alice space_search: %v", err)
+		t.Fatalf("decode alice spaces_search: %v", err)
 	}
 	if len(searchOut.Hits) == 0 {
 		t.Fatalf("expected at least 1 hit for alice, got none: %s", aliceSearch.Content)
@@ -288,7 +289,11 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		if hit.DocumentID != handbookDoc.ID {
 			t.Fatalf("unexpected hit document: %+v", hit)
 		}
-		wantPrefix := "[Deployment Runbook](guild-doc://" + handbookDoc.ID + "?chunk="
+		wantURL := "/spaces/" + orgSpace.ID + "/doc/" + handbookDoc.ID
+		if hit.URL != wantURL {
+			t.Fatalf("unexpected hit url %q, want %q", hit.URL, wantURL)
+		}
+		wantPrefix := "[Deployment Runbook](" + wantURL + "?chunk="
 		if !strings.HasPrefix(hit.CitationMarkdown, wantPrefix) {
 			t.Fatalf("unexpected citation_markdown %q, want prefix %q", hit.CitationMarkdown, wantPrefix)
 		}
@@ -303,7 +308,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		"space_ids": []string{bobPrivSpace.ID},
 	})
 	aliceBobSearch := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(bobScopedArgs),
 	})
 	if aliceBobSearch.IsError {
@@ -319,14 +324,15 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 
 	// Bob CAN search his own private space.
 	bobSearch := h.ExecuteRestateTool(ctx, bobActor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(bobScopedArgs),
 	})
 	if bobSearch.IsError {
 		t.Fatalf("bob search error: %s", bobSearch.Content)
 	}
-	if !strings.Contains(bobSearch.Content, bobDoc.ID) || !strings.Contains(bobSearch.Content, "guild-doc://"+bobDoc.ID) {
-		t.Fatalf("expected bob search to match bobDoc with citation, got %s", bobSearch.Content)
+	bobDocURL := "/spaces/" + bobPrivSpace.ID + "/doc/" + bobDoc.ID
+	if !strings.Contains(bobSearch.Content, bobDoc.ID) || !strings.Contains(bobSearch.Content, bobDocURL) {
+		t.Fatalf("expected bob search to match bobDoc with citation url %s, got %s", bobDocURL, bobSearch.Content)
 	}
 
 	// 4. space_read_document returns full markdown for accessible doc and denies Bob's private doc to Alice.
@@ -338,7 +344,10 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	if readRes.IsError {
 		t.Fatalf("alice space_read_document error: %s", readRes.Content)
 	}
-	if !strings.Contains(readRes.Content, "helm rollback guild") || !strings.Contains(readRes.Content, "guild-doc://"+handbookDoc.ID) {
+	handbookURL := "/spaces/" + orgSpace.ID + "/doc/" + handbookDoc.ID
+	if !strings.Contains(readRes.Content, "helm rollback guild") ||
+		!strings.Contains(readRes.Content, `"url":"`+handbookURL+`"`) ||
+		!strings.Contains(readRes.Content, "[Deployment Runbook]("+handbookURL+"?chunk=0)") {
 		t.Fatalf("unexpected read output: %s", readRes.Content)
 	}
 
@@ -358,12 +367,15 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 	})
 	for _, want := range []string{
 		"## Spaces & Project Workspace (RAG)",
+		"`spaces_list`",
+		"`spaces_search`",
+		"`space_list_documents`",
 		"Engineering Handbook",
 		orgSpace.ID,
 		"[profile default]",
 		"Deployment Runbook",
 		handbookDoc.ID,
-		"guild-doc://<document_id>?chunk=<chunk_index>&page=<page_number>",
+		"[Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>)",
 	} {
 		if !strings.Contains(promptSection, want) {
 			t.Fatalf("prompt section missing %q:\n%s", want, promptSection)
@@ -491,13 +503,13 @@ func TestSpaceSearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t *
 
 	var searchDesc string
 	for _, def := range h.RestateToolDefinitions(actor) {
-		if def.Name == "space_search" {
+		if def.Name == "spaces_search" {
 			searchDesc = def.Description
 		}
 	}
 	for _, want := range []string{"reranked", "parent-section", "page"} {
 		if !strings.Contains(strings.ToLower(searchDesc), want) {
-			t.Fatalf("expected space_search description to mention %q, got %q", want, searchDesc)
+			t.Fatalf("expected spaces_search description to mention %q, got %q", want, searchDesc)
 		}
 	}
 
@@ -506,11 +518,11 @@ func TestSpaceSearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t *
 		"limit": 10,
 	})
 	res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(argsJSON),
 	})
 	if res.IsError {
-		t.Fatalf("space_search error: %s", res.Content)
+		t.Fatalf("spaces_search error: %s", res.Content)
 	}
 
 	var parsed struct {
@@ -529,13 +541,13 @@ func TestSpaceSearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t *
 		} `json:"hits"`
 	}
 	if err := json.Unmarshal([]byte(res.Content), &parsed); err != nil {
-		t.Fatalf("decode space_search response: %v", err)
+		t.Fatalf("decode spaces_search response: %v", err)
 	}
 	var rawResp struct {
 		Hits []map[string]any `json:"hits"`
 	}
 	if err := json.Unmarshal([]byte(res.Content), &rawResp); err != nil {
-		t.Fatalf("decode raw space_search response: %v", err)
+		t.Fatalf("decode raw spaces_search response: %v", err)
 	}
 	if len(parsed.Hits) < 3 {
 		t.Fatalf("expected at least 3 hits (siblings + second section), got %d: %s", len(parsed.Hits), res.Content)
@@ -592,7 +604,7 @@ func TestSpaceSearch_ParentChildDeduplicationRerankContextBBoxesAndCitations(t *
 		}
 
 		if hit.PageNumber != nil && *hit.PageNumber > 0 {
-			wantCite := fmt.Sprintf("[Cluster Failover Guide](guild-doc://%s?chunk=%d&page=%d)", doc.ID, hit.ChunkIndex, *hit.PageNumber)
+			wantCite := fmt.Sprintf("[Cluster Failover Guide](/spaces/%s/doc/%s?chunk=%d&page=%d)", sp.ID, doc.ID, hit.ChunkIndex, *hit.PageNumber)
 			if hit.CitationMarkdown != wantCite {
 				t.Fatalf("hit %d citation_markdown = %q, want %q", i, hit.CitationMarkdown, wantCite)
 			}
@@ -673,14 +685,14 @@ func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
 	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
 	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
 
-	// 1. Unscoped space_search excludes auto_search=false space.
+	// 1. Unscoped spaces_search excludes auto_search=false space.
 	unscopedArgs, _ := json.Marshal(map[string]any{"query": "Quantum telemetry calibration"})
 	unscopedRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(unscopedArgs),
 	})
 	if unscopedRes.IsError {
-		t.Fatalf("unscoped space_search error: %s", unscopedRes.Content)
+		t.Fatalf("unscoped spaces_search error: %s", unscopedRes.Content)
 	}
 	if !strings.Contains(unscopedRes.Content, autoDoc.ID) {
 		t.Fatalf("expected autoDoc (%s) in unscoped search, got: %s", autoDoc.ID, unscopedRes.Content)
@@ -695,25 +707,25 @@ func TestSpaceMCPTools_AutoSearchFilteringAndPromptTag(t *testing.T) {
 		"space_ids": []string{archiveSpace.ID},
 	})
 	scopedRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(scopedArgs),
 	})
 	if scopedRes.IsError {
-		t.Fatalf("scoped space_search error: %s", scopedRes.Content)
+		t.Fatalf("scoped spaces_search error: %s", scopedRes.Content)
 	}
 	if !strings.Contains(scopedRes.Content, archiveDoc.ID) {
 		t.Fatalf("expected archiveDoc (%s) in explicitly scoped search, got: %s", archiveDoc.ID, scopedRes.Content)
 	}
 
-	// 3. When archiveSpace is @-tagged via actor.SpaceRefs, unscoped space_search includes it too!
+	// 3. When archiveSpace is @-tagged via actor.SpaceRefs, unscoped spaces_search includes it too!
 	taggedActor := *actor
 	taggedActor.SpaceRefs = []mcptools.SpaceRefPrompt{{Kind: "space", ID: archiveSpace.ID, Label: "Legacy Archive"}}
 	taggedRes := h.ExecuteRestateTool(ctx, &taggedActor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(unscopedArgs),
 	})
 	if taggedRes.IsError {
-		t.Fatalf("tagged unscoped space_search error: %s", taggedRes.Content)
+		t.Fatalf("tagged unscoped spaces_search error: %s", taggedRes.Content)
 	}
 	if !strings.Contains(taggedRes.Content, archiveDoc.ID) || !strings.Contains(taggedRes.Content, autoDoc.ID) {
 		t.Fatalf("expected both autoDoc and @-tagged archiveDoc in unscoped search, got: %s", taggedRes.Content)
@@ -873,10 +885,10 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 		t.Fatalf("did not expect (agent-writable) in read-only member prompt:\n%s", readerPrompt)
 	}
 
-	// space_list exposes agent_writable=true.
-	listRes := h.ExecuteRestateTool(ctx, editorActor, agentloop.ToolCall{Name: "space_list", Arguments: `{}`})
+	// spaces_list exposes agent_writable=true.
+	listRes := h.ExecuteRestateTool(ctx, editorActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
 	if listRes.IsError || !strings.Contains(listRes.Content, `"agent_writable":true`) {
-		t.Fatalf("expected agent_writable=true in space_list output: %+v", listRes)
+		t.Fatalf("expected agent_writable=true in spaces_list output: %+v", listRes)
 	}
 
 	// 3. Both gates satisfied (agent_writable=true AND editor has edit access): create & update SUCCEED with immutable versions.
@@ -893,14 +905,18 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 		t.Fatalf("editor space_create_document failed: %s", createRes.Content)
 	}
 	var createdOut struct {
-		DocumentID string `json:"document_id"`
-		VersionNum int    `json:"version_num"`
-		Title      string `json:"title"`
+		DocumentID       string `json:"document_id"`
+		VersionNum       int    `json:"version_num"`
+		Title            string `json:"title"`
+		URL              string `json:"url"`
+		CitationMarkdown string `json:"citation_markdown"`
 	}
 	if err := json.Unmarshal([]byte(createRes.Content), &createdOut); err != nil {
 		t.Fatalf("decode create output: %v", err)
 	}
-	if createdOut.DocumentID == "" || createdOut.VersionNum != 1 || createdOut.Title != "Incident Checklist" {
+	wantCreateURL := "/spaces/" + sp.ID + "/doc/" + createdOut.DocumentID
+	if createdOut.DocumentID == "" || createdOut.VersionNum != 1 || createdOut.Title != "Incident Checklist" ||
+		createdOut.URL != wantCreateURL || createdOut.CitationMarkdown != "[Incident Checklist]("+wantCreateURL+"?chunk=0)" {
 		t.Fatalf("unexpected create output: %+v", createdOut)
 	}
 
@@ -919,15 +935,18 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 		t.Fatalf("editor space_update_document failed: %s", updateRes.Content)
 	}
 	var updatedOut struct {
-		DocumentID string `json:"document_id"`
-		VersionNum int    `json:"version_num"`
-		Title      string `json:"title"`
+		DocumentID       string `json:"document_id"`
+		VersionNum       int    `json:"version_num"`
+		Title            string `json:"title"`
+		URL              string `json:"url"`
+		CitationMarkdown string `json:"citation_markdown"`
 	}
 	if err := json.Unmarshal([]byte(updateRes.Content), &updatedOut); err != nil {
 		t.Fatalf("decode update output: %v", err)
 	}
-	if updatedOut.VersionNum != 2 || updatedOut.Title != "Incident Checklist v2" {
-		t.Fatalf("expected immutable v2 with updated title, got %+v", updatedOut)
+	if updatedOut.VersionNum != 2 || updatedOut.Title != "Incident Checklist v2" ||
+		updatedOut.URL != wantCreateURL || updatedOut.CitationMarkdown != "[Incident Checklist v2]("+wantCreateURL+"?chunk=0)" {
+		t.Fatalf("expected immutable v2 with updated title and url, got %+v", updatedOut)
 	}
 
 	detail, err := spaceSvc.GetDocumentDetail(ctx, adminViewer, sp.ID, createdOut.DocumentID)
@@ -990,10 +1009,10 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		Role:   "member",
 	}
 
-	// 1. Bound turn's space_list includes the Project workspace Space marked kind="project" and agent_writable=true.
-	listRes := h.ExecuteRestateTool(ctx, aliceBoundActor, agentloop.ToolCall{Name: "space_list", Arguments: `{}`})
+	// 1. Bound turn's spaces_list includes the Project workspace Space marked kind="project" and agent_writable=true.
+	listRes := h.ExecuteRestateTool(ctx, aliceBoundActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
 	if listRes.IsError {
-		t.Fatalf("bound space_list error: %s", listRes.Content)
+		t.Fatalf("bound spaces_list error: %s", listRes.Content)
 	}
 	var listOut struct {
 		Spaces []struct {
@@ -1004,19 +1023,19 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		} `json:"spaces"`
 	}
 	if err := json.Unmarshal([]byte(listRes.Content), &listOut); err != nil {
-		t.Fatalf("decode space_list: %v", err)
+		t.Fatalf("decode spaces_list: %v", err)
 	}
 	if len(listOut.Spaces) != 1 || listOut.Spaces[0].ID != projSpaceID || listOut.Spaces[0].Kind != spaces.KindProject || !listOut.Spaces[0].AgentWritable {
-		t.Fatalf("expected project workspace space in bound space_list, got %+v", listOut.Spaces)
+		t.Fatalf("expected project workspace space in bound spaces_list, got %+v", listOut.Spaces)
 	}
 
-	// Unbound turn's space_list does NOT include project workspace Spaces.
-	unboundListRes := h.ExecuteRestateTool(ctx, aliceUnboundActor, agentloop.ToolCall{Name: "space_list", Arguments: `{}`})
+	// Unbound turn's spaces_list does NOT include project workspace Spaces.
+	unboundListRes := h.ExecuteRestateTool(ctx, aliceUnboundActor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
 	if unboundListRes.IsError {
-		t.Fatalf("unbound space_list error: %s", unboundListRes.Content)
+		t.Fatalf("unbound spaces_list error: %s", unboundListRes.Content)
 	}
 	if strings.Contains(unboundListRes.Content, projSpaceID) {
-		t.Fatalf("unbound space_list should not include project workspace space: %s", unboundListRes.Content)
+		t.Fatalf("unbound spaces_list should not include project workspace space: %s", unboundListRes.Content)
 	}
 
 	// 2. Agent can create & update Markdown docs directly in the Project workspace Space out of the box.
@@ -1035,40 +1054,41 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 	var createdDoc struct {
 		DocumentID string `json:"document_id"`
 		SpaceID    string `json:"space_id"`
+		URL        string `json:"url"`
 	}
 	if err := json.Unmarshal([]byte(createRes.Content), &createdDoc); err != nil {
 		t.Fatalf("decode created project doc: %v", err)
 	}
-	if createdDoc.DocumentID == "" || createdDoc.SpaceID != projSpaceID {
+	if createdDoc.DocumentID == "" || createdDoc.SpaceID != projSpaceID || createdDoc.URL != "/spaces/"+projSpaceID+"/doc/"+createdDoc.DocumentID {
 		t.Fatalf("unexpected created project doc: %+v", createdDoc)
 	}
 
-	// 3. Unscoped space_search on the bound Turn automatically searches the Project workspace Space,
+	// 3. Unscoped spaces_search on the bound Turn automatically searches the Project workspace Space,
 	//    while an unbound Turn does NOT return the Project workspace document.
 	searchArgs, _ := json.Marshal(map[string]any{"query": "canary rollout eu-central"})
 	boundSearch := h.ExecuteRestateTool(ctx, aliceBoundActor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(searchArgs),
 	})
 	if boundSearch.IsError {
-		t.Fatalf("bound space_search failed: %s", boundSearch.Content)
+		t.Fatalf("bound spaces_search failed: %s", boundSearch.Content)
 	}
 	if !strings.Contains(boundSearch.Content, createdDoc.DocumentID) {
-		t.Fatalf("expected bound unscoped space_search to find project doc %s, got: %s", createdDoc.DocumentID, boundSearch.Content)
+		t.Fatalf("expected bound unscoped spaces_search to find project doc %s, got: %s", createdDoc.DocumentID, boundSearch.Content)
 	}
 
 	unboundSearch := h.ExecuteRestateTool(ctx, aliceUnboundActor, agentloop.ToolCall{
-		Name:      "space_search",
+		Name:      "spaces_search",
 		Arguments: string(searchArgs),
 	})
 	if unboundSearch.IsError {
-		t.Fatalf("unbound space_search failed: %s", unboundSearch.Content)
+		t.Fatalf("unbound spaces_search failed: %s", unboundSearch.Content)
 	}
 	if strings.Contains(unboundSearch.Content, createdDoc.DocumentID) {
-		t.Fatalf("unbound unscoped space_search must not leak project workspace doc %s: %s", createdDoc.DocumentID, unboundSearch.Content)
+		t.Fatalf("unbound unscoped spaces_search must not leak project workspace doc %s: %s", createdDoc.DocumentID, unboundSearch.Content)
 	}
 
-	// 4. Prompt section clearly highlights the current Project workspace Space and its writability.
+	// 4. Prompt section clearly highlights the current Project workspace Space, browsing guidance, and writability.
 	prompt := h.BuildSpacesPromptSection(ctx, aliceBoundActor, nil, nil)
 	for _, want := range []string{
 		"Current Project workspace Space:",
@@ -1076,10 +1096,234 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		projSpaceID,
 		"[project workspace]",
 		"(agent-writable)",
+		"space_list_documents",
+		"/data/workspace",
 		"space_create_document",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("bound prompt missing %q:\n%s", want, prompt)
 		}
+	}
+}
+
+func TestSpaceMCPTools_ListDocumentsAndCreateWithPath(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	for _, u := range []struct {
+		id, email, role string
+	}{
+		{aliceID, "alice@example.com", "admin"},
+		{bobID, "bob@example.com", "member"},
+	} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, $3, '', $4)`,
+			u.id, orgID, u.email, u.role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.email, err)
+		}
+	}
+
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	sp, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Product Specs", "Specs and architecture", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	trueVal := true
+	if _, err := spaceSvc.UpdateSpace(ctx, aliceViewer, sp.ID, spaces.UpdateSpaceInput{
+		AgentWritable: &trueVal,
+	}); err != nil {
+		t.Fatalf("enable agent_writable: %v", err)
+	}
+
+	rootDoc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:    "Overview",
+		Filename: "overview.md",
+		Content:  "# Overview\n\nTop-level index.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument root: %v", err)
+	}
+
+	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	aliceActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+	bobActor := &mcptools.ActorIdentity{OrgID: orgID, UserID: bobID, Email: "bob@example.com", Role: "member"}
+
+	// 1. space_create_document with nested path automatically creates folders ("specs/v2").
+	createNestedArgs, _ := json.Marshal(map[string]any{
+		"space_id": sp.ID,
+		"path":     "/specs/v2/",
+		"title":    "API Contract",
+		"filename": "api-contract.md",
+		"content":  "# API Contract\n\nEndpoints for v2.",
+	})
+	createRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_create_document",
+		Arguments: string(createNestedArgs),
+	})
+	if createRes.IsError {
+		t.Fatalf("space_create_document with path failed: %s", createRes.Content)
+	}
+	var createdNested struct {
+		DocumentID string  `json:"document_id"`
+		SpaceID    string  `json:"space_id"`
+		FolderID   *string `json:"folder_id"`
+		URL        string  `json:"url"`
+	}
+	if err := json.Unmarshal([]byte(createRes.Content), &createdNested); err != nil {
+		t.Fatalf("decode nested create: %v", err)
+	}
+	if createdNested.DocumentID == "" || createdNested.FolderID == nil || *createdNested.FolderID == "" {
+		t.Fatalf("expected created nested doc to have folder_id, got %+v", createdNested)
+	}
+	if createdNested.URL != "/spaces/"+sp.ID+"/doc/"+createdNested.DocumentID {
+		t.Fatalf("unexpected url: %s", createdNested.URL)
+	}
+
+	// Create a second doc in "specs" so we have folders + documents at multiple levels.
+	createSpecsArgs, _ := json.Marshal(map[string]any{
+		"space_id": sp.ID,
+		"path":     "specs",
+		"title":    "Specs Index",
+		"filename": "index.md",
+		"content":  "# Specs Index\n\nAll specs.",
+	})
+	createSpecsRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_create_document",
+		Arguments: string(createSpecsArgs),
+	})
+	if createSpecsRes.IsError {
+		t.Fatalf("space_create_document in specs failed: %s", createSpecsRes.Content)
+	}
+
+	type listDocumentsResp struct {
+		SpaceID        string `json:"space_id"`
+		SpaceName      string `json:"space_name"`
+		Path           string `json:"path"`
+		TotalDocuments *int   `json:"total_documents"`
+		Folders        []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"folders"`
+		Documents []struct {
+			ID         string  `json:"id"`
+			Title      string  `json:"title"`
+			Filename   string  `json:"filename"`
+			FolderID   *string `json:"folder_id"`
+			Path       string  `json:"path"`
+			URL        string  `json:"url"`
+			IsMarkdown bool    `json:"is_markdown"`
+			Status     string  `json:"status"`
+			ChunkCount int     `json:"chunk_count"`
+			PageCount  int     `json:"page_count"`
+			UpdatedAt  string  `json:"updated_at"`
+		} `json:"documents"`
+	}
+
+	// 2. Root listing (path="" and path="/") returns direct child folders, root docs, and total_documents=3.
+	for _, rootPath := range []string{"", "/"} {
+		args, _ := json.Marshal(map[string]any{"space_id": sp.ID, "path": rootPath})
+		res := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+			Name:      "space_list_documents",
+			Arguments: string(args),
+		})
+		if res.IsError {
+			t.Fatalf("space_list_documents(%q) error: %s", rootPath, res.Content)
+		}
+		var out listDocumentsResp
+		if err := json.Unmarshal([]byte(res.Content), &out); err != nil {
+			t.Fatalf("decode root listing: %v", err)
+		}
+		if out.Path != "" || out.TotalDocuments == nil || *out.TotalDocuments != 3 {
+			t.Fatalf("expected root path=\"\" and total_documents=3, got path=%q total=%v", out.Path, out.TotalDocuments)
+		}
+		if len(out.Folders) != 1 || out.Folders[0].Name != "specs" || out.Folders[0].Path != "specs" {
+			t.Fatalf("expected 1 root folder 'specs', got %+v", out.Folders)
+		}
+		if len(out.Documents) != 1 || out.Documents[0].ID != rootDoc.ID || out.Documents[0].Path != "overview.md" ||
+			out.Documents[0].URL != "/spaces/"+sp.ID+"/doc/"+rootDoc.ID || !out.Documents[0].IsMarkdown {
+			t.Fatalf("unexpected root documents: %+v", out.Documents)
+		}
+	}
+
+	// 3. Nested folder listing with case-insensitive path ("SPECS/V2") resolves cleanly.
+	nestedArgs, _ := json.Marshal(map[string]any{"space_id": sp.ID, "path": "SPECS/V2"})
+	nestedRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_list_documents",
+		Arguments: string(nestedArgs),
+	})
+	if nestedRes.IsError {
+		t.Fatalf("space_list_documents(SPECS/V2) error: %s", nestedRes.Content)
+	}
+	var nestedOut listDocumentsResp
+	if err := json.Unmarshal([]byte(nestedRes.Content), &nestedOut); err != nil {
+		t.Fatalf("decode nested listing: %v", err)
+	}
+	if nestedOut.Path != "specs/v2" || nestedOut.TotalDocuments != nil {
+		t.Fatalf("expected canonical path 'specs/v2' and omitted total_documents, got path=%q total=%v", nestedOut.Path, nestedOut.TotalDocuments)
+	}
+	if len(nestedOut.Folders) != 0 {
+		t.Fatalf("expected 0 child folders inside specs/v2, got %+v", nestedOut.Folders)
+	}
+	if len(nestedOut.Documents) != 1 || nestedOut.Documents[0].ID != createdNested.DocumentID ||
+		nestedOut.Documents[0].Path != "specs/v2/api-contract.md" ||
+		nestedOut.Documents[0].URL != "/spaces/"+sp.ID+"/doc/"+createdNested.DocumentID {
+		t.Fatalf("unexpected nested documents: %+v", nestedOut.Documents)
+	}
+
+	// 4. Intermediate folder listing ("specs") returns both child folder ("specs/v2") and document ("specs/index.md").
+	midArgs, _ := json.Marshal(map[string]any{"space_id": sp.ID, "path": "/specs/"})
+	midRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_list_documents",
+		Arguments: string(midArgs),
+	})
+	if midRes.IsError {
+		t.Fatalf("space_list_documents(/specs/) error: %s", midRes.Content)
+	}
+	var midOut listDocumentsResp
+	if err := json.Unmarshal([]byte(midRes.Content), &midOut); err != nil {
+		t.Fatalf("decode mid listing: %v", err)
+	}
+	if len(midOut.Folders) != 1 || midOut.Folders[0].Path != "specs/v2" ||
+		len(midOut.Documents) != 1 || midOut.Documents[0].Path != "specs/index.md" {
+		t.Fatalf("unexpected mid folder listing: %+v", midOut)
+	}
+
+	// 5. Invalid path returns a helpful error naming the missing path and listing available folder paths.
+	badArgs, _ := json.Marshal(map[string]any{"space_id": sp.ID, "path": "specs/nonexistent"})
+	badRes := h.ExecuteRestateTool(ctx, aliceActor, agentloop.ToolCall{
+		Name:      "space_list_documents",
+		Arguments: string(badArgs),
+	})
+	if !badRes.IsError {
+		t.Fatalf("expected error for missing path, got %+v", badRes)
+	}
+	for _, want := range []string{"specs/nonexistent", "specs", "specs/v2"} {
+		if !strings.Contains(badRes.Content, want) {
+			t.Fatalf("expected missing-path error to mention %q, got %q", want, badRes.Content)
+		}
+	}
+
+	// 6. Access control: Bob cannot browse Alice's private space.
+	bobArgs, _ := json.Marshal(map[string]any{"space_id": sp.ID})
+	bobRes := h.ExecuteRestateTool(ctx, bobActor, agentloop.ToolCall{
+		Name:      "space_list_documents",
+		Arguments: string(bobArgs),
+	})
+	if !bobRes.IsError {
+		t.Fatalf("expected bob access to alice's private space to fail, got %+v", bobRes)
 	}
 }

@@ -1,5 +1,5 @@
 // Compact document preview mounted inside Thread's right-hand PreviewPane
-// when a member clicks an inline `guild-doc://` citation link.
+// when a member clicks an inline Space document citation link.
 
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Download, ExternalLink, FileCode2, FileText, Loader2 } from "lucide-react";

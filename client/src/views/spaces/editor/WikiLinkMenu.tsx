@@ -1,6 +1,6 @@
 // `[[` Wiki-link autocomplete menu for linking to documents within the same Space.
-// Inserts standard Markdown links `[Title](guild-doc://<docId>)` that render as
-// interactive inline links inside the editor and reader.
+// Inserts standard Markdown links `[Title](/spaces/<spaceId>/doc/<docId>)` that
+// render as interactive inline links inside the editor and reader.
 
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
@@ -42,6 +42,7 @@ export function findWikiLinkTrigger(editor: Editor): WikiLinkTriggerMatch | null
 
 export interface WikiLinkMenuProps {
   editor: Editor;
+  spaceId: string;
   trigger: WikiLinkTriggerMatch | null;
   docs: WikiDocItem[];
   currentDocId?: string;
@@ -52,7 +53,15 @@ export interface WikiLinkMenuProps {
 const MENU_WIDTH = 300;
 const MENU_MAX_HEIGHT = 280;
 
-export function WikiLinkMenu({ editor, trigger, docs, currentDocId, onClose, keyHandlerRef }: WikiLinkMenuProps) {
+export function WikiLinkMenu({
+  editor,
+  spaceId,
+  trigger,
+  docs,
+  currentDocId,
+  onClose,
+  keyHandlerRef,
+}: WikiLinkMenuProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -118,7 +127,7 @@ export function WikiLinkMenu({ editor, trigger, docs, currentDocId, onClose, key
           {
             type: "text",
             text: label,
-            marks: [{ type: "link", attrs: { href: `guild-doc://${doc.id}` } }],
+            marks: [{ type: "link", attrs: { href: `/spaces/${spaceId}/doc/${doc.id}` } }],
           },
           {
             type: "text",
@@ -128,7 +137,7 @@ export function WikiLinkMenu({ editor, trigger, docs, currentDocId, onClose, key
         .run();
       onClose();
     },
-    [editor, onClose, trigger],
+    [editor, onClose, spaceId, trigger],
   );
 
   useEffect(() => {

@@ -392,8 +392,8 @@ workspaces (`/project/<id>/workspace/...`).
 
 - A Space holds folders, immutable versioned files in S3, collaborative
   Markdown pages with per-author unpublished drafts in PostgreSQL and named
-  checkpoints, inline `guild-asset://` images, and `guild-doc://` wiki-links
-  with automatic backlinks.
+  checkpoints, inline `guild-asset://` images, and regular
+  `/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks.
 - Standalone Spaces (`kind = 'standalone'`) follow Org `space_creation_policy`
   (`admins` default, configurable to `members`), share via Access lists
   (`org` read, `team`/`user` read or edit), and default to `auto_search = true`
@@ -403,9 +403,9 @@ workspaces (`/project/<id>/workspace/...`).
   include `project.space_id`, and default to `agent_writable = true`.
 - Documents ingest durably through Restate (PDFium/Docling + OCR + contextual
   parent-child chunking) and index in PostgreSQL (`pgvector` + FTS +
-  `pg_trgm`) with optional reranking; agents use `space_list`, `space_search`,
-  `space_read_document`, and double-gated `space_create_document` /
-  `space_update_document`.
+  `pg_trgm`) with optional reranking; agents use `spaces_list`,
+  `spaces_search`, `space_list_documents`, `space_read_document`, and
+  double-gated `space_create_document` / `space_update_document`.
 
 ## Non-goals
 

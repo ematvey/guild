@@ -210,7 +210,7 @@ type SpaceAsset struct {
 	CreatedAt   string  `json:"created_at"`
 }
 
-// DocumentBacklink represents an inbound guild-doc:// link from another document in the same Space.
+// DocumentBacklink represents an inbound document link from another document in the same Space.
 type DocumentBacklink struct {
 	ID        string  `json:"id"`
 	Title     string  `json:"title"`

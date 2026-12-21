@@ -133,10 +133,11 @@ conversation history guidance when history tools are enabled, and the bound
 Project’s `AGENTS.md` (when attached to a paired Machine) to the system prompt.
 When a Thread is bound to a Project, its Turns automatically include the
 Project's owned Space (`projects.space_id`, `kind = 'project'`) in Space
-search and tools (`space_list`, `space_search`, `space_read_document`,
-`space_create_document`, `space_update_document`) alongside permitted
-standalone Spaces with `auto_search = true`, enabling agents to read, draft,
-and update Project documents even when no paired Machine is attached.
+search and tools (`spaces_list`, `spaces_search`, `space_list_documents`,
+`space_read_document`, `space_create_document`, `space_update_document`)
+alongside permitted standalone Spaces with `auto_search = true`, enabling agents
+to read, draft, and update Project documents even when no paired Machine is
+attached.
 Past-conversation recall is
 pull-only through PostgreSQL-backed `guild-tools` (`recent_threads`,
 `thread_search` over indexed multilingual full-text search on

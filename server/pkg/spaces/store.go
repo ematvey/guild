@@ -1459,8 +1459,8 @@ func (s *Store) ListSpaceAssetKeys(ctx context.Context, orgID, spaceID string) (
 
 // --- Wiki-Links & Backlinks ---
 
-// ReplaceDocumentLinks atomically replaces outbound guild-doc:// links from sourceDocID,
-// keeping only target documents that exist in the same organization and library.
+// ReplaceDocumentLinks atomically replaces outbound document links from sourceDocID,
+// keeping only target documents that exist in the same organization and space.
 func (s *Store) ReplaceDocumentLinks(ctx context.Context, orgID, spaceID, sourceDocID string, targetDocIDs []string) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
@@ -1495,7 +1495,7 @@ func (s *Store) ReplaceDocumentLinks(ctx context.Context, orgID, spaceID, source
 	})
 }
 
-// ListBacklinks returns all documents in the same Library that link to targetDocID via guild-doc://.
+// ListBacklinks returns all documents in the same Space that link to targetDocID.
 func (s *Store) ListBacklinks(ctx context.Context, orgID, spaceID, targetDocID string) ([]DocumentBacklink, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT d.id::text, d.title, d.filename, d.folder_id::text,

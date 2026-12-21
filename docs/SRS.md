@@ -406,7 +406,8 @@ and the package handlers:
 - Personal MCP: `/api/v1/mcp/{servers*,probe,oauth/start,oauth/callback,oauth/complete}`.
 - Spaces and Access: `/api/v1/spaces*` (standalone Spaces, folders, versioned
   documents, per-author drafts, named checkpoints, `guild-asset://` assets,
-  `guild-doc://` links/backlinks, hybrid search, chunk inspection, re-index),
+  `/spaces/<space_id>/doc/<document_id>` links/backlinks, hybrid search, chunk
+  inspection, re-index),
   `/api/v1/access/space/{id}` (Space Access list), and Control Center
   `space_creation_policy`, embedding/rerank/OCR settings, and quotas.
 - Machines and Projects: `/api/v1/machines*`, `/api/v1/projects*` (including
@@ -648,12 +649,12 @@ Space storage, authoring, ingestion, and hybrid RAG engine:
   by default.
 - Collaborative Markdown pages autosave per-author unpublished drafts in
   PostgreSQL until published, support named checkpoints, inline
-  `guild-asset://` images, and `guild-doc://` wiki-links with automatic
-  backlinks.
+  `guild-asset://` images, and regular `/spaces/<space_id>/doc/<document_id>`
+  wiki-links with automatic backlinks.
 - Durable Restate ingestion runs PDFium/Docling + OCR and contextual
   parent-child chunking, indexes PostgreSQL (`pgvector` + FTS + `pg_trgm`) via
   Gateway `/v1/embeddings`, and supports optional second-stage reranking.
 - Agents access permitted Spaces through `/api/v1/internal/guild-tools` via
-  `space_list`, `space_search`, `space_read_document`, and double-gated
-  `space_create_document` and `space_update_document` (`agent_writable = true`
-  and Member `edit` access).
+  `spaces_list`, `spaces_search`, `space_list_documents`,
+  `space_read_document`, and double-gated `space_create_document` and
+  `space_update_document` (`agent_writable = true` and Member `edit` access).

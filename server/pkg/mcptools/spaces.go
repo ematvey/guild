@@ -3,6 +3,7 @@ package mcptools
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -19,8 +20,9 @@ type SpaceRefPrompt struct {
 }
 
 func isSpaceTool(name string) bool {
-	return name == "space_list" ||
-		name == "space_search" ||
+	return name == "spaces_list" ||
+		name == "spaces_search" ||
+		name == "space_list_documents" ||
 		name == "space_read_document" ||
 		name == "space_create_document" ||
 		name == "space_update_document"
@@ -38,7 +40,7 @@ func spaceViewer(a *ActorIdentity) spaces.Viewer {
 func spaceToolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
-			Name:        "space_list",
+			Name:        "spaces_list",
 			Description: "List Spaces accessible to the active Member — including standalone Spaces and, when the Turn is bound to a Project, that Project's workspace Space (kind='project') — with id, name, description, kind, auto_search, agent_writable, document_count, and indexing_count.",
 			InputSchema: map[string]any{
 				"type":       "object",
@@ -46,8 +48,8 @@ func spaceToolDefinitions() []toolDefinition {
 			},
 		},
 		{
-			Name:        "space_search",
-			Description: "Search documents across accessible Spaces and the active Project workspace using hybrid full-text, semantic vector, and reranked retrieval. Returns ranked excerpts with deduplicated parent-section context, document metadata, page numbers, and guild-doc:// citation links.",
+			Name:        "spaces_search",
+			Description: "Search documents across accessible Spaces and the active Project workspace using hybrid full-text, semantic vector, and reranked retrieval. Returns ranked excerpts with deduplicated parent-section context, document metadata, page numbers, and /spaces/<space_id>/doc/<document_id> citation links.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"query"},
@@ -69,6 +71,24 @@ func spaceToolDefinitions() []toolDefinition {
 					"limit": map[string]any{
 						"type":        "integer",
 						"description": "Maximum hits to return (1-20, default 8).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "space_list_documents",
+			Description: "Browse folders and documents inside a Space or Project workspace, optionally at a specific folder path.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"space_id"},
+				"properties": map[string]any{
+					"space_id": map[string]any{
+						"type":        "string",
+						"description": "Space UUID (standalone Space or Project workspace).",
+					},
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Optional folder path within the Space, e.g. '' or '/' for root, 'app' or 'app/app2' for a subfolder.",
 					},
 				},
 			},
@@ -125,6 +145,10 @@ func spaceToolDefinitions() []toolDefinition {
 					"folder_id": map[string]any{
 						"type":        "string",
 						"description": "Optional target folder UUID inside the Space.",
+					},
+					"path": map[string]any{
+						"type":        "string",
+						"description": "Optional folder path inside the Space (e.g. 'specs/v2'); created automatically when folder_id is omitted.",
 					},
 					"note": map[string]any{
 						"type":        "string",
@@ -218,6 +242,199 @@ func (h *Handler) callSpaceList(ctx context.Context, actor *ActorIdentity) map[s
 	return toolJSON(map[string]any{"spaces": items})
 }
 
+type spaceListFolderOut struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+type spaceListDocumentOut struct {
+	ID         string  `json:"id"`
+	Title      string  `json:"title"`
+	Filename   string  `json:"filename"`
+	FolderID   *string `json:"folder_id"`
+	Path       string  `json:"path"`
+	URL        string  `json:"url"`
+	IsMarkdown bool    `json:"is_markdown"`
+	Status     string  `json:"status"`
+	ChunkCount int     `json:"chunk_count"`
+	PageCount  int     `json:"page_count"`
+	UpdatedAt  string  `json:"updated_at"`
+}
+
+func parseSpaceFolderPath(raw string) ([]string, string, error) {
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	norm = strings.Trim(norm, "/")
+	if norm == "" {
+		return nil, "", nil
+	}
+	parts := strings.Split(norm, "/")
+	segs := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "." {
+			continue
+		}
+		if p == ".." {
+			return nil, "", fmt.Errorf("path must not contain '..'")
+		}
+		if len([]rune(p)) > spaces.MaxFolderName {
+			return nil, "", fmt.Errorf("folder name in path is too long")
+		}
+		segs = append(segs, p)
+	}
+	return segs, strings.Join(segs, "/"), nil
+}
+
+func (h *Handler) callSpaceListDocuments(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	spaceID := strings.TrimSpace(strArg(args, "space_id"))
+	if spaceID == "" {
+		return toolError("space_id is required")
+	}
+	_, reqPath, err := parseSpaceFolderPath(strArg(args, "path"))
+	if err != nil {
+		return toolError("path: " + err.Error())
+	}
+
+	detail, err := h.deps.Spaces.GetDetail(ctx, spaceViewer(actor), spaceID)
+	if err != nil {
+		return toolError(err.Error())
+	}
+
+	folderByID := make(map[string]spaces.SpaceFolder, len(detail.Folders))
+	for _, f := range detail.Folders {
+		folderByID[f.ID] = f
+	}
+	folderPathByID := make(map[string]string, len(detail.Folders))
+	var resolveFolderPath func(id string, visiting map[string]bool) string
+	resolveFolderPath = func(id string, visiting map[string]bool) string {
+		if p, ok := folderPathByID[id]; ok {
+			return p
+		}
+		f, ok := folderByID[id]
+		if !ok {
+			return ""
+		}
+		name := strings.TrimSpace(f.Name)
+		if f.ParentID == nil || strings.TrimSpace(*f.ParentID) == "" || visiting[id] {
+			folderPathByID[id] = name
+			return name
+		}
+		parentID := strings.TrimSpace(*f.ParentID)
+		visiting[id] = true
+		parentPath := resolveFolderPath(parentID, visiting)
+		delete(visiting, id)
+		if parentPath == "" {
+			folderPathByID[id] = name
+		} else {
+			folderPathByID[id] = parentPath + "/" + name
+		}
+		return folderPathByID[id]
+	}
+	for _, f := range detail.Folders {
+		resolveFolderPath(f.ID, make(map[string]bool))
+	}
+
+	targetFolderID := ""
+	resolvedPath := ""
+	if reqPath != "" {
+		var foldMatchID, foldMatchPath string
+		for _, f := range detail.Folders {
+			p := folderPathByID[f.ID]
+			if p == reqPath {
+				targetFolderID = f.ID
+				resolvedPath = p
+				break
+			}
+			if foldMatchID == "" && strings.EqualFold(p, reqPath) {
+				foldMatchID = f.ID
+				foldMatchPath = p
+			}
+		}
+		if targetFolderID == "" && foldMatchID != "" {
+			targetFolderID = foldMatchID
+			resolvedPath = foldMatchPath
+		}
+		if targetFolderID == "" {
+			available := make([]string, 0, len(folderPathByID))
+			for _, p := range folderPathByID {
+				if p != "" {
+					available = append(available, p)
+				}
+			}
+			sort.Strings(available)
+			if len(available) == 0 {
+				return toolError(fmt.Sprintf("folder path %q not found in space %q; this space has no folders (use path=\"\" for root)", reqPath, detail.Space.Name))
+			}
+			return toolError(fmt.Sprintf("folder path %q not found in space %q; available folder paths: %s", reqPath, detail.Space.Name, strings.Join(available, ", ")))
+		}
+	}
+
+	foldersOut := make([]spaceListFolderOut, 0)
+	for _, f := range detail.Folders {
+		parentID := ""
+		if f.ParentID != nil {
+			parentID = strings.TrimSpace(*f.ParentID)
+		}
+		if parentID != targetFolderID {
+			continue
+		}
+		foldersOut = append(foldersOut, spaceListFolderOut{
+			ID:   f.ID,
+			Name: f.Name,
+			Path: folderPathByID[f.ID],
+		})
+	}
+
+	docsOut := make([]spaceListDocumentOut, 0)
+	for _, doc := range detail.Documents {
+		docFolderID := ""
+		if doc.FolderID != nil {
+			docFolderID = strings.TrimSpace(*doc.FolderID)
+		}
+		if docFolderID != targetFolderID {
+			continue
+		}
+		docName := strings.TrimSpace(doc.Filename)
+		if docName == "" {
+			docName = doc.Title
+		}
+		docPath := docName
+		if resolvedPath != "" {
+			docPath = resolvedPath + "/" + docName
+		}
+		docsOut = append(docsOut, spaceListDocumentOut{
+			ID:         doc.ID,
+			Title:      doc.Title,
+			Filename:   doc.Filename,
+			FolderID:   doc.FolderID,
+			Path:       docPath,
+			URL:        spaceDocumentURL(detail.Space.ID, doc.ID),
+			IsMarkdown: doc.IsMarkdown,
+			Status:     string(doc.Status),
+			ChunkCount: doc.ChunkCount,
+			PageCount:  doc.PageCount,
+			UpdatedAt:  doc.UpdatedAt,
+		})
+	}
+
+	out := map[string]any{
+		"space_id":   detail.Space.ID,
+		"space_name": detail.Space.Name,
+		"kind":       detail.Space.Kind,
+		"path":       resolvedPath,
+		"folders":    foldersOut,
+		"documents":  docsOut,
+	}
+	if targetFolderID == "" {
+		out["total_documents"] = len(detail.Documents)
+	}
+	return toolJSON(out)
+}
+
 const maxSearchParentContentChars = 4000
 
 type spaceSearchHitOut struct {
@@ -226,6 +443,7 @@ type spaceSearchHitOut struct {
 	SpaceName        string             `json:"space_name"`
 	Title            string             `json:"title"`
 	Filename         string             `json:"filename"`
+	URL              string             `json:"url"`
 	HeadingPath      string             `json:"heading_path"`
 	PageNumber       *int               `json:"page_number"`
 	ChunkIndex       int                `json:"chunk_index"`
@@ -331,6 +549,7 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 			SpaceName:        hit.SpaceName,
 			Title:            hit.Title,
 			Filename:         hit.Filename,
+			URL:              spaceDocumentURL(hit.SpaceID, hit.DocumentID),
 			HeadingPath:      hit.HeadingPath,
 			PageNumber:       hit.PageNumber,
 			ChunkIndex:       hit.ChunkIndex,
@@ -340,7 +559,7 @@ func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, arg
 			Score:            hit.Score,
 			RerankScore:      hit.RerankScore,
 			MatchMode:        hit.MatchMode,
-			CitationMarkdown: formatDocumentCitation(hit.Title, hit.DocumentID, hit.ChunkIndex, hit.PageNumber),
+			CitationMarkdown: formatDocumentCitation(hit.Title, hit.SpaceID, hit.DocumentID, hit.ChunkIndex, hit.PageNumber),
 		}
 		if len(hit.BBoxes) > 0 {
 			out.BBoxes = hit.BBoxes
@@ -400,6 +619,7 @@ func (h *Handler) callSpaceReadDocument(ctx context.Context, actor *ActorIdentit
 		"space_name":        res.SpaceName,
 		"title":             res.Title,
 		"filename":          res.Filename,
+		"url":               spaceDocumentURL(res.SpaceID, res.DocumentID),
 		"version_num":       res.VersionNum,
 		"total_chunks":      res.ChunkCount,
 		"chunk_count":       res.ChunkCount,
@@ -408,7 +628,7 @@ func (h *Handler) callSpaceReadDocument(ctx context.Context, actor *ActorIdentit
 		"end_chunk":         res.EndChunk,
 		"content":           res.Content,
 		"truncated":         res.Truncated,
-		"citation_markdown": formatDocumentCitation(res.Title, res.DocumentID, res.StartChunk, nil),
+		"citation_markdown": formatDocumentCitation(res.Title, res.SpaceID, res.DocumentID, res.StartChunk, nil),
 	})
 }
 
@@ -459,6 +679,18 @@ func (h *Handler) callSpaceCreateDocument(ctx context.Context, actor *ActorIdent
 	var folderID *string
 	if rawFolder := strings.TrimSpace(strArg(args, "folder_id")); rawFolder != "" {
 		folderID = &rawFolder
+	} else if rawPath := strings.TrimSpace(strArg(args, "path")); rawPath != "" {
+		segs, _, err := parseSpaceFolderPath(rawPath)
+		if err != nil {
+			return toolError("path: " + err.Error())
+		}
+		if len(segs) > 0 {
+			ensuredID, err := h.deps.Spaces.EnsureFolderPath(ctx, viewer.OrgID, spaceID, viewer.UserID, nil, segs)
+			if err != nil {
+				return toolError(err.Error())
+			}
+			folderID = ensuredID
+		}
 	}
 
 	doc, err := h.deps.Spaces.CreateMarkdownDocument(ctx, viewer, spaceID, spaces.CreateMarkdownInput{
@@ -475,11 +707,13 @@ func (h *Handler) callSpaceCreateDocument(ctx context.Context, actor *ActorIdent
 		"document_id":       doc.ID,
 		"space_id":          doc.SpaceID,
 		"space_name":        sp.Name,
+		"folder_id":         doc.FolderID,
 		"title":             doc.Title,
 		"filename":          doc.Filename,
+		"url":               spaceDocumentURL(doc.SpaceID, doc.ID),
 		"version_num":       doc.CurrentVersionNum,
 		"status":            doc.Status,
-		"citation_markdown": formatDocumentCitation(doc.Title, doc.ID, 0, nil),
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.SpaceID, doc.ID, 0, nil),
 	})
 }
 
@@ -544,18 +778,23 @@ func (h *Handler) callSpaceUpdateDocument(ctx context.Context, actor *ActorIdent
 		"space_name":        sp.Name,
 		"title":             doc.Title,
 		"filename":          doc.Filename,
+		"url":               spaceDocumentURL(doc.SpaceID, doc.ID),
 		"version_num":       doc.CurrentVersionNum,
 		"status":            doc.Status,
-		"citation_markdown": formatDocumentCitation(doc.Title, doc.ID, 0, nil),
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.SpaceID, doc.ID, 0, nil),
 	})
 }
 
-func formatDocumentCitation(title, docID string, chunkIndex int, pageNumber *int) string {
+func spaceDocumentURL(spaceID, docID string) string {
+	return fmt.Sprintf("/spaces/%s/doc/%s", spaceID, docID)
+}
+
+func formatDocumentCitation(title, spaceID, docID string, chunkIndex int, pageNumber *int) string {
 	label := strings.TrimSpace(strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(title))
 	if label == "" {
 		label = "Document"
 	}
-	uri := fmt.Sprintf("guild-doc://%s?chunk=%d", docID, chunkIndex)
+	uri := fmt.Sprintf("/spaces/%s/doc/%s?chunk=%d", spaceID, docID, chunkIndex)
 	if pageNumber != nil && *pageNumber > 0 {
 		uri = fmt.Sprintf("%s&page=%d", uri, *pageNumber)
 	}
@@ -645,7 +884,8 @@ func (h *Handler) BuildSpacesPromptSection(
 
 	var b strings.Builder
 	b.WriteString("## Spaces & Project Workspace (RAG)\n")
-	b.WriteString("You can browse, search, read, and (where agent-writable) author Markdown documents across Spaces and Project workspaces using `space_list`, `space_search`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
+	b.WriteString("You can browse, search, read, and (where agent-writable) author Markdown documents across Spaces and Project workspaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
+	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space or Project workspace instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
 
 	if projSpace != nil {
 		name := sanitizePromptLine(projSpace.Name, 80)
@@ -658,7 +898,7 @@ func (h *Handler) BuildSpacesPromptSection(
 			writableTag = "(agent-writable)"
 		}
 		b.WriteString("\nCurrent Project workspace Space:\n")
-		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [project workspace] %s — automatically included in unscoped `space_search`", name, projSpace.ID, projSpace.DocumentCount, docWord, writableTag)
+		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [project workspace] %s — this Project's documents live in this Space; use `space_list_documents(space_id: \"%s\")` to browse them (not shell `ls` on `/data/workspace`), and unscoped `spaces_search` automatically includes this Space", name, projSpace.ID, projSpace.DocumentCount, docWord, writableTag, projSpace.ID)
 		if projSpace.AgentWritable && projSpace.CanEdit {
 			b.WriteString("; you may create or update Markdown documents here with `space_create_document` / `space_update_document`")
 		}
@@ -697,7 +937,7 @@ func (h *Handler) BuildSpacesPromptSection(
 			}
 		}
 		if len(standaloneSpaces) > maxListed {
-			fmt.Fprintf(&b, "- … and %d more (call `space_list` to view all)\n", len(standaloneSpaces)-maxListed)
+			fmt.Fprintf(&b, "- … and %d more (call `spaces_list` to view all)\n", len(standaloneSpaces)-maxListed)
 		}
 	}
 
@@ -719,21 +959,21 @@ func (h *Handler) BuildSpacesPromptSection(
 					label = sanitizePromptLine(sp.Name, 80)
 				}
 				if label != "" {
-					fmt.Fprintf(&b, "- Space: %s (`%s`) — scope `space_search` with `space_ids: [\"%s\"]`\n", label, id, id)
+					fmt.Fprintf(&b, "- Space: %s (`%s`) — scope `spaces_search` with `space_ids: [\"%s\"]` or browse with `space_list_documents`\n", label, id, id)
 				} else {
-					fmt.Fprintf(&b, "- Space: `%s` — scope `space_search` with `space_ids: [\"%s\"]`\n", id, id)
+					fmt.Fprintf(&b, "- Space: `%s` — scope `spaces_search` with `space_ids: [\"%s\"]` or browse with `space_list_documents`\n", id, id)
 				}
 			} else {
 				if label != "" {
-					fmt.Fprintf(&b, "- Document: %s (`%s`) — scope `space_search` with `document_ids: [\"%s\"]` or read with `space_read_document`\n", label, id, id)
+					fmt.Fprintf(&b, "- Document: %s (`%s`) — scope `spaces_search` with `document_ids: [\"%s\"]` or read with `space_read_document`\n", label, id, id)
 				} else {
-					fmt.Fprintf(&b, "- Document: `%s` — scope `space_search` with `document_ids: [\"%s\"]` or read with `space_read_document`\n", id, id)
+					fmt.Fprintf(&b, "- Document: `%s` — scope `spaces_search` with `document_ids: [\"%s\"]` or read with `space_read_document`\n", id, id)
 				}
 			}
 		}
 	}
 
-	b.WriteString("\nCitation rule:\nWhen using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](guild-doc://<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).")
+	b.WriteString("\nCitation rule:\nWhen using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).")
 	return b.String()
 }
 
