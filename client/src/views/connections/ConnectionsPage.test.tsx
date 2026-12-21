@@ -87,6 +87,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     expect(await screen.findByText("Corp Jira")).toBeTruthy();
     expect(screen.getByText("Shared by your organization")).toBeTruthy();
     expect(screen.queryByText("Required for your teams")).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Custom integrations")).toBeNull());
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Token" })).toBeNull();
     expect(screen.queryByText(/required team/i)).toBeNull();
@@ -154,6 +155,51 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     await waitFor(() => expect(screen.queryByText("my-linear")).toBeNull());
   });
 
+  it("shows custom integrations above organization integrations only when custom servers exist", async () => {
+    const server = {
+      id: SERVER_ID,
+      name: "my-linear",
+      url: "https://mcp.linear.app/mcp",
+      enabled: true,
+      oauth: false,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      headers: [],
+    };
+    const orgShared = {
+      integration: "corp-jira",
+      kind: "mcp",
+      label: "Corp Jira",
+      mode: "per_user_oauth",
+      auth_method: "oauth_dcr",
+      allow_member_auth: false,
+      required: false,
+      required_teams: [],
+      status: "not_connected",
+      ceiling: "read",
+      tool_count: 5,
+      oauth_configured: true,
+    } as MemberConnection & { allow_member_auth: boolean };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/v1/connections") {
+        return Response.json({ required_missing_count: 0, connections: [orgShared] });
+      }
+      if (url === "/api/v1/mcp/servers") {
+        return Response.json({ servers: [server] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    render(<ConnectionsPage />);
+
+    expect(await screen.findByText("my-linear")).toBeTruthy();
+    expect(await screen.findByText("Corp Jira")).toBeTruthy();
+    const headings = screen.getAllByRole("heading").map((heading) => heading.textContent);
+    expect(headings.indexOf("Custom integrations")).toBeGreaterThanOrEqual(0);
+    expect(headings.indexOf("Custom integrations")).toBeLessThan(headings.indexOf("Shared by your organization"));
+  });
+
   it("auto-detects OAuth and falls back to token input on 401 when adding a custom integration", async () => {
     const createdBearer = {
       id: "00000000-0000-4000-8000-000000000902",
@@ -217,7 +263,7 @@ describe("ConnectionsPage & OnboardingConnectionsDialog", () => {
     });
 
     render(<ConnectionsPage />);
-    await screen.findByText("Custom integrations");
+    await screen.findByText("No connections yet");
 
     // 1. Auto-detect 401 -> reveals token input automatically without making user choose auth mode upfront
     fireEvent.click(screen.getByRole("button", { name: "Add custom integration" }));
