@@ -25,6 +25,7 @@ import {
 import { apiUrl } from "../../../lib/session";
 import { useAdminProfiles } from "../runtime/profiles-store";
 import type { ProfileRow } from "../runtime/runtime-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const LOGO_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml";
 const LOGO_MAX_BYTES = 2 * 1024 * 1024;
@@ -46,7 +47,7 @@ function DefaultProfileRow({
         <p className="text-sm font-medium text-muted-foreground">{label}</p>
         {profile ? (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-sm font-semibold text-foreground">{profile.label || profile.slug}</span>
+            <FadeText className="text-sm font-semibold text-foreground">{profile.label || profile.slug}</FadeText>
             <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
               {profile.slug}
             </code>

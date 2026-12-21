@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { cn } from "../lib/utils";
+import { FadeText } from "./fade-text";
 
 const INITIALS_PALETTE = [
   "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/20",
@@ -124,8 +125,8 @@ export function UserIdentity({
     return (
       <span className={cn("inline-flex min-w-0 items-center gap-2", className)}>
         <Avatar src={avatarUrl} name={cleanName} email={cleanEmail} className={AVATAR_SIZE_CLASS[size]} />
-        <span className="truncate font-medium text-foreground">{primary}</span>
-        {secondary && <span className="truncate text-sm text-muted-foreground">{secondary}</span>}
+        <FadeText className="font-medium text-foreground">{primary}</FadeText>
+        {secondary && <FadeText className="text-sm text-muted-foreground">{secondary}</FadeText>}
       </span>
     );
   }
@@ -134,8 +135,14 @@ export function UserIdentity({
     <div className={cn("flex min-w-0 items-center gap-2.5", className)}>
       <Avatar src={avatarUrl} name={cleanName} email={cleanEmail} className={AVATAR_SIZE_CLASS[size]} />
       <div className="min-w-0">
-        <p className="truncate font-medium text-foreground leading-tight">{primary}</p>
-        {secondary && <p className="truncate text-sm text-muted-foreground leading-tight mt-0.5">{secondary}</p>}
+        <FadeText as="p" className="font-medium text-foreground leading-tight">
+          {primary}
+        </FadeText>
+        {secondary && (
+          <FadeText as="p" className="text-sm text-muted-foreground leading-tight mt-0.5">
+            {secondary}
+          </FadeText>
+        )}
       </div>
     </div>
   );

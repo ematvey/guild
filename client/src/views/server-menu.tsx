@@ -9,6 +9,7 @@ import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Plus, X } from "lucide-react";
 import { HAS_ENGINE } from "../lib/session";
 import { serverList, serverSignOut, serverSwitch, type ServerList } from "../lib/api/servers";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** The origin's display label: scheme stripped, so two servers of one org
  * stay distinguishable without a wall of protocol. */
@@ -111,7 +112,7 @@ export function ServerMenuItems({
                 {label.slice(0, 1).toUpperCase()}
               </span>
             )}
-            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <FadeText className="min-w-0 flex-1 ">{label}</FadeText>
             {w.has_token ? (
               <span
                 role="button"

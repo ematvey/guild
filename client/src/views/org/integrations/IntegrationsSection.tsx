@@ -65,6 +65,7 @@ import {
   ceilingToSelectValue,
   CEILING_NONE,
 } from "./gateway-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type InstalledTab = "overview" | "connections" | "access" | "tools" | "audit";
 
@@ -177,11 +178,11 @@ function ListRow({
       >
         <BrandMark iconUrl={iconUrl} label={title} />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-foreground">{title}</span>
-          <span className="flex items-center gap-1.5 truncate text-sm text-muted-foreground">
+          <FadeText className="block text-sm font-medium text-foreground">{title}</FadeText>
+          <FadeText className="flex items-center gap-1.5 text-sm text-muted-foreground">
             {dot}
-            <span className="truncate">{line}</span>
-          </span>
+            <FadeText>{line}</FadeText>
+          </FadeText>
         </span>
       </button>
     </li>
@@ -663,7 +664,9 @@ function InstalledDetail({
           <BrandMark iconUrl={iconUrl} label={row.label || row.name} size="size-10" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-lg font-semibold tracking-tight text-foreground">{row.label || row.name}</h1>
+              <FadeText as="h1" className="text-lg font-semibold tracking-tight text-foreground">
+                {row.label || row.name}
+              </FadeText>
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">{row.name}</code>
               <CapabilityBadge label={getAuthCapabilityLabel(row)} />
             </div>
@@ -825,7 +828,9 @@ function OverviewTab({
           <dt className="text-muted-foreground">Active connectors</dt>
           <dd className="mt-1.5 font-medium text-foreground">{connectorsSummary(row)}</dd>
           {reqTeams.length > 0 && (
-            <dd className="mt-1 truncate text-[11px] text-muted-foreground">Onboarding: {reqTeams.join(", ")}</dd>
+            <FadeText as="dd" className="mt-1 text-[11px] text-muted-foreground">
+              Onboarding: {reqTeams.join(", ")}
+            </FadeText>
           )}
         </div>
 

@@ -10,6 +10,7 @@ import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
 import { displayPath, expandError, expandPath, linuxBreadcrumbs, pickerReducer, pickerFor } from "./projects";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export function FolderBrowser({
   source,
@@ -197,18 +198,18 @@ export function FolderBrowser({
               ) : (
                 <span className="size-3.5 shrink-0" />
               )}
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+              <FadeText className="min-w-0 flex-1 ">{entry.name}</FadeText>
             </button>
           ))}
         </div>
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-sm text-muted-foreground"
+        <FadeText
+          className="min-w-0 flex-1 font-mono text-sm text-muted-foreground"
           title={canonical(state.cwd ?? "/")}
         >
           {state.cwd}
-        </span>
+        </FadeText>
         <Button
           size="sm"
           disabled={!confirmable}

@@ -53,6 +53,7 @@ import {
 } from "./agents-store";
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -414,7 +415,7 @@ function RoutineList({
                   <Clock className="size-4 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-sm font-medium">{routine.name}</span>
+                      <FadeText className="text-sm font-medium">{routine.name}</FadeText>
                       {autoPaused ? (
                         <ToneBadge tone="danger">Auto-paused</ToneBadge>
                       ) : !routine.enabled ? (
@@ -422,22 +423,22 @@ function RoutineList({
                       ) : null}
                       {routine.kind === "once" && <ToneBadge tone="info">Reminder</ToneBadge>}
                     </span>
-                    <span
-                      className="mt-0.5 block truncate text-sm text-muted-foreground"
+                    <FadeText
+                      className="mt-0.5 block text-sm text-muted-foreground"
                       title={routine.schedule ?? undefined}
                     >
                       {scheduleLabel(routine)}
                       {routine.enabled && routine.next_run_at ? ` · next ${nextRunLabel(routine.next_run_at)}` : ""}
-                    </span>
+                    </FadeText>
                     {lastRunPreview && (
-                      <span
-                        className={`mt-0.5 block truncate text-sm ${
+                      <FadeText
+                        className={`mt-0.5 block text-sm ${
                           routine.last_run?.status === "failed" ? "text-destructive" : "text-muted-foreground/80"
                         }`}
                         title={lastRunPreview}
                       >
                         {lastRunPreview}
-                      </span>
+                      </FadeText>
                     )}
                   </span>
                   {routine.last_run && routine.last_run.status !== "succeeded" && (
@@ -830,14 +831,14 @@ function RoutineDetail({
                           {formatDate(date)}
                         </time>
                         {runPreview && (
-                          <span
-                            className={`mt-0.5 block truncate text-sm ${
+                          <FadeText
+                            className={`mt-0.5 block text-sm ${
                               run.status === "failed" ? "text-destructive" : "text-muted-foreground"
                             }`}
                             title={runPreview}
                           >
                             {runPreview}
-                          </span>
+                          </FadeText>
                         )}
                       </span>
                       {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}

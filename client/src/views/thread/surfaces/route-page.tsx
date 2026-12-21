@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../../../lib/titlebar";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Mobile: a route page has no drawer control of its own, so it gets this
  *  bar. The chat view carries the drawer button in its own header. */
@@ -22,7 +23,7 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
       >
         <Menu />
       </Button>
-      {title !== undefined && <span className="min-w-0 flex-1 truncate font-medium">{title}</span>}
+      {title !== undefined && <FadeText className="min-w-0 flex-1 font-medium">{title}</FadeText>}
     </header>
   );
 }

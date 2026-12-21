@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@guild/ui/components/dropdown-menu";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Inline rename field: Enter or blur commits, Esc cancels; `onDone(null)`
  * means "no change". */
@@ -269,9 +270,9 @@ export function ChatListItem({
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
             {displayTitle === "" ? (
-              <span data-title-placeholder className="truncate text-muted-foreground">
+              <FadeText data-title-placeholder className="text-muted-foreground">
                 New thread
-              </span>
+              </FadeText>
             ) : (
               <FadeTitle text={displayTitle} fadeWidth={10} />
             )}

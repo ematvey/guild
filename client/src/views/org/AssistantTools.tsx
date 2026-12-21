@@ -38,6 +38,7 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { getAssistantToolCatalog, setAssistantTools, type inspectAssistant } from "../../lib/api/settings";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type Agent = Awaited<ReturnType<typeof inspectAssistant>>;
 const GUILD_TOOLS = "guild:tools";
@@ -300,9 +301,7 @@ export function AssistantTools({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     {selected && renderSourceIcon(selected, "size-3.5 shrink-0 text-muted-foreground")}
-                    <span className="truncate">
-                      {selected?.title ?? (discovering ? "Loading sources…" : "Select a source")}
-                    </span>
+                    <FadeText>{selected?.title ?? (discovering ? "Loading sources…" : "Select a source")}</FadeText>
                   </span>
                   <ChevronDown className="size-3.5 shrink-0 opacity-60" />
                 </Button>
@@ -324,7 +323,7 @@ export function AssistantTools({
                         >
                           {renderSourceIcon(item, "size-4 shrink-0 text-muted-foreground")}
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium">{item.title}</span>
+                            <FadeText className="block font-medium">{item.title}</FadeText>
                             <span className="block text-sm text-muted-foreground">
                               {item.attached.length
                                 ? item.attached.some(({ tools }) => !tools?.length)
@@ -437,7 +436,7 @@ export function AssistantTools({
                                   </span>
                                   <span className="min-w-0 flex-1">
                                     <span className="flex items-center gap-1.5">
-                                      <span className="truncate text-sm font-medium">{item.title}</span>
+                                      <FadeText className="text-sm font-medium">{item.title}</FadeText>
                                       {active && hasUnsaved && (
                                         <span
                                           className="size-1.5 shrink-0 rounded-full bg-amber-500"
@@ -445,11 +444,11 @@ export function AssistantTools({
                                         />
                                       )}
                                     </span>
-                                    <span className="block truncate text-sm text-muted-foreground">
+                                    <FadeText className="block text-sm text-muted-foreground">
                                       {item.name === GUILD_TOOLS
                                         ? "Paired machine"
                                         : (item.entry?.source ?? "MCP server")}
-                                    </span>
+                                    </FadeText>
                                   </span>
                                   <span
                                     className={`shrink-0 rounded-full px-1.5 py-0.5 text-sm font-medium tabular-nums ${
@@ -691,8 +690,12 @@ function ServerTools({
             )}
           </span>
           <div className="min-w-0">
-            <h3 className="truncate text-sm font-semibold">{title}</h3>
-            <p className="mt-0.5 truncate text-sm text-muted-foreground">{subtitle}</p>
+            <FadeText as="h3" className="text-sm font-semibold">
+              {title}
+            </FadeText>
+            <FadeText as="p" className="mt-0.5 text-sm text-muted-foreground">
+              {subtitle}
+            </FadeText>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">

@@ -84,7 +84,9 @@ describe("SettingsSectionPane", () => {
     expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
     const text = screen.getByText(description);
     const expansion = text.closest("details");
-    expect(text.classList.contains("truncate")).toBe(true);
+    expect(text.classList.contains("overflow-hidden")).toBe(true);
+    expect(text.classList.contains("whitespace-nowrap")).toBe(true);
+    expect(text.classList.contains("truncate")).toBe(false);
     expect(expansion?.open).toBe(false);
     fireEvent.click(text);
     expect(expansion?.open).toBe(true);

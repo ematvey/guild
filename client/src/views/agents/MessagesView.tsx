@@ -6,6 +6,7 @@ import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import { JsonView } from "./JsonView";
 import type { Json, Message } from "@guild/wire/rest";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** One message as it appears inside an LLM request payload: OpenAI's shape,
  *  not the protocol's. The mapper below turns it into a Message. */
@@ -93,9 +94,9 @@ export function MessagesView({ messages, className }: { messages: Message[]; cla
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm">
               <span className="shrink-0 font-medium uppercase tracking-wide">{role}</span>
               {message.tool_call_id !== undefined && (
-                <span className="min-w-0 max-w-full truncate font-mono text-muted-foreground">
+                <FadeText className="min-w-0 max-w-full font-mono text-muted-foreground">
                   {message.tool_call_id}
-                </span>
+                </FadeText>
               )}
               {text !== null && (
                 <span className="ml-auto shrink-0 text-muted-foreground">{text.length.toLocaleString()} chars</span>

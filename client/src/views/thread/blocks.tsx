@@ -10,6 +10,7 @@ import { Frame } from "../frame";
 import { PayloadPre } from "../payload-pre";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
 import type { CompactionBlock } from "../../lib/thread-reducer";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /// The conversation column: the transcript, the composer card, the loading
 /// skeleton and the jump-to-bottom row share one cap at every breakpoint and
@@ -86,7 +87,7 @@ export function ReasoningFrame({ text, live }: { text: string; live: boolean }) 
           <span className="mr-3 font-medium text-foreground/80">{live ? "Thinking…" : "Thinking"}</span>
           {/* collapsed only: expanded, the full thoughts show below */}
           {head && !open && (
-            <span className="hidden max-w-72 truncate text-muted-foreground sm:inline">{head.slice(0, 160)}</span>
+            <FadeText className="hidden max-w-72 text-muted-foreground sm:inline">{head.slice(0, 160)}</FadeText>
           )}
         </>
       )}

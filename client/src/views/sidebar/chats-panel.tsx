@@ -30,6 +30,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const SEARCH_DEBOUNCE_MS = 200;
 
@@ -75,7 +76,7 @@ function ChatSection({
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
-          <span className="truncate whitespace-nowrap">{label}</span>
+          <FadeText className="whitespace-nowrap">{label}</FadeText>
         </button>
         {action}
       </div>
@@ -524,9 +525,9 @@ export const ChatsPanel = memo(function ChatsPanel({
                 }`}
               >
                 <span className="flex w-full min-w-0 items-center gap-1.5 text-sm">
-                  <span className={`min-w-0 flex-1 truncate ${displayTitle === "" ? "text-muted-foreground" : ""}`}>
+                  <FadeText className={`min-w-0 flex-1 ${displayTitle === "" ? "text-muted-foreground" : ""}`}>
                     {displayTitle === "" ? "New thread" : displayTitle}
-                  </span>
+                  </FadeText>
                   {hit.project_id && (
                     <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
                   )}

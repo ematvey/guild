@@ -27,6 +27,7 @@ import { skillsPageState, withCatalogQuery, withSkillFile, type SkillsRoute } fr
 import type { SkillInstall, SkillItem, SkillMe } from "./skills-api";
 import { useSkillCatalog } from "./skills-store";
 import { PageHeader } from "../../components/page-header";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** One catalog row's view model. */
 export interface SkillRow {
@@ -468,7 +469,7 @@ export function SkillsPanel({
                                 name={row.ownerKind === "user" ? row.ownerLabel : undefined}
                                 className="size-5 text-[9px]"
                               />
-                              <span className="hidden max-w-32 truncate md:inline">{row.ownerLabel}</span>
+                              <FadeText className="hidden max-w-32 md:inline">{row.ownerLabel}</FadeText>
                             </span>
                           )}
                           <span className="min-w-[90px] whitespace-nowrap text-right">

@@ -11,6 +11,7 @@ import {
   type PublicAuthProvider,
 } from "../lib/oidc-login";
 import { request } from "../lib/api/request";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /// Web-mode login (served by the Guild server): OIDC / SAML SSO only.
 
@@ -296,9 +297,9 @@ export function WebLogin({
                     );
                   }}
                 >
-                  <span className="truncate">
+                  <FadeText>
                     {signedOut && !multipleProviders ? "Sign in again" : providerButtonLabel(provider)}
-                  </span>
+                  </FadeText>
                   {multipleProviders && (
                     <span
                       className={`ml-2 shrink-0 rounded px-1.5 py-0.5 text-sm font-medium uppercase tracking-wide ${

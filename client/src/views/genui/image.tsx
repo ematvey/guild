@@ -15,6 +15,7 @@ import {
   retainCachedAttachmentBlobUrl,
 } from "../../lib/api/chats";
 import { useWorkspaceIdentity } from "../../lib/workspace-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type Source =
   | { kind: "attachment"; id: string }
@@ -157,7 +158,7 @@ function RemotePlaceholder({
     <>
       <span className="flex items-center gap-1.5 text-foreground/80">
         {icon}
-        <span className="min-w-0 truncate">{label}</span>
+        <FadeText className="min-w-0 ">{label}</FadeText>
       </span>
       <span className="line-clamp-3 font-mono text-base break-all">{url}</span>
     </>

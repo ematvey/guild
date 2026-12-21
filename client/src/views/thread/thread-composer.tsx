@@ -31,6 +31,7 @@ import { CHAT_COLUMN_CLASS } from "./blocks";
 import { QuestionCard } from "./question-card";
 import { isImeEnter } from "./route";
 import type { ComposerHandle } from "./hooks/use-composer";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const COMPOSER_SURFACE = `${CHAT_COLUMN_CLASS} pointer-events-auto rounded-3xl bg-[var(--chat-composer-background,var(--secondary))]`;
 
@@ -354,9 +355,9 @@ export function ThreadComposer({
                 return (
                   <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
                     <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate" title={chipPreview}>
+                    <FadeText className="min-w-0 flex-1 " title={chipPreview}>
                       {chipPreview}
-                    </span>
+                    </FadeText>
                     {b.attachments && b.attachments.length > 0 && (
                       <span className="shrink-0 text-sm text-muted-foreground">+{b.attachments.length}</span>
                     )}
@@ -402,9 +403,9 @@ export function ThreadComposer({
               return (
                 <div key={command.id} className="px-2 pb-2 text-sm text-muted-foreground">
                   <div className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate" title={commandPreview}>
+                    <FadeText className="min-w-0 flex-1 " title={commandPreview}>
                       Send needs retry: {commandPreview || "attachments"}
-                    </span>
+                    </FadeText>
                     <Button
                       variant="outline"
                       size="sm"
@@ -425,9 +426,9 @@ export function ThreadComposer({
                     </button>
                   </div>
                   {command.error && (
-                    <div className="truncate text-sm text-muted-foreground/80" title={command.error}>
+                    <FadeText as="div" className="text-sm text-muted-foreground/80" title={command.error}>
                       {command.error}
-                    </div>
+                    </FadeText>
                   )}
                 </div>
               );

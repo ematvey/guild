@@ -42,6 +42,7 @@ import {
   ceilingToSelectValue,
   CEILING_NONE,
 } from "./gateway-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export function CapabilityBadge({ label, compact = false }: { label: string; compact?: boolean }) {
   const lower = label.toLowerCase();
@@ -101,7 +102,7 @@ export function CopyableCode({ value, label }: { value: string; label?: string }
 
   return (
     <span className="inline-flex max-w-full items-center gap-1 rounded border border-border bg-muted/60 px-2 py-0.5 font-mono text-sm text-foreground">
-      <span className="truncate">{value}</span>
+      <FadeText>{value}</FadeText>
       <button
         type="button"
         onClick={() => void copy()}
@@ -312,7 +313,7 @@ function SharedConnectionCard({
           <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
             #{index + 1}
           </Badge>
-          <span className="truncate text-sm font-medium text-foreground">{conn.label || conn.name}</span>
+          <FadeText className="text-sm font-medium text-foreground">{conn.label || conn.name}</FadeText>
           <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
             {conn.name}
           </code>
@@ -324,13 +325,13 @@ function SharedConnectionCard({
           <Badge variant="secondary" className="text-[11px]">
             {ceilingDisplayLabel(conn.ceiling)}
           </Badge>
-          <span className="hidden truncate text-sm text-muted-foreground sm:inline">
+          <FadeText className="hidden text-sm text-muted-foreground sm:inline">
             {conn.audience_mode === "teams"
               ? allowedTeams.length > 0
                 ? allowedTeams.join(", ")
                 : "No teams selected"
               : audienceLabel(conn.audience_mode)}
-          </span>
+          </FadeText>
           {conn.allow_autonomous && (
             <Badge variant="outline" className="gap-1 text-[11px]">
               <Bot className="size-3" /> Autonomous
@@ -1304,7 +1305,7 @@ export function ConnectionsTab({
                               checked={checked}
                               onChange={(e) => toggleRequiredTeam(t.name, e.target.checked)}
                             />
-                            <span className="truncate font-medium text-foreground">{t.name}</span>
+                            <FadeText className="font-medium text-foreground">{t.name}</FadeText>
                             {t.member_count !== undefined && (
                               <span className="text-muted-foreground">({t.member_count})</span>
                             )}

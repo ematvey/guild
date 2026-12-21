@@ -17,6 +17,7 @@ import { Button } from "@guild/ui/components/button";
 import { Skeleton, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
 import { EmptyState } from "@guild/ui/components/empty-state";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 interface UserRow {
   id: string;
@@ -183,7 +184,11 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           return (
             <div className={user.active === false ? "space-y-1 opacity-70" : "space-y-1"}>
               <UserIdentity name={user.display_name} email={user.email} avatarUrl={user.avatar_url} size="md" />
-              {subtitle && <p className="truncate pl-10 text-sm text-muted-foreground">{subtitle}</p>}
+              {subtitle && (
+                <FadeText as="p" className="pl-10 text-sm text-muted-foreground">
+                  {subtitle}
+                </FadeText>
+              )}
               {hasBadges && (
                 <div className="flex flex-wrap items-center gap-1 pl-10">
                   <UserStatusBadges user={user} />
@@ -382,19 +387,19 @@ function UserDetail({
             <Avatar src={user.avatar_url} name={user.display_name} email={user.email} className="size-11 text-sm" />
             <span className="min-w-0">
               <span className="flex flex-wrap items-center gap-2">
-                <span className="truncate">{cleanName || user.email}</span>
+                <FadeText>{cleanName || user.email}</FadeText>
                 <RoleBadge role={user.role} />
                 <UserStatusBadges user={user} />
               </span>
               {hasDistinctName && (
-                <span className="mt-0.5 block truncate text-sm font-normal tracking-normal text-muted-foreground">
+                <FadeText className="mt-0.5 block text-sm font-normal tracking-normal text-muted-foreground">
                   {user.email}
-                </span>
+                </FadeText>
               )}
               {subtitle && (
-                <span className="mt-0.5 block truncate text-sm font-normal tracking-normal text-muted-foreground">
+                <FadeText className="mt-0.5 block text-sm font-normal tracking-normal text-muted-foreground">
                   {subtitle}
-                </span>
+                </FadeText>
               )}
             </span>
           </span>

@@ -16,6 +16,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import type { AccessEntry, AccessLevel, AccessPerson, AccessTeam } from "@guild/wire/rest";
 import { getAccess, listAccessPeople, listAccessTeams, putAccess, type AccessKind } from "./access-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const KIND_NOUN: Record<AccessKind, string> = { agent: "agent", app: "app" };
 
@@ -56,9 +57,13 @@ function EntryRow({
     <li className="flex items-center gap-2.5 rounded-md border border-border px-3 py-2.5">
       <Icon entry={entry} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium leading-tight">{entry.subject_label}</div>
+        <FadeText as="div" className="text-sm font-medium leading-tight">
+          {entry.subject_label}
+        </FadeText>
         {emailSubtitle !== null && (
-          <div className="mt-0.5 truncate text-sm leading-tight text-muted-foreground">{emailSubtitle}</div>
+          <FadeText as="div" className="mt-0.5 text-sm leading-tight text-muted-foreground">
+            {emailSubtitle}
+          </FadeText>
         )}
       </div>
       {entry.subject_kind === "org" ? (

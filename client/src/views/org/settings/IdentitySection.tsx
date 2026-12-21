@@ -66,6 +66,7 @@ import {
   type SCIMToken,
 } from "./identity-api";
 import { getAdminIdentity, useAdminIdentity } from "./identity-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type IdentityTab = "providers" | "scim";
 
@@ -968,9 +969,9 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
                           {oidcCfg?.issuer && (
-                            <span className="truncate">
+                            <FadeText>
                               Issuer: <code className="font-mono text-foreground/85">{oidcCfg.issuer}</code>
-                            </span>
+                            </FadeText>
                           )}
                           {oidcCfg?.client_id && (
                             <span>
@@ -978,15 +979,15 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                             </span>
                           )}
                           {samlCfg?.idp_entity_id && (
-                            <span className="truncate">
+                            <FadeText>
                               IdP Entity ID:{" "}
                               <code className="font-mono text-foreground/85">{samlCfg.idp_entity_id}</code>
-                            </span>
+                            </FadeText>
                           )}
                           {samlCfg?.idp_sso_url && (
-                            <span className="truncate">
+                            <FadeText>
                               SSO URL: <code className="font-mono text-foreground/85">{samlCfg.idp_sso_url}</code>
-                            </span>
+                            </FadeText>
                           )}
                         </div>
                         {isEnv && (
