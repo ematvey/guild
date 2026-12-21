@@ -14,7 +14,7 @@ const (
 	parentMaxChars    = 8000
 	chunkTargetChars  = 1500
 	chunkOverlapChars = 180
-	maxBBoxesPerChunk = 8
+	maxBBoxesPerChunk = 12
 )
 
 var (
@@ -190,6 +190,11 @@ func ChunkMarkdownHierarchical(markdown string, title string, spans []TextSpanBB
 			if c.PageNumber != nil && *c.PageNumber > pageCount {
 				pageCount = *c.PageNumber
 			}
+			for _, b := range c.BBoxes {
+				if b.Page > pageCount {
+					pageCount = b.Page
+				}
+			}
 		}
 	}
 
@@ -270,17 +275,36 @@ func topHeadingSegment(headingPath string) string {
 }
 
 // AttachBBoxesToChunks maps normalized Docling text-span bounding boxes onto child chunks,
-// merges adjacent boxes on the same page, caps to 8 boxes per chunk, and backfills PageNumber
-// when a chunk lacks an explicit page marker.
+// preserving highlights across contiguous multi-page chunks (including mid-paragraph splits),
+// merges adjacent boxes on the same page, caps to maxBBoxesPerChunk, and backfills PageNumber
+// with the first matched page when a chunk lacks an explicit page marker.
 func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 	if len(chunks) == 0 || len(spans) == 0 {
 		return
 	}
 
 	type preppedSpan struct {
-		span   TextSpanBBox
-		norm   string
-		tokens map[string]struct{}
+		span       TextSpanBBox
+		norm       string
+		tokens     map[string]struct{}
+		headPhrase string
+		tailPhrase string
+	}
+
+	edgePhrases := func(norm string) (string, string) {
+		words := strings.Fields(norm)
+		if len(words) < 6 {
+			return "", ""
+		}
+		head := strings.Join(words[:6], " ")
+		tail := strings.Join(words[len(words)-6:], " ")
+		if len(head) < 28 {
+			head = ""
+		}
+		if len(tail) < 28 {
+			tail = ""
+		}
+		return head, tail
 	}
 
 	allPrepped := make([]preppedSpan, 0, len(spans))
@@ -290,10 +314,13 @@ func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 		if len(n) < 4 {
 			continue
 		}
+		head, tail := edgePhrases(n)
 		ps := preppedSpan{
-			span:   sp,
-			norm:   n,
-			tokens: significantTokens(n),
+			span:       sp,
+			norm:       n,
+			tokens:     significantTokens(n),
+			headPhrase: head,
+			tailPhrase: tail,
 		}
 		allPrepped = append(allPrepped, ps)
 		if sp.Page > 0 {
@@ -304,7 +331,13 @@ func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 		return
 	}
 
-	matchSpan := func(normChunk string, chunkLines []string, chunkTokens map[string]struct{}, ps preppedSpan) int {
+	matchSpan := func(
+		normChunk string,
+		chunkLines []string,
+		chunkTokens map[string]struct{},
+		chunkHead, chunkTail string,
+		ps preppedSpan,
+	) int {
 		if len(ps.norm) >= 6 && strings.Contains(normChunk, ps.norm) {
 			return len(ps.norm)
 		}
@@ -312,6 +345,20 @@ func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 			if len(ln) >= 12 && strings.Contains(ps.norm, ln) {
 				return len(ln)
 			}
+		}
+		// Cross-page / mid-paragraph boundary matches: handle paragraphs split across
+		// a page break or clipped at the start/end of a chunk.
+		if ps.tailPhrase != "" && strings.Contains(normChunk, ps.tailPhrase) {
+			return len(ps.tailPhrase)
+		}
+		if ps.headPhrase != "" && strings.Contains(normChunk, ps.headPhrase) {
+			return len(ps.headPhrase)
+		}
+		if chunkHead != "" && strings.Contains(ps.norm, chunkHead) {
+			return len(chunkHead)
+		}
+		if chunkTail != "" && strings.Contains(ps.norm, chunkTail) {
+			return len(chunkTail)
 		}
 		if len(ps.tokens) >= 4 && len(chunkTokens) > 0 {
 			overlap := 0
@@ -327,6 +374,7 @@ func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 		return 0
 	}
 
+	prevEndPage := 0
 	for i := range chunks {
 		normChunk := normalizeForBBoxMatch(chunks[i].Content)
 		if len(normChunk) < 4 {
@@ -339,20 +387,22 @@ func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 			}
 		}
 		chunkTokens := significantTokens(normChunk)
+		chunkHead, chunkTail := edgePhrases(normChunk)
 
 		var matched []ChunkBBox
 		if chunks[i].PageNumber != nil && *chunks[i].PageNumber > 0 {
 			page := *chunks[i].PageNumber
 			for _, ps := range byPage[page] {
-				if matchSpan(normChunk, chunkLines, chunkTokens, ps) > 0 {
+				if matchSpan(normChunk, chunkLines, chunkTokens, chunkHead, chunkTail, ps) > 0 {
 					matched = append(matched, ps.span.BBox)
 				}
 			}
+			prevEndPage = page
 		} else {
 			pageScores := make(map[int]int)
 			pageBoxes := make(map[int][]ChunkBBox)
 			for _, ps := range allPrepped {
-				if score := matchSpan(normChunk, chunkLines, chunkTokens, ps); score > 0 {
+				if score := matchSpan(normChunk, chunkLines, chunkTokens, chunkHead, chunkTail, ps); score > 0 {
 					p := ps.span.Page
 					if p <= 0 {
 						p = ps.span.BBox.Page
@@ -364,15 +414,52 @@ func AttachBBoxesToChunks(chunks []ChunkDraft, spans []TextSpanBBox) {
 			bestPage := 0
 			bestScore := 0
 			for p, sc := range pageScores {
-				if sc > bestScore || (sc == bestScore && (bestPage == 0 || p < bestPage)) {
+				better := sc > bestScore
+				if !better && sc == bestScore && bestPage > 0 {
+					if prevEndPage > 0 {
+						distP := p - prevEndPage
+						if distP < 0 {
+							distP = -distP
+						}
+						distBest := bestPage - prevEndPage
+						if distBest < 0 {
+							distBest = -distBest
+						}
+						better = distP < distBest || (distP == distBest && p < bestPage)
+					} else {
+						better = p < bestPage
+					}
+				}
+				if better || bestPage == 0 {
 					bestScore = sc
 					bestPage = p
 				}
 			}
 			if bestPage > 0 {
-				p := bestPage
-				chunks[i].PageNumber = &p
-				matched = pageBoxes[bestPage]
+				// Expand contiguously to neighboring pages that also belong to this chunk
+				// so cross-page paragraphs highlight on EVERY page they span (while
+				// ignoring spurious matches on distant pages).
+				isStrongAdjacent := func(p int) bool {
+					sc := pageScores[p]
+					if sc <= 0 {
+						return false
+					}
+					return sc >= 20 || sc*10 >= bestScore
+				}
+				startPage := bestPage
+				for startPage > 1 && isStrongAdjacent(startPage-1) {
+					startPage--
+				}
+				endPage := bestPage
+				for isStrongAdjacent(endPage + 1) {
+					endPage++
+				}
+				for p := startPage; p <= endPage; p++ {
+					matched = append(matched, pageBoxes[p]...)
+				}
+				firstPage := startPage
+				chunks[i].PageNumber = &firstPage
+				prevEndPage = endPage
 			}
 		}
 

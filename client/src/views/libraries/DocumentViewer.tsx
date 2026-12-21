@@ -1096,7 +1096,17 @@ export function DocumentViewer({
     onNavigate({ libraryId, docId: doc.id, versionId: versionId ?? undefined }, { replace: true });
   };
 
-  const activePdfPage = activeHighlightChunk?.page_number ?? activeHighlightChunk?.bboxes?.[0]?.page ?? page;
+  const activeHighlightPages = Array.from(
+    new Set((activeHighlightChunk?.bboxes ?? []).map((b) => b.page).filter((p) => p >= 1)),
+  ).sort((a, b) => a - b);
+
+  const activePdfPage = activeHighlightPages[0] ?? activeHighlightChunk?.page_number ?? page;
+  const activePdfPageLabel =
+    activeHighlightPages.length > 1
+      ? `Pages ${activeHighlightPages[0]}–${activeHighlightPages[activeHighlightPages.length - 1]}`
+      : activePdfPage
+        ? `Page ${activePdfPage}`
+        : "";
   const shareLabel = accessSummary || "Share";
   const showFloatingToc = kind === "markdown" && !rawSourceMode && headings.length >= 3;
   const updatedDateLabel = formatHeaderDate(doc.updated_at);
@@ -1643,7 +1653,7 @@ export function DocumentViewer({
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
               <span>
                 Highlighting chunk #{activeHighlightChunk.chunk_index}
-                {activePdfPage ? ` · Page ${activePdfPage}` : ""}
+                {activePdfPageLabel ? ` · ${activePdfPageLabel}` : ""}
               </span>
               <button
                 type="button"

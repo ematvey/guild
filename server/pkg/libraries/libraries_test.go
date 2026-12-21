@@ -651,6 +651,58 @@ func TestChunkMarkdownHierarchical_ParentChildAndBBoxes(t *testing.T) {
 	}
 }
 
+func TestAttachBBoxesToChunks_MultiPageSpanAndMidParagraphSplit(t *testing.T) {
+	// Case 1: A paragraph starts near the bottom of page 1 (shorter tail) and continues
+	// onto page 2 (longer body), joined in Markdown with no explicit page marker.
+	page1Full := "Earlier opening sentence on page one that precedes the chunk boundary. " +
+		"Distributed consensus protocols rely on quorum replication across failure domains"
+	page2Full := "so that committed writes remain durable even when an entire availability zone becomes unreachable " +
+		"during scheduled maintenance or unexpected hardware faults in production clusters."
+	distantNoise := "Distributed consensus protocols" // short phrase on distant page 9 should NOT be included.
+
+	spans := []libraries.TextSpanBBox{
+		{
+			Text: page1Full,
+			Page: 1,
+			BBox: libraries.ChunkBBox{Page: 1, L: 0.10, T: 0.82, R: 0.90, B: 0.92},
+		},
+		{
+			Text: page2Full,
+			Page: 2,
+			BBox: libraries.ChunkBBox{Page: 2, L: 0.10, T: 0.08, R: 0.90, B: 0.22},
+		},
+		{
+			Text: distantNoise,
+			Page: 9,
+			BBox: libraries.ChunkBBox{Page: 9, L: 0.10, T: 0.50, R: 0.40, B: 0.54},
+		},
+	}
+
+	// Chunk begins mid-paragraph at the end of page 1 and continues onto page 2.
+	crossPageMD := "Distributed consensus protocols rely on quorum replication across failure domains " + page2Full
+	chunks, pageCount := libraries.ChunkMarkdownHierarchical(crossPageMD, "Architecture", spans)
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d", len(chunks))
+	}
+	if chunks[0].PageNumber == nil || *chunks[0].PageNumber != 1 {
+		t.Fatalf("expected PageNumber=1 (first page of multi-page chunk), got %v", chunks[0].PageNumber)
+	}
+	if pageCount != 2 {
+		t.Fatalf("expected pageCount=2 covering both matched pages, got %d", pageCount)
+	}
+
+	pages := make(map[int]bool)
+	for _, b := range chunks[0].BBoxes {
+		pages[b.Page] = true
+	}
+	if !pages[1] || !pages[2] {
+		t.Fatalf("expected bboxes on both page 1 and page 2, got %+v", chunks[0].BBoxes)
+	}
+	if pages[9] {
+		t.Fatalf("expected distant page 9 noise to be excluded, got %+v", chunks[0].BBoxes)
+	}
+}
+
 func TestSplitRelativePathAndConflictRename(t *testing.T) {
 	folders, leaf, err := libraries.SplitRelativePath("engineering/2026/rfc-01.pdf")
 	if err != nil {

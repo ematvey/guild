@@ -45,6 +45,13 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const renderTaskRef = useRef<RenderTask | null>(null);
 
   const pageHighlights = useMemo(() => (highlights ?? []).filter((h) => h.page === page), [highlights, page]);
+  const highlightedPages = useMemo(() => {
+    const set = new Set<number>();
+    for (const h of highlights ?? []) {
+      if (h.page >= 1) set.add(h.page);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [highlights]);
 
   // Measure the scrollable viewport width for "Fit width" scaling.
   useEffect(() => {
@@ -108,6 +115,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   useEffect(() => {
     if (!initialPage || initialPage < 1 || numPages === 0) return;
     const clamped = Math.min(initialPage, numPages);
+    lastScrolledHighlightKeyRef.current = "";
     setPage(clamped);
     setPageInput(String(clamped));
   }, [initialPage, highlights, numPages]);
@@ -273,12 +281,42 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
           >
             <ChevronRight className="size-4" />
           </Button>
-          {pageHighlights.length > 0 && (
-            <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+          {highlightedPages.length > 1 ? (
+            <div className="ml-1 inline-flex flex-wrap items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
               <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-              Highlighted excerpt
-            </span>
-          )}
+              <span className="hidden sm:inline">Highlighted:</span>
+              {highlightedPages.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => goToPage(p)}
+                  className={`rounded-full px-1.5 py-0.2 tabular-nums transition-colors ${
+                    p === page
+                      ? "bg-amber-500/30 font-semibold text-amber-950 dark:text-amber-100"
+                      : "hover:bg-amber-500/20"
+                  }`}
+                >
+                  p. {p}
+                </button>
+              ))}
+            </div>
+          ) : highlightedPages.length === 1 ? (
+            pageHighlights.length > 0 ? (
+              <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                Highlighted excerpt
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => goToPage(highlightedPages[0])}
+                className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-2xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+              >
+                <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                Highlight on p. {highlightedPages[0]}
+              </button>
+            )
+          ) : null}
         </div>
 
         <div className="flex items-center gap-1">

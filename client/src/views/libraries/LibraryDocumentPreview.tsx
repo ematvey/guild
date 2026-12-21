@@ -227,7 +227,7 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
       {kind === "pdf" && pdfTab === "pdf" ? (
         <PdfViewer
           data={pdfBytes}
-          initialPage={citedChunk?.page_number ?? citedChunk?.bboxes?.[0]?.page ?? page}
+          initialPage={citedChunk?.bboxes?.[0]?.page ?? citedChunk?.page_number ?? page}
           highlights={citedChunk?.bboxes}
           filename={doc.filename}
         />

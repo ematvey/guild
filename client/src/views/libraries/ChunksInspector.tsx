@@ -35,7 +35,16 @@ function ChunkCard({
 }) {
   const [parentOpen, setParentOpen] = useState(false);
 
-  const targetPage = chunk.page_number ?? chunk.bboxes?.[0]?.page ?? null;
+  const bboxPages = Array.from(new Set((chunk.bboxes ?? []).map((b) => b.page).filter((p) => p >= 1))).sort(
+    (a, b) => a - b,
+  );
+  const targetPage = bboxPages[0] ?? chunk.page_number ?? null;
+  const pageLabel =
+    bboxPages.length > 1
+      ? `Pages ${bboxPages[0]}–${bboxPages[bboxPages.length - 1]}`
+      : targetPage !== null
+        ? `Page ${targetPage}`
+        : null;
   const hasDistinctParent = Boolean(
     chunk.parent_content && chunk.parent_content.trim() !== "" && chunk.parent_content.trim() !== chunk.content.trim(),
   );
@@ -61,23 +70,24 @@ function ChunkCard({
             <span className="max-w-full truncate text-xs font-medium text-foreground">{chunk.heading_path}</span>
           )}
           {targetPage !== null &&
+            pageLabel &&
             (isPdf && onHighlightPdfChunk ? (
               <button
                 type="button"
                 onClick={() => onHighlightPdfChunk(chunk)}
                 title={
                   chunk.bboxes && chunk.bboxes.length > 0
-                    ? `Jump to Page ${targetPage} and highlight excerpt on PDF`
-                    : `Jump to Page ${targetPage} on PDF`
+                    ? `Jump to ${pageLabel} and highlight excerpt on PDF`
+                    : `Jump to ${pageLabel} on PDF`
                 }
                 className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-2xs font-medium text-primary transition-colors hover:bg-primary/15"
               >
                 <FileText className="size-3" />
-                Page {targetPage}
+                {pageLabel}
               </button>
             ) : (
               <Badge variant="secondary" className="shrink-0 text-2xs">
-                Page {targetPage}
+                {pageLabel}
               </Badge>
             ))}
         </div>
