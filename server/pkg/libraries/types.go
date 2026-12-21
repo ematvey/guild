@@ -215,6 +215,7 @@ type LibraryFolder struct {
 	LibraryID string  `json:"library_id"`
 	ParentID  *string `json:"parent_id"`
 	Name      string  `json:"name"`
+	SortOrder int     `json:"sort_order"`
 	CreatedBy string  `json:"created_by"`
 	CreatedAt string  `json:"created_at"`
 	UpdatedAt string  `json:"updated_at"`
@@ -241,6 +242,7 @@ type LibraryDocument struct {
 	PageCount         int            `json:"page_count"`
 	EmbeddingModel    string         `json:"embedding_model"`
 	EmbeddingDims     int            `json:"embedding_dims"`
+	SortOrder         int            `json:"sort_order"`
 	CreatedBy         string         `json:"created_by"`
 	CreatedByName     string         `json:"created_by_name,omitempty"`
 	UpdatedBy         string         `json:"updated_by"`
@@ -346,6 +348,15 @@ type DocumentDraft struct {
 	Content        string `json:"content"`
 	BaseVersionNum int    `json:"base_version_num"`
 	UpdatedAt      string `json:"updated_at"`
+}
+
+// ReorderTreeItemInput moves a folder or document to target_parent_id (nil = library root)
+// and persists explicit sibling sort_order values in a single transaction.
+type ReorderTreeItemInput struct {
+	Kind           string   `json:"kind"` // "folder" | "document"
+	ID             string   `json:"id"`
+	TargetParentID *string  `json:"target_parent_id"`
+	OrderedIDs     []string `json:"ordered_ids"`
 }
 
 // SaveDraftInput updates a viewer's unpublished draft for a LibraryDocument.

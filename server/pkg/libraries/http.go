@@ -62,10 +62,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/libraries/{id}", h.wrapUser(h.handleUpdateLibrary))
 	mux.Handle("DELETE /api/v1/libraries/{id}", h.wrapUser(h.handleDeleteLibrary))
 
-	// Folders CRUD
+	// Folders CRUD & Tree Reorder
 	mux.Handle("POST /api/v1/libraries/{id}/folders", h.wrapUser(h.handleCreateFolder))
 	mux.Handle("PATCH /api/v1/libraries/{id}/folders/{folderId}", h.wrapUser(h.handleUpdateFolder))
 	mux.Handle("DELETE /api/v1/libraries/{id}/folders/{folderId}", h.wrapUser(h.handleDeleteFolder))
+	mux.Handle("POST /api/v1/libraries/{id}/reorder", h.wrapUser(h.handleReorderTreeItem))
 
 	// Documents CRUD, Versioning & Content
 	mux.Handle("POST /api/v1/libraries/{id}/documents", h.wrapUser(h.handleUploadDocument))
@@ -489,6 +490,24 @@ func (h *Handler) handleDiscardDocumentDraft(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"discarded": true})
+}
+
+func (h *Handler) handleReorderTreeItem(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	var in ReorderTreeItemInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeError(w, errBadRequest("invalid JSON body"))
+		return
+	}
+	if err := h.svc.ReorderTreeItem(r.Context(), v, r.PathValue("id"), in); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reordered": true})
 }
 
 func (h *Handler) handleReplaceDocument(w http.ResponseWriter, r *http.Request) {

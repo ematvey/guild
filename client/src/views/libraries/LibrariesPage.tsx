@@ -64,6 +64,7 @@ import {
   getLibraryDocumentMarkdown,
   getLibraryPolicy,
   listLibraries,
+  reorderLibraryTreeItem,
   searchLibraries,
   updateLibrary,
   updateLibraryDocument,
@@ -1168,7 +1169,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
       folders
         .filter((f) => (f.parent_id ?? null) === parentId)
         .filter((f) => !matchingFolderIds || matchingFolderIds.has(f.id))
-        .sort((a, b) => a.name.localeCompare(b.name)),
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name)),
     [folders, matchingFolderIds],
   );
 
@@ -1177,7 +1178,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
       documents
         .filter((d) => (d.folder_id ?? null) === folderId)
         .filter((d) => !needle || `${d.title} ${d.filename}`.toLowerCase().includes(needle))
-        .sort((a, b) => a.title.localeCompare(b.title)),
+        .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title)),
     [documents, needle],
   );
 
@@ -1287,6 +1288,58 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
       toast.success(folderName ? `Moved to ${folderName}` : "Document moved");
     } catch (err: unknown) {
       toast.error("Could not move document", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleReorderTreeItem = async (payload: {
+    kind: "folder" | "document";
+    id: string;
+    targetParentId: string | null;
+    orderedIds: string[];
+  }) => {
+    const orderMap = new Map<string, number>();
+    payload.orderedIds.forEach((id, idx) => {
+      orderMap.set(id, (idx + 1) * 10);
+    });
+
+    // Optimistic local state update so drag-and-drop feels instantaneous.
+    setDetail((prev) => {
+      if (!prev) return prev;
+      if (payload.kind === "folder") {
+        return {
+          ...prev,
+          folders: prev.folders.map((f) => {
+            const nextParent = f.id === payload.id ? payload.targetParentId : f.parent_id;
+            const nextOrder = orderMap.get(f.id);
+            if (nextParent === f.parent_id && nextOrder === undefined) return f;
+            return { ...f, parent_id: nextParent, sort_order: nextOrder ?? f.sort_order };
+          }),
+        };
+      }
+      return {
+        ...prev,
+        documents: prev.documents.map((d) => {
+          const nextFolder = d.id === payload.id ? payload.targetParentId : d.folder_id;
+          const nextOrder = orderMap.get(d.id);
+          if (nextFolder === d.folder_id && nextOrder === undefined) return d;
+          return { ...d, folder_id: nextFolder, sort_order: nextOrder ?? d.sort_order };
+        }),
+      };
+    });
+
+    try {
+      await reorderLibraryTreeItem(libraryId, {
+        kind: payload.kind,
+        id: payload.id,
+        target_parent_id: payload.targetParentId,
+        ordered_ids: payload.orderedIds,
+      });
+      await fetchWorkspace();
+    } catch (err: unknown) {
+      await fetchWorkspace();
+      toast.error("Could not reorder item", {
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -1505,6 +1558,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
         onRenameFolder={(f) => setRenamingFolder(f)}
         onDeleteFolder={(f) => setDeletingFolder(f)}
         onMoveDocument={(docId, targetFolderId) => void handleMoveDocument(docId, targetFolderId)}
+        onReorderItem={(payload) => void handleReorderTreeItem(payload)}
         onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
       />
 

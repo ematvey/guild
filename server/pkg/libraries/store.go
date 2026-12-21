@@ -584,24 +584,24 @@ func (s *Store) OrgStorageUsageBytes(ctx context.Context, orgID string) (int64, 
 // --- Folder CRUD ---
 
 const folderSelectColumns = `
-	id::text, org_id::text, library_id::text, parent_id::text, name,
+	id::text, org_id::text, library_id::text, parent_id::text, name, sort_order,
 	COALESCE(created_by::text, '') AS created_by,
 	to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
 	to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`
 
 func scanFolder(row pgx.Row) (LibraryFolder, error) {
 	var f LibraryFolder
-	err := row.Scan(&f.ID, &f.OrgID, &f.LibraryID, &f.ParentID, &f.Name, &f.CreatedBy, &f.CreatedAt, &f.UpdatedAt)
+	err := row.Scan(&f.ID, &f.OrgID, &f.LibraryID, &f.ParentID, &f.Name, &f.SortOrder, &f.CreatedBy, &f.CreatedAt, &f.UpdatedAt)
 	return f, err
 }
 
-// ListFolders returns all folders inside a Library ordered alphabetically.
+// ListFolders returns all folders inside a Library ordered by manual sort_order then name.
 func (s *Store) ListFolders(ctx context.Context, orgID, libraryID string) ([]LibraryFolder, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+folderSelectColumns+`
 		 FROM library_folders
 		 WHERE org_id = $1::uuid AND library_id = $2::uuid
-		 ORDER BY lower(name), id`,
+		 ORDER BY sort_order ASC, lower(name) ASC, id ASC`,
 		orgID, libraryID,
 	)
 	if err != nil {
@@ -717,11 +717,20 @@ func (s *Store) CreateFolder(ctx context.Context, orgID, libraryID string, paren
 				return err
 			}
 		}
+		var nextOrder int
+		if err := tx.QueryRow(ctx,
+			`SELECT COALESCE(MAX(sort_order), 0) + 10 FROM library_folders
+			 WHERE org_id = $1::uuid AND library_id = $2::uuid
+			   AND (($3::uuid IS NULL AND parent_id IS NULL) OR parent_id = $3::uuid)`,
+			orgID, libraryID, nullableUUID(parentID),
+		).Scan(&nextOrder); err != nil {
+			return err
+		}
 		f, err := scanFolder(tx.QueryRow(ctx,
-			`INSERT INTO library_folders (id, org_id, library_id, parent_id, name, created_by)
-			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, NULLIF($6, '')::uuid)
+			`INSERT INTO library_folders (id, org_id, library_id, parent_id, name, sort_order, created_by)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, NULLIF($7, '')::uuid)
 			 RETURNING `+folderSelectColumns,
-			id, orgID, libraryID, nullableUUID(parentID), name, createdBy,
+			id, orgID, libraryID, nullableUUID(parentID), name, nextOrder, createdBy,
 		))
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -923,7 +932,7 @@ const docSelectColumns = `
 	d.title, d.filename, d.content_type, d.file_ext, d.is_markdown,
 	d.current_version_id::text, d.current_version_num,
 	d.size_bytes, d.sha256, d.status, d.status_message,
-	d.chunk_count, d.page_count, d.embedding_model, d.embedding_dims,
+	d.chunk_count, d.page_count, d.embedding_model, d.embedding_dims, d.sort_order,
 	COALESCE(d.created_by::text, '') AS created_by,
 	COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), u.email) FROM users u WHERE u.id = d.created_by), '') AS created_by_name,
 	COALESCE(d.updated_by::text, '') AS updated_by,
@@ -939,7 +948,7 @@ func scanDocument(row pgx.Row) (LibraryDocument, error) {
 		&d.Title, &d.Filename, &d.ContentType, &d.FileExt, &d.IsMarkdown,
 		&d.CurrentVersionID, &d.CurrentVersionNum,
 		&d.SizeBytes, &d.SHA256, &status, &d.StatusMessage,
-		&d.ChunkCount, &d.PageCount, &d.EmbeddingModel, &d.EmbeddingDims,
+		&d.ChunkCount, &d.PageCount, &d.EmbeddingModel, &d.EmbeddingDims, &d.SortOrder,
 		&d.CreatedBy, &d.CreatedByName, &d.UpdatedBy, &d.UpdatedByName, &d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
@@ -980,7 +989,7 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, libraryID string, fold
 			`SELECT `+docSelectColumns+`
 			 FROM library_documents d
 			 WHERE d.org_id = $1::uuid AND d.library_id = $2::uuid
-			 ORDER BY d.updated_at DESC, d.id`,
+			 ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC`,
 			orgID, libraryID,
 		)
 	case folderID == nil || *folderID == "":
@@ -988,7 +997,7 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, libraryID string, fold
 			`SELECT `+docSelectColumns+`
 			 FROM library_documents d
 			 WHERE d.org_id = $1::uuid AND d.library_id = $2::uuid AND d.folder_id IS NULL
-			 ORDER BY d.updated_at DESC, d.id`,
+			 ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC`,
 			orgID, libraryID,
 		)
 	default:
@@ -996,7 +1005,7 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, libraryID string, fold
 			`SELECT `+docSelectColumns+`
 			 FROM library_documents d
 			 WHERE d.org_id = $1::uuid AND d.library_id = $2::uuid AND d.folder_id = $3::uuid
-			 ORDER BY d.updated_at DESC, d.id`,
+			 ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC`,
 			orgID, libraryID, *folderID,
 		)
 	}
@@ -1188,18 +1197,27 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 		}
 
 		if creating {
+			var nextOrder int
+			if err := tx.QueryRow(ctx,
+				`SELECT COALESCE(MAX(sort_order), 0) + 10 FROM library_documents
+				 WHERE org_id = $1::uuid AND library_id = $2::uuid
+				   AND (($3::uuid IS NULL AND folder_id IS NULL) OR folder_id = $3::uuid)`,
+				in.OrgID, in.LibraryID, nullableUUID(in.FolderID),
+			).Scan(&nextOrder); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO library_documents (
 					id, org_id, library_id, folder_id, title, filename, content_type, file_ext,
 					is_markdown, current_version_id, current_version_num, size_bytes, sha256,
-					status, status_message, created_by, updated_by
+					status, status_message, sort_order, created_by, updated_by
 				) VALUES (
 					$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8,
 					$9, NULL, 1, $10, $11,
-					$12, '', NULLIF($13, '')::uuid, NULLIF($13, '')::uuid
+					$12, '', $13, NULLIF($14, '')::uuid, NULLIF($14, '')::uuid
 				)`,
 				docID, in.OrgID, in.LibraryID, nullableUUID(in.FolderID), in.Title, in.Filename, in.ContentType, in.FileExt,
-				in.IsMarkdown, in.SizeBytes, in.SHA256, string(status), in.UserID,
+				in.IsMarkdown, in.SizeBytes, in.SHA256, string(status), nextOrder, in.UserID,
 			); err != nil {
 				return err
 			}
@@ -1624,6 +1642,139 @@ func (s *Store) DeleteDocumentDraft(ctx context.Context, orgID, libraryID, docID
 		orgID, libraryID, docID, userID,
 	)
 	return err
+}
+
+// ReorderTreeItem atomically moves a folder or document to targetParentID (nil = library root)
+// and updates sort_order across orderedIDs in that target parent.
+func (s *Store) ReorderTreeItem(
+	ctx context.Context,
+	orgID, libraryID, userID, kind, itemID string,
+	targetParentID *string,
+	orderedIDs []string,
+) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var targetPtr *string
+		if targetParentID != nil && strings.TrimSpace(*targetParentID) != "" {
+			tid := strings.TrimSpace(*targetParentID)
+			var exists int
+			if err := tx.QueryRow(ctx,
+				`SELECT 1 FROM library_folders WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid`,
+				orgID, libraryID, tid,
+			).Scan(&exists); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errNotFound("destination folder not found")
+				}
+				return err
+			}
+			targetPtr = &tid
+		}
+
+		switch kind {
+		case "folder":
+			var exists int
+			if err := tx.QueryRow(ctx,
+				`SELECT 1 FROM library_folders WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid FOR UPDATE`,
+				orgID, libraryID, itemID,
+			).Scan(&exists); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errNotFound("no such folder")
+				}
+				return err
+			}
+			if targetPtr != nil {
+				if *targetPtr == itemID {
+					return errBadRequest("cannot move a folder into itself")
+				}
+				// Prevent moving a folder into one of its own descendants.
+				var isCycle bool
+				if err := tx.QueryRow(ctx,
+					`WITH RECURSIVE ancestors AS (
+						SELECT id, parent_id FROM library_folders WHERE id = $1::uuid AND library_id = $2::uuid
+						UNION ALL
+						SELECT f.id, f.parent_id FROM library_folders f
+						JOIN ancestors a ON f.id = a.parent_id
+						WHERE f.library_id = $2::uuid
+					)
+					SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $3::uuid)`,
+					*targetPtr, libraryID, itemID,
+				).Scan(&isCycle); err != nil {
+					return err
+				}
+				if isCycle {
+					return errBadRequest("cannot move a folder into its own descendant")
+				}
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE library_folders
+				 SET parent_id = $4::uuid, updated_at = now()
+				 WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid`,
+				orgID, libraryID, itemID, nullableUUID(targetPtr),
+			); err != nil {
+				if isUniqueViolation(err) {
+					return errConflict("folder_exists", "a folder with that name already exists in the destination")
+				}
+				return err
+			}
+			for i, sid := range orderedIDs {
+				if !crypto.IsUUID(sid) {
+					continue
+				}
+				if _, err := tx.Exec(ctx,
+					`UPDATE library_folders
+					 SET sort_order = $4
+					 WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid
+					   AND (($5::uuid IS NULL AND parent_id IS NULL) OR parent_id = $5::uuid)`,
+					orgID, libraryID, sid, (i+1)*10, nullableUUID(targetPtr),
+				); err != nil {
+					return err
+				}
+			}
+
+		case "document":
+			var exists int
+			if err := tx.QueryRow(ctx,
+				`SELECT 1 FROM library_documents WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid FOR UPDATE`,
+				orgID, libraryID, itemID,
+			).Scan(&exists); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errNotFound("no such document")
+				}
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`UPDATE library_documents
+				 SET folder_id = $4::uuid, updated_by = COALESCE(NULLIF($5, '')::uuid, updated_by)
+				 WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid`,
+				orgID, libraryID, itemID, nullableUUID(targetPtr), userID,
+			); err != nil {
+				return err
+			}
+			for i, sid := range orderedIDs {
+				if !crypto.IsUUID(sid) {
+					continue
+				}
+				if _, err := tx.Exec(ctx,
+					`UPDATE library_documents
+					 SET sort_order = $4
+					 WHERE org_id = $1::uuid AND library_id = $2::uuid AND id = $3::uuid
+					   AND (($5::uuid IS NULL AND folder_id IS NULL) OR folder_id = $5::uuid)`,
+					orgID, libraryID, sid, (i+1)*10, nullableUUID(targetPtr),
+				); err != nil {
+					return err
+				}
+			}
+
+		default:
+			return errBadRequest("kind must be 'folder' or 'document'")
+		}
+
+		_, _ = tx.Exec(ctx, `UPDATE libraries SET updated_at = now() WHERE id = $1::uuid`, libraryID)
+		return notifyLibrary(ctx, tx, LibraryNotifyEvent{
+			OrgID:     orgID,
+			LibraryID: libraryID,
+			Action:    "tree_reordered",
+		})
+	})
 }
 
 // SetDocumentStatus updates a document's ingestion status (and optionally page_count and version markdown_s3_key).

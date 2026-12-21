@@ -1081,6 +1081,35 @@ func (s *Service) DiscardDocumentDraft(ctx context.Context, viewer Viewer, libra
 	return s.store.DeleteDocumentDraft(ctx, viewer.OrgID, libraryID, docID, viewer.UserID)
 }
 
+// ReorderTreeItem moves a folder or document to target_parent_id and persists manual sibling order.
+func (s *Service) ReorderTreeItem(ctx context.Context, viewer Viewer, libraryID string, in ReorderTreeItemInput) error {
+	if _, err := s.requireEditableLibrary(ctx, viewer, libraryID); err != nil {
+		return err
+	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind != "folder" && kind != "document" {
+		return errBadRequest("kind must be 'folder' or 'document'")
+	}
+	if !crypto.IsUUID(in.ID) {
+		return errBadRequest("invalid item id")
+	}
+	if in.TargetParentID != nil && strings.TrimSpace(*in.TargetParentID) != "" && !crypto.IsUUID(*in.TargetParentID) {
+		return errBadRequest("invalid target_parent_id")
+	}
+	ordered := make([]string, 0, len(in.OrderedIDs)+1)
+	seen := make(map[string]bool, len(in.OrderedIDs)+1)
+	for _, id := range in.OrderedIDs {
+		if crypto.IsUUID(id) && !seen[id] {
+			seen[id] = true
+			ordered = append(ordered, id)
+		}
+	}
+	if !seen[in.ID] {
+		ordered = append(ordered, in.ID)
+	}
+	return s.store.ReorderTreeItem(ctx, viewer.OrgID, libraryID, viewer.UserID, kind, in.ID, in.TargetParentID, ordered)
+}
+
 // DeleteDocument removes a document and purges its S3 objects.
 func (s *Service) DeleteDocument(ctx context.Context, viewer Viewer, libraryID, docID string) error {
 	if _, err := s.requireEditableLibrary(ctx, viewer, libraryID); err != nil {

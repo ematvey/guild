@@ -26,6 +26,7 @@ export interface LibraryFolder {
   library_id: string;
   parent_id: string | null;
   name: string;
+  sort_order?: number;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -51,6 +52,7 @@ export interface LibraryDocument {
   page_count: number;
   embedding_model: string;
   embedding_dims: number;
+  sort_order?: number;
   created_by: string;
   created_by_name?: string;
   updated_by: string;
@@ -312,6 +314,18 @@ export function createLibraryMarkdown(
   },
 ): Promise<LibraryDocument> {
   return request<LibraryDocument>("POST", `/api/v1/libraries/${enc(libraryId)}/documents/markdown`, body);
+}
+
+export function reorderLibraryTreeItem(
+  libraryId: string,
+  body: {
+    kind: "folder" | "document";
+    id: string;
+    target_parent_id: string | null;
+    ordered_ids: string[];
+  },
+): Promise<{ reordered: boolean }> {
+  return request<{ reordered: boolean }>("POST", `/api/v1/libraries/${enc(libraryId)}/reorder`, body);
 }
 
 export async function getLibraryDocument(libraryId: string, docId: string): Promise<DocumentDetail> {

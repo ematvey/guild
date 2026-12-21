@@ -2090,6 +2090,118 @@ func TestDocumentDraftLifecycle(t *testing.T) {
 	}
 }
 
+func TestLibraryTreeReorderAndFolderReparenting(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	objects := s3.NewMemoryStore()
+	store := libraries.NewStore(pool)
+	svc := libraries.NewService(store, objects, libraries.NewConverter("", nil))
+	svc.WithDispatcher(&syncDispatcher{svc: svc})
+
+	membersPolicy := libraries.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, libraries.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	requireUser := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), alice)))
+		})
+	}
+	mux := http.NewServeMux()
+	libraries.NewHandler(svc, requireUser, requireUser).RegisterRoutes(mux)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	var lib libraries.LibrarySummary
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries", map[string]any{
+		"name":       "Tree Lib",
+		"visibility": "org",
+	}), &lib)
+
+	// Create 3 docs and 2 folders.
+	createDoc := func(title string) libraries.LibraryDocument {
+		var d libraries.LibraryDocument
+		decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/documents/markdown", map[string]any{
+			"title":   title,
+			"content": title + " body",
+		}), &d)
+		return d
+	}
+	createFolder := func(name string) libraries.LibraryFolder {
+		var f libraries.LibraryFolder
+		decodeBody(t, doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/folders", map[string]any{
+			"name": name,
+		}), &f)
+		return f
+	}
+
+	d1 := createDoc("Alpha")
+	d2 := createDoc("Beta")
+	d3 := createDoc("Gamma")
+	f1 := createFolder("Folder A")
+	f2 := createFolder("Folder B")
+
+	// 1. Reorder docs in root: [d3, d1, d2].
+	resp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/reorder", map[string]any{
+		"kind":             "document",
+		"id":               d3.ID,
+		"target_parent_id": nil,
+		"ordered_ids":      []string{d3.ID, d1.ID, d2.ID},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reorder root docs failed: %d %s", resp.StatusCode, readBody(t, resp))
+	}
+	_ = resp.Body.Close()
+
+	var detail libraries.LibraryDetail
+	decodeBody(t, doJSON(t, ts.Client(), http.MethodGet, ts.URL+"/api/v1/libraries/"+lib.ID, nil), &detail)
+	if len(detail.Documents) != 3 || detail.Documents[0].ID != d3.ID || detail.Documents[1].ID != d1.ID || detail.Documents[2].ID != d2.ID {
+		t.Fatalf("unexpected doc order after reorder: %v, %v, %v", detail.Documents[0].Title, detail.Documents[1].Title, detail.Documents[2].Title)
+	}
+
+	// 2. Move d2 into f1 and nest f2 inside f1.
+	resp = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/reorder", map[string]any{
+		"kind":             "document",
+		"id":               d2.ID,
+		"target_parent_id": f1.ID,
+		"ordered_ids":      []string{d2.ID},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("move doc to folder failed: %d %s", resp.StatusCode, readBody(t, resp))
+	}
+	_ = resp.Body.Close()
+
+	resp = doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/reorder", map[string]any{
+		"kind":             "folder",
+		"id":               f2.ID,
+		"target_parent_id": f1.ID,
+		"ordered_ids":      []string{f2.ID},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("nest folder failed: %d %s", resp.StatusCode, readBody(t, resp))
+	}
+	_ = resp.Body.Close()
+
+	// 3. Cycle guard: moving f1 into its own child f2 must fail with 400.
+	cycleResp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/libraries/"+lib.ID+"/reorder", map[string]any{
+		"kind":             "folder",
+		"id":               f1.ID,
+		"target_parent_id": f2.ID,
+		"ordered_ids":      []string{f1.ID},
+	})
+	if cycleResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for folder cycle, got %d: %s", cycleResp.StatusCode, readBody(t, cycleResp))
+	}
+	_ = cycleResp.Body.Close()
+}
+
 // --- Test Helpers ---
 
 func makeZipBytes(t *testing.T, files map[string]string) []byte {

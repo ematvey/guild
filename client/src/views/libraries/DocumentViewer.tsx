@@ -166,7 +166,7 @@ function QuietRagPill({
         type="button"
         onClick={onClick}
         title="Inspect indexing status & chunks"
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/15 dark:text-amber-300"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/10 dark:text-amber-400"
       >
         <Loader2 className="size-3 animate-spin" />
         <span className="hidden sm:inline">{statusLabel(status)}</span>
@@ -179,7 +179,7 @@ function QuietRagPill({
         type="button"
         onClick={onClick}
         title={statusMessage || "Indexing failed — click for details"}
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/15"
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
       >
         <AlertCircle className="size-3" />
         <span>Failed</span>
@@ -191,7 +191,7 @@ function QuietRagPill({
       type="button"
       onClick={onClick}
       title={`Indexed${chunkCount > 0 ? ` · ${chunkCount} ${chunkCount === 1 ? "chunk" : "chunks"}` : ""} — Open RAG chunks, extracted text & backlinks`}
-      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-muted/35 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/25 hover:bg-accent hover:text-foreground"
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
     >
       <span className="size-1.5 rounded-full bg-emerald-500" />
       <span className="hidden tabular-nums xl:inline">Indexed{chunkCount > 0 ? ` · ${chunkCount}` : ""}</span>
@@ -1282,16 +1282,18 @@ export function DocumentViewer({
             )
           )}
 
-          {/* Light View <-> Edit Mode Boundary (Done publishes the draft) */}
+          {/* Borderless View <-> Edit Mode Boundary (Done publishes the draft) */}
           {canEnterEditMode && (
-            <Button
+            <button
               type="button"
-              variant={isEditMode ? "secondary" : "outline"}
-              size="sm"
               disabled={saveState === "publishing"}
               onClick={() => void handleToggleEditMode()}
               title={isEditMode ? "Publish draft & finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
-              className="h-7 gap-1.5 px-2.5 text-xs font-medium"
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                isEditMode
+                  ? "bg-foreground text-background hover:bg-foreground/90"
+                  : "bg-muted/65 text-foreground hover:bg-muted"
+              }`}
             >
               {isEditMode ? (
                 <>
@@ -1304,11 +1306,11 @@ export function DocumentViewer({
                 </>
               ) : (
                 <>
-                  <Pencil className="size-3.5" />
+                  <Pencil className="size-3.5 text-muted-foreground" />
                   <span>{detail.draft ? "Resume edit" : "Edit"}</span>
                 </>
               )}
-            </Button>
+            </button>
           )}
 
           {/* Share Button */}
@@ -1448,15 +1450,13 @@ export function DocumentViewer({
             >
               Discard draft
             </Button>
-            <Button
+            <button
               type="button"
-              variant="outline"
-              size="sm"
-              className="h-6 px-2.5 text-xs"
+              className="inline-flex h-6 items-center rounded-md bg-muted/80 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
               onClick={() => onNavigate({ libraryId, docId: doc.id, mode: "edit" })}
             >
               Resume editing
-            </Button>
+            </button>
           </div>
         </div>
       )}
