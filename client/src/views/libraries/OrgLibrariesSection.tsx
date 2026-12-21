@@ -20,6 +20,7 @@ import {
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { SkeletonForm, SkeletonRows } from "@guild/ui/components/skeleton";
@@ -680,9 +681,13 @@ export function OrgLibrariesSection({ onOpenLibrary }: { onOpenLibrary?: (librar
                   {libraries.map((lib) => (
                     <tr key={lib.id} className="transition-colors hover:bg-muted/20">
                       <td className="max-w-xs px-4 py-3">
-                        <div className="truncate font-medium text-foreground">{lib.name}</div>
+                        <FadeText as="div" className="font-medium text-foreground">
+                          {lib.name}
+                        </FadeText>
                         {lib.description && (
-                          <div className="mt-0.5 truncate text-xs text-muted-foreground">{lib.description}</div>
+                          <FadeText as="div" className="mt-0.5 text-xs text-muted-foreground">
+                            {lib.description}
+                          </FadeText>
                         )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-muted-foreground">

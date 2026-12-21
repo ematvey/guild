@@ -46,6 +46,7 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import {
   Dialog,
   DialogContent,
@@ -186,10 +187,10 @@ function QuietRagPill({
 function CitedChunkChip({ chunk, onClear }: { chunk: LibraryChunk; onClear: () => void }) {
   return (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
-      <span className="truncate">
+      <FadeText className="flex-1">
         Highlighting chunk #{chunk.chunk_index}
         {chunk.heading_path ? ` · ${chunk.heading_path}` : ""}
-      </span>
+      </FadeText>
       <button
         type="button"
         onClick={onClear}
@@ -1024,7 +1025,7 @@ export function DocumentViewer({
               className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
             >
               <ArrowLeft className="size-4" />
-              <span className="truncate">{libraryName || "Library"}</span>
+              <FadeText>{libraryName || "Library"}</FadeText>
             </button>
           </div>
         )}
@@ -1047,7 +1048,7 @@ export function DocumentViewer({
               className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
             >
               <ArrowLeft className="size-4" />
-              <span className="truncate">{libraryName || "Library"}</span>
+              <FadeText>{libraryName || "Library"}</FadeText>
             </button>
           </div>
         )}
@@ -1218,7 +1219,7 @@ export function DocumentViewer({
               className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
             >
               <ArrowLeft className="size-4 shrink-0" />
-              {!isEditMode && <span className="truncate">{libraryName || detail.library_name}</span>}
+              {!isEditMode && <FadeText>{libraryName || detail.library_name}</FadeText>}
             </button>
           )}
 
@@ -1243,9 +1244,9 @@ export function DocumentViewer({
             <button
               type="button"
               onClick={() => onNavigate({ libraryId })}
-              className="max-w-44 truncate rounded px-1 py-0.5 font-medium text-foreground/85 transition-colors hover:bg-accent hover:text-foreground"
+              className="max-w-44 rounded px-1 py-0.5 font-medium text-foreground/85 transition-colors hover:bg-accent hover:text-foreground"
             >
-              {libraryName || detail.library_name}
+              <FadeText fadeWidth={14}>{libraryName || detail.library_name}</FadeText>
             </button>
             {folderPath.map((folder) => (
               <span key={folder.id} className="inline-flex min-w-0 items-center gap-1">
@@ -1253,9 +1254,9 @@ export function DocumentViewer({
                 <button
                   type="button"
                   onClick={() => onNavigate({ libraryId, folderId: folder.id })}
-                  className="max-w-36 truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                  className="max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
                 >
-                  {folder.name}
+                  <FadeText fadeWidth={14}>{folder.name}</FadeText>
                 </button>
               </span>
             ))}
@@ -1345,13 +1346,14 @@ export function DocumentViewer({
             </div>
           ) : (
             updatedDateLabel && (
-              <span
+              <FadeText
                 title={headerMetaTooltip}
-                className="hidden max-w-64 truncate px-1.5 text-xs text-muted-foreground/85 md:inline"
+                fadeWidth={14}
+                className="hidden max-w-64 px-1.5 text-xs text-muted-foreground/85 md:block"
               >
                 Edited {updatedDateLabel}
                 {lastAuthorName ? ` · ${lastAuthorName}` : ""}
-              </span>
+              </FadeText>
             )
           )}
 
@@ -1433,7 +1435,9 @@ export function DocumentViewer({
               }`}
             >
               <AccessIcon label={shareLabel} className="size-3.5" />
-              <span className="hidden max-w-28 truncate xl:inline">{shareLabel}</span>
+              <FadeText fadeWidth={12} className="hidden max-w-28 xl:block">
+                {shareLabel}
+              </FadeText>
             </Button>
           )}
 
@@ -1630,11 +1634,11 @@ export function DocumentViewer({
                           key={h.id}
                           type="button"
                           onClick={() => scrollToHeadingIndex(idx)}
-                          className={`block w-full truncate text-left text-xs leading-snug text-muted-foreground transition-colors hover:text-foreground ${
+                          className={`block w-full text-left text-xs leading-snug text-muted-foreground transition-colors hover:text-foreground ${
                             h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
                           }`}
                         >
-                          {h.text}
+                          <FadeText fadeWidth={14}>{h.text}</FadeText>
                         </button>
                       ))}
                     </nav>
@@ -1648,7 +1652,9 @@ export function DocumentViewer({
         <div className="flex min-h-0 flex-1 flex-col">
           {/* Canvas title for opaque PDF */}
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            <h1 className="guild-inline-title truncate">{doc.title}</h1>
+            <FadeText as="h1" className="guild-inline-title">
+              {doc.title}
+            </FadeText>
           </div>
           {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
           {activeHighlightChunk && (
@@ -1684,7 +1690,9 @@ export function DocumentViewer({
       ) : kind === "tabular" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            <h1 className="guild-inline-title truncate">{doc.title}</h1>
+            <FadeText as="h1" className="guild-inline-title">
+              {doc.title}
+            </FadeText>
           </div>
           <SheetTableViewer
             filename={activeVersion?.filename ?? doc.filename}
@@ -1706,14 +1714,16 @@ export function DocumentViewer({
       ) : kind === "image" ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
-            <h1 className="guild-inline-title truncate">{doc.title}</h1>
+            <FadeText as="h1" className="guild-inline-title">
+              {doc.title}
+            </FadeText>
           </div>
           {/* Discreet Original Strip + Zoom */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
-            <span className="truncate text-xs text-muted-foreground">
+            <FadeText className="flex-1 text-xs text-muted-foreground">
               Original: <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
               {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
-            </span>
+            </FadeText>
             <div className="flex items-center gap-1">
               <Button
                 type="button"
@@ -1798,10 +1808,10 @@ export function DocumentViewer({
               <h1 className="guild-inline-title">{doc.title}</h1>
               <div className="overflow-hidden rounded-xl border border-border bg-card">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
-                  <span className="truncate font-mono text-xs text-muted-foreground">
+                  <FadeText className="flex-1 font-mono text-xs text-muted-foreground">
                     {activeVersion?.filename ?? doc.filename} ·{" "}
                     {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
-                  </span>
+                  </FadeText>
                   <div className="flex items-center gap-1">
                     <Button
                       type="button"
@@ -1846,11 +1856,11 @@ export function DocumentViewer({
               <h1 className="guild-inline-title">{doc.title}</h1>
               {/* Discreet Original File Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
-                <span className="min-w-0 truncate">
+                <FadeText className="flex-1">
                   Original:{" "}
                   <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
                   {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
-                </span>
+                </FadeText>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"

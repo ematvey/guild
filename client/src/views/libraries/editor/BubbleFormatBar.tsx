@@ -2,6 +2,7 @@
 // RichMarkdownEditor (edit mode only), featuring a "Turn into" block dropdown,
 // inline formatting marks, and inline link editing.
 
+import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -377,7 +378,9 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                         }`}
                       >
                         <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="flex-1 truncate">{opt.label}</span>
+                        <FadeText fadeWidth={12} className="flex-1">
+                          {opt.label}
+                        </FadeText>
                         {active && <Check className="size-3 shrink-0 text-foreground" aria-hidden="true" />}
                       </button>
                     );

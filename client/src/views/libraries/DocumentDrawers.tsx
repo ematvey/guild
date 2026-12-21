@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@guild/ui/components/sheet";
 import type { DocumentDetail, LibraryChunk, LibraryDocumentVersion } from "../../lib/api/libraries";
 import { count, formatBytes } from "../../lib/format";
@@ -63,8 +64,8 @@ export function VersionHistoryDrawer({
             <History className="size-4 text-muted-foreground" />
             Version history
           </SheetTitle>
-          <SheetDescription className="mt-0.5 truncate text-xs">
-            {docTitle} · {count(versions.length, "version")}
+          <SheetDescription className="mt-0.5 min-w-0 text-xs">
+            <FadeText>{`${docTitle} · ${count(versions.length, "version")}`}</FadeText>
           </SheetDescription>
         </div>
 
@@ -225,11 +226,15 @@ export function RagDetailsDrawer({
       <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:w-[32rem] sm:max-w-xl">
         {/* Header */}
         <div className="shrink-0 space-y-3 border-b border-border/70 px-5 pb-3 pt-4 pr-11">
-          <div>
-            <SheetTitle className="truncate text-base font-semibold">RAG &amp; Details</SheetTitle>
-            <SheetDescription className="mt-0.5 truncate text-xs">
-              {doc.title} · {statusLabel(doc.status)}
-              {displayedChunkCount > 0 ? ` · ${count(displayedChunkCount, "chunk")}` : ""}
+          <div className="min-w-0">
+            <SheetTitle className="min-w-0 text-base font-semibold">
+              <FadeText>RAG &amp; Details</FadeText>
+            </SheetTitle>
+            <SheetDescription className="mt-0.5 min-w-0 text-xs">
+              <FadeText>
+                {doc.title} · {statusLabel(doc.status)}
+                {displayedChunkCount > 0 ? ` · ${count(displayedChunkCount, "chunk")}` : ""}
+              </FadeText>
             </SheetDescription>
           </div>
 
@@ -342,7 +347,9 @@ export function RagDetailsDrawer({
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate text-sm font-medium text-foreground">{bl.title || bl.filename}</span>
+                        <FadeText className="flex-1 text-sm font-medium text-foreground">
+                          {bl.title || bl.filename}
+                        </FadeText>
                       </span>
                       <span className="shrink-0 text-2xs text-muted-foreground">{relativeTime(bl.updated_at)}</span>
                     </button>
@@ -383,7 +390,9 @@ export function RagDetailsDrawer({
               <dl className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-background text-xs">
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Filename</dt>
-                  <dd className="min-w-0 truncate font-mono text-foreground">{doc.filename}</dd>
+                  <FadeText as="dd" className="font-mono text-foreground">
+                    {doc.filename}
+                  </FadeText>
                 </div>
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Size</dt>
@@ -407,19 +416,19 @@ export function RagDetailsDrawer({
                 </div>
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Embedding</dt>
-                  <dd className="min-w-0 truncate font-mono text-foreground">
+                  <FadeText as="dd" className="font-mono text-foreground">
                     {doc.embedding_model
                       ? doc.embedding_dims > 0
                         ? `${doc.embedding_model} (${doc.embedding_dims}d)`
                         : doc.embedding_model
                       : "Keyword FTS only"}
-                  </dd>
+                  </FadeText>
                 </div>
                 {doc.sha256 && (
                   <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                     <dt className="text-muted-foreground">SHA-256</dt>
                     <dd className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-mono text-2xs text-foreground">{doc.sha256.slice(0, 16)}…</span>
+                      <FadeText className="font-mono text-2xs text-foreground">{doc.sha256.slice(0, 16)}</FadeText>
                       <button
                         type="button"
                         onClick={copySha}
@@ -434,25 +443,25 @@ export function RagDetailsDrawer({
                 )}
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Created</dt>
-                  <dd className="min-w-0 truncate text-foreground">
+                  <FadeText as="dd" className="text-foreground">
                     {new Intl.DateTimeFormat(undefined, {
                       month: "short",
                       day: "numeric",
                       year: "numeric",
                     }).format(new Date(doc.created_at))}
                     {doc.created_by_name ? ` · ${doc.created_by_name}` : ""}
-                  </dd>
+                  </FadeText>
                 </div>
                 <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
                   <dt className="text-muted-foreground">Last edited</dt>
-                  <dd className="min-w-0 truncate text-foreground">
+                  <FadeText as="dd" className="text-foreground">
                     {new Intl.DateTimeFormat(undefined, {
                       month: "short",
                       day: "numeric",
                       year: "numeric",
                     }).format(new Date(doc.updated_at))}
                     {doc.updated_by_name ? ` · ${doc.updated_by_name}` : ""}
-                  </dd>
+                  </FadeText>
                 </div>
               </dl>
             </section>

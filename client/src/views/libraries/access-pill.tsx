@@ -1,6 +1,7 @@
 // Shared subtle access-state pill for Libraries ("Private", "Everyone in org",
 // "2 teams", "Shared"). Strictly uses Guild semantic tokens and theme type scale.
 
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Globe, Lock, Users } from "lucide-react";
 import type { LibrarySummary } from "../../lib/api/libraries";
 
@@ -46,14 +47,14 @@ export function AccessSummaryPill({
         className={`${base} cursor-pointer transition-colors hover:border-foreground/25 hover:bg-accent hover:text-foreground ${className}`}
       >
         <AccessIcon label={label} className="size-3" />
-        <span className="truncate">{label}</span>
+        <FadeText fadeWidth={12}>{label}</FadeText>
       </button>
     );
   }
   return (
     <span title={title ?? label} className={`${base} ${className}`}>
       <AccessIcon label={label} className="size-3" />
-      <span className="truncate">{label}</span>
+      <FadeText fadeWidth={12}>{label}</FadeText>
     </span>
   );
 }

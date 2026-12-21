@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Download, ExternalLink, FileCode2, FileText, Loader2 } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import {
   downloadLibraryOriginal,
   fetchLibraryOriginalBlob,
@@ -147,16 +148,18 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <h2 className="truncate text-sm font-semibold text-foreground">{doc.title}</h2>
+              <FadeText as="h2" className="text-sm font-semibold text-foreground">
+                {doc.title}
+              </FadeText>
               <Badge variant="outline" className="shrink-0 text-3xs uppercase text-muted-foreground">
                 {fileExtBadgeLabel(doc)}
               </Badge>
             </div>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+            <FadeText as="p" className="mt-0.5 text-xs text-muted-foreground">
               {detail.library_name}
               {page && page >= 1 ? ` · Page ${page}` : ""}
               {chunk !== undefined && chunk !== null ? ` · Chunk #${chunk}` : ""}
-            </p>
+            </FadeText>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {onOpenInLibrary && (
@@ -227,11 +230,11 @@ export function LibraryDocumentPreview({ docId, chunk, page, onOpenInLibrary }: 
         <div className="flex min-h-0 flex-1 flex-col">
           {citedChunk && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-300">
-              <span className="truncate">
+              <FadeText className="flex-1">
                 Highlighting chunk #{citedChunk.chunk_index}
                 {citedChunk.heading_path ? ` · ${citedChunk.heading_path}` : ""}
                 {citedChunk.page_number !== null ? ` · p. ${citedChunk.page_number}` : ""}
-              </span>
+              </FadeText>
             </div>
           )}
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-4">

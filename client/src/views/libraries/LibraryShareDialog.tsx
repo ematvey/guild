@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Bot, Globe, Info, Loader2, Search, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import {
   Dialog,
   DialogContent,
@@ -278,7 +279,9 @@ export function LibraryShareDialog({
       <DialogContent className="flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4">
           <div className="flex flex-wrap items-center gap-2 pr-6">
-            <DialogTitle className="truncate text-base font-semibold">Share “{libraryName}”</DialogTitle>
+            <DialogTitle className="min-w-0 text-base font-semibold">
+              <FadeText>{`Share “${libraryName}”`}</FadeText>
+            </DialogTitle>
             <AccessSummaryPill label={liveSummary} />
           </div>
           <DialogDescription className="text-xs">
@@ -372,9 +375,9 @@ export function LibraryShareDialog({
                               />
                             )}
                             <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium text-foreground">{cand.label}</span>
+                              <FadeText className="text-sm font-medium text-foreground">{cand.label}</FadeText>
                               {cand.email && cand.email.toLowerCase() !== cand.label.toLowerCase() && (
-                                <span className="block truncate text-xs text-muted-foreground">{cand.email}</span>
+                                <FadeText className="text-xs text-muted-foreground">{cand.email}</FadeText>
                               )}
                             </span>
                             <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
@@ -426,9 +429,13 @@ export function LibraryShareDialog({
                               />
                             )}
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-sm font-medium text-foreground">{entry.subject_label}</div>
+                              <FadeText as="div" className="text-sm font-medium text-foreground">
+                                {entry.subject_label}
+                              </FadeText>
                               {emailSubtitle && (
-                                <div className="truncate text-xs text-muted-foreground">{emailSubtitle}</div>
+                                <FadeText as="div" className="text-xs text-muted-foreground">
+                                  {emailSubtitle}
+                                </FadeText>
                               )}
                             </div>
                           </div>

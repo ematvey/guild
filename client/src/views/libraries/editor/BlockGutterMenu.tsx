@@ -3,6 +3,7 @@
 // opens a clean popover to insert headings, lists, tables, images, code blocks,
 // quotes, dividers, or wiki-links without needing to memorize `/` shortcuts.
 
+import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
   CheckSquare,
@@ -443,8 +444,12 @@ export function BlockGutterMenu({
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{item.label}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{item.description}</span>
+                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                    {item.label}
+                  </FadeText>
+                  <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                    {item.description}
+                  </FadeText>
                 </span>
               </button>
             );
@@ -470,8 +475,12 @@ export function BlockGutterMenu({
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{item.label}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{item.description}</span>
+                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                    {item.label}
+                  </FadeText>
+                  <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                    {item.description}
+                  </FadeText>
                 </span>
               </button>
             );

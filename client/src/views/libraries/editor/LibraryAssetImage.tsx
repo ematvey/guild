@@ -4,6 +4,7 @@
 // Includes Notion-style hover/selection block controls (Caption, Replace,
 // Download, Delete) when editing.
 
+import { FadeText } from "@guild/ui/components/fade-text";
 import Image from "@tiptap/extension-image";
 import { type NodeViewProps, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import { Captions, Download, ImageOff, Loader2, RefreshCw, Trash2 } from "lucide-react";
@@ -87,7 +88,7 @@ export function AuthedLibraryImage({ src, alt, className, onResolvedUrl }: Authe
         className={`my-2 inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground ${className ?? ""}`}
       >
         <ImageOff className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">{alt?.trim() || "Image unavailable"}</span>
+        <FadeText fadeWidth={12}>{alt?.trim() || "Image unavailable"}</FadeText>
       </span>
     );
   }

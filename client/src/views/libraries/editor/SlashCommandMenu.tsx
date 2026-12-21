@@ -1,6 +1,7 @@
 // Notion/Linear-style `/` slash command popover for inserting blocks,
 // checklists, tables, images, and wiki-links in RichMarkdownEditor.
 
+import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
   CheckSquare,
@@ -314,8 +315,12 @@ export function SlashCommandMenu({
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{item.title}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{item.description}</span>
+                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                    {item.title}
+                  </FadeText>
+                  <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                    {item.description}
+                  </FadeText>
                 </span>
                 {item.shortcut && (
                   <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">

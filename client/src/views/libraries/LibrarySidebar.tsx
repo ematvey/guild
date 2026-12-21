@@ -45,6 +45,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import {
   Dialog,
   DialogContent,
@@ -269,7 +270,9 @@ export function MoveToFolderDialog({
                   ) : (
                     <Folder className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
-                  <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                  <FadeText className="flex-1" fadeWidth={14}>
+                    {folder.name}
+                  </FadeText>
                   {isCurrent && <span className="shrink-0 text-2xs text-muted-foreground">Current</span>}
                   {isSelected && <Check className="size-3.5 shrink-0 text-foreground" />}
                 </button>
@@ -289,7 +292,9 @@ export function MoveToFolderDialog({
     <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="w-[calc(100vw-2rem)] max-w-md gap-0 overflow-hidden p-0">
         <DialogHeader className="border-b border-border/70 px-5 py-4 pr-11">
-          <DialogTitle className="truncate text-base font-semibold">Move “{target?.label}”</DialogTitle>
+          <DialogTitle className="min-w-0 text-base font-semibold">
+            <FadeText>{`Move “${target?.label ?? ""}”`}</FadeText>
+          </DialogTitle>
           <DialogDescription className="text-xs">Choose a destination folder in {libraryName}.</DialogDescription>
         </DialogHeader>
 
@@ -333,7 +338,9 @@ export function MoveToFolderDialog({
               }`}
             >
               <Folder className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate">{libraryName} (root)</span>
+              <FadeText className="flex-1" fadeWidth={14}>
+                {`${libraryName} (root)`}
+              </FadeText>
               {target?.currentParentId === null && (
                 <span className="shrink-0 text-2xs text-muted-foreground">Current</span>
               )}
@@ -933,7 +940,9 @@ export function LibrarySidebar({
                   ) : (
                     <Folder className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
-                  <span className="truncate text-sm">{folder.name}</span>
+                  <FadeText className="flex-1 text-sm" fadeWidth={12}>
+                    {folder.name}
+                  </FadeText>
                 </button>
 
                 {!isExpanded && directCount > 0 && (
@@ -1054,7 +1063,9 @@ export function LibrarySidebar({
                   className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-6 pr-1 text-left text-sm"
                 >
                   <DocTypeIcon doc={doc} />
-                  <span className="min-w-0 flex-1 truncate text-sm">{doc.title}</span>
+                  <FadeText className="flex-1 text-sm" fadeWidth={12}>
+                    {doc.title}
+                  </FadeText>
                   <DocStatusDot status={doc.status} />
                 </button>
 
@@ -1138,9 +1149,9 @@ export function LibrarySidebar({
             type="button"
             onClick={() => onNavigate({ libraryId: library.id })}
             title={library.description ? `${library.name} — ${library.description}` : library.name}
-            className="min-w-0 flex-1 truncate rounded-md px-1.5 py-1 text-left font-semibold tracking-tight text-foreground transition-colors hover:bg-sidebar-accent/70"
+            className="min-w-0 flex-1 rounded-md px-1.5 py-1 text-left font-semibold tracking-tight text-foreground transition-colors hover:bg-sidebar-accent/70"
           >
-            {library.name}
+            <FadeText fadeWidth={14}>{library.name}</FadeText>
           </button>
         </div>
 
@@ -1237,9 +1248,11 @@ export function LibrarySidebar({
       {uploadProgress && (
         <div className="mx-2.5 mt-2 shrink-0 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs">
           <div className="flex items-center justify-between gap-2 text-foreground">
-            <span className="flex items-center gap-1.5 truncate">
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
               <Loader2 className="size-3 shrink-0 animate-spin" />
-              <span className="truncate">{uploadProgress.current}</span>
+              <FadeText className="flex-1" fadeWidth={12}>
+                {uploadProgress.current}
+              </FadeText>
             </span>
             <span className="shrink-0 tabular-nums text-muted-foreground">
               {uploadProgress.done + 1}/{uploadProgress.total}
@@ -1364,7 +1377,9 @@ export function LibrarySidebar({
                     className="w-full rounded-md px-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent"
                   >
                     <div className="flex items-center justify-between gap-1 text-xs font-medium text-foreground">
-                      <span className="truncate">{hit.title || hit.filename}</span>
+                      <FadeText className="flex-1" fadeWidth={12}>
+                        {hit.title || hit.filename}
+                      </FadeText>
                       {hit.page_number !== null && (
                         <span className="shrink-0 tabular-nums text-muted-foreground">p. {hit.page_number}</span>
                       )}

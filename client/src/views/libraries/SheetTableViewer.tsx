@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, FileCode2, FileSpreadsheet, Loader2, Table2, Upload } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { formatBytes } from "../../lib/format";
 import { parseDelimitedTable } from "./file-helpers";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -226,7 +227,7 @@ export function SheetTableViewer({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <FileSpreadsheet className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate text-xs font-medium text-foreground">{filename}</span>
+          <FadeText className="text-xs font-medium text-foreground">{filename}</FadeText>
           <span className="text-xs text-muted-foreground">
             ({formatBytes(sizeBytes)} · v{versionNum})
           </span>

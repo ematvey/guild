@@ -2,6 +2,7 @@
 // Inserts standard Markdown links `[Title](guild-doc://<docId>)` that render as
 // interactive inline links inside the editor and reader.
 
+import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import { BookOpen, FileText } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -214,9 +215,13 @@ export function WikiLinkMenu({ editor, trigger, docs, currentDocId, onClose, key
                   <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{title}</span>
+                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                    {title}
+                  </FadeText>
                   {doc.filename && doc.filename !== title && (
-                    <span className="block truncate text-xs text-muted-foreground">{doc.filename}</span>
+                    <FadeText fadeWidth={12} className="text-xs text-muted-foreground">
+                      {doc.filename}
+                    </FadeText>
                   )}
                 </span>
               </button>

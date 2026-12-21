@@ -44,6 +44,7 @@ import {
 } from "@guild/ui/components/alert-dialog";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import {
   Dialog,
   DialogContent,
@@ -503,7 +504,7 @@ function FolderReadmeSection({
           className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           <BookOpen className="size-3.5 shrink-0" />
-          <span className="truncate">{readmeDoc.filename || readmeDoc.title}</span>
+          <FadeText>{readmeDoc.filename || readmeDoc.title}</FadeText>
         </button>
         <Button
           type="button"
@@ -867,16 +868,16 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                           className="group flex w-full min-w-0 flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-accent/45"
                         >
                           <div className="flex min-w-0 items-baseline justify-between gap-3">
-                            <span className="min-w-0 truncate font-medium text-foreground group-hover:underline">
+                            <FadeText className="flex-1 font-medium text-foreground group-hover:underline">
                               {hit.title || hit.filename}
-                            </span>
-                            <span className="shrink-0 truncate text-xs text-muted-foreground">
+                            </FadeText>
+                            <FadeText fadeWidth={12} className="max-w-44 shrink-0 text-xs text-muted-foreground">
                               {hit.library_name}
                               {hit.page_number !== null ? ` · p. ${hit.page_number}` : ""}
-                            </span>
+                            </FadeText>
                           </div>
                           {hit.heading_path && (
-                            <span className="truncate text-xs text-muted-foreground/80">{hit.heading_path}</span>
+                            <FadeText className="text-xs text-muted-foreground/80">{hit.heading_path}</FadeText>
                           )}
                           <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
                             <HighlightedSnippet text={hit.snippet || hit.content} query={searchResult.query} />
@@ -983,9 +984,9 @@ function LibrariesIndex({ route, onNavigate }: { route: LibrariesRoute; onNaviga
                               <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-muted/40 text-foreground">
                                 <BookOpen className="size-4" />
                               </span>
-                              <h3 className="truncate text-base font-semibold tracking-tight text-foreground">
+                              <FadeText as="h3" className="text-base font-semibold tracking-tight text-foreground">
                                 {lib.name}
-                              </h3>
+                              </FadeText>
                             </div>
                           </div>
 
@@ -1795,24 +1796,26 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                   <button
                     type="button"
                     onClick={() => onNavigate({ libraryId })}
-                    className={`truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${
+                    className={`min-w-0 max-w-44 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${
                       overviewBreadcrumbs.length === 0 ? "font-medium text-foreground" : ""
                     }`}
                   >
-                    {library.name}
+                    <FadeText fadeWidth={14}>{library.name}</FadeText>
                   </button>
                   {overviewBreadcrumbs.map((b, idx) => (
                     <span key={b.id} className="inline-flex min-w-0 items-center gap-1">
                       <ChevronRight className="size-3 shrink-0 opacity-60" />
                       {idx === overviewBreadcrumbs.length - 1 ? (
-                        <span className="truncate font-medium text-foreground">{b.name}</span>
+                        <FadeText fadeWidth={14} className="max-w-44 font-medium text-foreground">
+                          {b.name}
+                        </FadeText>
                       ) : (
                         <button
                           type="button"
                           onClick={() => onNavigate({ libraryId, folderId: b.id })}
-                          className="truncate rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                          className="min-w-0 max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
                         >
-                          {b.name}
+                          <FadeText fadeWidth={14}>{b.name}</FadeText>
                         </button>
                       )}
                     </span>
@@ -1840,9 +1843,9 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                 {/* Calm Folder Title & Quick Actions */}
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 space-y-1">
-                    <h1 className="truncate text-2xl font-semibold tracking-tight text-foreground">
+                    <FadeText as="h1" className="text-2xl font-semibold tracking-tight text-foreground">
                       {currentFolder ? currentFolder.name : library.name}
-                    </h1>
+                    </FadeText>
                     {!currentFolder && library.description && (
                       <p className="max-w-2xl text-sm text-muted-foreground">{library.description}</p>
                     )}
@@ -1974,7 +1977,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                               className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
                             >
                               <Folder className="size-4 shrink-0 text-muted-foreground" />
-                              <span className="truncate text-sm font-medium text-foreground">{folder.name}</span>
+                              <FadeText className="flex-1 text-sm font-medium text-foreground">{folder.name}</FadeText>
                             </button>
                           ))}
                         </div>
@@ -2003,7 +2006,7 @@ function LibraryWorkspace({ route, onNavigate }: { route: LibrariesRoute; onNavi
                                 <DocTypeIcon doc={doc} className="size-4" />
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-2">
-                                    <span className="truncate text-sm font-medium text-foreground">{doc.title}</span>
+                                    <FadeText className="text-sm font-medium text-foreground">{doc.title}</FadeText>
                                     {!doc.is_markdown && (
                                       <Badge
                                         variant="outline"

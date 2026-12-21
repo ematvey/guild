@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ChevronDown, ChevronRight, FileText, Layers, Loader2, Search, Sparkles, X } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { listLibraryDocumentChunks, type LibraryChunk } from "../../lib/api/libraries";
 
@@ -69,7 +70,7 @@ function ChunkCard({
             #{chunk.chunk_index}
           </Badge>
           {chunk.heading_path && (
-            <span className="max-w-full truncate text-xs font-medium text-foreground">{chunk.heading_path}</span>
+            <FadeText className="max-w-full text-xs font-medium text-foreground">{chunk.heading_path}</FadeText>
           )}
           {targetPage !== null &&
             pageLabel &&
@@ -108,11 +109,8 @@ function ChunkCard({
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
           {chunk.token_count > 0 && <span className="tabular-nums">~{chunk.token_count} tokens</span>}
           {embeddingLabel && (
-            <Badge
-              variant="secondary"
-              className="max-w-52 truncate font-mono text-2xs font-normal text-muted-foreground"
-            >
-              {embeddingLabel}
+            <Badge variant="secondary" className="max-w-52 font-mono text-2xs font-normal text-muted-foreground">
+              <FadeText fadeWidth={12}>{embeddingLabel}</FadeText>
             </Badge>
           )}
         </div>
