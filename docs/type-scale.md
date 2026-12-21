@@ -6,7 +6,8 @@ one of them. A view names a step; it never sets a size of its own.
 The steps live in `packages/ui/src/theme.css` (`--text-3xs` … `--text-2xl`).
 A narrow screen shifts every step up by two pixels; nothing else changes.
 `body` carries `text-sm`, so an element that names no step still lands on
-the scale.
+the scale. Work applies one global step to its text and page titles, with
+five fixed sizes selected from Appearance or with Command/Control + and −.
 
 | Role | Step | Icons | What belongs here |
 |---|---|---|---|

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // An admin section opened by a member's address renders the default section
 // instead, so none of the admin section's requests leave the client.
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../lib/session", () => ({
@@ -118,6 +118,59 @@ describe("SettingsSectionPane", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.getByRole("heading", { name: "LLM Gateway" })).toBeTruthy();
     expect(adminRequests()).toEqual([]);
+  });
+
+  it("offers five global text sizes with the middle one as default", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+      clear: () => store.clear(),
+    });
+    const { unmount } = render(
+      <WorkAppearanceProvider>
+        <SettingsSectionPane sectionId="appearance" email="m@example.com" role="member" />
+      </WorkAppearanceProvider>,
+    );
+    expect(document.documentElement.dataset.workTextSize).toBe("md");
+    const group = screen.getByRole("group", { name: "Text size" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Extra small", "Small", "Medium", "Large", "Extra large"]);
+    expect(within(group).getByRole("button", { name: "Medium" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(within(group).getByRole("button", { name: "Large" }));
+    expect(document.documentElement.dataset.workTextSize).toBe("lg");
+    expect(within(group).getByRole("button", { name: "Large" }).getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(store.get("guild.work.appearance") ?? "{}").textSize).toBe("lg");
+
+    fireEvent.keyDown(window, { key: "+", metaKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("xl");
+    fireEvent.keyDown(window, { key: "=", ctrlKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("xl");
+    fireEvent.keyDown(window, { key: "-", ctrlKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("lg");
+    fireEvent.keyDown(window, { key: "0", metaKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("md");
+    fireEvent.keyDown(window, { key: "-", metaKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("sm");
+    fireEvent.click(within(group).getByRole("button", { name: "Extra small" }));
+    expect(document.documentElement.dataset.workTextSize).toBe("xs");
+    fireEvent.keyDown(window, { key: "-", metaKey: true });
+    expect(document.documentElement.dataset.workTextSize).toBe("xs");
+    fireEvent.keyDown(window, { key: "+" });
+    expect(document.documentElement.dataset.workTextSize).toBe("xs");
+    unmount();
+
+    render(
+      <WorkAppearanceProvider>
+        <SettingsSectionPane sectionId="appearance" email="m@example.com" role="member" />
+      </WorkAppearanceProvider>,
+    );
+    expect(document.documentElement.dataset.workTextSize).toBe("xs");
   });
 
   it("defaults to Black & White palette and upgrades unversioned legacy Slate default", () => {
