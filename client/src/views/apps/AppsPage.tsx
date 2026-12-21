@@ -380,30 +380,25 @@ function AppHeader({
         </div>
       )}
       {unavailable.length > 0 && (
-        <div className={work ? "px-3 pb-2" : undefined}>
-          <div className="mt-2 flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-            <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="font-medium text-foreground">Some data is unavailable</p>
+        <div className={`min-w-0 space-y-0.5 text-sm text-muted-foreground ${work ? "px-3 pb-2" : ""}`}>
+          <p className="mt-2 font-medium text-foreground">Some data is unavailable</p>
+          {unavailable.map((group) => (
+            <p key={group.key}>{unavailableGroupMessage(group)}</p>
+          ))}
+          <details className="group">
+            <summary className="cursor-pointer list-none text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring">
+              Show details ({unavailable.reduce((sum, group) => sum + group.functions.length, 0)})
+            </summary>
+            <ul className="mt-1 space-y-1">
               {unavailable.map((group) => (
-                <p key={group.key}>{unavailableGroupMessage(group)}</p>
+                <li key={group.key}>
+                  <span className="font-medium text-foreground">{group.label}</span>
+                  {": "}
+                  {group.functions.join(", ")}
+                </li>
               ))}
-              <details className="group pt-0.5">
-                <summary className="cursor-pointer list-none text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring">
-                  Show details ({unavailable.reduce((sum, group) => sum + group.functions.length, 0)})
-                </summary>
-                <ul className="mt-1 space-y-1">
-                  {unavailable.map((group) => (
-                    <li key={group.key}>
-                      <span className="font-medium text-foreground">{group.label}</span>
-                      {": "}
-                      {group.functions.join(", ")}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            </div>
-          </div>
+            </ul>
+          </details>
         </div>
       )}
     </div>
