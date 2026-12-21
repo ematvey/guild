@@ -1170,23 +1170,24 @@ func (s *Store) FindDocumentByFolderAndFilename(
 
 // CreateDocumentVersionInput carries fields for atomically creating a new document or adding a version.
 type CreateDocumentVersionInput struct {
-	DocumentID    string // If non-empty and exists, appends next version_num; otherwise creates new document with this ID (or new UUIDv7).
-	VersionID     string // Optional pre-generated UUIDv7 for the version row.
-	OrgID         string
-	SpaceID     string
-	FolderID      *string
-	Title         string
-	Filename      string
-	ContentType   string
-	FileExt       string
-	IsMarkdown    bool
-	SizeBytes     int64
-	SHA256        string
-	OriginalS3Key string
-	MarkdownS3Key string
-	Note          string
-	UserID        string
-	InitialStatus DocumentStatus
+	DocumentID         string // If non-empty and exists, appends next version_num; otherwise creates new document with this ID (or new UUIDv7).
+	VersionID          string // Optional pre-generated UUIDv7 for the version row.
+	OrgID              string
+	SpaceID            string
+	FolderID           *string
+	Title              string
+	Filename           string
+	ContentType        string
+	FileExt            string
+	IsMarkdown         bool
+	SizeBytes          int64
+	SHA256             string
+	OriginalS3Key      string
+	MarkdownS3Key      string
+	Note               string
+	UserID             string
+	InitialStatus      DocumentStatus
+	ExpectedVersionNum *int // Optional optimistic concurrency guard checked under FOR UPDATE.
 }
 
 // NextDocumentVersionNum returns the next version number for docID (or 1 if creating a new document).
@@ -1236,9 +1237,16 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 				in.OrgID, in.SpaceID, docID,
 			).Scan(&curVer)
 			if err == nil {
+				if in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0 && curVer != *in.ExpectedVersionNum {
+					return errConflict("conflict", "document was modified by another session; reload to review latest changes")
+				}
 				creating = false
 				nextVersion = curVer + 1
-			} else if !errors.Is(err, pgx.ErrNoRows) {
+			} else if errors.Is(err, pgx.ErrNoRows) {
+				if in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0 {
+					return errNotFound("no such document")
+				}
+			} else {
 				return err
 			}
 		} else {
@@ -1346,6 +1354,7 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 	orgID, spaceID, docID, versionID, title, filename, contentType string,
 	sizeBytes int64,
 	sha256, originalS3Key, markdownS3Key, updatedBy string,
+	expectedVersionNum *int,
 ) (*SpaceDocument, *SpaceDocumentVersion, []string, error) {
 	var doc SpaceDocument
 	var ver SpaceDocumentVersion
@@ -1353,17 +1362,21 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var curVersionID *string
+		var curVersionNum int
 		err := tx.QueryRow(ctx,
-			`SELECT current_version_id::text FROM space_documents
+			`SELECT current_version_id::text, current_version_num FROM space_documents
 			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 			 FOR UPDATE`,
 			orgID, spaceID, docID,
-		).Scan(&curVersionID)
+		).Scan(&curVersionID, &curVersionNum)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such document")
 		}
 		if err != nil {
 			return err
+		}
+		if expectedVersionNum != nil && *expectedVersionNum > 0 && curVersionNum != *expectedVersionNum {
+			return errConflict("conflict", "document was modified by another session; reload to review latest changes")
 		}
 		if curVersionID == nil || *curVersionID != versionID {
 			return ErrStaleVersion

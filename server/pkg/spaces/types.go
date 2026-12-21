@@ -10,6 +10,9 @@ import (
 // that is no longer the document's current_version_id (or when the document was deleted).
 var ErrStaleVersion = errors.New("stale document version")
 
+// ErrConflict is returned when an optimistic concurrency guard fails (HTTP 409 Conflict).
+var ErrConflict = errors.New("conflict")
+
 // Space kind values distinguishing standalone Spaces from Project-owned workspace Spaces.
 const (
 	KindStandalone = "standalone"
@@ -523,10 +526,11 @@ type UpdateSpaceInput struct {
 
 // SaveMarkdownInput holds inputs for PUT /api/v1/spaces/{id}/documents/{docId}/content (and /markdown).
 type SaveMarkdownInput struct {
-	Content           string  `json:"content"`
-	Note              string  `json:"note,omitempty"`
-	Coalesce          bool    `json:"coalesce,omitempty"`
-	ExpectedUpdatedAt *string `json:"expected_updated_at,omitempty"`
+	Content            string  `json:"content"`
+	Note               string  `json:"note,omitempty"`
+	Coalesce           bool    `json:"coalesce,omitempty"`
+	ExpectedUpdatedAt  *string `json:"expected_updated_at,omitempty"`
+	ExpectedVersionNum *int    `json:"expected_version_num,omitempty"`
 }
 
 // CreateMarkdownInput holds inputs for creating an inline Markdown document.
@@ -591,7 +595,7 @@ func errNotFound(msg string) *APIError {
 }
 
 func errConflict(code, msg string) *APIError {
-	return &APIError{Status: http.StatusConflict, Code: code, Message: msg}
+	return &APIError{Status: http.StatusConflict, Code: code, Message: msg, Err: ErrConflict}
 }
 
 func errPayloadTooLarge(msg string) *APIError {

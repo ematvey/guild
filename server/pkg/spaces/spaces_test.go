@@ -3032,9 +3032,25 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("document_updated snapshot err: %v", err)
 	}
-	if len(snap.Space) == 0 || len(snap.Document) == 0 || len(snap.Version) == 0 || snap.Markdown != "# Plan\n\nLive markdown snapshot body." {
-		t.Fatalf("unexpected document_updated snapshot: space=%s doc=%s version=%s md=%q",
+	if len(snap.Space) == 0 || len(snap.Document) == 0 || len(snap.Version) == 0 ||
+		snap.Markdown == nil || *snap.Markdown != "# Plan\n\nLive markdown snapshot body." {
+		t.Fatalf("unexpected document_updated snapshot: space=%s doc=%s version=%s md=%v",
 			string(snap.Space), string(snap.Document), string(snap.Version), snap.Markdown)
+	}
+
+	// Cleared/empty markdown document (0 bytes) produces non-nil *"" in BuildSpaceEventSnapshot.
+	if _, err := svc.SaveMarkdownContent(ctx, aliceViewer, projSpaceID, projDoc.ID, spaces.SaveMarkdownInput{
+		Content: "",
+		Note:    "Clear body",
+	}); err != nil {
+		t.Fatalf("SaveMarkdownContent(empty): %v", err)
+	}
+	snap, err = svc.BuildSpaceEventSnapshot(ctx, aliceViewer, projSpaceID, projDoc.ID, "document_updated")
+	if err != nil {
+		t.Fatalf("document_updated(empty md) snapshot err: %v", err)
+	}
+	if snap.Markdown == nil || *snap.Markdown != "" {
+		t.Fatalf("expected non-nil empty markdown snapshot for cleared doc, got %v", snap.Markdown)
 	}
 
 	// Converted non-markdown document (e.g. .xlsx with IsMarkdown=false and MarkdownS3Key set)
@@ -3078,11 +3094,11 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 	if len(snap.Version) == 0 || !strings.Contains(string(snap.Version), xlsxVer.ID) {
 		t.Fatalf("expected version %s on xlsx document_updated snapshot, got %s", xlsxVer.ID, string(snap.Version))
 	}
-	if snap.Markdown != convertedTable {
-		t.Fatalf("expected converted markdown for non-markdown xlsx doc, got %q", snap.Markdown)
+	if snap.Markdown == nil || *snap.Markdown != convertedTable {
+		t.Fatalf("expected converted markdown for non-markdown xlsx doc, got %v", snap.Markdown)
 	}
 
-	// Oversized converted markdown (> 512 KiB) is omitted cleanly while version is still included.
+	// Oversized converted markdown (> 512 KiB) is omitted cleanly (nil) while version is still included.
 	bigMD := strings.Repeat("x", 512*1024+1)
 	if err := objStore.Put(ctx, xlsxMDKey, []byte(bigMD), "text/markdown"); err != nil {
 		t.Fatalf("put oversized xlsx md: %v", err)
@@ -3091,8 +3107,8 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("document_updated(oversized xlsx) snapshot err: %v", err)
 	}
-	if len(snap.Version) == 0 || snap.Markdown != "" {
-		t.Fatalf("expected version present and oversized markdown omitted, got version=%s mdLen=%d", string(snap.Version), len(snap.Markdown))
+	if len(snap.Version) == 0 || snap.Markdown != nil {
+		t.Fatalf("expected version present and oversized markdown nil, got version=%s md=%v", string(snap.Version), snap.Markdown)
 	}
 
 	// BuildSpaceEventSnapshot for folder_updated includes space, folders, AND documents.
@@ -3110,7 +3126,7 @@ func TestSpaces_CanViewSpaceAndEventSnapshot(t *testing.T) {
 	// Invisible / missing space returns nil error and empty payloads.
 	snap, err = svc.BuildSpaceEventSnapshot(ctx, bobViewer, projSpaceID, projDoc.ID, "document_updated")
 	if err != nil || len(snap.Space) != 0 || len(snap.Document) != 0 || len(snap.Version) != 0 ||
-		len(snap.Folders) != 0 || len(snap.Documents) != 0 || len(snap.Settings) != 0 || snap.Markdown != "" {
+		len(snap.Folders) != 0 || len(snap.Documents) != 0 || len(snap.Settings) != 0 || snap.Markdown != nil {
 		t.Fatalf("expected empty nil-error snapshot for invisible space, got snap=%+v err=%v", snap, err)
 	}
 }
@@ -3378,5 +3394,289 @@ func TestSpaces_VectorSearchFiltersByEmbeddingModel(t *testing.T) {
 		if countModelB != 0 || countModelA != 1 {
 			t.Fatalf("expected model filter counts (model-b=0, model-a=1), got (%d, %d)", countModelB, countModelA)
 		}
+	}
+}
+
+func TestSpaces_SaveMarkdownExpectedVersionNumConflict(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Concurrency Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	docV1, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Spec",
+		Content: "Initial v1 body",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+
+	// Advance document to v2.
+	v1 := docV1.CurrentVersionNum
+	docV2, err := svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, docV1.ID, spaces.SaveMarkdownInput{
+		Content:            "Updated v2 body",
+		Note:               "v2",
+		ExpectedVersionNum: &v1,
+	})
+	if err != nil {
+		t.Fatalf("SaveMarkdownContent(v1->v2): %v", err)
+	}
+	if docV2.CurrentVersionNum != 2 {
+		t.Fatalf("expected current_version_num=2, got %d", docV2.CurrentVersionNum)
+	}
+
+	// 1. Stale expected_version_num with expected_updated_at omitted returns ErrConflict (409).
+	_, err = svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, docV1.ID, spaces.SaveMarkdownInput{
+		Content:            "Stale write without updated_at",
+		ExpectedVersionNum: &v1,
+	})
+	if !errors.Is(err, spaces.ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale expected_version_num (omitted updated_at), got %v", err)
+	}
+	var apiErr *spaces.APIError
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusConflict {
+		t.Fatalf("expected HTTP 409 APIError, got %v", err)
+	}
+
+	// 2. Stale expected_version_num with stale expected_updated_at also returns ErrConflict (409).
+	staleUpdatedAt := docV1.UpdatedAt
+	_, err = svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, docV1.ID, spaces.SaveMarkdownInput{
+		Content:            "Stale write with stale updated_at",
+		ExpectedUpdatedAt:  &staleUpdatedAt,
+		ExpectedVersionNum: &v1,
+	})
+	if !errors.Is(err, spaces.ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale expected_version_num + stale expected_updated_at, got %v", err)
+	}
+
+	// 3. Stale expected_version_num checked inside FOR UPDATE in store.CreateDocumentVersion and CoalesceLatestMarkdownVersion.
+	_, _, err = store.CreateDocumentVersion(ctx, spaces.CreateDocumentVersionInput{
+		DocumentID:         docV1.ID,
+		OrgID:              orgID,
+		SpaceID:            sp.ID,
+		Title:              docV2.Title,
+		Filename:           docV2.Filename,
+		ContentType:        "text/markdown; charset=utf-8",
+		FileExt:            ".md",
+		IsMarkdown:         true,
+		SizeBytes:          4,
+		SHA256:             crypto.SHA256Hex([]byte("test")),
+		OriginalS3Key:      "unused-orig",
+		MarkdownS3Key:      "unused-md",
+		UserID:             alice.ID,
+		ExpectedVersionNum: &v1,
+	})
+	if !errors.Is(err, spaces.ErrConflict) {
+		t.Fatalf("expected store.CreateDocumentVersion to return ErrConflict on stale ExpectedVersionNum, got %v", err)
+	}
+	_, _, _, err = store.CoalesceLatestMarkdownVersion(
+		ctx, orgID, sp.ID, docV2.ID, *docV2.CurrentVersionID,
+		docV2.Title, docV2.Filename, "text/markdown; charset=utf-8",
+		4, crypto.SHA256Hex([]byte("test")), "unused-orig", "unused-md", alice.ID,
+		&v1,
+	)
+	if !errors.Is(err, spaces.ErrConflict) {
+		t.Fatalf("expected store.CoalesceLatestMarkdownVersion to return ErrConflict on stale ExpectedVersionNum, got %v", err)
+	}
+
+	// 4. HTTP PUT /api/v1/spaces/{id}/documents/{docId}/content parses expected_version_num and returns 409 on stale version.
+	requireAlice := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), alice)))
+		})
+	}
+	handler := spaces.NewHandler(svc, requireAlice, requireAlice)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/spaces/"+sp.ID+"/documents/"+docV1.ID+"/content",
+		strings.NewReader(`{"content":"Stale HTTP publish","expected_version_num":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected HTTP 409 for stale expected_version_num, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. HTTP PUT with current expected_version_num=2 succeeds and advances to v3.
+	reqOK := httptest.NewRequest(http.MethodPut, "/api/v1/spaces/"+sp.ID+"/documents/"+docV1.ID+"/content",
+		strings.NewReader(`{"content":"Fresh HTTP publish","note":"v3","expected_version_num":2}`))
+	reqOK.Header.Set("Content-Type", "application/json")
+	recOK := httptest.NewRecorder()
+	mux.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 for matching expected_version_num=2, got %d body=%s", recOK.Code, recOK.Body.String())
+	}
+	var updatedDoc spaces.SpaceDocument
+	if err := json.Unmarshal(recOK.Body.Bytes(), &updatedDoc); err != nil {
+		t.Fatalf("decode updated doc: %v", err)
+	}
+	if updatedDoc.CurrentVersionNum != 3 {
+		t.Fatalf("expected current_version_num=3, got %d", updatedDoc.CurrentVersionNum)
+	}
+}
+
+func TestSpaces_PDFNativeFallbackPageTreeNumbering(t *testing.T) {
+	ctx := context.Background()
+	conv := spaces.NewConverter("", nil)
+
+	// Compress stream 2 of page 2 to verify both uncompressed and FlateDecode streams are joined.
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write([]byte("BT /F1 12 Tf (World) Tj ET"))
+	_ = zw.Close()
+
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n")
+	pdf.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	pdf.WriteString("2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n")
+	// Page 1: blank page with an empty content stream.
+	pdf.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n")
+	// Page 2: two content streams ("Hello " uncompressed + "World" FlateDecode).
+	pdf.WriteString("4 0 obj\n<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] >>\nendobj\n")
+	pdf.WriteString("5 0 obj\n<< /Length 0 >>\nstream\nendstream\nendobj\n")
+	pdf.WriteString("6 0 obj\n<< /Length 27 >>\nstream\nBT /F1 12 Tf (Hello ) Tj ET\nendstream\nendobj\n")
+	fmt.Fprintf(&pdf, "7 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n", zbuf.Len())
+	pdf.Write(zbuf.Bytes())
+	pdf.WriteString("\nendstream\nendobj\n")
+	pdf.WriteString("trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+
+	res, err := conv.Convert(ctx, "org", "u", "two-page.pdf", "application/pdf", pdf.Bytes(), "")
+	if err != nil {
+		t.Fatalf("Convert(two-page.pdf): %v", err)
+	}
+	if res.PageCount != 2 {
+		t.Fatalf("expected PageCount=2, got %d (md=%q)", res.PageCount, res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "<!-- page: 2 -->") {
+		t.Fatalf("expected output to contain <!-- page: 2 -->, got %q", res.Markdown)
+	}
+	if !strings.Contains(res.Markdown, "Hello") || !strings.Contains(res.Markdown, "World") {
+		t.Fatalf("expected output to contain both Hello and World, got %q", res.Markdown)
+	}
+	if strings.Contains(res.Markdown, "<!-- page: 1 -->") || strings.Contains(res.Markdown, "<!-- page: 3 -->") {
+		t.Fatalf("expected output NOT to contain page 1 or page 3 markers, got %q", res.Markdown)
+	}
+}
+
+func TestSpaces_SingleCandidateRerankMinRelevanceCutoff(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+
+	var crossScore float64 = 0.20
+	reranker := &fakeReranker{
+		score: func(_ string, _ int) float64 {
+			return crossScore
+		},
+	}
+	completer := &fakeCompleter{
+		fn: func(_, _ string) (string, error) {
+			return `{"scores":[{"index":0,"score":0.15}]}`, nil
+		},
+	}
+
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil)).
+		WithReranker(reranker).
+		WithTextCompleter(completer)
+
+	membersPolicy := spaces.CreationPolicyMembers
+	rerankModel := "bge-reranker-v2"
+	minScore := 0.60
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy:    &membersPolicy,
+		RerankModelRoute:  &rerankModel,
+		MinRelevanceScore: &minScore,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Single Candidate Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	if _, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Lonely Doc",
+		Content: "Unique zebra quartz telemetry note.",
+	}); err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+
+	// 1. Cross-encoder reranker scores the lone candidate 0.20 (< 0.60) and drops it.
+	res, err := svc.Search(ctx, aliceViewer, spaces.SearchRequest{
+		Query:    "zebra quartz telemetry",
+		SpaceIDs: []string{sp.ID},
+		Mode:     "fts",
+	})
+	if err != nil {
+		t.Fatalf("Search(cross-encoder below cutoff): %v", err)
+	}
+	if !strings.HasSuffix(res.Mode, "+rerank") {
+		t.Fatalf("expected +rerank mode for single candidate with min_relevance_score>0, got %q", res.Mode)
+	}
+	if len(res.Hits) != 0 || res.Total != 0 {
+		t.Fatalf("expected lone candidate below cutoff to be dropped, got %d hits (%+v)", len(res.Hits), res.Hits)
+	}
+	if reranker.calls == 0 {
+		t.Fatalf("expected cross-encoder reranker to be invoked on single candidate")
+	}
+
+	// 2. When cross-encoder scores above cutoff (0.85 >= 0.60), the lone candidate is kept with rerank_score.
+	crossScore = 0.85
+	resKept, err := svc.Search(ctx, aliceViewer, spaces.SearchRequest{
+		Query:    "zebra quartz telemetry",
+		SpaceIDs: []string{sp.ID},
+		Mode:     "fts",
+	})
+	if err != nil {
+		t.Fatalf("Search(cross-encoder above cutoff): %v", err)
+	}
+	if len(resKept.Hits) != 1 || resKept.Hits[0].RerankScore == nil || math.Abs(*resKept.Hits[0].RerankScore-0.85) > 1e-6 {
+		t.Fatalf("expected lone candidate above cutoff to be kept with rerank_score=0.85, got %+v", resKept.Hits)
+	}
+
+	// 3. LLM listwise fallback path also scores and drops the lone candidate when below cutoff.
+	reranker.err = errors.New("rerank endpoint unavailable")
+	resLLM, err := svc.Search(ctx, aliceViewer, spaces.SearchRequest{
+		Query:    "zebra quartz telemetry",
+		SpaceIDs: []string{sp.ID},
+		Mode:     "fts",
+	})
+	if err != nil {
+		t.Fatalf("Search(LLM fallback below cutoff): %v", err)
+	}
+	if !strings.HasSuffix(resLLM.Mode, "+rerank") {
+		t.Fatalf("expected +rerank mode on LLM fallback, got %q", resLLM.Mode)
+	}
+	if len(resLLM.Hits) != 0 || resLLM.Total != 0 {
+		t.Fatalf("expected lone candidate below LLM cutoff to be dropped, got %+v", resLLM.Hits)
+	}
+	if completer.calls == 0 {
+		t.Fatalf("expected LLM completer to be invoked on single candidate fallback")
 	}
 }

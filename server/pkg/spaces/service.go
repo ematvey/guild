@@ -291,7 +291,7 @@ type SpaceEventSnapshot struct {
 	Folders   json.RawMessage
 	Documents json.RawMessage
 	Settings  json.RawMessage
-	Markdown  string
+	Markdown  *string
 }
 
 // BuildSpaceEventSnapshot builds authoritative JSON payloads for a live space_event WebSocket frame.
@@ -343,7 +343,8 @@ func (s *Service) BuildSpaceEventSnapshot(
 						if key != "" && s.objects != nil {
 							if size, _, herr := s.objects.Head(ctx, key); herr == nil && size <= maxLiveSnapshotMarkdownBytes {
 								if body, oerr := s.objects.Get(ctx, key); oerr == nil && len(body) <= maxLiveSnapshotMarkdownBytes {
-									snap.Markdown = string(body)
+									md := string(body)
+									snap.Markdown = &md
 								}
 							}
 						}
@@ -851,6 +852,9 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 	if !existing.IsMarkdown {
 		return nil, errBadRequest("inline content editing is only supported for Markdown documents")
 	}
+	if in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0 && existing.CurrentVersionNum != *in.ExpectedVersionNum {
+		return nil, errConflict("conflict", "document was modified by another session; reload to review latest changes")
+	}
 	if in.ExpectedUpdatedAt != nil {
 		expected := strings.TrimSpace(*in.ExpectedUpdatedAt)
 		if expected != "" && existing.UpdatedAt != expected {
@@ -882,6 +886,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 					ctx, viewer.OrgID, spaceID, existing.ID, latestVer.ID,
 					existing.Title, existing.Filename, "text/markdown; charset=utf-8",
 					int64(len(data)), crypto.SHA256Hex(data), origKey, origKey, viewer.UserID,
+					in.ExpectedVersionNum,
 				)
 				if err == nil {
 					s.purgeS3Keys(oldKeys)
@@ -913,9 +918,10 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 		SHA256:        crypto.SHA256Hex(data),
 		OriginalS3Key: origKey,
 		MarkdownS3Key: origKey,
-		Note:          note,
-		UserID:        viewer.UserID,
-		InitialStatus: StatusEmbedding,
+		Note:               note,
+		UserID:             viewer.UserID,
+		InitialStatus:      StatusEmbedding,
+		ExpectedVersionNum: in.ExpectedVersionNum,
 	})
 	if err != nil {
 		s.purgeS3Keys([]string{origKey})
@@ -2157,7 +2163,7 @@ func (s *Service) Search(ctx context.Context, viewer Viewer, req SearchRequest) 
 		return nil, err
 	}
 
-	if len(res.Hits) > 1 {
+	if len(res.Hits) > 1 || (len(res.Hits) == 1 && settings.MinRelevanceScore > 0) {
 		s.applySecondStageRerank(ctx, viewer.OrgID, viewer.UserID, settings, query, res)
 	}
 
@@ -2175,7 +2181,10 @@ func (s *Service) applySecondStageRerank(
 	query string,
 	res *SearchResponse,
 ) {
-	if len(res.Hits) <= 1 || settings == nil || settings.RerankModelRoute == "" {
+	if len(res.Hits) == 0 || settings == nil || settings.RerankModelRoute == "" {
+		return
+	}
+	if len(res.Hits) == 1 && settings.MinRelevanceScore <= 0 {
 		return
 	}
 

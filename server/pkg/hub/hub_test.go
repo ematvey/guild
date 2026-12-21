@@ -3363,7 +3363,7 @@ func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
 						Document: docJSON,
 						Version:  versionJSON,
 						Folders:  foldersJSON,
-						Markdown: "# Spec\n\nUpdated body",
+						Markdown: hub.StrPtr("# Spec\n\nUpdated body"),
 					}, nil
 				}
 			case "folder_updated":
@@ -3432,8 +3432,9 @@ func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
 	}
 	if string(aliceDocEvent.Space) != string(spaceJSON) || string(aliceDocEvent.Document) != string(docJSON) ||
 		string(aliceDocEvent.Version) != string(versionJSON) ||
-		string(aliceDocEvent.Folders) != string(foldersJSON) || aliceDocEvent.Markdown != "# Spec\n\nUpdated body" {
-		t.Fatalf("expected snapshot fields on space_event, got space=%s doc=%s version=%s folders=%s markdown=%q",
+		string(aliceDocEvent.Folders) != string(foldersJSON) ||
+		aliceDocEvent.Markdown == nil || *aliceDocEvent.Markdown != "# Spec\n\nUpdated body" {
+		t.Fatalf("expected snapshot fields on space_event, got space=%s doc=%s version=%s folders=%s markdown=%v",
 			string(aliceDocEvent.Space), string(aliceDocEvent.Document), string(aliceDocEvent.Version), string(aliceDocEvent.Folders), aliceDocEvent.Markdown)
 	}
 	for _, f := range drainTypes(bobSink) {
@@ -3508,5 +3509,120 @@ func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
 	}
 	if settingsEv == nil || string(settingsEv.Settings) != string(settingsJSON) {
 		t.Fatalf("expected settings_updated event with settings snapshot, got %+v", settingsEv)
+	}
+}
+
+func TestFeedForwarder_SpaceEventEmptyMarkdownExplicit(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	spaceID := crypto.UUIDv7()
+	docID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{
+		ConnID: "conn-empty-md-alice",
+		UserID: aliceID,
+		OrgID:  orgID,
+		Sink:   aliceSink,
+	}
+	aliceMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"})
+	liveHub.RegisterMember(aliceMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-empty-md-alice")
+
+	var snapshotMu sync.Mutex
+	var snapshotMD *string
+	setSnapshotMD := func(v *string) {
+		snapshotMu.Lock()
+		snapshotMD = v
+		snapshotMu.Unlock()
+	}
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		CanViewSpace: func(_ context.Context, _, userID, sid string) (bool, error) {
+			return userID == aliceID && sid == spaceID, nil
+		},
+		SpaceEventSnapshot: func(_ context.Context, _, _, _, _, _ string) (hub.SpaceEventSnapshotPayload, error) {
+			snapshotMu.Lock()
+			md := snapshotMD
+			snapshotMu.Unlock()
+			return hub.SpaceEventSnapshotPayload{
+				Markdown: md,
+			}, nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	// 1. Cleared/empty markdown ("") is delivered as non-nil *"" and serializes `"markdown":""`.
+	setSnapshotMD(hub.StrPtr(""))
+	payload := `{"org_id":"` + orgID + `","space_id":"` + spaceID + `","document_id":"` + docID + `","action":"document_updated","status":"ready"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(empty md): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(empty md): %v", err)
+	}
+	items, _, _, _, _, _ := aliceSink.Drain()
+	var emptyEv *hub.ServerFrame
+	for _, it := range items {
+		if it.Frame.Type == "space_event" {
+			cp := it.Frame
+			emptyEv = &cp
+		}
+	}
+	if emptyEv == nil {
+		t.Fatalf("expected space_event for cleared markdown")
+	}
+	if emptyEv.Markdown == nil || *emptyEv.Markdown != "" {
+		t.Fatalf("expected non-nil empty markdown pointer, got %v", emptyEv.Markdown)
+	}
+	raw, err := hub.SerializeServerFrame(*emptyEv)
+	if err != nil {
+		t.Fatalf("SerializeServerFrame(empty md): %v", err)
+	}
+	if !strings.Contains(string(raw), `"markdown":""`) {
+		t.Fatalf("expected serialized JSON to contain \"markdown\":\"\", got %s", string(raw))
+	}
+
+	// 2. Nil markdown omits `"markdown"` from JSON.
+	setSnapshotMD(nil)
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(nil md): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(nil md): %v", err)
+	}
+	items, _, _, _, _, _ = aliceSink.Drain()
+	var nilEv *hub.ServerFrame
+	for _, it := range items {
+		if it.Frame.Type == "space_event" {
+			cp := it.Frame
+			nilEv = &cp
+		}
+	}
+	if nilEv == nil {
+		t.Fatalf("expected space_event for nil markdown")
+	}
+	if nilEv.Markdown != nil {
+		t.Fatalf("expected nil markdown pointer when unavailable, got %q", *nilEv.Markdown)
+	}
+	rawNil, err := hub.SerializeServerFrame(*nilEv)
+	if err != nil {
+		t.Fatalf("SerializeServerFrame(nil md): %v", err)
+	}
+	if strings.Contains(string(rawNil), `"markdown"`) {
+		t.Fatalf("expected serialized JSON to omit \"markdown\" when nil, got %s", string(rawNil))
 	}
 }

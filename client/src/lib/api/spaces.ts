@@ -375,6 +375,7 @@ export async function saveSpaceMarkdown(
     note?: string;
     coalesce?: boolean;
     expected_updated_at?: string;
+    expected_version_num?: number;
   },
 ): Promise<SpaceDocument> {
   const payload: {
@@ -382,12 +383,14 @@ export async function saveSpaceMarkdown(
     note: string;
     coalesce?: boolean;
     expected_updated_at?: string;
+    expected_version_num?: number;
   } = {
     content: body.content,
     note: body.note ?? "",
   };
   if (body.coalesce !== undefined) payload.coalesce = body.coalesce;
   if (body.expected_updated_at !== undefined) payload.expected_updated_at = body.expected_updated_at;
+  if (body.expected_version_num !== undefined) payload.expected_version_num = body.expected_version_num;
 
   let doc = await request<SpaceDocument>(
     "PUT",

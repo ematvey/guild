@@ -31,7 +31,7 @@ type SpaceEventSnapshotPayload struct {
 	Folders   json.RawMessage
 	Documents json.RawMessage
 	Settings  json.RawMessage
-	Markdown  string
+	Markdown  *string
 }
 
 // SnapshotProviders supplies optional domain snapshots pushed by FeedForwarder.
@@ -731,7 +731,7 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 							if len(snap.Settings) > 0 && string(snap.Settings) != "null" {
 								ev.Settings = snap.Settings
 							}
-							if snap.Markdown != "" {
+							if snap.Markdown != nil {
 								ev.Markdown = snap.Markdown
 							}
 						}

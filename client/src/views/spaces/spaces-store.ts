@@ -55,6 +55,50 @@ export interface DocumentDraftProtectionState {
   titleDiffersFromSaved: boolean;
 }
 
+export interface HydratedDraftBaseline {
+  expectedVersionNum: number;
+  expectedUpdatedAt: string | undefined;
+  isStale: boolean;
+  conflictMessage: string | null;
+}
+
+/**
+ * Resolves the optimistic-concurrency baseline when hydrating a document's
+ * editor buffer from `DocumentDetail`. If an unpublished draft is based on an
+ * older version than `document.current_version_num`, pins `expectedVersionNum`
+ * to the draft's `base_version_num`, avoids adopting the newer published
+ * `document.updated_at`, and flags the draft as stale so conflict resolution is
+ * required before publishing.
+ */
+export function resolveHydratedDraftBaseline(
+  detail: Pick<DocumentDetail, "document" | "versions" | "draft">,
+): HydratedDraftBaseline {
+  const { document, versions, draft } = detail;
+  if (draft && draft.base_version_num > 0) {
+    if (draft.base_version_num < document.current_version_num) {
+      const baseVersion = versions.find((v) => v.version_num === draft.base_version_num);
+      return {
+        expectedVersionNum: draft.base_version_num,
+        expectedUpdatedAt: baseVersion?.created_at,
+        isStale: true,
+        conflictMessage: `Another collaborator published newer changes (v${document.current_version_num}) since this draft was based on v${draft.base_version_num}.`,
+      };
+    }
+    return {
+      expectedVersionNum: draft.base_version_num,
+      expectedUpdatedAt: document.updated_at,
+      isStale: false,
+      conflictMessage: null,
+    };
+  }
+  return {
+    expectedVersionNum: document.current_version_num,
+    expectedUpdatedAt: document.updated_at,
+    isStale: false,
+    conflictMessage: null,
+  };
+}
+
 export interface SpaceEventNavigationRedirect {
   folderId: string | null;
   docId: null;

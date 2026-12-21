@@ -16,6 +16,7 @@ import {
   applySpaceList,
   mergeSpaceEventDocumentDetail,
   mergeSpaceEventWorkspace,
+  resolveHydratedDraftBaseline,
   resolveSpaceEventNavigation,
   setCanCreateSpaces,
   shouldPreserveLocalDraftBuffer,
@@ -519,6 +520,86 @@ describe("spaces-store", () => {
     expect(resolveSpaceEventNavigation(folderEvent, { docId: null, folderId: "folder-drop" })).toEqual({
       folderId: null,
       docId: null,
+    });
+  });
+
+  it("preserves a stale saved draft's concurrency baseline without adopting newer document updated_at", () => {
+    const v1CreatedAt = "2026-01-01T10:00:00Z";
+    const v2UpdatedAt = "2026-01-02T15:30:00Z";
+    const v1 = makeVersion({ id: "ver-1", version_num: 1, created_at: v1CreatedAt });
+    const v2 = makeVersion({ id: "ver-2", version_num: 2, created_at: v2UpdatedAt });
+    const latestDoc = makeDocument({
+      current_version_id: "ver-2",
+      current_version_num: 2,
+      updated_at: v2UpdatedAt,
+    });
+
+    const staleDetail = makeDocumentDetail({
+      document: latestDoc,
+      versions: [v2, v1],
+      draft: {
+        document_id: "doc-1",
+        user_id: "user-alice",
+        title: "Architecture (draft)",
+        content: "# Stale edits from v1",
+        base_version_num: 1,
+        updated_at: "2026-01-01T12:00:00Z",
+      },
+    });
+
+    const staleBaseline = resolveHydratedDraftBaseline(staleDetail);
+    expect(staleBaseline.isStale).toBe(true);
+    expect(staleBaseline.expectedVersionNum).toBe(1);
+    expect(staleBaseline.expectedUpdatedAt).toBe(v1CreatedAt);
+    expect(staleBaseline.expectedUpdatedAt).not.toBe(v2UpdatedAt);
+    expect(staleBaseline.conflictMessage).toContain("v2");
+    expect(staleBaseline.conflictMessage).toContain("v1");
+
+    // When the base version is absent from the versions list, still never adopt v2's updated_at.
+    const missingBaseDetail = makeDocumentDetail({
+      document: latestDoc,
+      versions: [v2],
+      draft: staleDetail.draft,
+    });
+    const missingBaseResult = resolveHydratedDraftBaseline(missingBaseDetail);
+    expect(missingBaseResult.isStale).toBe(true);
+    expect(missingBaseResult.expectedVersionNum).toBe(1);
+    expect(missingBaseResult.expectedUpdatedAt).toBeUndefined();
+
+    // When draft matches current version or no draft exists, adopt current version & updated_at cleanly.
+    const currentDraftBaseline = resolveHydratedDraftBaseline(
+      makeDocumentDetail({
+        document: latestDoc,
+        versions: [v2, v1],
+        draft: {
+          document_id: "doc-1",
+          user_id: "user-alice",
+          title: "Architecture",
+          content: "# Fresh edits on v2",
+          base_version_num: 2,
+          updated_at: "2026-01-02T16:00:00Z",
+        },
+      }),
+    );
+    expect(currentDraftBaseline).toEqual({
+      expectedVersionNum: 2,
+      expectedUpdatedAt: v2UpdatedAt,
+      isStale: false,
+      conflictMessage: null,
+    });
+
+    const noDraftBaseline = resolveHydratedDraftBaseline(
+      makeDocumentDetail({
+        document: latestDoc,
+        versions: [v2, v1],
+        draft: null,
+      }),
+    );
+    expect(noDraftBaseline).toEqual({
+      expectedVersionNum: 2,
+      expectedUpdatedAt: v2UpdatedAt,
+      isStale: false,
+      conflictMessage: null,
     });
   });
 });

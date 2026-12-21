@@ -90,7 +90,13 @@ import { relativeTime } from "../../lib/relative-time";
 import { AccessIcon } from "./access-pill";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
-import { classifyDocument, isDelimitedFile, isIndexingStatus, normalizedExt, statusLabel } from "./file-helpers";
+import {
+  classifyDocument,
+  isDelimitedFile,
+  isIndexingStatus,
+  resolveActiveVersionMetadata,
+  statusLabel,
+} from "./file-helpers";
 import { PdfViewer } from "./PdfViewer";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 import { SheetTableViewer } from "./SheetTableViewer";
@@ -99,6 +105,7 @@ import { spacesRoutePath, type SpaceDocPanel } from "./spaces-route";
 import {
   type DocumentSaveState,
   mergeSpaceEventDocumentDetail,
+  resolveHydratedDraftBaseline,
   shouldPreserveLocalDraftBuffer,
   subscribeSpaceEvents,
 } from "./spaces-store";
@@ -393,6 +400,7 @@ export function DocumentViewer({
   const [editorResetKey, setEditorResetKey] = useState(0);
   const [rawSourceMode, setRawSourceMode] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [headings, setHeadings] = useState<TocHeading[]>([]);
 
   const contentDraftRef = useRef("");
@@ -402,6 +410,7 @@ export function DocumentViewer({
   const lastSavedDraftContentRef = useRef("");
   const lastSavedDraftTitleRef = useRef("");
   const lastKnownUpdatedAtRef = useRef<string | undefined>(undefined);
+  const draftBaseVersionNumRef = useRef<number | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftInFlightRef = useRef(false);
   const saveStateRef = useRef<SaveState>("idle");
@@ -475,21 +484,19 @@ export function DocumentViewer({
   }, [clearAutosaveTimer]);
 
   const hydrateEditorBuffer = useCallback(
-    (
-      publishedTitle: string,
-      publishedContent: string,
-      updatedAt: string | undefined,
-      draft: DocumentDetail["draft"],
-      forceBump = false,
-      baseVersionNum = 0,
-    ) => {
+    (d: Pick<DocumentDetail, "document" | "versions" | "markdown_content" | "draft">, forceBump = false) => {
       clearAutosaveTimer();
+      const publishedTitle = d.document.title;
+      const publishedContent = d.markdown_content;
+      const baseline = resolveHydratedDraftBaseline(d);
+
       publishedTitleRef.current = publishedTitle;
       publishedContentRef.current = publishedContent;
-      lastKnownUpdatedAtRef.current = updatedAt;
+      draftBaseVersionNumRef.current = baseline.expectedVersionNum;
+      lastKnownUpdatedAtRef.current = baseline.expectedUpdatedAt;
 
-      const activeTitle = draft ? draft.title || publishedTitle : publishedTitle;
-      const activeContent = draft ? draft.content : publishedContent;
+      const activeTitle = d.draft ? d.draft.title || publishedTitle : publishedTitle;
+      const activeContent = d.draft ? d.draft.content : publishedContent;
 
       setTitleDraft(activeTitle);
       titleDraftRef.current = activeTitle;
@@ -501,13 +508,14 @@ export function DocumentViewer({
         documentId: docId,
         title: activeTitle,
         markdown: activeContent,
-        baseVersionNum,
+        baseVersionNum: baseline.expectedVersionNum,
         dirty: false,
       };
-      const nextSaveState: SaveState = draft ? "draft_saved" : "idle";
-      hasUnpublishedDraftRef.current = Boolean(draft);
+      const nextSaveState: SaveState = baseline.isStale ? "conflict" : d.draft ? "draft_saved" : "idle";
+      hasUnpublishedDraftRef.current = Boolean(d.draft);
       saveStateRef.current = nextSaveState;
       setMarkdownSeed(activeContent);
+      setConflictMessage(baseline.conflictMessage);
       setSaveState(nextSaveState);
       if (forceBump) {
         setEditorResetKey((k) => k + 1);
@@ -535,27 +543,15 @@ export function DocumentViewer({
 
         if (opts?.forceHydrate || !preserveLocalDraft) {
           if (opts?.forceHydrate) {
-            hydrateEditorBuffer(
-              res.document.title,
-              res.markdown_content,
-              res.document.updated_at,
-              res.draft,
-              true,
-              res.document.current_version_num,
-            );
+            hydrateEditorBuffer(res, true);
           } else {
+            const baseline = resolveHydratedDraftBaseline(res);
             publishedTitleRef.current = res.document.title;
             publishedContentRef.current = res.markdown_content;
-            lastKnownUpdatedAtRef.current = res.document.updated_at;
+            draftBaseVersionNumRef.current = baseline.expectedVersionNum;
+            lastKnownUpdatedAtRef.current = baseline.expectedUpdatedAt;
             if (!isEditModeRef.current) {
-              hydrateEditorBuffer(
-                res.document.title,
-                res.markdown_content,
-                res.document.updated_at,
-                res.draft,
-                false,
-                res.document.current_version_num,
-              );
+              hydrateEditorBuffer(res, false);
             }
           }
         } else {
@@ -576,6 +572,8 @@ export function DocumentViewer({
     clearAutosaveTimer();
     hasUnpublishedDraftRef.current = false;
     saveStateRef.current = "idle";
+    draftBaseVersionNumRef.current = null;
+    lastKnownUpdatedAtRef.current = undefined;
     setLoading(true);
     setDetail(null);
     setPdfBytes(null);
@@ -586,6 +584,7 @@ export function DocumentViewer({
     setImageZoom(1);
     setFetchedCitedChunk(null);
     setActiveHighlightChunk(null);
+    setConflictMessage(null);
     setSaveState("idle");
     void fetchDetail({ forceHydrate: true });
     return () => {
@@ -659,6 +658,18 @@ export function DocumentViewer({
           publishedTitleRef.current = incomingDoc.title;
           if (!preserveLocalDraft) {
             lastKnownUpdatedAtRef.current = incomingDoc.updated_at;
+            draftBaseVersionNumRef.current = incomingDoc.current_version_num;
+          } else if (
+            saveStateRef.current !== "publishing" &&
+            draftBaseVersionNumRef.current !== null &&
+            draftBaseVersionNumRef.current > 0 &&
+            incomingDoc.current_version_num > draftBaseVersionNumRef.current
+          ) {
+            saveStateRef.current = "conflict";
+            setSaveState("conflict");
+            setConflictMessage(
+              `Another collaborator published newer changes (v${incomingDoc.current_version_num}) since this draft was based on v${draftBaseVersionNumRef.current}.`,
+            );
           }
         }
         if (incomingMarkdown !== undefined) {
@@ -684,7 +695,6 @@ export function DocumentViewer({
   }, [spaceId, docId, clearAutosaveTimer]);
 
   const doc = detail?.document ?? null;
-  const kind = useMemo(() => (doc ? classifyDocument(doc) : null), [doc]);
 
   const activeVersion: SpaceDocumentVersion | null = useMemo(() => {
     if (!detail) return null;
@@ -697,6 +707,13 @@ export function DocumentViewer({
   const isHistoricalVersion = Boolean(
     activeVersion && doc?.current_version_id && activeVersion.id !== doc.current_version_id,
   );
+  const activeMeta = useMemo(
+    () => (doc ? resolveActiveVersionMetadata(doc, activeVersion, isHistoricalVersion) : null),
+    [doc, activeVersion, isHistoricalVersion],
+  );
+  const kind = useMemo(() => (activeMeta ? classifyDocument(activeMeta) : null), [activeMeta]);
+  const activeIsDelimited = useMemo(() => (activeMeta ? isDelimitedFile(activeMeta) : false), [activeMeta]);
+  const activeFileExt = activeMeta?.file_ext ?? "";
   const versionParam = isHistoricalVersion && activeVersion ? String(activeVersion.version_num) : undefined;
   const canEnterEditMode = Boolean(kind === "markdown" && detail?.can_edit && !isHistoricalVersion);
   const isEditMode = Boolean(canEnterEditMode && mode === "edit");
@@ -714,14 +731,7 @@ export function DocumentViewer({
       flushPendingDraft();
     }
     if (enteringEdit && detail) {
-      hydrateEditorBuffer(
-        detail.document.title,
-        detail.markdown_content,
-        detail.document.updated_at,
-        detail.draft,
-        true,
-        detail.document.current_version_num,
-      );
+      hydrateEditorBuffer(detail, true);
     }
   }, [detail, flushPendingDraft, hydrateEditorBuffer, isEditMode]);
 
@@ -746,8 +756,12 @@ export function DocumentViewer({
 
   // Fetch PDF original bytes lazily when viewing PDF.
   useEffect(() => {
-    if (!doc || kind !== "pdf") return;
+    if (!doc || kind !== "pdf") {
+      setPdfBytes(null);
+      return;
+    }
     let dead = false;
+    setPdfBytes(null);
     setPdfLoading(true);
     fetchSpaceOriginalBlob(doc.id, versionParam)
       .then((res) => res.blob.arrayBuffer())
@@ -793,7 +807,7 @@ export function DocumentViewer({
   }, [doc?.id, doc?.current_version_num, kind, versionParam]);
 
   // Fetch raw text for CSV/TSV and Code/Text files.
-  const needsRawText = Boolean(doc && (kind === "code" || (kind === "tabular" && isDelimitedFile(doc))));
+  const needsRawText = Boolean(doc && (kind === "code" || (kind === "tabular" && activeIsDelimited)));
   useEffect(() => {
     if (!doc || !needsRawText) {
       setRawText(null);
@@ -867,12 +881,20 @@ export function DocumentViewer({
         return;
       }
 
+      const effectiveBaseVersionNum = draftBaseVersionNumRef.current ?? doc.current_version_num;
+      const isStaleDraft =
+        saveStateRef.current === "conflict" ||
+        (effectiveBaseVersionNum > 0 && effectiveBaseVersionNum < doc.current_version_num);
+
       if (
         nextTitle === lastSavedDraftTitleRef.current &&
         nextContent === lastSavedDraftContentRef.current &&
         detail?.draft
       ) {
-        setSaveState("draft_saved");
+        if (!isStaleDraft) {
+          saveStateRef.current = "draft_saved";
+          setSaveState("draft_saved");
+        }
         if (opts?.showToast) toast.success("Draft saved");
         return;
       }
@@ -883,17 +905,20 @@ export function DocumentViewer({
         documentId: doc.id,
         title: nextTitle,
         markdown: kind === "markdown" ? nextContent : "",
-        baseVersionNum: doc.current_version_num,
+        baseVersionNum: effectiveBaseVersionNum,
         dirty: false,
       };
       draftInFlightRef.current = true;
-      setSaveState("saving_draft");
+      if (!isStaleDraft) {
+        saveStateRef.current = "saving_draft";
+        setSaveState("saving_draft");
+      }
 
       try {
         const savedDraft = await saveSpaceDocumentDraft(spaceId, doc.id, {
           title: nextTitle,
           content: kind === "markdown" ? nextContent : "",
-          base_version_num: doc.current_version_num,
+          base_version_num: effectiveBaseVersionNum,
         });
 
         lastSavedDraftTitleRef.current = nextTitle;
@@ -902,12 +927,14 @@ export function DocumentViewer({
         setDetail((prev) => (prev ? { ...prev, draft: savedDraft } : prev));
 
         if (contentDraftRef.current !== nextContent || titleDraftRef.current !== nextTitle) {
-          saveStateRef.current = "dirty";
-          setSaveState("dirty");
+          if (!isStaleDraft) {
+            saveStateRef.current = "dirty";
+            setSaveState("dirty");
+          }
           autosaveTimerRef.current = setTimeout(() => {
             void saveDraftNow();
           }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
-        } else {
+        } else if (!isStaleDraft) {
           saveStateRef.current = "draft_saved";
           setSaveState("draft_saved");
         }
@@ -915,7 +942,10 @@ export function DocumentViewer({
           toast.success("Draft saved");
         }
       } catch (err: unknown) {
-        setSaveState("error");
+        if (!isStaleDraft) {
+          saveStateRef.current = "error";
+          setSaveState("error");
+        }
         if (opts?.showToast) {
           toast.error("Could not save draft", {
             description: err instanceof Error ? err.message : String(err),
@@ -930,7 +960,10 @@ export function DocumentViewer({
 
   const scheduleDraftAutosave = useCallback(() => {
     if (!isEditMode || saveStateRef.current === "publishing") return;
-    setSaveState("dirty");
+    if (saveStateRef.current !== "conflict") {
+      saveStateRef.current = "dirty";
+      setSaveState("dirty");
+    }
     clearAutosaveTimer();
     autosaveTimerRef.current = setTimeout(() => {
       void saveDraftNow();
@@ -952,6 +985,7 @@ export function DocumentViewer({
       const nextContent = contentDraftRef.current;
       const nextTitle = titleDraftRef.current.trim() || doc.title;
       const coalesce = opts?.coalesce ?? true;
+      const forceOverwrite = Boolean(opts?.forceOverwrite);
 
       const contentChanged = kind === "markdown" && nextContent !== publishedContentRef.current;
       const titleChanged = nextTitle !== publishedTitleRef.current;
@@ -961,6 +995,11 @@ export function DocumentViewer({
           await discardSpaceDocumentDraft(spaceId, doc.id).catch(() => {});
           setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
         }
+        draftBaseVersionNumRef.current = doc.current_version_num;
+        lastKnownUpdatedAtRef.current = doc.updated_at;
+        hasUnpublishedDraftRef.current = false;
+        saveStateRef.current = "idle";
+        setConflictMessage(null);
         setSaveState("idle");
         if (opts?.exitAfter) {
           setRawSourceMode(false);
@@ -969,6 +1008,13 @@ export function DocumentViewer({
         return true;
       }
 
+      const staleBaseline =
+        !forceOverwrite &&
+        draftBaseVersionNumRef.current !== null &&
+        draftBaseVersionNumRef.current > 0 &&
+        draftBaseVersionNumRef.current < doc.current_version_num;
+
+      saveStateRef.current = "publishing";
       setSaveState("publishing");
       try {
         let updatedDoc = doc;
@@ -978,9 +1024,14 @@ export function DocumentViewer({
             title: titleChanged ? nextTitle : undefined,
             note: opts?.note,
             coalesce,
-            expected_updated_at: opts?.forceOverwrite ? undefined : lastKnownUpdatedAtRef.current,
+            expected_updated_at: forceOverwrite ? undefined : lastKnownUpdatedAtRef.current,
+            expected_version_num:
+              forceOverwrite || !draftBaseVersionNumRef.current ? undefined : draftBaseVersionNumRef.current,
           });
         } else if (titleChanged) {
+          if (staleBaseline) {
+            throw new ApiError("conflict", "Document changed elsewhere", 409);
+          }
           updatedDoc = await updateSpaceDocument(spaceId, doc.id, { title: nextTitle });
         }
 
@@ -989,10 +1040,12 @@ export function DocumentViewer({
         lastSavedDraftContentRef.current = publishedContentRef.current;
         lastSavedDraftTitleRef.current = updatedDoc.title;
         lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
+        draftBaseVersionNumRef.current = updatedDoc.current_version_num;
         setTitleDraft(updatedDoc.title);
         titleDraftRef.current = updatedDoc.title;
         hasUnpublishedDraftRef.current = false;
         saveStateRef.current = "idle";
+        setConflictMessage(null);
         setDetail((prev) =>
           prev
             ? {
@@ -1017,11 +1070,20 @@ export function DocumentViewer({
         return true;
       } catch (err: unknown) {
         if (err instanceof ApiError && err.status === 409) {
+          saveStateRef.current = "conflict";
           setSaveState("conflict");
+          setConflictMessage(
+            (prev) =>
+              prev ??
+              (draftBaseVersionNumRef.current && draftBaseVersionNumRef.current < doc.current_version_num
+                ? `Another collaborator published newer changes (v${doc.current_version_num}) since this draft was based on v${draftBaseVersionNumRef.current}.`
+                : "Another collaborator published newer changes. Reload the latest version, discard this draft, or overwrite anyway."),
+          );
           toast.error("Document changed elsewhere", {
             description: "You can publish your draft anyway or discard it to reload the latest version.",
           });
         } else {
+          saveStateRef.current = "error";
           setSaveState("error");
           toast.error("Could not publish changes", {
             description: err instanceof Error ? err.message : String(err),
@@ -1035,7 +1097,7 @@ export function DocumentViewer({
   );
 
   const handleDiscardDraft = useCallback(
-    async (opts?: { exitEditMode?: boolean }) => {
+    async (opts?: { exitEditMode?: boolean; reloadLatest?: boolean }) => {
       if (!doc) return;
       clearAutosaveTimer();
       pendingDraftRef.current.dirty = false;
@@ -1046,18 +1108,22 @@ export function DocumentViewer({
         }
         setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
         hydrateEditorBuffer(
-          publishedTitleRef.current,
-          publishedContentRef.current,
-          doc.updated_at,
-          null,
+          {
+            document: { ...doc, title: publishedTitleRef.current },
+            versions: detail?.versions ?? [],
+            markdown_content: publishedContentRef.current,
+            draft: null,
+          },
           true,
-          doc.current_version_num,
         );
+        if (opts?.reloadLatest) {
+          await fetchDetail({ forceHydrate: true });
+        }
         if (opts?.exitEditMode) {
           setRawSourceMode(false);
           onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
         }
-        toast.success("Draft discarded");
+        toast.success(opts?.reloadLatest ? "Reloaded latest version" : "Draft discarded");
       } catch (err: unknown) {
         toast.error("Could not discard draft", {
           description: err instanceof Error ? err.message : String(err),
@@ -1066,7 +1132,7 @@ export function DocumentViewer({
         setDiscardingDraft(false);
       }
     },
-    [doc, clearAutosaveTimer, detail?.draft, spaceId, hydrateEditorBuffer, onNavigate],
+    [doc, clearAutosaveTimer, detail?.draft, detail?.versions, spaceId, hydrateEditorBuffer, fetchDetail, onNavigate],
   );
 
   const handleMarkdownTitleChange = useCallback(
@@ -1078,7 +1144,8 @@ export function DocumentViewer({
         documentId: docId,
         title: nextTitle,
         markdown: contentDraftRef.current,
-        baseVersionNum: doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        baseVersionNum:
+          draftBaseVersionNumRef.current ?? doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
         dirty: true,
       };
       scheduleDraftAutosave();
@@ -1094,7 +1161,8 @@ export function DocumentViewer({
         documentId: docId,
         title: titleDraftRef.current,
         markdown: nextMarkdown,
-        baseVersionNum: doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        baseVersionNum:
+          draftBaseVersionNumRef.current ?? doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
         dirty: true,
       };
       scheduleDraftAutosave();
@@ -1527,7 +1595,7 @@ export function DocumentViewer({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    onClick={() => void handleDiscardDraft({ exitEditMode: true })}
+                    onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
                     className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
                   >
                     <RefreshCw className="size-3" />
@@ -1575,10 +1643,11 @@ export function DocumentViewer({
                     detail.draft ||
                     saveState === "dirty" ||
                     saveState === "draft_saved" ||
+                    saveState === "conflict" ||
                     titleDraftRef.current.trim() !== publishedTitleRef.current ||
                     (kind === "markdown" && contentDraftRef.current !== publishedContentRef.current)
                   ) {
-                    void handleDiscardDraft({ exitEditMode: true });
+                    void handleDiscardDraft({ exitEditMode: true, reloadLatest: saveState === "conflict" });
                   } else {
                     setRawSourceMode(false);
                     onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
@@ -1586,7 +1655,9 @@ export function DocumentViewer({
                 }}
                 className="h-7 px-2 text-sm text-muted-foreground hover:text-foreground"
               >
-                {detail.draft || saveState === "dirty" || saveState === "draft_saved" ? "Discard" : "Cancel"}
+                {detail.draft || saveState === "dirty" || saveState === "draft_saved" || saveState === "conflict"
+                  ? "Discard"
+                  : "Cancel"}
               </Button>
             </div>
           ) : (
@@ -1607,9 +1678,15 @@ export function DocumentViewer({
             canEnterEditMode && (
               <button
                 type="button"
-                disabled={saveState === "publishing"}
+                disabled={saveState === "publishing" || (isEditMode && saveState === "conflict")}
                 onClick={() => void handleToggleEditMode()}
-                title={isEditMode ? "Publish draft & finish editing (Ctrl/Cmd+E)" : "Edit document (Ctrl/Cmd+E)"}
+                title={
+                  isEditMode && saveState === "conflict"
+                    ? "Resolve conflict before publishing"
+                    : isEditMode
+                      ? "Publish draft & finish editing (Ctrl/Cmd+E)"
+                      : "Edit document (Ctrl/Cmd+E)"
+                }
                 className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors disabled:opacity-50 ${
                   isEditMode
                     ? "bg-foreground text-background hover:bg-foreground/90"
@@ -1720,12 +1797,49 @@ export function DocumentViewer({
         </div>
       </header>
 
+      {/* Stale Draft / Publish Conflict Banner (Edit mode) */}
+      {isEditMode && (saveState === "conflict" || conflictMessage) && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300"
+        >
+          <span>
+            {conflictMessage ??
+              "Another collaborator published newer changes. Reload the latest version, discard this draft, or overwrite anyway."}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={discardingDraft || saveState === "publishing"}
+              className="h-6 gap-1 px-2 text-sm"
+              onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
+            >
+              <RefreshCw className="size-3" />
+              Reload latest
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={discardingDraft || saveState === "publishing"}
+              className="h-6 border-amber-500/40 bg-amber-500/10 px-2 text-sm text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+              onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
+            >
+              Overwrite anyway
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Unpublished Draft Banner (View mode only — View always renders published version) */}
       {!isEditMode && canEnterEditMode && detail.draft && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-sm text-muted-foreground">
           <span>
-            You have an unpublished draft (saved {relativeTime(detail.draft.updated_at)}). Showing the published
-            version.
+            {conflictMessage
+              ? `${conflictMessage} Showing the published version.`
+              : `You have an unpublished draft (saved ${relativeTime(detail.draft.updated_at)}). Showing the published version.`}
           </span>
           <div className="flex items-center gap-1.5">
             <Button
@@ -1929,7 +2043,7 @@ export function DocumentViewer({
               data={pdfBytes}
               initialPage={activePdfPage}
               highlights={activeHighlightChunk?.bboxes}
-              filename={doc.filename}
+              filename={activeMeta?.filename ?? doc.filename}
             />
           )}
         </div>
@@ -1941,17 +2055,21 @@ export function DocumentViewer({
             </FadeText>
           </div>
           <SheetTableViewer
-            filename={activeVersion?.filename ?? doc.filename}
+            filename={activeMeta?.filename ?? doc.filename}
             sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
             versionNum={activeVersion?.version_num ?? doc.current_version_num}
-            isDelimited={isDelimitedFile(doc)}
-            delimiter={normalizedExt(doc) === "tsv" ? "\t" : ","}
+            isDelimited={activeIsDelimited}
+            delimiter={
+              activeFileExt === "tsv" || activeMeta?.content_type.toLowerCase().startsWith("text/tab-separated-values")
+                ? "\t"
+                : ","
+            }
             rawText={rawText}
             extractedMarkdown={displayMarkdown}
             isIndexing={isIndexingStatus(doc.status)}
             canEdit={detail.can_edit}
             replacing={replacing}
-            onDownload={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)}
+            onDownload={() => void downloadSpaceOriginal(doc.id, activeMeta?.filename ?? doc.filename, versionParam)}
             onReplace={() => replaceInputRef.current?.click()}
           />
         </div>

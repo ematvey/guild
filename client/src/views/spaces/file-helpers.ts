@@ -1,7 +1,7 @@
 // Shared file-type classification, CSV/TSV parsing, and status presentation
 // helpers for Space views.
 
-import type { DocumentStatus, SpaceDocument } from "../../lib/api/spaces";
+import type { DocumentStatus, SpaceDocument, SpaceDocumentVersion } from "../../lib/api/spaces";
 
 export type DocumentKind = "markdown" | "pdf" | "image" | "tabular" | "code" | "office";
 
@@ -51,6 +51,17 @@ const CODE_EXTS = new Set([
 ]);
 const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
 
+export interface ActiveVersionMetadata {
+  filename: string;
+  content_type: string;
+  file_ext: string;
+  is_markdown: boolean;
+}
+
+function normalizedMimeType(contentType: string | null | undefined): string {
+  return (contentType ?? "").split(";", 1)[0].trim().toLowerCase();
+}
+
 export function normalizedExt(doc: Pick<SpaceDocument, "file_ext" | "filename">): string {
   const fromField = (doc.file_ext ?? "").trim().replace(/^\./, "").toLowerCase();
   if (fromField) return fromField;
@@ -58,12 +69,46 @@ export function normalizedExt(doc: Pick<SpaceDocument, "file_ext" | "filename">)
   return idx >= 0 ? doc.filename.slice(idx + 1).toLowerCase() : "";
 }
 
+/**
+ * Resolves the effective file metadata for the currently viewed version of a
+ * document. When previewing a historical version whose file format differs from
+ * the latest version (for example, a CSV later replaced with a PDF), file
+ * classification and raw-text loading use the selected version's metadata.
+ */
+export function resolveActiveVersionMetadata(
+  doc: Pick<SpaceDocument, "filename" | "content_type" | "file_ext" | "is_markdown">,
+  activeVersion: Pick<SpaceDocumentVersion, "filename" | "content_type"> | null | undefined,
+  isHistoricalVersion: boolean,
+): ActiveVersionMetadata {
+  if (!isHistoricalVersion || !activeVersion) {
+    return {
+      filename: doc.filename,
+      content_type: doc.content_type,
+      file_ext: normalizedExt(doc),
+      is_markdown: doc.is_markdown,
+    };
+  }
+
+  const filename = activeVersion.filename || doc.filename;
+  const contentType = activeVersion.content_type || doc.content_type;
+  const fileExt = normalizedExt({ file_ext: "", filename });
+  const ct = normalizedMimeType(contentType);
+  const isMarkdown = MARKDOWN_EXTS.has(fileExt) || ct === "text/markdown";
+
+  return {
+    filename,
+    content_type: contentType,
+    file_ext: fileExt,
+    is_markdown: isMarkdown,
+  };
+}
+
 export function classifyDocument(
   doc: Pick<SpaceDocument, "is_markdown" | "file_ext" | "filename" | "content_type">,
 ): DocumentKind {
   const ext = normalizedExt(doc);
-  const ct = (doc.content_type ?? "").toLowerCase();
-  if (doc.is_markdown || MARKDOWN_EXTS.has(ext) || ct.startsWith("text/markdown")) return "markdown";
+  const ct = normalizedMimeType(doc.content_type);
+  if (doc.is_markdown || MARKDOWN_EXTS.has(ext) || ct === "text/markdown") return "markdown";
   if (ext === "pdf" || ct === "application/pdf") return "pdf";
   if (IMAGE_EXTS.has(ext) || ct.startsWith("image/")) return "image";
   if (
@@ -82,7 +127,7 @@ export function classifyDocument(
 
 export function isDelimitedFile(doc: Pick<SpaceDocument, "file_ext" | "filename" | "content_type">): boolean {
   const ext = normalizedExt(doc);
-  const ct = (doc.content_type ?? "").toLowerCase();
+  const ct = normalizedMimeType(doc.content_type);
   return DELIMITED_EXTS.has(ext) || ct === "text/csv" || ct === "text/tab-separated-values";
 }
 

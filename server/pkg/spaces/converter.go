@@ -1880,24 +1880,54 @@ func hasNonEmptyCell(row []string) bool {
 
 // --- Pure-Go PDF text fallback ---
 
-var rePDFStream = regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\n?endstream`)
+var (
+	rePDFStream       = regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\n?endstream`)
+	rePDFStreamStart  = regexp.MustCompile(`\bstream\r?\n`)
+	rePDFObjStart     = regexp.MustCompile(`(?m)(?:^|[\r\n\t\f ])(\d+)\s+\d+\s+obj\b`)
+	rePDFEndObj       = regexp.MustCompile(`\bendobj\b`)
+	rePDFRootRef      = regexp.MustCompile(`/Root\s+(\d+)\s+\d+\s+R\b`)
+	rePDFPagesRef     = regexp.MustCompile(`/Pages\s+(\d+)\s+\d+\s+R\b`)
+	rePDFTypeCatalog  = regexp.MustCompile(`/Type\s*/Catalog\b`)
+	rePDFTypePages    = regexp.MustCompile(`/Type\s*/Pages\b`)
+	rePDFTypePage     = regexp.MustCompile(`/Type\s*/Page\b`)
+	rePDFHasParent    = regexp.MustCompile(`/Parent\b`)
+	rePDFKidsInline   = regexp.MustCompile(`(?s)/Kids\s*\[([^\]]*)\]`)
+	rePDFKidsIndirect = regexp.MustCompile(`/Kids\s+(\d+)\s+\d+\s+R\b`)
+	rePDFContentsArr  = regexp.MustCompile(`(?s)/Contents\s*\[([^\]]*)\]`)
+	rePDFContentsRef  = regexp.MustCompile(`/Contents\s+(\d+)\s+\d+\s+R\b`)
+	rePDFIndirectRef  = regexp.MustCompile(`(\d+)\s+\d+\s+R\b`)
+)
 
 func convertPDFNativeFallback(data []byte) (string, int, error) {
 	if !bytes.HasPrefix(data, []byte("%PDF-")) {
 		return "", 0, errors.New("invalid PDF header")
 	}
 
+	if objs, physicalPages := resolvePDFPageTree(data); len(physicalPages) > 0 {
+		var b strings.Builder
+		emitted := 0
+		for i, pageObjNum := range physicalPages {
+			text := extractPDFPageText(objs, pageObjNum)
+			if text == "" {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteString("\n\n")
+			}
+			fmt.Fprintf(&b, "<!-- page: %d -->\n\n%s", i+1, text)
+			emitted++
+		}
+		if emitted == 0 {
+			return "", 0, errors.New("PDF contains no extractable text (scanned or compressed font encoding); configure Docling Serve for OCR and layout extraction")
+		}
+		b.WriteByte('\n')
+		return b.String(), len(physicalPages), nil
+	}
+
 	matches := rePDFStream.FindAllSubmatch(data, -1)
 	var pages []string
 	for _, m := range matches {
-		rawStream := m[1]
-		decoded := rawStream
-		if zr, err := zlib.NewReader(bytes.NewReader(rawStream)); err == nil {
-			if unz, err := io.ReadAll(io.LimitReader(zr, 16<<20)); err == nil && len(unz) > 0 {
-				decoded = unz
-			}
-			_ = zr.Close()
-		}
+		decoded := decodePDFStream(m[1])
 		text := extractPDFTextOperators(decoded)
 		if text != "" {
 			pages = append(pages, text)
@@ -1917,6 +1947,219 @@ func convertPDFNativeFallback(data []byte) (string, int, error) {
 	}
 	b.WriteByte('\n')
 	return b.String(), len(pages), nil
+}
+
+func decodePDFStream(rawStream []byte) []byte {
+	decoded := rawStream
+	if zr, err := zlib.NewReader(bytes.NewReader(rawStream)); err == nil {
+		if unz, err := io.ReadAll(io.LimitReader(zr, 16<<20)); err == nil && len(unz) > 0 {
+			decoded = unz
+		}
+		_ = zr.Close()
+	}
+	return decoded
+}
+
+func parsePDFIndirectObjects(data []byte) map[int][]byte {
+	objs := make(map[int][]byte)
+	pos := 0
+	for pos < len(data) {
+		loc := rePDFObjStart.FindSubmatchIndex(data[pos:])
+		if loc == nil {
+			break
+		}
+		objNum, err := strconv.Atoi(string(data[pos+loc[2] : pos+loc[3]]))
+		bodyStart := pos + loc[1]
+		if err != nil {
+			pos = bodyStart
+			continue
+		}
+		rest := data[bodyStart:]
+		endIdx := findPDFEndObj(rest)
+		if endIdx < 0 {
+			break
+		}
+		objs[objNum] = bytes.TrimSpace(rest[:endIdx])
+		pos = bodyStart + endIdx + len("endobj")
+	}
+	return objs
+}
+
+func findPDFEndObj(rest []byte) int {
+	endLoc := rePDFEndObj.FindIndex(rest)
+	if endLoc == nil {
+		return -1
+	}
+	// If this object contains a stream before endobj, jump past endstream first so
+	// arbitrary stream payload bytes cannot terminate the object prematurely.
+	if stLoc := rePDFStreamStart.FindIndex(rest[:endLoc[0]]); stLoc != nil {
+		afterStreamStart := stLoc[1]
+		if esIdx := bytes.Index(rest[afterStreamStart:], []byte("endstream")); esIdx >= 0 {
+			searchFrom := afterStreamStart + esIdx + len("endstream")
+			if nextEnd := rePDFEndObj.FindIndex(rest[searchFrom:]); nextEnd != nil {
+				return searchFrom + nextEnd[0]
+			}
+		}
+	}
+	return endLoc[0]
+}
+
+func pdfObjectDict(body []byte) string {
+	if loc := rePDFStreamStart.FindIndex(body); loc != nil {
+		return string(body[:loc[0]])
+	}
+	return string(body)
+}
+
+func resolvePDFPageTree(data []byte) (map[int][]byte, []int) {
+	objs := parsePDFIndirectObjects(data)
+	if len(objs) == 0 {
+		return nil, nil
+	}
+	rootPagesObj, ok := findPDFPagesRoot(data, objs)
+	if !ok {
+		return objs, nil
+	}
+	visited := make(map[int]bool)
+	var pages []int
+	collectPDFPages(objs, rootPagesObj, visited, &pages)
+	return objs, pages
+}
+
+func findPDFPagesRoot(data []byte, objs map[int][]byte) (int, bool) {
+	// 1. Prefer trailer /Root catalog -> /Pages (take last /Root for incremental PDFs).
+	if rootMatches := rePDFRootRef.FindAllSubmatch(data, -1); len(rootMatches) > 0 {
+		if rootNum, err := strconv.Atoi(string(rootMatches[len(rootMatches)-1][1])); err == nil {
+			if body, exists := objs[rootNum]; exists {
+				if m := rePDFPagesRef.FindStringSubmatch(pdfObjectDict(body)); m != nil {
+					if pagesNum, err := strconv.Atoi(m[1]); err == nil {
+						return pagesNum, true
+					}
+				}
+			}
+		}
+	}
+
+	keys := make([]int, 0, len(objs))
+	for k := range objs {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+
+	// 2. Fallback: find /Type /Catalog object -> /Pages.
+	for _, k := range keys {
+		dict := pdfObjectDict(objs[k])
+		if rePDFTypeCatalog.MatchString(dict) {
+			if m := rePDFPagesRef.FindStringSubmatch(dict); m != nil {
+				if pagesNum, err := strconv.Atoi(m[1]); err == nil {
+					return pagesNum, true
+				}
+			}
+		}
+	}
+
+	// 3. Fallback: find /Type /Pages object without /Parent.
+	for _, k := range keys {
+		dict := pdfObjectDict(objs[k])
+		if rePDFTypePages.MatchString(dict) && !rePDFHasParent.MatchString(dict) {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+func extractPDFIndirectRefs(raw string) []int {
+	matches := rePDFIndirectRef.FindAllStringSubmatch(raw, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	refs := make([]int, 0, len(matches))
+	for _, m := range matches {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			refs = append(refs, n)
+		}
+	}
+	return refs
+}
+
+func collectPDFPages(objs map[int][]byte, objNum int, visited map[int]bool, out *[]int) {
+	if visited[objNum] {
+		return
+	}
+	visited[objNum] = true
+
+	body, ok := objs[objNum]
+	if !ok {
+		return
+	}
+	dict := pdfObjectDict(body)
+
+	isPages := rePDFTypePages.MatchString(dict)
+	isPage := !isPages && rePDFTypePage.MatchString(dict)
+
+	if isPages || (!isPage && (rePDFKidsInline.MatchString(dict) || rePDFKidsIndirect.MatchString(dict))) {
+		var kids []int
+		if m := rePDFKidsInline.FindStringSubmatch(dict); m != nil {
+			kids = extractPDFIndirectRefs(m[1])
+		} else if m := rePDFKidsIndirect.FindStringSubmatch(dict); m != nil {
+			if refNum, err := strconv.Atoi(m[1]); err == nil {
+				if arrBody, ok := objs[refNum]; ok {
+					kids = extractPDFIndirectRefs(pdfObjectDict(arrBody))
+				}
+			}
+		}
+		for _, kid := range kids {
+			collectPDFPages(objs, kid, visited, out)
+		}
+		return
+	}
+
+	if isPage {
+		*out = append(*out, objNum)
+	}
+}
+
+func extractPDFPageText(objs map[int][]byte, pageObjNum int) string {
+	body, ok := objs[pageObjNum]
+	if !ok {
+		return ""
+	}
+	dict := pdfObjectDict(body)
+
+	var contentRefs []int
+	if m := rePDFContentsArr.FindStringSubmatch(dict); m != nil {
+		contentRefs = extractPDFIndirectRefs(m[1])
+	} else if m := rePDFContentsRef.FindStringSubmatch(dict); m != nil {
+		if refNum, err := strconv.Atoi(m[1]); err == nil {
+			if target, exists := objs[refNum]; exists && !rePDFStream.Match(target) {
+				if nested := extractPDFIndirectRefs(pdfObjectDict(target)); len(nested) > 0 {
+					contentRefs = nested
+				} else {
+					contentRefs = []int{refNum}
+				}
+			} else {
+				contentRefs = []int{refNum}
+			}
+		}
+	}
+
+	var parts []string
+	for _, streamObjNum := range contentRefs {
+		streamBody, exists := objs[streamObjNum]
+		if !exists {
+			continue
+		}
+		m := rePDFStream.FindSubmatch(streamBody)
+		if m == nil {
+			continue
+		}
+		decoded := decodePDFStream(m[1])
+		text := extractPDFTextOperators(decoded)
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func extractPDFTextOperators(stream []byte) string {
