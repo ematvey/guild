@@ -6,7 +6,7 @@ This document explains how what the server knows reaches what a person sees. It 
 
 **The server pushes every fact a person sees change; the client applies it and never re-fetches.**
 
-That covers messages, Turn progress, Run status, the Thread list, the subagent tree, unread state, context occupancy, compaction availability, Machine presence, the Agent list, Profiles, Member Routines, the Skill catalog, the App list, Libraries and document ingestion status, workspace identity, and the Member's profile. An HTTP read may seed the first paint. After that the socket is the only live source: no timers, no interval refetch, no refresh on focus. A new display fact is not done until it has a frame, a push site in the server, and a handler in the client.
+That covers messages, Turn progress, Run status, the Thread list, the subagent tree, unread state, context occupancy, compaction availability, Machine presence, the Agent list, Profiles, Member Routines, the Skill catalog, the App list, Spaces and document ingestion status, workspace identity, and the Member's profile. An HTTP read may seed the first paint. After that the socket is the only live source: no timers, no interval refetch, no refresh on focus. A new display fact is not done until it has a frame, a push site in the server, and a handler in the client.
 
 Two kinds of data stay as HTTP reads because they are not live state:
 
@@ -31,7 +31,7 @@ Two kinds of data stay as HTTP reads because they are not live state:
 | Sockets showing the Thread | `thread_state`, `thread_events`, `live_frame`, `context_usage` |
 | Every socket of the Thread's Member | `chat_status`, `chat_row`, `thread_list`, `archived_thread_list`, `subagent_tree`, `chat_tree`, `project_list`, `machine_list`, `routine_list` |
 | The Member's member sockets | `machine_status`, `member_profile`, `member_connections` (required and available Team Integrations, personal OAuth connection status, and the live unconnected/expired badge count for onboarding and the Connections nav item) |
-| Members who may see the Agent, Profile, App, Library, or Skill | `agent_list`, `profiles`, `skill_catalog`, `app_list` (including each App's per-viewer readiness/missing-connection status), `library_list`, `library_event` (delivered on `work` and `control` surfaces for Library metadata, access, and document ingestion updates); `agent_threads` carries visible Threads and `agent_run` reaches the requesting Member |
+| Members who may see the Agent, Profile, App, Space, or Skill | `agent_list`, `profiles`, `skill_catalog`, `app_list` (including each App's per-viewer readiness/missing-connection status), `space_list`, `space_event` (delivered on `work` and `control` surfaces for Space metadata, access, and document ingestion updates across standalone and Project Spaces); `agent_threads` carries visible Threads and `agent_run` reaches the requesting Member |
 | Admin sockets (Organization settings) | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` |
 | Sockets showing a Conversation in Activity | `activity_conversation` carries the newest durable page to the Thread owner or an Org admin |
 | Sockets subscribed to the Activity list | `activity_list` carries the authorized list backed by PostgreSQL totals; `activity_list_unavailable` reports a query failure for retry |
@@ -44,7 +44,7 @@ A client sends `sync` (carrying `chat_id`, `run_id`, `activity_chat_id`, or `act
 
 ### The first view, `thread_state`, and `context_usage`
 
-On connect the server sends `hello`, then the Member's workspace (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`, `routine_list`, `workspace_identity`, `member_profile`, `member_connections` required-account badge state), followed by `agent_list`, `profiles`, `skill_catalog`, `app_list` (with per-viewer readiness), and `library_list` (on `work` and `control` surfaces). Admin sockets also receive `admin_profiles`, `admin_integrations`, `admin_llm_config`, and `admin_identity`.
+On connect the server sends `hello`, then the Member's workspace (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`, `routine_list`, `workspace_identity`, `member_profile`, `member_connections` required-account badge state), followed by `agent_list`, `profiles`, `skill_catalog`, `app_list` (with per-viewer readiness), and `space_list` (on `work` and `control` surfaces). Admin sockets also receive `admin_profiles`, `admin_integrations`, `admin_llm_config`, and `admin_identity`.
 
 - **`workspace_identity`** carries the workspace name, logo URL, `server_version`, active `remote_images` policy (default `auto`), and `telemetry: true`. Telemetry is always enabled; browser telemetry proxies through `POST /faro/collect` and server Run traces export over OTLP whenever configured.
 - To show a Thread, the client sends `sync`. Inside `sync_begin` … `sync_done` the server:
@@ -53,7 +53,7 @@ On connect the server sends `hello`, then the Member's workspace (`thread_list`,
   3. Sends `thread_state`: the newest durable events, `has_more`, unsaved text and thinking of a running Turn, `generating`, `phase` (`starting`, `recalling_memory`, or `working` while generating), `compacting`, `compaction_available` (boolean, `true` when hosted compaction is available), the bound `project`, and the atomic FIFO `queue` (queued inputs with `mode: "queue" | "stop_and_send"`).
 - **`context_usage`** carries `tokens` (the active Session's occupied tokens), `context_limit`, `session_id`, and the model reported by the hosted agent loop. Both values are `null` when unreported, and clear immediately on confirmed compaction or Session replacement. The client renders the context meter only when `tokens >= 0` and `context_limit > 0`.
 
-Frames that would race the view are held by the socket sync gate (`DEFERRED_UNTIL_SYNC`) until `sync_done`: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree`, and `context_usage`. Every other frame (including `library_list` and `library_event`, with `DeferredUntilSync: false`) goes out immediately.
+Frames that would race the view are held by the socket sync gate (`DEFERRED_UNTIL_SYNC`) until `sync_done`: `error`, `chat_status`, `live_frame`, `org_event`, `subagent_tree`, `chat_tree`, and `context_usage`. Every other frame (including `space_list` and `space_event`, with `DeferredUntilSync: false`) goes out immediately.
 
 ### The durable log and the live stream
 
@@ -67,7 +67,7 @@ Both go through the Thread's ordered chain so a durable row never overtakes its 
 
 ### From a write to a frame
 
-A write that changes display state publishes a notification on the Core NATS real-time bus (`guild.notify.<channel>`, subscribed via `guild.notify.>`) after committing to PostgreSQL (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_context_usage`, `guild_projects`, `guild_machines`, `guild_machine_status`, `guild_chats`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_subagent_runs`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`, `guild_libraries`, `guild_member_connections`, `guild_execution_profiles`, `guild_admin_integrations`, `guild_admin_llm_config`, `guild_admin_identity`). Usage and Run commits publish `guild.notify.guild_activity_list`. Every `guild-server` replica subscribes to Core NATS (`server/pkg/bus`) and fans notifications out into authorized frames for its connected sockets.
+A write that changes display state publishes a notification on the Core NATS real-time bus (`guild.notify.<channel>`, subscribed via `guild.notify.>`) after committing to PostgreSQL (`guild_thread_committed`, `guild_turn_queue`, `guild_chat_status`, `guild_workspace`, `guild_workspace_identity`, `guild_events`, `guild_compaction`, `guild_context_usage`, `guild_projects`, `guild_machines`, `guild_machine_status`, `guild_chats`, `guild_activity_conversation`, `guild_activity_list`, `guild_subagent_tree`, `guild_subagent_runs`, `guild_agents`, `guild_agent_runs`, `guild_routines`, `guild_agent_threads`, `guild_skills`, `guild_apps`, `guild_member_connections`, `guild_execution_profiles`, `guild_admin_integrations`, `guild_admin_llm_config`, `guild_admin_identity`, and Space updates on `guild.notify.space.*`). Usage and Run commits publish `guild.notify.guild_activity_list`. Every `guild-server` replica subscribes to Core NATS (`server/pkg/bus`) and fans notifications out into authorized frames for its connected sockets.
 
 Volatile real-time traffic rides dedicated Core NATS subjects without touching PostgreSQL:
 
@@ -81,7 +81,7 @@ Bursts are shaped:
 - A changed Thread view republishes after one quiet 100 ms tick (300 ms max) and only when changed.
 - Catalog and list pushes coalesce bursts and skip identical frames per socket. A Thread list whose row set and order are unchanged emits single `chat_row` deltas to clients supporting `chat_row`.
 
-When the Core NATS connection reconnects, each server replica re-pushes workspace, Agent, App, Library, Routine, and Skill state for every connected Member, re-captures every shown Thread, and reconciles paired-Machine presence across replicas (`guild.machine.presence.sync`).
+When the Core NATS connection reconnects, each server replica re-pushes workspace, Agent, App, Space, Routine, and Skill state for every connected Member, re-captures every shown Thread, and reconciles paired-Machine presence across replicas (`guild.machine.presence.sync`).
 
 ### Blocked and unread Threads
 
@@ -105,7 +105,7 @@ Tool dispatches, cancellations, and Skill sync (`skills.sync_v1`) requests route
 
 ## Addresses
 
-All navigation state is URL state. The route model (`client/src/views/thread/route.ts`) parses the path into a `ChatRoute` and applies changes as patches through one history writer. A discrete pick pushes an entry; a text filter or normalizing rewrite replaces one. Deep links, reloads, and back/forward navigation always land on the exact view.
+All navigation state is URL state — including standalone Spaces (`/spaces/...`) and Project Space workspaces (`/project/<id>/workspace/...`). The route model (`client/src/views/thread/route.ts`) parses the path into a `ChatRoute` and applies changes as patches through one history writer. A discrete pick pushes an entry; a text filter or normalizing rewrite replaces one. Deep links, reloads, and back/forward navigation always land on the exact view.
 
 ## The client
 

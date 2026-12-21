@@ -28,10 +28,10 @@ import (
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
-	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/telemetry"
 )
@@ -155,22 +155,22 @@ func run(ctx context.Context) error {
 		store.Objects = objects
 		deps.HydrateAttachment = store.HydrateAttachment
 	}
-	libStore := libraries.NewStore(pool)
+	spacesStore := spaces.NewStore(pool)
 	gwClient := gateway.NewClient(gatewayURL, gatewayKey, "")
-	var visionCaptioner libraries.VisionCaptioner
+	var visionCaptioner spaces.VisionCaptioner
 	if gwClient != nil {
 		visionCaptioner = newGatewayVisionCaptioner(gatewayURL, gatewayKey)
 	}
-	libConv := libraries.NewConverter(os.Getenv("GUILD_DOCLING_URL"), visionCaptioner)
-	libSvc := libraries.NewService(libStore, objects, libConv).WithLogger(slog.Default())
+	spacesConv := spaces.NewConverter(os.Getenv("GUILD_DOCLING_URL"), visionCaptioner)
+	spacesSvc := spaces.NewService(spacesStore, objects, spacesConv).WithLogger(slog.Default())
 	if gwClient != nil {
 		gwAdapter := gatewayEmbedder{client: gwClient}
-		libSvc = libSvc.
+		spacesSvc = spacesSvc.
 			WithEmbedder(gwAdapter).
 			WithReranker(gwAdapter).
 			WithTextCompleter(gwAdapter)
 	}
-	deps.Libraries = libSvc
+	deps.Spaces = spacesSvc
 	if image := baseURL("GUILD_SANDBOX_IMAGE"); image != "" {
 		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
 		if space == "" {
@@ -714,9 +714,9 @@ type gatewayEmbedder struct {
 }
 
 var (
-	_ libraries.Embedder      = gatewayEmbedder{}
-	_ libraries.Reranker      = gatewayEmbedder{}
-	_ libraries.TextCompleter = gatewayEmbedder{}
+	_ spaces.Embedder      = gatewayEmbedder{}
+	_ spaces.Reranker      = gatewayEmbedder{}
+	_ spaces.TextCompleter = gatewayEmbedder{}
 )
 
 func (e gatewayEmbedder) Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error) {
@@ -738,7 +738,7 @@ func (e gatewayEmbedder) Embed(ctx context.Context, orgID, userID, model string,
 	return resp.Embeddings, nil
 }
 
-func (e gatewayEmbedder) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]libraries.RerankResult, error) {
+func (e gatewayEmbedder) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]spaces.RerankResult, error) {
 	if e.client == nil {
 		return nil, errors.New("gateway client is not configured")
 	}
@@ -755,9 +755,9 @@ func (e gatewayEmbedder) Rerank(ctx context.Context, orgID, userID, model, query
 	if err != nil {
 		return nil, err
 	}
-	out := make([]libraries.RerankResult, len(results))
+	out := make([]spaces.RerankResult, len(results))
 	for i, r := range results {
-		out[i] = libraries.RerankResult{
+		out[i] = spaces.RerankResult{
 			Index:          r.Index,
 			RelevanceScore: r.RelevanceScore,
 		}
@@ -776,7 +776,7 @@ func (e gatewayEmbedder) CompleteText(ctx context.Context, orgID, userID, model,
 	}, model, systemPrompt, userPrompt, maxTokens)
 }
 
-func newGatewayVisionCaptioner(gatewayURL, gatewayKey string) libraries.VisionCaptioner {
+func newGatewayVisionCaptioner(gatewayURL, gatewayKey string) spaces.VisionCaptioner {
 	endpoint := strings.TrimRight(strings.TrimSpace(gatewayURL), "/") + "/v1/chat/completions"
 	client := &http.Client{Timeout: 2 * time.Minute}
 	return func(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error) {

@@ -77,9 +77,9 @@ type ServerFrame struct {
 	Items                json.RawMessage `json:"items,omitempty"`
 	Installs             json.RawMessage `json:"installs,omitempty"`
 	Apps                 json.RawMessage `json:"apps,omitempty"`
-	Libraries            json.RawMessage `json:"libraries,omitempty"`
+	Spaces               json.RawMessage `json:"spaces,omitempty"`
 	CanCreate            *bool           `json:"can_create,omitempty"`
-	LibraryID            string          `json:"library_id,omitempty"`
+	SpaceID              string          `json:"space_id,omitempty"`
 	DocumentID           string          `json:"document_id,omitempty"`
 	Kind                 string          `json:"kind,omitempty"`
 	Status               string          `json:"status,omitempty"`
@@ -124,7 +124,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "library_list" && f.Type != "library_event" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -194,9 +194,9 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		if _, ok := m["agents"]; !ok {
 			m["agents"] = json.RawMessage("[]")
 		}
-	case "library_list":
-		if _, ok := m["libraries"]; !ok {
-			m["libraries"] = json.RawMessage("[]")
+	case "space_list":
+		if _, ok := m["spaces"]; !ok {
+			m["spaces"] = json.RawMessage("[]")
 		}
 		if f.CanCreate != nil {
 			if *f.CanCreate {
@@ -205,9 +205,9 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 				m["can_create"] = json.RawMessage("false")
 			}
 		}
-	case "library_event":
-		if _, ok := m["library_id"]; !ok {
-			m["library_id"] = json.RawMessage(`""`)
+	case "space_event":
+		if _, ok := m["space_id"]; !ok {
+			m["space_id"] = json.RawMessage(`""`)
 		}
 	case "member_connections":
 		if _, ok := m["required_missing_count"]; !ok {
@@ -465,8 +465,8 @@ var DeferredUntilSync = map[string]bool{
 	"routine_list":              false,
 	"skill_catalog":             false,
 	"app_list":                  false,
-	"library_list":              false,
-	"library_event":             false,
+	"space_list":                false,
+	"space_event":               false,
 	"member_connections":        false,
 	"chat_tree":                 true,
 	"chat_row":                  false,

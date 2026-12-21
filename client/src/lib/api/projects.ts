@@ -28,3 +28,8 @@ export function createProject(req: CreateProjectRequest): Promise<Project> {
 export function updateProject(id: string, patch: UpdateProjectRequest): Promise<Project> {
   return request<Project>("PUT", `/api/v1/projects/${encodeURIComponent(id)}`, patch);
 }
+
+/** Ensures a project has a linked workspace Space, provisioning one if absent. */
+export function ensureProjectSpace(projectId: string): Promise<{ space_id: string }> {
+  return request<{ space_id: string }>("POST", `/api/v1/projects/${encodeURIComponent(projectId)}/space`);
+}

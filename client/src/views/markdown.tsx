@@ -11,8 +11,8 @@ import remarkGfm from "remark-gfm";
 import { openExternal } from "../lib/open-external";
 import { GenuiBlock, isGenuiLanguage } from "./genui/genui-block";
 import { ContentImage } from "./genui/image";
-import { AuthedLibraryImage } from "./libraries/editor/LibraryAssetImage";
-import { parseGuildAssetUrl } from "./libraries/editor/library-asset-url";
+import { AuthedSpaceImage } from "./spaces/editor/SpaceAssetImage";
+import { parseGuildAssetUrl } from "./spaces/editor/space-asset-url";
 import { usePreview } from "./thread/preview/PreviewContext";
 
 const GUILD_DOC_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23,7 +23,7 @@ export interface GuildDocCitation {
   page?: number;
 }
 
-/** Parses an inline library citation URI (`guild-doc://<docId>[?chunk=<n>&page=<p>]`). */
+/** Parses an inline space document citation URI (`guild-doc://<docId>[?chunk=<n>&page=<p>]`). */
 export function parseGuildDocCitation(href: string | undefined): GuildDocCitation | null {
   if (!href?.startsWith("guild-doc://")) return null;
   const rest = href.slice("guild-doc://".length);
@@ -47,7 +47,7 @@ export function parseGuildDocCitation(href: string | undefined): GuildDocCitatio
   return citation;
 }
 
-/** Allows `guild-doc://` citation links and `guild-asset://` library images through react-markdown's URL sanitizer. */
+/** Allows `guild-doc://` citation links and `guild-asset://` space images through react-markdown's URL sanitizer. */
 export const chatUrlTransform: UrlTransform = (url, key) => {
   if (key === "href" && url.startsWith("guild-doc://")) return url;
   if (key === "src" && url.startsWith("guild-asset://")) return url;
@@ -63,7 +63,7 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
         type="button"
         onClick={() =>
           openPreview({
-            kind: "library_doc",
+            kind: "space_doc",
             id: citation.id,
             ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
             ...(citation.page !== undefined ? { page: citation.page } : {}),
@@ -127,12 +127,12 @@ export const mdComponents: Components = {
     return <pre {...rest}>{children}</pre>;
   },
   a: MarkdownAnchor,
-  // Authenticated library images (`guild-asset://`) load through AuthedLibraryImage;
+  // Authenticated space images (`guild-asset://`) load through AuthedSpaceImage;
   // other images follow the deployment's remote-image policy (see genui/image.tsx).
   img: ({ node: _node, src, alt }) => {
     const rawSrc = typeof src === "string" ? src : undefined;
     if (rawSrc && parseGuildAssetUrl(rawSrc)) {
-      return <AuthedLibraryImage src={rawSrc} alt={alt} className="my-3 max-w-full rounded-lg border border-border" />;
+      return <AuthedSpaceImage src={rawSrc} alt={alt} className="my-3 max-w-full rounded-lg border border-border" />;
     }
     return (
       <ContentImage

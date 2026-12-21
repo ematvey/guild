@@ -43,7 +43,7 @@ func errConflict(code, msg string) *APIError {
 }
 func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
 
-// ProjectRow is a Member-owned Project joined with its Machine's durable label.
+// ProjectRow is a Member-owned Project joined with its Machine's durable label and workspace Space ID.
 type ProjectRow struct {
 	ID           string  `json:"id"`
 	OrgID        string  `json:"-"`
@@ -52,6 +52,7 @@ type ProjectRow struct {
 	Folder       string  `json:"folder"`
 	MachineID    string  `json:"machine_id"`
 	MachineLabel *string `json:"machine_label"`
+	SpaceID      *string `json:"space_id,omitempty"`
 	CreatedAt    string  `json:"created_at"`
 	ArchivedAt   *string `json:"archived_at,omitempty"`
 	PinnedAt     *string `json:"pinned_at,omitempty"`
@@ -97,11 +98,12 @@ func NewStore(pool *pgxpool.Pool) *Store {
 
 const projectSelectColumns = `
 	p.id::text, p.org_id::text, p.user_id::text, p.name, p.folder, p.machine_id,
-	COALESCE(m.label, p.machine_id) AS machine_label,
+	NULLIF(COALESCE(m.label, p.machine_id), '') AS machine_label,
+	p.space_id::text,
 	p.created_at, p.archived_at, p.pinned_at, p.pin_rank
 `
 
-const projectSelectFrom = `projects p LEFT JOIN machines m ON m.machine_id = p.machine_id`
+const projectSelectFrom = `projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''`
 
 func scanProject(row pgx.Row) (*ProjectRow, error) {
 	var p ProjectRow
@@ -110,7 +112,7 @@ func scanProject(row pgx.Row) (*ProjectRow, error) {
 	var pinnedAt *time.Time
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.UserID, &p.Name, &p.Folder, &p.MachineID,
-		&p.MachineLabel, &createdAt, &archivedAt, &pinnedAt, &p.PinRank,
+		&p.MachineLabel, &p.SpaceID, &createdAt, &archivedAt, &pinnedAt, &p.PinRank,
 	)
 	if err != nil {
 		return nil, err
@@ -162,27 +164,46 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// Create creates a new Member-owned Project bound to a Machine owned by that Member.
+// Create creates a new Member-owned Project (either cloud-only or bound to a paired Machine)
+// together with its dedicated project-owned workspace Space in a single transaction.
 func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machineID string) (*ProjectRow, error) {
 	folder = strings.TrimSpace(folder)
 	machineID = strings.TrimSpace(machineID)
-	if folder == "" || machineID == "" {
-		return nil, errBadRequest("folder and machine_id are required")
-	}
 	name = strings.TrimSpace(name)
-	if name == "" {
-		name = FolderBasename(folder)
+
+	if (folder == "") != (machineID == "") {
+		return nil, errBadRequest("folder and machine_id must both be provided")
+	}
+	isMachineProject := folder != "" && machineID != ""
+	if isMachineProject {
+		if name == "" {
+			name = FolderBasename(folder)
+		}
+	} else {
+		if name == "" {
+			return nil, errBadRequest("name is required")
+		}
 	}
 
 	id := crypto.UUIDv7()
+	spaceID := crypto.UUIDv7()
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockBindableMachine(ctx, tx, machineID, userID, orgID); err != nil {
+		if isMachineProject {
+			if err := lockBindableMachine(ctx, tx, machineID, userID, orgID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'private', false, true, 'project')`,
+			spaceID, orgID, userID, name,
+		); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx,
-			`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id)
-			 VALUES ($1, $2, $3, $4, $5, $6)`,
-			id, orgID, userID, name, folder, machineID,
+			`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id, space_id)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7::uuid)`,
+			id, orgID, userID, name, folder, machineID, spaceID,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -196,6 +217,53 @@ func (s *Store) Create(ctx context.Context, orgID, userID, name, folder, machine
 		return nil, err
 	}
 	return s.GetByID(ctx, id)
+}
+
+// EnsureSpace returns the project's workspace space_id, lazily creating and attaching a
+// project-owned Space if the project does not yet have one.
+func (s *Store) EnsureSpace(ctx context.Context, orgID, projectID, userID string) (string, error) {
+	var resolvedSpaceID string
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var projName string
+		var existingSpaceID *string
+		err := tx.QueryRow(ctx,
+			`SELECT name, space_id::text FROM projects
+			 WHERE org_id = $1 AND id = $2 AND user_id = $3
+			 FOR UPDATE`,
+			orgID, projectID, userID,
+		).Scan(&projName, &existingSpaceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such project")
+		}
+		if err != nil {
+			return err
+		}
+		if existingSpaceID != nil && *existingSpaceID != "" {
+			resolvedSpaceID = *existingSpaceID
+			return nil
+		}
+
+		spaceID := crypto.UUIDv7()
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO spaces (id, org_id, owner_user_id, name, description, visibility, auto_search, agent_writable, kind)
+			 VALUES ($1::uuid, $2::uuid, $3::uuid, $4, '', 'private', false, true, 'project')`,
+			spaceID, orgID, userID, projName,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE projects SET space_id = $1::uuid WHERE org_id = $2 AND id = $3 AND user_id = $4`,
+			spaceID, orgID, projectID, userID,
+		); err != nil {
+			return err
+		}
+		resolvedSpaceID = spaceID
+		return notifyProjectsTx(ctx, tx, orgID, userID, projectID, "updated")
+	})
+	if err != nil {
+		return "", err
+	}
+	return resolvedSpaceID, nil
 }
 
 // List returns the Member's live (or archived) Projects. Strictly owner-scoped.
@@ -300,6 +368,17 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 		if err != nil {
 			return err
 		}
+		nextMachineID := curMachineID
+		if patch.MachineID != nil {
+			nextMachineID = *patch.MachineID
+		}
+		nextFolder := curFolder
+		if patch.Folder != nil {
+			nextFolder = *patch.Folder
+		}
+		if (nextFolder == "") != (nextMachineID == "") {
+			return errBadRequest("folder and machine_id must both be provided")
+		}
 		changingTarget := (patch.MachineID != nil && *patch.MachineID != curMachineID) ||
 			(patch.Folder != nil && *patch.Folder != curFolder)
 		if changingTarget {
@@ -353,10 +432,19 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 			}
 			return err
 		}
+		if patch.Name != nil {
+			if _, err := tx.Exec(ctx,
+				`UPDATE spaces SET name = $1, updated_at = now()
+				 WHERE id = (SELECT space_id FROM projects WHERE id = $2) AND kind = 'project'`,
+				*patch.Name, updatedID,
+			); err != nil {
+				return err
+			}
+		}
 		if patch.MachineID != nil {
 			if _, err := tx.Exec(ctx,
-				`UPDATE chats SET machine_id = p.machine_id, machine_label = COALESCE(m.label, p.machine_id)
-				 FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
+				`UPDATE chats SET machine_id = NULLIF(p.machine_id, ''), machine_label = NULLIF(COALESCE(m.label, p.machine_id), '')
+				 FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 				 WHERE p.id = $1 AND chats.project_id = p.id`,
 				updatedID,
 			); err != nil {
@@ -371,18 +459,27 @@ func (s *Store) Update(ctx context.Context, orgID, projectID, userID string, pat
 	return s.GetByID(ctx, projectID)
 }
 
-// Delete removes a Member-owned Project and unlinks referencing chats in one transaction.
+// Delete removes a Member-owned Project, its project-owned workspace Space, and unlinks referencing chats in one transaction.
 func (s *Store) Delete(ctx context.Context, orgID, projectID, userID string) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
-			`DELETE FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3`,
+		var spaceID *string
+		err := tx.QueryRow(ctx,
+			`DELETE FROM projects WHERE org_id = $1 AND id = $2 AND user_id = $3 RETURNING space_id::text`,
 			orgID, projectID, userID,
-		)
+		).Scan(&spaceID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such project")
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return errNotFound("no such project")
+		if spaceID != nil && *spaceID != "" {
+			if _, err := tx.Exec(ctx,
+				`DELETE FROM spaces WHERE org_id = $1 AND id = $2::uuid AND kind = 'project'`,
+				orgID, *spaceID,
+			); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE chats SET project_id = NULL, machine_id = NULL, machine_label = NULL WHERE project_id = $1`,
@@ -408,7 +505,7 @@ func ReadProjectAgentsMD(ctx context.Context, store *Store, projectID string, ma
 		return ""
 	}
 	proj, err := store.GetByID(ctx, projectID)
-	if err != nil || proj == nil || proj.ArchivedAt != nil {
+	if err != nil || proj == nil || proj.ArchivedAt != nil || proj.MachineID == "" || proj.Folder == "" {
 		return ""
 	}
 	data, err := machineClient.ReadProjectFile(ctx, proj.MachineID, proj.OrgID, proj.Folder, "AGENTS.md")

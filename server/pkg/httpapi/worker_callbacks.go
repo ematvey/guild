@@ -58,7 +58,7 @@ func composeWorkerToolPolicy(policy runtime.MCPPolicy, admitted restateexec.Subm
 		DisableMachineTools:   policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools,
 		DisableAppTools:       policy.IncludeAppTools != nil && !*policy.IncludeAppTools,
 		DisableHistoryTools:   policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
-		DisableLibraryTools:   policy.IncludeLibraryTools != nil && !*policy.IncludeLibraryTools,
+		DisableSpaceTools:     policy.IncludeSpaceTools != nil && !*policy.IncludeSpaceTools,
 	}
 	if admitted.ParentToolPolicy != nil {
 		out.Inherited = append(out.Inherited, *admitted.ParentToolPolicy)
@@ -127,12 +127,16 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return resolvedWorkerTurn{}, errors.New("invalid Turn scope")
 		}
 		var profileID string
+		var chatProjectID *string
 		var rawRequest []byte
-		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text, tc.request FROM turn_commands tc
+		err := pool.QueryRow(ctx, `SELECT COALESCE(tc.profile_id,c.profile_id)::text,
+		    COALESCE(NULLIF(tc.payload->>'project_id',''), c.project_id::text),
+		    tc.request
+		  FROM turn_commands tc
 		  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id AND c.user_id=tc.user_id
 		  WHERE tc.id=$1 AND c.id=$2 AND c.org_id=$3 AND c.user_id=$4 AND tc.status='running'
 		    AND NOT tc.stop_requested AND c.deleted_at IS NULL AND c.archived_at IS NULL`,
-			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID, &rawRequest)
+			turn.MessageID, turn.ChatID, turn.OrgID, turn.UserID).Scan(&profileID, &chatProjectID, &rawRequest)
 		if err != nil {
 			return resolvedWorkerTurn{}, err
 		}
@@ -166,6 +170,38 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				label = dn
 			}
 		}
+		var projectID, projectSpaceID string
+		if chatProjectID != nil {
+			projectID = strings.TrimSpace(*chatProjectID)
+		}
+		if projectID == "" && admitted.ProjectID != nil {
+			projectID = strings.TrimSpace(*admitted.ProjectID)
+		}
+		if projectID == "" && turn.ProjectID != nil {
+			projectID = strings.TrimSpace(*turn.ProjectID)
+		}
+		if crypto.IsUUID(projectID) && projectsStore != nil {
+			if proj, perr := projectsStore.Get(ctx, turn.OrgID, projectID, turn.UserID); perr == nil && proj != nil && proj.ArchivedAt == nil && proj.SpaceID != nil {
+				if sid := strings.TrimSpace(*proj.SpaceID); crypto.IsUUID(sid) {
+					projectSpaceID = sid
+				}
+			}
+		}
+		rawRefs := admitted.SpaceRefs
+		if len(rawRefs) == 0 {
+			rawRefs = turn.SpaceRefs
+		}
+		var spaceRefs []mcptools.SpaceRefPrompt
+		if len(rawRefs) > 0 {
+			spaceRefs = make([]mcptools.SpaceRefPrompt, 0, len(rawRefs))
+			for _, ref := range rawRefs {
+				spaceRefs = append(spaceRefs, mcptools.SpaceRefPrompt{
+					Kind:  ref.Kind,
+					ID:    ref.ID,
+					Label: ref.Label,
+				})
+			}
+		}
 		policy := profile.MCPPolicy
 		toolPolicy := composeWorkerToolPolicy(policy, admitted)
 		return resolvedWorkerTurn{
@@ -176,11 +212,14 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				Email:               user.Email,
 				Label:               label,
 				Role:                role,
+				ProjectID:           projectID,
+				ProjectSpaceID:      projectSpaceID,
+				SpaceRefs:           spaceRefs,
 				ToolAllowlist:       policy.ToolAllowlist,
 				ToolDenylist:        policy.ToolDenylist,
 				DisableHistoryTools: toolPolicy.HistoryToolsDisabled(),
 				DisableAppTools:     toolPolicy.AppToolsDisabled(),
-				DisableLibraryTools: toolPolicy.LibraryToolsDisabled(),
+				DisableSpaceTools:   toolPolicy.SpaceToolsDisabled(),
 			},
 			includeMachine: !toolPolicy.MachineToolsDisabled(),
 			toolPolicy:     toolPolicy,
@@ -205,27 +244,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		} else if assembled != nil {
 			sections.SkillsCatalog = assembled.Instructions
 		}
-		if !actor.DisableLibraryTools && guildTools != nil {
-			rawRefs := resolved.admitted.LibraryRefs
-			if len(rawRefs) == 0 {
-				rawRefs = turn.LibraryRefs
-			}
-			var refPrompts []mcptools.LibraryRefPrompt
-			if len(rawRefs) > 0 {
-				refPrompts = make([]mcptools.LibraryRefPrompt, 0, len(rawRefs))
-				for _, ref := range rawRefs {
-					refPrompts = append(refPrompts, mcptools.LibraryRefPrompt{
-						Kind:  ref.Kind,
-						ID:    ref.ID,
-						Label: ref.Label,
-					})
-				}
-			}
-			var defaultLibIDs []string
+		if !actor.DisableSpaceTools && guildTools != nil {
+			var defaultSpaceIDs []string
 			if resolved.profile != nil {
-				defaultLibIDs = resolved.profile.DefaultLibraryIDs
+				defaultSpaceIDs = resolved.profile.DefaultSpaceIDs
 			}
-			sections.LibrariesCatalog = guildTools.BuildLibrariesPromptSection(ctx, actor, defaultLibIDs, refPrompts)
+			sections.SpacesCatalog = guildTools.BuildSpacesPromptSection(ctx, actor, defaultSpaceIDs, actor.SpaceRefs)
 		}
 		if includeMachine {
 			if binding, err := machineTools.RestateProject(ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err == nil {

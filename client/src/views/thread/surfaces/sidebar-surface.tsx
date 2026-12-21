@@ -16,6 +16,7 @@ export const SidebarSurface = memo(function SidebarSurface({
   onNewChatInProject,
   onNewProject,
   onOpenProject,
+  onOpenProjectWorkspace,
   onBackToProjects,
   onOpenChatDeleted,
 }: {
@@ -29,6 +30,7 @@ export const SidebarSurface = memo(function SidebarSurface({
   onNewChatInProject: (project: PickedProject) => void;
   onNewProject: () => void;
   onOpenProject?: (id: string) => void;
+  onOpenProjectWorkspace?: (id: string) => void;
   onBackToProjects?: () => void;
   /** The shown chat was deleted from its row. */
   onOpenChatDeleted: () => void;
@@ -108,6 +110,7 @@ export const SidebarSurface = memo(function SidebarSurface({
       projectId={projectId}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
+      onOpenProjectWorkspace={onOpenProjectWorkspace}
       onBackToProjects={onBackToProjects}
       onNewChatInProject={onNewChatInProject}
       onRenameProject={renameProjectRow}

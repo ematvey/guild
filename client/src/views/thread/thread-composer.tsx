@@ -2,23 +2,27 @@
 // loading placeholder, or the editable card — queued chips, retryable sends,
 // attachments, the mention picker, the prompt, and the action row (attach,
 // project chip, approval mode, context ring, send / stop).
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CornerDownRight,
+  Folder,
   Loader2,
   Navigation,
+  Paperclip,
   Plus,
   Search,
   ShieldCheck,
   Square,
   Trash2,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
@@ -223,15 +227,15 @@ export function ThreadComposer({
     setMentionIndex,
     mentionMatches,
     acceptMention,
-    libraries,
-    libraryRefs,
-    toggleLibraryRef,
-    removeLibraryRef,
-    libraryMentionMatches,
-    libraryMentionIndex,
-    setLibraryMentionIndex,
-    setLibraryMentionDismissed,
-    acceptLibraryMention,
+    mentionableSpaces,
+    inlineSpaceMatches,
+    spaceRefs,
+    toggleSpaceMentionInline,
+    spaceMentionMatches,
+    spaceMentionIndex,
+    setSpaceMentionIndex,
+    setSpaceMentionDismissed,
+    acceptSpaceMention,
     ta,
     autoGrow,
     pending,
@@ -239,17 +243,34 @@ export function ThreadComposer({
     fileInput,
     addFiles,
   } = composer;
-  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
-  const [libraryPickerQuery, setLibraryPickerQuery] = useState("");
-  const filteredPickerLibraries = useMemo(() => {
-    const q = libraryPickerQuery.trim().toLowerCase();
-    if (!q) return libraries;
-    return libraries.filter((lib) => lib.name.toLowerCase().includes(q) || lib.description?.toLowerCase().includes(q));
-  }, [libraries, libraryPickerQuery]);
-  const selectedLibraryIds = useMemo(
-    () => new Set(libraryRefs.filter((r) => r.kind === "library").map((r) => r.id)),
-    [libraryRefs],
-  );
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [addMenuView, setAddMenuView] = useState<"root" | "spaces">("root");
+  const [spacePickerQuery, setSpacePickerQuery] = useState("");
+  const filteredPickerSpaces = useMemo(() => {
+    const q = spacePickerQuery.trim().toLowerCase();
+    if (!q) return mentionableSpaces;
+    return mentionableSpaces.filter(
+      (item) => item.name.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q),
+    );
+  }, [mentionableSpaces, spacePickerQuery]);
+  const selectedSpaceIds = useMemo(() => new Set(spaceRefs.map((r) => r.id)), [spaceRefs]);
+  const highlightedSegments = useMemo(() => {
+    if (inlineSpaceMatches.length === 0) return null;
+    const parts: Array<{ key: string; text: string; highlighted: boolean }> = [];
+    let cursor = 0;
+    for (const m of inlineSpaceMatches) {
+      if (m.start > cursor) {
+        parts.push({ key: `t:${cursor}`, text: prompt.slice(cursor, m.start), highlighted: false });
+      }
+      parts.push({ key: `m:${m.start}`, text: prompt.slice(m.start, m.end), highlighted: true });
+      cursor = m.end;
+    }
+    if (cursor < prompt.length) {
+      parts.push({ key: `t:${cursor}`, text: prompt.slice(cursor), highlighted: false });
+    }
+    return parts;
+  }, [prompt, inlineSpaceMatches]);
   const {
     stoppingAndSendingMessage,
     stopAndSendChip,
@@ -466,25 +487,8 @@ export function ThreadComposer({
                 </div>
               );
             })}
-          {(pending.length > 0 || libraryRefs.length > 0) && (
+          {pending.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 px-1 pb-2">
-              {libraryRefs.map((ref) => (
-                <span
-                  key={`${ref.kind}:${ref.id}`}
-                  className="inline-flex max-w-52 items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-2.5 py-1 text-2xs font-medium text-foreground"
-                >
-                  <BookOpen className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate">{ref.label ?? ref.id}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${ref.label ?? "library"}`}
-                    className="shrink-0 rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    onClick={() => removeLibraryRef(ref.kind, ref.id)}
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ))}
               {pending
                 .filter((a) => a.modality === "image")
                 .map((a) => (
@@ -498,242 +502,350 @@ export function ThreadComposer({
             </div>
           )}
           {mentionMatches.length > 0 && (
-            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md">
-              {mentionMatches.map((sk, i) => (
-                <button
-                  key={sk.name}
-                  type="button"
-                  onMouseDown={(e) => {
-                    // preventDefault keeps focus (and the caret) in the textarea
-                    e.preventDefault();
-                    acceptMention(sk.name);
-                  }}
-                  onMouseEnter={() => setMentionIndex(i)}
-                  className={`flex w-full flex-col gap-0.5 px-3 py-1.5 text-left ${
-                    i === Math.min(mentionIndex, mentionMatches.length - 1) ? "bg-accent" : ""
-                  }`}
-                >
-                  <span className="text-sm font-medium">/{sk.name}</span>
-                  <span className="line-clamp-1 text-xs text-muted-foreground">
-                    {sk.builtin
-                      ? stripMarkdown(sk.description)
-                      : `${stripMarkdown(sk.description) || "Installed org skill"} — the skill's instructions are attached when you send`}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-          {mentionMatches.length === 0 && libraryMentionMatches.length > 0 && (
-            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card shadow-md">
-              {libraryMentionMatches.map((lib, i) => {
-                const picked = selectedLibraryIds.has(lib.id);
+            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card p-1 shadow-md">
+              {mentionMatches.map((sk, i) => {
+                const subtitle = sk.builtin
+                  ? stripMarkdown(sk.description)
+                  : stripMarkdown(sk.description) || "Installed org skill";
                 return (
                   <button
-                    key={lib.id}
+                    key={sk.name}
                     type="button"
                     onMouseDown={(e) => {
+                      // preventDefault keeps focus (and the caret) in the textarea
                       e.preventDefault();
-                      acceptLibraryMention(lib);
+                      acceptMention(sk.name);
                     }}
-                    onMouseEnter={() => setLibraryMentionIndex(i)}
-                    className={`flex w-full items-center gap-2 px-3 py-1.5 text-left ${
-                      i === Math.min(libraryMentionIndex, libraryMentionMatches.length - 1) ? "bg-accent" : ""
+                    onMouseEnter={() => setMentionIndex(i)}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                      i === Math.min(mentionIndex, mentionMatches.length - 1) ? "bg-accent" : ""
                     }`}
                   >
-                    <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium">{lib.name}</div>
-                      <div className="line-clamp-1 text-xs text-muted-foreground">
-                        {lib.description ||
-                          `${lib.document_count} ${lib.document_count === 1 ? "document" : "documents"}`}
-                      </div>
-                    </div>
-                    {picked && <Check className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                    <span className="shrink-0 text-sm font-medium text-foreground">/{sk.name}</span>
+                    {subtitle && (
+                      <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={16}>
+                        {subtitle}
+                      </FadeText>
+                    )}
                   </button>
                 );
               })}
             </div>
           )}
-          <Textarea
-            ref={ta}
-            value={prompt}
-            onChange={(e) => {
-              fileStore.touchDraft(viewChatId);
-              promptRef.current = e.target.value;
-              setPrompt(e.target.value);
-              setCaret(e.target.selectionStart ?? e.target.value.length);
-              autoGrow();
-            }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-            onPaste={(e) => {
-              // Clipboard files (screenshot copies, image copies) attach
-              // like drag-and-drop instead of doing nothing.
-              const files = Array.from(e.clipboardData?.files ?? []);
-              if (files.length > 0) {
-                e.preventDefault();
-                addFiles(files);
+          {mentionMatches.length === 0 && spaceMentionMatches.length > 0 && (
+            <div data-scrollable className="mb-1 max-h-52 overflow-y-auto rounded-xl bg-card p-1 shadow-md">
+              {spaceMentionMatches.map((item, i) => {
+                const picked = selectedSpaceIds.has(item.id);
+                const subtitle =
+                  item.kind === "project"
+                    ? `Project${item.description && item.description !== "Project workspace" ? ` · ${item.description}` : ""}`
+                    : item.description ||
+                      (typeof item.documentCount === "number"
+                        ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
+                        : undefined);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      acceptSpaceMention(item);
+                    }}
+                    onMouseEnter={() => setSpaceMentionIndex(i)}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                      i === Math.min(spaceMentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
+                    }`}
+                  >
+                    {item.kind === "project" ? (
+                      <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    ) : (
+                      <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    )}
+                    <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
+                      {item.name}
+                    </FadeText>
+                    {subtitle && (
+                      <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={16}>
+                        {subtitle}
+                      </FadeText>
+                    )}
+                    {picked && <Check className="ml-auto size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className="relative">
+            {highlightedSegments && (
+              <div
+                ref={backdropRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word] px-3 pb-2 pt-3 font-sans text-base leading-6 text-transparent"
+              >
+                {highlightedSegments.map((seg) =>
+                  seg.highlighted ? (
+                    <mark
+                      key={seg.key}
+                      className="rounded bg-primary/15 text-transparent ring-1 ring-inset ring-primary/25"
+                    >
+                      {seg.text}
+                    </mark>
+                  ) : (
+                    <span key={seg.key}>{seg.text}</span>
+                  ),
+                )}
+                {prompt.endsWith("\n") ? "\u200b" : null}
+              </div>
+            )}
+            <Textarea
+              ref={ta}
+              value={prompt}
+              onChange={(e) => {
+                fileStore.touchDraft(viewChatId);
+                promptRef.current = e.target.value;
+                setPrompt(e.target.value);
+                setCaret(e.target.selectionStart ?? e.target.value.length);
+                autoGrow();
+                if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              onScroll={(e) => {
+                if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+              onPaste={(e) => {
+                // Clipboard files (screenshot copies, image copies) attach
+                // like drag-and-drop instead of doing nothing.
+                const files = Array.from(e.clipboardData?.files ?? []);
+                if (files.length > 0) {
+                  e.preventDefault();
+                  addFiles(files);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (navigating) return;
+                if (mentionMatches.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setMentionIndex((i) => (i + 1) % mentionMatches.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setMentionIndex((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+                    return;
+                  }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    acceptMention(mentionMatches[Math.min(mentionIndex, mentionMatches.length - 1)].name);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setMentionDismissed(true);
+                    return;
+                  }
+                }
+                if (mentionMatches.length === 0 && spaceMentionMatches.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSpaceMentionIndex((i) => (i + 1) % spaceMentionMatches.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSpaceMentionIndex((i) => (i - 1 + spaceMentionMatches.length) % spaceMentionMatches.length);
+                    return;
+                  }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    acceptSpaceMention(
+                      spaceMentionMatches[Math.min(spaceMentionIndex, spaceMentionMatches.length - 1)]!,
+                    );
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setSpaceMentionDismissed(true);
+                    return;
+                  }
+                }
+                if (e.key === "Enter" && !e.shiftKey) {
+                  // An IME commits a candidate with Enter; that keystroke is
+                  // the commit, not a submit.
+                  if (isImeEnter(e)) return;
+                  e.preventDefault();
+                  // While a turn runs: Enter queues for the next turn;
+                  // Ctrl/Cmd+Enter cancels the active turn and dispatches this
+                  // message once the active turn settles.
+                  void send(busy ? (e.ctrlKey || e.metaKey ? "stop_and_send" : "queue") : "normal");
+                }
+              }}
+              rows={1}
+              placeholder={
+                mentionableSpaces.length > 0
+                  ? "Type / for skills, @ for spaces & projects"
+                  : "Type / for skills and commands"
               }
-            }}
-            onKeyDown={(e) => {
-              if (navigating) return;
-              if (mentionMatches.length > 0) {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setMentionIndex((i) => (i + 1) % mentionMatches.length);
-                  return;
-                }
-                if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setMentionIndex((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
-                  return;
-                }
-                if (e.key === "Enter" || e.key === "Tab") {
-                  e.preventDefault();
-                  acceptMention(mentionMatches[Math.min(mentionIndex, mentionMatches.length - 1)].name);
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setMentionDismissed(true);
-                  return;
-                }
-              }
-              if (mentionMatches.length === 0 && libraryMentionMatches.length > 0) {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setLibraryMentionIndex((i) => (i + 1) % libraryMentionMatches.length);
-                  return;
-                }
-                if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setLibraryMentionIndex((i) => (i - 1 + libraryMentionMatches.length) % libraryMentionMatches.length);
-                  return;
-                }
-                if (e.key === "Enter" || e.key === "Tab") {
-                  e.preventDefault();
-                  acceptLibraryMention(
-                    libraryMentionMatches[Math.min(libraryMentionIndex, libraryMentionMatches.length - 1)]!,
-                  );
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setLibraryMentionDismissed(true);
-                  return;
-                }
-              }
-              if (e.key === "Enter" && !e.shiftKey) {
-                // An IME commits a candidate with Enter; that keystroke is
-                // the commit, not a submit.
-                if (isImeEnter(e)) return;
-                e.preventDefault();
-                // While a turn runs: Enter queues for the next turn;
-                // Ctrl/Cmd+Enter cancels the active turn and dispatches this
-                // message once the active turn settles.
-                void send(busy ? (e.ctrlKey || e.metaKey ? "stop_and_send" : "queue") : "normal");
-              }
-            }}
-            rows={1}
-            placeholder={libraries.length > 0 ? "Type / for skills, @ for libraries" : "Type / for skills and commands"}
-            data-scrollable
-            // Not disabled while streaming: a disabled focused element blurs
-            // to body, and the composer must keep focus/caret during
-            // generation (send is guarded by `busy` anyway). readOnly (not
-            // disabled) for the held first send too — the screen stays
-            // frozen with the sent text until navigation.
-            readOnly={holdingFirstSend || navigating}
-            aria-label="Message"
-            className="min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 text-foreground shadow-none"
-          />
+              data-scrollable
+              // Not disabled while streaming: a disabled focused element blurs
+              // to body, and the composer must keep focus/caret during
+              // generation (send is guarded by `busy` anyway). readOnly (not
+              // disabled) for the held first send too — the screen stays
+              // frozen with the sent text until navigation.
+              readOnly={holdingFirstSend || navigating}
+              aria-label="Message"
+              className="relative z-[1] min-h-14 max-h-40 resize-none border-0 bg-transparent px-3 pb-2 pt-3 font-sans text-base leading-6 text-foreground shadow-none"
+            />
+          </div>
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
           <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-1">
             <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5">
-              <Button
-                size="icon"
-                variant="ghost"
-                className="size-8 shrink-0 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
-                onClick={() => fileInput.current?.click()}
-                disabled={busy || navigating}
-                title="Attach images, audio, or files"
-                aria-label="Attach files"
+              <DropdownMenu
+                open={addMenuOpen}
+                onOpenChange={(open) => {
+                  setAddMenuOpen(open);
+                  if (!open) {
+                    setAddMenuView("root");
+                    setSpacePickerQuery("");
+                  }
+                }}
               >
-                <Plus className="size-4" />
-              </Button>
-              {libraries.length > 0 && (
-                <DropdownMenu
-                  open={libraryPickerOpen}
-                  onOpenChange={(open) => {
-                    setLibraryPickerOpen(open);
-                    if (!open) setLibraryPickerQuery("");
-                  }}
-                >
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      className={`size-8 shrink-0 rounded-full hover:bg-foreground/10 pointer-coarse:size-10 ${
-                        libraryRefs.length > 0 ? "text-foreground" : "text-foreground/85 hover:text-foreground"
-                      }`}
-                      disabled={busy || navigating}
-                      title="Reference a library"
-                      aria-label="Reference a library"
-                    >
-                      <BookOpen className="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-72 p-1.5">
-                    <DropdownMenuLabel className="px-2 py-1 text-xs text-muted-foreground">
-                      Reference a library
-                    </DropdownMenuLabel>
-                    <div className="px-1 pb-1.5">
-                      <div className="relative">
-                        <Search
-                          className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <Input
-                          value={libraryPickerQuery}
-                          onChange={(e) => setLibraryPickerQuery(e.target.value)}
-                          onKeyDown={(e) => e.stopPropagation()}
-                          placeholder="Filter libraries…"
-                          aria-label="Filter libraries"
-                          className="h-8 pl-8 text-sm"
-                        />
-                      </div>
-                    </div>
-                    <div data-scrollable className="max-h-56 overflow-y-auto">
-                      {filteredPickerLibraries.length === 0 ? (
-                        <div className="px-2 py-3 text-center text-xs text-muted-foreground">No matching libraries</div>
-                      ) : (
-                        filteredPickerLibraries.map((lib) => {
-                          const selected = selectedLibraryIds.has(lib.id);
-                          return (
-                            <DropdownMenuItem
-                              key={lib.id}
-                              onSelect={(e) => {
-                                e.preventDefault();
-                                toggleLibraryRef({ kind: "library", id: lib.id, label: lib.name });
-                              }}
-                              className="flex items-center gap-2 px-2 py-1.5"
-                            >
-                              <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-sm font-medium">{lib.name}</div>
-                                <div className="truncate text-xs text-muted-foreground">
-                                  {lib.document_count} {lib.document_count === 1 ? "document" : "documents"}
-                                </div>
-                              </div>
-                              {selected && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
-                            </DropdownMenuItem>
-                          );
-                        })
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="size-8 shrink-0 rounded-full text-foreground/85 hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-10"
+                    disabled={busy || navigating}
+                    title="Add files or reference a space or project"
+                    aria-label="Add files or reference a space or project"
+                  >
+                    <Plus className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="min-w-80 w-max max-w-[calc(100vw-2rem)] p-1">
+                  {addMenuView === "root" ? (
+                    <>
+                      <DropdownMenuItem
+                        className="flex items-center gap-2 px-2.5 py-2"
+                        onSelect={() => {
+                          setAddMenuOpen(false);
+                          fileInput.current?.click();
+                        }}
+                      >
+                        <Paperclip className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="shrink-0 text-sm font-medium text-foreground">Add photos & files</span>
+                        <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={14}>
+                          Upload from computer
+                        </FadeText>
+                      </DropdownMenuItem>
+                      {mentionableSpaces.length > 0 && (
+                        <DropdownMenuItem
+                          className="flex items-center gap-2 px-2.5 py-2"
+                          onSelect={(e) => {
+                            e.preventDefault();
+                            setAddMenuView("spaces");
+                          }}
+                        >
+                          <BookOpen className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <span className="shrink-0 text-sm font-medium text-foreground">
+                            Reference a space or project
+                          </span>
+                          <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={14}>
+                            Browse
+                          </FadeText>
+                          <ChevronRight className="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        </DropdownMenuItem>
                       )}
-                    </div>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-1 px-1 pb-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 gap-1 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                          onClick={() => {
+                            setAddMenuView("root");
+                            setSpacePickerQuery("");
+                          }}
+                        >
+                          <ChevronLeft className="size-3.5" aria-hidden="true" />
+                          <span>Spaces & Projects</span>
+                        </Button>
+                      </div>
+                      {mentionableSpaces.length > 1 && (
+                        <div className="px-1 pb-1.5">
+                          <div className="relative">
+                            <Search
+                              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <Input
+                              autoFocus
+                              value={spacePickerQuery}
+                              onChange={(e) => setSpacePickerQuery(e.target.value)}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              placeholder="Filter spaces & projects…"
+                              aria-label="Filter spaces and projects"
+                              className="h-8 pl-8 text-sm"
+                            />
+                          </div>
+                        </div>
+                      )}
+                      <div data-scrollable className="max-h-56 overflow-y-auto">
+                        {filteredPickerSpaces.length === 0 ? (
+                          <div className="px-2 py-3 text-center text-xs text-muted-foreground">
+                            No matching spaces or projects
+                          </div>
+                        ) : (
+                          filteredPickerSpaces.map((item) => {
+                            const selected = selectedSpaceIds.has(item.id);
+                            const subtitle =
+                              item.kind === "project"
+                                ? "Project"
+                                : item.description ||
+                                  (typeof item.documentCount === "number"
+                                    ? `${item.documentCount} ${item.documentCount === 1 ? "doc" : "docs"}`
+                                    : undefined);
+                            return (
+                              <DropdownMenuItem
+                                key={item.id}
+                                onSelect={(e) => {
+                                  e.preventDefault();
+                                  toggleSpaceMentionInline(item);
+                                  setAddMenuOpen(false);
+                                }}
+                                className="flex items-center gap-2 px-2 py-1.5"
+                              >
+                                {item.kind === "project" ? (
+                                  <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                ) : (
+                                  <BookOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                )}
+                                <FadeText
+                                  className="max-w-[60%] shrink-0 text-sm font-medium text-foreground"
+                                  fadeWidth={14}
+                                >
+                                  {item.name}
+                                </FadeText>
+                                {subtitle && (
+                                  <FadeText className="flex-1 text-xs text-muted-foreground" fadeWidth={14}>
+                                    {subtitle}
+                                  </FadeText>
+                                )}
+                                {selected && <Check className="ml-auto size-3.5 shrink-0" aria-hidden="true" />}
+                              </DropdownMenuItem>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
               <ProjectChip project={currentProject} machineLabel={machineLabel} machineOnline={machineOnline} />
               {!assistantInbox && <ApprovalModeMenu {...approval} />}
             </div>

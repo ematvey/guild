@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/bus/bustest"
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
@@ -34,7 +35,7 @@ func (s *stubFileReader) ReadProjectFile(_ context.Context, machineID, _ string,
 	return b, nil
 }
 
-func setupProjectFixture(t *testing.T) (*projects.Store, *http.ServeMux, *db.NotifyHub, string, string, string, string) {
+func setupProjectFixture(t *testing.T) (*pgxpool.Pool, *projects.Store, *http.ServeMux, *db.NotifyHub, string, string, string, string) {
 	t.Helper()
 	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
@@ -81,7 +82,7 @@ func setupProjectFixture(t *testing.T) (*projects.Store, *http.ServeMux, *db.Not
 		},
 	)
 	h.RegisterRoutes(mux)
-	return store, mux, notifyHub, orgID, aliceID, bobID, machineID
+	return pool, store, mux, notifyHub, orgID, aliceID, bobID, machineID
 }
 
 type callerKey struct{}
@@ -99,7 +100,7 @@ func doReq(mux *http.ServeMux, caller projects.Caller, method, path string, body
 }
 
 func TestProjectsCRUDAndNotify(t *testing.T) {
-	store, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	_, store, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
 	ctx := context.Background()
 
 	type notif struct {
@@ -364,5 +365,207 @@ func TestProjectUpdateBlocksMachineAndFolderDuringActiveTurn(t *testing.T) {
 	}
 	if updated.MachineID != machineB || updated.Folder != "/home/user/demo-b" {
 		t.Fatalf("unexpected updated project target: %+v", updated)
+	}
+}
+
+func TestProjectsCloudWorkspacesEnsureSpaceRenameAndDelete(t *testing.T) {
+	pool, store, mux, notifyHub, orgID, aliceID, bobID, machineID := setupProjectFixture(t)
+	ctx := context.Background()
+
+	alice := projects.Caller{OrgID: orgID, UserID: aliceID, IsAdmin: false}
+	bobAdmin := projects.Caller{OrgID: orgID, UserID: bobID, IsAdmin: true}
+
+	// Half-specified machine/folder is rejected with 400.
+	rec := doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":   "Bad Half Project",
+		"folder": "/home/user/only-folder",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for folder without machine_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":       "Bad Half Project 2",
+		"machine_id": machineID,
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for machine_id without folder, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Cloud project without name is rejected with 400.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for nameless cloud project, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Alice creates two cloud projects (empty machine_id & folder); both succeed without unique conflict.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name": "Q3 Strategy",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create cloud project 1: %d %s", rec.Code, rec.Body.String())
+	}
+	var cloud1 projects.ProjectRow
+	if err := json.Unmarshal(rec.Body.Bytes(), &cloud1); err != nil {
+		t.Fatalf("decode cloud1: %v", err)
+	}
+	if cloud1.Folder != "" || cloud1.MachineID != "" || cloud1.MachineLabel != nil {
+		t.Fatalf("expected empty machine/folder on cloud project, got %+v", cloud1)
+	}
+	if cloud1.SpaceID == nil || !crypto.IsUUID(*cloud1.SpaceID) {
+		t.Fatalf("expected auto-created space_id on cloud project, got %+v", cloud1)
+	}
+
+	// Verify the auto-created Space row has kind='project', visibility='private', auto_search=false, agent_writable=true.
+	var spKind, spVis, spName, spOwner string
+	var spAutoSearch, spAgentWritable bool
+	if err := pool.QueryRow(ctx,
+		`SELECT kind, visibility, name, owner_user_id::text, auto_search, agent_writable FROM spaces WHERE id = $1::uuid`,
+		*cloud1.SpaceID,
+	).Scan(&spKind, &spVis, &spName, &spOwner, &spAutoSearch, &spAgentWritable); err != nil {
+		t.Fatalf("query project space: %v", err)
+	}
+	if spKind != "project" || spVis != "private" || spName != "Q3 Strategy" || spOwner != aliceID || spAutoSearch || !spAgentWritable {
+		t.Fatalf("unexpected auto-created space attributes: kind=%q vis=%q name=%q owner=%q auto=%v writable=%v",
+			spKind, spVis, spName, spOwner, spAutoSearch, spAgentWritable)
+	}
+
+	// Second cloud project also succeeds.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name": "Board Deck",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create cloud project 2: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// ReadProjectAgentsMD returns "" for cloud project without calling reader.
+	if md := store.ReadProjectAgentsMD(ctx, cloud1.ID, &stubFileReader{data: map[string][]byte{"||AGENTS.md": []byte("nope")}}); md != "" {
+		t.Fatalf("expected empty AGENTS.md for cloud project, got %q", md)
+	}
+
+	// Renaming cloud1 syncs the project-owned Space name.
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud1.ID, map[string]any{
+		"name": "Q4 Strategy",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename cloud1: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := pool.QueryRow(ctx, `SELECT name FROM spaces WHERE id = $1::uuid`, *cloud1.SpaceID).Scan(&spName); err != nil {
+		t.Fatalf("query renamed space: %v", err)
+	}
+	if spName != "Q4 Strategy" {
+		t.Fatalf("expected synced space name 'Q4 Strategy', got %q", spName)
+	}
+
+	// Attaching only folder to a cloud project fails with 400; attaching both machine_id and folder succeeds.
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud1.ID, map[string]any{
+		"folder": "/home/user/strategy",
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 attaching only folder to cloud project, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(mux, alice, http.MethodPatch, "/api/v1/projects/"+cloud1.ID, map[string]any{
+		"folder":     "/home/user/strategy",
+		"machine_id": machineID,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("attach machine+folder to cloud project: %d %s", rec.Code, rec.Body.String())
+	}
+	var attached projects.ProjectRow
+	_ = json.Unmarshal(rec.Body.Bytes(), &attached)
+	if attached.MachineID != machineID || attached.Folder != "/home/user/strategy" || attached.MachineLabel == nil || *attached.MachineLabel != "WORKSTATION-A" {
+		t.Fatalf("unexpected attached project: %+v", attached)
+	}
+
+	// POST /api/v1/projects/{id}/space is idempotent when space_id already exists.
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+cloud1.ID+"/space", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ensure existing space: %d %s", rec.Code, rec.Body.String())
+	}
+	var ensureResp struct {
+		SpaceID string `json:"space_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &ensureResp)
+	if ensureResp.SpaceID != *cloud1.SpaceID {
+		t.Fatalf("EnsureSpace changed existing space_id: got %q want %q", ensureResp.SpaceID, *cloud1.SpaceID)
+	}
+
+	// Simulate a legacy project with NULL space_id and verify EnsureSpace lazily creates and attaches one.
+	legacyProjID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO projects (id, org_id, user_id, name, folder, machine_id, space_id)
+		 VALUES ($1, $2, $3, 'Legacy Project', '/home/user/legacy', $4, NULL)`,
+		legacyProjID, orgID, aliceID, machineID,
+	); err != nil {
+		t.Fatalf("insert legacy project: %v", err)
+	}
+
+	// Non-owner admin cannot call EnsureSpace on Alice's project.
+	rec = doReq(mux, bobAdmin, http.MethodPost, "/api/v1/projects/"+legacyProjID+"/space", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-owner EnsureSpace, got %d", rec.Code)
+	}
+
+	notifCh := make(chan string, 16)
+	unsubProj := notifyHub.Subscribe(projects.NotifyChannelProjects, func(ch, _ string) { notifCh <- ch })
+	defer unsubProj()
+	unsubWS := notifyHub.Subscribe(projects.NotifyChannelWorkspace, func(ch, _ string) { notifCh <- ch })
+	defer unsubWS()
+
+	rec = doReq(mux, alice, http.MethodPost, "/api/v1/projects/"+legacyProjID+"/space", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ensure legacy space: %d %s", rec.Code, rec.Body.String())
+	}
+	ensureResp.SpaceID = ""
+	_ = json.Unmarshal(rec.Body.Bytes(), &ensureResp)
+	if !crypto.IsUUID(ensureResp.SpaceID) {
+		t.Fatalf("expected valid space_id from EnsureSpace, got %q", ensureResp.SpaceID)
+	}
+	legacyProj, err := store.Get(ctx, orgID, legacyProjID, aliceID)
+	if err != nil || legacyProj.SpaceID == nil || *legacyProj.SpaceID != ensureResp.SpaceID {
+		t.Fatalf("legacy project not updated with space_id: proj=%+v err=%v", legacyProj, err)
+	}
+
+	// Wait for both notifications from EnsureSpace.
+	gotProj, gotWS := false, false
+	deadline := time.After(3 * time.Second)
+	for !gotProj || !gotWS {
+		select {
+		case ch := <-notifCh:
+			if ch == projects.NotifyChannelProjects {
+				gotProj = true
+			}
+			if ch == projects.NotifyChannelWorkspace {
+				gotWS = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for EnsureSpace notifications (proj=%v ws=%v)", gotProj, gotWS)
+		}
+	}
+
+	// Seed a folder inside cloud1's Space, delete cloud1, and verify the Space and its folder are deleted in the same tx.
+	folderID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO space_folders (id, org_id, space_id, name, created_by) VALUES ($1, $2, $3, 'Notes', $4)`,
+		folderID, orgID, *cloud1.SpaceID, aliceID,
+	); err != nil {
+		t.Fatalf("seed project space folder: %v", err)
+	}
+	rec = doReq(mux, alice, http.MethodDelete, "/api/v1/projects/"+cloud1.ID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete cloud1: %d %s", rec.Code, rec.Body.String())
+	}
+	var remainingSpaces int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM spaces WHERE id = $1::uuid`, *cloud1.SpaceID).Scan(&remainingSpaces); err != nil {
+		t.Fatalf("count remaining spaces: %v", err)
+	}
+	if remainingSpaces != 0 {
+		t.Fatalf("expected project space to be deleted with project, found %d", remainingSpaces)
+	}
+	var remainingFolders int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM space_folders WHERE id = $1::uuid`, folderID).Scan(&remainingFolders); err != nil {
+		t.Fatalf("count remaining folders: %v", err)
+	}
+	if remainingFolders != 0 {
+		t.Fatalf("expected project space folders to cascade delete, found %d", remainingFolders)
 	}
 }

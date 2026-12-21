@@ -2,12 +2,13 @@
 // previews, the `/` mention menu, and the account-scoped file store that
 // carries unsent sends across a reload.
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { LibraryRef, LibrarySummary } from "@guild/wire/rest";
+import type { SpaceRef } from "@guild/wire/rest";
 import { toast } from "sonner";
 import { daemonFs } from "../../../lib/fs-bridge";
 import { listSkills } from "../../../lib/skills";
 import { applyMention, detectMention, type MentionSpan } from "../../../lib/skill-mention";
-import { useLibraries } from "../../libraries/libraries-store";
+import { useSpaces } from "../../spaces/spaces-store";
+import { projectsStore } from "../chat-stores";
 import { BrowserSendStore } from "../../../lib/browser-send-store";
 import {
   canPersistDraft,
@@ -34,16 +35,84 @@ import { BUILTIN_COMMANDS, composerSkills, mentionCandidates, type ComposerSkill
 import { modalityOf } from "../attachments";
 import { HAS_ENGINE } from "../../../lib/session";
 
+/** One Space or Project workspace that can be referenced inline with `@Name`. */
+export interface MentionableSpace {
+  id: string;
+  name: string;
+  description?: string;
+  kind: "space" | "project";
+  documentCount?: number;
+}
+
+/** One matched `@Name` span inside the composer prompt text. */
+export interface InlineSpaceMentionMatch {
+  start: number;
+  end: number;
+  item: MentionableSpace;
+}
+
 /**
- * Detects an open `@query` library mention ending at `caret`: the `@` must be
+ * Detects an open `@query` space/project mention ending at `caret`: the `@` must be
  * at text start or right after whitespace, so email addresses never trigger it.
  */
-export function detectLibraryMention(text: string, caret: number): MentionSpan | null {
+export function detectSpaceMention(text: string, caret: number): MentionSpan | null {
   let i = caret;
   while (i > 0 && !/\s/.test(text[i - 1]!)) i -= 1;
   if (i >= caret || text[i] !== "@") return null;
   if (i > 0 && !/\s/.test(text[i - 1]!)) return null;
   return { start: i, end: caret, query: text.slice(i + 1, caret) };
+}
+
+/**
+ * Finds all non-overlapping `@Name` spans in `text` matching known Spaces or
+ * Projects, matching longest names first on word/punctuation boundaries.
+ */
+export function findInlineSpaceMentions(text: string, items: readonly MentionableSpace[]): InlineSpaceMentionMatch[] {
+  if (!text || items.length === 0 || !text.includes("@")) return [];
+  const sorted = [...items].filter((item) => item.name.trim().length > 0).sort((a, b) => b.name.length - a.name.length);
+  if (sorted.length === 0) return [];
+
+  const matches: InlineSpaceMentionMatch[] = [];
+  let pos = 0;
+  while (pos < text.length) {
+    const at = text.indexOf("@", pos);
+    if (at === -1) break;
+    if (at > 0 && !/[\s(["']/.test(text[at - 1]!)) {
+      pos = at + 1;
+      continue;
+    }
+    let matched: MentionableSpace | null = null;
+    for (const item of sorted) {
+      const end = at + 1 + item.name.length;
+      if (end > text.length) continue;
+      if (text.slice(at + 1, end).toLowerCase() !== item.name.toLowerCase()) continue;
+      if (end < text.length && !/[\s.,;:!?)\]}"']/.test(text[end]!)) continue;
+      matched = item;
+      break;
+    }
+    if (matched) {
+      const end = at + 1 + matched.name.length;
+      matches.push({ start: at, end, item: matched });
+      pos = end;
+    } else {
+      pos = at + 1;
+    }
+  }
+  return matches;
+}
+
+/** Derives deduplicated `SpaceRef[]` directly from inline `@Name` tokens in `text`. */
+export function extractSpaceRefsFromPrompt(text: string, items: readonly MentionableSpace[]): SpaceRef[] {
+  const matches = findInlineSpaceMentions(text, items);
+  if (matches.length === 0) return [];
+  const seen = new Set<string>();
+  const refs: SpaceRef[] = [];
+  for (const m of matches) {
+    if (seen.has(m.item.id)) continue;
+    seen.add(m.item.id);
+    refs.push({ kind: "space", id: m.item.id, label: m.item.name });
+  }
+  return refs;
 }
 
 export function useComposer({
@@ -192,57 +261,75 @@ export function useComposer({
     [prompt, caret],
   );
 
-  // ---- library context scoping: picker + `@` mention autocomplete ----
-  const { libraries } = useLibraries();
-  const [libraryRefs, renderLibraryRefs] = useState<LibraryRef[]>([]);
-  const libraryRefsRef = useRef<LibraryRef[]>(libraryRefs);
-  const setLibraryRefs = useCallback((update: LibraryRef[] | ((prev: LibraryRef[]) => LibraryRef[])) => {
-    const next = typeof update === "function" ? update(libraryRefsRef.current) : update;
-    libraryRefsRef.current = next;
-    renderLibraryRefs(next);
-  }, []);
-  const toggleLibraryRef = useCallback(
-    (ref: LibraryRef) => {
-      setLibraryRefs((prev) =>
-        prev.some((r) => r.kind === ref.kind && r.id === ref.id)
-          ? prev.filter((r) => !(r.kind === ref.kind && r.id === ref.id))
-          : [...prev, ref],
-      );
-    },
-    [setLibraryRefs],
+  // ---- space & project context scoping: inline `@` mentions + `+` picker ----
+  const { spaces } = useSpaces();
+  const projects = projectsStore.use();
+  const mentionableSpaces = useMemo<MentionableSpace[]>(() => {
+    const byId = new Map<string, MentionableSpace>();
+    for (const s of spaces) {
+      byId.set(s.id, {
+        id: s.id,
+        name: s.name,
+        description: s.description || undefined,
+        kind: "space",
+        documentCount: s.document_count,
+      });
+    }
+    for (const p of projects ?? []) {
+      if (!p.space_id || byId.has(p.space_id)) continue;
+      byId.set(p.space_id, {
+        id: p.space_id,
+        name: p.name,
+        description: p.folder || "Project workspace",
+        kind: "project",
+      });
+    }
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  }, [spaces, projects]);
+  const mentionableSpacesRef = useRef<MentionableSpace[]>(mentionableSpaces);
+  mentionableSpacesRef.current = mentionableSpaces;
+
+  const inlineSpaceMatches = useMemo(
+    () => findInlineSpaceMentions(prompt, mentionableSpaces),
+    [prompt, mentionableSpaces],
   );
-  const removeLibraryRef = useCallback(
-    (kind: LibraryRef["kind"], id: string) => {
-      setLibraryRefs((prev) => prev.filter((r) => !(r.kind === kind && r.id === id)));
-    },
-    [setLibraryRefs],
+  const spaceRefs = useMemo(() => extractSpaceRefsFromPrompt(prompt, mentionableSpaces), [prompt, mentionableSpaces]);
+  const getSpaceRefs = useCallback(
+    () => extractSpaceRefsFromPrompt(promptRef.current, mentionableSpacesRef.current),
+    [],
   );
-  const [libraryMentionDismissed, setLibraryMentionDismissed] = useState(false);
-  const [libraryMentionIndex, setLibraryMentionIndex] = useState(0);
-  const libraryMention = useMemo(
-    () => (!libraryMentionDismissed && libraries.length > 0 ? detectLibraryMention(prompt, caret) : null),
-    [prompt, caret, libraryMentionDismissed, libraries.length],
+
+  const [spaceMentionDismissed, setSpaceMentionDismissed] = useState(false);
+  const [spaceMentionIndex, setSpaceMentionIndex] = useState(0);
+  const spaceMention = useMemo(
+    () => (!spaceMentionDismissed && mentionableSpaces.length > 0 ? detectSpaceMention(prompt, caret) : null),
+    [prompt, caret, spaceMentionDismissed, mentionableSpaces.length],
   );
-  const libraryMentionMatches = useMemo<LibrarySummary[]>(() => {
-    if (!libraryMention) return [];
-    const q = libraryMention.query.trim().toLowerCase();
+  const spaceMentionMatches = useMemo<MentionableSpace[]>(() => {
+    if (!spaceMention) return [];
+    const q = spaceMention.query.trim().toLowerCase();
     const filtered = q
-      ? libraries.filter((lib) => lib.name.toLowerCase().includes(q) || lib.description?.toLowerCase().includes(q))
-      : libraries;
+      ? mentionableSpaces.filter(
+          (item) => item.name.toLowerCase().includes(q) || item.description?.toLowerCase().includes(q),
+        )
+      : mentionableSpaces;
     return filtered.slice(0, 8);
-  }, [libraryMention, libraries]);
+  }, [spaceMention, mentionableSpaces]);
   useEffect(() => {
-    setLibraryMentionDismissed(false);
-    setLibraryMentionIndex(0);
-  }, [libraryMention?.start]);
-  const acceptLibraryMention = useCallback(
-    (lib: Pick<LibrarySummary, "id" | "name">) => {
-      const span = detectLibraryMention(promptRef.current, caret);
+    setSpaceMentionDismissed(false);
+    setSpaceMentionIndex(0);
+  }, [spaceMention?.start]);
+
+  const acceptSpaceMention = useCallback(
+    (item: Pick<MentionableSpace, "id" | "name">) => {
+      const span = detectSpaceMention(promptRef.current, caret);
       if (span) {
         const before = promptRef.current.slice(0, span.start);
         const after = promptRef.current.slice(span.end);
-        const nextText = before.endsWith(" ") && after.startsWith(" ") ? before + after.slice(1) : before + after;
-        const nextCaret = span.start;
+        const token = `@${item.name}`;
+        const trailing = after.startsWith(" ") ? "" : " ";
+        const nextText = `${before}${token}${trailing}${after}`;
+        const nextCaret = before.length + token.length + 1;
         promptRef.current = nextText;
         setPrompt(nextText);
         setCaret(nextCaret);
@@ -252,14 +339,62 @@ export function useComposer({
           autoGrow();
         });
       }
-      setLibraryRefs((prev) =>
-        prev.some((r) => r.kind === "library" && r.id === lib.id)
-          ? prev
-          : [...prev, { kind: "library", id: lib.id, label: lib.name }],
-      );
-      setLibraryMentionIndex(0);
+      setSpaceMentionIndex(0);
     },
-    [caret, setLibraryRefs],
+    [caret],
+  );
+
+  const toggleSpaceMentionInline = useCallback(
+    (item: MentionableSpace) => {
+      const current = promptRef.current;
+      const matches = findInlineSpaceMentions(current, mentionableSpacesRef.current).filter(
+        (m) => m.item.id === item.id,
+      );
+      if (matches.length > 0) {
+        let nextText = current;
+        for (let i = matches.length - 1; i >= 0; i -= 1) {
+          const m = matches[i]!;
+          const before = nextText.slice(0, m.start);
+          const after = nextText.slice(m.end);
+          if (before.endsWith(" ") && after.startsWith(" ")) {
+            nextText = before + after.slice(1);
+          } else if (before === "" && after.startsWith(" ")) {
+            nextText = after.slice(1);
+          } else if (after === "" && before.endsWith(" ")) {
+            nextText = before.slice(0, -1);
+          } else {
+            nextText = before + after;
+          }
+        }
+        const nextCaret = Math.min(caret, nextText.length);
+        promptRef.current = nextText;
+        setPrompt(nextText);
+        setCaret(nextCaret);
+        requestAnimationFrame(() => {
+          ta.current?.focus();
+          ta.current?.setSelectionRange(nextCaret, nextCaret);
+          autoGrow();
+        });
+        return;
+      }
+      const pos = Math.max(0, Math.min(caret, current.length));
+      const before = current.slice(0, pos);
+      const after = current.slice(pos);
+      const leading = before.length > 0 && !/\s$/.test(before) ? " " : "";
+      const token = `@${item.name}`;
+      const trailing = after.startsWith(" ") ? "" : " ";
+      const nextText = `${before}${leading}${token}${trailing}${after}`;
+      const nextCaret = before.length + leading.length + token.length + 1;
+      promptRef.current = nextText;
+      setPrompt(nextText);
+      setCaret(nextCaret);
+      requestAnimationFrame(() => {
+        ta.current?.focus();
+        ta.current?.setSelectionRange(nextCaret, nextCaret);
+        autoGrow();
+      });
+    },
+    [caret],
   );
 
   // Composer attachments: strip of previews above the input — image
@@ -325,8 +460,6 @@ export function useComposer({
     pendingChatRef.current = cid;
     pendingRef.current = pendingDraftsRef.current.get(cid) ?? [];
     renderPending(pendingRef.current);
-    libraryRefsRef.current = [];
-    renderLibraryRefs([]);
     setPrompt(restored);
     setCaret(restored.length);
     restoredForRef.current = cid;
@@ -434,18 +567,17 @@ export function useComposer({
     mention,
     mentionMatches,
     acceptMention,
-    libraries,
-    libraryRefs,
-    libraryRefsRef,
-    setLibraryRefs,
-    toggleLibraryRef,
-    removeLibraryRef,
-    libraryMention,
-    libraryMentionMatches,
-    libraryMentionIndex,
-    setLibraryMentionIndex,
-    setLibraryMentionDismissed,
-    acceptLibraryMention,
+    mentionableSpaces,
+    inlineSpaceMatches,
+    spaceRefs,
+    getSpaceRefs,
+    toggleSpaceMentionInline,
+    spaceMention,
+    spaceMentionMatches,
+    spaceMentionIndex,
+    setSpaceMentionIndex,
+    setSpaceMentionDismissed,
+    acceptSpaceMention,
     ta,
     autoGrow,
     pending,

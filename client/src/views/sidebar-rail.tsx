@@ -23,7 +23,7 @@ import { CloseSidebarButton, CollapseButton } from "./sidebar/chrome";
 import { TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
 import type { ChatRoute } from "./thread/route";
 
-export type RailTab = ChatRoute["tab"] | "skills" | "apps" | "libraries";
+export type RailTab = ChatRoute["tab"] | "skills" | "apps" | "spaces";
 
 export function WorkSidebarHeader({
   onToggle,
@@ -97,7 +97,7 @@ export function WorkNavigation({
     { label: "New", icon: SquarePen, open: onNewChat },
     { label: "Search", icon: Search, open: onSearch },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
-    { id: "libraries", label: "Libraries", icon: BookOpen, open: () => onTabChange("libraries") },
+    { id: "spaces", label: "Spaces", icon: BookOpen, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
     {
       id: "connections",

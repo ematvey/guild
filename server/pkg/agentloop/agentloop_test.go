@@ -842,43 +842,43 @@ func TestAssembleSystemPromptIncludesHistoryGuidanceAndDisableHistoryTools(t *te
 	}
 }
 
-func TestAssembleSystemPromptIncludesLibrariesCatalogAndDisableLibraryTools(t *testing.T) {
-	catalog := "## Organization Libraries (RAG)\nAccessible libraries:\n- **Engineering Docs** (`lib-1`, 4 documents)"
-	got := AssembleSystemPrompt("base", PromptSections{LibrariesCatalog: catalog})
+func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testing.T) {
+	catalog := "## Spaces & Project Workspace (RAG)\nAccessible spaces:\n- **Engineering Docs** (`space-1`, 4 documents)"
+	got := AssembleSystemPrompt("base", PromptSections{SpacesCatalog: catalog})
 	if !strings.Contains(got, catalog) {
-		t.Fatalf("LibrariesCatalog missing from assembled prompt: %s", got)
+		t.Fatalf("SpacesCatalog missing from assembled prompt: %s", got)
 	}
 	withToken := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", PromptSections{
-		SkillsCatalog:    "skills",
-		LibrariesCatalog: catalog,
+		SkillsCatalog: "skills",
+		SpacesCatalog: catalog,
 	})
 	if withToken != "before\n\nskills\n\n"+catalog+"\n\nafter" {
 		t.Fatalf("unexpected token assembly: %s", withToken)
 	}
 
-	policy := ToolPolicy{DisableLibraryTools: true}
-	if !policy.LibraryToolsDisabled() {
-		t.Fatal("expected LibraryToolsDisabled() to be true")
+	policy := ToolPolicy{DisableSpaceTools: true}
+	if !policy.SpaceToolsDisabled() {
+		t.Fatal("expected SpaceToolsDisabled() to be true")
 	}
-	for _, tool := range []string{"library_list", "library_search", "library_read_document"} {
+	for _, tool := range []string{"space_list", "space_search", "space_read_document", "space_create_document", "space_update_document"} {
 		if policy.Allows("guild-tools", tool) {
-			t.Fatalf("DisableLibraryTools must block guild-tools/%s", tool)
+			t.Fatalf("DisableSpaceTools must block guild-tools/%s", tool)
 		}
 	}
 	if !policy.Allows("guild-tools", "skill_search") {
-		t.Fatal("DisableLibraryTools must not block non-library guild-tools")
+		t.Fatal("DisableSpaceTools must not block non-space guild-tools")
 	}
 
-	inherited := ToolPolicy{Inherited: []ToolPolicy{{DisableLibraryTools: true}}}
-	if !inherited.LibraryToolsDisabled() {
-		t.Fatal("expected inherited LibraryToolsDisabled() to be true")
+	inherited := ToolPolicy{Inherited: []ToolPolicy{{DisableSpaceTools: true}}}
+	if !inherited.SpaceToolsDisabled() {
+		t.Fatal("expected inherited SpaceToolsDisabled() to be true")
 	}
-	if inherited.Allows("guild-tools", "library_search") {
-		t.Fatal("inherited DisableLibraryTools must block guild-tools/library_search")
+	if inherited.Allows("guild-tools", "space_search") {
+		t.Fatal("inherited DisableSpaceTools must block guild-tools/space_search")
 	}
 }
 
-func TestBuildColdHydrationMessagesPreservesCleanUserTextWithLibraryRefs(t *testing.T) {
+func TestBuildColdHydrationMessagesPreservesCleanUserTextWithSpaceRefs(t *testing.T) {
 	events := []ThreadEvent{
 		{
 			Seq: 1,
@@ -886,7 +886,7 @@ func TestBuildColdHydrationMessagesPreservesCleanUserTextWithLibraryRefs(t *test
 				"type": "user_message",
 				"content": "Summarize the onboarding guide",
 				"attachments": [],
-				"library_refs": [{"kind": "library", "id": "01950000-0000-7000-8000-000000000001", "label": "Handbook"}]
+				"space_refs": [{"kind": "space", "id": "01950000-0000-7000-8000-000000000001", "label": "Handbook"}]
 			}`),
 		},
 	}

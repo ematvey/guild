@@ -1,9 +1,10 @@
 # 003 Execution
 
-Guild admits Member requests, headless Runs, and Routine occurrences through
-`guild-server`. Restate runs the hosted agent loop on `guild-worker`.
+Guild admits Member requests, headless Runs, Routine occurrences, and Space
+document ingestion through `guild-server`. Restate runs the hosted agent loop
+and durable Space ingestion workflows on `guild-worker`.
 PostgreSQL holds the durable transcript and the queryable records for Turns,
-Runs, usage, approvals, subagents, and Routine history.
+Runs, usage, approvals, subagents, Routine history, and indexed Space chunks.
 
 ## Profiles and execution authority
 
@@ -129,7 +130,14 @@ survive process restarts.
 The agent loop adds the Member’s installed Skill catalog and matching Skill
 instructions, OpenUI guidance when App tools are enabled, static pull-only
 conversation history guidance when history tools are enabled, and the bound
-Project’s `AGENTS.md` to the system prompt. Past-conversation recall is
+Project’s `AGENTS.md` (when attached to a paired Machine) to the system prompt.
+When a Thread is bound to a Project, its Turns automatically include the
+Project's owned Space (`projects.space_id`, `kind = 'project'`) in Space
+search and tools (`space_list`, `space_search`, `space_read_document`,
+`space_create_document`, `space_update_document`) alongside permitted
+standalone Spaces with `auto_search = true`, enabling agents to read, draft,
+and update Project documents even when no paired Machine is attached.
+Past-conversation recall is
 pull-only through PostgreSQL-backed `guild-tools` (`recent_threads`,
 `thread_search` over indexed multilingual full-text search on
 message text and Thread titles, and `thread_history` with backward, forward,
@@ -138,4 +146,4 @@ disables Guild history tools. Thread attachments and uploaded artifacts live
 in S3-compatible storage under Thread authorization. The worker copies Thread attachments into the sandbox workspace
 with `stage_attachment` and exports generated workspace files as downloadable
 Thread attachments with `upload_file`. Each attachment may contain up to 64 MiB.
-A paired Project's working files stay on its Machine.
+A Project's optional paired-Machine working files stay on its Machine.

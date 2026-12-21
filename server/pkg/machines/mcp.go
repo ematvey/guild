@@ -431,6 +431,8 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 		      )
 		  AND p.org_id = c.org_id
 		  AND p.user_id = c.user_id
+		  AND p.machine_id <> ''
+		  AND p.folder <> ''
 		  AND p.archived_at IS NULL
 		 JOIN machines m
 		   ON m.machine_id = p.machine_id
@@ -493,6 +495,8 @@ func (h *MCPHandler) resolveActiveProject(ctx context.Context, actor *ActorIdent
 			      )
 			  AND p.org_id = c.org_id
 			  AND p.user_id = c.user_id
+			  AND p.machine_id <> ''
+			  AND p.folder <> ''
 			  AND p.archived_at IS NULL
 			 JOIN machines m
 			   ON m.machine_id = p.machine_id

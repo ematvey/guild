@@ -876,28 +876,32 @@ export interface MessageAudio {
   format: string;
 }
 
-/** One project: a named folder bound to a machine. */
+/** One project: a named workspace optionally bound to a paired machine folder and/or a Space. */
 export interface Project {
   pinned_at?: string;
   pin_rank?: number;
   id: string;
   name: string;
-  /** Windows path; UNC (`\\wsl.localhost\…`) for a WSL distro folder. */
+  /** Windows path; UNC (`\\wsl.localhost\…`) for a WSL distro folder. Empty string for cloud-only projects. */
   folder: string;
   machine_id: string;
   /** Always serialized. null when unset. */
   machine_label: string | null;
+  /** Linked Space for this Project, when one is attached. Omitted or null when unset. */
+  space_id?: string | null;
   /** RFC 3339 timestamp. */
   created_at: string;
 }
 
-/** Creates a project: a named folder bound to a machine. `name` is optional:
- *  an absent or null label defaults to the folder's basename. */
+/** Creates a project: a cloud-only project (with `name`) or a named folder bound
+ *  to a machine (`folder` + `machine_id`, optional `name`). */
 export interface CreateProjectRequest {
   /** Omitted or null when unset. */
   name?: string | null;
-  folder: string;
-  machine_id: string;
+  /** Optional machine folder path. Omitted for cloud-only projects. */
+  folder?: string;
+  /** Optional paired machine id. Omitted for cloud-only projects. */
+  machine_id?: string;
 }
 
 /** A registry bundle manifest, shared by the hub and the machines. */
@@ -1139,12 +1143,12 @@ export interface ChatCompletionRequest {
   agents_md?: string;
   /** `queue` (default) or `stop_and_send`. */
   send_mode?: string;
-  /** Libraries or documents referenced in this turn via @mention. Omitted when empty. */
-  library_refs?: LibraryRef[];
+  /** Spaces or documents referenced in this turn via @mention. Omitted when empty. */
+  space_refs?: SpaceRef[];
 }
 
-/** One Library visible to the caller, with document counts, indexing state, and effective permissions. */
-export interface LibrarySummary {
+/** One Space visible to the caller, with document counts, indexing state, and effective permissions. */
+export interface SpaceSummary {
   id: string;
   org_id: string;
   owner_user_id: string;
@@ -1167,9 +1171,9 @@ export interface LibrarySummary {
   updated_at: string;
 }
 
-/** One Library or LibraryDocument pinned to a Turn via @mention. */
-export interface LibraryRef {
-  kind: "library" | "document";
+/** One Space or SpaceDocument pinned to a Turn via @mention. */
+export interface SpaceRef {
+  kind: "space" | "document";
   id: string;
   label?: string;
 }

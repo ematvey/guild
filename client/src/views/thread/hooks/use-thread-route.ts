@@ -51,7 +51,8 @@ export function routePath(resolved: ChatRoute): string {
           resolved.agents,
           resolved.usage,
           resolved.apps ?? null,
-          resolved.libraries ?? null,
+          resolved.spaces ?? null,
+          resolved.projectWorkspace ?? null,
         );
   const [pathname, existingQuery] = path.split("?");
   const query = new URLSearchParams(existingQuery);

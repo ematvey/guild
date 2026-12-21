@@ -509,7 +509,7 @@ func (s *Store) EnsureBuiltinHarnesses(ctx context.Context, orgID *string, defau
 const profileSelectCols = `
 	id::text, org_id::text, slug, label, description, harness_id::text,
 	model_route, system_prompt, mcp_policy, egress_profile,
-	subagent_policy, COALESCE(allowed_teams, '{}'), COALESCE(default_library_ids, '{}')::text[],
+	subagent_policy, COALESCE(allowed_teams, '{}'), COALESCE(default_space_ids, '{}')::text[],
 	available_in_work, is_default_thread, is_default_routine, revision, created_at, updated_at`
 
 func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
@@ -518,7 +518,7 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	err := row.Scan(
 		&p.ID, &p.OrgID, &p.Slug, &p.Label, &p.Description, &p.HarnessID,
 		&p.ModelRoute, &p.SystemPrompt, &mcpRaw, &egressRaw,
-		&subRaw, &p.AllowedTeams, &p.DefaultLibraryIDs, &p.AvailableInWork,
+		&subRaw, &p.AllowedTeams, &p.DefaultSpaceIDs, &p.AvailableInWork,
 		&p.IsDefaultThread, &p.IsDefaultRoutine, &p.Revision, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -536,8 +536,8 @@ func scanProfileRow(row pgx.Row) (*ProfileRow, error) {
 	if p.AllowedTeams == nil {
 		p.AllowedTeams = []string{}
 	}
-	if p.DefaultLibraryIDs == nil {
-		p.DefaultLibraryIDs = []string{}
+	if p.DefaultSpaceIDs == nil {
+		p.DefaultSpaceIDs = []string{}
 	}
 	return &p, nil
 }
@@ -674,23 +674,23 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 	if in.AllowedTeams == nil {
 		in.AllowedTeams = []string{}
 	}
-	defaultLibs := make([]string, 0, len(in.DefaultLibraryIDs))
-	seenLibs := make(map[string]struct{}, len(in.DefaultLibraryIDs))
-	for _, rawID := range in.DefaultLibraryIDs {
+	defaultSpaces := make([]string, 0, len(in.DefaultSpaceIDs))
+	seenSpaces := make(map[string]struct{}, len(in.DefaultSpaceIDs))
+	for _, rawID := range in.DefaultSpaceIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
 			continue
 		}
 		if !crypto.IsUUID(id) {
-			return nil, ErrBadRequest("invalid default_library_id")
+			return nil, ErrBadRequest("invalid default_space_id")
 		}
-		if _, dup := seenLibs[id]; dup {
+		if _, dup := seenSpaces[id]; dup {
 			continue
 		}
-		seenLibs[id] = struct{}{}
-		defaultLibs = append(defaultLibs, id)
+		seenSpaces[id] = struct{}{}
+		defaultSpaces = append(defaultSpaces, id)
 	}
-	in.DefaultLibraryIDs = defaultLibs
+	in.DefaultSpaceIDs = defaultSpaces
 
 	mcpBytes, err := json.Marshal(in.MCPPolicy)
 	if err != nil {
@@ -793,7 +793,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 				    egress_profile = $10::jsonb,
 				    subagent_policy = $11::jsonb,
 				    allowed_teams = $12,
-				    default_library_ids = $13::uuid[],
+				    default_space_ids = $13::uuid[],
 				    available_in_work = $14,
 				    is_default_thread = $15,
 				    is_default_routine = $16,
@@ -804,7 +804,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			`, profileSelectCols),
 				existingID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
 				in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes),
-				string(subBytes), in.AllowedTeams, in.DefaultLibraryIDs, in.AvailableInWork,
+				string(subBytes), in.AllowedTeams, in.DefaultSpaceIDs, in.AvailableInWork,
 				in.IsDefaultThread, in.IsDefaultRoutine,
 			))
 			if err != nil {
@@ -822,7 +822,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 			INSERT INTO profiles (
 				id, org_id, slug, label, description, harness_id,
 				model_route, system_prompt, mcp_policy, egress_profile,
-				subagent_policy, allowed_teams, default_library_ids, available_in_work,
+				subagent_policy, allowed_teams, default_space_ids, available_in_work,
 				is_default_thread, is_default_routine, revision
 			)
 			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13::uuid[], $14, $15, $16, 1)
@@ -830,7 +830,7 @@ func (s *Store) UpsertProfile(ctx context.Context, in ProfileRow) (*ProfileRow, 
 		`, profileSelectCols),
 			in.ID, in.OrgID, in.Slug, in.Label, in.Description, in.HarnessID,
 			in.ModelRoute, in.SystemPrompt, string(mcpBytes), string(egressBytes),
-			string(subBytes), in.AllowedTeams, in.DefaultLibraryIDs, in.AvailableInWork,
+			string(subBytes), in.AllowedTeams, in.DefaultSpaceIDs, in.AvailableInWork,
 			in.IsDefaultThread, in.IsDefaultRoutine,
 		))
 		if err != nil {

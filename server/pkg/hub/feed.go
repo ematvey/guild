@@ -32,8 +32,8 @@ type SnapshotProviders struct {
 	Projects             func(ctx context.Context, orgID, userID string) (active json.RawMessage, archived json.RawMessage, err error)
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
-	Libraries            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
-	CanCreateLibrary     func(ctx context.Context, orgID, userID string) (bool, error)
+	Spaces               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -267,10 +267,10 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			member.Sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
 		}
 	}
-	// Refresh member's visible Libraries on any role change (admin promotion/demotion changes visibility & permissions).
-	if f.providers.Libraries != nil && sinkAllows(member.Sink, "library_list") {
-		if raw, err := f.providers.Libraries(ctx, member.OrgID, member.UserID); err == nil {
-			member.Sink.Send(f.buildLibraryListFrame(ctx, member.OrgID, member.UserID, raw))
+	// Refresh member's visible Spaces on any role change (admin promotion/demotion changes visibility & permissions).
+	if f.providers.Spaces != nil && sinkAllows(member.Sink, "space_list") {
+		if raw, err := f.providers.Spaces(ctx, member.OrgID, member.UserID); err == nil {
+			member.Sink.Send(f.buildSpaceListFrame(ctx, member.OrgID, member.UserID, raw))
 		}
 	}
 	// Refresh Control Center admin execution profiles on admin promotion or demotion.
@@ -507,10 +507,10 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 								}
 							}
 						}
-						if f.providers.Libraries != nil {
+						if f.providers.Spaces != nil {
 							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-								if raw, err := f.providers.Libraries(ctx, msg.OrgID, uid); err == nil {
-									f.sendToUser(uid, f.buildLibraryListFrame(ctx, msg.OrgID, uid, raw))
+								if raw, err := f.providers.Spaces(ctx, msg.OrgID, uid); err == nil {
+									f.sendToUser(uid, f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw))
 								}
 							}
 						}
@@ -656,34 +656,34 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 				}
 			}
 		}
-	case "guild_libraries":
+	case "guild_spaces":
 		var msg struct {
 			OrgID      string `json:"org_id"`
-			LibraryID  string `json:"library_id"`
+			SpaceID    string `json:"space_id"`
 			DocumentID string `json:"document_id"`
 			Kind       string `json:"kind"`
 			Action     string `json:"action"`
 			Status     string `json:"status"`
 		}
-		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.Libraries != nil {
-			eventKind := normalizeLibraryEventKind(msg.Kind, msg.Action)
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" && f.providers.Spaces != nil {
+			eventKind := normalizeSpaceEventKind(msg.Kind, msg.Action)
 			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-				raw, err := f.providers.Libraries(ctx, msg.OrgID, uid)
+				raw, err := f.providers.Spaces(ctx, msg.OrgID, uid)
 				if err != nil {
 					continue
 				}
-				frame := f.buildLibraryListFrame(ctx, msg.OrgID, uid, raw)
+				frame := f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw)
 				f.sendToUser(uid, frame)
 				if eventKind == "" {
 					continue
 				}
 				shouldSendEvent := eventKind == "settings_updated" ||
-					eventKind == "library_deleted" ||
-					(msg.LibraryID != "" && libraryListContainsID(frame.Libraries, msg.LibraryID))
+					eventKind == "space_deleted" ||
+					(msg.SpaceID != "" && spaceListContainsID(frame.Spaces, msg.SpaceID))
 				if shouldSendEvent {
 					f.sendToUser(uid, ServerFrame{
-						Type:       "library_event",
-						LibraryID:  msg.LibraryID,
+						Type:       "space_event",
+						SpaceID:    msg.SpaceID,
 						Kind:       eventKind,
 						DocumentID: msg.DocumentID,
 						Status:     msg.Status,
@@ -1320,9 +1320,9 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			sink.Send(ServerFrame{Type: "app_list", Apps: raw})
 		}
 	}
-	if f.providers.Libraries != nil && sinkAllows(sink, "library_list") {
-		if raw, err := f.providers.Libraries(ctx, member.OrgID, member.UserID); err == nil {
-			sink.Send(f.buildLibraryListFrame(ctx, member.OrgID, member.UserID, raw))
+	if f.providers.Spaces != nil && sinkAllows(sink, "space_list") {
+		if raw, err := f.providers.Spaces(ctx, member.OrgID, member.UserID); err == nil {
+			sink.Send(f.buildSpaceListFrame(ctx, member.OrgID, member.UserID, raw))
 		}
 	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
@@ -1684,22 +1684,22 @@ func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
 	}
 }
 
-func (f *FeedForwarder) buildLibraryListFrame(ctx context.Context, orgID, userID string, raw json.RawMessage) ServerFrame {
+func (f *FeedForwarder) buildSpaceListFrame(ctx context.Context, orgID, userID string, raw json.RawMessage) ServerFrame {
 	if len(raw) == 0 {
 		raw = json.RawMessage("[]")
 	}
-	frame := ServerFrame{Type: "library_list", Libraries: raw}
-	if f.providers.CanCreateLibrary != nil {
-		if canCreate, err := f.providers.CanCreateLibrary(ctx, orgID, userID); err == nil {
+	frame := ServerFrame{Type: "space_list", Spaces: raw}
+	if f.providers.CanCreateSpace != nil {
+		if canCreate, err := f.providers.CanCreateSpace(ctx, orgID, userID); err == nil {
 			frame.CanCreate = BoolPtr(canCreate)
 		}
 	}
 	return frame
 }
 
-func normalizeLibraryEventKind(kind, action string) string {
+func normalizeSpaceEventKind(kind, action string) string {
 	switch strings.TrimSpace(kind) {
-	case "document_updated", "document_deleted", "folder_updated", "settings_updated", "library_deleted":
+	case "document_updated", "document_deleted", "folder_updated", "settings_updated", "space_deleted":
 		return strings.TrimSpace(kind)
 	}
 	switch strings.TrimSpace(action) {
@@ -1709,8 +1709,8 @@ func normalizeLibraryEventKind(kind, action string) string {
 		return "document_deleted"
 	case "folder_created", "folder_updated", "folder_deleted":
 		return "folder_updated"
-	case "library_deleted":
-		return "library_deleted"
+	case "space_deleted":
+		return "space_deleted"
 	case "settings_updated", "reindex_progress":
 		return "settings_updated"
 	default:
@@ -1718,8 +1718,8 @@ func normalizeLibraryEventKind(kind, action string) string {
 	}
 }
 
-func libraryListContainsID(raw json.RawMessage, libraryID string) bool {
-	if libraryID == "" || len(raw) == 0 {
+func spaceListContainsID(raw json.RawMessage, spaceID string) bool {
+	if spaceID == "" || len(raw) == 0 {
 		return false
 	}
 	var rows []struct {
@@ -1729,7 +1729,7 @@ func libraryListContainsID(raw json.RawMessage, libraryID string) bool {
 		return false
 	}
 	for _, r := range rows {
-		if r.ID == libraryID {
+		if r.ID == spaceID {
 			return true
 		}
 	}

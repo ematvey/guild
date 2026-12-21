@@ -876,9 +876,9 @@
     "scim_base_url": "https://guild.example.com/scim/v2"
   },
   {
-    "type": "library_list",
+    "type": "space_list",
     "can_create": true,
-    "libraries": [
+    "spaces": [
       {
         "id": "018f0b7c-0000-7000-8000-000000000101",
         "org_id": "018f0b7c-0000-7000-8000-000000000001",
@@ -904,8 +904,8 @@
     ]
   },
   {
-    "type": "library_event",
-    "library_id": "018f0b7c-0000-7000-8000-000000000101",
+    "type": "space_event",
+    "space_id": "018f0b7c-0000-7000-8000-000000000101",
     "kind": "document_updated",
     "document_id": "018f0b7c-0000-7000-8000-000000000102",
     "status": "ready"

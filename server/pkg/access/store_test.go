@@ -107,16 +107,19 @@ func TestPeopleAndEntriesEnriched(t *testing.T) {
 	}
 }
 
-func TestLibraryAccessKind(t *testing.T) {
+func TestSpaceAccessKind(t *testing.T) {
 	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
 		t.Fatalf("migrations: %v", err)
 	}
 
-	kind, err := access.ParseKind("library")
-	if err != nil || kind != access.KindLibrary {
-		t.Fatalf("ParseKind(library) = (%q, %v), want %q", kind, err, access.KindLibrary)
+	kind, err := access.ParseKind("space")
+	if err != nil || kind != access.KindSpace {
+		t.Fatalf("ParseKind(space) = (%q, %v), want %q", kind, err, access.KindSpace)
+	}
+	if _, err := access.ParseKind("library"); err == nil {
+		t.Fatalf("ParseKind(library) unexpectedly succeeded")
 	}
 
 	orgID := crypto.UUIDv7()
@@ -124,7 +127,7 @@ func TestLibraryAccessKind(t *testing.T) {
 	aliceID := crypto.UUIDv7()
 	bobID := crypto.UUIDv7()
 	teamID := crypto.UUIDv7()
-	libID := crypto.UUIDv7()
+	spaceID := crypto.UUIDv7()
 
 	mustExec := func(q string, args ...any) {
 		t.Helper()
@@ -133,7 +136,7 @@ func TestLibraryAccessKind(t *testing.T) {
 		}
 	}
 
-	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Library Org')`, orgID)
+	mustExec(`INSERT INTO orgs (id, name) VALUES ($1, 'Space Org')`, orgID)
 	mustExec(`INSERT INTO users (id, org_id, email, password_hash, role, display_name)
 		VALUES ($1, $4, 'owner@example.com', 'hash', 'admin', 'Owner User'),
 		       ($2, $4, 'alice@example.com', 'hash', 'member', 'Alice'),
@@ -141,38 +144,38 @@ func TestLibraryAccessKind(t *testing.T) {
 		ownerID, aliceID, bobID, orgID)
 	mustExec(`INSERT INTO teams (id, org_id, name) VALUES ($1, $2, 'Research')`, teamID, orgID)
 	mustExec(`INSERT INTO team_members (team_id, user_id) VALUES ($1, $2)`, teamID, bobID)
-	mustExec(`INSERT INTO libraries (id, org_id, owner_user_id, name, visibility)
-		VALUES ($1, $2, $3, 'Engineering Docs', 'private')`, libID, orgID, ownerID)
+	mustExec(`INSERT INTO spaces (id, org_id, owner_user_id, name, visibility)
+		VALUES ($1, $2, $3, 'Engineering Docs', 'private')`, spaceID, orgID, ownerID)
 
 	store := access.NewStore(pool)
 
-	if err := store.Replace(ctx, orgID, access.KindLibrary, libID, []access.Input{
+	if err := store.Replace(ctx, orgID, access.KindSpace, spaceID, []access.Input{
 		{SubjectKind: access.SubjectUser, SubjectID: &aliceID, Level: access.LevelEdit},
 		{SubjectKind: access.SubjectTeam, SubjectID: &teamID, Level: access.LevelRead},
 	}); err != nil {
-		t.Fatalf("Replace library access: %v", err)
+		t.Fatalf("Replace space access: %v", err)
 	}
 
-	if lv, err := store.Level(ctx, orgID, access.KindLibrary, libID, ownerID, false); err != nil || lv != access.LevelEdit {
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, spaceID, ownerID, false); err != nil || lv != access.LevelEdit {
 		t.Fatalf("owner level = (%q, %v), want edit", lv, err)
 	}
-	if lv, err := store.Level(ctx, orgID, access.KindLibrary, libID, aliceID, false); err != nil || lv != access.LevelEdit {
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, spaceID, aliceID, false); err != nil || lv != access.LevelEdit {
 		t.Fatalf("alice level = (%q, %v), want edit", lv, err)
 	}
-	if lv, err := store.Level(ctx, orgID, access.KindLibrary, libID, bobID, false); err != nil || lv != access.LevelRead {
+	if lv, err := store.Level(ctx, orgID, access.KindSpace, spaceID, bobID, false); err != nil || lv != access.LevelRead {
 		t.Fatalf("bob level = (%q, %v), want read", lv, err)
 	}
 
-	entries, err := store.Entries(ctx, orgID, access.KindLibrary, libID)
+	entries, err := store.Entries(ctx, orgID, access.KindSpace, spaceID)
 	if err != nil {
-		t.Fatalf("Entries library: %v", err)
+		t.Fatalf("Entries space: %v", err)
 	}
 	if len(entries) != 2 {
-		t.Fatalf("expected 2 library access entries, got %d: %+v", len(entries), entries)
+		t.Fatalf("expected 2 space access entries, got %d: %+v", len(entries), entries)
 	}
 }
 
-func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
+func TestSpaceCanManageAndHTTPAuthority(t *testing.T) {
 	pool, _ := testutil.NewTestDB(t)
 	ctx := context.Background()
 	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
@@ -184,7 +187,7 @@ func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
 	editorID := crypto.UUIDv7()
 	readerID := crypto.UUIDv7()
 	adminID := crypto.UUIDv7()
-	libID := crypto.UUIDv7()
+	spaceID := crypto.UUIDv7()
 	agentID := crypto.UUIDv7()
 
 	mustExec := func(q string, args ...any) {
@@ -201,30 +204,30 @@ func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
 		       ($3, $5, 'reader@example.com', 'hash', 'member', 'Reader'),
 		       ($4, $5, 'admin@example.com', 'hash', 'admin', 'Admin')`,
 		ownerID, editorID, readerID, adminID, orgID)
-	mustExec(`INSERT INTO libraries (id, org_id, owner_user_id, name, visibility)
-		VALUES ($1, $2, $3, 'Controlled Library', 'private')`, libID, orgID, ownerID)
-	mustExec(`INSERT INTO library_access (library_id, user_id, level) VALUES ($1, $2, 'edit'), ($1, $3, 'read')`, libID, editorID, readerID)
+	mustExec(`INSERT INTO spaces (id, org_id, owner_user_id, name, visibility)
+		VALUES ($1, $2, $3, 'Controlled Space', 'private')`, spaceID, orgID, ownerID)
+	mustExec(`INSERT INTO space_access (space_id, user_id, level) VALUES ($1, $2, 'edit'), ($1, $3, 'read')`, spaceID, editorID, readerID)
 	mustExec(`INSERT INTO agents (id, org_id, owner_user_id, name, model, visibility)
 		VALUES ($1, $2, $3, 'Shared Agent', 'gpt-5', 'private')`, agentID, orgID, ownerID)
 	mustExec(`INSERT INTO agent_access (agent_id, user_id, level) VALUES ($1, $2, 'edit')`, agentID, editorID)
 
 	store := access.NewStore(pool)
 
-	// KindLibrary: edit collaborator gets CanManage == false; owner & org admin get true.
-	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, editorID, false); err != nil || ok {
-		t.Fatalf("editor CanManage(library) = (%v, %v), want (false, nil)", ok, err)
+	// KindSpace: edit collaborator gets CanManage == false; owner & org admin get true.
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, spaceID, editorID, false); err != nil || ok {
+		t.Fatalf("editor CanManage(space) = (%v, %v), want (false, nil)", ok, err)
 	}
-	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, readerID, false); err != nil || ok {
-		t.Fatalf("reader CanManage(library) = (%v, %v), want (false, nil)", ok, err)
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, spaceID, readerID, false); err != nil || ok {
+		t.Fatalf("reader CanManage(space) = (%v, %v), want (false, nil)", ok, err)
 	}
-	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, ownerID, false); err != nil || !ok {
-		t.Fatalf("owner CanManage(library) = (%v, %v), want (true, nil)", ok, err)
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, spaceID, ownerID, false); err != nil || !ok {
+		t.Fatalf("owner CanManage(space) = (%v, %v), want (true, nil)", ok, err)
 	}
-	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, libID, adminID, true); err != nil || !ok {
-		t.Fatalf("admin CanManage(library) = (%v, %v), want (true, nil)", ok, err)
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, spaceID, adminID, true); err != nil || !ok {
+		t.Fatalf("admin CanManage(space) = (%v, %v), want (true, nil)", ok, err)
 	}
-	if ok, err := store.CanManage(ctx, orgID, access.KindLibrary, crypto.UUIDv7(), adminID, true); err != nil || ok {
-		t.Fatalf("missing library CanManage = (%v, %v), want (false, nil)", ok, err)
+	if ok, err := store.CanManage(ctx, orgID, access.KindSpace, crypto.UUIDv7(), adminID, true); err != nil || ok {
+		t.Fatalf("missing space CanManage = (%v, %v), want (false, nil)", ok, err)
 	}
 
 	// KindAgent preserves existing behavior: edit collaborator gets CanManage == true.
@@ -232,7 +235,7 @@ func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
 		t.Fatalf("editor CanManage(agent) = (%v, %v), want (true, nil)", ok, err)
 	}
 
-	// Verify HTTP GET / PUT sharing authority on KindLibrary.
+	// Verify HTTP GET / PUT sharing authority on KindSpace.
 	var caller access.Caller
 	h := access.NewHandler(
 		store,
@@ -245,9 +248,9 @@ func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
 	// Non-owner editor gets can_edit=false on GET and 403 on PUT.
 	caller = access.Caller{OrgID: orgID, UserID: editorID, IsAdmin: false}
 	getRec := httptest.NewRecorder()
-	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/access/library/"+libID, nil))
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/access/space/"+spaceID, nil))
 	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET library access status = %d body = %s", getRec.Code, getRec.Body.String())
+		t.Fatalf("GET space access status = %d body = %s", getRec.Code, getRec.Body.String())
 	}
 	var getBody struct {
 		CanEdit bool `json:"can_edit"`
@@ -256,38 +259,38 @@ func TestLibraryCanManageAndHTTPAuthority(t *testing.T) {
 		t.Fatalf("decode GET access: %v", err)
 	}
 	if getBody.CanEdit {
-		t.Fatalf("expected can_edit=false for non-owner library editor")
+		t.Fatalf("expected can_edit=false for non-owner space editor")
 	}
 
 	putPayload := bytes.NewBufferString(`{"entries":[]}`)
 	putRec := httptest.NewRecorder()
-	mux.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/access/library/"+libID, putPayload))
+	mux.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+spaceID, putPayload))
 	if putRec.Code != http.StatusForbidden {
-		t.Fatalf("PUT library access by non-owner editor status = %d, want 403; body = %s", putRec.Code, putRec.Body.String())
+		t.Fatalf("PUT space access by non-owner editor status = %d, want 403; body = %s", putRec.Code, putRec.Body.String())
 	}
-	if !strings.Contains(putRec.Body.String(), "only the owner or an organization admin can change library sharing") {
+	if !strings.Contains(putRec.Body.String(), "only the owner or an organization admin can change space sharing") {
 		t.Fatalf("unexpected 403 body: %s", putRec.Body.String())
 	}
 
 	// Owner gets can_edit=true and can PUT.
 	caller = access.Caller{OrgID: orgID, UserID: ownerID, IsAdmin: false}
 	getOwner := httptest.NewRecorder()
-	mux.ServeHTTP(getOwner, httptest.NewRequest(http.MethodGet, "/api/v1/access/library/"+libID, nil))
+	mux.ServeHTTP(getOwner, httptest.NewRequest(http.MethodGet, "/api/v1/access/space/"+spaceID, nil))
 	_ = json.Unmarshal(getOwner.Body.Bytes(), &getBody)
 	if !getBody.CanEdit {
-		t.Fatalf("expected can_edit=true for library owner")
+		t.Fatalf("expected can_edit=true for space owner")
 	}
 	putOwner := httptest.NewRecorder()
-	mux.ServeHTTP(putOwner, httptest.NewRequest(http.MethodPut, "/api/v1/access/library/"+libID, bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
+	mux.ServeHTTP(putOwner, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+spaceID, bytes.NewBufferString(`{"entries":[{"subject_kind":"org","level":"read"}]}`)))
 	if putOwner.Code != http.StatusOK {
-		t.Fatalf("PUT library access by owner status = %d body = %s", putOwner.Code, putOwner.Body.String())
+		t.Fatalf("PUT space access by owner status = %d body = %s", putOwner.Code, putOwner.Body.String())
 	}
 
 	// Org admin also succeeds.
 	caller = access.Caller{OrgID: orgID, UserID: adminID, IsAdmin: true}
 	putAdmin := httptest.NewRecorder()
-	mux.ServeHTTP(putAdmin, httptest.NewRequest(http.MethodPut, "/api/v1/access/library/"+libID, bytes.NewBufferString(`{"entries":[]}`)))
+	mux.ServeHTTP(putAdmin, httptest.NewRequest(http.MethodPut, "/api/v1/access/space/"+spaceID, bytes.NewBufferString(`{"entries":[]}`)))
 	if putAdmin.Code != http.StatusOK {
-		t.Fatalf("PUT library access by admin status = %d body = %s", putAdmin.Code, putAdmin.Body.String())
+		t.Fatalf("PUT space access by admin status = %d body = %s", putAdmin.Code, putAdmin.Body.String())
 	}
 }

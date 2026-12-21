@@ -15,7 +15,7 @@ const DefaultHistoryGuidance = "Past conversations are not preloaded; recall the
 
 type PromptSections struct {
 	SkillsCatalog       string
-	LibrariesCatalog    string
+	SpacesCatalog       string
 	OpenUIGuidance      string
 	HistoryGuidance     string
 	MachineInstructions string
@@ -28,7 +28,7 @@ func AssembleSystemPrompt(base string, sections PromptSections) string {
 	var blocks []string
 	for _, section := range []string{
 		sections.SkillsCatalog,
-		sections.LibrariesCatalog,
+		sections.SpacesCatalog,
 		sections.OpenUIGuidance,
 		sections.HistoryGuidance,
 		sections.MachineInstructions,

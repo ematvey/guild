@@ -1,4 +1,4 @@
-import type { LibraryRef } from "@guild/wire/rest";
+import type { SpaceRef } from "@guild/wire/rest";
 import type { MessageAttachmentMeta } from "./thread-events";
 
 export type DraftAttachment = MessageAttachmentMeta & {
@@ -20,8 +20,8 @@ export type PreparedCommand = {
   /** Legacy fields remain on the saved payload of an already prepared send. */
   skillsIndex?: string;
   instructions?: string;
-  /** Libraries or documents scoped to this turn via composer pills / @mentions. */
-  libraryRefs?: LibraryRef[];
+  /** Spaces or documents scoped to this turn via inline @mentions. */
+  spaceRefs?: SpaceRef[];
 };
 
 /** Owns the exact send, independently of navigation and later composer edits. */
@@ -38,7 +38,7 @@ export type OutgoingCommand = {
   prepareLocally: boolean;
   sendMode?: "queue" | "stop_and_send";
   kagentAgentUid?: string;
-  libraryRefs?: LibraryRef[];
+  spaceRefs?: SpaceRef[];
   attachments: DraftAttachment[];
   uploaded: Map<string, MessageAttachmentMeta>;
   prepared?: PreparedCommand;
@@ -54,9 +54,7 @@ export function captureCommand(
 ): OutgoingCommand {
   return {
     ...input,
-    ...(input.libraryRefs && input.libraryRefs.length > 0
-      ? { libraryRefs: input.libraryRefs.map((ref) => ({ ...ref })) }
-      : {}),
+    ...(input.spaceRefs && input.spaceRefs.length > 0 ? { spaceRefs: input.spaceRefs.map((ref) => ({ ...ref })) } : {}),
     attachments: input.attachments.map((a) => ({ ...a })),
     uploaded: new Map(),
     running: false,
@@ -141,7 +139,7 @@ export async function submitCommand(command: OutgoingCommand, io: SubmissionIO):
         projectId: command.projectId,
         sendMode: command.sendMode,
         ...(command.kagentAgentUid ? { kagentAgentUid: command.kagentAgentUid } : {}),
-        ...(command.libraryRefs && command.libraryRefs.length > 0 ? { libraryRefs: command.libraryRefs } : {}),
+        ...(command.spaceRefs && command.spaceRefs.length > 0 ? { spaceRefs: command.spaceRefs } : {}),
       };
     }
     await io.checkpoint?.(command);

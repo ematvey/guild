@@ -3074,7 +3074,7 @@ func TestAdminIdentityPushControlOnlyAndNotify(t *testing.T) {
 	}
 }
 
-func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
+func TestSpaceFramesLiveNotifyAndVisibility(t *testing.T) {
 	ctx := context.Background()
 	b, _ := bustest.Start(t)
 	nh := db.NewNotifyHub(ctx, b, nil)
@@ -3088,7 +3088,7 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 	orgID := crypto.UUIDv7()
 	aliceID := crypto.UUIDv7()
 	bobID := crypto.UUIDv7()
-	privateLibID := crypto.UUIDv7()
+	privateSpaceID := crypto.UUIDv7()
 	docID := crypto.UUIDv7()
 
 	liveHub := hub.NewLiveHub()
@@ -3099,39 +3099,39 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 
 	aliceSink := hub.NewSocketSink("work", nil)
 	aliceMember := &hub.LiveMember{
-		ConnID: "conn-lib-alice",
+		ConnID: "conn-space-alice",
 		UserID: aliceID,
 		OrgID:  orgID,
 		Sink:   aliceSink,
 	}
 	aliceMember.SetUser(aliceUser)
 	liveHub.RegisterMember(aliceMember)
-	defer liveHub.UnregisterMember(aliceID, "conn-lib-alice")
+	defer liveHub.UnregisterMember(aliceID, "conn-space-alice")
 
 	bobSink := hub.NewSocketSink("control", nil)
 	bobMember := &hub.LiveMember{
-		ConnID: "conn-lib-bob",
+		ConnID: "conn-space-bob",
 		UserID: bobID,
 		OrgID:  orgID,
 		Sink:   bobSink,
 	}
 	bobMember.SetUser(bobUser)
 	liveHub.RegisterMember(bobMember)
-	defer liveHub.UnregisterMember(bobID, "conn-lib-bob")
+	defer liveHub.UnregisterMember(bobID, "conn-space-bob")
 
-	// Alice sees privateLibID; Bob sees an empty list.
+	// Alice sees privateSpaceID; Bob sees an empty list.
 	// Track live can_create state per user so tests cover initial sync, settings updates, and role changes.
 	var canCreateMu sync.RWMutex
 	membersCanCreate := false
 	bobIsAdmin := false
 	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
-		Libraries: func(_ context.Context, _ string, userID string) (json.RawMessage, error) {
+		Spaces: func(_ context.Context, _ string, userID string) (json.RawMessage, error) {
 			if userID == aliceID {
-				return json.RawMessage(`[{"id":"` + privateLibID + `","name":"Private Notes"}]`), nil
+				return json.RawMessage(`[{"id":"` + privateSpaceID + `","name":"Private Notes"}]`), nil
 			}
 			return json.RawMessage(`[]`), nil
 		},
-		CanCreateLibrary: func(_ context.Context, _ string, userID string) (bool, error) {
+		CanCreateSpace: func(_ context.Context, _ string, userID string) (bool, error) {
 			canCreateMu.RLock()
 			defer canCreateMu.RUnlock()
 			if userID == bobID && bobIsAdmin {
@@ -3152,7 +3152,7 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 		return out
 	}
 
-	// 1. Initial sync pushes library_list with can_create=false to both Work and Control surfaces.
+	// 1. Initial sync pushes space_list with can_create=false to both Work and Control surfaces.
 	if err := feed.SyncMember(ctx, aliceMember, aliceUser, hub.SyncRequest{}); err != nil {
 		t.Fatalf("SyncMember(alice): %v", err)
 	}
@@ -3163,66 +3163,66 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 	bobInit := drainTypes(bobSink)
 	foundAliceList := false
 	for _, f := range aliceInit {
-		if f.Type == "library_list" && strings.Contains(string(f.Libraries), privateLibID) {
+		if f.Type == "space_list" && strings.Contains(string(f.Spaces), privateSpaceID) {
 			if f.CanCreate == nil || *f.CanCreate {
-				t.Fatalf("expected alice initial library_list can_create=false, got %v", f.CanCreate)
+				t.Fatalf("expected alice initial space_list can_create=false, got %v", f.CanCreate)
 			}
 			raw, err := hub.SerializeServerFrame(f)
 			if err != nil {
-				t.Fatalf("SerializeServerFrame(library_list): %v", err)
+				t.Fatalf("SerializeServerFrame(space_list): %v", err)
 			}
 			if !strings.Contains(string(raw), `"can_create":false`) {
-				t.Fatalf("expected serialized library_list to contain can_create:false, got %s", string(raw))
+				t.Fatalf("expected serialized space_list to contain can_create:false, got %s", string(raw))
 			}
 			foundAliceList = true
 		}
 	}
 	if !foundAliceList {
-		t.Fatalf("alice did not receive initial library_list: %+v", aliceInit)
+		t.Fatalf("alice did not receive initial space_list: %+v", aliceInit)
 	}
 	foundBobList := false
 	for _, f := range bobInit {
-		if f.Type == "library_list" && string(f.Libraries) == "[]" {
+		if f.Type == "space_list" && string(f.Spaces) == "[]" {
 			if f.CanCreate == nil || *f.CanCreate {
-				t.Fatalf("expected bob initial library_list can_create=false, got %v", f.CanCreate)
+				t.Fatalf("expected bob initial space_list can_create=false, got %v", f.CanCreate)
 			}
 			foundBobList = true
 		}
 	}
 	if !foundBobList {
-		t.Fatalf("bob did not receive initial empty library_list: %+v", bobInit)
+		t.Fatalf("bob did not receive initial empty space_list: %+v", bobInit)
 	}
 
-	// 2. guild_libraries document_status event: Alice receives library_list + library_event(document_updated);
-	// Bob receives library_list but NOT library_event for Alice's private library.
-	payload := `{"org_id":"` + orgID + `","library_id":"` + privateLibID + `","document_id":"` + docID + `","action":"document_status","status":"ready"}`
-	if err := db.Notify(ctx, nil, "guild_libraries", payload); err != nil {
-		t.Fatalf("db.Notify(guild_libraries): %v", err)
+	// 2. guild_spaces document_status event: Alice receives space_list + space_event(document_updated);
+	// Bob receives space_list but NOT space_event for Alice's private space.
+	payload := `{"org_id":"` + orgID + `","space_id":"` + privateSpaceID + `","document_id":"` + docID + `","action":"document_status","status":"ready"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(guild_spaces): %v", err)
 	}
 	if err := nh.Barrier(ctx); err != nil {
 		t.Fatalf("Barrier: %v", err)
 	}
 	var aliceEvent *hub.ServerFrame
 	for _, f := range drainTypes(aliceSink) {
-		if f.Type == "library_event" {
+		if f.Type == "space_event" {
 			cp := f
 			aliceEvent = &cp
 		}
 	}
-	if aliceEvent == nil || aliceEvent.Kind != "document_updated" || aliceEvent.LibraryID != privateLibID || aliceEvent.DocumentID != docID || aliceEvent.Status != "ready" {
-		t.Fatalf("expected document_updated library_event for alice, got %+v", aliceEvent)
+	if aliceEvent == nil || aliceEvent.Kind != "document_updated" || aliceEvent.SpaceID != privateSpaceID || aliceEvent.DocumentID != docID || aliceEvent.Status != "ready" {
+		t.Fatalf("expected document_updated space_event for alice, got %+v", aliceEvent)
 	}
 	for _, f := range drainTypes(bobSink) {
-		if f.Type == "library_event" {
-			t.Fatalf("bob should not receive library_event for private library, got %+v", f)
+		if f.Type == "space_event" {
+			t.Fatalf("bob should not receive space_event for private space, got %+v", f)
 		}
 	}
 
-	// 3. settings_updated pushes updated can_create=true on library_list and library_event with library_id="".
+	// 3. settings_updated pushes updated can_create=true on space_list and space_event with space_id="".
 	canCreateMu.Lock()
 	membersCanCreate = true
 	canCreateMu.Unlock()
-	if err := db.Notify(ctx, nil, "guild_libraries", `{"org_id":"`+orgID+`","action":"settings_updated","status":"idle"}`); err != nil {
+	if err := db.Notify(ctx, nil, "guild_spaces", `{"org_id":"`+orgID+`","action":"settings_updated","status":"idle"}`); err != nil {
 		t.Fatalf("db.Notify(settings_updated): %v", err)
 	}
 	if err := nh.Barrier(ctx); err != nil {
@@ -3231,35 +3231,35 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 	sawSettings := false
 	sawCanCreateTrue := false
 	for _, f := range drainTypes(bobSink) {
-		if f.Type == "library_list" && f.CanCreate != nil && *f.CanCreate {
+		if f.Type == "space_list" && f.CanCreate != nil && *f.CanCreate {
 			raw, err := hub.SerializeServerFrame(f)
 			if err != nil {
-				t.Fatalf("SerializeServerFrame(library_list true): %v", err)
+				t.Fatalf("SerializeServerFrame(space_list true): %v", err)
 			}
 			if !strings.Contains(string(raw), `"can_create":true`) {
-				t.Fatalf("expected serialized library_list to contain can_create:true, got %s", string(raw))
+				t.Fatalf("expected serialized space_list to contain can_create:true, got %s", string(raw))
 			}
 			sawCanCreateTrue = true
 		}
-		if f.Type == "library_event" && f.Kind == "settings_updated" {
+		if f.Type == "space_event" && f.Kind == "settings_updated" {
 			raw, err := hub.SerializeServerFrame(f)
 			if err != nil {
 				t.Fatalf("SerializeServerFrame(settings_updated): %v", err)
 			}
-			if !strings.Contains(string(raw), `"library_id":""`) {
-				t.Fatalf("expected library_id field on settings_updated frame, got %s", string(raw))
+			if !strings.Contains(string(raw), `"space_id":""`) {
+				t.Fatalf("expected space_id field on settings_updated frame, got %s", string(raw))
 			}
 			sawSettings = true
 		}
 	}
 	if !sawSettings {
-		t.Fatalf("expected settings_updated library_event on control socket")
+		t.Fatalf("expected settings_updated space_event on control socket")
 	}
 	if !sawCanCreateTrue {
-		t.Fatalf("expected library_list with can_create=true after settings_updated")
+		t.Fatalf("expected space_list with can_create=true after settings_updated")
 	}
 
-	// 4. guild_workspace member part refreshes library_list with can_create.
+	// 4. guild_workspace member part refreshes space_list with can_create.
 	_ = drainTypes(aliceSink)
 	if err := db.Notify(ctx, nil, "guild_workspace", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","parts":["member"]}`); err != nil {
 		t.Fatalf("db.Notify(guild_workspace): %v", err)
@@ -3269,15 +3269,15 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 	}
 	sawMemberRefresh := false
 	for _, f := range drainTypes(aliceSink) {
-		if f.Type == "library_list" && f.CanCreate != nil && *f.CanCreate {
+		if f.Type == "space_list" && f.CanCreate != nil && *f.CanCreate {
 			sawMemberRefresh = true
 		}
 	}
 	if !sawMemberRefresh {
-		t.Fatalf("expected guild_workspace member part to refresh library_list with can_create=true")
+		t.Fatalf("expected guild_workspace member part to refresh space_list with can_create=true")
 	}
 
-	// 5. HandleRoleChange refreshes library_list with updated can_create (admin promotion under admins-only policy).
+	// 5. HandleRoleChange refreshes space_list with updated can_create (admin promotion under admins-only policy).
 	canCreateMu.Lock()
 	membersCanCreate = false
 	bobIsAdmin = true
@@ -3286,11 +3286,11 @@ func TestLibraryFramesLiveNotifyAndVisibility(t *testing.T) {
 	feed.HandleRoleChange(ctx, bobMember, bobUser, adminBob)
 	sawRoleRefresh := false
 	for _, f := range drainTypes(bobSink) {
-		if f.Type == "library_list" && f.CanCreate != nil && *f.CanCreate {
+		if f.Type == "space_list" && f.CanCreate != nil && *f.CanCreate {
 			sawRoleRefresh = true
 		}
 	}
 	if !sawRoleRefresh {
-		t.Fatalf("expected HandleRoleChange to refresh library_list with can_create=true")
+		t.Fatalf("expected HandleRoleChange to refresh space_list with can_create=true")
 	}
 }

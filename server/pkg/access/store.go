@@ -13,13 +13,13 @@ import (
 	"guild.dev/server/pkg/db"
 )
 
-// Kind identifies the shareable resource type ("app", "agent", or "library").
+// Kind identifies the shareable resource type ("app", "agent", or "space").
 type Kind string
 
 const (
-	KindApp     Kind = "app"
-	KindAgent   Kind = "agent"
-	KindLibrary Kind = "library"
+	KindApp   Kind = "app"
+	KindAgent Kind = "agent"
+	KindSpace Kind = "space"
 )
 
 // Level is the granted permission level ("read" or "edit").
@@ -96,22 +96,22 @@ type itemTable struct {
 }
 
 var itemTables = map[Kind]itemTable{
-	KindAgent:   {table: "agents", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
-	KindApp:     {table: "apps", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
-	KindLibrary: {table: "libraries", grants: "library_access", grantsColumn: "library_id", notifyChannel: "guild_libraries"},
+	KindAgent: {table: "agents", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
+	KindApp:   {table: "apps", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
+	KindSpace: {table: "spaces", grants: "space_access", grantsColumn: "space_id", notifyChannel: "guild_spaces"},
 }
 
-// ParseKind validates "app", "agent", or "library".
+// ParseKind validates "app", "agent", or "space".
 func ParseKind(raw string) (Kind, error) {
 	switch Kind(raw) {
 	case KindApp:
 		return KindApp, nil
 	case KindAgent:
 		return KindAgent, nil
-	case KindLibrary:
-		return KindLibrary, nil
+	case KindSpace:
+		return KindSpace, nil
 	default:
-		return "", errBadRequest("kind must be agent, app, or library")
+		return "", errBadRequest("kind must be agent, app, or space")
 	}
 }
 
@@ -156,7 +156,7 @@ func ValidateInputs(inputs []Input) error {
 	return nil
 }
 
-// Store manages sharing grants in app_access, agent_access, and library_access.
+// Store manages sharing grants in app_access, agent_access, and space_access.
 type Store struct {
 	pool *pgxpool.Pool
 }
@@ -170,7 +170,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (Level, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return "", errBadRequest("kind must be agent, app, or library")
+		return "", errBadRequest("kind must be agent, app, or space")
 	}
 	var visibility, ownerID string
 	var levels []string
@@ -212,16 +212,16 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 }
 
 // CanManage reports whether the caller may edit sharing grants on (kind, itemID).
-// Libraries restrict sharing management to the library owner and organization admins;
+// Spaces restrict sharing management to the space owner and organization admins;
 // apps and agents allow any edit-level collaborator.
 func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (bool, error) {
 	if _, ok := itemTables[kind]; !ok {
-		return false, errBadRequest("kind must be agent, app, or library")
+		return false, errBadRequest("kind must be agent, app, or space")
 	}
-	if kind == KindLibrary {
+	if kind == KindSpace {
 		var ownerID string
 		err := s.pool.QueryRow(ctx,
-			`SELECT owner_user_id::text FROM libraries WHERE org_id = $1 AND id = $2`,
+			`SELECT owner_user_id::text FROM spaces WHERE org_id = $1 AND id = $2`,
 			orgID, itemID,
 		).Scan(&ownerID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -243,7 +243,7 @@ func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, 
 func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID string) ([]Entry, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return nil, errBadRequest("kind must be agent, app, or library")
+		return nil, errBadRequest("kind must be agent, app, or space")
 	}
 	var visibility string
 	err := s.pool.QueryRow(ctx,
@@ -325,7 +325,7 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID string, entries []Input) error {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return errBadRequest("kind must be agent, app, or library")
+		return errBadRequest("kind must be agent, app, or space")
 	}
 	if err := ValidateInputs(entries); err != nil {
 		return err

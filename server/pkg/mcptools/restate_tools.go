@@ -12,7 +12,7 @@ import (
 
 func (h *Handler) RestateToolDefinitions(actor *ActorIdentity) []agentloop.ToolDef {
 	var tools []agentloop.ToolDef
-	for _, def := range h.toolDefinitions(!actor.DisableHistoryTools, !actor.DisableAppTools, !actor.DisableLibraryTools, actor.ToolAllowlist, actor.ToolDenylist) {
+	for _, def := range h.toolDefinitions(!actor.DisableHistoryTools, !actor.DisableAppTools, !actor.DisableSpaceTools, actor.ToolAllowlist, actor.ToolDenylist) {
 		schema, _ := json.Marshal(def.InputSchema)
 		tools = append(tools, agentloop.ToolDef{Name: def.Name, Description: def.Description, InputSchema: schema})
 	}
@@ -22,7 +22,7 @@ func (h *Handler) RestateToolDefinitions(actor *ActorIdentity) []agentloop.ToolD
 func (h *Handler) ExecuteRestateTool(ctx context.Context, actor *ActorIdentity, call agentloop.ToolCall) agentloop.ToolResult {
 	if (actor.DisableHistoryTools && isHistoryTool(call.Name)) ||
 		(actor.DisableAppTools && isAppTool(call.Name)) ||
-		(actor.DisableLibraryTools && isLibraryTool(call.Name)) ||
+		(actor.DisableSpaceTools && isSpaceTool(call.Name)) ||
 		!mcp.ToolPermitted(actor.ToolAllowlist, actor.ToolDenylist, "guild-tools", call.Name) {
 		return agentloop.ToolResult{IsError: true, Content: "Tool is disabled by profile policy."}
 	}

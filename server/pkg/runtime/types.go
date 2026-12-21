@@ -114,7 +114,7 @@ type MCPPolicy struct {
 	IncludeGuildHistoryTools *bool    `json:"include_guild_history_tools,omitempty"`
 	IncludeMachineTools      *bool    `json:"include_machine_tools,omitempty"`
 	IncludeAppTools          *bool    `json:"include_app_tools,omitempty"`
-	IncludeLibraryTools      *bool    `json:"include_library_tools,omitempty"`
+	IncludeSpaceTools        *bool    `json:"include_space_tools,omitempty"`
 }
 
 // ValidateMCPPolicy verifies that MCPPolicy.Mode is a recognized policy mode.
@@ -269,7 +269,7 @@ type ProfileRow struct {
 	EgressProfile     EgressProfileConfig `json:"egress_profile"`
 	SubagentPolicy    SubagentPolicy      `json:"subagent_policy"`
 	AllowedTeams      []string            `json:"allowed_teams"`
-	DefaultLibraryIDs []string            `json:"default_library_ids,omitempty"`
+	DefaultSpaceIDs   []string            `json:"default_space_ids,omitempty"`
 	AvailableInWork   bool                `json:"available_in_work"`
 	IsDefaultThread   bool                `json:"is_default_thread"`
 	IsDefaultRoutine  bool                `json:"is_default_routine"`
@@ -289,7 +289,7 @@ type MemberProfileView struct {
 	Description       string    `json:"description"`
 	HarnessID         string    `json:"harness_id"`
 	ModelRoute        string    `json:"model_route"`
-	DefaultLibraryIDs []string  `json:"default_library_ids,omitempty"`
+	DefaultSpaceIDs   []string  `json:"default_space_ids,omitempty"`
 	AvailableInWork   bool      `json:"available_in_work"`
 	IsDefaultThread   bool      `json:"is_default_thread"`
 	IsDefaultRoutine  bool      `json:"is_default_routine"`
@@ -308,7 +308,7 @@ func (p ProfileRow) MemberView() MemberProfileView {
 		Description:       p.Description,
 		HarnessID:         p.HarnessID,
 		ModelRoute:        p.ModelRoute,
-		DefaultLibraryIDs: p.DefaultLibraryIDs,
+		DefaultSpaceIDs:   p.DefaultSpaceIDs,
 		AvailableInWork:   p.AvailableInWork,
 		IsDefaultThread:   p.IsDefaultThread,
 		IsDefaultRoutine:  p.IsDefaultRoutine,

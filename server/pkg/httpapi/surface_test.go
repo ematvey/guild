@@ -114,12 +114,12 @@ func TestPublicGatewayPathIncludesOAuthBrowserStart(t *testing.T) {
 	}
 }
 
-func TestSurfaceAllowlistsAndBodyLimitsForLibraries(t *testing.T) {
+func TestSurfaceAllowlistsAndBodyLimitsForSpaces(t *testing.T) {
 	for _, path := range []string{
-		"/libraries",
-		"/libraries/search",
-		"/libraries/123/documents",
-		"/library_documents/456/original",
+		"/spaces",
+		"/spaces/search",
+		"/spaces/123/documents",
+		"/space_documents/456/original",
 		"/preview_link",
 	} {
 		if !allowWorkRoute(http.MethodGet, path) {
@@ -129,27 +129,27 @@ func TestSurfaceAllowlistsAndBodyLimitsForLibraries(t *testing.T) {
 			t.Errorf("allowControlRoute(GET, %q) = false, want true", path)
 		}
 	}
-	if !allowControlRoute(http.MethodGet, "/org/libraries/settings") {
-		t.Errorf("allowControlRoute(GET, /org/libraries/settings) = false, want true")
+	if !allowControlRoute(http.MethodGet, "/org/spaces/settings") {
+		t.Errorf("allowControlRoute(GET, /org/spaces/settings) = false, want true")
 	}
-	if allowWorkRoute(http.MethodGet, "/org/libraries/settings") {
-		t.Errorf("allowWorkRoute(GET, /org/libraries/settings) = true, want false")
+	if allowWorkRoute(http.MethodGet, "/org/spaces/settings") {
+		t.Errorf("allowWorkRoute(GET, /org/spaces/settings) = true, want false")
 	}
 	for _, p := range []string{
-		"/api/v1/libraries/123/documents",
-		"/api/v1/work/libraries/123/documents",
-		"/api/v1/control/libraries/123/documents",
-		"/api/v1/libraries/123/documents/456/replace",
-		"/api/v1/work/libraries/123/documents/456/replace",
-		"/api/v1/libraries/123/assets",
-		"/api/v1/work/libraries/123/assets",
-		"/api/v1/control/libraries/123/assets",
+		"/api/v1/spaces/123/documents",
+		"/api/v1/work/spaces/123/documents",
+		"/api/v1/control/spaces/123/documents",
+		"/api/v1/spaces/123/documents/456/replace",
+		"/api/v1/work/spaces/123/documents/456/replace",
+		"/api/v1/spaces/123/assets",
+		"/api/v1/work/spaces/123/assets",
+		"/api/v1/control/spaces/123/assets",
 	} {
-		if !isLibraryUploadPath(p) {
-			t.Errorf("isLibraryUploadPath(%q) = false, want true", p)
+		if !isSpaceUploadPath(p) {
+			t.Errorf("isSpaceUploadPath(%q) = false, want true", p)
 		}
 	}
-	if isLibraryUploadPath("/api/v1/libraries") {
-		t.Errorf("isLibraryUploadPath(/api/v1/libraries) = true, want false")
+	if isSpaceUploadPath("/api/v1/spaces") {
+		t.Errorf("isSpaceUploadPath(/api/v1/spaces) = true, want false")
 	}
 }

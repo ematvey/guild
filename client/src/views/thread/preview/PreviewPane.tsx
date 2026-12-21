@@ -15,7 +15,7 @@ import {
   titleBarDrag,
   titleBarDragDeep,
 } from "../../../lib/titlebar";
-import { LibraryDocumentPreview } from "../../libraries/LibraryDocumentPreview";
+import { SpaceDocumentPreview } from "../../spaces/SpaceDocumentPreview";
 import type { PreviewRef } from "../route";
 import { usePreviewWidth } from "./use-preview-width";
 import { previewViewOf, usePreviewSource, type PreviewMeta, type PreviewSource } from "./use-preview-source";
@@ -34,7 +34,7 @@ export interface PreviewPaneProps {
   onClose: (ref: PreviewRef) => void;
   onCloseAll: () => void;
   onToggleFull: () => void;
-  onOpenLibraryDoc?: (libraryId: string, docId: string, chunk?: number | null, page?: number | null) => void;
+  onOpenSpaceDoc?: (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => void;
 }
 
 const sameRef = (a: PreviewRef | null, b: PreviewRef | null): boolean =>
@@ -139,7 +139,7 @@ function PreviewTabs({
               title={tab.meta?.filename}
               onClick={() => onSelect(tab.ref)}
             >
-              {tab.meta?.filename ?? (tab.ref.kind === "library_doc" ? "Library document" : "Preview")}
+              {tab.meta?.filename ?? (tab.ref.kind === "space_doc" ? "Space document" : "Preview")}
             </button>
             <button
               type="button"
@@ -157,7 +157,7 @@ function PreviewTabs({
 }
 
 export function PreviewPane(props: PreviewPaneProps) {
-  const { tabs, active, full, isMobile, onSelect, onClose, onCloseAll, onToggleFull, onOpenLibraryDoc } = props;
+  const { tabs, active, full, isMobile, onSelect, onClose, onCloseAll, onToggleFull, onOpenSpaceDoc } = props;
   const pane = useRef<HTMLElement | null>(null);
   const { width, resizing, startDrag, resetWidth } = usePreviewWidth(pane);
   // The address can name a file this session never opened — a deep link, a
@@ -166,9 +166,9 @@ export function PreviewPane(props: PreviewPaneProps) {
   const shown = active !== null && !tabs.some((t) => sameRef(t.ref, active)) ? [...tabs, { ref: active }] : tabs;
   const tab = shown.find((t) => sameRef(t.ref, active)) ?? shown[0];
   // Prefer `active` when it names the same tab so clicking another citation in
-  // the same library document updates `chunk` and `page` immediately.
+  // the same space document updates `chunk` and `page` immediately.
   const activeRef = tab !== undefined && active !== null && sameRef(tab.ref, active) ? active : (tab?.ref ?? null);
-  const isLibraryDoc = activeRef?.kind === "library_doc";
+  const isSpaceDoc = activeRef?.kind === "space_doc";
   const source = usePreviewSource(activeRef, tab?.meta);
   const download = useCallback(() => {
     if (source === null || source.url === null) return;
@@ -201,23 +201,23 @@ export function PreviewPane(props: PreviewPaneProps) {
         {...titleBarDragDeep}
         className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
-        {isLibraryDoc ? (
+        {isSpaceDoc ? (
           <BookOpen className="size-4 shrink-0 text-muted-foreground" />
         ) : (
           <FileText className="size-4 shrink-0 text-muted-foreground" />
         )}
         <span
           className="min-w-0 flex-1 truncate text-sm font-medium"
-          title={isLibraryDoc ? (tab.meta?.filename ?? "Library document") : source?.filename}
+          title={isSpaceDoc ? (tab.meta?.filename ?? "Space document") : source?.filename}
         >
-          {isLibraryDoc ? (tab.meta?.filename ?? "Library document") : (source?.filename ?? "Preview")}
+          {isSpaceDoc ? (tab.meta?.filename ?? "Space document") : (source?.filename ?? "Preview")}
         </span>
         <div
           role="group"
           aria-label="Preview controls"
           className="mr-2 flex shrink-0 items-center gap-0.5 rounded-md border border-border bg-secondary/40 p-0.5"
         >
-          {!isLibraryDoc && (
+          {!isSpaceDoc && (
             <>
               <Button variant="ghost" size="sm" className="size-9 px-0" onClick={download} title="Download">
                 <Download className="size-4" />
@@ -249,12 +249,12 @@ export function PreviewPane(props: PreviewPaneProps) {
       </div>
       {shown.length > 1 && <PreviewTabs tabs={shown} active={tab.ref} onSelect={onSelect} onClose={onClose} />}
       <div className="min-h-0 flex-1">
-        {activeRef?.kind === "library_doc" ? (
-          <LibraryDocumentPreview
+        {activeRef?.kind === "space_doc" ? (
+          <SpaceDocumentPreview
             docId={activeRef.id}
             chunk={activeRef.chunk}
             page={activeRef.page}
-            onOpenInLibrary={onOpenLibraryDoc}
+            onOpenInSpace={onOpenSpaceDoc}
           />
         ) : (
           <PreviewBody source={source} />

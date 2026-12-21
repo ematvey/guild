@@ -74,8 +74,8 @@
     "SkillCatalogItem": { "$ref": "#/$defs/SkillCatalogItem" },
     "SkillInstall": { "$ref": "#/$defs/SkillInstall" },
     "App": { "$ref": "#/$defs/App" },
-    "LibrarySummary": { "$ref": "#/$defs/LibrarySummary" },
-    "LibraryRef": { "$ref": "#/$defs/LibraryRef" },
+    "SpaceSummary": { "$ref": "#/$defs/SpaceSummary" },
+    "SpaceRef": { "$ref": "#/$defs/SpaceRef" },
     "AccessEntry": { "$ref": "#/$defs/AccessEntry" },
     "AccessList": { "$ref": "#/$defs/AccessList" },
     "AccessPerson": { "$ref": "#/$defs/AccessPerson" },
@@ -583,7 +583,7 @@
     },
 
     "Project": {
-      "description": "One project: a named folder bound to a machine.",
+      "description": "One project: a named workspace optionally bound to a paired machine folder and/or a Space.",
       "type": "object",
       "required": ["id", "name", "folder", "machine_id", "machine_label", "created_at"],
       "additionalProperties": false,
@@ -594,28 +594,39 @@
         "name": { "type": "string" },
         "folder": {
           "type": "string",
-          "description": "Windows path; UNC (`\\\\wsl.localhost\\…`) for a WSL distro folder."
+          "description": "Windows path; UNC (`\\\\wsl.localhost\\…`) for a WSL distro folder. Empty string for cloud-only projects."
         },
         "machine_id": { "type": "string" },
         "machine_label": {
           "description": "Always serialized. null when unset.",
           "type": ["string", "null"]
         },
+        "space_id": {
+          "description": "Linked Space for this Project, when one is attached. Omitted or null when unset.",
+          "type": ["string", "null"],
+          "format": "uuid"
+        },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "CreateProjectRequest": {
-      "description": "Creates a project: a named folder bound to a machine. Request-only: the server reads it and never writes it, so presence follows the reader. An absent `name` and a null `name` both mean the same thing.",
+      "description": "Creates a project: a cloud-only project (with `name`) or a named folder bound to a machine (`folder` + `machine_id`, optional `name`). Request-only: the server reads it and never writes it, so presence follows the reader. An absent `name` and a null `name` both mean the same thing.",
       "type": "object",
-      "required": ["folder", "machine_id"],
+      "required": [],
       "additionalProperties": false,
       "properties": {
         "name": {
-          "description": "Omitted or null when unset; defaults to the folder's basename.",
+          "description": "Omitted or null when unset; defaults to the folder's basename when `folder` is provided.",
           "type": ["string", "null"]
         },
-        "folder": { "type": "string" },
-        "machine_id": { "type": "string" }
+        "folder": {
+          "type": "string",
+          "description": "Optional machine folder path. Omitted for cloud-only projects."
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "Optional paired machine id. Omitted for cloud-only projects."
+        }
       }
     },
 
@@ -1951,15 +1962,15 @@
           "type": "string",
           "description": "`queue` (default) or `stop_and_send`. Omitted when unset."
         },
-        "library_refs": {
-          "description": "Libraries or documents referenced in this turn via @mention. Omitted when empty.",
+        "space_refs": {
+          "description": "Spaces or documents referenced in this turn via @mention. Omitted when empty.",
           "type": "array",
-          "items": { "$ref": "#/$defs/LibraryRef" }
+          "items": { "$ref": "#/$defs/SpaceRef" }
         }
       }
     },
-    "LibrarySummary": {
-      "description": "One Library visible to the caller, with document counts, indexing state, and effective permissions.",
+    "SpaceSummary": {
+      "description": "One Space visible to the caller, with document counts, indexing state, and effective permissions.",
       "type": "object",
       "required": [
         "id",
@@ -2003,15 +2014,15 @@
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }
     },
-    "LibraryRef": {
-      "description": "One Library or LibraryDocument pinned to a Turn via @mention.",
+    "SpaceRef": {
+      "description": "One Space or SpaceDocument pinned to a Turn via @mention.",
       "type": "object",
       "required": ["kind", "id"],
       "additionalProperties": false,
       "properties": {
-        "kind": { "enum": ["library", "document"] },
+        "kind": { "enum": ["space", "document"] },
         "id": { "$ref": "#/$defs/Uuid" },
-        "label": { "type": "string", "description": "Optional display label for the referenced Library or Document." }
+        "label": { "type": "string", "description": "Optional display label for the referenced Space or Document." }
       }
     },
     "ThreadSearchHit": {

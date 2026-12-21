@@ -12,8 +12,8 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/gateway"
-	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/machines"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -459,7 +459,7 @@ func TestGatewayEmbedderAdapter_RerankAndCompleteText(t *testing.T) {
 	}
 
 	// Verify interface satisfaction and Rerank delegation.
-	var reranker libraries.Reranker = adapter
+	var reranker spaces.Reranker = adapter
 	results, err := reranker.Rerank(
 		context.Background(),
 		orgID,
@@ -483,7 +483,7 @@ func TestGatewayEmbedderAdapter_RerankAndCompleteText(t *testing.T) {
 	}
 
 	// Verify interface satisfaction and CompleteText delegation.
-	var completer libraries.TextCompleter = adapter
+	var completer spaces.TextCompleter = adapter
 	text, err := completer.CompleteText(
 		context.Background(),
 		orgID,

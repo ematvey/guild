@@ -4,10 +4,12 @@
 // browsed in-app too: the listing relays through the server to the
 // machine's executor socket (read-only ops).
 
-import { useEffect, useState } from "react";
-import { HardDrive, Monitor, X as XIcon } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Cloud, HardDrive, Monitor, X as XIcon } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
+import { Input } from "@guild/ui/components/input";
 import { Spinner } from "@guild/ui/components/spinner";
 import { toast } from "sonner";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -43,7 +45,8 @@ export function CreateProjectDialog({
 }) {
   const [view, setView] = useState<View>({ kind: "sources" });
   const [distros, setDistros] = useState<Distro[] | null>(null);
-  const [, setBusy] = useState(false);
+  const [cloudName, setCloudName] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const localMachine = machines?.find((m) => m.machine_id === localMachineId);
   const localLabel = localMachine?.name ?? "this computer";
@@ -69,6 +72,7 @@ export function CreateProjectDialog({
     if (!open) {
       setView({ kind: "sources" });
       setDistros(null);
+      setCloudName("");
       return;
     }
     if (hasEngine) {
@@ -113,6 +117,22 @@ export function CreateProjectDialog({
     }
   };
 
+  const commitCloudProject = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = cloudName.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    try {
+      const project = await createProject({ name: trimmed });
+      onCreated?.(project);
+      onOpenChange(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pickNativeFolder = async () => {
     const picked = await openDialog({ directory: true, multiple: false });
     if (typeof picked === "string") void commitFolder(picked);
@@ -123,7 +143,9 @@ export function CreateProjectDialog({
       <DialogContent className="!flex max-h-[calc(100dvh-3rem)] max-w-[calc(100vw-2rem)] flex-col overflow-hidden sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
-          <DialogDescription>Choose a project folder on this computer or a connected device.</DialogDescription>
+          <DialogDescription>
+            Create a cloud project with a shared workspace, or bind to a folder on a connected device.
+          </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
           {view.kind === "machine" ? (
@@ -173,87 +195,115 @@ export function CreateProjectDialog({
               />
             </div>
           ) : (
-            <div>
-              <p className="mb-1.5 text-sm font-medium text-muted-foreground">Add a folder on {localLabel}</p>
-              <div className="space-y-1.5">
-                {hasEngine && (
-                  <button
-                    type="button"
-                    onClick={() => void pickNativeFolder()}
-                    className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Monitor className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-medium">This computer</span>
-                      <span className="block min-w-0 truncate text-xs text-muted-foreground">
-                        Pick a folder with the system dialog
-                      </span>
-                    </span>
-                  </button>
-                )}
-                {(distros ?? []).map((d) => {
-                  return (
+            <div className="flex min-h-0 flex-col gap-4 overflow-y-auto pr-0.5">
+              <form onSubmit={(e) => void commitCloudProject(e)} className="space-y-2">
+                <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span>Cloud project</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    autoFocus
+                    value={cloudName}
+                    onChange={(e) => setCloudName(e.target.value)}
+                    placeholder="Project name"
+                    aria-label="Project name"
+                    disabled={busy}
+                    className="h-9 flex-1 text-sm"
+                  />
+                  <Button type="submit" size="sm" disabled={!cloudName.trim() || busy} className="h-9 shrink-0">
+                    {busy ? <Spinner className="size-3.5" /> : "Create project"}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Includes a shared document workspace. Works on web, mobile, and desktop with no device required.
+                </p>
+              </form>
+
+              <div className="border-t border-border pt-3">
+                <p className="mb-2 text-sm font-medium text-muted-foreground">Or bind to a folder on a device</p>
+                <div className="space-y-1.5">
+                  {hasEngine && (
                     <button
-                      key={d.name}
                       type="button"
-                      onClick={() => setView({ kind: "browse", distro: d.name })}
-                      className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                      disabled={busy}
+                      onClick={() => void pickNativeFolder()}
+                      className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                    >
+                      <Monitor className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1">
+                        <FadeText className="text-sm font-medium">This computer ({localLabel})</FadeText>
+                        <FadeText className="text-xs text-muted-foreground">
+                          Pick a folder with the system dialog
+                        </FadeText>
+                      </span>
+                    </button>
+                  )}
+                  {(distros ?? []).map((d) => {
+                    return (
+                      <button
+                        key={d.name}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setView({ kind: "browse", distro: d.name })}
+                        className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                      >
+                        <span
+                          className={`size-2 shrink-0 rounded-full ${d.running ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                          title={d.running ? "running" : "stopped"}
+                        />
+                        <HardDrive className="size-4 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1">
+                          <FadeText className="text-sm font-medium">
+                            WSL: {d.name}
+                            {d.pretty_name ? ` (${d.pretty_name})` : ""}
+                          </FadeText>
+                          <FadeText className="text-xs text-muted-foreground">Browse folders in the distro</FadeText>
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {distros === null && hasEngine && (
+                    <div className="flex w-full items-center gap-2.5 rounded-md border border-border px-2.5 py-2 text-left text-muted-foreground">
+                      <Spinner className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1 text-sm">
+                        Looking for WSL distros… (a cold WSL install can take a while to answer the first time)
+                      </span>
+                    </div>
+                  )}
+                  {distros !== null && distros.length === 0 && hasEngine && (
+                    <p className="text-xs text-muted-foreground">No WSL distros found on {localLabel}.</p>
+                  )}
+                  {!hasEngine && otherMachines.length === 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      Install Guild on your computer to bind projects to local folders.
+                    </p>
+                  )}
+                  {otherMachines.map((m) => (
+                    <button
+                      key={m.machine_id}
+                      type="button"
+                      disabled={!m.connected || busy}
+                      onClick={() => setView({ kind: "machine", machine: m })}
+                      className={`flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring ${
+                        m.connected ? "" : "opacity-50"
+                      }`}
+                      title={m.connected ? "Browse folders on this machine" : "Machine is offline"}
                     >
                       <span
-                        className={`size-2 shrink-0 rounded-full ${d.running ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                        title={d.running ? "running" : "stopped"}
+                        className={`size-2 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                        title={m.connected ? "online" : "offline"}
                       />
                       <HardDrive className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium">
-                          WSL: {d.name}
-                          {d.pretty_name ? ` (${d.pretty_name})` : ""}
-                        </span>
-                        <span className="block text-xs text-muted-foreground">Browse folders in the distro</span>
+                        <FadeText className="text-sm font-medium">{m.name}</FadeText>
+                        <FadeText className="text-xs text-muted-foreground">
+                          {m.connected ? "Browse folders on this machine" : "Offline — start Guild on it"}
+                        </FadeText>
                       </span>
                     </button>
-                  );
-                })}
-                {distros === null && hasEngine && (
-                  <div className="flex w-full items-center gap-2.5 rounded-md border border-border px-2.5 py-2 text-left text-muted-foreground">
-                    <Spinner className="size-4 shrink-0" />
-                    <span className="min-w-0 flex-1 text-sm">
-                      Looking for WSL distros… (a cold WSL install can take a while to answer the first time)
-                    </span>
-                  </div>
-                )}
-                {distros !== null && distros.length === 0 && hasEngine && (
-                  <p className="text-sm text-muted-foreground">No WSL distros found on {localLabel}.</p>
-                )}
-                {!hasEngine && (
-                  <p className="text-sm text-muted-foreground">
-                    Folder picking needs the desktop app — choose an existing project or install Guild on your machine.
-                  </p>
-                )}
-                {otherMachines.map((m) => (
-                  <button
-                    key={m.machine_id}
-                    type="button"
-                    disabled={!m.connected}
-                    onClick={() => setView({ kind: "machine", machine: m })}
-                    className={`flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring ${
-                      m.connected ? "" : "opacity-50"
-                    }`}
-                    title={m.connected ? "Browse folders on this machine" : "Machine is offline"}
-                  >
-                    <span
-                      className={`size-2 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                      title={m.connected ? "online" : "offline"}
-                    />
-                    <HardDrive className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm font-medium">{m.name}</span>
-                      <span className="block text-xs text-muted-foreground">
-                        {m.connected ? "Browse folders on this machine" : "Offline — start Guild on it"}
-                      </span>
-                    </span>
-                  </button>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           )}

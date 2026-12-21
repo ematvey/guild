@@ -11,7 +11,7 @@ import type {
   AgentThread,
   ChatTree,
   EventRow,
-  LibrarySummary,
+  SpaceSummary,
   MemberConnection,
   HarnessRow,
   SkillCatalogItem,
@@ -97,10 +97,10 @@ export interface SocketHandlers {
   onSkillCatalog?: (items: SkillCatalogItem[], installs: SkillInstall[]) => void;
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
-  /** The Libraries visible to the member: on connect and on every Library change. */
-  onLibraryList?: (libraries: LibrarySummary[], canCreate?: boolean) => void;
-  /** An incremental Library mutation notice. */
-  onLibraryEvent?: (event: Omit<Extract<ServerFrame, { type: "library_event" }>, "type">) => void;
+  /** The Spaces visible to the member: on connect and on every Space change. */
+  onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean) => void;
+  /** An incremental Space mutation notice. */
+  onSpaceEvent?: (event: Omit<Extract<ServerFrame, { type: "space_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's authorized Execution Profiles available in Work. */
@@ -252,12 +252,12 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "app_list":
       handlers.onAppList?.(message.apps);
       return;
-    case "library_list":
-      handlers.onLibraryList?.(message.libraries, message.can_create);
+    case "space_list":
+      handlers.onSpaceList?.(message.spaces, message.can_create);
       return;
-    case "library_event":
-      handlers.onLibraryEvent?.({
-        library_id: message.library_id,
+    case "space_event":
+      handlers.onSpaceEvent?.({
+        space_id: message.space_id,
         kind: message.kind,
         ...(message.document_id !== undefined ? { document_id: message.document_id } : {}),
         ...(message.status !== undefined ? { status: message.status } : {}),

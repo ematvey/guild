@@ -84,14 +84,14 @@ func (w *TurnWorkflow) GetStatus(ctx restate.WorkflowSharedContext) (TurnStatus,
 	return restate.Get[TurnStatus](ctx, "status")
 }
 
-func userEvent(id, text string, ids []string, libraryRefs ...LibraryRef) Event {
+func userEvent(id, text string, ids []string, spaceRefs ...SpaceRef) Event {
 	refs := make([]agentloop.AttachmentRef, 0, len(ids))
 	for _, id := range ids {
 		refs = append(refs, agentloop.AttachmentRef{ID: id})
 	}
 	payload := map[string]any{"type": "user_message", "content": text, "attachments": refs}
-	if len(libraryRefs) > 0 {
-		payload["library_refs"] = libraryRefs
+	if len(spaceRefs) > 0 {
+		payload["space_refs"] = spaceRefs
 	}
 	return Event{ID: id, Type: "user_message", Payload: payload}
 }
@@ -203,7 +203,7 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		if in.Kind == "subagent_result" {
 			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
 		} else {
-			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.LibraryRefs...))
+			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.SpaceRefs...))
 		}
 		if err == nil {
 			var msg agentloop.ModelMessage
@@ -547,8 +547,8 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
 	}
 	applyHistoryGuidance(&sections, settings.Policy)
-	if settings.Policy.LibraryToolsDisabled() {
-		sections.LibrariesCatalog = ""
+	if settings.Policy.SpaceToolsDisabled() {
+		sections.SpacesCatalog = ""
 	}
 	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
 	if prompt != "" {

@@ -1,0 +1,747 @@
+package mcptools
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"guild.dev/server/pkg/crypto"
+	"guild.dev/server/pkg/spaces"
+)
+
+// SpaceRefPrompt describes a Space or SpaceDocument explicitly attached
+// to a Turn via @-mention for prompt and search scoping.
+type SpaceRefPrompt struct {
+	Kind  string
+	ID    string
+	Label string
+}
+
+func isSpaceTool(name string) bool {
+	return name == "space_list" ||
+		name == "space_search" ||
+		name == "space_read_document" ||
+		name == "space_create_document" ||
+		name == "space_update_document"
+}
+
+func spaceViewer(a *ActorIdentity) spaces.Viewer {
+	return spaces.Viewer{
+		OrgID:  a.OrgID,
+		UserID: a.UserID,
+		Email:  a.Email,
+		Role:   a.Role,
+	}
+}
+
+func spaceToolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "space_list",
+			Description: "List Spaces accessible to the active Member — including standalone Spaces and, when the Turn is bound to a Project, that Project's workspace Space (kind='project') — with id, name, description, kind, auto_search, agent_writable, document_count, and indexing_count.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "space_search",
+			Description: "Search documents across accessible Spaces and the active Project workspace using hybrid full-text, semantic vector, and reranked retrieval. Returns ranked excerpts with deduplicated parent-section context, document metadata, page numbers, and guild-doc:// citation links.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"query"},
+				"properties": map[string]any{
+					"query": map[string]any{
+						"type":        "string",
+						"description": "Search query across accessible Space and Project workspace documents.",
+					},
+					"space_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional list of Space UUIDs (standalone Spaces or Project workspace Spaces) to scope search results.",
+					},
+					"document_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional list of Document UUIDs to scope search results.",
+					},
+					"limit": map[string]any{
+						"type":        "integer",
+						"description": "Maximum hits to return (1-20, default 8).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "space_read_document",
+			Description: "Read the converted Markdown content (or a specific chunk slice) of an accessible Space or Project workspace document.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"document_id"},
+				"properties": map[string]any{
+					"document_id": map[string]any{
+						"type":        "string",
+						"description": "The SpaceDocument UUID.",
+					},
+					"start_chunk": map[string]any{
+						"type":        "integer",
+						"description": "Optional 0-based starting chunk index.",
+					},
+					"end_chunk": map[string]any{
+						"type":        "integer",
+						"description": "Optional 0-based ending chunk index (inclusive).",
+					},
+					"max_chars": map[string]any{
+						"type":        "integer",
+						"description": "Maximum characters to return (default 16000, max 40000).",
+					},
+				},
+			},
+		},
+		{
+			Name:        "space_create_document",
+			Description: "Create a new Markdown document inside a writable Space or Project workspace (requires agent_writable=true and edit access for the active Member).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"space_id", "title", "content"},
+				"properties": map[string]any{
+					"space_id": map[string]any{
+						"type":        "string",
+						"description": "Target Space UUID (standalone Space or Project workspace Space with agent_writable=true and edit access).",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Document title.",
+					},
+					"content": map[string]any{
+						"type":        "string",
+						"description": "Full Markdown document body.",
+					},
+					"filename": map[string]any{
+						"type":        "string",
+						"description": "Optional Markdown filename (defaults to '<title>.md').",
+					},
+					"folder_id": map[string]any{
+						"type":        "string",
+						"description": "Optional target folder UUID inside the Space.",
+					},
+					"note": map[string]any{
+						"type":        "string",
+						"description": "Optional version note (defaults to 'Created by agent').",
+					},
+				},
+			},
+		},
+		{
+			Name:        "space_update_document",
+			Description: "Save a new immutable version of an existing Markdown document inside a writable Space or Project workspace (requires agent_writable=true and edit access for the active Member).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"space_id", "document_id", "content"},
+				"properties": map[string]any{
+					"space_id": map[string]any{
+						"type":        "string",
+						"description": "Target Space UUID (standalone Space or Project workspace Space with agent_writable=true and edit access).",
+					},
+					"document_id": map[string]any{
+						"type":        "string",
+						"description": "Target Markdown SpaceDocument UUID.",
+					},
+					"content": map[string]any{
+						"type":        "string",
+						"description": "Updated full Markdown document body.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional updated document title.",
+					},
+					"note": map[string]any{
+						"type":        "string",
+						"description": "Optional version note (defaults to 'Updated by agent').",
+					},
+				},
+			},
+		},
+	}
+}
+
+type spaceListItem struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Description   string `json:"description"`
+	Kind          string `json:"kind"`
+	AutoSearch    bool   `json:"auto_search"`
+	AgentWritable bool   `json:"agent_writable"`
+	DocumentCount int    `json:"document_count"`
+	IndexingCount int    `json:"indexing_count"`
+}
+
+func toSpaceListItem(r spaces.SpaceSummary) spaceListItem {
+	return spaceListItem{
+		ID:            r.ID,
+		Name:          r.Name,
+		Description:   r.Description,
+		Kind:          r.Kind,
+		AutoSearch:    r.AutoSearch,
+		AgentWritable: r.AgentWritable,
+		DocumentCount: r.DocumentCount,
+		IndexingCount: r.IndexingCount,
+	}
+}
+
+func (h *Handler) callSpaceList(ctx context.Context, actor *ActorIdentity) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	viewer := spaceViewer(actor)
+	rows, err := h.deps.Spaces.ListVisible(ctx, viewer)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	items := make([]spaceListItem, 0, len(rows)+1)
+	seen := make(map[string]struct{}, len(rows)+1)
+
+	if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
+		if projSpace, perr := h.deps.Spaces.GetSummary(ctx, viewer, projSpaceID); perr == nil && projSpace != nil {
+			items = append(items, toSpaceListItem(*projSpace))
+			seen[projSpace.ID] = struct{}{}
+		}
+	}
+	for _, r := range rows {
+		if _, dup := seen[r.ID]; dup {
+			continue
+		}
+		seen[r.ID] = struct{}{}
+		items = append(items, toSpaceListItem(r))
+	}
+	return toolJSON(map[string]any{"spaces": items})
+}
+
+const maxSearchParentContentChars = 4000
+
+type spaceSearchHitOut struct {
+	DocumentID       string             `json:"document_id"`
+	SpaceID          string             `json:"space_id"`
+	SpaceName        string             `json:"space_name"`
+	Title            string             `json:"title"`
+	Filename         string             `json:"filename"`
+	HeadingPath      string             `json:"heading_path"`
+	PageNumber       *int               `json:"page_number"`
+	ChunkIndex       int                `json:"chunk_index"`
+	ParentIndex      *int               `json:"parent_index,omitempty"`
+	ParentContent    string             `json:"parent_content,omitempty"`
+	ContextPrefix    string             `json:"context_prefix,omitempty"`
+	BBoxes           []spaces.ChunkBBox `json:"bboxes,omitempty"`
+	Snippet          string             `json:"snippet"`
+	Content          string             `json:"content"`
+	Score            float64            `json:"score"`
+	RerankScore      *float64           `json:"rerank_score,omitempty"`
+	MatchMode        string             `json:"match_mode"`
+	CitationMarkdown string             `json:"citation_markdown"`
+}
+
+func trimParentContent(s string, maxChars int) string {
+	s = strings.TrimSpace(s)
+	if maxChars <= 0 || len(s) <= maxChars {
+		return s
+	}
+	limit := maxChars - len("…")
+	if limit <= 0 {
+		return ""
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(s[:cut]) + "…"
+}
+
+func (h *Handler) callSpaceSearch(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	query := strings.TrimSpace(strArg(args, "query"))
+	if query == "" {
+		return toolError("query is required")
+	}
+	spaceIDs, err := strSliceArg(args, "space_ids")
+	if err != nil {
+		return toolError("space_ids: " + err.Error())
+	}
+	documentIDs, err := strSliceArg(args, "document_ids")
+	if err != nil {
+		return toolError("document_ids: " + err.Error())
+	}
+	limit := 8
+	if v, ok := int64Arg(args, "limit"); ok {
+		if v <= 0 {
+			limit = 8
+		} else if v > 20 {
+			limit = 20
+		} else {
+			limit = int(v)
+		}
+	}
+
+	req := spaces.SearchRequest{
+		Query:       query,
+		SpaceIDs:    spaceIDs,
+		DocumentIDs: documentIDs,
+		Limit:       limit,
+	}
+	if len(spaceIDs) == 0 && len(documentIDs) == 0 {
+		req.AutoSearchOnly = true
+		if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
+			req.ProjectSpaceID = projSpaceID
+		}
+		if len(actor.SpaceRefs) > 0 {
+			seen := make(map[string]struct{}, len(actor.SpaceRefs))
+			for _, ref := range actor.SpaceRefs {
+				if strings.ToLower(strings.TrimSpace(ref.Kind)) != "space" {
+					continue
+				}
+				id := strings.TrimSpace(ref.ID)
+				if !crypto.IsUUID(id) {
+					continue
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				req.IncludeSpaceIDs = append(req.IncludeSpaceIDs, id)
+			}
+		}
+	}
+
+	resp, err := h.deps.Spaces.Search(ctx, spaceViewer(actor), req)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	type parentKey struct {
+		docID       string
+		parentIndex int
+	}
+	seenParents := make(map[parentKey]bool, len(resp.Hits))
+	hits := make([]spaceSearchHitOut, 0, len(resp.Hits))
+	for _, hit := range resp.Hits {
+		out := spaceSearchHitOut{
+			DocumentID:       hit.DocumentID,
+			SpaceID:          hit.SpaceID,
+			SpaceName:        hit.SpaceName,
+			Title:            hit.Title,
+			Filename:         hit.Filename,
+			HeadingPath:      hit.HeadingPath,
+			PageNumber:       hit.PageNumber,
+			ChunkIndex:       hit.ChunkIndex,
+			ContextPrefix:    strings.TrimSpace(hit.ContextPrefix),
+			Snippet:          hit.Snippet,
+			Content:          hit.Content,
+			Score:            hit.Score,
+			RerankScore:      hit.RerankScore,
+			MatchMode:        hit.MatchMode,
+			CitationMarkdown: formatDocumentCitation(hit.Title, hit.DocumentID, hit.ChunkIndex, hit.PageNumber),
+		}
+		if len(hit.BBoxes) > 0 {
+			out.BBoxes = hit.BBoxes
+		}
+		if hit.ParentIndex >= 0 {
+			pi := hit.ParentIndex
+			out.ParentIndex = &pi
+			if strings.TrimSpace(hit.ParentContent) != "" {
+				pk := parentKey{docID: hit.DocumentID, parentIndex: hit.ParentIndex}
+				if !seenParents[pk] {
+					seenParents[pk] = true
+					out.ParentContent = trimParentContent(hit.ParentContent, maxSearchParentContentChars)
+				}
+			}
+		}
+		hits = append(hits, out)
+	}
+	return toolJSON(map[string]any{
+		"query": resp.Query,
+		"mode":  resp.Mode,
+		"total": resp.Total,
+		"hits":  hits,
+	})
+}
+
+func (h *Handler) callSpaceReadDocument(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	docID := strings.TrimSpace(strArg(args, "document_id"))
+	if docID == "" {
+		return toolError("document_id is required")
+	}
+	startChunk := 0
+	endChunk := 0
+	if v, ok := int64Arg(args, "start_chunk"); ok && v >= 0 {
+		startChunk = int(v)
+	}
+	if v, ok := int64Arg(args, "end_chunk"); ok && v >= 0 {
+		endChunk = int(v)
+	}
+	maxChars := 16000
+	if v, ok := int64Arg(args, "max_chars"); ok && v > 0 {
+		maxChars = int(v)
+		if maxChars > 40000 {
+			maxChars = 40000
+		}
+	}
+	viewer := spaceViewer(actor)
+	res, err := h.deps.Spaces.ReadDocumentMarkdown(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), docID, startChunk, endChunk, maxChars)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"document_id":       res.DocumentID,
+		"space_id":          res.SpaceID,
+		"space_name":        res.SpaceName,
+		"title":             res.Title,
+		"filename":          res.Filename,
+		"version_num":       res.VersionNum,
+		"total_chunks":      res.ChunkCount,
+		"chunk_count":       res.ChunkCount,
+		"page_count":        res.PageCount,
+		"start_chunk":       res.StartChunk,
+		"end_chunk":         res.EndChunk,
+		"content":           res.Content,
+		"truncated":         res.Truncated,
+		"citation_markdown": formatDocumentCitation(res.Title, res.DocumentID, res.StartChunk, nil),
+	})
+}
+
+const errSpaceReadOnlyForAgents = "space is read-only for agents; enable 'Allow agents to write' in space settings"
+
+func (h *Handler) requireAgentWritableSpace(ctx context.Context, viewer spaces.Viewer, spaceID string) (*spaces.SpaceSummary, string) {
+	sp, err := h.deps.Spaces.GetSummary(ctx, viewer, spaceID)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if !sp.AgentWritable {
+		return nil, errSpaceReadOnlyForAgents
+	}
+	if !sp.CanEdit {
+		return nil, "you do not have permission to edit this space"
+	}
+	return sp, ""
+}
+
+func (h *Handler) callSpaceCreateDocument(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	spaceID := strings.TrimSpace(strArg(args, "space_id"))
+	if spaceID == "" {
+		return toolError("space_id is required")
+	}
+	title := strings.TrimSpace(strArg(args, "title"))
+	if title == "" {
+		return toolError("title is required")
+	}
+	rawContent, hasContent := args["content"]
+	content, ok := rawContent.(string)
+	if !hasContent || !ok {
+		return toolError("content is required")
+	}
+
+	viewer := spaceViewer(actor)
+	sp, denyMsg := h.requireAgentWritableSpace(ctx, viewer, spaceID)
+	if denyMsg != "" {
+		return toolError(denyMsg)
+	}
+
+	note := strings.TrimSpace(strArg(args, "note"))
+	if note == "" {
+		note = "Created by agent"
+	}
+	var folderID *string
+	if rawFolder := strings.TrimSpace(strArg(args, "folder_id")); rawFolder != "" {
+		folderID = &rawFolder
+	}
+
+	doc, err := h.deps.Spaces.CreateMarkdownDocument(ctx, viewer, spaceID, spaces.CreateMarkdownInput{
+		FolderID: folderID,
+		Title:    title,
+		Filename: strings.TrimSpace(strArg(args, "filename")),
+		Content:  content,
+		Note:     note,
+	})
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"document_id":       doc.ID,
+		"space_id":          doc.SpaceID,
+		"space_name":        sp.Name,
+		"title":             doc.Title,
+		"filename":          doc.Filename,
+		"version_num":       doc.CurrentVersionNum,
+		"status":            doc.Status,
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.ID, 0, nil),
+	})
+}
+
+func (h *Handler) callSpaceUpdateDocument(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.Spaces == nil {
+		return toolError("spaces service is not configured")
+	}
+	spaceID := strings.TrimSpace(strArg(args, "space_id"))
+	if spaceID == "" {
+		return toolError("space_id is required")
+	}
+	docID := strings.TrimSpace(strArg(args, "document_id"))
+	if docID == "" {
+		return toolError("document_id is required")
+	}
+	rawContent, hasContent := args["content"]
+	content, ok := rawContent.(string)
+	if !hasContent || !ok {
+		return toolError("content is required")
+	}
+
+	viewer := spaceViewer(actor)
+	sp, denyMsg := h.requireAgentWritableSpace(ctx, viewer, spaceID)
+	if denyMsg != "" {
+		return toolError(denyMsg)
+	}
+
+	newTitle := strings.TrimSpace(strArg(args, "title"))
+	if newTitle != "" {
+		detail, err := h.deps.Spaces.GetDocumentDetail(ctx, viewer, spaceID, docID)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		if !detail.Document.IsMarkdown {
+			return toolError("inline content editing is only supported for Markdown documents")
+		}
+		if newTitle != detail.Document.Title {
+			if _, err := h.deps.Spaces.UpdateDocumentMeta(ctx, viewer, spaceID, docID, spaces.UpdateDocumentMetaInput{
+				Title: &newTitle,
+			}); err != nil {
+				return toolError(err.Error())
+			}
+		}
+	}
+
+	note := strings.TrimSpace(strArg(args, "note"))
+	if note == "" {
+		note = "Updated by agent"
+	}
+
+	doc, err := h.deps.Spaces.SaveMarkdownContent(ctx, viewer, spaceID, docID, spaces.SaveMarkdownInput{
+		Content:  content,
+		Note:     note,
+		Coalesce: false,
+	})
+	if err != nil {
+		return toolError(err.Error())
+	}
+	return toolJSON(map[string]any{
+		"document_id":       doc.ID,
+		"space_id":          doc.SpaceID,
+		"space_name":        sp.Name,
+		"title":             doc.Title,
+		"filename":          doc.Filename,
+		"version_num":       doc.CurrentVersionNum,
+		"status":            doc.Status,
+		"citation_markdown": formatDocumentCitation(doc.Title, doc.ID, 0, nil),
+	})
+}
+
+func formatDocumentCitation(title, docID string, chunkIndex int, pageNumber *int) string {
+	label := strings.TrimSpace(strings.NewReplacer("[", "(", "]", ")", "\r", " ", "\n", " ").Replace(title))
+	if label == "" {
+		label = "Document"
+	}
+	uri := fmt.Sprintf("guild-doc://%s?chunk=%d", docID, chunkIndex)
+	if pageNumber != nil && *pageNumber > 0 {
+		uri = fmt.Sprintf("%s&page=%d", uri, *pageNumber)
+	}
+	return fmt.Sprintf("[%s](%s)", label, uri)
+}
+
+func strSliceArg(args map[string]any, key string) ([]string, error) {
+	raw, exists := args[key]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	switch typed := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, s := range typed {
+			if t := strings.TrimSpace(s); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("must be an array of strings")
+			}
+			if t := strings.TrimSpace(s); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("must be an array of strings")
+	}
+}
+
+// BuildSpacesPromptSection builds a concise "## Spaces & Project Workspace (RAG)" prompt
+// section listing the bound Project's workspace Space (if any), accessible standalone Spaces,
+// Profile default Spaces, turn-attached @-references, and inline citation/write rules.
+func (h *Handler) BuildSpacesPromptSection(
+	ctx context.Context,
+	actor *ActorIdentity,
+	defaultSpaceIDs []string,
+	refs []SpaceRefPrompt,
+) string {
+	if h == nil || h.deps.Spaces == nil || actor == nil || actor.DisableSpaceTools {
+		return ""
+	}
+	if len(refs) == 0 && len(actor.SpaceRefs) > 0 {
+		refs = actor.SpaceRefs
+	}
+	viewer := spaceViewer(actor)
+	standaloneSpaces, err := h.deps.Spaces.ListVisible(ctx, viewer)
+	if err != nil {
+		standaloneSpaces = nil
+	}
+
+	var projSpace *spaces.SpaceSummary
+	if projSpaceID := strings.TrimSpace(actor.ProjectSpaceID); crypto.IsUUID(projSpaceID) {
+		if ps, perr := h.deps.Spaces.GetSummary(ctx, viewer, projSpaceID); perr == nil && ps != nil {
+			projSpace = ps
+		}
+	}
+
+	if projSpace == nil && len(standaloneSpaces) == 0 && len(refs) == 0 {
+		return ""
+	}
+
+	defaultSet := make(map[string]bool, len(defaultSpaceIDs))
+	for _, id := range defaultSpaceIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			defaultSet[trimmed] = true
+		}
+	}
+	visibleByID := make(map[string]spaces.SpaceSummary, len(standaloneSpaces)+1)
+	if projSpace != nil {
+		visibleByID[projSpace.ID] = *projSpace
+	}
+	var visibleDefaults []string
+	for _, sp := range standaloneSpaces {
+		visibleByID[sp.ID] = sp
+		if defaultSet[sp.ID] {
+			visibleDefaults = append(visibleDefaults, fmt.Sprintf("%s (`%s`)", sanitizePromptLine(sp.Name, 80), sp.ID))
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("## Spaces & Project Workspace (RAG)\n")
+	b.WriteString("You can browse, search, read, and (where agent-writable) author Markdown documents across Spaces and Project workspaces using `space_list`, `space_search`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
+
+	if projSpace != nil {
+		name := sanitizePromptLine(projSpace.Name, 80)
+		docWord := "documents"
+		if projSpace.DocumentCount == 1 {
+			docWord = "document"
+		}
+		writableTag := "(read-only)"
+		if projSpace.AgentWritable && projSpace.CanEdit {
+			writableTag = "(agent-writable)"
+		}
+		b.WriteString("\nCurrent Project workspace Space:\n")
+		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [project workspace] %s — automatically included in unscoped `space_search`", name, projSpace.ID, projSpace.DocumentCount, docWord, writableTag)
+		if projSpace.AgentWritable && projSpace.CanEdit {
+			b.WriteString("; you may create or update Markdown documents here with `space_create_document` / `space_update_document`")
+		}
+		b.WriteString(".\n")
+	}
+
+	if len(standaloneSpaces) > 0 {
+		b.WriteString("\nAccessible Spaces:\n")
+		const maxListed = 25
+		shown := min(len(standaloneSpaces), maxListed)
+		for _, sp := range standaloneSpaces[:shown] {
+			name := sanitizePromptLine(sp.Name, 80)
+			desc := sanitizePromptLine(sp.Description, 120)
+			var tags []string
+			if defaultSet[sp.ID] {
+				tags = append(tags, "[profile default]")
+			}
+			if !sp.AutoSearch {
+				tags = append(tags, "(on-demand; pass space_ids to search)")
+			}
+			if sp.AgentWritable && sp.CanEdit {
+				tags = append(tags, "(agent-writable)")
+			}
+			tag := ""
+			if len(tags) > 0 {
+				tag = " " + strings.Join(tags, " ")
+			}
+			docWord := "documents"
+			if sp.DocumentCount == 1 {
+				docWord = "document"
+			}
+			if desc != "" {
+				fmt.Fprintf(&b, "- **%s** (`%s`, %d %s)%s — %s\n", name, sp.ID, sp.DocumentCount, docWord, tag, desc)
+			} else {
+				fmt.Fprintf(&b, "- **%s** (`%s`, %d %s)%s\n", name, sp.ID, sp.DocumentCount, docWord, tag)
+			}
+		}
+		if len(standaloneSpaces) > maxListed {
+			fmt.Fprintf(&b, "- … and %d more (call `space_list` to view all)\n", len(standaloneSpaces)-maxListed)
+		}
+	}
+
+	if len(visibleDefaults) > 0 {
+		fmt.Fprintf(&b, "\nProfile default Spaces (prioritize searching these first unless the user asks for another scope): %s.\n", strings.Join(visibleDefaults, ", "))
+	}
+
+	if len(refs) > 0 {
+		b.WriteString("\nAttached references for this turn (prioritize these when searching or reading):\n")
+		for _, ref := range refs {
+			kind := strings.ToLower(strings.TrimSpace(ref.Kind))
+			id := strings.TrimSpace(ref.ID)
+			if id == "" {
+				continue
+			}
+			label := sanitizePromptLine(ref.Label, 120)
+			if kind == "space" {
+				if sp, ok := visibleByID[id]; ok && label == "" {
+					label = sanitizePromptLine(sp.Name, 80)
+				}
+				if label != "" {
+					fmt.Fprintf(&b, "- Space: %s (`%s`) — scope `space_search` with `space_ids: [\"%s\"]`\n", label, id, id)
+				} else {
+					fmt.Fprintf(&b, "- Space: `%s` — scope `space_search` with `space_ids: [\"%s\"]`\n", id, id)
+				}
+			} else {
+				if label != "" {
+					fmt.Fprintf(&b, "- Document: %s (`%s`) — scope `space_search` with `document_ids: [\"%s\"]` or read with `space_read_document`\n", label, id, id)
+				} else {
+					fmt.Fprintf(&b, "- Document: `%s` — scope `space_search` with `document_ids: [\"%s\"]` or read with `space_read_document`\n", id, id)
+				}
+			}
+		}
+	}
+
+	b.WriteString("\nCitation rule:\nWhen using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](guild-doc://<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).")
+	return b.String()
+}
+
+func sanitizePromptLine(s string, maxRunes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+	}
+	return s
+}

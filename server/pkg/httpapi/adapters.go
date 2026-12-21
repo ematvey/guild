@@ -22,7 +22,6 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/hub"
-	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcptools"
 	"guild.dev/server/pkg/org"
@@ -31,6 +30,7 @@ import (
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/scim"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -1043,7 +1043,7 @@ func buildSnapshotProviders(
 	projectsStore *projects.Store,
 	machinesStore *machines.Store,
 	appsSvc *apps.Service,
-	librariesSvc *libraries.Service,
+	spacesSvc *spaces.Service,
 	skillsStore *skills.Store,
 	routinesStore *routines.Store,
 	analyticsStore *analytics.Store,
@@ -1345,8 +1345,8 @@ func buildSnapshotProviders(
 			}
 			return json.Marshal(rows)
 		},
-		Libraries: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
-			if librariesSvc == nil {
+		Spaces: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if spacesSvc == nil {
 				return json.RawMessage("[]"), nil
 			}
 			isAdmin := false
@@ -1355,10 +1355,10 @@ func buildSnapshotProviders(
 					isAdmin = u.Role == "admin"
 				}
 			}
-			return librariesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
+			return spacesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
 		},
-		CanCreateLibrary: func(ctx context.Context, orgID, userID string) (bool, error) {
-			if librariesSvc == nil {
+		CanCreateSpace: func(ctx context.Context, orgID, userID string) (bool, error) {
+			if spacesSvc == nil {
 				return false, nil
 			}
 			isAdmin := false
@@ -1367,7 +1367,7 @@ func buildSnapshotProviders(
 					isAdmin = u.Role == "admin"
 				}
 			}
-			canCreate, _, err := librariesSvc.CanCreateLibrary(ctx, orgID, isAdmin)
+			canCreate, _, err := spacesSvc.CanCreateSpace(ctx, orgID, isAdmin)
 			return canCreate, err
 		},
 		Agents: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
@@ -2245,7 +2245,7 @@ func effectiveAdminAuthProviders(ctx context.Context, authStore *auth.Store, cfg
 }
 
 // gatewayEmbedderAdapter bridges gateway.Client embedding, reranking, text completion,
-// and vision-caption calls into libraries.
+// and vision-caption calls into spaces.
 type gatewayEmbedderAdapter struct {
 	client    *gateway.Client
 	authStore *auth.Store
@@ -2253,9 +2253,9 @@ type gatewayEmbedderAdapter struct {
 }
 
 var (
-	_ libraries.Embedder      = (*gatewayEmbedderAdapter)(nil)
-	_ libraries.Reranker      = (*gatewayEmbedderAdapter)(nil)
-	_ libraries.TextCompleter = (*gatewayEmbedderAdapter)(nil)
+	_ spaces.Embedder      = (*gatewayEmbedderAdapter)(nil)
+	_ spaces.Reranker      = (*gatewayEmbedderAdapter)(nil)
+	_ spaces.TextCompleter = (*gatewayEmbedderAdapter)(nil)
 )
 
 func (a *gatewayEmbedderAdapter) callerFor(ctx context.Context, orgID, userID string) gateway.CallerIdentity {
@@ -2292,7 +2292,7 @@ func (a *gatewayEmbedderAdapter) Embed(ctx context.Context, orgID, userID, model
 	return resp.Embeddings, nil
 }
 
-func (a *gatewayEmbedderAdapter) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]libraries.RerankResult, error) {
+func (a *gatewayEmbedderAdapter) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]spaces.RerankResult, error) {
 	if a == nil || a.client == nil {
 		return nil, errors.New("guild-gateway client is not configured")
 	}
@@ -2305,9 +2305,9 @@ func (a *gatewayEmbedderAdapter) Rerank(ctx context.Context, orgID, userID, mode
 	if err != nil {
 		return nil, err
 	}
-	out := make([]libraries.RerankResult, len(results))
+	out := make([]spaces.RerankResult, len(results))
 	for i, r := range results {
-		out[i] = libraries.RerankResult{
+		out[i] = spaces.RerankResult{
 			Index:          r.Index,
 			RelevanceScore: r.RelevanceScore,
 		}

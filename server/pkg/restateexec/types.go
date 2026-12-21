@@ -8,11 +8,11 @@ import (
 	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/gateway"
-	"guild.dev/server/pkg/libraries"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -44,7 +44,7 @@ func (c Config) defaults() Config {
 	return c
 }
 
-type LibraryRef = threads.LibraryRef
+type SpaceRef = threads.SpaceRef
 
 type SubmitRequest struct {
 	MessageID            string                 `json:"message_id"`
@@ -54,7 +54,7 @@ type SubmitRequest struct {
 	Text                 string                 `json:"text"`
 	Metadata             map[string]string      `json:"metadata,omitempty"`
 	AttachmentIDs        []string               `json:"attachment_ids,omitempty"`
-	LibraryRefs          []LibraryRef           `json:"library_refs,omitempty"`
+	SpaceRefs            []SpaceRef             `json:"space_refs,omitempty"`
 	Mode                 string                 `json:"mode,omitempty"`
 	ProfileID            *string                `json:"profile_id,omitempty"`
 	ProfileSlug          string                 `json:"profile_slug,omitempty"`
@@ -437,7 +437,7 @@ type Deps struct {
 	Store              Store
 	Routines           RoutineStore
 	Subagents          SubagentStore
-	Libraries          *libraries.Service
+	Spaces             *spaces.Service
 	Sandbox            SandboxManager
 	Machine            MachineBridge
 	MachineExecPolicy  *machines.ExecPolicy

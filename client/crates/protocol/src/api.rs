@@ -64,15 +64,19 @@ pub struct CreateChatRequest {
     pub project_id: Option<Uuid>,
 }
 
-/// One project (spec §1): a named folder bound to a machine.
+/// One project (spec §1): a named workspace optionally bound to a paired
+/// machine folder and/or a Space.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Project {
     pub id: Uuid,
     pub name: String,
     /// Windows path; UNC (`\\wsl.localhost\…`) for a WSL distro folder.
+    /// Empty string for cloud-only projects.
     pub folder: String,
     pub machine_id: String,
     pub machine_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<DateTime<Utc>>,
@@ -84,8 +88,10 @@ pub struct Project {
 pub struct CreateProjectRequest {
     /// Display label; defaults to the folder's basename when omitted.
     pub name: Option<String>,
-    pub folder: String,
-    pub machine_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

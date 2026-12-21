@@ -2,7 +2,7 @@
 // thread's back link), and the chat menu with its rename
 // and delete dialogs.
 import { useState } from "react";
-import { Archive, ArchiveRestore, ChevronDown, Clock, Link2, Menu, Pencil, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, BookOpen, ChevronDown, Clock, Link2, Menu, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
@@ -43,6 +43,7 @@ export function ThreadHeader({
   machineOnline,
   onOpenDevices,
   onOpenProject,
+  onOpenProjectWorkspace,
   childTree,
   isChildThread,
   showMenu,
@@ -64,6 +65,7 @@ export function ThreadHeader({
   machineOnline?: boolean;
   onOpenDevices?: () => void;
   onOpenProject?: (id: string) => void;
+  onOpenProjectWorkspace?: (id: string) => void;
   childTree: ChatTree | null;
   isChildThread: boolean;
   /** The chat menu: a user thread that still exists. */
@@ -212,6 +214,19 @@ export function ThreadHeader({
               >
                 <FadeTitle text={project.name} />
               </a>
+              {onOpenProjectWorkspace && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  title="Open project workspace"
+                  onClick={() => onOpenProjectWorkspace(project.id)}
+                >
+                  <BookOpen className="size-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Workspace</span>
+                </Button>
+              )}
               <span aria-hidden="true" className="shrink-0 text-muted-foreground">
                 /
               </span>

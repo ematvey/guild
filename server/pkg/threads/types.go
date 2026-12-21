@@ -322,8 +322,8 @@ type SubmitTurnMessage struct {
 	Content string `json:"content"`
 }
 
-// LibraryRef identifies a Library or LibraryDocument attached to a Turn via @-mention.
-type LibraryRef struct {
+// SpaceRef identifies a Space or SpaceDocument attached to a Turn via @-mention.
+type SpaceRef struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
 	Label string `json:"label,omitempty"`
@@ -337,7 +337,7 @@ type SubmitTurnRequest struct {
 	Text          string              `json:"text"`
 	Messages      []SubmitTurnMessage `json:"messages"`
 	AttachmentIDs []string            `json:"attachment_ids"`
-	LibraryRefs   []LibraryRef        `json:"library_refs,omitempty"`
+	SpaceRefs     []SpaceRef          `json:"space_refs,omitempty"`
 	ProjectID     *string             `json:"project_id"`
 	SendMode      string              `json:"send_mode"`
 	// Unattended and KagentAgent are trusted server-internal execution controls

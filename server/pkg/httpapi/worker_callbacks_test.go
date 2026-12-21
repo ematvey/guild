@@ -30,7 +30,9 @@ import (
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/testutil"
+	"guild.dev/server/pkg/threads"
 )
 
 type spyMachineReader struct {
@@ -488,5 +490,176 @@ func TestWorkerCallbacksParityPolicyAndDispatch(t *testing.T) {
 	_ = json.Unmarshal(publishRes.Body.Bytes(), &pubOut)
 	if !pubOut.IsError {
 		t.Fatalf("expected bot principal not to inherit admin role for org-scoped publish_skill, got %+v", pubOut)
+	}
+}
+
+func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := db.ApplyAllMigrations(ctx, pool, logger); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	harnessID := crypto.UUIDv7()
+	profileID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Cloud Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`, userID, orgID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO harnesses (id, org_id, slug, label, image_ref) VALUES ($1, $2, 'h', 'H', 'example.com/h:1')`, harnessID, orgID); err != nil {
+		t.Fatalf("insert harness: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profiles (id, org_id, slug, label, harness_id, model_route) VALUES ($1, $2, 'p', 'P', $3, 'default')`, profileID, orgID, harnessID); err != nil {
+		t.Fatalf("insert profile: %v", err)
+	}
+
+	projectsStore := projects.NewStore(pool)
+	cloudProj, err := projectsStore.Create(ctx, orgID, userID, "Cloud Launch", "", "")
+	if err != nil {
+		t.Fatalf("Create cloud project: %v", err)
+	}
+	if cloudProj.SpaceID == nil || *cloudProj.SpaceID == "" {
+		t.Fatalf("expected cloud project space_id")
+	}
+	projSpaceID := *cloudProj.SpaceID
+
+	threadsStore := threads.NewStore(pool, nil)
+	chatRow, err := threadsStore.CreateChat(ctx, orgID, userID, nil, &cloudProj.ID)
+	if err != nil {
+		t.Fatalf("CreateChat for cloud project: %v", err)
+	}
+	if chatRow.MachineID != nil && *chatRow.MachineID != "" {
+		t.Fatalf("expected nil/empty chat machine_id for cloud project, got %v", *chatRow.MachineID)
+	}
+
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, s3.NewMemoryStore(), spaces.NewConverter("", nil))
+	viewer := spaces.Viewer{OrgID: orgID, UserID: userID, Email: "alice@example.com", Role: "admin"}
+
+	// Create an on-demand standalone Space (auto_search=false) and tag it via space_refs.
+	onDemandSpace, err := spaceSvc.CreateSpace(ctx, viewer, "Archive Notes", "On-demand notes", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	falseVal := false
+	if _, err := spaceSvc.UpdateSpace(ctx, viewer, onDemandSpace.ID, spaces.UpdateSpaceInput{AutoSearch: &falseVal}); err != nil {
+		t.Fatalf("UpdateSpace auto_search=false: %v", err)
+	}
+	taggedDoc, err := spaceSvc.CreateMarkdownDocument(ctx, viewer, onDemandSpace.ID, spaces.CreateMarkdownInput{
+		Title:   "Tagged Spec",
+		Content: "# Tagged Spec\n\nOrbital telemetry cadence is 250ms.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument tagged: %v", err)
+	}
+	projDoc, err := spaceSvc.CreateMarkdownDocument(ctx, viewer, projSpaceID, spaces.CreateMarkdownInput{
+		Title:   "Project Plan",
+		Content: "# Project Plan\n\nOrbital telemetry rollout starts Monday.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument project: %v", err)
+	}
+
+	// Admit & set running via restateexec.PGStore to verify cloud project produces NO machine_binding.
+	pgStore := restateexec.NewPGStore(pool)
+	pgStore.Threads = threadsStore
+	pgStore.Runtime = runtime.NewStore(pool)
+	turnID := crypto.UUIDv7()
+	submitReq := restateexec.SubmitRequest{
+		MessageID: turnID,
+		OrgID:     orgID,
+		UserID:    userID,
+		ChatID:    chatRow.ID,
+		Text:      "Check orbital telemetry plan",
+		ProjectID: &cloudProj.ID,
+		SpaceRefs: []restateexec.SpaceRef{{Kind: "space", ID: onDemandSpace.ID, Label: "Archive Notes"}},
+	}
+	if _, _, err := pgStore.AdmitAndStart(ctx, submitReq, "inv_cloud_1"); err != nil {
+		t.Fatalf("AdmitAndStart cloud project turn: %v", err)
+	}
+	var hasMachineBinding bool
+	if err := pool.QueryRow(ctx, `SELECT payload ? 'machine_binding' FROM turn_commands WHERE id = $1::uuid`, turnID).Scan(&hasMachineBinding); err != nil {
+		t.Fatalf("check machine_binding: %v", err)
+	}
+	if hasMachineBinding {
+		t.Fatal("cloud-only project MUST NOT produce a machine_binding on turn_commands")
+	}
+
+	users := auth.NewStore(pool)
+	profiles := runtime.NewStore(pool)
+	skillsSvc := skills.NewService(skills.NewStore(pool), s3.NewMemoryStore())
+	machineReader := &spyMachineReader{}
+	machineTools := machines.NewMCPHandler(machines.MCPConfig{Pool: pool})
+	guildTools := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	notifier := push.NewNotifier(push.NewStore(pool), nil, nil)
+
+	mux := http.NewServeMux()
+	const key = "cloud-secret"
+	registerWorkerCallbacks(mux, key, nil, pool, users, profiles, machineTools, guildTools, notifier, logger, skillsSvc, projectsStore, machineReader, nil, time.Second, nil, nil)
+
+	postJSON := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Guild-Internal-Key", key)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. PromptSections includes the Project workspace Space + tagged Space and never calls machineReader.
+	rec := postJSON(restateexec.PromptSectionsPath, submitReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PromptSectionsPath: %d %s", rec.Code, rec.Body.String())
+	}
+	var sections agentloop.PromptSections
+	if err := json.Unmarshal(rec.Body.Bytes(), &sections); err != nil {
+		t.Fatalf("decode sections: %v", err)
+	}
+	if machineReader.calls.Load() != 0 {
+		t.Fatalf("expected 0 machineReader calls for cloud project, got %d", machineReader.calls.Load())
+	}
+	for _, want := range []string{projSpaceID, "Cloud Launch", "[project workspace]", "(agent-writable)", onDemandSpace.ID, "Archive Notes"} {
+		if !strings.Contains(sections.SpacesCatalog, want) {
+			t.Fatalf("SpacesCatalog missing %q:\n%s", want, sections.SpacesCatalog)
+		}
+	}
+
+	// 2. MachineToolsPath returns empty slice cleanly for a cloud-only project.
+	rec = postJSON(restateexec.MachineToolsPath, submitReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("MachineToolsPath: %d %s", rec.Code, rec.Body.String())
+	}
+	var mTools []agentloop.ToolDef
+	_ = json.Unmarshal(rec.Body.Bytes(), &mTools)
+	if len(mTools) != 0 {
+		t.Fatalf("expected 0 machine tools for cloud-only project, got %+v", mTools)
+	}
+
+	// 3. GuildToolPath space_search (unscoped) automatically finds BOTH the Project workspace doc and the @-tagged Space doc.
+	rec = postJSON(restateexec.GuildToolPath, restateexec.GuildToolRequest{
+		Turn: submitReq,
+		Call: agentloop.ToolCall{
+			Name:      "space_search",
+			Arguments: `{"query":"orbital telemetry"}`,
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GuildToolPath space_search: %d %s", rec.Code, rec.Body.String())
+	}
+	var searchRes agentloop.ToolResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchRes); err != nil {
+		t.Fatalf("decode space_search result: %v", err)
+	}
+	if searchRes.IsError {
+		t.Fatalf("space_search returned error: %s", searchRes.Content)
+	}
+	if !strings.Contains(searchRes.Content, projDoc.ID) || !strings.Contains(searchRes.Content, taggedDoc.ID) {
+		t.Fatalf("expected both project doc (%s) and tagged doc (%s) in search results, got: %s", projDoc.ID, taggedDoc.ID, searchRes.Content)
 	}
 }

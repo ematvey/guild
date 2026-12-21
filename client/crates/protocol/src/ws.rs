@@ -335,17 +335,17 @@ pub enum WsServerMsg {
     AppList {
         apps: Vec<serde_json::Value>,
     },
-    /// The Libraries visible to the member, newest change first. Daemons
+    /// The Spaces visible to the member, newest change first. Daemons
     /// tag-peek and ignore it.
-    LibraryList {
-        libraries: Vec<serde_json::Value>,
+    SpaceList {
+        spaces: Vec<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         can_create: Option<bool>,
     },
-    /// An incremental Library mutation notice pushed to members who can access
-    /// the affected Library. Daemons tag-peek and ignore it.
-    LibraryEvent {
-        library_id: String,
+    /// An incremental Space mutation notice pushed to members who can access
+    /// the affected Space. Daemons tag-peek and ignore it.
+    SpaceEvent {
+        space_id: String,
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document_id: Option<String>,

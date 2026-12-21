@@ -20,7 +20,7 @@ type Caller struct {
 // CallerLookup resolves the authenticated caller from a request context.
 type CallerLookup func(ctx context.Context) (Caller, bool)
 
-// Handler exposes /api/v1/access/* routes for sharing Apps and Agents.
+// Handler exposes /api/v1/access/* routes for sharing Apps, Agents, and Spaces.
 type Handler struct {
 	store       *Store
 	requireUser func(http.Handler) http.Handler
@@ -117,8 +117,8 @@ func (h *Handler) handlePutAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !canManage {
-		if kind == KindLibrary {
-			writeError(w, errForbidden("only the owner or an organization admin can change library sharing"))
+		if kind == KindSpace {
+			writeError(w, errForbidden("only the owner or an organization admin can change space sharing"))
 		} else {
 			writeError(w, errForbidden("you do not have permission to edit access"))
 		}
