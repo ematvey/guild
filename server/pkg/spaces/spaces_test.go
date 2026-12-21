@@ -3492,9 +3492,60 @@ func TestSpaces_SaveMarkdownExpectedVersionNumConflict(t *testing.T) {
 		docV2.Title, docV2.Filename, "text/markdown; charset=utf-8",
 		4, crypto.SHA256Hex([]byte("test")), "unused-orig", "unused-md", alice.ID,
 		&v1,
+		nil,
 	)
 	if !errors.Is(err, spaces.ErrConflict) {
 		t.Fatalf("expected store.CoalesceLatestMarkdownVersion to return ErrConflict on stale ExpectedVersionNum, got %v", err)
+	}
+
+	// 3b. Stale expected_updated_at checked inside FOR UPDATE in CoalesceLatestMarkdownVersion (same version_num & versionID).
+	v2 := docV2.CurrentVersionNum
+	origUpdatedAt := docV2.UpdatedAt
+	coalesced, _, _, err := store.CoalesceLatestMarkdownVersion(
+		ctx, orgID, sp.ID, docV2.ID, *docV2.CurrentVersionID,
+		docV2.Title, docV2.Filename, "text/markdown; charset=utf-8",
+		4, crypto.SHA256Hex([]byte("tab1")), "unused-orig-1", "unused-md-1", alice.ID,
+		&v2,
+		&origUpdatedAt,
+	)
+	if err != nil {
+		t.Fatalf("first coalescing write with matching expected_updated_at failed: %v", err)
+	}
+	if coalesced.UpdatedAt == origUpdatedAt {
+		t.Fatalf("expected coalesced updated_at to advance past %s, got %s", origUpdatedAt, coalesced.UpdatedAt)
+	}
+	_, _, _, err = store.CoalesceLatestMarkdownVersion(
+		ctx, orgID, sp.ID, docV2.ID, *docV2.CurrentVersionID,
+		docV2.Title, docV2.Filename, "text/markdown; charset=utf-8",
+		4, crypto.SHA256Hex([]byte("tab2")), "unused-orig-2", "unused-md-2", alice.ID,
+		&v2,
+		&origUpdatedAt,
+	)
+	if !errors.Is(err, spaces.ErrConflict) {
+		t.Fatalf("expected second coalescing write with stale expected_updated_at to return ErrConflict, got %v", err)
+	}
+
+	// 3c. RestoreVersion enforces org storage quota before copying objects.
+	usedBefore, err := store.OrgStorageUsageBytes(ctx, orgID)
+	if err != nil {
+		t.Fatalf("OrgStorageUsageBytes: %v", err)
+	}
+	adminViewer := aliceViewer
+	adminViewer.Role = "admin"
+	tightQuota := usedBefore
+	if _, err := svc.UpdateOrgSettings(ctx, adminViewer, spaces.UpdateOrgSettingsInput{
+		StorageQuotaBytes: &tightQuota,
+	}); err != nil {
+		t.Fatalf("UpdateOrgSettings tight quota: %v", err)
+	}
+	if _, err := svc.RestoreVersion(ctx, aliceViewer, sp.ID, docV1.ID, *docV1.CurrentVersionID); err == nil {
+		t.Fatalf("expected RestoreVersion to fail when org storage quota is reached")
+	}
+	unlimitedQuota := int64(0)
+	if _, err := svc.UpdateOrgSettings(ctx, adminViewer, spaces.UpdateOrgSettingsInput{
+		StorageQuotaBytes: &unlimitedQuota,
+	}); err != nil {
+		t.Fatalf("UpdateOrgSettings reset quota: %v", err)
 	}
 
 	// 4. HTTP PUT /api/v1/spaces/{id}/documents/{docId}/content parses expected_version_num and returns 409 on stale version.

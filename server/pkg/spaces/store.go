@@ -1187,7 +1187,8 @@ type CreateDocumentVersionInput struct {
 	Note               string
 	UserID             string
 	InitialStatus      DocumentStatus
-	ExpectedVersionNum *int // Optional optimistic concurrency guard checked under FOR UPDATE.
+	ExpectedVersionNum *int    // Optional optimistic concurrency guard checked under FOR UPDATE.
+	ExpectedUpdatedAt  *string // Optional optimistic concurrency timestamp checked under FOR UPDATE.
 }
 
 // NextDocumentVersionNum returns the next version number for docID (or 1 if creating a new document).
@@ -1230,20 +1231,29 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 
 		if docID != "" {
 			var curVer int
+			var curUpdatedAt string
 			err := tx.QueryRow(ctx,
-				`SELECT current_version_num FROM space_documents
+				`SELECT current_version_num,
+				        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+				 FROM space_documents
 				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 				 FOR UPDATE`,
 				in.OrgID, in.SpaceID, docID,
-			).Scan(&curVer)
+			).Scan(&curVer, &curUpdatedAt)
 			if err == nil {
 				if in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0 && curVer != *in.ExpectedVersionNum {
 					return errConflict("conflict", "document was modified by another session; reload to review latest changes")
 				}
+				if in.ExpectedUpdatedAt != nil {
+					if expected := strings.TrimSpace(*in.ExpectedUpdatedAt); expected != "" && curUpdatedAt != expected {
+						return errConflict("conflict", "document was modified by another session; reload to review latest changes")
+					}
+				}
 				creating = false
 				nextVersion = curVer + 1
 			} else if errors.Is(err, pgx.ErrNoRows) {
-				if in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0 {
+				if (in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0) ||
+					(in.ExpectedUpdatedAt != nil && strings.TrimSpace(*in.ExpectedUpdatedAt) != "") {
 					return errNotFound("no such document")
 				}
 			} else {
@@ -1355,6 +1365,7 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 	sizeBytes int64,
 	sha256, originalS3Key, markdownS3Key, updatedBy string,
 	expectedVersionNum *int,
+	expectedUpdatedAt *string,
 ) (*SpaceDocument, *SpaceDocumentVersion, []string, error) {
 	var doc SpaceDocument
 	var ver SpaceDocumentVersion
@@ -1363,12 +1374,16 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var curVersionID *string
 		var curVersionNum int
+		var curUpdatedAt string
 		err := tx.QueryRow(ctx,
-			`SELECT current_version_id::text, current_version_num FROM space_documents
+			`SELECT current_version_id::text,
+			        current_version_num,
+			        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+			 FROM space_documents
 			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 			 FOR UPDATE`,
 			orgID, spaceID, docID,
-		).Scan(&curVersionID, &curVersionNum)
+		).Scan(&curVersionID, &curVersionNum, &curUpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such document")
 		}
@@ -1377,6 +1392,11 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 		}
 		if expectedVersionNum != nil && *expectedVersionNum > 0 && curVersionNum != *expectedVersionNum {
 			return errConflict("conflict", "document was modified by another session; reload to review latest changes")
+		}
+		if expectedUpdatedAt != nil {
+			if expected := strings.TrimSpace(*expectedUpdatedAt); expected != "" && curUpdatedAt != expected {
+				return errConflict("conflict", "document was modified by another session; reload to review latest changes")
+			}
 		}
 		if curVersionID == nil || *curVersionID != versionID {
 			return ErrStaleVersion
@@ -1436,7 +1456,7 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 			     status = 'embedding',
 			     status_message = '',
 			     updated_by = NULLIF($9, '')::uuid,
-			     updated_at = now()
+			     updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 millisecond')
 			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid
 			 RETURNING `+docSelectColumns,
 			orgID, spaceID, docID, title, filename, contentType, sizeBytes, sha256, updatedBy,

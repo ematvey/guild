@@ -455,6 +455,7 @@ export function DocumentViewer({
 
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const detailFetchSeqRef = useRef(0);
 
   const clearAutosaveTimer = useCallback(() => {
     if (autosaveTimerRef.current !== null) {
@@ -526,8 +527,10 @@ export function DocumentViewer({
 
   const fetchDetail = useCallback(
     async (opts?: { forceHydrate?: boolean }) => {
+      const seq = ++detailFetchSeqRef.current;
       try {
         const res = await getSpaceDocument(spaceId, docId);
+        if (seq !== detailFetchSeqRef.current) return;
         setDetail(res);
         setError(null);
 
@@ -559,9 +562,12 @@ export function DocumentViewer({
           publishedContentRef.current = res.markdown_content;
         }
       } catch (err: unknown) {
+        if (seq !== detailFetchSeqRef.current) return;
         setError(err instanceof Error ? err.message : "Could not load document.");
       } finally {
-        setLoading(false);
+        if (seq === detailFetchSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [spaceId, docId, hydrateEditorBuffer],
@@ -588,6 +594,7 @@ export function DocumentViewer({
     setSaveState("idle");
     void fetchDetail({ forceHydrate: true });
     return () => {
+      detailFetchSeqRef.current += 1;
       flushPendingDraft();
       clearAutosaveTimer();
     };

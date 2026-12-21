@@ -887,6 +887,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 					existing.Title, existing.Filename, "text/markdown; charset=utf-8",
 					int64(len(data)), crypto.SHA256Hex(data), origKey, origKey, viewer.UserID,
 					in.ExpectedVersionNum,
+					in.ExpectedUpdatedAt,
 				)
 				if err == nil {
 					s.purgeS3Keys(oldKeys)
@@ -922,6 +923,7 @@ func (s *Service) SaveMarkdownContent(ctx context.Context, viewer Viewer, spaceI
 		UserID:             viewer.UserID,
 		InitialStatus:      StatusEmbedding,
 		ExpectedVersionNum: in.ExpectedVersionNum,
+		ExpectedUpdatedAt:  in.ExpectedUpdatedAt,
 	})
 	if err != nil {
 		s.purgeS3Keys([]string{origKey})
@@ -1076,6 +1078,9 @@ func (s *Service) RestoreVersion(ctx context.Context, viewer Viewer, spaceID, do
 			return nil, errNotFound("original version object missing in storage")
 		}
 		return nil, errInternal("object store read failed: " + err.Error())
+	}
+	if err := s.checkStorageQuota(ctx, viewer.OrgID, int64(len(origBytes))); err != nil {
+		return nil, err
 	}
 
 	newVersionID := crypto.UUIDv7()
