@@ -23,7 +23,7 @@ function BackToAppButton({ onBackToApp, onClose }: { onBackToApp: () => void; on
   return (
     <div
       {...titleBarDragDeep}
-      className={`flex shrink-0 items-center gap-1 pl-1.5 pr-1.5 pb-1 ${OVERLAY_TITLE_BAR ? "pt-[44px]" : "pt-2"}`}
+      className={`flex shrink-0 items-center gap-1 pl-1.5 pr-1.5 pb-1 ${OVERLAY_TITLE_BAR ? "pt-11" : "pt-2"}`}
     >
       <Button
         variant="ghost"

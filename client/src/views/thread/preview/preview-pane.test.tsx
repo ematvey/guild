@@ -90,7 +90,7 @@ describe("PreviewPane", () => {
     // The row stops short of the caption box, which the window draws over it.
     // This reads the class the header carries, not the emitted CSS: the rule
     // itself is exercised by every page header that uses the same constant.
-    expect(row.className).toContain("pr-[138px]!");
+    expect(row.className).toContain("pr-[calc(138px*var(--ui-scale))]!");
   });
 
   it("clears the macOS window buttons in a narrow-window preview", async () => {
