@@ -286,11 +286,8 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const prevInitialPageRef = useRef<number | null | undefined>(initialPage);
   const lastReportedPageRef = useRef<number | null>(null);
   const suppressHighlightScrollRef = useRef<boolean>(false);
-  const syncedUrlPageRef = useRef<number>(initialPage && initialPage >= 1 ? initialPage : 1);
-  const currentPageRef = useRef<number>(currentPage);
-  currentPageRef.current = currentPage;
+  const userScrolledRef = useRef<boolean>(false);
   const programmaticScrollUntilRef = useRef<number>(0);
-  const reconcileScrollTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
 
@@ -418,6 +415,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     (targetPage: number, behavior: ScrollBehavior = "smooth") => {
       if (numPages === 0) return;
       const clamped = Math.max(1, Math.min(numPages, targetPage));
+      userScrolledRef.current = false;
       programmaticScrollUntilRef.current = Date.now() + 400;
       pinnedPageRef.current = clamped;
       refreshActivePages(numPages);
@@ -446,7 +444,6 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     if (numPages === 0) return;
     if (initialPage && initialPage >= 1) {
       const clamped = Math.min(initialPage, numPages);
-      syncedUrlPageRef.current = clamped;
       if (lastReportedPageRef.current === clamped) {
         lastReportedPageRef.current = null;
         return;
@@ -455,7 +452,6 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(clamped, "auto");
     } else if (prevInitialPage && prevInitialPage >= 1) {
-      syncedUrlPageRef.current = 1;
       lastReportedPageRef.current = null;
       suppressHighlightScrollRef.current = false;
       lastScrolledHighlightKeyRef.current = "";
@@ -535,13 +531,16 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     setRenderedSeqByPage((prev) => ({ ...prev, [pageNumber]: (prev[pageNumber] ?? 0) + 1 }));
   }, []);
 
-  // Track which page is currently in view while scrolling (without mutating URL history).
+  // Track which page is currently in view while the user scrolls.
   const handleScroll = useCallback(() => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
       const viewport = viewportRef.current;
       if (!viewport || numPages === 0) return;
+      if (!userScrolledRef.current && Date.now() < programmaticScrollUntilRef.current) {
+        return;
+      }
 
       const anchorY = viewport.scrollTop + viewport.clientHeight * 0.3;
       let bestPage = currentPage;
@@ -569,31 +568,9 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
           setPageInput(String(bestPage));
         }
         refreshActivePages(numPages);
-        const remainingGuardMs = programmaticScrollUntilRef.current - Date.now();
-        if (remainingGuardMs <= 0) {
-          if (reconcileScrollTimerRef.current !== null) {
-            window.clearTimeout(reconcileScrollTimerRef.current);
-            reconcileScrollTimerRef.current = null;
-          }
-          suppressHighlightScrollRef.current = true;
-          lastReportedPageRef.current = bestPage;
-          syncedUrlPageRef.current = bestPage;
-          onPageChange?.(bestPage, { replace: true });
-        } else {
-          if (reconcileScrollTimerRef.current !== null) {
-            window.clearTimeout(reconcileScrollTimerRef.current);
-          }
-          reconcileScrollTimerRef.current = window.setTimeout(() => {
-            reconcileScrollTimerRef.current = null;
-            const settledPage = currentPageRef.current;
-            if (settledPage !== syncedUrlPageRef.current) {
-              suppressHighlightScrollRef.current = true;
-              lastReportedPageRef.current = settledPage;
-              syncedUrlPageRef.current = settledPage;
-              onPageChange?.(settledPage, { replace: true });
-            }
-          }, remainingGuardMs + 20);
-        }
+        suppressHighlightScrollRef.current = true;
+        lastReportedPageRef.current = bestPage;
+        onPageChange?.(bestPage, { replace: true });
       }
     });
   }, [currentPage, numPages, onPageChange, refreshActivePages]);
@@ -602,9 +579,6 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     return () => {
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
-      }
-      if (reconcileScrollTimerRef.current !== null) {
-        window.clearTimeout(reconcileScrollTimerRef.current);
       }
     };
   }, []);
@@ -623,6 +597,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
       if (suppressHighlightScrollRef.current) return;
       const target = firstHighlightRef.current;
       if (!target) return;
+      userScrolledRef.current = false;
       programmaticScrollUntilRef.current = Date.now() + 400;
       lastScrolledHighlightKeyRef.current = key;
       target.scrollIntoView?.({ block: "center", behavior: "smooth" });
@@ -635,14 +610,9 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     const clamped = Math.max(1, Math.min(numPages, next));
     const changed = clamped !== currentPage;
     suppressHighlightScrollRef.current = false;
-    if (reconcileScrollTimerRef.current !== null) {
-      window.clearTimeout(reconcileScrollTimerRef.current);
-      reconcileScrollTimerRef.current = null;
-    }
     scrollToPage(clamped, "smooth");
     if (changed) {
       lastReportedPageRef.current = clamped;
-      syncedUrlPageRef.current = clamped;
       onPageChange?.(clamped);
     }
   };
@@ -795,6 +765,15 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
       <div
         ref={viewportRef}
         data-scrollable
+        onWheel={() => {
+          userScrolledRef.current = true;
+        }}
+        onTouchMove={() => {
+          userScrolledRef.current = true;
+        }}
+        onPointerDown={() => {
+          userScrolledRef.current = true;
+        }}
         onScroll={handleScroll}
         className="relative flex min-h-0 flex-1 flex-col overflow-auto p-3 sm:p-6"
       >
