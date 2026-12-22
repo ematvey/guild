@@ -29,7 +29,7 @@ export interface PdfViewerProps {
   highlights?: ChunkBBox[];
   filename?: string;
   className?: string;
-  onPageChange?: (page: number) => void;
+  onPageChange?: (page: number, opts?: { replace?: boolean }) => void;
 }
 
 interface PageSize {
@@ -270,6 +270,8 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const firstHighlightRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledHighlightKeyRef = useRef<string>("");
   const prevInitialPageRef = useRef<number | null | undefined>(initialPage);
+  const lastReportedPageRef = useRef<number | null>(null);
+  const programmaticScrollUntilRef = useRef<number>(0);
   const scrollRafRef = useRef<number | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
 
@@ -397,6 +399,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     (targetPage: number, behavior: ScrollBehavior = "smooth") => {
       if (numPages === 0) return;
       const clamped = Math.max(1, Math.min(numPages, targetPage));
+      programmaticScrollUntilRef.current = Date.now() + 400;
       pinnedPageRef.current = clamped;
       refreshActivePages(numPages);
       setCurrentPage(clamped);
@@ -424,9 +427,14 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     if (numPages === 0) return;
     if (initialPage && initialPage >= 1) {
       const clamped = Math.min(initialPage, numPages);
+      if (lastReportedPageRef.current === clamped) {
+        lastReportedPageRef.current = null;
+        return;
+      }
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(clamped, "auto");
     } else if (prevInitialPage && prevInitialPage >= 1) {
+      lastReportedPageRef.current = null;
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(1, "auto");
     }
@@ -538,9 +546,13 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
           setPageInput(String(bestPage));
         }
         refreshActivePages(numPages);
+        if (Date.now() >= programmaticScrollUntilRef.current) {
+          lastReportedPageRef.current = bestPage;
+          onPageChange?.(bestPage, { replace: true });
+        }
       }
     });
-  }, [currentPage, numPages, refreshActivePages]);
+  }, [currentPage, numPages, onPageChange, refreshActivePages]);
 
   useEffect(() => {
     return () => {
@@ -550,22 +562,25 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     };
   }, []);
 
+  const targetRenderedSeq = highlightTargetPage ? (renderedSeqByPage[highlightTargetPage] ?? 0) : 0;
+
   // Smoothly scroll the first active citation highlight into view after its page paints.
   useEffect(() => {
-    if (!highlightTargetPage) return;
-    const seq = renderedSeqByPage[highlightTargetPage] ?? 0;
-    if (seq === 0) return;
+    if (!highlightTargetPage || targetRenderedSeq === 0) return;
     const targetHighlights = highlightsByPage.get(highlightTargetPage);
     if (!targetHighlights || targetHighlights.length === 0) return;
     const first = targetHighlights[0];
     const key = `${highlightTargetPage}:${targetHighlights.length}:${first.l}:${first.t}:${first.r}:${first.b}`;
     if (lastScrolledHighlightKeyRef.current === key) return;
-    lastScrolledHighlightKeyRef.current = key;
     const frame = requestAnimationFrame(() => {
-      firstHighlightRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      const target = firstHighlightRef.current;
+      if (!target) return;
+      programmaticScrollUntilRef.current = Date.now() + 400;
+      lastScrolledHighlightKeyRef.current = key;
+      target.scrollIntoView?.({ block: "center", behavior: "smooth" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [highlightTargetPage, highlightsByPage, renderedSeqByPage]);
+  }, [highlightTargetPage, highlightsByPage, targetRenderedSeq]);
 
   const jumpToPage = (next: number) => {
     if (numPages === 0) return;
@@ -573,6 +588,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     const changed = clamped !== currentPage;
     scrollToPage(clamped, "smooth");
     if (changed) {
+      lastReportedPageRef.current = clamped;
       onPageChange?.(clamped);
     }
   };

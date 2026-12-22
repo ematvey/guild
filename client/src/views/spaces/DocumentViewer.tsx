@@ -2304,18 +2304,26 @@ export function DocumentViewer({
               initialPage={activePdfPage}
               highlights={activeHighlightChunk?.bboxes}
               filename={activeMeta?.filename ?? doc.filename}
-              onPageChange={(nextPage) =>
-                onNavigate({
-                  spaceId,
-                  docId,
-                  folderId: null,
-                  versionId: versionId ?? null,
-                  mode,
-                  chunk: null,
-                  page: nextPage,
-                  panel: panel ?? null,
-                })
-              }
+              onPageChange={(nextPage, opts) => {
+                const keepChunk =
+                  Boolean(opts?.replace) &&
+                  activeHighlightChunk !== null &&
+                  (activeHighlightChunk.bboxes?.some((b) => b.page === nextPage) ||
+                    activeHighlightChunk.page_number === nextPage);
+                onNavigate(
+                  {
+                    spaceId,
+                    docId,
+                    folderId: null,
+                    versionId: versionId ?? null,
+                    mode,
+                    chunk: keepChunk ? (chunk ?? null) : null,
+                    page: nextPage,
+                    panel: panel ?? null,
+                  },
+                  opts,
+                );
+              }}
             />
           )}
         </div>

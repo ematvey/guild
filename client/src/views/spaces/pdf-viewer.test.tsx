@@ -179,4 +179,44 @@ describe("PdfViewer", () => {
     });
     expect(onPageChange).toHaveBeenCalledTimes(2);
   });
+
+  it("synchronizes scroll-driven page changes via replace without scroll feedback loops", async () => {
+    const onPageChange = vi.fn();
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const { container, rerender } = render(<PdfViewer data={bytes} initialPage={1} onPageChange={onPageChange} />);
+
+    const pageInput = screen.getByLabelText<HTMLInputElement>("Page number");
+    await waitFor(() => {
+      expect(pageInput.disabled).toBe(false);
+    });
+
+    const viewport = container.querySelector<HTMLElement>("[data-scrollable]") as HTMLElement;
+    const scrollToSpy = vi.fn();
+    viewport.scrollTo = scrollToSpy;
+    Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
+
+    const pageSlots = container.querySelectorAll<HTMLElement>("[data-pdf-page]");
+    pageSlots.forEach((slot, idx) => {
+      Object.defineProperty(slot, "offsetTop", { configurable: true, value: idx * 900 });
+      Object.defineProperty(slot, "offsetHeight", { configurable: true, value: 850 });
+    });
+
+    // Simulate user scrolling to page 3 (anchorY = 1900 + 180 = 2080, inside page 3 [1800..2650]).
+    // Advance clock past the initial programmatic scroll guard window.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    Object.defineProperty(viewport, "scrollTop", { configurable: true, value: 1900 });
+    fireEvent.scroll(viewport);
+
+    await waitFor(() => {
+      expect(onPageChange).toHaveBeenCalledWith(3, { replace: true });
+    });
+    expect(pageInput.value).toBe("3");
+
+    // Parent echoes ?page=3 back via initialPage — must NOT trigger programmatic scrollTo.
+    scrollToSpy.mockClear();
+    rerender(<PdfViewer data={bytes} initialPage={3} onPageChange={onPageChange} />);
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    nowSpy.mockRestore();
+  });
 });
