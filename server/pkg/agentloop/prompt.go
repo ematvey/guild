@@ -100,16 +100,67 @@ func ContextModelMessage(source, digest, content string) ModelMessage {
 	}
 }
 
-// HasContextMessage reports whether messages already contain the wrapped
-// context block with the same source and digest.
-func HasContextMessage(messages []ModelMessage, source, digest string) bool {
-	prefix := fmt.Sprintf("<guild_context source=%q digest=%q>", source, digest)
+// contextMessageHeader parses the source and digest from a wrapped dynamic
+// context message. It returns ok=false for any other message.
+func contextMessageHeader(message ModelMessage) (source, digest string, ok bool) {
+	if message.Role != "user" {
+		return "", "", false
+	}
+	line := message.Text
+	if newline := strings.IndexByte(line, '\n'); newline >= 0 {
+		line = line[:newline]
+	}
+	rest, ok := strings.CutPrefix(line, "<guild_context source=\"")
+	if !ok {
+		return "", "", false
+	}
+	source, rest, ok = strings.Cut(rest, "\"")
+	if !ok {
+		return "", "", false
+	}
+	rest, ok = strings.CutPrefix(rest, " digest=\"")
+	if !ok {
+		return "", "", false
+	}
+	digest, rest, ok = strings.Cut(rest, "\"")
+	if !ok || !strings.HasPrefix(rest, ">") {
+		return "", "", false
+	}
+	return source, digest, true
+}
+
+// IsContextMessage reports whether a message is an injected Guild context block.
+func IsContextMessage(message ModelMessage) bool {
+	_, _, ok := contextMessageHeader(message)
+	return ok
+}
+
+// LatestContextDigest returns the digest of the most recent injected context
+// block for source. It returns false when history has no block for source.
+func LatestContextDigest(messages []ModelMessage, source string) (string, bool) {
+	var latest string
+	found := false
 	for _, message := range messages {
-		if message.Role == "user" && strings.HasPrefix(message.Text, prefix) {
-			return true
+		gotSource, digest, ok := contextMessageHeader(message)
+		if ok && gotSource == source {
+			latest = digest
+			found = true
 		}
 	}
-	return false
+	return latest, found
+}
+
+// HasContextSource reports whether history has any injected block for source.
+func HasContextSource(messages []ModelMessage, source string) bool {
+	_, found := LatestContextDigest(messages, source)
+	return found
+}
+
+// HasContextMessage reports whether the most recent context block for source
+// has the given digest. A revert to an earlier digest is not suppressed.
+func HasContextMessage(messages []ModelMessage, source, digest string) bool {
+	latest, found := LatestContextDigest(messages, source)
+	return found && latest == digest
 }
 
 // ToolGuidance builds static instructions for the visible tool families.
@@ -127,9 +178,6 @@ func ToolGuidance(tools []ToolDef) string {
 	}
 	if has["search_tools"] || has["call_tool"] {
 		blocks = append(blocks, "## Deferred tools\nUse `search_tools` to find a tool schema, then `call_tool` with the exact tool name and arguments. MCP tools are classified as read, write, or admin. Write and admin tools can require approval. If a call returns an error, read the message and change the arguments or use another tool.")
-	}
-	if has["read_tool_output"] {
-		blocks = append(blocks, "## Large tool output\nWhen a tool result is truncated, the notice names an artifact_id. Use `read_tool_output` with `offset` and `limit` to read the omitted lines.")
 	}
 	if has["spawn_subagent"] {
 		blocks = append(blocks, "## Subagents\nUse `spawn_subagent` for independent work. Prefer an async child when the next step does not need its result. Use a sync child only when the next action needs the result.")
@@ -174,19 +222,18 @@ func RepeatedToolCallStreak(messages []ModelMessage) (ToolCall, int) {
 	bestCount := 0
 	for _, candidate := range messages[idx].ToolCalls {
 		count := 0
+	scan:
 		for i := idx; i >= 0; i-- {
-			switch messages[i].Role {
-			case "tool":
+			if messages[i].Role == "tool" {
 				continue
-			case "assistant":
-				if !containsEquivalentToolCall(messages[i].ToolCalls, candidate) {
-					i = -1
-					continue
-				}
-				count++
-			default:
-				i = -1
 			}
+			if IsContextMessage(messages[i]) {
+				continue
+			}
+			if messages[i].Role != "assistant" || !containsEquivalentToolCall(messages[i].ToolCalls, candidate) {
+				break scan
+			}
+			count++
 		}
 		if count > bestCount {
 			best, bestCount = candidate, count

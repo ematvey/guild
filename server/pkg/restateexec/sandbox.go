@@ -119,6 +119,22 @@ func (m *SubstrateSandboxManager) Delete(ctx context.Context, ref SandboxRef) er
 	return m.Manager.DeleteActor(ctx, m.Template.Atespace, ref.ActorName)
 }
 
+func (m *SubstrateSandboxManager) WriteWorkspaceFile(ctx context.Context, ref SandboxRef, relativePath, content, idempotencyKey string) error {
+	if ref.ActorName == "" {
+		return errors.New("sandbox actor is unavailable")
+	}
+	client, err := m.Manager.DialSandbox(ctx, m.Template.Atespace, ref.ActorName)
+	if err != nil {
+		return err
+	}
+	_, err = client.WriteFile(ctx, &sandboxpb.WriteFileRequest{
+		Path:           relativePath,
+		Content:        content,
+		IdempotencyKey: idempotencyKey,
+	})
+	return err
+}
+
 func (m *SubstrateSandboxManager) Execute(ctx context.Context, in SubmitRequest, ref SandboxRef, call agentloop.ToolCall, key string) (agentloop.ToolResult, error) {
 	client, err := m.Manager.DialSandbox(ctx, m.Template.Atespace, ref.ActorName)
 	if err != nil {

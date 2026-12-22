@@ -105,25 +105,3 @@ func TestRestateToolRequiresApprovalPreservesAlwaysAsk(t *testing.T) {
 		}
 	}
 }
-
-type fixtureToolOutputs struct{}
-
-func (fixtureToolOutputs) ReadToolOutput(_ context.Context, _, _, id string) (string, error) {
-	if id != "artifact-1" {
-		return "", context.Canceled
-	}
-	return strings.Repeat("line\n", 3), nil
-}
-
-func TestReadToolOutputPaginatesAndFormatsErrors(t *testing.T) {
-	h := mcptools.NewHandler(mcptools.Deps{ToolOutputs: fixtureToolOutputs{}})
-	actor := &mcptools.ActorIdentity{OrgID: "org", UserID: "user", ChatID: "chat"}
-	ok := h.ExecuteRestateTool(context.Background(), actor, agentloop.ToolCall{Name: "read_tool_output", Arguments: `{"artifact_id":"artifact-1","offset":2,"limit":1}`})
-	if ok.IsError || !strings.Contains(ok.Content, "2: line") || !strings.Contains(ok.Content, "Showing lines 2-2 of 3") {
-		t.Fatalf("read_tool_output result: %+v", ok)
-	}
-	missing := h.ExecuteRestateTool(context.Background(), actor, agentloop.ToolCall{Name: "read_tool_output", Arguments: `{"artifact_id":"missing"}`})
-	if !missing.IsError || !strings.HasPrefix(missing.Content, "Error:") {
-		t.Fatalf("missing artifact error: %+v", missing)
-	}
-}

@@ -1236,25 +1236,6 @@ func (s *PGStore) DeliverChild(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *PGStore) SpillToolOutput(ctx context.Context, in SubmitRequest, call agentloop.ToolCall, id, content string) (agentloop.AttachmentRef, error) {
-	if s.Objects == nil {
-		return agentloop.AttachmentRef{}, nil
-	}
-	const filename = "tool-output.txt"
-	const contentType = "text/plain; charset=utf-8"
-	key := threads.ToolArtifactObjectKey(in.OrgID, id, filename)
-	if err := s.Objects.Put(ctx, key, []byte(content), contentType); err != nil {
-		return agentloop.AttachmentRef{}, err
-	}
-	_, err := s.Pool.Exec(ctx, `INSERT INTO tool_artifacts(id,org_id,chat_id,filename,content_type,size_bytes,object_key,tool_name,call_id)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING`,
-		id, in.OrgID, in.ChatID, filename, contentType, len(content), key, call.Name, call.ID)
-	if err != nil {
-		return agentloop.AttachmentRef{}, err
-	}
-	return agentloop.AttachmentRef{ID: id, Filename: filename, ContentType: contentType, SizeBytes: int64(len(content))}, nil
-}
-
 func (s *PGStore) ResolveAttachments(ctx context.Context, chat string, ids []string) ([]agentloop.AttachmentRef, error) {
 	if len(ids) == 0 {
 		return nil, nil

@@ -612,10 +612,33 @@ func buildTurnSystemPrompt(settings TurnSettings, hasSandbox bool, tools []agent
 	return agentloop.AssembleSystemPrompt(basePrompt, sections)
 }
 
+var contextSources = []string{"skills", "spaces", "project_instructions", "deferred_tools", "routine"}
+
+func clearingContextBlocks(messages []agentloop.ModelMessage, activeSources map[string]bool) []contextBlock {
+	var blocks []contextBlock
+	for _, source := range contextSources {
+		if activeSources[source] || !agentloop.HasContextSource(messages, source) {
+			continue
+		}
+		content := fmt.Sprintf("No %s context is available for this turn.", source)
+		if agentloop.HasContextMessage(messages, source, agentloop.ContextDigest(content)) {
+			continue
+		}
+		blocks = append(blocks, contextBlock{source: source, content: content})
+	}
+	return blocks
+}
+
 func (w *TurnWorkflow) ensureContextMessages(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int) error {
+	blocks := dynamicContextBlocks(in, settings, catalog, result.StartedAt)
+	activeSources := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		activeSources[block.source] = true
+	}
+	blocks = append(blocks, clearingContextBlocks(result.Messages, activeSources)...)
 	var messages []agentloop.ModelMessage
 	var events []Event
-	for _, block := range dynamicContextBlocks(in, settings, catalog, result.StartedAt) {
+	for _, block := range blocks {
 		digest := agentloop.ContextDigest(block.content)
 		if agentloop.HasContextMessage(result.Messages, block.source, digest) {
 			continue

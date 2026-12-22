@@ -28,7 +28,6 @@ import (
 	"guild.dev/server/pkg/projects"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
-	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/scim"
 	"guild.dev/server/pkg/skills"
 	"guild.dev/server/pkg/spaces"
@@ -479,30 +478,6 @@ func resolveActorSessionScope(
 		return nil, fmt.Errorf("resolve actor chat scope: %w", err)
 	}
 	return &scope, nil
-}
-
-// threadHistoryAdapter implements mcptools.HistoryReader on top of threads.Store.
-type toolOutputAdapter struct {
-	store   *threads.Store
-	objects s3.Store
-}
-
-func (a *toolOutputAdapter) ReadToolOutput(ctx context.Context, orgID, chatID, artifactID string) (string, error) {
-	if a == nil || a.store == nil || a.objects == nil {
-		return "", errors.New("tool output storage is unavailable")
-	}
-	row, err := a.store.GetToolArtifact(ctx, orgID, artifactID)
-	if err != nil {
-		return "", err
-	}
-	if row.ChatID != chatID {
-		return "", errors.New("tool output does not belong to this Thread")
-	}
-	data, err := a.objects.Get(ctx, row.ObjectKey)
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }
 
 type threadHistoryAdapter struct {

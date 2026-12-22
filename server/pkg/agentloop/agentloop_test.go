@@ -765,15 +765,15 @@ func TestUsageJSONSnakeCaseAndBoundedArtifactNotice(t *testing.T) {
 	}
 
 	large := strings.Repeat("x", 70*1024)
-	bounded := BoundToolResultWithArtifact(large, "artifact-uuid-123")
+	bounded := BoundToolResultWithFile(large, ".guild/tool-outputs/artifact-uuid-123.txt")
 	if len(bounded) > maxToolResultHistoryBytes {
-		t.Fatalf("bounded artifact output exceeded 64 KiB: %d", len(bounded))
+		t.Fatalf("bounded file output exceeded 64 KiB: %d", len(bounded))
 	}
-	if !strings.Contains(bounded, "artifact-uuid-123") {
-		t.Fatalf("bounded output missing artifact reference: %s", bounded[len(bounded)-120:])
+	if !strings.Contains(bounded, ".guild/tool-outputs/artifact-uuid-123.txt") {
+		t.Fatalf("bounded output missing workspace file path: %s", bounded[len(bounded)-200:])
 	}
 	if again := BoundToolResultForHistory(bounded); again != bounded {
-		t.Fatal("BoundToolResultForHistory must be idempotent on BoundToolResultWithArtifact output")
+		t.Fatal("BoundToolResultForHistory must be idempotent on BoundToolResultWithFile output")
 	}
 }
 
@@ -1071,18 +1071,75 @@ func TestContextMessageHydrationAndDedupe(t *testing.T) {
 	}
 }
 
+func TestContextMessageUsesLatestDigest(t *testing.T) {
+	messages := []ModelMessage{
+		ContextModelMessage("skills", "digest-a", "catalog A"),
+		ContextModelMessage("skills", "digest-b", "catalog B"),
+	}
+	if HasContextMessage(messages, "skills", "digest-a") {
+		t.Fatal("older digest must not suppress an A to B update")
+	}
+	if !HasContextMessage(messages, "skills", "digest-b") {
+		t.Fatal("latest digest must match")
+	}
+	messages = append(messages, ContextModelMessage("skills", "digest-a", "catalog A"))
+	if !HasContextMessage(messages, "skills", "digest-a") {
+		t.Fatal("reverting B back to A must append a new block")
+	}
+	if HasContextMessage(messages, "skills", "digest-b") {
+		t.Fatal("superseded digest must not match")
+	}
+}
+
+func TestRepeatedToolCallStreakSkipsContextBlocks(t *testing.T) {
+	call := ToolCall{ID: "c", Name: "read", Arguments: `{"path":"same.txt"}`}
+	step := func(i int) []ModelMessage {
+		return []ModelMessage{
+			{Role: "assistant", ToolCalls: []ToolCall{call}},
+			{Role: "tool", ToolCallID: "c", Name: "read", Text: "ok"},
+			ContextModelMessage("repeat_tool_reminder", fmt.Sprintf("r%d", i), "reminder"),
+		}
+	}
+	var messages []ModelMessage
+	messages = append(messages, ModelMessage{Role: "user", Text: "real request"})
+	for i := 0; i < 8; i++ {
+		messages = append(messages, step(i)...)
+	}
+	if _, count := RepeatedToolCallStreak(messages); count != 8 {
+		t.Fatalf("context reminders broke streak: got %d want 8", count)
+	}
+	messages = append(messages, ModelMessage{Role: "user", Text: "new real request"})
+	// A real user turn after the next assistant call stops the streak.
+	messages = append(messages, step(8)...)
+	if _, count := RepeatedToolCallStreak(messages); count != 1 {
+		t.Fatalf("real user turn must break streak: got %d want 1", count)
+	}
+}
+
+func TestCompactionCutRejectsContextBlock(t *testing.T) {
+	messages := []ModelMessage{
+		{Role: "user", Text: "old request"},
+		{Role: "assistant", Text: "ok"},
+		ContextModelMessage("skills", "digest", "catalog"),
+		{Role: "assistant", Text: "answer"},
+	}
+	if isSafeCompactionCut(messages, 2) {
+		t.Fatal("context block must not be a compaction cut")
+	}
+}
+
 func TestBoundToolResultKeepsHeadAndTail(t *testing.T) {
 	head := "HEAD-MARKER " + strings.Repeat("a", 60*1024)
 	tail := strings.Repeat("z", 10*1024) + " TAIL-MARKER"
-	bounded := BoundToolResultWithArtifact(head+tail, "artifact-1")
+	bounded := BoundToolResultWithFile(head+tail, ".guild/tool-outputs/artifact-1.txt")
 	if len(bounded) > maxToolResultHistoryBytes {
 		t.Fatalf("bounded output exceeded limit: %d", len(bounded))
 	}
 	if !strings.Contains(bounded, "HEAD-MARKER") || !strings.Contains(bounded, "TAIL-MARKER") {
 		t.Fatalf("head or tail missing: %q", bounded[len(bounded)-160:])
 	}
-	if !strings.Contains(bounded, "read_tool_output") || !strings.Contains(bounded, "artifact-1") {
-		t.Fatalf("artifact recovery notice missing")
+	if !strings.Contains(bounded, "exec") || !strings.Contains(bounded, ".guild/tool-outputs/artifact-1.txt") {
+		t.Fatalf("workspace file recovery notice missing")
 	}
 	if again := BoundToolResultForHistory(bounded); again != bounded {
 		t.Fatal("bounding must be idempotent")
@@ -1101,6 +1158,13 @@ func TestPruneLargeToolResults(t *testing.T) {
 	}
 	if pruned[0].Text != "ask" || pruned[2].Text != "done" || pruned[1].ToolCallID != "c1" {
 		t.Fatal("prune changed non-tool fields")
+	}
+	path := ".guild/tool-outputs/artifact-1.txt"
+	bounded := BoundToolResultWithFile("HEAD "+strings.Repeat("x", 70*1024)+" TAIL", path)
+	msgs[1].Text = bounded
+	pruned = PruneLargeToolResults(msgs, 1024)
+	if len(pruned[1].Text) > 1024 || !strings.Contains(pruned[1].Text, path) || !strings.Contains(pruned[1].Text, "pruned") {
+		t.Fatalf("prune dropped workspace file path or exceeded limit: len=%d text=%q", len(pruned[1].Text), pruned[1].Text[len(pruned[1].Text)-200:])
 	}
 }
 
@@ -1127,8 +1191,8 @@ func TestRepeatedToolCallStreakCanonicalArguments(t *testing.T) {
 }
 
 func TestToolGuidanceForVisibleFamilies(t *testing.T) {
-	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "project_read"}, {Name: "read_tool_output"}})
-	for _, want := range []string{"## Sandbox tools", "## Project tools", "read_tool_output"} {
+	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "project_read"}})
+	for _, want := range []string{"## Sandbox tools", "## Project tools"} {
 		if !strings.Contains(guidance, want) {
 			t.Fatalf("guidance missing %q: %s", want, guidance)
 		}

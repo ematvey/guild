@@ -1259,19 +1259,38 @@ func TestSandboxProfileEgress(t *testing.T) {
 	require.True(t, mock.spec.IncludeMITMTrustBundle)
 }
 
-type artifactRecordingStore struct {
-	Store
-	spilledContent string
-	spilledID      string
+type offloadSandboxManager struct {
+	ensured     bool
+	actorName   string
+	path        string
+	content     string
+	idempotency string
 }
 
-func (s *artifactRecordingStore) SpillToolOutput(_ context.Context, _ SubmitRequest, _ agentloop.ToolCall, id, content string) (agentloop.AttachmentRef, error) {
-	s.spilledID = id
-	s.spilledContent = content
-	return agentloop.AttachmentRef{ID: id, Filename: "tool-output.txt", ContentType: "text/plain; charset=utf-8", SizeBytes: int64(len(content))}, nil
+func (s *offloadSandboxManager) Ensure(_ context.Context, _ TurnInput, _ SandboxRef) (SandboxRef, error) {
+	s.ensured = true
+	s.actorName = "sandbox-actor"
+	return SandboxRef{ActorName: s.actorName, ActorUID: "uid-1"}, nil
 }
 
-func TestBoundOutputSpillsLargeMCPResult(t *testing.T) {
+func (s *offloadSandboxManager) Execute(context.Context, SubmitRequest, SandboxRef, agentloop.ToolCall, string) (agentloop.ToolResult, error) {
+	return agentloop.ToolResult{}, nil
+}
+
+func (s *offloadSandboxManager) Suspend(context.Context, SandboxRef) error { return nil }
+func (s *offloadSandboxManager) Delete(context.Context, SandboxRef) error  { return nil }
+
+func (s *offloadSandboxManager) WriteWorkspaceFile(_ context.Context, ref SandboxRef, relativePath, content, idempotencyKey string) error {
+	if ref.ActorName == "" {
+		return fmt.Errorf("missing sandbox actor")
+	}
+	s.path = relativePath
+	s.content = content
+	s.idempotency = idempotencyKey
+	return nil
+}
+
+func TestBoundOutputOffloadsLargeMCPResultToSandboxFile(t *testing.T) {
 	large := strings.Repeat("m", 64*1024+2048)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc struct {
@@ -1300,19 +1319,21 @@ func TestBoundOutputSpillsLargeMCPResult(t *testing.T) {
 	}, agentloop.CallerAuth{InternalKey: "key", RunID: "run"}, agentloop.ToolExecutionOptions{})
 	require.NoError(t, err)
 
-	rec := &artifactRecordingStore{}
-	wf := &TurnWorkflow{deps: Deps{Store: rec}}
-	bounded, err := wf.boundOutput(t.Context(), TurnInput{SubmitRequest: SubmitRequest{MessageID: "turn-1", ChatID: "chat-1"}}, 1,
-		agentloop.ToolCall{ID: "call-1", Name: "docs__dump"}, raw, nil)
+	sandbox := &offloadSandboxManager{}
+	wf := &TurnWorkflow{deps: Deps{Sandbox: sandbox}}
+	exec, err := wf.boundOutput(t.Context(), TurnInput{SubmitRequest: SubmitRequest{MessageID: "turn-1", ChatID: "chat-1"}}, 1,
+		agentloop.ToolCall{ID: "call-1", Name: "docs__dump"}, SandboxRef{}, raw, nil)
 	require.NoError(t, err)
-	require.Equal(t, large, rec.spilledContent)
-	require.NotEmpty(t, rec.spilledID)
-	require.Len(t, bounded.Attachments, 1)
-	require.Equal(t, "artifact", bounded.Attachments[0].Modality)
-	require.Equal(t, rec.spilledID, bounded.Attachments[0].ID)
-	require.LessOrEqual(t, len(bounded.Content), 64*1024)
-	require.Contains(t, bounded.Content, "tool output truncated")
-	require.Contains(t, bounded.Content, rec.spilledID)
+	require.True(t, sandbox.ensured)
+	require.Equal(t, "sandbox-actor", exec.Sandbox.ActorName)
+	require.Equal(t, large, sandbox.content)
+	require.NotEmpty(t, sandbox.idempotency)
+	require.Equal(t, ".guild/tool-outputs/"+sandbox.idempotency+".txt", sandbox.path)
+	require.Empty(t, exec.Result.Attachments)
+	require.LessOrEqual(t, len(exec.Result.Content), 64*1024)
+	require.Contains(t, exec.Result.Content, "tool output truncated")
+	require.Contains(t, exec.Result.Content, sandbox.path)
+	require.Contains(t, exec.Result.Content, "exec")
 }
 
 func TestNormalizeQuestionsAlwaysEmitsChoicesAndMultiple(t *testing.T) {
@@ -1718,6 +1739,11 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "start\nchunk\n", string(contents))
+	require.NoError(t, manager.WriteWorkspaceFile(ctx, ref, ".guild/tool-outputs/out.txt", "full output", "idem-offload-1"))
+	require.NoError(t, manager.WriteWorkspaceFile(ctx, ref, ".guild/tool-outputs/out.txt", "full output", "idem-offload-1"))
+	offloaded, err := os.ReadFile(filepath.Join(dataDir, "workspace", ".guild", "tool-outputs", "out.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "full output", string(offloaded))
 
 	// Distinct key appends normally.
 	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
@@ -2071,6 +2097,21 @@ func TestApplyHistoryGuidanceRespectsPolicy(t *testing.T) {
 	var noneMode agentloop.PromptSections
 	applyHistoryGuidance(&noneMode, agentloop.ToolPolicy{Mode: "none"})
 	require.Empty(t, noneMode.HistoryGuidance)
+}
+
+func TestClearingContextBlocksOnEmptySource(t *testing.T) {
+	messages := []agentloop.ModelMessage{
+		agentloop.ContextModelMessage("project_instructions", "digest-old", "Old AGENTS.md"),
+	}
+	blocks := clearingContextBlocks(messages, map[string]bool{})
+	require.Len(t, blocks, 1)
+	require.Equal(t, "project_instructions", blocks[0].source)
+	require.Contains(t, blocks[0].content, "No project_instructions context is available")
+	// After the clearing block is in history, the same empty state is a no-op.
+	messages = append(messages, agentloop.ContextModelMessage(blocks[0].source, agentloop.ContextDigest(blocks[0].content), blocks[0].content))
+	require.Empty(t, clearingContextBlocks(messages, map[string]bool{}))
+	// A later non-empty value is allowed to return.
+	require.Empty(t, clearingContextBlocks(messages, map[string]bool{"project_instructions": true}))
 }
 
 func TestBuildTurnSystemPromptDefaultPersonaAndTrailingStyle(t *testing.T) {

@@ -481,18 +481,21 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		}
 	}
 	ref := result.Sandbox
-	out, err := restate.Run(ctx, func(rc restate.RunContext) (agentloop.ToolResult, error) {
+	exec, err := restate.Run(ctx, func(rc restate.RunContext) (toolExecution, error) {
+		finish := func(r agentloop.ToolResult, err error) (toolExecution, error) {
+			return w.boundOutput(rc, in, step, call, ref, r, terminal(err))
+		}
 		switch {
 		case isSandboxTool(call.Name):
 			if w.deps.Sandbox == nil {
-				return toolError("sandbox is unavailable"), nil
+				return finish(toolError("sandbox is unavailable"), nil)
 			}
 			r, err := w.deps.Sandbox.Execute(rc, in.SubmitRequest, ref, call, fmt.Sprintf("%s:%d:%s", in.MessageID, step, call.ID))
-			return w.boundOutput(rc, in, step, call, r, terminal(err))
+			return finish(r, err)
 		case prepareErr == nil && w.deps.MCP != nil:
 			auth, err := w.deps.auth(rc, in.SubmitRequest, settings)
 			if err != nil {
-				return agentloop.ToolResult{}, err
+				return toolExecution{}, err
 			}
 			opts := agentloop.ToolExecutionOptions{
 				Approved:    required,
@@ -504,15 +507,30 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 				}
 			}
 			r, err := w.deps.MCP.Execute(rc, prepared, auth, opts)
-			return w.boundOutput(rc, in, step, call, r, terminal(err))
+			return finish(r, err)
 		case w.deps.GuildTools != nil:
 			r, err := w.deps.GuildTools.Execute(rc, in.SubmitRequest, call)
-			return w.boundOutput(rc, in, step, call, r, terminal(err))
+			return finish(r, err)
 		default:
-			return toolError("tool is unavailable"), nil
+			return finish(toolError("tool is unavailable"), nil)
 		}
 	}, restate.WithName("execute-tool-"+call.Name), restate.WithMaxRetryAttempts(1))
-	return out, nil, err
+	if err != nil {
+		return empty, nil, err
+	}
+	if exec.Sandbox.ActorName != "" && exec.Sandbox.ActorName != result.Sandbox.ActorName {
+		previous := result.Sandbox
+		saved, err := restate.Object[SandboxRef](ctx, chatService, in.ChatID, "RecordSandboxActivity").Request(exec.Sandbox)
+		if err != nil {
+			return empty, nil, err
+		}
+		result.Sandbox = saved
+		if previous.ActorName != "" {
+			_ = restate.RunVoid(ctx, func(rc restate.RunContext) error { return w.deps.Sandbox.Delete(rc, previous) },
+				restate.WithName("delete-replaced-sandbox-actor"), restate.WithMaxRetryAttempts(1))
+		}
+	}
+	return exec.Result, nil, nil
 }
 
 func (w *TurnWorkflow) controlChild(ctx restate.WorkflowContext, in TurnInput, step int, call agentloop.ToolCall) (agentloop.ToolResult, error) {
@@ -816,26 +834,42 @@ func (w *TurnWorkflow) ask(ctx restate.WorkflowContext, in TurnInput, step int, 
 	return agentloop.ToolResult{Content: string(raw)}, err
 }
 
-func (w *TurnWorkflow) boundOutput(ctx context.Context, in TurnInput, step int, call agentloop.ToolCall, out agentloop.ToolResult, err error) (agentloop.ToolResult, error) {
+type toolExecution struct {
+	Result  agentloop.ToolResult
+	Sandbox SandboxRef
+}
+
+const (
+	maxToolOutputHistoryBytes = 64 << 10
+	toolOutputWorkspaceDir    = ".guild/tool-outputs"
+)
+
+func toolOutputWorkspacePath(in TurnInput, step int, call agentloop.ToolCall) (path, id string) {
+	id = eventID(in.MessageID, step, call.ID, "output")
+	return toolOutputWorkspaceDir + "/" + id + ".txt", id
+}
+
+func (w *TurnWorkflow) boundOutput(ctx context.Context, in TurnInput, step int, call agentloop.ToolCall, sandbox SandboxRef, out agentloop.ToolResult, err error) (toolExecution, error) {
 	if err != nil {
-		return out, err
+		return toolExecution{Result: out, Sandbox: sandbox}, err
 	}
-	var artifactID string
-	if len(out.Content) > 64<<10 {
-		if store, ok := w.deps.Store.(ToolArtifactStore); ok {
-			ref, err := store.SpillToolOutput(ctx, in.SubmitRequest, call, eventID(in.MessageID, step, call.ID, "artifact"), out.Content)
-			if err != nil {
-				return out, err
+	var workspacePath string
+	if len(out.Content) > maxToolOutputHistoryBytes && w.deps.Sandbox != nil {
+		if writer, ok := w.deps.Sandbox.(SandboxWorkspaceWriter); ok {
+			if sandbox.ActorName == "" {
+				ensured, ensureErr := w.deps.Sandbox.Ensure(ctx, in, sandbox)
+				if ensureErr != nil {
+					return toolExecution{}, ensureErr
+				}
+				sandbox = ensured
 			}
-			if ref.ID != "" {
-				// Tool artifacts are referenced in the text. Attachment parts are hydrated
-				// separately and refer only to rows in attachments.
-				ref.Modality = "artifact"
-				artifactID = ref.ID
-				out.Attachments = append(out.Attachments, ref)
+			path, id := toolOutputWorkspacePath(in, step, call)
+			if writeErr := writer.WriteWorkspaceFile(ctx, sandbox, path, out.Content, id); writeErr != nil {
+				return toolExecution{}, writeErr
 			}
+			workspacePath = path
 		}
 	}
-	out.Content = agentloop.BoundToolResultWithArtifact(out.Content, artifactID)
-	return out, nil
+	out.Content = agentloop.BoundToolResultWithFile(out.Content, workspacePath)
+	return toolExecution{Result: out, Sandbox: sandbox}, nil
 }

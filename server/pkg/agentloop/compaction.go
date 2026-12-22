@@ -55,32 +55,34 @@ func truncateRunes(s string, maxRunes int) string {
 // within maxToolResultHistoryBytes on a valid UTF-8 boundary with a clear
 // omission notice.
 func BoundToolResultForHistory(content string) string {
-	return BoundToolResultWithArtifact(content, "")
+	return BoundToolResultWithFile(content, "")
 }
 
-// BoundToolResultWithArtifact bounds tool output to maxToolResultHistoryBytes
-// on a valid UTF-8 boundary and optionally references the spilled artifact ID
-// inside the truncation notice so the bounded result fits cleanly within the
-// limit.
-func BoundToolResultWithArtifact(content, artifactID string) string {
-	return boundToolResultHeadTail(content, maxToolResultHistoryBytes, artifactID)
+// BoundToolResultWithFile bounds tool output to maxToolResultHistoryBytes on a
+// valid UTF-8 boundary. When workspacePath is set, the truncation notice points
+// the model at the full output file in the sandbox workspace so it can inspect
+// the omitted bytes with exec and standard shell tools.
+func BoundToolResultWithFile(content, workspacePath string) string {
+	return boundToolResultHeadTail(content, maxToolResultHistoryBytes, workspacePath)
 }
 
-func boundToolResultHeadTail(content string, maxBytes int, artifactID string) string {
+func toolOutputTruncationNotice(omitted, total int, workspacePath string) string {
+	if workspacePath != "" {
+		return fmt.Sprintf("\n...[tool output truncated: omitted %d bytes of %d total bytes; full output saved to %s; inspect it with exec (for example grep, sed, head, tail)]\n", omitted, total, workspacePath)
+	}
+	return fmt.Sprintf("\n...[tool output truncated: omitted %d bytes of %d total bytes]\n", omitted, total)
+}
+
+func boundToolResultHeadTail(content string, maxBytes int, workspacePath string) string {
 	if len(content) <= maxBytes {
 		return content
 	}
-	noticeFmt := fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes]", len(content))
-	if artifactID != "" {
-		noticeFmt = fmt.Sprintf("\n...[tool output truncated: omitted %%d bytes of %d total bytes; full output stored as artifact %s; read it with read_tool_output(artifact_id=%q, offset=1, limit=400)]\n", len(content), artifactID, artifactID)
-	} else {
-		noticeFmt += "\n"
-	}
-	reserve := len(fmt.Sprintf(noticeFmt, len(content)))
+	notice := toolOutputTruncationNotice(len(content), len(content), workspacePath)
+	reserve := len(notice)
 	keepBytes := maxBytes - reserve
 	if keepBytes < 2 {
 		prefix, _ := truncateUTF8Bytes(content, max(0, maxBytes-reserve))
-		return prefix + fmt.Sprintf(noticeFmt, len(content)-len(prefix))
+		return prefix + toolOutputTruncationNotice(len(content)-len(prefix), len(content), workspacePath)
 	}
 	headBudget := keepBytes * 2 / 3
 	tailBudget := keepBytes - headBudget
@@ -95,12 +97,29 @@ func boundToolResultHeadTail(content string, maxBytes int, artifactID string) st
 		tail = ""
 	}
 	omitted := len(content) - len(head) - len(tail)
-	return head + fmt.Sprintf(noticeFmt, omitted) + tail
+	return head + toolOutputTruncationNotice(omitted, len(content), workspacePath) + tail
+}
+
+// extractToolOutputNotice returns the truncation notice embedded in a bounded
+// tool result, including its leading newline. It returns an empty string when
+// the result has no notice.
+func extractToolOutputNotice(text string) string {
+	const prefix = "\n...[tool output truncated:"
+	start := strings.Index(text, prefix)
+	if start < 0 {
+		return ""
+	}
+	rest := text[start+1:]
+	if end := strings.IndexByte(rest, '\n'); end >= 0 {
+		rest = rest[:end]
+	}
+	return "\n" + rest
 }
 
 // PruneLargeToolResults replaces oversized tool results with a head and tail
 // preview before compaction summarizes the history. It keeps original message
-// order and never changes non-tool messages.
+// order and never changes non-tool messages. A truncation notice that points at
+// a full output workspace file survives pruning.
 func PruneLargeToolResults(msgs []ModelMessage, maxBytes int) []ModelMessage {
 	if maxBytes <= 0 {
 		maxBytes = maxPrunedToolResultBytes
@@ -111,21 +130,26 @@ func PruneLargeToolResults(msgs []ModelMessage, maxBytes int) []ModelMessage {
 		if out[i].Role != "tool" || len(out[i].Text) <= maxBytes {
 			continue
 		}
-		headBudget := min(prunedToolResultHead, maxBytes*3/4)
-		tailBudget := min(prunedToolResultTail, maxBytes-headBudget)
-		notice := fmt.Sprintf("\n...[pruned %d middle bytes before compaction]\n", len(out[i].Text)-headBudget-tailBudget)
-		head, _ := truncateUTF8Bytes(out[i].Text, maxBytes-len(notice)-tailBudget)
-		tail := out[i].Text
+		original := out[i].Text
+		preservedNotice := extractToolOutputNotice(original)
+		if len(preservedNotice) >= maxBytes/2 {
+			preservedNotice = ""
+		}
+		headBudget := min(prunedToolResultHead, maxBytes/2)
+		tailBudget := min(prunedToolResultTail, maxBytes/4)
+		notice := fmt.Sprintf("\n...[pruned %d middle bytes before compaction]\n", len(original)-headBudget-tailBudget)
+		head, _ := truncateUTF8Bytes(original, maxBytes-len(notice)-len(preservedNotice)-tailBudget)
+		tail := original
 		if tailBudget > 0 {
-			tail = out[i].Text[len(out[i].Text)-tailBudget:]
+			tail = original[len(original)-tailBudget:]
 			for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
 				tail = tail[1:]
 			}
 		} else {
 			tail = ""
 		}
-		omitted := len(out[i].Text) - len(head) - len(tail)
-		out[i].Text = head + fmt.Sprintf("\n...[pruned %d middle bytes before compaction]\n", omitted) + tail
+		omitted := len(original) - len(head) - len(tail)
+		out[i].Text = head + fmt.Sprintf("\n...[pruned %d middle bytes before compaction]\n", omitted) + preservedNotice + tail
 	}
 	return out
 }
@@ -219,7 +243,7 @@ func isSafeCompactionCut(msgs []ModelMessage, cutIdx int) bool {
 	if cutIdx <= 0 || cutIdx >= len(msgs) {
 		return false
 	}
-	if msgs[cutIdx].Role != "user" {
+	if msgs[cutIdx].Role != "user" || IsContextMessage(msgs[cutIdx]) {
 		return false
 	}
 	if len(msgs[cutIdx-1].ToolCalls) > 0 || msgs[cutIdx-1].Role == "tool" && !toolGroupComplete(msgs[:cutIdx]) {

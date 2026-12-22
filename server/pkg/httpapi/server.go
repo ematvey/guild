@@ -721,7 +721,6 @@ func NewApp(
 		Skills:       skillsSvc,
 		Spaces:       spacesSvc,
 		AppApprovals: &appApprovalAdapter{pool: pool},
-		ToolOutputs:  &toolOutputAdapter{store: threadsStore, objects: objects},
 	})
 
 	// 17. Routines (Member-owned CRUD and durable execution).

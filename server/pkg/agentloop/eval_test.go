@@ -101,7 +101,8 @@ func evalContextCacheMetrics(historyFor []func(int) []ModelMessage, sections []P
 
 func evalToolOutputMetrics() (current, legacy map[string]any) {
 	content := "HEAD-MARKER " + strings.Repeat("a", 60*1024) + strings.Repeat("z", 10*1024) + " TAIL-MARKER"
-	currentBounded := BoundToolResultWithArtifact(content, "artifact-1")
+	workspacePath := ".guild/tool-outputs/artifact-1.txt"
+	currentBounded := BoundToolResultWithFile(content, workspacePath)
 	// Legacy behavior: keep only the head, with the same 64 KiB budget.
 	legacyBounded := content
 	if len(content) > maxToolResultHistoryBytes {
@@ -114,13 +115,13 @@ func evalToolOutputMetrics() (current, legacy map[string]any) {
 	return map[string]any{
 		"message_bytes":        len(currentBounded),
 		"tail_marker_present":  strings.Contains(currentBounded, "TAIL-MARKER"),
-		"artifact_reference":   strings.Contains(currentBounded, "artifact-1"),
-		"recovery_instruction": strings.Contains(currentBounded, "read_tool_output"),
+		"workspace_file_path":  strings.Contains(currentBounded, workspacePath),
+		"recovery_instruction": strings.Contains(currentBounded, "exec"),
 	}, map[string]any{
 		"message_bytes":        len(legacyBounded),
 		"tail_marker_present":  strings.Contains(legacyBounded, "TAIL-MARKER"),
-		"artifact_reference":   strings.Contains(legacyBounded, "artifact-1"),
-		"recovery_instruction": strings.Contains(legacyBounded, "read_tool_output"),
+		"workspace_file_path":  strings.Contains(legacyBounded, workspacePath),
+		"recovery_instruction": strings.Contains(legacyBounded, "exec"),
 	}
 }
 

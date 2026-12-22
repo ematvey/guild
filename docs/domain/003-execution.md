@@ -46,13 +46,14 @@ exposes Run state and events through HTTP and SSE.
   proactively before a model step when reported usage or the current
   message estimate reaches 80% of the context limit. It also retries after
   compaction on model context overflow. Compaction first prunes oversized
-  tool results to a head and tail, then writes an eight-section structured
+  tool results to a head and tail while keeping any workspace output path,
+  then writes an eight-section structured
   checkpoint and keeps about 16% of the window as a verbatim tail. Successful
   compaction records a durable anchor in `thread_events` and updates the
   active model context.
 
 `ChatSession` keeps active model context in Restate K/V, including attachment
-and artifact references to S3. PostgreSQL holds committed messages and tool
+references to S3. PostgreSQL holds committed messages and tool
 events. A cold session hydrates model context from the transcript and its
 compaction anchor. Idle Thread state evicts after 24 hours by default,
 guarded by the session activity sequence. Workflow completion, idempotency,
@@ -139,8 +140,9 @@ platform-hygiene guidance. The Member’s installed Skill catalog and matching
 Skill instructions, the visible Space catalog, the bound Project’s `AGENTS.md`,
 deferred tool groups, and routine execution facts are appended as durable
 `context_message` events when their content changes. Each context message is a
-user-role block with a source and digest. This keeps the system prompt stable
-and lets a cold session reproduce the same model history. When a Thread is
+user-role block with a source and digest. A source that becomes empty appends a
+clearing block so an earlier block does not stay active. This keeps the system
+prompt stable and lets a cold session reproduce the same model history. When a Thread is
 bound to a Project, its Turns automatically include the Project's owned Space
 (`projects.space_id`, `kind = 'project'`) in Space search and tools
 (`spaces_list`, `spaces_search`, `space_list_documents`,
@@ -156,8 +158,10 @@ artifacts live in S3-compatible storage under Thread authorization. The worker
 copies Thread attachments into the sandbox workspace with `stage_attachment`
 and exports generated workspace files as downloadable
 Thread attachments with `upload_file`. Oversized tool results keep a head and
-a tail and spill the full output to a stored artifact. The model reads a line
-window with `read_tool_output`. Tool results and errors use short text made for
+a tail and save the full output to `.guild/tool-outputs/<id>.txt` in the
+persistent sandbox `/data` workspace. The truncation notice names that file
+and tells the model to inspect it with `exec` and shell tools such as `grep`,
+`sed`, `head`, and `tail`. Tool results and errors use short text made for
 the model, and the loop adds an advisory context message when the same tool
 call repeats three, five, or eight times. Each attachment may contain up to 64 MiB.
 A paired Project's working files stay on its Machine.
