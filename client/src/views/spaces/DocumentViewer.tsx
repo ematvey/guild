@@ -1131,7 +1131,6 @@ export function DocumentViewer({
       if (!doc || !canEnterEditMode) return false;
       const sessionSeq = docSessionSeqRef.current;
       clearAutosaveTimer();
-      pendingDraftRef.current.dirty = false;
 
       const nextContent = contentDraftRef.current;
       const nextTitle = titleDraftRef.current.trim() || doc.title;
@@ -1144,6 +1143,7 @@ export function DocumentViewer({
       const titleChanged = nextTitle !== publishedTitleRef.current;
 
       if (coalesce && !contentChanged && !titleChanged) {
+        pendingDraftRef.current.dirty = false;
         draftOpSeqRef.current += 1;
         const inFlightPromise = draftSavePromiseRef.current;
         const hadInFlight = inFlightPromise !== null;
@@ -1203,6 +1203,7 @@ export function DocumentViewer({
           onUpdated?.();
           return true;
         }
+        pendingDraftRef.current.dirty = false;
         draftOpSeqRef.current += 1;
         staleOmittedMarkdownRef.current = null;
         publishedContentRef.current = kind === "markdown" ? nextContent : publishedContentRef.current;
@@ -1240,19 +1241,6 @@ export function DocumentViewer({
         return true;
       } catch (err: unknown) {
         if (sessionSeq !== docSessionSeqRef.current) {
-          // User navigated away before publication settled; preserve the captured snapshot as a draft
-          // without mutating refs belonging to the newly opened document.
-          void saveSpaceDocumentDraft(
-            spaceId,
-            doc.id,
-            {
-              title: nextTitle,
-              content: kind === "markdown" ? nextContent : "",
-              base_version_num: expectedBaseVersionNum,
-              ...(expectedBaseUpdatedAt ? { base_updated_at: expectedBaseUpdatedAt } : {}),
-            },
-            { keepalive: true },
-          ).catch(() => {});
           if (!coalesce) throw err;
           return false;
         }
