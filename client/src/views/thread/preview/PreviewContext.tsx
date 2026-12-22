@@ -15,3 +15,8 @@ export const PreviewProvider = PreviewContext.Provider;
 export function usePreview(): OpenPreview {
   return useContext(PreviewContext) ?? (() => {});
 }
+
+/** Returns the thread preview opener when inside a PreviewProvider, or null outside a thread view. */
+export function useOptionalPreview(): OpenPreview | null {
+  return useContext(PreviewContext);
+}

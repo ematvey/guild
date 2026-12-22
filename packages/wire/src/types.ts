@@ -10,6 +10,10 @@
 import type {
   Agent,
   App,
+  SpaceDocument,
+  SpaceDocumentVersion,
+  SpaceFolder,
+  SpaceSummary,
   AgentRoutine,
   AgentRun,
   ConversationSnapshot,
@@ -224,6 +228,29 @@ export type ServerFrame =
   | { type: "skill_catalog"; items: SkillCatalogItem[]; installs: SkillInstall[] }
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }
+  /** The Spaces visible to the member, newest change first. */
+  | { type: "space_list"; spaces: SpaceSummary[]; can_create?: boolean }
+  /** An incremental Space mutation notice. */
+  | {
+      type: "space_event";
+      space_id: string;
+      kind:
+        | "document_updated"
+        | "document_deleted"
+        | "folder_updated"
+        | "settings_updated"
+        | "space_deleted"
+        | "space_updated";
+      document_id?: string;
+      status?: string;
+      space?: SpaceSummary;
+      document?: SpaceDocument;
+      version?: SpaceDocumentVersion;
+      folders?: SpaceFolder[];
+      documents?: SpaceDocument[];
+      markdown?: string;
+      settings?: Json;
+    }
   /** The member's personal OAuth and org-managed integration connections. */
   | {
       type: "member_connections";

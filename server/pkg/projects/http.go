@@ -43,6 +43,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PATCH /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("PUT /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/projects/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
+	mux.Handle("GET /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
+	mux.Handle("POST /api/v1/projects/{id}/space", h.requireUser(http.HandlerFunc(h.handleEnsureSpace)))
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -76,19 +78,19 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if body.Folder == nil {
-		writeError(w, errBadRequest("folder must be a string"))
-		return
-	}
-	if body.MachineID == nil {
-		writeError(w, errBadRequest("machine_id must be a string"))
-		return
-	}
 	name := ""
 	if body.Name != nil {
 		name = *body.Name
 	}
-	created, err := h.store.Create(r.Context(), c.OrgID, c.UserID, name, *body.Folder, *body.MachineID)
+	folder := ""
+	if body.Folder != nil {
+		folder = *body.Folder
+	}
+	machineID := ""
+	if body.MachineID != nil {
+		machineID = *body.MachineID
+	}
+	created, err := h.store.Create(r.Context(), c.OrgID, c.UserID, name, folder, machineID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -167,6 +169,25 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) handleEnsureSpace(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	id := r.PathValue("id")
+	if !crypto.IsUUID(id) {
+		writeError(w, errBadRequest("invalid project id"))
+		return
+	}
+	spaceID, err := h.store.EnsureSpace(r.Context(), c.OrgID, id, c.UserID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"space_id": spaceID})
 }
 
 func decodeJSON(r *http.Request, out any) error {

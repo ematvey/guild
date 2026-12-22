@@ -461,11 +461,7 @@ func TestAlwaysReplay(t *testing.T) {
 	}
 	waitTurn := func(t *testing.T, id string) TurnResult {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		result, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), turnService, id).Attach(ctx)
-		require.NoError(t, err)
-		return result
+		return attachWorkflowEventually[TurnResult](t, env.Ingress(), turnService, id, 10*time.Second)
 	}
 	waitEntered := func(t *testing.T, id string) {
 		t.Helper()
@@ -811,8 +807,7 @@ func TestAlwaysReplay(t *testing.T) {
 		require.GreaterOrEqual(t, steps, 4)
 		cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "compact-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: "manual"})
 		require.NoError(t, err)
-		result, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, cmd.ID).Attach(t.Context())
-		require.NoError(t, err)
+		result := attachWorkflowEventually[threads.CompactionResult](t, env.Ingress(), compactService, cmd.ID, 10*time.Second)
 		require.True(t, result.OK)
 		require.True(t, result.Compacted)
 	})
@@ -1557,8 +1552,7 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "empty-compact-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: "empty-compact"})
 	require.NoError(t, err)
 	require.Equal(t, "empty-compact", cmd.ID)
-	compRes, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, "empty-compact").Attach(t.Context())
-	require.NoError(t, err)
+	compRes := attachWorkflowEventually[threads.CompactionResult](t, env.Ingress(), compactService, "empty-compact", 10*time.Second)
 	require.True(t, compRes.OK)
 	require.Equal(t, "noop", compRes.Status)
 	require.False(t, compRes.Compacted)
@@ -1998,8 +1992,7 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 	cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "trace-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: compactID})
 	require.NoError(t, err)
 	require.Equal(t, compactID, cmd.ID)
-	compRes, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, compactID).Attach(t.Context())
-	require.NoError(t, err)
+	compRes := attachWorkflowEventually[threads.CompactionResult](t, env.Ingress(), compactService, compactID, 10*time.Second)
 	require.True(t, compRes.Compacted)
 
 	compactSpanID := eventID(compactID, "compact-llm")
@@ -2218,4 +2211,28 @@ func TestRoutineRunWorkflowPreambleAndSilentPushGate(t *testing.T) {
 	require.Equal(t, "delivery-chat-1", push.calls[0].Turn.ChatID)
 	require.Equal(t, "Service latency is elevated", push.calls[0].Result.Text)
 	push.mu.Unlock()
+}
+
+// attachWorkflowEventually attaches to an asynchronously dispatched Restate workflow,
+// retrying transient 404 / InvocationNotFoundError responses until the workflow record
+// becomes visible on the ingress router.
+func attachWorkflowEventually[T any](t *testing.T, client *ingress.Client, service, id string, timeout time.Duration) T {
+	t.Helper()
+	var res T
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		out, err := ingress.WorkflowHandle[T](client, service, id).Attach(ctx)
+		if err != nil {
+			var notFound *ingress.InvocationNotFoundError
+			var ierr ingress.Error
+			if errors.As(err, &notFound) || (errors.As(err, &ierr) && ierr.Code() == 404) {
+				return false
+			}
+			require.NoError(t, err)
+		}
+		res = out
+		return true
+	}, timeout, 25*time.Millisecond)
+	return res
 }

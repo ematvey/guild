@@ -4,7 +4,7 @@ This document names the concepts of Guild and the rules each one keeps. The code
 
 ## Flow
 
-A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, and submits it to Restate. The durable worker (`guild-worker`) runs the Thread's **Profile** agent loop, routes models and curated MCP tools through **Guild Gateway** (`guild-gateway`), and provisions or resumes an isolated **Substrate Actor** on demand over `SandboxService` gRPC for sandbox file and shell calls. Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably through Restate and PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
+A Member signs in through a configured upstream Identity Provider (OIDC 1.0 or SAML 2.0) and submits a message to a Thread. The Go server (`guild-server`), backed by PostgreSQL and S3-compatible object storage, checks access, admits the Turn, and submits it to Restate. The durable worker (`guild-worker`) runs the Thread's **Profile** agent loop, routes models, embeddings (`/v1/embeddings`), and curated MCP tools through **Guild Gateway** (`guild-gateway`), and provisions or resumes an isolated **Substrate Actor** on demand over `SandboxService` gRPC for sandbox file and shell calls. Org **Spaces** — both standalone shared Spaces and each Project's own Space workspace — ingest uploaded files and collaborative Markdown pages durably through Restate (converting rich formats via PDFium/Docling with OCR or reading native text/Markdown directly) and index parent-child chunks in PostgreSQL (`pgvector` + FTS + `pg_trgm`) for hybrid RAG search. Guild records the visible transcript, approvals, token usage aggregates, and Run status in PostgreSQL and pushes live changes to clients. A recurring Routine is owned by a Member, scheduled durably through Restate and PostgreSQL, executed via the configured Routine Profile, and delivered into its linked Guild Thread.
 
 ```mermaid
 flowchart LR
@@ -28,7 +28,7 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | Sandbox | An on-demand Substrate Actor running `guild-sandboxd` (`SandboxService`) | Isolates hosted file and shell calls on a persistent `/data` volume with deny-by-default egress | Isolated hosted tool execution |
 | Profile | An org-scoped agent configuration binding a model route, prompt, tool policy, egress profile, subagent policy, and team restrictions | Control Center designates separate default Thread and Routine Profiles; Guild enforces `allowed_teams` on interactive, headless, and Routine runs | Consistent hosted execution across Threads and Routines |
 | Agent | A named, shareable agent record with its own instructions, model, tools and access list | Stored in `agents` with `agent_access` grants; legacy Agent routes stay for older records and sharing, while hosted execution uses Profiles | Shared agent records and compatibility |
-| Thread | One conversation for a Member | Binds to a Profile, an on-demand Substrate sandbox Actor when sandbox tools run, and optionally to a paired-Machine Project. The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
+| Thread | One conversation for a Member | Binds to a Profile, an on-demand Substrate sandbox Actor when sandbox tools run, and optionally to a Project (bringing that Project's Space workspace and, when attached, its paired-Machine folder). The Member owns writes. Guild retains durable transcript history in PostgreSQL | Privacy, history and live display |
 | Thread event | One row of a Thread's append-only log in PostgreSQL, with a sequence number | Never edited. Read state, unread state, session restoration notices, confirmed compactions, and the client's view are all derived from it | The durable record clients render and resume from |
 | Input | A queued Member message for a Thread | Admitted once per message ID. Waiting inputs remain visible in FIFO order until admitted, removed, or dispatched via Stop and send | Stable reference for execution and queue control |
 | Turn | One piece of Agent work on a Thread | Guild admits a durable `TurnCommand`, executes the Turn workflow on `guild-worker` through Restate, streams live updates, and settles outcome once | Work attributed to a Profile and Member |
@@ -38,12 +38,14 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | Executor | Where the action runs | Hosted execution runs in `guild-worker` with on-demand Substrate sandbox Actors and configured MCP servers through Guild Gateway. A paired Machine is scoped to its Member and Project | Execution placement |
 | Approval | A decision required before a pending tool call can proceed | Interactive Threads suspend the active Turn on a durable promise, record the Member’s authoritative decision, and resume execution. Exact-call receipts authorize one gated dispatch. Unattended runs evaluate policy/judge and auto-deny human-required calls | Human control of tool actions |
 | Machine | One paired desktop host that can run tools | Belongs to one Member and is identified by a hardware fingerprint. It is online only while it holds its live socket slot. A tool call on an offline Machine fails explicitly | The Member's own files and environment |
-| Project | A named folder on one Machine | Belongs to one Member. One live Project per (Machine, folder). Archiving frees the folder. A Machine with bound Projects cannot be removed | Gives a Thread its working directory and `AGENTS.md` instructions |
+| Project | A Member-owned workstream with a cloud Space workspace and an optional paired-Machine folder binding | Belongs to one Member. Owns a 1:1 Space (`projects.space_id`, `kind = 'project'`) provisioned automatically on Project creation (or on first access if absent), usable on web, mobile, and desktop without a paired Machine. Optionally binds to a folder on one paired Machine (`machine_id`, `folder`) for local file/shell tools (`project_read`/`write`/`edit`/`exec`) and `AGENTS.md`; one live paired-Machine binding per `(Machine, folder)`. Archiving frees the paired folder binding; a Machine with bound Projects cannot be removed | Groups a workstream's Threads, cloud documents, and optional local Machine directory under one workspace |
 | Routine | A Member-owned recurring prompt on a cron schedule and timezone | Guild stores schedules and claims due occurrences durably in PostgreSQL, authorizes and dispatches via the Routine Profile, delivers output to a linked Guild Thread, and auto-pauses after three consecutive failed scheduled runs | Recurring autonomous work with durable delivery |
 | Occurrence | Guild record of one Routine execution | Links the Routine to its projected Run, scheduled time, and delivery outcome | Delivery and execution history |
 | Notice | One item in a Member's inbox: a routine failure, routine pause, or agent notice | Per Member, with a read marker | Tells a person what happened without them asking |
 | Attachment | A file carried by a message or staged by an Agent | Guild stores the object in S3-compatible storage and checks Thread access when serving it | File sharing through conversations |
 | App | A published HTML view with named safe (`read`-class) data functions | Owned by the Member the publishing Thread acts for. Data functions execute only safe read-only tools through Guild Gateway under the viewer's reach with no confirmations | Live interactive views that outlast a Thread |
+| Space | An Org document workspace with folders, versioned files, collaborative Markdown pages, inline assets, wiki-links, durable ingestion, and hybrid RAG search | Two surfaces share one engine via `kind`. A `standalone` Space appears in Spaces (`/spaces`), follows Org `space_creation_policy` (`admins` default, configurable to `members`), is governed by an Access list (`org` read, `team`/`user` read or edit; owner and admins manage and delete), and defaults to `auto_search = true` and `agent_writable = false`. A `project` Space is owned 1:1 by a Project (`projects.space_id`), sets `auto_search = false` globally (included automatically for Turns bound to that Project), and defaults to `agent_writable = true`. Documents ingest durably through Restate and index into PostgreSQL (`pgvector` + FTS + `pg_trgm`) via Gateway `/v1/embeddings` | One shared document and RAG engine powering both shared Org knowledge and per-Project cloud workspaces |
+| Space document | One versioned file or collaborative Markdown page stored inside a Space | Immutable originals and published versions live in S3-compatible storage; per-author unpublished drafts autosave in PostgreSQL until published, and authors may seal named checkpoints; supports `guild-asset://` inline images and regular `/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks; ingestion converts rich formats via PDFium/Docling with OCR or parses native text/Markdown directly, then stores parent-child contextual chunks and embeddings in PostgreSQL | Auditable, versioned source material and collaborative notes for hybrid RAG search |
 | Skill | A versioned English instruction bundle (`SKILL.md` and supporting files) | Published content-addressed by sha256 in the Org registry, discovered per Turn, tracked in PostgreSQL, and synced to paired Machines | Reusable procedures with provenance |
 
 ## Configuration ownership
@@ -52,8 +54,8 @@ Profile, Thread, Turn and Executor form the core; the rest supports them. Legacy
 | --- | --- |
 | Identity, active status, admin roles (`guild-admin`), and group membership (SSO group claims and SCIM 2.0 `scim_managed` groups → Teams) | Upstream Identity Provider — OIDC 1.0, SAML 2.0, and optional SCIM 2.0 directory provisioning (projected read-only into Guild and Guild Gateway) |
 | Upstream Identity Provider definitions (`auth_providers`, with encrypted secrets at rest) and org-scoped SCIM 2.0 bearer tokens (`scim_tokens`) | Control Center (per-org in PostgreSQL), alongside deployment-configured `GUILD_OIDC_*` env fallback and application origin |
-| Threads, Turn queue, Profiles, Actor bindings, Subagents, Routines, Projects, Machines, Apps, Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) and Restate worker (`guild-worker`) |
-| Hosted LLM routing, provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & signed worker `/v1/*` and `/mcp` dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
+| Threads, Turn queue, Profiles, Actor bindings, Subagents, Routines, Projects, Machines, Apps, Spaces (and durable document ingestion), Skills, Work & Control Center UIs, and live client state | Guild Server (`guild-server` + PostgreSQL + S3 object storage) and Restate worker (`guild-worker`) |
+| Hosted LLM & embedding routing (`/v1/embeddings`, chat/responses/messages), provider API keys, spend limits, usage accounting, Integration instances, OAuth 2.1 credential vault, tool curation, Team Integration audiences/requirements, Direct OIDC & signed worker `/v1/*` and `/mcp` dispatch | Guild Gateway (`guild-gateway`, separate Go process and pod set) |
 | Isolated sandbox Actors (`guild-sandboxd`), `atenet-router` gRPC transport, and `atenet-egress` network enforcement | Substrate |
 
 ## Glossary
@@ -86,7 +88,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Exec policy | Static rules for paired-Machine shell commands | `server/assets/exec_policy_base.rules` |
 | Machine | A paired desktop host | `machines` |
 | Machine link | A Machine's live socket to the server | machine socket |
-| Project | A folder on a paired Machine | `projects` |
+| Project | A Member-owned workstream owning a Space (`projects.space_id`) and optionally bound to a folder on one paired Machine | `projects` |
 | Routine | A Member-owned recurring cron prompt | `agent_routines` |
 | Occurrence | One scheduled or manual Routine execution | `routine_occurrences` |
 | Delivery thread | The linked Guild Thread where a Routine posts output and failure notices | `delivery_chat_id` |
@@ -96,6 +98,8 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Model route | Org model alias configured in Guild Gateway and selected by a Profile | `model_routes` |
 | Personal MCP connection | A Member-configured remote MCP server exposed via the member-filtered Gateway route | `user_mcp_servers` |
 | App | A published HTML view with named data functions | `apps` |
+| Space | An Org document workspace (`kind = 'standalone'` or `'project'`) with folders, Access lists, and hybrid RAG search | `spaces` + `space_folders` |
+| Space document | A versioned file or collaborative Markdown page in a Space stored in S3 (with per-author drafts in PostgreSQL) and indexed into PostgreSQL (`pgvector` + FTS + `pg_trgm`) | `space_documents` + `space_document_versions` + `space_document_drafts` + `space_chunks` |
 | Skill | A published instruction bundle in the Org registry | registry item of kind `skill` |
 | Member socket | A client's one WebSocket to the server | `/api/v1/ws` |
 | Frame | One tagged message on a socket | `ServerFrame` / `WsServerMsg` |
@@ -107,6 +111,7 @@ The later documents explain the terms not introduced above. The **In code** colu
 | Identity type | oidc · saml · scim · managed |
 | Access subject | org · team · user |
 | Access level | read · edit |
+| Space kind | standalone · project |
 | Agent status | active · archived · deleting |
 | Thread type | user · subagent · routine |
 | Send mode | queue · stop_and_send |

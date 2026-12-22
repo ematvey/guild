@@ -45,7 +45,7 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@guild/ui/components/chart";
-import { MD_CLASS, mdComponents } from "../markdown";
+import { MD_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { GenuiAnswerContext, GenuiInertContext, answeredBy } from "./actions";
 import * as More from "./components-more";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -139,7 +139,7 @@ const TEXT_CLASS = {
 
 const Text: R<"Text"> = ({ props }) => (
   <div className={`${MD_CLASS} ${TEXT_CLASS[props.variant ?? "body"]} [&_p]:m-0`}>
-    <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+    <Markdown remarkPlugins={[remarkGfm]} components={mdComponents} urlTransform={chatUrlTransform}>
       {props.text}
     </Markdown>
   </div>

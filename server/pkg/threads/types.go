@@ -322,6 +322,13 @@ type SubmitTurnMessage struct {
 	Content string `json:"content"`
 }
 
+// SpaceRef identifies a Space or SpaceDocument attached to a Turn via @-mention.
+type SpaceRef struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	Label string `json:"label,omitempty"`
+}
+
 // SubmitTurnRequest is the parsed request for POST /api/v1/threads/:id/turns.
 type SubmitTurnRequest struct {
 	MessageID     string              `json:"message_id"`
@@ -330,6 +337,7 @@ type SubmitTurnRequest struct {
 	Text          string              `json:"text"`
 	Messages      []SubmitTurnMessage `json:"messages"`
 	AttachmentIDs []string            `json:"attachment_ids"`
+	SpaceRefs     []SpaceRef          `json:"space_refs,omitempty"`
 	ProjectID     *string             `json:"project_id"`
 	SendMode      string              `json:"send_mode"`
 	// Unattended and KagentAgent are trusted server-internal execution controls

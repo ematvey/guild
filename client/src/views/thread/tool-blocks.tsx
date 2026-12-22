@@ -17,7 +17,7 @@ import {
 import Markdown from "react-markdown";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame } from "../frame";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { highlightJs } from "../js-highlight";
 import { openExternal } from "../../lib/open-external";
 import { toolArtifactBlobUrl } from "../../lib/api/chats";
@@ -321,7 +321,7 @@ function ToolBody({ t }: { t: ToolBlock }) {
         {m?.title && <p className="font-medium">{m.title}</p>}
         {t.content && (
           <div className={`max-h-64 overflow-y-auto ${MD_CLASS} ${MD_TABLE_CLASS}`}>
-            <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+            <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
               {t.content}
             </Markdown>
           </div>

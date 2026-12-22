@@ -57,6 +57,7 @@ export interface ChatPanelProps {
   openDrawerFromContent?: () => void;
   onOpenSettingsSection: (section: string) => void;
   onOpenChat: (chatId: string) => void;
+  onOpenSpaceDoc?: (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => void;
   onNewChat: () => void;
   onExpandSidebar: () => void;
   onCloseCreateProject: (open: boolean) => void;
@@ -79,6 +80,7 @@ export const ChatPanel = memo(function ChatPanel({
   openDrawerFromContent,
   onOpenSettingsSection,
   onOpenChat,
+  onOpenSpaceDoc,
   onNewChat,
   onExpandSidebar,
   onCloseCreateProject,
@@ -423,10 +425,13 @@ export const ChatPanel = memo(function ChatPanel({
   }, [viewChatId, deleteChat, pushRoute]);
   const boundProject = projects?.find((project) => project.id === currentProject?.id);
   const projectChat = currentProject && openRow?.project_id === currentProject.id ? openRow : undefined;
-  const projectMachineId = projectChat?.machine_id ?? boundProject?.machine_id;
-  const machineLabel = projectChat?.machine_label ?? currentProject?.machine_label;
+  const isCloudOnlyProject = boundProject !== undefined && !boundProject.machine_id;
+  const projectMachineId = isCloudOnlyProject
+    ? undefined
+    : (projectChat?.machine_id ?? (boundProject?.machine_id || undefined));
+  const machineLabel = isCloudOnlyProject ? null : (projectChat?.machine_label ?? currentProject?.machine_label);
   const machine = remoteMachine({ machineId: projectMachineId, rowLabel: machineLabel, machines, localMachineId });
-  const projectMachineLabel = machine?.label ?? machineLabel;
+  const projectMachineLabel = isCloudOnlyProject ? null : (machine?.label ?? machineLabel);
 
   const loadEarlierNearTop = useCallback(() => {
     void loadEarlier();
@@ -679,6 +684,7 @@ export const ChatPanel = memo(function ChatPanel({
                 onClose={closePreviewTab}
                 onCloseAll={closePreview}
                 onToggleFull={togglePreviewFull}
+                onOpenSpaceDoc={onOpenSpaceDoc}
               />
             )}
           </div>

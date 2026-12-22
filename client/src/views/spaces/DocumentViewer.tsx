@@ -1,0 +1,2414 @@
+// Notion/Confluence-inspired document workspace view:
+//   - Single whisper-quiet top bar (h-12): sidebar toggle / mobile back,
+//     breadcrumbs, quiet autosave status, Share pill (Space surface only),
+//     clickable RAG status pill, and clean ••• overflow menu.
+//   - Direct click-to-edit Markdown via lazy-loaded TipTap RichMarkdownEditor
+//     with inline borderless title, debounced coalesced autosave (with 409
+//     conflict recovery), named checkpoints, raw source toggle, and floating TOC.
+//   - First-class viewers for PDF (full-bleed), Office docs, multi-sheet
+//     Excel/CSV tables, zoomable Images, and Code/Text.
+//   - Slide-over drawers for Version History and RAG & Details (Chunks,
+//     Extracted Text, Backlinks & Info).
+
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  ChevronsRight,
+  Code2,
+  Copy,
+  Download,
+  History,
+  Layers,
+  Link2,
+  Loader2,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Trash2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@guild/ui/components/alert-dialog";
+import { Button } from "@guild/ui/components/button";
+import { FadeText } from "@guild/ui/components/fade-text";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@guild/ui/components/dialog";
+import {
+  type ContextMenuPoint,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  PointerContextMenu,
+} from "@guild/ui/components/dropdown-menu";
+import { Input } from "@guild/ui/components/input";
+import {
+  deleteSpaceDocument,
+  discardSpaceDocumentDraft,
+  downloadSpaceOriginal,
+  fetchSpaceOriginalBlob,
+  getSpaceDocument,
+  getSpaceDocumentMarkdown,
+  listSpaceDocumentChunks,
+  reindexSpaceDocument,
+  replaceSpaceDocument,
+  restoreSpaceDocumentVersion,
+  saveSpaceDocumentDraft,
+  saveSpaceMarkdown,
+  updateSpaceDocument,
+  type DocumentDetail,
+  type SpaceChunk,
+  type SpaceDocument,
+  type SpaceDocumentVersion,
+} from "../../lib/api/spaces";
+import { ApiError } from "../../lib/api/request";
+import { formatBytes } from "../../lib/format";
+import { relativeTime } from "../../lib/relative-time";
+import { AccessIcon } from "./access-pill";
+import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
+import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
+import {
+  classifyDocument,
+  isDelimitedFile,
+  isIndexingStatus,
+  resolveActiveVersionMetadata,
+  statusLabel,
+} from "./file-helpers";
+import { PdfViewer } from "./PdfViewer";
+import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
+import { SheetTableViewer } from "./SheetTableViewer";
+import type { SpaceWorkspaceNavigateTarget } from "./SpacesPage";
+import { spacesRoutePath, type SpaceDocPanel } from "./spaces-route";
+import {
+  type DocumentSaveState,
+  mergeSpaceEventDocumentDetail,
+  resolveHydratedDraftBaseline,
+  shouldPreserveLocalDraftBuffer,
+  subscribeSpaceEvents,
+} from "./spaces-store";
+
+const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
+
+const DRAFT_AUTOSAVE_DEBOUNCE_MS = 1000;
+
+type SaveState = DocumentSaveState;
+
+function formatHeaderDate(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return new Intl.DateTimeFormat(
+    undefined,
+    sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" },
+  ).format(date);
+}
+
+function formatFullDateTime(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
+export interface DocumentViewerProps {
+  spaceId: string;
+  spaceName?: string;
+  surface?: "space" | "project";
+  accessSummary?: string;
+  docId: string;
+  folderPath?: { id: string; name: string }[];
+  spaceDocs?: WikiDocItem[];
+  versionId?: string | null;
+  mode?: "view" | "edit";
+  chunk?: number | null;
+  page?: number | null;
+  panel?: SpaceDocPanel | null;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
+  onOpenShare?: () => void;
+  onBack?: () => void;
+  onNavigate: (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => void;
+  onDeleted?: () => void;
+  onUpdated?: () => void;
+}
+
+function QuietRagPill({
+  status,
+  statusMessage,
+  onClick,
+}: {
+  status: DocumentDetail["document"]["status"];
+  statusMessage: string;
+  onClick: () => void;
+}) {
+  if (isIndexingStatus(status)) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title="Indexing in progress — click to inspect status"
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-amber-600 transition-colors hover:bg-amber-500/10 dark:text-amber-400"
+      >
+        <Loader2 className="size-3 animate-spin" />
+        <span className="hidden sm:inline">{statusLabel(status)}</span>
+      </button>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={statusMessage || "Indexing failed — click for details"}
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium text-destructive transition-colors hover:bg-destructive/10"
+      >
+        <AlertCircle className="size-3" />
+        <span>Failed</span>
+      </button>
+    );
+  }
+  return null;
+}
+
+function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => void }) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
+      <FadeText className="flex-1">
+        Highlighting chunk #{chunk.chunk_index}
+        {chunk.heading_path ? ` · ${chunk.heading_path}` : ""}
+      </FadeText>
+      <button
+        type="button"
+        onClick={onClear}
+        className="shrink-0 rounded px-1.5 py-0.5 text-sm font-medium transition-colors hover:bg-amber-500/20"
+      >
+        Clear
+      </button>
+    </div>
+  );
+}
+
+function HighlightedCodePre({ text, cited }: { text: string; cited: string | null }) {
+  const markRef = useRef<HTMLElement | null>(null);
+  const match = useMemo(() => {
+    if (!cited) return null;
+    const probe = cited.trim();
+    if (probe.length < 6) return null;
+    const exactIdx = text.indexOf(probe);
+    if (exactIdx >= 0) return { start: exactIdx, end: exactIdx + probe.length };
+    const firstLine = probe
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.length >= 12);
+    if (firstLine) {
+      const idx = text.indexOf(firstLine);
+      if (idx >= 0) return { start: idx, end: Math.min(text.length, idx + probe.length) };
+    }
+    return null;
+  }, [text, cited]);
+
+  useEffect(() => {
+    if (match && markRef.current) {
+      markRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [match]);
+
+  if (!match) {
+    return <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">{text}</pre>;
+  }
+  return (
+    <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed text-foreground">
+      {text.slice(0, match.start)}
+      <mark ref={markRef} className="rounded-xs bg-amber-400/25 text-inherit ring-1 ring-amber-500/50">
+        {text.slice(match.start, match.end)}
+      </mark>
+      {text.slice(match.end)}
+    </pre>
+  );
+}
+
+function NamedCheckpointDialog({
+  open,
+  onOpenChange,
+  saving,
+  onSubmit,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  saving: boolean;
+  onSubmit: (note: string) => Promise<void>;
+}) {
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setNote("");
+      setError(null);
+    }
+  }, [open]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await onSubmit(note.trim() || "Named checkpoint");
+      onOpenChange(false);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not save checkpoint.");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="w-[calc(100vw-2rem)] max-w-sm">
+        <DialogHeader>
+          <DialogTitle className="text-base font-semibold">Save named checkpoint</DialogTitle>
+          <DialogDescription className="text-sm">
+            Creates an immutable version in Version History with an optional description.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+          <Input
+            type="text"
+            autoFocus
+            maxLength={200}
+            placeholder="e.g. Ready for Q3 review"
+            value={note}
+            disabled={saving}
+            onChange={(e) => setNote(e.target.value)}
+            className="text-sm"
+          />
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={saving}>
+              {saving && <Loader2 className="size-3.5 animate-spin" />}
+              Save checkpoint
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function DocumentViewer({
+  spaceId,
+  spaceName,
+  surface = "space",
+  accessSummary,
+  docId,
+  folderPath = [],
+  spaceDocs = [],
+  versionId,
+  mode,
+  chunk,
+  page,
+  panel,
+  sidebarCollapsed = false,
+  onToggleSidebar,
+  onOpenShare,
+  onBack,
+  onNavigate,
+  onDeleted,
+  onUpdated,
+}: DocumentViewerProps) {
+  const isProject = surface === "project";
+  const showShare = !isProject && Boolean(onOpenShare);
+
+  const [detail, setDetail] = useState<DocumentDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // URL-driven slide-over panels (`?panel=history|chunks|parsed`)
+  const historyOpen = panel === "history";
+  const ragDrawerOpen = panel === "chunks" || panel === "parsed";
+  const [ragDrawerInfoOverride, setRagDrawerInfoOverride] = useState(false);
+  const ragDrawerTab: RagDrawerTab = panel === "parsed" ? "extracted" : ragDrawerInfoOverride ? "info" : "chunks";
+
+  useEffect(() => {
+    if (panel !== "chunks") {
+      setRagDrawerInfoOverride(false);
+    }
+  }, [panel]);
+
+  const setUrlPanel = useCallback(
+    (nextPanel: SpaceDocPanel | null, opts?: { replace?: boolean }) => {
+      onNavigate(
+        {
+          spaceId,
+          docId,
+          folderId: null,
+          versionId: versionId ?? null,
+          mode,
+          chunk: chunk ?? null,
+          page: page ?? null,
+          panel: nextPanel,
+        },
+        opts,
+      );
+    },
+    [onNavigate, spaceId, docId, versionId, mode, chunk, page],
+  );
+
+  const [checkpointOpen, setCheckpointOpen] = useState(false);
+  const [savingCheckpoint, setSavingCheckpoint] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [headerContextPoint, setHeaderContextPoint] = useState<ContextMenuPoint | null>(null);
+
+  // Markdown editor & autosave state
+  const [titleDraft, setTitleDraft] = useState("");
+  const [markdownSeed, setMarkdownSeed] = useState("");
+  const [editorResetKey, setEditorResetKey] = useState(0);
+  const [rawSourceMode, setRawSourceMode] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [conflictMessage, setConflictMessage] = useState<string | null>(null);
+  const [headings, setHeadings] = useState<TocHeading[]>([]);
+
+  const contentDraftRef = useRef("");
+  const titleDraftRef = useRef("");
+  const publishedContentRef = useRef("");
+  const publishedTitleRef = useRef("");
+  const lastSavedDraftContentRef = useRef("");
+  const lastSavedDraftTitleRef = useRef("");
+  const lastKnownUpdatedAtRef = useRef<string | undefined>(undefined);
+  const draftBaseVersionNumRef = useRef<number | null>(null);
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftInFlightRef = useRef(false);
+  const saveStateRef = useRef<SaveState>("idle");
+  saveStateRef.current = saveState;
+  const isEditModeRef = useRef(false);
+  const hasUnpublishedDraftRef = useRef(false);
+  hasUnpublishedDraftRef.current = Boolean(detail?.draft);
+  const pendingDraftRef = useRef<{
+    spaceId: string;
+    documentId: string;
+    title: string;
+    markdown: string;
+    baseVersionNum: number;
+    dirty: boolean;
+  }>({
+    spaceId,
+    documentId: docId,
+    title: "",
+    markdown: "",
+    baseVersionNum: 0,
+    dirty: false,
+  });
+  const [discardingDraft, setDiscardingDraft] = useState(false);
+
+  // Highlight / deep-cited chunk state
+  const [fetchedCitedChunk, setFetchedCitedChunk] = useState<SpaceChunk | null>(null);
+  const [activeHighlightChunk, setActiveHighlightChunk] = useState<SpaceChunk | null>(null);
+
+  // Binary / raw content state
+  const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [imageZoom, setImageZoom] = useState<number>(1);
+  const [rawText, setRawText] = useState<string | null>(null);
+  const [versionMarkdown, setVersionMarkdown] = useState<string | null>(null);
+
+  // Misc action states
+  const [replacing, setReplacing] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const detailFetchSeqRef = useRef(0);
+  const docSessionSeqRef = useRef(0);
+
+  const clearAutosaveTimer = useCallback(() => {
+    if (autosaveTimerRef.current !== null) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+  }, []);
+
+  const flushPendingDraft = useCallback(() => {
+    const pending = pendingDraftRef.current;
+    if (!pending.dirty || !pending.spaceId || !pending.documentId) return;
+    clearAutosaveTimer();
+    const snapshot = { ...pending };
+    pendingDraftRef.current = { ...pending, dirty: false };
+    void saveSpaceDocumentDraft(
+      snapshot.spaceId,
+      snapshot.documentId,
+      {
+        title: snapshot.title,
+        content: snapshot.markdown,
+        base_version_num: snapshot.baseVersionNum,
+      },
+      { keepalive: true },
+    ).catch(() => {
+      // Best-effort draft flush on navigation or unmount.
+    });
+  }, [clearAutosaveTimer]);
+
+  const hydrateEditorBuffer = useCallback(
+    (d: Pick<DocumentDetail, "document" | "versions" | "markdown_content" | "draft">, forceBump = false) => {
+      clearAutosaveTimer();
+      const publishedTitle = d.document.title;
+      const publishedContent = d.markdown_content;
+      const baseline = resolveHydratedDraftBaseline(d);
+
+      publishedTitleRef.current = publishedTitle;
+      publishedContentRef.current = publishedContent;
+      draftBaseVersionNumRef.current = baseline.expectedVersionNum;
+      lastKnownUpdatedAtRef.current = baseline.expectedUpdatedAt;
+
+      const activeTitle = d.draft ? d.draft.title || publishedTitle : publishedTitle;
+      const activeContent = d.draft ? d.draft.content : publishedContent;
+
+      setTitleDraft(activeTitle);
+      titleDraftRef.current = activeTitle;
+      contentDraftRef.current = activeContent;
+      lastSavedDraftTitleRef.current = activeTitle;
+      lastSavedDraftContentRef.current = activeContent;
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: docId,
+        title: activeTitle,
+        markdown: activeContent,
+        baseVersionNum: baseline.expectedVersionNum,
+        dirty: false,
+      };
+      const nextSaveState: SaveState = baseline.isStale ? "conflict" : d.draft ? "draft_saved" : "idle";
+      hasUnpublishedDraftRef.current = Boolean(d.draft);
+      saveStateRef.current = nextSaveState;
+      setMarkdownSeed(activeContent);
+      setConflictMessage(baseline.conflictMessage);
+      setSaveState(nextSaveState);
+      if (forceBump) {
+        setEditorResetKey((k) => k + 1);
+      }
+    },
+    [clearAutosaveTimer, spaceId, docId],
+  );
+
+  const fetchDetail = useCallback(
+    async (opts?: { forceHydrate?: boolean }) => {
+      const seq = ++detailFetchSeqRef.current;
+      try {
+        const res = await getSpaceDocument(spaceId, docId);
+        if (seq !== detailFetchSeqRef.current) return;
+        setDetail(res);
+        setError(null);
+
+        const preserveLocalDraft = shouldPreserveLocalDraftBuffer({
+          isEditMode: isEditModeRef.current,
+          saveState: saveStateRef.current,
+          hasUnpublishedDraft: hasUnpublishedDraftRef.current,
+          draftInFlight: draftInFlightRef.current,
+          pendingDirty: pendingDraftRef.current.dirty,
+          contentDiffersFromSaved: contentDraftRef.current !== lastSavedDraftContentRef.current,
+          titleDiffersFromSaved: titleDraftRef.current !== lastSavedDraftTitleRef.current,
+        });
+
+        if (opts?.forceHydrate || !preserveLocalDraft) {
+          if (opts?.forceHydrate) {
+            hydrateEditorBuffer(res, true);
+          } else {
+            const baseline = resolveHydratedDraftBaseline(res);
+            publishedTitleRef.current = res.document.title;
+            publishedContentRef.current = res.markdown_content;
+            draftBaseVersionNumRef.current = baseline.expectedVersionNum;
+            lastKnownUpdatedAtRef.current = baseline.expectedUpdatedAt;
+            if (!isEditModeRef.current) {
+              hydrateEditorBuffer(res, false);
+            }
+          }
+        } else {
+          publishedTitleRef.current = res.document.title;
+          publishedContentRef.current = res.markdown_content;
+        }
+      } catch (err: unknown) {
+        if (seq !== detailFetchSeqRef.current) return;
+        setError(err instanceof Error ? err.message : "Could not load document.");
+      } finally {
+        if (seq === detailFetchSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [spaceId, docId, hydrateEditorBuffer],
+  );
+
+  // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
+  useEffect(() => {
+    docSessionSeqRef.current += 1;
+    clearAutosaveTimer();
+    draftInFlightRef.current = false;
+    hasUnpublishedDraftRef.current = false;
+    saveStateRef.current = "idle";
+    draftBaseVersionNumRef.current = null;
+    lastKnownUpdatedAtRef.current = undefined;
+    setLoading(true);
+    setDetail(null);
+    setPdfBytes(null);
+    setRawText(null);
+    setVersionMarkdown(null);
+    setRawSourceMode(false);
+    setHeadings([]);
+    setImageZoom(1);
+    setFetchedCitedChunk(null);
+    setActiveHighlightChunk(null);
+    setConflictMessage(null);
+    setSaveState("idle");
+    void fetchDetail({ forceHydrate: true });
+    return () => {
+      docSessionSeqRef.current += 1;
+      detailFetchSeqRef.current += 1;
+      flushPendingDraft();
+      clearAutosaveTimer();
+    };
+  }, [fetchDetail, clearAutosaveTimer, flushPendingDraft]);
+
+  // Best-effort flush on tab close/backgrounding so recent edits inside the debounce window aren't lost.
+  useEffect(() => {
+    const onPageHide = () => flushPendingDraft();
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [flushPendingDraft]);
+
+  // Apply authoritative WebSocket space_event frames directly without HTTP refetches.
+  useEffect(() => {
+    return subscribeSpaceEvents((event) => {
+      if (event.space_id !== spaceId) return;
+      if (event.kind === "space_deleted") {
+        clearAutosaveTimer();
+        pendingDraftRef.current.dirty = false;
+        hasUnpublishedDraftRef.current = false;
+        setDetail(null);
+        setError("This space was deleted.");
+        return;
+      }
+
+      if (
+        event.kind === "folder_updated" &&
+        Array.isArray(event.documents) &&
+        !event.documents.some((d) => d.id === docId)
+      ) {
+        clearAutosaveTimer();
+        pendingDraftRef.current.dirty = false;
+        hasUnpublishedDraftRef.current = false;
+        setDetail(null);
+        setError("This document was deleted.");
+        return;
+      }
+
+      const matchesDoc = event.document_id === docId || event.document?.id === docId;
+      if (event.space) {
+        if (!matchesDoc) {
+          setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+        }
+        if (event.space.can_edit === false && isEditModeRef.current) {
+          clearAutosaveTimer();
+          pendingDraftRef.current.dirty = false;
+          isEditModeRef.current = false;
+          onNavigate(
+            {
+              spaceId,
+              docId,
+              folderId: null,
+              versionId: versionId ?? null,
+              mode: "view",
+              chunk: chunk ?? null,
+              page: page ?? null,
+              panel: panel ?? null,
+            },
+            { replace: true },
+          );
+        }
+      }
+
+      if (!matchesDoc) return;
+
+      if (event.kind === "document_deleted") {
+        clearAutosaveTimer();
+        pendingDraftRef.current.dirty = false;
+        hasUnpublishedDraftRef.current = false;
+        setDetail(null);
+        setError("This document was deleted.");
+        return;
+      }
+
+      if (event.kind === "document_updated") {
+        const incomingDoc = event.document as SpaceDocument | undefined;
+        const incomingMarkdown = typeof event.markdown === "string" ? event.markdown : undefined;
+
+        setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+
+        const preserveLocalDraft = shouldPreserveLocalDraftBuffer({
+          isEditMode: isEditModeRef.current,
+          saveState: saveStateRef.current,
+          hasUnpublishedDraft: hasUnpublishedDraftRef.current,
+          draftInFlight: draftInFlightRef.current,
+          pendingDirty: pendingDraftRef.current.dirty,
+          contentDiffersFromSaved: contentDraftRef.current !== lastSavedDraftContentRef.current,
+          titleDiffersFromSaved: titleDraftRef.current !== lastSavedDraftTitleRef.current,
+        });
+
+        if (incomingDoc) {
+          publishedTitleRef.current = incomingDoc.title;
+          if (!preserveLocalDraft) {
+            lastKnownUpdatedAtRef.current = incomingDoc.updated_at;
+            draftBaseVersionNumRef.current = incomingDoc.current_version_num;
+          } else if (
+            saveStateRef.current !== "publishing" &&
+            draftBaseVersionNumRef.current !== null &&
+            draftBaseVersionNumRef.current > 0 &&
+            incomingDoc.current_version_num > draftBaseVersionNumRef.current
+          ) {
+            saveStateRef.current = "conflict";
+            setSaveState("conflict");
+            setConflictMessage(
+              `Another collaborator published newer changes (v${incomingDoc.current_version_num}) since this draft was based on v${draftBaseVersionNumRef.current}.`,
+            );
+          }
+        }
+        if (incomingMarkdown !== undefined) {
+          publishedContentRef.current = incomingMarkdown;
+        }
+
+        if (!preserveLocalDraft) {
+          const nextTitle = incomingDoc?.title ?? publishedTitleRef.current;
+          const nextContent = incomingMarkdown ?? publishedContentRef.current;
+          if (incomingDoc) {
+            setTitleDraft(nextTitle);
+            titleDraftRef.current = nextTitle;
+            lastSavedDraftTitleRef.current = nextTitle;
+          }
+          if (incomingMarkdown !== undefined) {
+            contentDraftRef.current = nextContent;
+            lastSavedDraftContentRef.current = nextContent;
+            setMarkdownSeed(nextContent);
+          }
+        }
+      }
+    });
+  }, [spaceId, docId, clearAutosaveTimer]);
+
+  const doc = detail?.document ?? null;
+
+  const activeVersion: SpaceDocumentVersion | null = useMemo(() => {
+    if (!detail) return null;
+    if (versionId) {
+      return detail.versions.find((v) => v.id === versionId || String(v.version_num) === versionId) ?? null;
+    }
+    return detail.versions.find((v) => v.id === detail.document.current_version_id) ?? detail.versions[0] ?? null;
+  }, [detail, versionId]);
+
+  const isHistoricalVersion = Boolean(
+    activeVersion && doc?.current_version_id && activeVersion.id !== doc.current_version_id,
+  );
+  const activeMeta = useMemo(
+    () => (doc ? resolveActiveVersionMetadata(doc, activeVersion, isHistoricalVersion) : null),
+    [doc, activeVersion, isHistoricalVersion],
+  );
+  const kind = useMemo(() => (activeMeta ? classifyDocument(activeMeta) : null), [activeMeta]);
+  const activeIsDelimited = useMemo(() => (activeMeta ? isDelimitedFile(activeMeta) : false), [activeMeta]);
+  const activeFileExt = activeMeta?.file_ext ?? "";
+  const versionParam = isHistoricalVersion && activeVersion ? String(activeVersion.version_num) : undefined;
+  const canEnterEditMode = Boolean(kind === "markdown" && detail?.can_edit && !isHistoricalVersion);
+  const isEditMode = Boolean(canEnterEditMode && mode === "edit");
+  isEditModeRef.current = isEditMode;
+  const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
+
+  // When transitioning View <-> Edit mode, flush pending edits when leaving Edit
+  // mode and hydrate cleanly from the saved draft or published document when entering.
+  const prevEditModeRef = useRef(isEditMode);
+  useEffect(() => {
+    const enteringEdit = isEditMode && !prevEditModeRef.current;
+    const exitingEdit = !isEditMode && prevEditModeRef.current;
+    prevEditModeRef.current = isEditMode;
+    if (exitingEdit) {
+      flushPendingDraft();
+    }
+    if (enteringEdit && detail) {
+      hydrateEditorBuffer(detail, true);
+    }
+  }, [detail, flushPendingDraft, hydrateEditorBuffer, isEditMode]);
+
+  // Fetch historical version markdown if viewing an older version.
+  useEffect(() => {
+    if (!doc || !isHistoricalVersion || !versionParam) {
+      setVersionMarkdown(null);
+      return;
+    }
+    let dead = false;
+    getSpaceDocumentMarkdown(spaceId, docId, versionParam)
+      .then((text) => {
+        if (!dead) setVersionMarkdown(text);
+      })
+      .catch(() => {
+        if (!dead) setVersionMarkdown(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [doc, isHistoricalVersion, versionParam, spaceId, docId]);
+
+  // Fetch PDF original bytes lazily when viewing PDF.
+  useEffect(() => {
+    if (!doc || kind !== "pdf") {
+      setPdfBytes(null);
+      return;
+    }
+    let dead = false;
+    setPdfBytes(null);
+    setPdfLoading(true);
+    fetchSpaceOriginalBlob(doc.id, versionParam)
+      .then((res) => res.blob.arrayBuffer())
+      .then((buf) => {
+        if (!dead) setPdfBytes(buf);
+      })
+      .catch((err: unknown) => {
+        if (!dead) {
+          toast.error("Could not load PDF", {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      })
+      .finally(() => {
+        if (!dead) setPdfLoading(false);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [doc?.id, doc?.current_version_num, kind, versionParam]);
+
+  // Fetch Image original blob as object URL.
+  useEffect(() => {
+    if (!doc || kind !== "image") {
+      setImageUrl(null);
+      return;
+    }
+    let dead = false;
+    let objectUrl: string | null = null;
+    fetchSpaceOriginalBlob(doc.id, versionParam)
+      .then(({ blob }) => {
+        if (dead) return;
+        objectUrl = URL.createObjectURL(blob);
+        setImageUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!dead) setImageUrl(null);
+      });
+    return () => {
+      dead = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [doc?.id, doc?.current_version_num, kind, versionParam]);
+
+  // Fetch raw text for CSV/TSV and Code/Text files.
+  const needsRawText = Boolean(doc && (kind === "code" || (kind === "tabular" && activeIsDelimited)));
+  useEffect(() => {
+    if (!doc || !needsRawText) {
+      setRawText(null);
+      return;
+    }
+    let dead = false;
+    fetchSpaceOriginalBlob(doc.id, versionParam)
+      .then(({ blob }) => blob.text())
+      .then((text) => {
+        if (!dead) setRawText(text);
+      })
+      .catch(() => {
+        if (!dead) setRawText(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [doc?.id, doc?.current_version_num, needsRawText, versionParam]);
+
+  const previewCitedChunk = useMemo(() => {
+    if (chunk === undefined || chunk === null || !detail) return null;
+    return detail.chunks_preview.find((c) => c.chunk_index === chunk) ?? null;
+  }, [chunk, detail]);
+
+  useEffect(() => {
+    if (chunk === undefined || chunk === null || !detail || previewCitedChunk) {
+      setFetchedCitedChunk(null);
+      return;
+    }
+    let dead = false;
+    listSpaceDocumentChunks(spaceId, docId, { offset: chunk, limit: 1 })
+      .then((res) => {
+        if (dead) return;
+        const match = res.chunks.find((c) => c.chunk_index === chunk) ?? res.chunks[0] ?? null;
+        setFetchedCitedChunk(match);
+      })
+      .catch(() => {
+        if (!dead) setFetchedCitedChunk(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [chunk, detail, previewCitedChunk, spaceId, docId]);
+
+  const citedChunk = previewCitedChunk ?? fetchedCitedChunk;
+
+  useEffect(() => {
+    if (citedChunk) {
+      setActiveHighlightChunk(citedChunk);
+    } else if (chunk === undefined || chunk === null) {
+      setActiveHighlightChunk(null);
+    }
+  }, [citedChunk, chunk]);
+
+  const displayMarkdown = versionMarkdown ?? detail?.markdown_content ?? "";
+
+  // --- Draft Autosave (never mutates published version) & Done Publish ---
+
+  const saveDraftNow = useCallback(
+    async (opts?: { content?: string; title?: string; showToast?: boolean }) => {
+      if (!doc || !isEditMode) return;
+      const nextContent = opts?.content ?? contentDraftRef.current;
+      const nextTitle = opts?.title ?? titleDraftRef.current;
+
+      // If buffer matches both the published document and has no server draft, stay clean.
+      const differsFromPublished =
+        nextTitle.trim() !== publishedTitleRef.current ||
+        (kind === "markdown" && nextContent !== publishedContentRef.current);
+      if (!differsFromPublished && !detail?.draft) {
+        setSaveState("idle");
+        return;
+      }
+
+      const effectiveBaseVersionNum = draftBaseVersionNumRef.current ?? doc.current_version_num;
+      const isStaleDraft =
+        saveStateRef.current === "conflict" ||
+        (effectiveBaseVersionNum > 0 && effectiveBaseVersionNum < doc.current_version_num);
+
+      if (
+        nextTitle === lastSavedDraftTitleRef.current &&
+        nextContent === lastSavedDraftContentRef.current &&
+        detail?.draft
+      ) {
+        if (!isStaleDraft) {
+          saveStateRef.current = "draft_saved";
+          setSaveState("draft_saved");
+        }
+        if (opts?.showToast) toast.success("Draft saved");
+        return;
+      }
+
+      const sessionSeq = docSessionSeqRef.current;
+      clearAutosaveTimer();
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: doc.id,
+        title: nextTitle,
+        markdown: kind === "markdown" ? nextContent : "",
+        baseVersionNum: effectiveBaseVersionNum,
+        dirty: false,
+      };
+      draftInFlightRef.current = true;
+      if (!isStaleDraft) {
+        saveStateRef.current = "saving_draft";
+        setSaveState("saving_draft");
+      }
+
+      try {
+        const savedDraft = await saveSpaceDocumentDraft(spaceId, doc.id, {
+          title: nextTitle,
+          content: kind === "markdown" ? nextContent : "",
+          base_version_num: effectiveBaseVersionNum,
+        });
+        if (sessionSeq !== docSessionSeqRef.current) return;
+
+        lastSavedDraftTitleRef.current = nextTitle;
+        lastSavedDraftContentRef.current = nextContent;
+        hasUnpublishedDraftRef.current = true;
+        setDetail((prev) => (prev && prev.document.id === doc.id ? { ...prev, draft: savedDraft } : prev));
+
+        if (contentDraftRef.current !== nextContent || titleDraftRef.current !== nextTitle) {
+          if (!isStaleDraft) {
+            saveStateRef.current = "dirty";
+            setSaveState("dirty");
+          }
+          autosaveTimerRef.current = setTimeout(() => {
+            if (sessionSeq !== docSessionSeqRef.current) return;
+            void saveDraftNow();
+          }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
+        } else if (!isStaleDraft) {
+          saveStateRef.current = "draft_saved";
+          setSaveState("draft_saved");
+        }
+        if (opts?.showToast) {
+          toast.success("Draft saved");
+        }
+      } catch (err: unknown) {
+        if (sessionSeq !== docSessionSeqRef.current) return;
+        if (!isStaleDraft) {
+          saveStateRef.current = "error";
+          setSaveState("error");
+        }
+        if (opts?.showToast) {
+          toast.error("Could not save draft", {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (sessionSeq === docSessionSeqRef.current) {
+          draftInFlightRef.current = false;
+        }
+      }
+    },
+    [doc, isEditMode, kind, detail?.draft, clearAutosaveTimer, spaceId],
+  );
+
+  const scheduleDraftAutosave = useCallback(() => {
+    if (!isEditMode || saveStateRef.current === "publishing") return;
+    if (saveStateRef.current !== "conflict") {
+      saveStateRef.current = "dirty";
+      setSaveState("dirty");
+    }
+    clearAutosaveTimer();
+    autosaveTimerRef.current = setTimeout(() => {
+      void saveDraftNow();
+    }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
+  }, [isEditMode, clearAutosaveTimer, saveDraftNow]);
+
+  const publishEdits = useCallback(
+    async (opts?: {
+      coalesce?: boolean;
+      note?: string;
+      forceOverwrite?: boolean;
+      exitAfter?: boolean;
+      showToast?: boolean;
+    }) => {
+      if (!doc || !canEnterEditMode) return false;
+      clearAutosaveTimer();
+      pendingDraftRef.current.dirty = false;
+
+      const nextContent = contentDraftRef.current;
+      const nextTitle = titleDraftRef.current.trim() || doc.title;
+      const coalesce = opts?.coalesce ?? true;
+      const forceOverwrite = Boolean(opts?.forceOverwrite);
+
+      const contentChanged = kind === "markdown" && nextContent !== publishedContentRef.current;
+      const titleChanged = nextTitle !== publishedTitleRef.current;
+
+      if (coalesce && !contentChanged && !titleChanged) {
+        if (detail?.draft) {
+          await discardSpaceDocumentDraft(spaceId, doc.id).catch(() => {});
+          setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+        }
+        draftBaseVersionNumRef.current = doc.current_version_num;
+        lastKnownUpdatedAtRef.current = doc.updated_at;
+        hasUnpublishedDraftRef.current = false;
+        saveStateRef.current = "idle";
+        setConflictMessage(null);
+        setSaveState("idle");
+        if (opts?.exitAfter) {
+          setRawSourceMode(false);
+          onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
+        }
+        return true;
+      }
+
+      const staleBaseline =
+        !forceOverwrite &&
+        draftBaseVersionNumRef.current !== null &&
+        draftBaseVersionNumRef.current > 0 &&
+        draftBaseVersionNumRef.current < doc.current_version_num;
+
+      saveStateRef.current = "publishing";
+      setSaveState("publishing");
+      try {
+        let updatedDoc = doc;
+        if (kind === "markdown" && (!coalesce || contentChanged)) {
+          updatedDoc = await saveSpaceMarkdown(spaceId, doc.id, {
+            content: nextContent,
+            title: titleChanged ? nextTitle : undefined,
+            note: opts?.note,
+            coalesce,
+            expected_updated_at: forceOverwrite ? undefined : lastKnownUpdatedAtRef.current,
+            expected_version_num:
+              forceOverwrite || !draftBaseVersionNumRef.current ? undefined : draftBaseVersionNumRef.current,
+          });
+        } else if (titleChanged) {
+          if (staleBaseline) {
+            throw new ApiError("conflict", "Document changed elsewhere", 409);
+          }
+          updatedDoc = await updateSpaceDocument(spaceId, doc.id, { title: nextTitle });
+        }
+
+        publishedContentRef.current = kind === "markdown" ? nextContent : publishedContentRef.current;
+        publishedTitleRef.current = updatedDoc.title;
+        lastSavedDraftContentRef.current = publishedContentRef.current;
+        lastSavedDraftTitleRef.current = updatedDoc.title;
+        lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
+        draftBaseVersionNumRef.current = updatedDoc.current_version_num;
+        setTitleDraft(updatedDoc.title);
+        titleDraftRef.current = updatedDoc.title;
+        hasUnpublishedDraftRef.current = false;
+        saveStateRef.current = "idle";
+        setConflictMessage(null);
+        setDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                document: updatedDoc,
+                markdown_content: kind === "markdown" ? nextContent : prev.markdown_content,
+                draft: null,
+              }
+            : prev,
+        );
+        setSaveState("idle");
+        onUpdated?.();
+        void fetchDetail();
+
+        if (opts?.showToast) {
+          toast.success(coalesce ? "Changes published" : "Checkpoint saved");
+        }
+        if (opts?.exitAfter) {
+          setRawSourceMode(false);
+          onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
+        }
+        return true;
+      } catch (err: unknown) {
+        if (err instanceof ApiError && err.status === 409) {
+          saveStateRef.current = "conflict";
+          setSaveState("conflict");
+          setConflictMessage(
+            (prev) =>
+              prev ??
+              (draftBaseVersionNumRef.current && draftBaseVersionNumRef.current < doc.current_version_num
+                ? `Another collaborator published newer changes (v${doc.current_version_num}) since this draft was based on v${draftBaseVersionNumRef.current}.`
+                : "Another collaborator published newer changes. Reload the latest version, discard this draft, or overwrite anyway."),
+          );
+          toast.error("Document changed elsewhere", {
+            description: "You can publish your draft anyway or discard it to reload the latest version.",
+          });
+        } else {
+          saveStateRef.current = "error";
+          setSaveState("error");
+          toast.error("Could not publish changes", {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (!coalesce) throw err;
+        return false;
+      }
+    },
+    [doc, canEnterEditMode, clearAutosaveTimer, kind, detail?.draft, spaceId, onNavigate, onUpdated, fetchDetail],
+  );
+
+  const handleDiscardDraft = useCallback(
+    async (opts?: { exitEditMode?: boolean; reloadLatest?: boolean }) => {
+      if (!doc) return;
+      clearAutosaveTimer();
+      pendingDraftRef.current.dirty = false;
+      setDiscardingDraft(true);
+      try {
+        if (detail?.draft) {
+          await discardSpaceDocumentDraft(spaceId, doc.id);
+        }
+        setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+        hydrateEditorBuffer(
+          {
+            document: { ...doc, title: publishedTitleRef.current },
+            versions: detail?.versions ?? [],
+            markdown_content: publishedContentRef.current,
+            draft: null,
+          },
+          true,
+        );
+        if (opts?.reloadLatest) {
+          await fetchDetail({ forceHydrate: true });
+        }
+        if (opts?.exitEditMode) {
+          setRawSourceMode(false);
+          onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
+        }
+        toast.success(opts?.reloadLatest ? "Reloaded latest version" : "Draft discarded");
+      } catch (err: unknown) {
+        toast.error("Could not discard draft", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setDiscardingDraft(false);
+      }
+    },
+    [doc, clearAutosaveTimer, detail?.draft, detail?.versions, spaceId, hydrateEditorBuffer, fetchDetail, onNavigate],
+  );
+
+  const handleMarkdownTitleChange = useCallback(
+    (nextTitle: string) => {
+      setTitleDraft(nextTitle);
+      titleDraftRef.current = nextTitle;
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: docId,
+        title: nextTitle,
+        markdown: contentDraftRef.current,
+        baseVersionNum:
+          draftBaseVersionNumRef.current ?? doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        dirty: true,
+      };
+      scheduleDraftAutosave();
+    },
+    [scheduleDraftAutosave, spaceId, docId, doc?.current_version_num],
+  );
+
+  const handleEditorChange = useCallback(
+    (nextMarkdown: string) => {
+      contentDraftRef.current = nextMarkdown;
+      pendingDraftRef.current = {
+        spaceId,
+        documentId: docId,
+        title: titleDraftRef.current,
+        markdown: nextMarkdown,
+        baseVersionNum:
+          draftBaseVersionNumRef.current ?? doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        dirty: true,
+      };
+      scheduleDraftAutosave();
+    },
+    [scheduleDraftAutosave, spaceId, docId, doc?.current_version_num],
+  );
+
+  const handleEditorSaveImmediate = useCallback(
+    (currentMarkdown: string) => {
+      contentDraftRef.current = currentMarkdown;
+      void saveDraftNow({ content: currentMarkdown, showToast: true });
+    },
+    [saveDraftNow],
+  );
+
+  const handleSaveCheckpoint = async (note: string) => {
+    setSavingCheckpoint(true);
+    try {
+      await publishEdits({ coalesce: false, note, showToast: true });
+    } finally {
+      setSavingCheckpoint(false);
+    }
+  };
+
+  // --- Other Document Actions ---
+
+  const handleReplaceFile = async (file: File) => {
+    if (!doc) return;
+    setReplacing(true);
+    try {
+      await replaceSpaceDocument(spaceId, doc.id, file);
+      await fetchDetail({ forceHydrate: true });
+      onUpdated?.();
+      toast.success("New version uploaded", { description: file.name });
+    } catch (err: unknown) {
+      toast.error("Could not upload replacement", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setReplacing(false);
+    }
+  };
+
+  const handleRestoreVersion = async (ver: SpaceDocumentVersion) => {
+    if (!doc) return;
+    setRestoringId(ver.id);
+    try {
+      await restoreSpaceDocumentVersion(spaceId, doc.id, ver.id);
+      onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null, panel: null }, { replace: true });
+      await fetchDetail({ forceHydrate: true });
+      onUpdated?.();
+      toast.success(`Restored version v${ver.version_num}`);
+    } catch (err: unknown) {
+      toast.error("Could not restore version", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const handleRetryIndex = async () => {
+    if (!doc) return;
+    setRetrying(true);
+    try {
+      await reindexSpaceDocument(spaceId, doc.id);
+      await fetchDetail();
+      toast.success("Re-indexing queued");
+    } catch (err: unknown) {
+      toast.error("Could not retry indexing", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const handleCopyLink = async () => {
+    let url: string;
+    if (isProject && typeof window !== "undefined") {
+      url = window.location.href;
+    } else {
+      const path = spacesRoutePath({
+        spaceId,
+        docId,
+        versionId: versionId ?? undefined,
+        chunk: chunk ?? undefined,
+        page: page ?? undefined,
+      });
+      url = typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Link copied");
+    } catch {
+      toast.error("Could not copy link");
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!doc) return;
+    setDeleting(true);
+    try {
+      await deleteSpaceDocument(spaceId, doc.id);
+      setDeleteConfirmOpen(false);
+      toast.success("Document deleted");
+      onDeleted?.();
+      onNavigate(
+        doc.folder_id ? { spaceId, folderId: doc.folder_id, docId: null } : { spaceId, folderId: null, docId: null },
+        { replace: true },
+      );
+    } catch (err: unknown) {
+      toast.error("Could not delete document", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const openRagDrawer = (initialTab: RagDrawerTab = "chunks") => {
+    if (initialTab === "extracted" && kind !== "markdown") {
+      setRagDrawerInfoOverride(false);
+      setUrlPanel("parsed");
+      return;
+    }
+    setRagDrawerInfoOverride(initialTab === "info");
+    setUrlPanel("chunks");
+  };
+
+  const handleToggleEditMode = useCallback(async () => {
+    if (!doc || !canEnterEditMode) return;
+    if (isEditMode) {
+      await publishEdits({ coalesce: true, exitAfter: true });
+    } else {
+      onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "edit" });
+    }
+  }, [canEnterEditMode, doc, isEditMode, spaceId, onNavigate, publishEdits]);
+
+  // Cmd/Ctrl+E lightly toggles View <-> Edit mode for editable documents.
+  useEffect(() => {
+    if (!canEnterEditMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        void handleToggleEditMode();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canEnterEditMode, handleToggleEditMode]);
+
+  const scrollToHeadingIndex = (idx: number) => {
+    const el = editorSurfaceRef.current?.querySelectorAll("h1, h2, h3")[idx];
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const rootTitle = spaceName || detail?.space_name || (isProject ? "Workspace" : "Space");
+
+  if (loading) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        {onBack && (
+          <div className="flex h-12 shrink-0 items-center border-b border-border/70 px-3 md:hidden">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+            >
+              <ArrowLeft className="size-4" />
+              <FadeText>{rootTitle}</FadeText>
+            </button>
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading document…
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !detail || !doc) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-background">
+        {onBack && (
+          <div className="flex h-12 shrink-0 items-center border-b border-border/70 px-3 md:hidden">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+            >
+              <ArrowLeft className="size-4" />
+              <FadeText>{rootTitle}</FadeText>
+            </button>
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:p-8">
+          <AlertCircle className="size-6 text-destructive" />
+          <p className="text-base font-semibold text-foreground">Document unavailable</p>
+          <p className="max-w-sm text-sm text-muted-foreground">{error ?? "This document may have been deleted."}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => (onBack ? onBack() : onNavigate({ spaceId, folderId: null, docId: null }))}
+          >
+            {isProject ? "Back to workspace" : "Back to space"}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const clearCitation = () => {
+    setActiveHighlightChunk(null);
+    onNavigate(
+      { spaceId, docId: doc.id, folderId: null, versionId: versionId ?? null, chunk: null, page: null },
+      { replace: true },
+    );
+  };
+
+  const activeHighlightPages = Array.from(
+    new Set((activeHighlightChunk?.bboxes ?? []).map((b) => b.page).filter((p) => p >= 1)),
+  ).sort((a, b) => a - b);
+
+  const activePdfPage = activeHighlightPages[0] ?? activeHighlightChunk?.page_number ?? page;
+  const activePdfPageLabel =
+    activeHighlightPages.length > 1
+      ? `Pages ${activeHighlightPages[0]}–${activeHighlightPages[activeHighlightPages.length - 1]}`
+      : activePdfPage
+        ? `Page ${activePdfPage}`
+        : "";
+  const shareLabel = accessSummary || "Share";
+  const showFloatingToc = kind === "markdown" && !rawSourceMode && headings.length >= 3;
+  const updatedDateLabel = formatHeaderDate(doc.updated_at);
+  const lastAuthorName = doc.updated_by_name?.trim() || doc.created_by_name?.trim() || "";
+  const createdAuthorName = doc.created_by_name?.trim() || "";
+  const headerMetaTooltip = [
+    doc.created_at
+      ? `Created ${formatFullDateTime(doc.created_at)}${createdAuthorName ? ` by ${createdAuthorName}` : ""}`
+      : "",
+    doc.updated_at
+      ? `Last edited ${formatFullDateTime(doc.updated_at)}${lastAuthorName ? ` by ${lastAuthorName}` : ""}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const docActionMenuItems = (
+    <>
+      <DropdownMenuItem onSelect={() => setUrlPanel("history")} className="text-sm">
+        <History className="size-3.5" />
+        Version history
+        <span className="ml-auto font-mono text-sm text-muted-foreground">v{doc.current_version_num}</span>
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => openRagDrawer("chunks")} className="text-sm">
+        <Layers className="size-3.5" />
+        RAG &amp; Chunks
+      </DropdownMenuItem>
+      {showShare && onOpenShare && (
+        <DropdownMenuItem onSelect={onOpenShare} className="text-sm sm:hidden">
+          <AccessIcon label={shareLabel} className="size-3.5" />
+          Share &amp; settings
+        </DropdownMenuItem>
+      )}
+
+      <DropdownMenuSeparator />
+
+      {kind === "markdown" ? (
+        <>
+          {isEditableMarkdown && (
+            <DropdownMenuItem onSelect={() => setCheckpointOpen(true)} className="text-sm">
+              <Save className="size-3.5" />
+              Save named checkpoint…
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={() => setRawSourceMode((prev) => !prev)} className="text-sm">
+            <Code2 className="size-3.5" />
+            {rawSourceMode ? "Rich editor view" : "Raw Markdown source"}
+          </DropdownMenuItem>
+        </>
+      ) : (
+        <>
+          {detail.can_edit && (
+            <DropdownMenuItem
+              disabled={replacing}
+              onSelect={() => replaceInputRef.current?.click()}
+              className="text-sm"
+            >
+              <Upload className="size-3.5" />
+              Replace file
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)}
+            className="text-sm"
+          >
+            <Download className="size-3.5" />
+            Download original
+          </DropdownMenuItem>
+        </>
+      )}
+
+      <DropdownMenuSeparator />
+
+      {detail.can_edit && (
+        <DropdownMenuItem
+          disabled={retrying || isIndexingStatus(doc.status)}
+          onSelect={() => void handleRetryIndex()}
+          className="text-sm"
+        >
+          <RefreshCw className="size-3.5" />
+          Re-index
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem onSelect={() => void handleCopyLink()} className="text-sm">
+        <Link2 className="size-3.5" />
+        Copy link
+      </DropdownMenuItem>
+      {detail.can_delete && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => setDeleteConfirmOpen(true)}
+            className="text-sm text-destructive focus:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+            Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      {/* Hidden replacement file input */}
+      <input
+        ref={replaceInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void handleReplaceFile(f);
+        }}
+      />
+
+      {/* Single Whisper-Quiet Top Bar (h-12) */}
+      <header
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setHeaderContextPoint({ x: e.clientX, y: e.clientY });
+        }}
+        className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4"
+      >
+        {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={isProject ? "Back to workspace" : "Back to space"}
+              className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+            >
+              <ArrowLeft className="size-4 shrink-0" />
+              {!isEditMode && <FadeText>{rootTitle}</FadeText>}
+            </button>
+          )}
+
+          {onToggleSidebar && sidebarCollapsed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={onToggleSidebar}
+              title={isProject ? "Show workspace tree" : "Show space tree"}
+              aria-label={isProject ? "Show workspace tree" : "Show space tree"}
+              className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
+            >
+              <ChevronsRight className="size-4" />
+            </Button>
+          )}
+
+          <nav
+            aria-label="Breadcrumb"
+            className="hidden min-w-0 items-center gap-1 text-sm text-muted-foreground md:flex"
+          >
+            <button
+              type="button"
+              onClick={() => onNavigate({ spaceId, folderId: null, docId: null })}
+              className="max-w-44 rounded px-1 py-0.5 font-medium text-foreground/85 transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <FadeText fadeWidth={14}>{rootTitle}</FadeText>
+            </button>
+            {folderPath.map((folder) => (
+              <span key={folder.id} className="inline-flex min-w-0 items-center gap-1">
+                <ChevronRight className="size-3 shrink-0 opacity-60" />
+                <button
+                  type="button"
+                  onClick={() => onNavigate({ spaceId, folderId: folder.id, docId: null })}
+                  className="max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <FadeText fadeWidth={14}>{folder.name}</FadeText>
+                </button>
+              </span>
+            ))}
+          </nav>
+        </div>
+
+        {/* Right: Draft status (Edit) or Updated date+author (View), Edit/Done boundary, Share, RAG Pill, Overflow Menu */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isEditMode ? (
+            <div className="flex items-center gap-1.5">
+              {saveState === "conflict" ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
+                    className="h-7 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-sm text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                  >
+                    Overwrite
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
+                    className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
+                  >
+                    <RefreshCw className="size-3" />
+                    Reload
+                  </Button>
+                </>
+              ) : saveState === "publishing" ? (
+                <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin" />
+                  <span className="hidden sm:inline">Publishing…</span>
+                </span>
+              ) : saveState === "saving_draft" ? (
+                <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin" />
+                  <span className="hidden sm:inline">Saving draft…</span>
+                </span>
+              ) : saveState === "dirty" ? (
+                <button
+                  type="button"
+                  onClick={() => void saveDraftNow({ showToast: true })}
+                  className="hidden rounded px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-block"
+                >
+                  Draft unsaved
+                </button>
+              ) : saveState === "draft_saved" ? (
+                <span className="hidden px-1.5 text-sm text-muted-foreground/80 sm:inline">Draft saved</span>
+              ) : saveState === "error" ? (
+                <button
+                  type="button"
+                  onClick={() => void saveDraftNow({ showToast: true })}
+                  className="rounded px-1.5 py-0.5 text-sm text-destructive hover:bg-destructive/10"
+                >
+                  Retry draft
+                </button>
+              ) : null}
+
+              {/* Discard draft / Cancel edit */}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={discardingDraft || saveState === "publishing"}
+                onClick={() => {
+                  if (
+                    detail.draft ||
+                    saveState === "dirty" ||
+                    saveState === "draft_saved" ||
+                    saveState === "conflict" ||
+                    titleDraftRef.current.trim() !== publishedTitleRef.current ||
+                    (kind === "markdown" && contentDraftRef.current !== publishedContentRef.current)
+                  ) {
+                    void handleDiscardDraft({ exitEditMode: true, reloadLatest: saveState === "conflict" });
+                  } else {
+                    setRawSourceMode(false);
+                    onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view" });
+                  }
+                }}
+                className="h-7 px-2 text-sm text-muted-foreground hover:text-foreground"
+              >
+                {detail.draft || saveState === "dirty" || saveState === "draft_saved" || saveState === "conflict"
+                  ? "Discard"
+                  : "Cancel"}
+              </Button>
+            </div>
+          ) : (
+            updatedDateLabel && (
+              <FadeText
+                title={headerMetaTooltip}
+                fadeWidth={14}
+                className="hidden max-w-64 px-1.5 text-sm text-muted-foreground/85 md:block"
+              >
+                Edited {updatedDateLabel}
+                {lastAuthorName ? ` · ${lastAuthorName}` : ""}
+              </FadeText>
+            )
+          )}
+
+          {/* Markdown: View <-> Edit boundary; Non-Markdown: Download & Replace */}
+          {kind === "markdown" ? (
+            canEnterEditMode && (
+              <button
+                type="button"
+                disabled={saveState === "publishing" || (isEditMode && saveState === "conflict")}
+                onClick={() => void handleToggleEditMode()}
+                title={
+                  isEditMode && saveState === "conflict"
+                    ? "Resolve conflict before publishing"
+                    : isEditMode
+                      ? "Publish draft & finish editing (Ctrl/Cmd+E)"
+                      : "Edit document (Ctrl/Cmd+E)"
+                }
+                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors disabled:opacity-50 ${
+                  isEditMode
+                    ? "bg-foreground text-background hover:bg-foreground/90"
+                    : "bg-muted/65 text-foreground hover:bg-muted"
+                }`}
+              >
+                {isEditMode ? (
+                  <>
+                    {saveState === "publishing" ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Check className="size-3.5" />
+                    )}
+                    <span>Done</span>
+                  </>
+                ) : (
+                  <>
+                    <Pencil className="size-3.5 text-muted-foreground" />
+                    <span>{detail.draft ? "Resume edit" : "Edit"}</span>
+                  </>
+                )}
+              </button>
+            )
+          ) : (
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                }
+                title="Download original file"
+                aria-label="Download original file"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Download className="size-3.5" />
+                <span className="hidden sm:inline">Download</span>
+              </button>
+              {detail.can_edit && !isHistoricalVersion && (
+                <button
+                  type="button"
+                  disabled={replacing}
+                  onClick={() => replaceInputRef.current?.click()}
+                  title="Replace with a newer file version"
+                  aria-label="Replace file"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-muted/65 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                >
+                  {replacing ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="size-3.5 text-muted-foreground" />
+                  )}
+                  <span className="hidden sm:inline">Replace</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Share Button (hidden on Project surface and on narrow mobile in Edit mode) */}
+          {showShare && onOpenShare && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onOpenShare}
+              title={`${shareLabel} — Manage sharing & settings`}
+              className={`h-7 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground ${
+                isEditMode ? "hidden sm:inline-flex" : ""
+              }`}
+            >
+              <AccessIcon label={shareLabel} className="size-3.5" />
+              <FadeText fadeWidth={12} className="hidden max-w-28 xl:block">
+                {shareLabel}
+              </FadeText>
+            </Button>
+          )}
+
+          {/* RAG Status Pill — shown only while indexing or on failure (hidden when ready) */}
+          {(isIndexingStatus(doc.status) || doc.status === "failed") && (
+            <div className={isEditMode ? "hidden sm:flex" : "flex"}>
+              <QuietRagPill
+                status={doc.status}
+                statusMessage={doc.status_message}
+                onClick={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")}
+              />
+            </div>
+          )}
+
+          {/* Overflow Menu */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-10"
+                aria-label="Document actions"
+              >
+                <MoreHorizontal className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              {docActionMenuItems}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <PointerContextMenu point={headerContextPoint} onClose={() => setHeaderContextPoint(null)} className="w-56">
+            {docActionMenuItems}
+          </PointerContextMenu>
+        </div>
+      </header>
+
+      {/* Stale Draft / Publish Conflict Banner (Edit mode) */}
+      {isEditMode && (saveState === "conflict" || conflictMessage) && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300"
+        >
+          <span>
+            {conflictMessage ??
+              "Another collaborator published newer changes. Reload the latest version, discard this draft, or overwrite anyway."}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={discardingDraft || saveState === "publishing"}
+              className="h-6 gap-1 px-2 text-sm"
+              onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
+            >
+              <RefreshCw className="size-3" />
+              Reload latest
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={discardingDraft || saveState === "publishing"}
+              className="h-6 border-amber-500/40 bg-amber-500/10 px-2 text-sm text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+              onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
+            >
+              Overwrite anyway
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Unpublished Draft Banner (View mode only — View always renders published version) */}
+      {!isEditMode && canEnterEditMode && detail.draft && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-sm text-muted-foreground">
+          <span>
+            {conflictMessage
+              ? `${conflictMessage} Showing the published version.`
+              : `You have an unpublished draft (saved ${relativeTime(detail.draft.updated_at)}). Showing the published version.`}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={discardingDraft}
+              className="h-6 px-2 text-sm text-muted-foreground hover:text-foreground"
+              onClick={() => void handleDiscardDraft()}
+            >
+              Discard draft
+            </Button>
+            <button
+              type="button"
+              className="inline-flex h-6 items-center rounded-md bg-muted/80 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+              onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "edit" })}
+            >
+              Resume editing
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Historical Version Banner */}
+      {isHistoricalVersion && activeVersion && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300">
+          <span>
+            Previewing version <strong>v{activeVersion.version_num}</strong> ({relativeTime(activeVersion.created_at)}
+            {activeVersion.note ? ` · ${activeVersion.note}` : ""}).
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-sm"
+              onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null }, { replace: true })}
+            >
+              Back to latest
+            </Button>
+            {detail.can_edit && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={restoringId === activeVersion.id}
+                className="h-6 gap-1 px-2 text-sm"
+                onClick={() => void handleRestoreVersion(activeVersion)}
+              >
+                {restoringId === activeVersion.id ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : (
+                  <RotateCcw className="size-3" />
+                )}
+                Restore this version
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Surface by Document Kind */}
+      {kind === "markdown" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeHighlightChunk && !isEditMode && (
+            <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />
+          )}
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div className="mx-auto flex w-full max-w-6xl justify-center gap-10 px-4 py-8 sm:px-10 sm:py-12">
+              {/* Primary Reading / Editing Column */}
+              <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
+                {rawSourceMode && (
+                  <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+                    <span>Editing raw Markdown source</span>
+                    <button
+                      type="button"
+                      onClick={() => setRawSourceMode(false)}
+                      className="font-medium text-foreground underline underline-offset-2"
+                    >
+                      Switch to rich editor
+                    </button>
+                  </div>
+                )}
+
+                {/* Borderless inline page title — owned independently of body content */}
+                {isEditableMarkdown ? (
+                  <input
+                    type="text"
+                    aria-label="Page title"
+                    value={titleDraft}
+                    maxLength={240}
+                    placeholder="Untitled"
+                    onChange={(e) => handleMarkdownTitleChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
+                        pm?.focus();
+                      }
+                    }}
+                    className="guild-inline-title mb-4 w-full text-2xl placeholder:text-muted-foreground/40"
+                  />
+                ) : (
+                  <h1 className="guild-inline-title mb-4 text-2xl">{doc.title}</h1>
+                )}
+
+                {/* Lazy-loaded TipTap Rich Markdown Editor */}
+                <Suspense
+                  fallback={
+                    <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+                      <Loader2 className="size-4 animate-spin" />
+                      Loading editor…
+                    </div>
+                  }
+                >
+                  <RichMarkdownEditor
+                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${editorResetKey}`}
+                    spaceId={spaceId}
+                    docId={doc.id}
+                    initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
+                    editable={isEditableMarkdown}
+                    rawSourceMode={rawSourceMode}
+                    spaceDocs={spaceDocs}
+                    onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
+                    onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
+                    onOpenDocLink={(targetId, opts) =>
+                      onNavigate({
+                        spaceId: opts?.spaceId ?? spaceId,
+                        docId: targetId,
+                        folderId: null,
+                        ...(opts?.chunk !== undefined ? { chunk: opts.chunk } : {}),
+                        ...(opts?.page !== undefined ? { page: opts.page } : {}),
+                      })
+                    }
+                    onHeadingsChange={setHeadings}
+                    highlightText={!isEditMode ? (activeHighlightChunk?.content ?? null) : null}
+                    placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
+                  />
+                </Suspense>
+              </div>
+
+              {/* Subtle Floating Table of Contents on Wide Screens */}
+              {showFloatingToc && (
+                <aside className="hidden w-48 shrink-0 xl:block">
+                  <div className="sticky top-8 space-y-2 border-l border-border/70 pl-3.5">
+                    <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                      On this page
+                    </div>
+                    <nav aria-label="Table of contents" className="space-y-1">
+                      {headings.map((h, idx) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          onClick={() => scrollToHeadingIndex(idx)}
+                          className={`block w-full text-left text-sm leading-snug text-muted-foreground transition-colors hover:text-foreground ${
+                            h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
+                          }`}
+                        >
+                          <FadeText fadeWidth={14}>{h.text}</FadeText>
+                        </button>
+                      ))}
+                    </nav>
+                  </div>
+                </aside>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : kind === "pdf" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {/* Canvas title for opaque PDF */}
+          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
+            <FadeText as="h1" className="guild-inline-title text-2xl">
+              {doc.title}
+            </FadeText>
+          </div>
+          {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
+          {activeHighlightChunk && (
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
+              <span>
+                Highlighting chunk #{activeHighlightChunk.chunk_index}
+                {activePdfPageLabel ? ` · ${activePdfPageLabel}` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={clearCitation}
+                className="rounded px-1.5 py-0.5 text-sm font-medium transition-colors hover:bg-amber-500/20"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {pdfLoading && !pdfBytes ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              Loading PDF…
+            </div>
+          ) : (
+            <PdfViewer
+              data={pdfBytes}
+              initialPage={activePdfPage}
+              highlights={activeHighlightChunk?.bboxes}
+              filename={activeMeta?.filename ?? doc.filename}
+            />
+          )}
+        </div>
+      ) : kind === "tabular" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
+            <FadeText as="h1" className="guild-inline-title text-2xl">
+              {doc.title}
+            </FadeText>
+          </div>
+          <SheetTableViewer
+            filename={activeMeta?.filename ?? doc.filename}
+            sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
+            versionNum={activeVersion?.version_num ?? doc.current_version_num}
+            isDelimited={activeIsDelimited}
+            delimiter={
+              activeFileExt === "tsv" || activeMeta?.content_type.toLowerCase().startsWith("text/tab-separated-values")
+                ? "\t"
+                : ","
+            }
+            rawText={rawText}
+            extractedMarkdown={displayMarkdown}
+            isIndexing={isIndexingStatus(doc.status)}
+            canEdit={detail.can_edit}
+            replacing={replacing}
+            onDownload={() => void downloadSpaceOriginal(doc.id, activeMeta?.filename ?? doc.filename, versionParam)}
+            onReplace={() => replaceInputRef.current?.click()}
+          />
+        </div>
+      ) : kind === "image" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
+            <FadeText as="h1" className="guild-inline-title text-2xl">
+              {doc.title}
+            </FadeText>
+          </div>
+          {/* Discreet Original Strip + Zoom */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
+            <FadeText className="flex-1 text-sm text-muted-foreground">
+              Original: <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
+              {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
+            </FadeText>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                aria-label="Zoom out"
+                onClick={() => setImageZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
+              >
+                <ZoomOut className="size-3.5" />
+              </Button>
+              <button
+                type="button"
+                onClick={() => setImageZoom(1)}
+                className="min-w-11 rounded px-1.5 py-0.5 text-center text-sm tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                {Math.round(imageZoom * 100)}%
+              </button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                aria-label="Zoom in"
+                onClick={() => setImageZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
+              >
+                <ZoomIn className="size-3.5" />
+              </Button>
+              <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-sm"
+                onClick={() =>
+                  void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                }
+              >
+                <Download className="size-3.5" />
+                Download
+              </Button>
+              {detail.can_edit && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-sm"
+                  disabled={replacing}
+                  onClick={() => replaceInputRef.current?.click()}
+                >
+                  <Upload className="size-3.5" />
+                  Replace
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div data-scrollable className="min-h-0 flex-1 overflow-auto p-6 sm:p-10">
+            <div className="flex min-h-full items-center justify-center">
+              {imageUrl ? (
+                <img
+                  src={imageUrl}
+                  alt={doc.title}
+                  onClick={() => setImageZoom((z) => (z === 1 ? 1.5 : 1))}
+                  style={{ transform: `scale(${imageZoom})`, transformOrigin: "center center" }}
+                  className="max-h-[76vh] max-w-full cursor-zoom-in rounded-xl border border-border bg-muted/20 object-contain shadow-xs transition-transform"
+                />
+              ) : (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin" />
+                  Loading image…
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : kind === "code" ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
+          <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
+            <div className="mx-auto min-w-0 max-w-4xl space-y-4">
+              <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
+                  <FadeText className="flex-1 font-mono text-sm text-muted-foreground">
+                    {activeVersion?.filename ?? doc.filename} ·{" "}
+                    {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
+                  </FadeText>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-sm"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
+                          setCopiedCode(true);
+                          setTimeout(() => setCopiedCode(false), 1600);
+                        });
+                      }}
+                    >
+                      {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                      {copiedCode ? "Copied" : "Copy"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1 px-2 text-sm"
+                      onClick={() =>
+                        void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                      }
+                    >
+                      <Download className="size-3.5" />
+                      Download
+                    </Button>
+                  </div>
+                </div>
+                <HighlightedCodePre text={rawText ?? displayMarkdown} cited={activeHighlightChunk?.content ?? null} />
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Office Documents (Word, PowerPoint, RTF, ODT) */
+        <div className="flex min-h-0 flex-1 flex-col">
+          {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
+          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
+            <div className="mx-auto min-w-0 max-w-3xl space-y-6">
+              <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
+              {/* Discreet Original File Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-sm text-muted-foreground">
+                <FadeText className="flex-1">
+                  Original:{" "}
+                  <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
+                  {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
+                </FadeText>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                    }
+                    className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
+                  >
+                    <Download className="size-3" />
+                    Download
+                  </button>
+                  {detail.can_edit && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        disabled={replacing}
+                        onClick={() => replaceInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
+                      >
+                        <Upload className="size-3" />
+                        Replace
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {displayMarkdown.trim() ? (
+                <ProgressiveMarkdown content={displayMarkdown} highlightText={activeHighlightChunk?.content ?? null} />
+              ) : (
+                <div className="rounded-xl border border-dashed border-border p-10 text-center">
+                  <p className="text-sm text-muted-foreground">
+                    {isIndexingStatus(doc.status)
+                      ? "Indexing document for reading and search…"
+                      : doc.status === "failed"
+                        ? doc.status_message || "Conversion failed. You can still download the original file above."
+                        : "Preview unavailable. Download the original file to view it locally."}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide-Over Drawers */}
+      <VersionHistoryDrawer
+        open={historyOpen}
+        onOpenChange={(open) => setUrlPanel(open ? "history" : null)}
+        docTitle={doc.title}
+        currentVersionId={doc.current_version_id}
+        activeVersionId={activeVersion?.id ?? null}
+        versions={detail.versions}
+        canEdit={detail.can_edit}
+        restoringId={restoringId}
+        onPreviewVersion={(ver, isCurrent) => {
+          onNavigate(
+            {
+              spaceId,
+              docId: doc.id,
+              folderId: null,
+              versionId: isCurrent ? null : ver.id,
+              panel: null,
+            },
+            { replace: true },
+          );
+        }}
+        onRestoreVersion={(ver) => void handleRestoreVersion(ver)}
+      />
+
+      <RagDetailsDrawer
+        open={ragDrawerOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRagDrawerInfoOverride(false);
+            setUrlPanel(null);
+          } else {
+            setUrlPanel(ragDrawerTab === "extracted" ? "parsed" : "chunks");
+          }
+        }}
+        tab={ragDrawerTab}
+        onTabChange={(nextTab) => {
+          if (nextTab === "extracted" && kind !== "markdown") {
+            setRagDrawerInfoOverride(false);
+            setUrlPanel("parsed");
+          } else if (nextTab === "info") {
+            setRagDrawerInfoOverride(true);
+            if (panel !== "chunks") setUrlPanel("chunks", { replace: true });
+          } else {
+            setRagDrawerInfoOverride(false);
+            if (panel !== "chunks") setUrlPanel("chunks");
+          }
+        }}
+        spaceId={spaceId}
+        detail={detail}
+        isMarkdown={kind === "markdown"}
+        isPdf={kind === "pdf"}
+        displayMarkdown={displayMarkdown}
+        activeChunkIndex={activeHighlightChunk?.chunk_index ?? chunk}
+        retrying={retrying}
+        onRetryIndex={() => void handleRetryIndex()}
+        onHighlightPdfChunk={(target) => {
+          if (isEditMode) {
+            setRawSourceMode(false);
+            onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "view", chunk: target.chunk_index });
+          }
+          setActiveHighlightChunk(target);
+        }}
+        onOpenBacklink={(targetDocId) => onNavigate({ spaceId, docId: targetDocId, folderId: null })}
+      />
+
+      {/* Named Checkpoint Dialog */}
+      <NamedCheckpointDialog
+        open={checkpointOpen}
+        onOpenChange={setCheckpointOpen}
+        saving={savingCheckpoint}
+        onSubmit={handleSaveCheckpoint}
+      />
+
+      {/* Delete Confirmation Dialog */}
+      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{doc.title}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes the document, all of its versions, and its search index entries.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleDelete();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleting && <Loader2 className="size-3.5 animate-spin" />}
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

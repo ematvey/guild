@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"net/http"
+	"net/url"
 
 	"runtime/debug"
 
@@ -39,6 +40,7 @@ import (
 	"guild.dev/server/pkg/s3"
 	"guild.dev/server/pkg/scim"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/telemetry"
 	"guild.dev/server/pkg/threads"
@@ -191,6 +193,8 @@ type App struct {
 	Hub              *hub.Handler
 	Apps             *apps.Handler
 	AppsService      *apps.Service
+	Spaces           *spaces.Service
+	SpacesHandler    *spaces.Handler
 	Skills           *skills.Handler
 	SkillsService    *skills.Service
 	MCP              *mcp.Handler
@@ -459,6 +463,31 @@ func NewApp(
 	}
 	appsHandler := apps.NewHandler(appsSvc)
 
+	// 8b. Spaces (standalone org/shared knowledge Spaces & Project workspaces, folders, versioned files, hybrid search, org settings).
+	spacesStore := spaces.NewStore(pool)
+	var spacesGWAdapter *gatewayEmbedderAdapter
+	var visionCaptioner spaces.VisionCaptioner
+	if gwClient != nil {
+		spacesGWAdapter = &gatewayEmbedderAdapter{client: gwClient, authStore: authStore, pool: pool}
+		visionCaptioner = spacesGWAdapter.CaptionImage
+	}
+	doclingURL := ""
+	if cfg != nil {
+		doclingURL = cfg.DoclingURL
+	}
+	spacesConverter := spaces.NewConverter(doclingURL, visionCaptioner)
+	spacesSvc := spaces.NewService(spacesStore, objects, spacesConverter).
+		WithJWTSecret(jwtSecret).
+		WithLogger(logger)
+	if spacesGWAdapter != nil {
+		spacesSvc.
+			WithEmbedder(spacesGWAdapter).
+			WithReranker(spacesGWAdapter).
+			WithTextCompleter(spacesGWAdapter)
+	}
+	spacesHandler := spaces.NewHandler(spacesSvc, authHandler.RequireUser, authHandler.RequireAdmin)
+	projectsStore.WithObjectPurger(spacesSvc.PurgeObjectKeys)
+
 	// 9. Skills (CRUD, S3 bundles, PG skill_read_events read_stats, skills.sync_v1 fan-out to paired Machines).
 	skillsStore := skills.NewStore(pool)
 	var skillsSvc *skills.Service
@@ -587,6 +616,9 @@ func NewApp(
 		if adapter.Ingress == nil && restateURL != "" {
 			adapter.Ingress = restateexec.NewIngressClient(restateURL)
 		}
+		if adapter.Ingress != nil {
+			spacesSvc.WithDispatcher(adapter.Ingress)
+		}
 		if adapter.Store == nil {
 			adapter.Store = restateexec.NewPGStore(pool)
 			adapter.Store.Threads, adapter.Store.Runtime, adapter.Store.RoutineStore = threadsStore, rtStore, routinesStore
@@ -657,6 +689,26 @@ func NewApp(
 				if prof.MCPPolicy.IncludeAppTools != nil && !*prof.MCPPolicy.IncludeAppTools {
 					id.DisableAppTools = true
 				}
+				if prof.MCPPolicy.IncludeSpaceTools != nil && !*prof.MCPPolicy.IncludeSpaceTools {
+					id.DisableSpaceTools = true
+				}
+			}
+		}
+		if crypto.IsUUID(scope.ChatID) && projectsStore != nil {
+			var pid *string
+			if err := pool.QueryRow(r.Context(),
+				`SELECT COALESCE(
+				   (SELECT NULLIF(tc.payload->>'project_id', '') FROM turn_commands tc
+				    WHERE tc.chat_id = c.id AND tc.status = 'running'
+				    ORDER BY tc.position DESC LIMIT 1),
+				   c.project_id::text
+				 ) FROM chats c WHERE c.id = $1 AND c.org_id = $2`,
+				scope.ChatID, scope.OrgID,
+			).Scan(&pid); err == nil && pid != nil && crypto.IsUUID(*pid) {
+				id.ProjectID = *pid
+				if proj, perr := projectsStore.Get(r.Context(), scope.OrgID, *pid, scope.UserID); perr == nil && proj != nil && proj.ArchivedAt == nil && proj.SpaceID != nil && crypto.IsUUID(*proj.SpaceID) {
+					id.ProjectSpaceID = *proj.SpaceID
+				}
 			}
 		}
 		return id, nil
@@ -666,6 +718,7 @@ func NewApp(
 		History:      &threadHistoryAdapter{store: threadsStore},
 		Apps:         appsSvc,
 		Skills:       skillsSvc,
+		Spaces:       spacesSvc,
 		AppApprovals: &appApprovalAdapter{pool: pool},
 	})
 
@@ -746,6 +799,7 @@ func NewApp(
 		projectsStore,
 		machinesStore,
 		appsSvc,
+		spacesSvc,
 		skillsStore,
 		routinesStore,
 		analyticsStore,
@@ -754,6 +808,47 @@ func NewApp(
 		gwClient,
 	)
 	providers.ServerVersion = build.Version
+	providers.CanViewSpace = func(ctx context.Context, orgID, userID, spaceID string) (bool, error) {
+		if spacesSvc == nil {
+			return false, nil
+		}
+		isAdmin := false
+		if authStore != nil {
+			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+				isAdmin = u.Role == "admin"
+			}
+		}
+		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
+	}
+	providers.SpaceEventSnapshot = func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (hub.SpaceEventSnapshotPayload, error) {
+		if spacesSvc == nil {
+			return hub.SpaceEventSnapshotPayload{}, nil
+		}
+		viewer := spaces.Viewer{
+			OrgID:  orgID,
+			UserID: userID,
+			Role:   "member",
+		}
+		if authStore != nil {
+			if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+				viewer.Email = u.Email
+				viewer.Role = u.Role
+			}
+		}
+		snap, err := spacesSvc.BuildSpaceEventSnapshot(ctx, viewer, spaceID, documentID, kind)
+		if err != nil {
+			return hub.SpaceEventSnapshotPayload{}, err
+		}
+		return hub.SpaceEventSnapshotPayload{
+			Space:     snap.Space,
+			Document:  snap.Document,
+			Version:   snap.Version,
+			Folders:   snap.Folders,
+			Documents: snap.Documents,
+			Settings:  snap.Settings,
+			Markdown:  snap.Markdown,
+		}, nil
+	}
 	if adapter != nil {
 		providers.LiveBuffers = liveHub.LiveBuffers
 		providers.LiveBuffersCtx = liveHub.LiveBuffersOrFetch
@@ -811,6 +906,7 @@ func NewApp(
 	threadsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	hubHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	appsHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
+	spacesHandler.RegisterRoutes(apiMux)
 	skillsHandler.RegisterRoutes(apiMux, authHandler.RequireUser, authHandler.RequireAdmin)
 	mcpHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	mcpToolsHandler.RegisterRoutes(apiMux)
@@ -887,6 +983,10 @@ func NewApp(
 			return
 		}
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/preview_link" && r.URL.Query().Get("kind") == "space_doc" {
+				serveSpacePreviewLink(w, r, spacesSvc, authHandler.RequireUser)
+				return
+			}
 			if isAdminAuthProviderMutation(r) {
 				serveAdminAuthProviderMutation(w, r, apiMux, authHandler.RequireAdmin, onAdminIdentityChange)
 				return
@@ -941,6 +1041,8 @@ func NewApp(
 		Hub:              hubHandler,
 		Apps:             appsHandler,
 		AppsService:      appsSvc,
+		Spaces:           spacesSvc,
+		SpacesHandler:    spacesHandler,
 		Skills:           skillsHandler,
 		SkillsService:    skillsSvc,
 		MCP:              mcpHandler,
@@ -1236,6 +1338,7 @@ func bodyLimitMiddleware(next http.Handler) http.Handler {
 			!strings.Contains(r.URL.Path, "/attachments") &&
 			!strings.Contains(r.URL.Path, "/hosted-files") &&
 			!strings.Contains(r.URL.Path, "/registry/") &&
+			!isSpaceUploadPath(r.URL.Path) &&
 			!strings.HasPrefix(r.URL.Path, "/api/v1/internal/") &&
 			!strings.HasPrefix(r.URL.Path, "/internal/") &&
 			r.URL.Path != "/faro/collect" {
@@ -1459,4 +1562,77 @@ func notifyAdminIdentity(ctx context.Context, pool *pgxpool.Pool, feed *hub.Feed
 	if feed != nil {
 		feed.PushAdminIdentity(ctx, orgID)
 	}
+}
+
+func isSpaceUploadPath(p string) bool {
+	if strings.HasSuffix(p, "/assets") && strings.Contains(p, "/spaces/") {
+		return true
+	}
+	for _, prefix := range []string{"/api/v1/spaces/", "/api/v1/work/spaces/", "/api/v1/control/spaces/"} {
+		if strings.HasPrefix(p, prefix) {
+			return strings.HasSuffix(p, "/documents") ||
+				strings.HasSuffix(p, "/replace") ||
+				strings.HasSuffix(p, "/documents/markdown") ||
+				strings.HasSuffix(p, "/content") ||
+				strings.HasSuffix(p, "/assets")
+		}
+	}
+	return false
+}
+
+func serveSpacePreviewLink(
+	w http.ResponseWriter,
+	r *http.Request,
+	svc *spaces.Service,
+	requireUser func(http.Handler) http.Handler,
+) {
+	serve := func(rw http.ResponseWriter, req *http.Request) {
+		u := auth.UserFromContext(req.Context())
+		if u == nil {
+			WriteError(rw, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		if svc == nil {
+			WriteError(rw, http.StatusServiceUnavailable, "unavailable", "spaces service is not configured")
+			return
+		}
+		id := strings.TrimSpace(req.URL.Query().Get("id"))
+		if !crypto.IsUUID(id) {
+			WriteError(rw, http.StatusBadRequest, "bad_request", "bad preview link request")
+			return
+		}
+		viewer := spaces.Viewer{
+			OrgID:  u.OrgID,
+			UserID: u.ID,
+			Email:  u.Email,
+			Role:   u.Role,
+		}
+		if _, err := svc.GetDocumentDetailByID(req.Context(), viewer, id); err != nil {
+			var apiErr *spaces.APIError
+			if errors.As(err, &apiErr) {
+				WriteError(rw, apiErr.HTTPStatus(), apiErr.ErrorCode(), apiErr.Error())
+				return
+			}
+			WriteError(rw, http.StatusInternalServerError, "internal", "internal server error")
+			return
+		}
+		tok, err := svc.PreviewToken(req.Context(), viewer, "", id)
+		if err != nil {
+			var apiErr *spaces.APIError
+			if errors.As(err, &apiErr) {
+				WriteError(rw, apiErr.HTTPStatus(), apiErr.ErrorCode(), apiErr.Error())
+				return
+			}
+			WriteError(rw, http.StatusInternalServerError, "internal", "internal server error")
+			return
+		}
+		WriteJSON(rw, http.StatusOK, map[string]string{
+			"path": "/api/v1/space_documents/" + id + "/original?inline=1&token=" + url.QueryEscape(tok),
+		})
+	}
+	if auth.UserFromContext(r.Context()) != nil || requireUser == nil {
+		serve(w, r)
+		return
+	}
+	requireUser(http.HandlerFunc(serve)).ServeHTTP(w, r)
 }

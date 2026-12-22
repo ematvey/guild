@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Archive, ChevronRight, Folder, Loader2, Plus, Search } from "lucide-react";
+import { Archive, ChevronRight, Cloud, Folder, Layers, Loader2, MessageSquare, Plus, Search } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { PageHeader } from "../../components/page-header";
@@ -97,6 +97,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onNewChatInProject,
   onNewProject,
   onOpenProject,
+  onOpenProjectWorkspace,
   onBackToProjects,
   onRenameProject,
   onArchiveProject,
@@ -124,6 +125,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
+  onOpenProjectWorkspace?: (id: string) => void;
   onBackToProjects?: () => void;
   onRenameProject?: (id: string, name: string) => void;
   onArchiveProject?: (id: string) => void;
@@ -276,7 +278,7 @@ export const ChatsPanel = memo(function ChatsPanel({
     const open = !!expanded[project.id];
     const activeIndex = open && projectId === project.id ? history.findIndex((chat) => chat.id === chatId) : -1;
     const limit = Math.max(limits[project.id] ?? PROJECT_PAGE_INITIAL, activeIndex + 1);
-    const machine = machines?.find((item) => item.machine_id === project.machine_id);
+    const machine = project.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
     return (
       <div key={project.id}>
         <div ref={projectId === project.id ? activeProjectHeader : undefined}>
@@ -284,7 +286,11 @@ export const ChatsPanel = memo(function ChatsPanel({
             name={project.name}
             folder={project.folder}
             createdAt={project.created_at}
-            machine={{ name: machine?.name ?? project.machine_label, online: machine?.connected }}
+            machine={
+              project.machine_id
+                ? { name: machine?.name ?? project.machine_label, online: machine?.connected }
+                : undefined
+            }
             status={{
               generating: chats.some((chat) => !!chat.generating),
               working: chats.some((chat) => !!chat.working),
@@ -303,6 +309,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             pinned={!!project.pinned_at}
             onPin={!archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined}
             onNewChat={!archived && onNewChatInProject ? () => onNewChatInProject(project) : undefined}
+            onOpenWorkspace={onOpenProjectWorkspace ? () => onOpenProjectWorkspace(project.id) : undefined}
           />
         </div>
         {open && mode !== "projects" && (
@@ -381,8 +388,9 @@ export const ChatsPanel = memo(function ChatsPanel({
           .sort(byRecentActivity);
   if (mode === "projects") {
     const project = activeProject ?? archivedProject;
-    const machine = machines?.find((item) => item.machine_id === project?.machine_id);
-    const machineName = machine?.name ?? project?.machine_label;
+    const machine = project?.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
+    const machineName = project?.machine_id ? (machine?.name ?? project.machine_label) : null;
+    const isCloudProject = Boolean(project && !project.machine_id && !project.folder);
     const projectChats = project
       ? [
           ...(grouping.chatsByProject[project.id] ?? []),
@@ -426,22 +434,60 @@ export const ChatsPanel = memo(function ChatsPanel({
           {projectId ? (
             <>
               {project && (
-                <p className="mb-4 flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
-                  {machineName && (
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                      {machines && (
-                        <span
-                          role="img"
-                          aria-label={machine?.connected ? "Online" : "Offline"}
-                          title={machine?.connected ? "Online" : "Offline"}
-                          className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                        />
-                      )}
-                      {machineName}
-                    </span>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
+                    {isCloudProject ? (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                        <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Cloud project</span>
+                      </span>
+                    ) : (
+                      <>
+                        {machineName && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                            {machines && (
+                              <span
+                                role="img"
+                                aria-label={machine?.connected ? "Online" : "Offline"}
+                                title={machine?.connected ? "Online" : "Offline"}
+                                className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                              />
+                            )}
+                            {machineName}
+                          </span>
+                        )}
+                        {project.folder && <span className="break-all">{project.folder}</span>}
+                      </>
+                    )}
+                  </p>
+                  {onOpenProjectWorkspace && (
+                    <div
+                      role="tablist"
+                      aria-label="Project view"
+                      className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected="true"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
+                      >
+                        <MessageSquare className="size-3.5" aria-hidden="true" />
+                        <span>Chats</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        onClick={() => onOpenProjectWorkspace(project.id)}
+                        className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <Layers className="size-3.5" aria-hidden="true" />
+                        <span>Workspace</span>
+                      </button>
+                    </div>
                   )}
-                  <span className="break-all">{project.folder}</span>
-                </p>
+                </div>
               )}
               {projects === null || loadingChats ? (
                 <SkeletonRows rows={3} />

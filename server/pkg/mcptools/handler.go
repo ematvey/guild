@@ -14,6 +14,7 @@ import (
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/spaces"
 )
 
 const (
@@ -33,6 +34,10 @@ type ActorIdentity struct {
 	Label               string
 	DisableHistoryTools bool
 	DisableAppTools     bool
+	DisableSpaceTools   bool
+	ProjectID           string
+	ProjectSpaceID      string
+	SpaceRefs           []SpaceRefPrompt
 	ToolAllowlist       []string
 	ToolDenylist        []string
 }
@@ -139,6 +144,7 @@ type Deps struct {
 	AppApprovals AppApprovalVerifier
 	Skills       *skills.Service
 	Routines     RoutineService
+	Spaces       *spaces.Service
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -160,6 +166,12 @@ func (h *Handler) WithAppApprovals(v AppApprovalVerifier) *Handler {
 // WithRoutines attaches a Member-owned RoutineService to the Handler and returns h.
 func (h *Handler) WithRoutines(svc RoutineService) *Handler {
 	h.deps.Routines = svc
+	return h
+}
+
+// WithSpaces attaches a Spaces Service to the Handler and returns h.
+func (h *Handler) WithSpaces(svc *spaces.Service) *Handler {
+	h.deps.Spaces = svc
 	return h
 }
 
@@ -222,6 +234,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	includeHistory := parseBoolQueryDefault(r.URL.Query().Get("history"), true) && !actor.DisableHistoryTools
 	includeApps := parseBoolQueryDefault(r.URL.Query().Get("apps"), true) && !actor.DisableAppTools
+	includeSpaces := parseBoolQueryDefault(r.URL.Query().Get("spaces"), true) && !actor.DisableSpaceTools
 
 	switch req.Method {
 	case "initialize":
@@ -238,7 +251,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, actor.ToolAllowlist, actor.ToolDenylist)})
+		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, includeSpaces, actor.ToolAllowlist, actor.ToolDenylist)})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -254,7 +267,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, req.ID, -32602, "missing tool name")
 			return
 		}
-		if (!includeHistory && isHistoryTool(params.Name)) || (!includeApps && isAppTool(params.Name)) {
+		if (!includeHistory && isHistoryTool(params.Name)) ||
+			(!includeApps && isAppTool(params.Name)) ||
+			(!includeSpaces && isSpaceTool(params.Name)) {
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is disabled by profile policy", params.Name))
 			return
 		}
@@ -297,7 +312,7 @@ func isAppTool(name string) bool {
 	return strings.HasPrefix(name, "app_")
 }
 
-func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, denylist []string) []toolDefinition {
+func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces bool, allowlist, denylist []string) []toolDefinition {
 	all := []toolDefinition{
 		{
 			Name:        "thread_history",
@@ -465,12 +480,18 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, d
 	if h.deps.Routines != nil {
 		all = append(all, routineToolDefinitions()...)
 	}
+	if h.deps.Spaces != nil {
+		all = append(all, spaceToolDefinitions()...)
+	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {
 		if !includeHistory && isHistoryTool(d.Name) {
 			continue
 		}
 		if !includeApps && isAppTool(d.Name) {
+			continue
+		}
+		if !includeSpaces && isSpaceTool(d.Name) {
 			continue
 		}
 		if !mcp.ToolPermitted(allowlist, denylist, "guild-tools", d.Name) {
@@ -515,6 +536,18 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callUpdateRoutine(ctx, actor, args), nil
 	case "delete_routine":
 		return h.callDeleteRoutine(ctx, actor, args), nil
+	case "spaces_list":
+		return h.callSpaceList(ctx, actor), nil
+	case "spaces_search":
+		return h.callSpaceSearch(ctx, actor, args), nil
+	case "space_list_documents":
+		return h.callSpaceListDocuments(ctx, actor, args), nil
+	case "space_read_document":
+		return h.callSpaceReadDocument(ctx, actor, args), nil
+	case "space_create_document":
+		return h.callSpaceCreateDocument(ctx, actor, args), nil
+	case "space_update_document":
+		return h.callSpaceUpdateDocument(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}

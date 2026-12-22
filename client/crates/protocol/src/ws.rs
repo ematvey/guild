@@ -335,6 +335,37 @@ pub enum WsServerMsg {
     AppList {
         apps: Vec<serde_json::Value>,
     },
+    /// The Spaces visible to the member, newest change first. Daemons
+    /// tag-peek and ignore it.
+    SpaceList {
+        spaces: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        can_create: Option<bool>,
+    },
+    /// An incremental Space mutation notice pushed to members who can access
+    /// the affected Space. Daemons tag-peek and ignore it.
+    SpaceEvent {
+        space_id: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folders: Option<Vec<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        documents: Option<Vec<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        markdown: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<serde_json::Value>,
+    },
     /// The member's personal OAuth and org-managed integration connections
     /// together with the required-missing onboarding counter. Daemons tag-peek
     /// and ignore it.

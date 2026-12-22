@@ -42,7 +42,7 @@ import {
 } from "./gateway-api";
 import { getAdminLLMConfig, useAdminLLMConfig } from "./llm-config-store";
 
-const KNOWN_MODALITIES = ["image", "audio", "video"] as const;
+const KNOWN_MODALITIES = ["image", "audio", "video", "embedding", "rerank"] as const;
 
 function SwitchControl({
   checked,
@@ -361,7 +361,7 @@ export function LLMGatewaySection() {
       <PageHeader
         variant="section"
         title="Hosted LLM Gateway"
-        description="Configure encrypted upstream LLM providers, model aliases, pricing, defaults, monthly spend caps, and organization API keys served on /v1/models, /v1/chat/completions, /v1/responses, and /v1/messages."
+        description="Configure encrypted upstream LLM providers, model aliases, pricing, defaults, monthly spend caps, and organization API keys served on /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/embeddings, and /v1/rerank."
       />
 
       <section className="space-y-4 rounded-lg border border-border bg-card p-4">

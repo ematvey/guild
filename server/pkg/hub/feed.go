@@ -23,6 +23,17 @@ type SyncRequest struct {
 	RunID          string
 }
 
+// SpaceEventSnapshotPayload carries optional authoritative JSON payloads for a space_event frame.
+type SpaceEventSnapshotPayload struct {
+	Space     json.RawMessage
+	Document  json.RawMessage
+	Version   json.RawMessage
+	Folders   json.RawMessage
+	Documents json.RawMessage
+	Settings  json.RawMessage
+	Markdown  *string
+}
+
 // SnapshotProviders supplies optional domain snapshots pushed by FeedForwarder.
 // Each field is nil-safe so packages can be wired incrementally in cmd/guild-server.
 type SnapshotProviders struct {
@@ -32,6 +43,10 @@ type SnapshotProviders struct {
 	Projects             func(ctx context.Context, orgID, userID string) (active json.RawMessage, archived json.RawMessage, err error)
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	Spaces               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
+	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
+	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (SpaceEventSnapshotPayload, error)
 	MemberConnections    func(ctx context.Context, orgID, userID string) (int, json.RawMessage, error)
 	WorkProfiles         func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -265,6 +280,12 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			member.Sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
 		}
 	}
+	// Refresh member's visible Spaces on any role change (admin promotion/demotion changes visibility & permissions).
+	if f.providers.Spaces != nil && sinkAllows(member.Sink, "space_list") {
+		if raw, err := f.providers.Spaces(ctx, member.OrgID, member.UserID); err == nil {
+			member.Sink.Send(f.buildSpaceListFrame(ctx, member.OrgID, member.UserID, raw))
+		}
+	}
 	// Refresh Control Center admin execution profiles on admin promotion or demotion.
 	if f.providers.AdminProfiles != nil && sinkAllows(member.Sink, "admin_profiles") {
 		if newUser.Role == "admin" {
@@ -491,10 +512,19 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			for _, p := range parts {
 				if p == "chats" || p == "member" {
 					f.refreshActivityListsForOrg(ctx, msg.OrgID)
-					if p == "member" && msg.OrgID != "" && f.providers.Apps != nil {
-						for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
-							if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
-								f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+					if p == "member" && msg.OrgID != "" {
+						if f.providers.Apps != nil {
+							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+								if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
+									f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+								}
+							}
+						}
+						if f.providers.Spaces != nil {
+							for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+								if raw, err := f.providers.Spaces(ctx, msg.OrgID, uid); err == nil {
+									f.sendToUser(uid, f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw))
+								}
 							}
 						}
 					}
@@ -636,6 +666,77 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
 				if raw, err := f.providers.Apps(ctx, msg.OrgID, uid); err == nil {
 					f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
+				}
+			}
+		}
+	case "guild_spaces":
+		var msg struct {
+			OrgID      string `json:"org_id"`
+			SpaceID    string `json:"space_id"`
+			DocumentID string `json:"document_id"`
+			Kind       string `json:"kind"`
+			Action     string `json:"action"`
+			Status     string `json:"status"`
+		}
+		if json.Unmarshal([]byte(payload), &msg) == nil && msg.OrgID != "" &&
+			(f.providers.Spaces != nil || f.providers.CanViewSpace != nil || f.providers.SpaceEventSnapshot != nil) {
+			eventKind := normalizeSpaceEventKind(msg.Kind, msg.Action)
+			for _, uid := range f.hub.MemberUsersOfOrg(msg.OrgID) {
+				var spacesRaw json.RawMessage
+				if f.providers.Spaces != nil {
+					raw, err := f.providers.Spaces(ctx, msg.OrgID, uid)
+					if err != nil {
+						continue
+					}
+					frame := f.buildSpaceListFrame(ctx, msg.OrgID, uid, raw)
+					spacesRaw = frame.Spaces
+					f.sendToUser(uid, frame)
+				}
+				if eventKind == "" {
+					continue
+				}
+				shouldSendEvent := eventKind == "settings_updated" ||
+					eventKind == "space_deleted" ||
+					(msg.SpaceID != "" && spaceListContainsID(spacesRaw, msg.SpaceID))
+				if !shouldSendEvent && msg.SpaceID != "" && f.providers.CanViewSpace != nil {
+					if ok, err := f.providers.CanViewSpace(ctx, msg.OrgID, uid, msg.SpaceID); err == nil && ok {
+						shouldSendEvent = true
+					}
+				}
+				if shouldSendEvent {
+					ev := ServerFrame{
+						Type:       "space_event",
+						SpaceID:    msg.SpaceID,
+						Kind:       eventKind,
+						DocumentID: msg.DocumentID,
+						Status:     msg.Status,
+					}
+					if f.providers.SpaceEventSnapshot != nil {
+						if snap, err := f.providers.SpaceEventSnapshot(ctx, msg.OrgID, uid, msg.SpaceID, msg.DocumentID, eventKind); err == nil {
+							if len(snap.Space) > 0 && string(snap.Space) != "null" {
+								ev.Space = snap.Space
+							}
+							if len(snap.Document) > 0 && string(snap.Document) != "null" {
+								ev.Document = snap.Document
+							}
+							if len(snap.Version) > 0 && string(snap.Version) != "null" {
+								ev.Version = snap.Version
+							}
+							if len(snap.Folders) > 0 && string(snap.Folders) != "null" {
+								ev.Folders = snap.Folders
+							}
+							if len(snap.Documents) > 0 && string(snap.Documents) != "null" {
+								ev.Documents = snap.Documents
+							}
+							if len(snap.Settings) > 0 && string(snap.Settings) != "null" {
+								ev.Settings = snap.Settings
+							}
+							if snap.Markdown != nil {
+								ev.Markdown = snap.Markdown
+							}
+						}
+					}
+					f.sendToUser(uid, ev)
 				}
 			}
 		}
@@ -1268,6 +1369,11 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 			sink.Send(ServerFrame{Type: "app_list", Apps: raw})
 		}
 	}
+	if f.providers.Spaces != nil && sinkAllows(sink, "space_list") {
+		if raw, err := f.providers.Spaces(ctx, member.OrgID, member.UserID); err == nil {
+			sink.Send(f.buildSpaceListFrame(ctx, member.OrgID, member.UserID, raw))
+		}
+	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
 		if missing, conns, err := f.providers.MemberConnections(ctx, member.OrgID, member.UserID); err == nil {
 			m := missing
@@ -1625,4 +1731,58 @@ func (f *FeedForwarder) PushAdminIdentity(ctx context.Context, orgID string) {
 			})
 		}
 	}
+}
+
+func (f *FeedForwarder) buildSpaceListFrame(ctx context.Context, orgID, userID string, raw json.RawMessage) ServerFrame {
+	if len(raw) == 0 {
+		raw = json.RawMessage("[]")
+	}
+	frame := ServerFrame{Type: "space_list", Spaces: raw}
+	if f.providers.CanCreateSpace != nil {
+		if canCreate, err := f.providers.CanCreateSpace(ctx, orgID, userID); err == nil {
+			frame.CanCreate = BoolPtr(canCreate)
+		}
+	}
+	return frame
+}
+
+func normalizeSpaceEventKind(kind, action string) string {
+	switch strings.TrimSpace(kind) {
+	case "document_updated", "document_deleted", "folder_updated", "settings_updated", "space_deleted", "space_updated":
+		return strings.TrimSpace(kind)
+	}
+	switch strings.TrimSpace(action) {
+	case "document_created", "document_version_created", "document_updated", "document_status", "document_ready":
+		return "document_updated"
+	case "document_deleted":
+		return "document_deleted"
+	case "folder_created", "folder_updated", "folder_deleted", "tree_reordered":
+		return "folder_updated"
+	case "space_deleted":
+		return "space_deleted"
+	case "space_updated", "space_created", "access_updated":
+		return "space_updated"
+	case "settings_updated", "reindex_progress":
+		return "settings_updated"
+	default:
+		return ""
+	}
+}
+
+func spaceListContainsID(raw json.RawMessage, spaceID string) bool {
+	if spaceID == "" || len(raw) == 0 {
+		return false
+	}
+	var rows []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return false
+	}
+	for _, r := range rows {
+		if r.ID == spaceID {
+			return true
+		}
+	}
+	return false
 }

@@ -162,6 +162,50 @@ it("opens a project destination from its list row", () => {
   expect(screen.getByText("No chats yet.")).toBeDefined();
 });
 
+it("renders cloud-only projects without offline machine dots and navigates to project workspace", () => {
+  const cloud: Project = {
+    id: "p-cloud",
+    name: "Q3 Launch",
+    folder: "",
+    machine_id: "",
+    machine_label: null,
+    space_id: "sp-cloud",
+    created_at: "2026-01-01T00:00:00Z",
+  };
+  const onOpenProjectWorkspace = vi.fn();
+  const { rerender } = render(
+    <ChatsPanel
+      grouping={sidebarGrouping([])}
+      mode="projects"
+      projects={[cloud]}
+      loadingChats={false}
+      chatId={null}
+      onOpenChat={() => {}}
+      onOpenProjectWorkspace={onOpenProjectWorkspace}
+    />,
+  );
+  expect(screen.getByText("Cloud")).toBeDefined();
+  expect(screen.queryByRole("img", { name: "Offline" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open project workspace" }));
+  expect(onOpenProjectWorkspace).toHaveBeenCalledWith("p-cloud");
+
+  rerender(
+    <ChatsPanel
+      grouping={sidebarGrouping([])}
+      mode="projects"
+      projects={[cloud]}
+      projectId={cloud.id}
+      loadingChats={false}
+      chatId={null}
+      onOpenChat={() => {}}
+      onOpenProjectWorkspace={onOpenProjectWorkspace}
+    />,
+  );
+  expect(screen.getByText("Cloud project")).toBeDefined();
+  fireEvent.click(screen.getByRole("tab", { name: "Workspace" }));
+  expect(onOpenProjectWorkspace).toHaveBeenCalledTimes(2);
+});
+
 describe("ChatsPanel history pagination", () => {
   const manyChats = (count: number) =>
     Array.from({ length: count }, (_, index) => ({

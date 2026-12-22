@@ -3,7 +3,9 @@ import { FadeTitle } from "./chrome";
 import {
   Archive,
   ArchiveRestore,
+  Layers,
   CalendarClock,
+  Cloud,
   Folder,
   FolderOpen,
   EllipsisVertical,
@@ -83,6 +85,7 @@ function PinButton({ pinned, onPin }: { pinned?: boolean; onPin?: () => void }) 
 }
 
 function RowActions({
+  onOpenWorkspace,
   onRename,
   onArchive,
   onDelete,
@@ -92,6 +95,7 @@ function RowActions({
   open,
   onOpenChange,
 }: {
+  onOpenWorkspace?: () => void;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
@@ -101,7 +105,7 @@ function RowActions({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
-  if (!onRename && !onArchive && !onDelete && !onPin) return null;
+  if (!onOpenWorkspace && !onRename && !onArchive && !onDelete && !onPin) return null;
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
@@ -109,7 +113,13 @@ function RowActions({
           <EllipsisVertical aria-hidden="true" className="size-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-32">
+      <DropdownMenuContent align="end" className="min-w-36">
+        {onOpenWorkspace && (
+          <DropdownMenuItem onSelect={onOpenWorkspace}>
+            <Layers className="size-4" />
+            Workspace
+          </DropdownMenuItem>
+        )}
         {onPin && (
           <DropdownMenuItem onSelect={onPin}>
             <Pin aria-hidden="true" className="size-4 fill-current" />
@@ -331,6 +341,7 @@ export function ProjectHeader({
   onRename,
   onArchive,
   onNewChat,
+  onOpenWorkspace,
   pinned,
   dragProps,
   onPin,
@@ -352,6 +363,7 @@ export function ProjectHeader({
    *  section); defaults to "Archive". */
   archiveLabel?: string;
   onNewChat?: () => void;
+  onOpenWorkspace?: () => void;
   pinned?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
@@ -359,20 +371,42 @@ export function ProjectHeader({
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const standalone = open === undefined;
-  const machineLabel = standalone && machine?.name && (
-    <span
-      title={machine.name}
-      className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
+  const isCloudOnly = !folder && !machine?.name;
+  const machineLabel =
+    standalone &&
+    (machine?.name ? (
+      <span
+        title={machine.name}
+        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
+      >
+        {machine.online !== undefined && (
+          <span
+            role="img"
+            aria-label={machine.online ? "Online" : "Offline"}
+            className={`size-2 shrink-0 rounded-full ${machine.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+          />
+        )}
+        <FadeTitle text={machine.name} fadeWidth={10} />
+      </span>
+    ) : isCloudOnly ? (
+      <span
+        title="Cloud project"
+        className="flex w-32 min-w-0 max-w-[42%] shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
+      >
+        <Cloud aria-hidden="true" className="size-3.5 shrink-0" />
+        <FadeTitle text="Cloud" fadeWidth={10} />
+      </span>
+    ) : null);
+  const workspaceButton = onOpenWorkspace && (
+    <button
+      type="button"
+      title="Open project workspace"
+      aria-label="Open project workspace"
+      className={ROW_BUTTON}
+      onClick={onOpenWorkspace}
     >
-      {machine.online !== undefined && (
-        <span
-          role="img"
-          aria-label={machine.online ? "Online" : "Offline"}
-          className={`size-2 shrink-0 rounded-full ${machine.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-        />
-      )}
-      <FadeTitle text={machine.name} fadeWidth={10} />
-    </span>
+      <Layers aria-hidden="true" className="size-3.5" />
+    </button>
   );
   const newChatButton = onNewChat && (
     <button
@@ -411,7 +445,7 @@ export function ProjectHeader({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        title={folder}
+        title={folder || "Cloud project"}
         className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-2 text-left outline-none"
       >
         {standalone ? (
@@ -435,11 +469,13 @@ export function ProjectHeader({
       {!standalone && newChatButton}
       {!standalone && pinned && <PinButton pinned onPin={onPin} />}
       <div className={ROW_ACTIONS}>
+        {workspaceButton}
         {standalone && newChatButton}
         {standalone && <PinButton pinned={pinned} onPin={onPin} />}
         <RowActions
           open={menuOpen}
           onOpenChange={setMenuOpen}
+          onOpenWorkspace={onOpenWorkspace}
           onRename={() => setEditing(true)}
           onArchive={onArchive}
           archiveLabel={archiveLabel}

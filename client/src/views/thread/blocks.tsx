@@ -8,7 +8,7 @@ import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { FadeTitle } from "../sidebar/chrome";
 import { Frame } from "../frame";
 import { PayloadPre } from "../payload-pre";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import type { CompactionBlock } from "../../lib/thread-reducer";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -109,7 +109,7 @@ export function CompactionCard({ c }: { c: CompactionBlock }) {
     <Frame title={<span>{title}</span>}>
       <div className="space-y-2">
         <div className={`max-h-64 overflow-y-auto leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`}>
-          <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+          <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
             {c.summary || title}
           </Markdown>
         </div>

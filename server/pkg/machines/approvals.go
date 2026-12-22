@@ -148,6 +148,8 @@ func (s *ApprovalStore) Claim(ctx context.Context, claim ApprovalClaim) (bool, e
 		  AND p.user_id = c.user_id
 		  AND p.machine_id = $8::text
 		  AND p.folder = $9::text
+		  AND p.machine_id <> ''
+		  AND p.folder <> ''
 		  AND p.archived_at IS NULL
 		 JOIN machines m
 		   ON m.machine_id = p.machine_id
@@ -221,7 +223,7 @@ func (s *ApprovalStore) claimRestate(ctx context.Context, b *ActiveProjectBindin
     AND tc.user_id=$7 AND tc.status='running' AND NOT tc.stop_requested
     AND c.id=tc.chat_id AND c.archived_at IS NULL AND c.deleted_at IS NULL
     AND p.id=$8 AND p.org_id=tc.org_id AND p.user_id=tc.user_id AND p.archived_at IS NULL
-    AND p.machine_id=$9 AND p.folder=$10
+    AND p.machine_id=$9 AND p.folder=$10 AND p.machine_id <> '' AND p.folder <> ''
     AND tc.payload->'machine_binding'=jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder)`,
 		b.approvalEventID, b.TaskID, b.OrgID, b.ChatID, tool, hash, b.UserID, b.ProjectID, b.MachineID, b.Folder)
 	return tag.RowsAffected() == 1, err

@@ -1,4 +1,5 @@
 import {
+  Layers,
   Building2,
   CalendarClock,
   ArrowLeft,
@@ -23,7 +24,7 @@ import { TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar
 import type { ChatRoute } from "./thread/route";
 import { FadeText } from "@guild/ui/components/fade-text";
 
-export type RailTab = ChatRoute["tab"] | "skills" | "apps";
+export type RailTab = ChatRoute["tab"] | "skills" | "apps" | "spaces";
 
 export function WorkSidebarHeader({
   onToggle,
@@ -97,6 +98,7 @@ export function WorkNavigation({
     { label: "New", icon: SquarePen, open: onNewChat },
     { label: "Search", icon: Search, open: onSearch },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
+    { id: "spaces", label: "Spaces", icon: Layers, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
     {
       id: "connections",

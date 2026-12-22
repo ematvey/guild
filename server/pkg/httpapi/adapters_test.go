@@ -3,14 +3,17 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/machines"
-
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/testutil"
 )
 
@@ -206,7 +209,7 @@ func TestChatTreeUsesTypedRelationsAndLatestRoutineRunOrigin(t *testing.T) {
 		deliveryID, oldRunID, orgID, userID, latestRunID, subagentID, plainID)
 	mustExec(`UPDATE chats SET parent_chat_id = $2 WHERE id IN ($1, $3, $4)`, oldRunID, deliveryID, latestRunID, subagentID)
 
-	providers := buildSnapshotProviders(pool, nil, BuildInfo{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	providers := buildSnapshotProviders(pool, nil, BuildInfo{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if providers.ChatTree == nil {
 		t.Fatal("ChatTree provider is nil")
 	}
@@ -388,5 +391,121 @@ func TestClaimAppCallApprovalBubbledSyncSubagent(t *testing.T) {
 	}
 	if err := adapter.ClaimAppCallApproval(ctx, orgID, userID, childChatID, appID, fnName, rawArgs); err == nil {
 		t.Fatal("expected second claim of bubbled approval to fail closed (single-use)")
+	}
+}
+
+func TestGatewayEmbedderAdapter_RerankAndCompleteText(t *testing.T) {
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+
+	var gotRerankReq gateway.RerankRequest
+	var gotRerankOrg, gotRerankUser, gotRerankKey string
+	var gotChatBody map[string]any
+	var gotChatOrg, gotChatUser, gotChatKey string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/rerank":
+			gotRerankOrg = r.Header.Get("X-Guild-Org-ID")
+			gotRerankUser = r.Header.Get("X-Guild-User-ID")
+			gotRerankKey = r.Header.Get("X-Guild-Gateway-Key")
+			if err := json.NewDecoder(r.Body).Decode(&gotRerankReq); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"index": 0, "relevance_score": 0.25},
+					{"index": 1, "relevance_score": 0.92},
+				},
+			})
+		case "/v1/chat/completions":
+			gotChatOrg = r.Header.Get("X-Guild-Org-ID")
+			gotChatUser = r.Header.Get("X-Guild-User-ID")
+			gotChatKey = r.Header.Get("X-Guild-Gateway-Key")
+			if err := json.NewDecoder(r.Body).Decode(&gotChatBody); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "  This chunk summarizes the rollback runbook.  ",
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Nil client must fail cleanly.
+	var nilAdapter *gatewayEmbedderAdapter
+	if _, err := nilAdapter.Rerank(context.Background(), orgID, userID, "rerank-model", "q", []string{"a"}, 1); err == nil {
+		t.Fatal("expected error from nil adapter Rerank")
+	}
+	if _, err := nilAdapter.CompleteText(context.Background(), orgID, userID, "helper-model", "sys", "usr", 64); err == nil {
+		t.Fatal("expected error from nil adapter CompleteText")
+	}
+
+	adapter := &gatewayEmbedderAdapter{
+		client: gateway.NewClient(srv.URL, "secret-gw-key", ""),
+	}
+
+	// Verify interface satisfaction and Rerank delegation.
+	var reranker spaces.Reranker = adapter
+	results, err := reranker.Rerank(
+		context.Background(),
+		orgID,
+		userID,
+		"bge-reranker",
+		"how to rollback",
+		[]string{"unrelated note", "use helm rollback guild"},
+		2,
+	)
+	if err != nil {
+		t.Fatalf("Rerank: %v", err)
+	}
+	if gotRerankOrg != orgID || gotRerankUser != userID || gotRerankKey != "secret-gw-key" {
+		t.Fatalf("unexpected rerank headers: org=%q user=%q key=%q", gotRerankOrg, gotRerankUser, gotRerankKey)
+	}
+	if gotRerankReq.Model != "bge-reranker" || gotRerankReq.Query != "how to rollback" || gotRerankReq.TopN != 2 || len(gotRerankReq.Documents) != 2 {
+		t.Fatalf("unexpected rerank request payload: %+v", gotRerankReq)
+	}
+	if len(results) != 2 || results[0].Index != 1 || math.Abs(results[0].RelevanceScore-0.92) > 1e-6 || results[1].Index != 0 {
+		t.Fatalf("unexpected rerank results: %+v", results)
+	}
+
+	// Verify interface satisfaction and CompleteText delegation.
+	var completer spaces.TextCompleter = adapter
+	text, err := completer.CompleteText(
+		context.Background(),
+		orgID,
+		userID,
+		"context-helper",
+		"Provide concise context.",
+		"Chunk body text.",
+		120,
+	)
+	if err != nil {
+		t.Fatalf("CompleteText: %v", err)
+	}
+	if gotChatOrg != orgID || gotChatUser != userID || gotChatKey != "secret-gw-key" {
+		t.Fatalf("unexpected chat headers: org=%q user=%q key=%q", gotChatOrg, gotChatUser, gotChatKey)
+	}
+	if gotChatBody["model"] != "context-helper" {
+		t.Fatalf("unexpected chat model: %v", gotChatBody["model"])
+	}
+	if maxTok, ok := gotChatBody["max_tokens"].(float64); !ok || int(maxTok) != 120 {
+		t.Fatalf("unexpected max_tokens: %v", gotChatBody["max_tokens"])
+	}
+	if text != "This chunk summarizes the rollback runbook." {
+		t.Fatalf("unexpected CompleteText output: %q", text)
 	}
 }

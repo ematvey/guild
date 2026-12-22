@@ -34,6 +34,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat,
   onNewChatInProject,
   onOpenProject,
+  onOpenProjectWorkspace,
   onBackToProjects,
   onHistoryFilter,
   onOpenChat,
@@ -67,6 +68,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat: () => void;
   onNewChatInProject: (project: PickedProject) => void;
   onOpenProject: (projectId: string) => void;
+  onOpenProjectWorkspace?: (projectId: string) => void;
   onBackToProjects: () => void;
   onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
   onOpenChat: (chatId: string) => void;
@@ -123,7 +125,13 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       },
     });
   };
-  const railTab: RailTab = route.skills ? "skills" : route.apps ? "apps" : route.tab;
+  const railTab: RailTab = route.skills
+    ? "skills"
+    : route.apps
+      ? "apps"
+      : route.spaces && !route.spaces.management
+        ? "spaces"
+        : route.tab;
   const workNavigation = (
     <WorkNavigation
       active={
@@ -157,6 +165,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onNewChatInProject={onNewChatInProject}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
+      onOpenProjectWorkspace={onOpenProjectWorkspace}
       onBackToProjects={onBackToProjects}
       onOpenChatDeleted={onOpenChatDeleted}
     />

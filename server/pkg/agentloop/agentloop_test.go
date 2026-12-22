@@ -842,6 +842,63 @@ func TestAssembleSystemPromptIncludesHistoryGuidanceAndDisableHistoryTools(t *te
 	}
 }
 
+func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testing.T) {
+	catalog := "## Spaces & Project Workspace (RAG)\nAccessible spaces:\n- **Engineering Docs** (`space-1`, 4 documents)"
+	got := AssembleSystemPrompt("base", PromptSections{SpacesCatalog: catalog})
+	if !strings.Contains(got, catalog) {
+		t.Fatalf("SpacesCatalog missing from assembled prompt: %s", got)
+	}
+	withToken := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", PromptSections{
+		SkillsCatalog: "skills",
+		SpacesCatalog: catalog,
+	})
+	if withToken != "before\n\nskills\n\n"+catalog+"\n\nafter" {
+		t.Fatalf("unexpected token assembly: %s", withToken)
+	}
+
+	policy := ToolPolicy{DisableSpaceTools: true}
+	if !policy.SpaceToolsDisabled() {
+		t.Fatal("expected SpaceToolsDisabled() to be true")
+	}
+	for _, tool := range []string{"spaces_list", "spaces_search", "space_list_documents", "space_read_document", "space_create_document", "space_update_document"} {
+		if policy.Allows("guild-tools", tool) {
+			t.Fatalf("DisableSpaceTools must block guild-tools/%s", tool)
+		}
+	}
+	if !policy.Allows("guild-tools", "skill_search") {
+		t.Fatal("DisableSpaceTools must not block non-space guild-tools")
+	}
+
+	inherited := ToolPolicy{Inherited: []ToolPolicy{{DisableSpaceTools: true}}}
+	if !inherited.SpaceToolsDisabled() {
+		t.Fatal("expected inherited SpaceToolsDisabled() to be true")
+	}
+	if inherited.Allows("guild-tools", "spaces_search") {
+		t.Fatal("inherited DisableSpaceTools must block guild-tools/spaces_search")
+	}
+}
+
+func TestBuildColdHydrationMessagesPreservesCleanUserTextWithSpaceRefs(t *testing.T) {
+	events := []ThreadEvent{
+		{
+			Seq: 1,
+			Event: json.RawMessage(`{
+				"type": "user_message",
+				"content": "Summarize the onboarding guide",
+				"attachments": [],
+				"space_refs": [{"kind": "space", "id": "01950000-0000-7000-8000-000000000001", "label": "Handbook"}]
+			}`),
+		},
+	}
+	msgs, err := BuildColdHydrationMessages(events)
+	if err != nil {
+		t.Fatalf("BuildColdHydrationMessages: %v", err)
+	}
+	if len(msgs) != 1 || msgs[0].Role != "user" || msgs[0].Text != "Summarize the onboarding guide" {
+		t.Fatalf("unexpected hydrated messages: %+v", msgs)
+	}
+}
+
 func TestBatchingLivePublisherCurrentSnapshot(t *testing.T) {
 	var mu sync.Mutex
 	var frames []LiveChunk

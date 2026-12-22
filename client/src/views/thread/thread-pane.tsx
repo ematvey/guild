@@ -5,7 +5,7 @@ import { memo, useMemo, type RefObject, type UIEvent } from "react";
 import Markdown from "react-markdown";
 import { ArrowDown, CornerUpLeft, Loader2 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
-import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
+import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
 import { LivePhaseRow, WorkedForBlock, groupTranscriptEntries, viewEntries, type ViewEntry } from "../worked-for-block";
 import { RunningSubagents } from "../agents/RunningSubagents";
@@ -80,7 +80,7 @@ const TextBlock = memo(function TextBlock({
         }
       >
         <GenuiPlacementContext.Provider value={placement}>
-          <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents}>
+          <Markdown remarkPlugins={CHAT_MD_PLUGINS} components={mdComponents} urlTransform={chatUrlTransform}>
             {b.text}
           </Markdown>
         </GenuiPlacementContext.Provider>

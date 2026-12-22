@@ -6,8 +6,8 @@ Guild is a self-hosted replacement for commercial AI coding and coworking
 services at the organization level. An organization runs its own Guild server
 and backing infrastructure — PostgreSQL, S3-compatible object storage, an
 upstream identity provider (OIDC 1.0 or SAML 2.0, with optional SCIM 2.0
-provisioning), Substrate, and Guild Gateway — keeping chat history, skills,
-apps, credentials, provider keys, usage records, and cost control under
+provisioning), Substrate, and Guild Gateway — keeping chat history, Spaces,
+skills, apps, credentials, provider keys, usage records, and cost control under
 organization control instead of with a vendor.
 
 Members chat with models through Guild Gateway. Agents run tools where the work
@@ -32,12 +32,15 @@ Product surfaces:
 
 - **Org admin** — granted the admin role by the upstream Identity Provider
   (`guild-admin` by default); configures workspace settings, Profiles
-  (including default Thread and Routine Profiles), upstream identity
+  (including default Thread and Routine Profiles), Space creation policy
+  (`space_creation_policy`) and ingestion/RAG settings, upstream identity
   providers and SCIM tokens, registry review, org API keys, read-only user/team
   directories, usage, and activity surfaces. Provider keys, model routes, spend
   limits, and integrations are managed in Guild Gateway through Control Center.
-- **Org member** — chats, binds chats to projects, installs skills and
-  registry items, creates routines, answers approvals.
+- **Org member** — chats, creates and binds chats to projects (each with its
+  own Space workspace and optional paired-machine folder), creates and shares
+  standalone Spaces when permitted by org policy, installs skills and registry
+  items, creates routines, answers approvals.
 - **Desktop user** — a member on a paired machine. The desktop app is both a
   chat GUI and the machine's executor; pairing and the machine identity are
   managed there.
@@ -94,25 +97,38 @@ The thread log is the durable record of every chat, readable from any device.
 
 ### 3.2 Projects and binding
 
-**PRD-5 — A project is a named folder on a machine.**
-A project names one folder on one machine; that folder is the tools'
-workspace for any chat bound to the project.
+**PRD-5 — A project owns a cloud Space workspace and optionally binds to a paired-machine folder.**
+A project is a member-owned workstream that owns a dedicated cloud Space
+(`projects.space_id`, `kind = 'project'`) usable on web, mobile, and desktop
+without a paired machine, and optionally binds to one folder on one paired
+machine (`machine_id`, `folder`) for local file and shell tools
+(`project_read`/`write`/`edit`/`exec` and `AGENTS.md`).
 
-- A project's folder may be a plain OS folder or a WSL distro folder; tools
-  run inside the distro when the folder is a distro path.
+- Creating a project automatically provisions its 1:1 Project Space
+  (`auto_search = false` globally so it does not leak into unrelated chats,
+  `agent_writable = true` by default so project agents draft and update
+  documents directly in `/project/<id>/workspace/...`).
+- When attached to a paired machine, one live binding exists per
+  `(Machine, folder)`; the folder may be a plain OS folder or a WSL distro
+  folder, and local tools run inside the distro when the folder is a distro
+  path.
 - The sidebar groups chats by project; projectless chats appear in a Recents
   view.
-- Any project member device renders the project's machine and folder
-  identity.
+- Any member device opens the project's Space workspace and renders the
+  project's paired machine and folder identity when attached.
 
 **PRD-6 — Two chat states only.**
 A chat is either project-bound or fully unbound; no third state exists.
 
-- A project-bound chat's executor machine comes from the project; the chat
-  cannot name a machine directly.
-- Unbinding (or deleting) a project clears the chat's machine binding.
+- A project-bound chat automatically includes the project's Space workspace in
+  search and Space tools; when the project is bound to a paired machine, the
+  chat's executor machine comes from the project (the chat cannot name a
+  machine directly).
+- Unbinding (or deleting) a project clears the chat's project and machine
+  binding.
 - A machine-bound chat always has a project behind it; the machine pill and
-  offline banner appear only on project-bound chats.
+  offline banner appear only when the bound project has an attached paired
+  machine.
 
 **PRD-7 — The desktop with no project is a GUI for unbound chats.**
 A chat sent from a desktop app with no project bound is fully unbound.
@@ -316,12 +332,15 @@ Thread.
 **PRD-25 — Web chat.**
 A browser tab is a full chat client.
 
-- Web chats support projects, approvals, tools, attachments, and artifacts.
-- The work app includes Skills, Apps, Machines, personal routines, and
-  personal preferences. Members choose a Profile in conversations.
-- A project-bound web chat dispatches tools to the project's machine, and
-  the workspace instructions are fetched machine-mediated.
-- A web chat with no project runs tools in the server sandbox.
+- Web chats support projects (including each project's cloud Space workspace),
+  standalone Spaces, approvals, tools, attachments, and artifacts.
+- The work app includes Spaces, Projects, Skills, Apps, Machines, personal
+  routines, and personal preferences. Members choose a Profile in conversations.
+- A project-bound web chat includes the project's Space workspace and, when a
+  paired machine is attached, dispatches local tools to the project's machine
+  with machine-mediated workspace instructions.
+- A web chat with no project (or bound to a cloud-only project without a paired
+  machine) runs tools in the server sandbox.
 
 **PRD-26 — Admin surfaces.**
 Only Guild admins (members holding the configured upstream Identity Provider
@@ -332,10 +351,11 @@ Center SPA) and stay in the Work client, which hides Control Center navigation
 from non-admins.
 
 - Workspace settings (name, logo, remote-image policy), Profiles
-  (including default Thread and Routine Profiles), upstream identity providers
-  and SCIM tokens, integrations, registry review, Skills, Apps, org API keys,
-  and read-only Identity-Provider-synced users and teams are surfaced in
-  Control Center.
+  (including default Thread and Routine Profiles), Space creation policy
+  (`space_creation_policy`), embedding/reranking/OCR settings and quotas,
+  upstream identity providers and SCIM tokens, integrations, registry review,
+  Skills, Apps, org API keys, and read-only Identity-Provider-synced users and
+  teams are surfaced in Control Center.
 - Desktop releases are not managed here; they are published from the release
   workflow and matched to the deployed server version and commit.
 - Control Center shows org events, Activity conversation transcripts, and
@@ -362,6 +382,30 @@ Organizations cap monthly spend per model route in Guild Gateway.
 - A request that would exceed a model route's monthly spend limit is rejected
   with an explicit error before reaching an upstream model provider.
 - Quota state reflects Guild Gateway-recorded usage.
+
+### 3.12 Spaces
+
+**PRD-29 — Shared Spaces and Project workspaces (two surfaces, one shared engine).**
+Org document workspaces share one collaborative authoring, durable ingestion, and
+hybrid RAG engine across standalone Spaces (`/spaces`) and per-Project
+workspaces (`/project/<id>/workspace/...`).
+
+- A Space holds folders, immutable versioned files in S3, collaborative
+  Markdown pages with per-author unpublished drafts in PostgreSQL and named
+  checkpoints, inline `guild-asset://` images, and regular
+  `/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks.
+- Standalone Spaces (`kind = 'standalone'`) follow Org `space_creation_policy`
+  (`admins` default, configurable to `members`), share via Access lists
+  (`org` read, `team`/`user` read or edit), and default to `auto_search = true`
+  and `agent_writable = false`.
+- Project Spaces (`kind = 'project'`, owned 1:1 via `projects.space_id`) set
+  `auto_search = false` globally while Project-bound Turns automatically
+  include `project.space_id`, and default to `agent_writable = true`.
+- Documents ingest durably through Restate (PDFium/Docling + OCR + contextual
+  parent-child chunking) and index in PostgreSQL (`pgvector` + FTS +
+  `pg_trgm`) with optional reranking; agents use `spaces_list`,
+  `spaces_search`, `space_list_documents`, `space_read_document`, and
+  double-gated `space_create_document` / `space_update_document`.
 
 ## Non-goals
 

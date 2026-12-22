@@ -11,7 +11,7 @@ Sign-in is SSO-only through configured upstream Identity Providers. Guild suppor
 On the first sign-in to a fresh installation, Guild creates the Org using `GUILD_ORG_NAME` (default `Guild`). Guild binds the verified issuer and subject (`oidc_issuer`, `oidc_subject`; SAML issuer and `NameID` for SAML 2.0) to the Member. On every sign-in and background OIDC token refresh, Guild syncs read-only from the upstream Identity Provider:
 
 - **Org role (`admin` / `member`):** Extracts the provider's configured roles claim/attribute (`GUILD_OIDC_ROLES_CLAIM`, default `realm_access.roles`, for OIDC; configured role attribute for SAML) solely to derive Guild organization admin status. Members holding the configured admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) receive Guild `admin`; all others receive `member`.
-- **Teams (Guild Groups):** Syncs non-SCIM `teams` and `team_members` from the provider's configured groups claim/attribute (`GUILD_OIDC_GROUPS_CLAIM`, default `groups`, for OIDC; configured group attribute for SAML). Guild Teams are the single group plane for Integration connection authorization, Integration personal-connection onboarding prompts, Execution Profile restrictions (`allowed_teams`), and App/Agent Access lists.
+- **Teams (Guild Groups):** Syncs non-SCIM `teams` and `team_members` from the provider's configured groups claim/attribute (`GUILD_OIDC_GROUPS_CLAIM`, default `groups`, for OIDC; configured group attribute for SAML). Guild Teams are the single group plane for Integration connection authorization, Integration personal-connection onboarding prompts, Execution Profile restrictions (`allowed_teams`), and App/Space/Agent Access lists.
 
 ### SCIM 2.0 Directory Provisioning (`/scim/v2/*`)
 
@@ -40,8 +40,8 @@ OIDC providers that issue refresh tokens remain subject to periodic background I
 
 | Role | May |
 | --- | --- |
-| member | Use the Guild app: start and own Threads, connect their own accounts for Integrations permitted for their Guild Teams or org-wide or prompted for their Guild Teams, own Routines, Machines, Projects, personal API keys, and published Apps, install and publish Skills, and read their own usage and activity. Non-admin Members cannot access Organization settings |
-| admin | Also access Organization settings (`/org/*`) inside the Guild app, configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Guild Team authorization and per-team onboarding prompts (backed by Guild Gateway), run the Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
+| member | Use the Guild app: start and own Threads, connect their own accounts for Integrations permitted for their Guild Teams or org-wide or prompted for their Guild Teams, own Routines, Machines, Projects (and each Project's Space workspace), personal API keys, and published Apps, create and own standalone Spaces when permitted by the Org's `space_creation_policy`, read and edit permitted Spaces, install and publish Skills, and read their own usage and activity. Non-admin Members cannot access Organization settings |
+| admin | Also access Organization settings (`/org/*`) inside the Guild app, configure upstream Identity Providers (OIDC 1.0 and SAML 2.0) and SCIM 2.0 provisioning tokens, configure multi-connection Integrations (priority-ordered Shared Connections and optional Member Auth), tool curation, Guild Team authorization and per-team onboarding prompts (backed by Guild Gateway), run the Access Tester across Users and Teams, manage workspace settings (name, logo, remote-image policy), manage Space creation policy (`space_creation_policy`), embedding, and quota settings, manage Execution Profiles (including Thread and Routine default Profiles), manage Org API keys, gate Skills and review registry items, view read-only user and team directories, and read the whole Org's usage, activity, and any Member's Thread (read-only) |
 
 Organization settings are strictly admin-only. Only Members holding the configured admin role (`GUILD_OIDC_ADMIN_ROLE`, default `guild-admin`) may open Organization settings (`/org/*`) or call admin API endpoints. Non-admin API requests receive `403 Forbidden`, and the app hides Organization settings entry points from non-admins.
 
@@ -49,13 +49,19 @@ An admin's read of another Member's Thread is read-only. Every write to a Thread
 
 ## Access lists
 
-An App and a shared Agent answer "who may reach this" the same way: one list of entries, each naming a subject and a level. The subject is everyone in the Org (`org`), one IdP- or SCIM-synced Team (`team`), or one Member (`user`). The level is `read` or `edit`. The owner and an admin always manage the item; an entry never takes that away.
+An App, a Space, and a shared Agent answer "who may reach this" the same way: one list of entries, each naming a subject and a level. The subject is everyone in the Org (`org`), one IdP- or SCIM-synced Team (`team`), or one Member (`user`). The level is `read` or `edit`. The owner and an admin always manage the item; an entry never takes that away.
 
-The `org` entry is always `read`: sharing with everyone never hands out management. Team and Member entries carry either level. An `edit` entry manages the item (publishes new versions, renames, updates the access list) but cannot delete it — only the owner and an admin delete.
+The `org` entry is always `read`: sharing with everyone never hands out management. Team and Member entries carry either level. For Apps and shared Agents, an `edit` entry manages the item (publishes new versions, renames, updates the access list) but cannot delete it — only the owner and an admin delete. For standalone Spaces (`kind = 'standalone'`), `edit` collaborators manage documents, folders, and assets inside the Space (uploading, authoring, organizing, and versioning content), while only the Space owner and Org admins manage sharing (Access lists via `/api/v1/access/space/{id}`), `auto_search`, `agent_writable`, ownership transfer, and Space deletion.
 
-The list is the whole rule. There is no separate visibility flag: an item is private when its list is empty, shared when the list names Teams or Members, and org-wide when the list holds the `org` entry. A new App starts with an empty list.
+There is no separate personal vs organization Space class or separate visibility flag for standalone Spaces: the Access list is the whole rule. An item is private when its list is empty, shared when the list names Teams or Members, and org-wide when the list holds the `org` entry. A new App or standalone Space starts with an empty list.
 
-A Team entry follows the synced Team membership live: a Member added to the group (via SSO sync or SCIM provisioning) reaches the item on sync, and one removed loses it. An invisible item and a missing one answer the same 404. Changing a list requires manage access, and one write replaces the whole list.
+A Project Space (`kind = 'project'`, owned 1:1 by a Project via `projects.space_id`) belongs to its Project's Member. It is provisioned automatically when a Project is created (or on first access if absent), does not appear in the standalone Spaces surface (`/spaces`), sets `auto_search = false` globally so its documents never leak into unrelated Threads, and defaults to `agent_writable = true` so Project-bound Turns can draft and update documents directly in the Project's workspace (`/project/<id>/workspace/...`). Its creation follows Project creation rather than `space_creation_policy`.
+
+A Team entry follows the synced Team membership live: a Member added to the group (via SSO sync or SCIM provisioning) reaches the item on sync, and one removed loses it. An invisible item and a missing one answer the same 404. Changing a list requires manage access (owner or Org admin for Spaces; owner, admin, or `edit` for Apps and shared Agents), and one write replaces the whole list.
+
+Routines, Subagents, and safe read-only App functions enforce the active Member's or viewer's Space `read` access on every list, search, and document read; an execution never reaches Spaces outside that Member's current Access lists (and a Project Space is included automatically only for Turns bound to that Project). Agent document writes (`space_create_document`, `space_update_document`) are double-gated: the Space must have `agent_writable` enabled (default `false` on standalone Spaces, toggled only by the Space owner or an Org admin; default `true` on Project Spaces) and the active Member must hold `edit` access (or own or administer the Space). Every agent edit creates a normal immutable document version. Read-only Apps never invoke Space write tools.
+
+Standalone Space creation is governed by the Org's `space_creation_policy` (`admins` by default, configurable to `members` in Control Center). Admins always have permission to create standalone Spaces; non-admin Members may create standalone Spaces only when `space_creation_policy` is set to `members`.
 
 ## Threads
 
@@ -67,11 +73,11 @@ Guild preserves child Threads and their tree relationships:
 - The Member can read and act on their own child Thread, including cancelling or closing its subtree.
 - The root of a tree cannot be closed. Archiving or deleting a Thread closes its whole subtree first.
 
-A Thread binds only to a Project its Member owns. The Thread's Machine follows from the Project.
+A Thread binds only to a Project its Member owns. When the Project is attached to a paired Machine, the Thread's Machine follows from the Project; a Project without a paired Machine runs strictly in hosted execution while still exposing the Project's Space workspace.
 
 ## Machines and Projects
 
-A Machine belongs to the Member who paired it. Only that Member's client can hold its socket slot. A second instance is displaced, never merged. Removing a Machine revokes the session it paired with and closes its socket. It is refused while Projects are bound to it. Binding does not require the Machine to be online: a tool call on an offline Machine fails as `machine offline`.
+A Machine belongs to the Member who paired it. Only that Member's client can hold its socket slot. A second instance is displaced, never merged. Removing a Machine revokes the session it paired with and closes its socket. It is refused while Projects are bound to that Machine. A Project always owns its cloud Space (`projects.space_id`) regardless of whether a Machine is attached; attaching a Machine does not require it to be online, and a local tool call on an offline Machine fails as `machine offline`.
 
 ## Who a Run acts for
 
@@ -123,7 +129,7 @@ Identity, org admin status, and Team memberships stay in the upstream Identity P
 Guild Gateway and Guild Server resolve Substrate Actor credentials by verifying Substrate ES256 Actor JWTs directly against PostgreSQL `actor_bindings` and current live `users` and `team_members` records. Actors never receive user OIDC tokens, LLM provider keys, org connector secrets, or personal credentials:
 
 - **Guild Gateway MCP (`/mcp/*` — Actor & Direct OIDC listeners):** Enforces Guild Team authorization (synced teams for Web/Actor, live OIDC JWT groups verification for Direct `/mcp`), deterministic per-tool priority resolution, tool curation, and personal connections. Non-human (`bot`) Actors receive only Shared Connections where **"Allow autonomous agents"** is explicitly enabled (off by default) and `audience_mode` permits the workload (`org`, or `teams` matching the workload's bound groups), and never receive `admins`-only or personal Member Auth connections. Integration secrets, provider LLM keys, and Member tokens are encrypted at rest inside Guild Gateway with its own key, separate from Guild Server. `guild-gateway` serves Integration, priority-ordered Shared Connection (with decrypted secrets), and LLM provider/route config from an immutable in-RAM `atomic.Pointer` snapshot (periodic background refresh plus immediate write-through invalidation on admin mutations) so `/mcp` and `/v1/*` hot paths never query PostgreSQL for config. Revoking or disabling a connection invalidates the snapshot immediately and removes it from discovery and dispatch.
-- **Guild Actor tools (`/api/v1/internal/guild-tools`):** Enforces the active Member's access for Thread history (`thread_history`, `thread_search`), App authoring/sharing/execution, and Skill discovery/install/publishing.
+- **Guild Actor tools (`/api/v1/internal/guild-tools`):** Enforces the active Member's access for Thread history (`thread_history`, `thread_search`), Space discovery, catalog listing, retrieval, and double-gated document writes (`spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, and — only when `agent_writable` is enabled and the active Member holds `edit` access — `space_create_document`, `space_update_document`), App authoring/sharing/execution, and Skill discovery/install/publishing.
 - **Hosted Thread files (`/api/v1/internal/hosted-files`):** Verifies the `guild-hosted-files` Actor JWT and active Thread binding before listing, streaming, or staging files.
 - **Scoped memory:** Memory hooks receive only the Org, Profile, and verified Member principal of the active Thread. Access to a shared Agent or Profile never grants access to another Member's Threads or private memory.
 
@@ -132,7 +138,7 @@ Guild Gateway and Guild Server resolve Substrate Actor credentials by verifying 
 An App's data functions execute through Guild Gateway under the viewer's own Guild Team authorization, deterministic per-tool connection priority resolution, tool curation, and connected personal account — sharing an App never lends its author's reach:
 
 - Every function call is validated against the App's declared parameter schema, rate-limited per Member per App, and recorded in audit events.
-- Apps execute **only safe (`read`-class, non-`always_ask`) tools**. `write`-class, `admin`-class, and confirmation-gated tools are refused at publish and at runtime; Apps never prompt for tool confirmations or store standing App grants.
+- Apps execute **only safe (`read`-class, non-`always_ask`) tools** (and viewer-scoped Space read queries). `write`-class, `admin`-class, and confirmation-gated tools are refused at publish and at runtime; Apps never prompt for tool confirmations or store standing App grants.
 - When an Agent invokes `call_app`, the call runs the same safe read-only function under the active Member's reach.
 
 ## Activity and usage

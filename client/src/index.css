@@ -393,3 +393,372 @@ html[data-work-text-size="xxxl"] {
     --text-lg--line-height: 40.5px;
   }
 }
+
+/* Rich Markdown editor (.guild-tiptap) — calm Notion/Linear Docs typography.
+   Qualified with html[data-work-ui] body to beat Work's base text-size rule.
+   Uses relative em steps inside rendered Markdown per docs/type-scale.md so
+   Page Title > H1 > H2 > H3 > Body has unmistakable Notion-style hierarchy
+   while scaling cleanly with --text-base on desktop and mobile. */
+html[data-work-ui] body .guild-inline-title,
+.guild-inline-title {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  line-height: 1.18;
+  font-weight: 700;
+  letter-spacing: -0.026em;
+  color: var(--foreground);
+}
+
+html[data-work-ui] body .guild-inline-title:focus,
+html[data-work-ui] body .guild-inline-title:focus-visible,
+.guild-inline-title:focus,
+.guild-inline-title:focus-visible {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+/* Borderless hairline search/filter inputs that suppress theme.css's unlayered input outline. */
+.guild-plain-input:focus,
+.guild-plain-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Inline RAG citation highlight inside Markdown, Office, and preview surfaces. */
+.guild-cited-block {
+  background: color-mix(in srgb, oklch(0.82 0.16 80) 18%, transparent);
+  box-shadow: inset 3px 0 0 oklch(0.75 0.16 75);
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  margin-left: -0.5rem;
+  margin-right: -0.5rem;
+  transition: background-color 200ms ease;
+}
+
+html.dark .guild-cited-block {
+  background: color-mix(in srgb, oklch(0.78 0.15 78) 18%, transparent);
+  box-shadow: inset 3px 0 0 oklch(0.78 0.15 78);
+}
+
+.guild-tiptap {
+  color: var(--foreground);
+  font-size: var(--text-base);
+  font-weight: 400;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  min-height: 16rem;
+}
+
+.guild-tiptap > :first-child {
+  margin-top: 0;
+}
+
+.guild-tiptap > :last-child {
+  margin-bottom: 0;
+}
+
+.guild-tiptap p {
+  margin-block: 0.55rem;
+  font-weight: 400;
+}
+
+/* Let descendants inside scaled headings, code blocks, and tables inherit their
+   block's font-size instead of falling back to Work's body :where(*) rule. */
+html[data-work-ui] body .guild-tiptap :where(h1, h2, h3, h4, h5, h6, pre, table) :where(*) {
+  font-size: inherit;
+}
+
+html[data-work-ui] body .guild-tiptap h1,
+.guild-tiptap h1 {
+  margin-top: 1.9rem;
+  margin-bottom: 0.55rem;
+  font-size: 1.85em;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  color: var(--foreground);
+}
+
+html[data-work-ui] body .guild-tiptap > h1:first-child,
+.guild-tiptap > h1:first-child {
+  margin-top: 0;
+}
+
+html[data-work-ui] body .guild-tiptap h2,
+.guild-tiptap h2 {
+  margin-top: 1.55rem;
+  margin-bottom: 0.45rem;
+  font-size: 1.45em;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--foreground);
+}
+
+html[data-work-ui] body .guild-tiptap h3,
+.guild-tiptap h3 {
+  margin-top: 1.25rem;
+  margin-bottom: 0.35rem;
+  font-size: 1.2em;
+  line-height: 1.38;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
+
+html[data-work-ui] body .guild-tiptap h4,
+html[data-work-ui] body .guild-tiptap h5,
+html[data-work-ui] body .guild-tiptap h6,
+.guild-tiptap h4,
+.guild-tiptap h5,
+.guild-tiptap h6 {
+  margin-top: 1rem;
+  margin-bottom: 0.3rem;
+  font-size: 1.05em;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.guild-tiptap ul {
+  margin-block: 0.6rem;
+  padding-left: 1.5rem;
+  list-style-type: disc;
+}
+
+.guild-tiptap ol {
+  margin-block: 0.6rem;
+  padding-left: 1.5rem;
+  list-style-type: decimal;
+}
+
+.guild-tiptap li {
+  margin-block: 0.25rem;
+}
+
+.guild-tiptap li > p {
+  margin-block: 0.15rem;
+}
+
+/* Task checklists */
+.guild-tiptap ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+}
+
+.guild-tiptap ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.guild-tiptap ul[data-type="taskList"] li > label {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.3rem;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.guild-tiptap ul[data-type="taskList"] li > label input[type="checkbox"] {
+  width: 0.95rem;
+  height: 0.95rem;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.guild-tiptap ul[data-type="taskList"] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.guild-tiptap ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+
+/* Blockquotes / callouts */
+.guild-tiptap blockquote {
+  margin-block: 0.9rem;
+  border-left: 3px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  padding: 0.5rem 0.95rem;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  color: var(--muted-foreground);
+}
+
+.guild-tiptap blockquote > :first-child {
+  margin-top: 0;
+}
+
+.guild-tiptap blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* Dividers */
+.guild-tiptap hr {
+  margin-block: 1.5rem;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* Inline formatting & highlight */
+.guild-tiptap mark {
+  border-radius: 0.2rem;
+  background: color-mix(in srgb, var(--chart-2) 28%, transparent);
+  color: inherit;
+  padding: 0.05rem 0.2rem;
+}
+
+.guild-tiptap code {
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+  padding: 0.1rem 0.35rem;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+/* Links & internal article links */
+.guild-tiptap a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--primary) 45%, transparent);
+  cursor: pointer;
+}
+
+.guild-tiptap a:hover {
+  text-decoration-color: var(--primary);
+}
+
+/* Fenced code blocks & Lowlight syntax tokens (palette-aware light/dark) */
+html[data-work-ui] body .guild-tiptap pre,
+.guild-tiptap pre {
+  margin-block: 1rem;
+  overflow-x: auto;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 70%, var(--card));
+  padding: 0.85rem 1rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+html[data-work-ui] body .guild-tiptap pre code,
+.guild-tiptap pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: var(--text-sm);
+  color: var(--foreground);
+}
+
+.guild-tiptap .hljs-comment,
+.guild-tiptap .hljs-quote {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.guild-tiptap .hljs-keyword,
+.guild-tiptap .hljs-selector-tag,
+.guild-tiptap .hljs-meta {
+  color: var(--chart-5);
+}
+
+.guild-tiptap .hljs-string,
+.guild-tiptap .hljs-doctag,
+.guild-tiptap .hljs-regexp {
+  color: var(--chart-3);
+}
+
+.guild-tiptap .hljs-number,
+.guild-tiptap .hljs-literal,
+.guild-tiptap .hljs-variable,
+.guild-tiptap .hljs-template-variable {
+  color: var(--chart-2);
+}
+
+.guild-tiptap .hljs-title,
+.guild-tiptap .hljs-section,
+.guild-tiptap .hljs-function,
+.guild-tiptap .hljs-built_in {
+  color: var(--chart-1);
+}
+
+.guild-tiptap .hljs-attr,
+.guild-tiptap .hljs-attribute,
+.guild-tiptap .hljs-property {
+  color: var(--chart-6);
+}
+
+.guild-tiptap .hljs-deletion,
+.guild-tiptap .hljs-symbol {
+  color: var(--chart-4);
+}
+
+/* Interactive GFM tables — generous top/bottom breathing room for Notion-style
+   floating table controls and bottom "+" add-row bar. */
+.guild-tiptap .tableWrapper {
+  margin-top: 2.25rem;
+  margin-bottom: 1.75rem;
+  width: 100%;
+  overflow-x: auto;
+}
+
+html[data-work-ui] body .guild-tiptap table,
+html[data-work-ui] body .guild-tiptap th,
+html[data-work-ui] body .guild-tiptap td,
+.guild-tiptap table {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+
+.guild-tiptap table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+  overflow-wrap: break-word;
+}
+
+.guild-tiptap th,
+.guild-tiptap td {
+  min-width: 5rem;
+  border: 1px solid var(--border);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+  vertical-align: top;
+  position: relative;
+}
+
+.guild-tiptap th {
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.guild-tiptap td > p,
+.guild-tiptap th > p {
+  margin-block: 0;
+}
+
+.guild-tiptap .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+/* Placeholder (empty H1 title and initial empty paragraph) */
+.guild-tiptap .is-empty::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--muted-foreground);
+  opacity: 0.55;
+}

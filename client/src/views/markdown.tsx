@@ -3,12 +3,131 @@
 // components (links open externally; model-controlled images render as
 // placeholders instead of loading) and the Generated UI blocks.
 
-import type { Components } from "react-markdown";
+import type { ComponentPropsWithoutRef } from "react";
+import { Layers } from "lucide-react";
+import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { openExternal } from "../lib/open-external";
 import { GenuiBlock, isGenuiLanguage } from "./genui/genui-block";
 import { ContentImage } from "./genui/image";
+import { AuthedSpaceImage } from "./spaces/editor/SpaceAssetImage";
+import { parseGuildAssetUrl } from "./spaces/editor/space-asset-url";
+import { useOptionalPreview } from "./thread/preview/PreviewContext";
+
+const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const SPACE_DOC_PATH_RE = new RegExp(`^/spaces/(${UUID_PATTERN})/doc/(${UUID_PATTERN})/?$`, "i");
+const PROJECT_DOC_PATH_RE = new RegExp(`^/project/(${UUID_PATTERN})/workspace/doc/(${UUID_PATTERN})/?$`, "i");
+
+export interface SpaceDocCitation {
+  id: string;
+  spaceId?: string;
+  projectId?: string;
+  chunk?: number;
+  page?: number;
+}
+
+/**
+ * Parses a canonical Space or Project workspace document URL:
+ * - `/spaces/<spaceId>/doc/<docId>[?chunk=<n>&page=<p>]`
+ * - `/project/<projectId>/workspace/doc/<docId>[?chunk=<n>&page=<p>]`
+ * - Same-origin `http(s)://` URLs with either pathname.
+ */
+export function parseSpaceDocCitation(href: string | undefined): SpaceDocCitation | null {
+  if (!href) return null;
+  let url: URL;
+  if (href.startsWith("/") && !href.startsWith("//")) {
+    try {
+      url = new URL(href, "https://guild.invalid");
+    } catch {
+      return null;
+    }
+  } else if (/^https?:\/\//i.test(href)) {
+    try {
+      url = new URL(href);
+    } catch {
+      return null;
+    }
+    if (typeof window !== "undefined" && window.location?.origin && url.origin !== window.location.origin) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  let citation: SpaceDocCitation | null = null;
+  const spaceMatch = SPACE_DOC_PATH_RE.exec(url.pathname);
+  if (spaceMatch) {
+    citation = { id: spaceMatch[2], spaceId: spaceMatch[1] };
+  } else {
+    const projectMatch = PROJECT_DOC_PATH_RE.exec(url.pathname);
+    if (projectMatch) {
+      citation = { id: projectMatch[2], projectId: projectMatch[1] };
+    }
+  }
+  if (!citation) return null;
+
+  const rawChunk = url.searchParams.get("chunk");
+  if (rawChunk !== null && /^\d+$/.test(rawChunk)) {
+    const n = Number.parseInt(rawChunk, 10);
+    if (Number.isSafeInteger(n)) citation.chunk = n;
+  }
+  const rawPage = url.searchParams.get("page");
+  if (rawPage !== null && /^\d+$/.test(rawPage)) {
+    const n = Number.parseInt(rawPage, 10);
+    if (Number.isSafeInteger(n)) citation.page = n;
+  }
+  return citation;
+}
+
+/** Allows `guild-asset://` space images through react-markdown's URL sanitizer. */
+export const chatUrlTransform: UrlTransform = (url, key) => {
+  if (key === "src" && url.startsWith("guild-asset://")) return url;
+  return defaultUrlTransform(url);
+};
+
+function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+  const openPreview = useOptionalPreview();
+  const citation = parseSpaceDocCitation(href);
+  if (citation !== null) {
+    return (
+      <a
+        {...rest}
+        href={href}
+        data-space-citation="true"
+        onClick={(e) => {
+          if (openPreview && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+            e.preventDefault();
+            openPreview({
+              kind: "space_doc",
+              id: citation.id,
+              ...(citation.chunk !== undefined ? { chunk: citation.chunk } : {}),
+              ...(citation.page !== undefined ? { page: citation.page } : {}),
+            });
+          }
+        }}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-secondary/80 px-1.5 py-0.5 align-baseline text-2xs font-medium text-foreground no-underline transition-colors hover:bg-secondary"
+      >
+        <Layers className="size-2.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span>{children}</span>
+      </a>
+    );
+  }
+  return (
+    <a
+      {...rest}
+      href={href}
+      onClick={(e) => {
+        if (href) {
+          e.preventDefault();
+          openExternal(href);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}
 
 interface HastNode {
   type: string;
@@ -44,28 +163,22 @@ export const mdComponents: Components = {
     if (code !== null && isGenuiLanguage(code.className)) return <GenuiBlock source={code.text} />;
     return <pre {...rest}>{children}</pre>;
   },
-  a: ({ node: _node, href, children, ...rest }) => (
-    <a
-      {...rest}
-      href={href}
-      onClick={(e) => {
-        if (href) {
-          e.preventDefault();
-          openExternal(href);
-        }
-      }}
-    >
-      {children}
-    </a>
-  ),
-  // Images follow the deployment's remote-image policy (see genui/image.tsx).
-  img: ({ node: _node, src, alt }) => (
-    <ContentImage
-      src={typeof src === "string" ? src : undefined}
-      alt={alt}
-      className="my-2 max-h-[28rem] max-w-full rounded-lg border border-border object-contain"
-    />
-  ),
+  a: MarkdownAnchor,
+  // Authenticated space images (`guild-asset://`) load through AuthedSpaceImage;
+  // other images follow the deployment's remote-image policy (see genui/image.tsx).
+  img: ({ node: _node, src, alt }) => {
+    const rawSrc = typeof src === "string" ? src : undefined;
+    if (rawSrc && parseGuildAssetUrl(rawSrc)) {
+      return <AuthedSpaceImage src={rawSrc} alt={alt} className="my-3 max-w-full rounded-lg border border-border" />;
+    }
+    return (
+      <ContentImage
+        src={rawSrc}
+        alt={alt}
+        className="my-2 max-h-[28rem] max-w-full rounded-lg border border-border object-contain"
+      />
+    );
+  },
   // Keep <table> as a native table inside a scroll wrapper so columns share
   // the container width and wrap properly, while genuinely wide tables still
   // scroll horizontally inside the chat column.
@@ -80,7 +193,7 @@ export const mdComponents: Components = {
 /// skill editor's preview.
 export const MD_CLASS =
   "text-base [overflow-wrap:anywhere] " +
-  "[&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-base [&_h1,&_h2,&_h3]:font-semibold [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:pl-7 [&_ul]:pl-7 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-base [&_pre_[code]]:bg-transparent [&_pre_[code]]:p-0 [&_ul]:list-disc";
+  "[&_a:not([data-space-citation])]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-base [&_h1,&_h2,&_h3]:font-semibold [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:pl-7 [&_ul]:pl-7 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-base [&_pre_[code]]:bg-transparent [&_pre_[code]]:p-0 [&_ul]:list-disc";
 // Long unbreakable tokens (inline code, URLs) must wrap inside the message
 // column, never widen it into a horizontal page scroll. overflow-wrap
 // inherits, so the one declaration at the top of MD_CLASS covers every

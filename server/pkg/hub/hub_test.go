@@ -3073,3 +3073,556 @@ func TestAdminIdentityPushControlOnlyAndNotify(t *testing.T) {
 		t.Fatalf("expected admin_identity frame on HandleReconnect, got %+v", got)
 	}
 }
+
+func TestSpaceFramesLiveNotifyAndVisibility(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("NotifyHub WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	privateSpaceID := crypto.UUIDv7()
+	docID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	aliceUser := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	bobUser := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{
+		ConnID: "conn-space-alice",
+		UserID: aliceID,
+		OrgID:  orgID,
+		Sink:   aliceSink,
+	}
+	aliceMember.SetUser(aliceUser)
+	liveHub.RegisterMember(aliceMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-space-alice")
+
+	bobSink := hub.NewSocketSink("control", nil)
+	bobMember := &hub.LiveMember{
+		ConnID: "conn-space-bob",
+		UserID: bobID,
+		OrgID:  orgID,
+		Sink:   bobSink,
+	}
+	bobMember.SetUser(bobUser)
+	liveHub.RegisterMember(bobMember)
+	defer liveHub.UnregisterMember(bobID, "conn-space-bob")
+
+	// Alice sees privateSpaceID; Bob sees an empty list.
+	// Track live can_create state per user so tests cover initial sync, settings updates, and role changes.
+	var canCreateMu sync.RWMutex
+	membersCanCreate := false
+	bobIsAdmin := false
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		Spaces: func(_ context.Context, _ string, userID string) (json.RawMessage, error) {
+			if userID == aliceID {
+				return json.RawMessage(`[{"id":"` + privateSpaceID + `","name":"Private Notes"}]`), nil
+			}
+			return json.RawMessage(`[]`), nil
+		},
+		CanCreateSpace: func(_ context.Context, _ string, userID string) (bool, error) {
+			canCreateMu.RLock()
+			defer canCreateMu.RUnlock()
+			if userID == bobID && bobIsAdmin {
+				return true, nil
+			}
+			return membersCanCreate, nil
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	drainTypes := func(s *hub.SocketSink) []hub.ServerFrame {
+		items, _, _, _, _, _ := s.Drain()
+		out := make([]hub.ServerFrame, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.Frame)
+		}
+		return out
+	}
+
+	// 1. Initial sync pushes space_list with can_create=false to both Work and Control surfaces.
+	if err := feed.SyncMember(ctx, aliceMember, aliceUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(alice): %v", err)
+	}
+	if err := feed.SyncMember(ctx, bobMember, bobUser, hub.SyncRequest{}); err != nil {
+		t.Fatalf("SyncMember(bob): %v", err)
+	}
+	aliceInit := drainTypes(aliceSink)
+	bobInit := drainTypes(bobSink)
+	foundAliceList := false
+	for _, f := range aliceInit {
+		if f.Type == "space_list" && strings.Contains(string(f.Spaces), privateSpaceID) {
+			if f.CanCreate == nil || *f.CanCreate {
+				t.Fatalf("expected alice initial space_list can_create=false, got %v", f.CanCreate)
+			}
+			raw, err := hub.SerializeServerFrame(f)
+			if err != nil {
+				t.Fatalf("SerializeServerFrame(space_list): %v", err)
+			}
+			if !strings.Contains(string(raw), `"can_create":false`) {
+				t.Fatalf("expected serialized space_list to contain can_create:false, got %s", string(raw))
+			}
+			foundAliceList = true
+		}
+	}
+	if !foundAliceList {
+		t.Fatalf("alice did not receive initial space_list: %+v", aliceInit)
+	}
+	foundBobList := false
+	for _, f := range bobInit {
+		if f.Type == "space_list" && string(f.Spaces) == "[]" {
+			if f.CanCreate == nil || *f.CanCreate {
+				t.Fatalf("expected bob initial space_list can_create=false, got %v", f.CanCreate)
+			}
+			foundBobList = true
+		}
+	}
+	if !foundBobList {
+		t.Fatalf("bob did not receive initial empty space_list: %+v", bobInit)
+	}
+
+	// 2. guild_spaces document_status event: Alice receives space_list + space_event(document_updated);
+	// Bob receives space_list but NOT space_event for Alice's private space.
+	payload := `{"org_id":"` + orgID + `","space_id":"` + privateSpaceID + `","document_id":"` + docID + `","action":"document_status","status":"ready"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(guild_spaces): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier: %v", err)
+	}
+	var aliceEvent *hub.ServerFrame
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_event" {
+			cp := f
+			aliceEvent = &cp
+		}
+	}
+	if aliceEvent == nil || aliceEvent.Kind != "document_updated" || aliceEvent.SpaceID != privateSpaceID || aliceEvent.DocumentID != docID || aliceEvent.Status != "ready" {
+		t.Fatalf("expected document_updated space_event for alice, got %+v", aliceEvent)
+	}
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_event" {
+			t.Fatalf("bob should not receive space_event for private space, got %+v", f)
+		}
+	}
+
+	// 3. settings_updated pushes updated can_create=true on space_list and space_event with space_id="".
+	canCreateMu.Lock()
+	membersCanCreate = true
+	canCreateMu.Unlock()
+	if err := db.Notify(ctx, nil, "guild_spaces", `{"org_id":"`+orgID+`","action":"settings_updated","status":"idle"}`); err != nil {
+		t.Fatalf("db.Notify(settings_updated): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(settings): %v", err)
+	}
+	sawSettings := false
+	sawCanCreateTrue := false
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_list" && f.CanCreate != nil && *f.CanCreate {
+			raw, err := hub.SerializeServerFrame(f)
+			if err != nil {
+				t.Fatalf("SerializeServerFrame(space_list true): %v", err)
+			}
+			if !strings.Contains(string(raw), `"can_create":true`) {
+				t.Fatalf("expected serialized space_list to contain can_create:true, got %s", string(raw))
+			}
+			sawCanCreateTrue = true
+		}
+		if f.Type == "space_event" && f.Kind == "settings_updated" {
+			raw, err := hub.SerializeServerFrame(f)
+			if err != nil {
+				t.Fatalf("SerializeServerFrame(settings_updated): %v", err)
+			}
+			if !strings.Contains(string(raw), `"space_id":""`) {
+				t.Fatalf("expected space_id field on settings_updated frame, got %s", string(raw))
+			}
+			sawSettings = true
+		}
+	}
+	if !sawSettings {
+		t.Fatalf("expected settings_updated space_event on control socket")
+	}
+	if !sawCanCreateTrue {
+		t.Fatalf("expected space_list with can_create=true after settings_updated")
+	}
+
+	// 4. guild_workspace member part refreshes space_list with can_create.
+	_ = drainTypes(aliceSink)
+	if err := db.Notify(ctx, nil, "guild_workspace", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","parts":["member"]}`); err != nil {
+		t.Fatalf("db.Notify(guild_workspace): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(member): %v", err)
+	}
+	sawMemberRefresh := false
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_list" && f.CanCreate != nil && *f.CanCreate {
+			sawMemberRefresh = true
+		}
+	}
+	if !sawMemberRefresh {
+		t.Fatalf("expected guild_workspace member part to refresh space_list with can_create=true")
+	}
+
+	// 5. HandleRoleChange refreshes space_list with updated can_create (admin promotion under admins-only policy).
+	canCreateMu.Lock()
+	membersCanCreate = false
+	bobIsAdmin = true
+	canCreateMu.Unlock()
+	adminBob := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "admin"}
+	feed.HandleRoleChange(ctx, bobMember, bobUser, adminBob)
+	sawRoleRefresh := false
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_list" && f.CanCreate != nil && *f.CanCreate {
+			sawRoleRefresh = true
+		}
+	}
+	if !sawRoleRefresh {
+		t.Fatalf("expected HandleRoleChange to refresh space_list with can_create=true")
+	}
+}
+
+func TestSpaceEventProjectSpaceAuthAndSnapshots(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	bobID := crypto.UUIDv7()
+	projectSpaceID := crypto.UUIDv7()
+	docID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceUser := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+	aliceMember := &hub.LiveMember{
+		ConnID: "conn-proj-space-alice",
+		UserID: aliceID,
+		OrgID:  orgID,
+		Sink:   aliceSink,
+	}
+	aliceMember.SetUser(aliceUser)
+	liveHub.RegisterMember(aliceMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-proj-space-alice")
+
+	bobSink := hub.NewSocketSink("work", nil)
+	bobUser := &auth.User{ID: bobID, OrgID: orgID, Email: "bob@example.com", Role: "member"}
+	bobMember := &hub.LiveMember{
+		ConnID: "conn-proj-space-bob",
+		UserID: bobID,
+		OrgID:  orgID,
+		Sink:   bobSink,
+	}
+	bobMember.SetUser(bobUser)
+	liveHub.RegisterMember(bobMember)
+	defer liveHub.UnregisterMember(bobID, "conn-proj-space-bob")
+
+	spaceJSON := json.RawMessage(`{"id":"` + projectSpaceID + `","name":"Project Workspace","kind":"project"}`)
+	docJSON := json.RawMessage(`{"id":"` + docID + `","space_id":"` + projectSpaceID + `","title":"Spec","status":"ready"}`)
+	versionJSON := json.RawMessage(`{"id":"018f0b7c-0000-7000-8000-000000000202","document_id":"` + docID + `","version_num":2}`)
+	foldersJSON := json.RawMessage(`[{"id":"018f0b7c-0000-7000-8000-000000000201","name":"Docs"}]`)
+	docsJSON := json.RawMessage(`[{"id":"` + docID + `","space_id":"` + projectSpaceID + `","title":"Spec","status":"ready"}]`)
+	settingsJSON := json.RawMessage(`{"creation_policy":"members","reindex_status":"idle"}`)
+
+	// Standalone space_list is empty for both Alice and Bob, while CanViewSpace authorizes Alice for projectSpaceID.
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		Spaces: func(_ context.Context, _ string, _ string) (json.RawMessage, error) {
+			return json.RawMessage(`[]`), nil
+		},
+		CanViewSpace: func(_ context.Context, _, userID, spaceID string) (bool, error) {
+			return userID == aliceID && spaceID == projectSpaceID, nil
+		},
+		SpaceEventSnapshot: func(_ context.Context, _, userID, spaceID, documentID, kind string) (hub.SpaceEventSnapshotPayload, error) {
+			switch kind {
+			case "document_updated":
+				if userID == aliceID && spaceID == projectSpaceID && documentID == docID {
+					return hub.SpaceEventSnapshotPayload{
+						Space:    spaceJSON,
+						Document: docJSON,
+						Version:  versionJSON,
+						Folders:  foldersJSON,
+						Markdown: hub.StrPtr("# Spec\n\nUpdated body"),
+					}, nil
+				}
+			case "folder_updated":
+				if userID == aliceID && spaceID == projectSpaceID {
+					return hub.SpaceEventSnapshotPayload{
+						Space:     spaceJSON,
+						Folders:   foldersJSON,
+						Documents: docsJSON,
+					}, nil
+				}
+			case "space_updated":
+				if userID == aliceID && spaceID == projectSpaceID {
+					return hub.SpaceEventSnapshotPayload{
+						Space: spaceJSON,
+					}, nil
+				}
+			case "settings_updated":
+				return hub.SpaceEventSnapshotPayload{
+					Settings: settingsJSON,
+				}, nil
+			}
+			return hub.SpaceEventSnapshotPayload{}, nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	drainTypes := func(s *hub.SocketSink) []hub.ServerFrame {
+		items, _, _, _, _, _ := s.Drain()
+		out := make([]hub.ServerFrame, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.Frame)
+		}
+		return out
+	}
+
+	// 1. Project Space document_updated reaches Alice (via CanViewSpace) with authoritative snapshot fields;
+	// Bob does not receive space_event, and both keep an empty standalone space_list.
+	docPayload := `{"org_id":"` + orgID + `","space_id":"` + projectSpaceID + `","document_id":"` + docID + `","action":"document_updated","status":"ready"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", docPayload); err != nil {
+		t.Fatalf("db.Notify(document_updated): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(document_updated): %v", err)
+	}
+
+	var aliceDocEvent *hub.ServerFrame
+	var sawAliceEmptyList bool
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_list" && string(f.Spaces) == "[]" {
+			sawAliceEmptyList = true
+		}
+		if f.Type == "space_event" {
+			cp := f
+			aliceDocEvent = &cp
+		}
+	}
+	if !sawAliceEmptyList {
+		t.Fatalf("expected alice standalone space_list to remain []")
+	}
+	if aliceDocEvent == nil {
+		t.Fatalf("expected authorized project space viewer alice to receive space_event")
+	}
+	if aliceDocEvent.Kind != "document_updated" || aliceDocEvent.SpaceID != projectSpaceID || aliceDocEvent.DocumentID != docID {
+		t.Fatalf("unexpected space_event metadata: %+v", aliceDocEvent)
+	}
+	if string(aliceDocEvent.Space) != string(spaceJSON) || string(aliceDocEvent.Document) != string(docJSON) ||
+		string(aliceDocEvent.Version) != string(versionJSON) ||
+		string(aliceDocEvent.Folders) != string(foldersJSON) ||
+		aliceDocEvent.Markdown == nil || *aliceDocEvent.Markdown != "# Spec\n\nUpdated body" {
+		t.Fatalf("expected snapshot fields on space_event, got space=%s doc=%s version=%s folders=%s markdown=%v",
+			string(aliceDocEvent.Space), string(aliceDocEvent.Document), string(aliceDocEvent.Version), string(aliceDocEvent.Folders), aliceDocEvent.Markdown)
+	}
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_event" {
+			t.Fatalf("unauthorized user bob should not receive project space_event, got %+v", f)
+		}
+	}
+
+	// 1b. folder_updated forwards both folders and documents snapshots to Alice only.
+	folderPayload := `{"org_id":"` + orgID + `","space_id":"` + projectSpaceID + `","action":"tree_reordered"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", folderPayload); err != nil {
+		t.Fatalf("db.Notify(tree_reordered): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(tree_reordered): %v", err)
+	}
+	var aliceFolderEvent *hub.ServerFrame
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_event" {
+			cp := f
+			aliceFolderEvent = &cp
+		}
+	}
+	if aliceFolderEvent == nil || aliceFolderEvent.Kind != "folder_updated" ||
+		string(aliceFolderEvent.Folders) != string(foldersJSON) ||
+		string(aliceFolderEvent.Documents) != string(docsJSON) {
+		t.Fatalf("expected folder_updated event with folders and documents for alice, got %+v", aliceFolderEvent)
+	}
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_event" {
+			t.Fatalf("unauthorized user bob should not receive folder_updated event, got %+v", f)
+		}
+	}
+
+	// 2. access_updated normalizes to space_updated and carries the updated space snapshot to Alice only.
+	accessPayload := `{"org_id":"` + orgID + `","space_id":"` + projectSpaceID + `","action":"access_updated"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", accessPayload); err != nil {
+		t.Fatalf("db.Notify(access_updated): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(access_updated): %v", err)
+	}
+	var aliceSpaceUpdated *hub.ServerFrame
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_event" {
+			cp := f
+			aliceSpaceUpdated = &cp
+		}
+	}
+	if aliceSpaceUpdated == nil || aliceSpaceUpdated.Kind != "space_updated" || string(aliceSpaceUpdated.Space) != string(spaceJSON) {
+		t.Fatalf("expected space_updated event with space snapshot for alice, got %+v", aliceSpaceUpdated)
+	}
+	for _, f := range drainTypes(bobSink) {
+		if f.Type == "space_event" {
+			t.Fatalf("unauthorized user bob should not receive space_updated event, got %+v", f)
+		}
+	}
+
+	// 3. settings_updated carries settings snapshot payload.
+	if err := db.Notify(ctx, nil, "guild_spaces", `{"org_id":"`+orgID+`","action":"settings_updated"}`); err != nil {
+		t.Fatalf("db.Notify(settings_updated): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(settings_updated): %v", err)
+	}
+	var settingsEv *hub.ServerFrame
+	for _, f := range drainTypes(aliceSink) {
+		if f.Type == "space_event" && f.Kind == "settings_updated" {
+			cp := f
+			settingsEv = &cp
+		}
+	}
+	if settingsEv == nil || string(settingsEv.Settings) != string(settingsJSON) {
+		t.Fatalf("expected settings_updated event with settings snapshot, got %+v", settingsEv)
+	}
+}
+
+func TestFeedForwarder_SpaceEventEmptyMarkdownExplicit(t *testing.T) {
+	ctx := context.Background()
+	b, _ := bustest.Start(t)
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	if err := nh.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	resetBus := db.SetDefaultBus(b)
+	t.Cleanup(resetBus)
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	spaceID := crypto.UUIDv7()
+	docID := crypto.UUIDv7()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	aliceSink := hub.NewSocketSink("work", nil)
+	aliceMember := &hub.LiveMember{
+		ConnID: "conn-empty-md-alice",
+		UserID: aliceID,
+		OrgID:  orgID,
+		Sink:   aliceSink,
+	}
+	aliceMember.SetUser(&auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"})
+	liveHub.RegisterMember(aliceMember)
+	defer liveHub.UnregisterMember(aliceID, "conn-empty-md-alice")
+
+	var snapshotMu sync.Mutex
+	var snapshotMD *string
+	setSnapshotMD := func(v *string) {
+		snapshotMu.Lock()
+		snapshotMD = v
+		snapshotMu.Unlock()
+	}
+	feed := hub.NewFeedForwarder(liveHub, nil, nh, hub.SnapshotProviders{
+		CanViewSpace: func(_ context.Context, _, userID, sid string) (bool, error) {
+			return userID == aliceID && sid == spaceID, nil
+		},
+		SpaceEventSnapshot: func(_ context.Context, _, _, _, _, _ string) (hub.SpaceEventSnapshotPayload, error) {
+			snapshotMu.Lock()
+			md := snapshotMD
+			snapshotMu.Unlock()
+			return hub.SpaceEventSnapshotPayload{
+				Markdown: md,
+			}, nil
+		},
+	}, nil)
+	feed.Start()
+	defer feed.Close()
+
+	// 1. Cleared/empty markdown ("") is delivered as non-nil *"" and serializes `"markdown":""`.
+	setSnapshotMD(hub.StrPtr(""))
+	payload := `{"org_id":"` + orgID + `","space_id":"` + spaceID + `","document_id":"` + docID + `","action":"document_updated","status":"ready"}`
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(empty md): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(empty md): %v", err)
+	}
+	items, _, _, _, _, _ := aliceSink.Drain()
+	var emptyEv *hub.ServerFrame
+	for _, it := range items {
+		if it.Frame.Type == "space_event" {
+			cp := it.Frame
+			emptyEv = &cp
+		}
+	}
+	if emptyEv == nil {
+		t.Fatalf("expected space_event for cleared markdown")
+	}
+	if emptyEv.Markdown == nil || *emptyEv.Markdown != "" {
+		t.Fatalf("expected non-nil empty markdown pointer, got %v", emptyEv.Markdown)
+	}
+	raw, err := hub.SerializeServerFrame(*emptyEv)
+	if err != nil {
+		t.Fatalf("SerializeServerFrame(empty md): %v", err)
+	}
+	if !strings.Contains(string(raw), `"markdown":""`) {
+		t.Fatalf("expected serialized JSON to contain \"markdown\":\"\", got %s", string(raw))
+	}
+
+	// 2. Nil markdown omits `"markdown"` from JSON.
+	setSnapshotMD(nil)
+	if err := db.Notify(ctx, nil, "guild_spaces", payload); err != nil {
+		t.Fatalf("db.Notify(nil md): %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(nil md): %v", err)
+	}
+	items, _, _, _, _, _ = aliceSink.Drain()
+	var nilEv *hub.ServerFrame
+	for _, it := range items {
+		if it.Frame.Type == "space_event" {
+			cp := it.Frame
+			nilEv = &cp
+		}
+	}
+	if nilEv == nil {
+		t.Fatalf("expected space_event for nil markdown")
+	}
+	if nilEv.Markdown != nil {
+		t.Fatalf("expected nil markdown pointer when unavailable, got %q", *nilEv.Markdown)
+	}
+	rawNil, err := hub.SerializeServerFrame(*nilEv)
+	if err != nil {
+		t.Fatalf("SerializeServerFrame(nil md): %v", err)
+	}
+	if strings.Contains(string(rawNil), `"markdown"`) {
+		t.Fatalf("expected serialized JSON to omit \"markdown\" when nil, got %s", string(rawNil))
+	}
+}

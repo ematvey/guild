@@ -16,10 +16,12 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -324,6 +326,7 @@ function AgentRoutines({
       canManage={canManage}
       onNavigate={onNavigate}
       onNewRoutine={onNewRoutine}
+      onEditRoutine={onEditRoutine}
     />
   );
 }
@@ -334,16 +337,19 @@ function RoutineList({
   canManage,
   onNavigate,
   onNewRoutine,
+  onEditRoutine,
 }: {
   agentId: string;
   source: RoutinesSource;
   canManage: boolean;
   onNavigate: (route: AgentsRoute) => void;
   onNewRoutine: () => Promise<void>;
+  onEditRoutine: (routine: AgentRoutine) => Promise<void>;
 }) {
   const { rows: routines, error: loadError, retry } = source;
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [rowContext, setRowContext] = useState<{ routine: AgentRoutine; point: ContextMenuPoint } | null>(null);
 
   const start = async () => {
     setStarting(true);
@@ -410,6 +416,10 @@ function RoutineList({
                       routineId: routine.id,
                     })
                   }
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setRowContext({ routine, point: { x: event.clientX, y: event.clientY } });
+                  }}
                   className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-accent/50"
                 >
                   <Clock className="size-4 shrink-0 text-muted-foreground" />
@@ -450,6 +460,29 @@ function RoutineList({
           </div>
         )}
       </div>
+      <PointerContextMenu point={rowContext?.point ?? null} onClose={() => setRowContext(null)}>
+        {rowContext && (
+          <>
+            <DropdownMenuItem
+              onSelect={() =>
+                onNavigate({
+                  view: "agent",
+                  agentId,
+                  tab: "routines",
+                  routineId: rowContext.routine.id,
+                })
+              }
+            >
+              <Clock /> Open task
+            </DropdownMenuItem>
+            {canManage && (
+              <DropdownMenuItem onSelect={() => void onEditRoutine(rowContext.routine)}>
+                <Pencil /> Edit in chat
+              </DropdownMenuItem>
+            )}
+          </>
+        )}
+      </PointerContextMenu>
     </>
   );
 }
@@ -484,6 +517,7 @@ function RoutineDetail({
   const [editing, setEditing] = useState(false);
   const [changingSchedule, setChangingSchedule] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [openingDelivery, setOpeningDelivery] = useState(false);
   const [deliveryMessage, setDeliveryMessage] = useState<string | null>(null);
@@ -668,10 +702,39 @@ function RoutineDetail({
   }
 
   const autoPaused = isAutoPaused(routine);
+  const routineActionMenuItems = (
+    <>
+      <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
+        <Pencil /> Edit in chat
+      </DropdownMenuItem>
+      {routine.kind === "cron" && (
+        <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
+          {routine.enabled ? <Pause /> : <Play />}
+          {routine.enabled ? "Pause schedule" : "Resume schedule"}
+        </DropdownMenuItem>
+      )}
+      {memberOwned && (
+        <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(true)}>
+          <Trash2 /> Delete
+        </DropdownMenuItem>
+      )}
+    </>
+  );
 
   return (
     <>
-      {header}
+      <div
+        onContextMenu={
+          canManage
+            ? (event) => {
+                event.preventDefault();
+                setContextPoint({ x: event.clientX, y: event.clientY });
+              }
+            : undefined
+        }
+      >
+        {header}
+      </div>
       <div className="work-page-content space-y-6 pb-8 pt-3">
         {autoPaused && (
           <div
@@ -698,7 +761,17 @@ function RoutineDetail({
           </div>
         )}
 
-        <div className="flex flex-wrap items-start justify-between gap-4">
+        <div
+          onContextMenu={
+            canManage
+              ? (event) => {
+                  event.preventDefault();
+                  setContextPoint({ x: event.clientX, y: event.clientY });
+                }
+              : undefined
+          }
+          className="flex flex-wrap items-start justify-between gap-4"
+        >
           <dl className="flex flex-wrap gap-x-8 gap-y-3">
             <div>
               <dt className="text-muted-foreground">Schedule</dt>
@@ -739,26 +812,11 @@ function RoutineDetail({
                     <Ellipsis />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
-                    <Pencil /> Edit in chat
-                  </DropdownMenuItem>
-                  {routine.kind === "cron" && (
-                    <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
-                      {routine.enabled ? <Pause /> : <Play />}
-                      {routine.enabled ? "Pause schedule" : "Resume schedule"}
-                    </DropdownMenuItem>
-                  )}
-                  {memberOwned && (
-                    <DropdownMenuItem
-                      className="text-destructive focus:text-destructive"
-                      onSelect={() => setConfirmDelete(true)}
-                    >
-                      <Trash2 /> Delete
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
+                <DropdownMenuContent align="end">{routineActionMenuItems}</DropdownMenuContent>
               </DropdownMenu>
+              <PointerContextMenu point={contextPoint} onClose={() => setContextPoint(null)}>
+                {routineActionMenuItems}
+              </PointerContextMenu>
             </div>
           )}
         </div>
