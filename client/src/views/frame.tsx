@@ -3,7 +3,7 @@
 // approvals and subagent records all use it, so a record in the thread looks
 // the same whatever it carries.
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { CaretDown, CaretUp } from "@phosphor-icons/react";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -45,9 +45,14 @@ export function Frame({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen || forceOpen);
-  useEffect(() => {
+  const [forced, setForced] = useState(forceOpen);
+  // Apply a flip to forceOpen during render so the opened body joins the
+  // same DOM commit. A passive effect would expand only after the parent's
+  // jump effect has already searched the transcript for the target element.
+  if (forceOpen !== forced) {
+    setForced(forceOpen);
     if (forceOpen) setOpen(true);
-  }, [forceOpen]);
+  }
   const onToggle = useContext(FrameToggleContext);
   const titleNode = typeof title === "function" ? title(open) : title;
   return (

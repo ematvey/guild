@@ -48,10 +48,14 @@ exposes Run state and events through HTTP and SSE.
   compaction on model context overflow. Compaction first prunes oversized
   tool results to a head and tail while keeping any workspace output path,
   then writes an eight-section structured
-  checkpoint and keeps about 16% of the window as a verbatim tail. The
-  summarization request replays the last request's exact system prompt, tool
-  schemas, and shadowed messages, then appends the compaction instruction as
-  the final user message so the provider prefix cache is reused. Successful
+  checkpoint and keeps about 16% of the window as a verbatim tail. When the
+  exact request fits, the summarization request replays the last request's
+  system prompt, tool schemas, and shadowed messages, then appends the
+  compaction instruction as the final user message so the provider prefix
+  cache is reused. When that request cannot fit the context window, compaction
+  segments the prefix into bounded summarization calls, merges the partial
+  checkpoints, and reduces oversized checkpoints with bounded summarization
+  instead of clipping them. Successful
   compaction records a durable anchor in `thread_events` and updates the
   active model context.
 
