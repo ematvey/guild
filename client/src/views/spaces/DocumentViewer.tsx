@@ -471,38 +471,41 @@ export function DocumentViewer({
     }
   }, []);
 
-  const flushPendingDraft = useCallback(() => {
-    const pending = pendingDraftRef.current;
-    if (!pending.dirty || !pending.spaceId || !pending.documentId) return;
-    clearAutosaveTimer();
-    const snapshot = { ...pending };
-    pendingDraftRef.current = { ...pending, dirty: false };
-    const sendFlush = () =>
-      saveSpaceDocumentDraft(
-        snapshot.spaceId,
-        snapshot.documentId,
-        {
-          title: snapshot.title,
-          content: snapshot.markdown,
-          base_version_num: snapshot.baseVersionNum,
-          ...(snapshot.baseUpdatedAt ? { base_updated_at: snapshot.baseUpdatedAt } : {}),
-        },
-        { keepalive: true },
-      ).then(
-        () => undefined,
-        () => undefined,
-      );
-    draftOpSeqRef.current += 1;
-    const prevInFlight = draftSavePromiseRef.current;
-    const flushPromise: Promise<void> = (prevInFlight ? prevInFlight.then(sendFlush, sendFlush) : sendFlush()).finally(
-      () => {
+  const flushPendingDraft = useCallback(
+    (opts?: { immediate?: boolean }) => {
+      const pending = pendingDraftRef.current;
+      if (!pending.dirty || !pending.spaceId || !pending.documentId) return;
+      clearAutosaveTimer();
+      const snapshot = { ...pending };
+      pendingDraftRef.current = { ...pending, dirty: false };
+      const sendFlush = () =>
+        saveSpaceDocumentDraft(
+          snapshot.spaceId,
+          snapshot.documentId,
+          {
+            title: snapshot.title,
+            content: snapshot.markdown,
+            base_version_num: snapshot.baseVersionNum,
+            ...(snapshot.baseUpdatedAt ? { base_updated_at: snapshot.baseUpdatedAt } : {}),
+          },
+          { keepalive: true },
+        ).then(
+          () => undefined,
+          () => undefined,
+        );
+      draftOpSeqRef.current += 1;
+      const prevInFlight = opts?.immediate ? null : draftSavePromiseRef.current;
+      const flushPromise: Promise<void> = (
+        prevInFlight ? prevInFlight.then(sendFlush, sendFlush) : sendFlush()
+      ).finally(() => {
         if (draftSavePromiseRef.current === flushPromise) {
           draftSavePromiseRef.current = null;
         }
-      },
-    );
-    draftSavePromiseRef.current = flushPromise;
-  }, [clearAutosaveTimer]);
+      });
+      draftSavePromiseRef.current = flushPromise;
+    },
+    [clearAutosaveTimer],
+  );
 
   const hydrateEditorBuffer = useCallback(
     (d: Pick<DocumentDetail, "document" | "versions" | "markdown_content" | "draft">, forceBump = false) => {
@@ -631,7 +634,7 @@ export function DocumentViewer({
 
   // Best-effort flush on tab close/backgrounding so recent edits inside the debounce window aren't lost.
   useEffect(() => {
-    const onPageHide = () => flushPendingDraft();
+    const onPageHide = () => flushPendingDraft({ immediate: true });
     window.addEventListener("pagehide", onPageHide);
     return () => window.removeEventListener("pagehide", onPageHide);
   }, [flushPendingDraft]);
@@ -1170,7 +1173,6 @@ export function DocumentViewer({
       saveStateRef.current = "publishing";
       setSaveState("publishing");
       try {
-        draftOpSeqRef.current += 1;
         if (draftSavePromiseRef.current) {
           await draftSavePromiseRef.current.catch(() => {});
         }
@@ -1228,6 +1230,21 @@ export function DocumentViewer({
         }
         return true;
       } catch (err: unknown) {
+        if (
+          titleDraftRef.current !== lastSavedDraftTitleRef.current ||
+          (kind === "markdown" && contentDraftRef.current !== lastSavedDraftContentRef.current)
+        ) {
+          pendingDraftRef.current = {
+            ...pendingDraftRef.current,
+            spaceId,
+            documentId: doc.id,
+            title: titleDraftRef.current,
+            markdown: kind === "markdown" ? contentDraftRef.current : "",
+            baseVersionNum: draftBaseVersionNumRef.current ?? doc.current_version_num,
+            baseUpdatedAt: lastKnownUpdatedAtRef.current ?? doc.updated_at,
+            dirty: true,
+          };
+        }
         if (err instanceof ApiError && err.status === 409) {
           saveStateRef.current = "conflict";
           setSaveState("conflict");
