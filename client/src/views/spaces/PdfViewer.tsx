@@ -271,7 +271,11 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const lastScrolledHighlightKeyRef = useRef<string>("");
   const prevInitialPageRef = useRef<number | null | undefined>(initialPage);
   const lastReportedPageRef = useRef<number | null>(null);
+  const syncedUrlPageRef = useRef<number>(initialPage && initialPage >= 1 ? initialPage : 1);
+  const currentPageRef = useRef<number>(currentPage);
+  currentPageRef.current = currentPage;
   const programmaticScrollUntilRef = useRef<number>(0);
+  const reconcileScrollTimerRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
 
@@ -427,6 +431,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     if (numPages === 0) return;
     if (initialPage && initialPage >= 1) {
       const clamped = Math.min(initialPage, numPages);
+      syncedUrlPageRef.current = clamped;
       if (lastReportedPageRef.current === clamped) {
         lastReportedPageRef.current = null;
         return;
@@ -434,6 +439,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(clamped, "auto");
     } else if (prevInitialPage && prevInitialPage >= 1) {
+      syncedUrlPageRef.current = 1;
       lastReportedPageRef.current = null;
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(1, "auto");
@@ -546,9 +552,28 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
           setPageInput(String(bestPage));
         }
         refreshActivePages(numPages);
-        if (Date.now() >= programmaticScrollUntilRef.current) {
+        const remainingGuardMs = programmaticScrollUntilRef.current - Date.now();
+        if (remainingGuardMs <= 0) {
+          if (reconcileScrollTimerRef.current !== null) {
+            window.clearTimeout(reconcileScrollTimerRef.current);
+            reconcileScrollTimerRef.current = null;
+          }
           lastReportedPageRef.current = bestPage;
+          syncedUrlPageRef.current = bestPage;
           onPageChange?.(bestPage, { replace: true });
+        } else {
+          if (reconcileScrollTimerRef.current !== null) {
+            window.clearTimeout(reconcileScrollTimerRef.current);
+          }
+          reconcileScrollTimerRef.current = window.setTimeout(() => {
+            reconcileScrollTimerRef.current = null;
+            const settledPage = currentPageRef.current;
+            if (settledPage !== syncedUrlPageRef.current) {
+              lastReportedPageRef.current = settledPage;
+              syncedUrlPageRef.current = settledPage;
+              onPageChange?.(settledPage, { replace: true });
+            }
+          }, remainingGuardMs + 20);
         }
       }
     });
@@ -558,6 +583,9 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     return () => {
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
+      }
+      if (reconcileScrollTimerRef.current !== null) {
+        window.clearTimeout(reconcileScrollTimerRef.current);
       }
     };
   }, []);
@@ -586,9 +614,14 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     if (numPages === 0) return;
     const clamped = Math.max(1, Math.min(numPages, next));
     const changed = clamped !== currentPage;
+    if (reconcileScrollTimerRef.current !== null) {
+      window.clearTimeout(reconcileScrollTimerRef.current);
+      reconcileScrollTimerRef.current = null;
+    }
     scrollToPage(clamped, "smooth");
     if (changed) {
       lastReportedPageRef.current = clamped;
+      syncedUrlPageRef.current = clamped;
       onPageChange?.(clamped);
     }
   };

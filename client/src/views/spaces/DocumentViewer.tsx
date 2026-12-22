@@ -1639,7 +1639,10 @@ export function DocumentViewer({
     new Set((activeHighlightChunk?.bboxes ?? []).map((b) => b.page).filter((p) => p >= 1)),
   ).sort((a, b) => a - b);
 
-  const activePdfPage = activeHighlightPages[0] ?? activeHighlightChunk?.page_number ?? page;
+  const activePdfPage =
+    page && activeHighlightPages.includes(page)
+      ? page
+      : (activeHighlightPages[0] ?? activeHighlightChunk?.page_number ?? page);
   const activePdfPageLabel =
     activeHighlightPages.length > 1
       ? `Pages ${activeHighlightPages[0]}–${activeHighlightPages[activeHighlightPages.length - 1]}`
