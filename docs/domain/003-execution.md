@@ -44,12 +44,19 @@ exposes Run state and events through HTTP and SSE.
   exclusive Virtual Object handlers.
 - **`CompactWorkflow`** runs manual compaction. The agent loop also compacts
   proactively before a model step when reported usage or the current
-  message estimate approaches the context limit. It also retries after
-  compaction on model context overflow. Successful compaction records a durable anchor in
-  `thread_events` and updates the active model context.
+  message estimate reaches 80% of the context limit. It also retries after
+  compaction on model context overflow. Compaction first prunes oversized
+  tool results to a head and tail while keeping any workspace output path,
+  then writes an eight-section structured
+  checkpoint and keeps about 16% of the window as a verbatim tail. The
+  summarization request replays the last request's exact system prompt, tool
+  schemas, and shadowed messages, then appends the compaction instruction as
+  the final user message so the provider prefix cache is reused. Successful
+  compaction records a durable anchor in `thread_events` and updates the
+  active model context.
 
 `ChatSession` keeps active model context in Restate K/V, including attachment
-and artifact references to S3. PostgreSQL holds committed messages and tool
+references to S3. PostgreSQL holds committed messages and tool
 events. A cold session hydrates model context from the transcript and its
 compaction anchor. Idle Thread state evicts after 24 hours by default,
 guarded by the session activity sequence. Workflow completion, idempotency,
@@ -128,25 +135,36 @@ survive process restarts.
 
 The agent loop starts from the Profile’s `system_prompt` (default Profiles seed
 a concise, user-facing assistant prompt editable in Control Center, and empty
-`system_prompt` values fall back to it) and adds the Member’s installed Skill
-catalog and matching Skill instructions, OpenUI guidance when App tools are
-enabled, static pull-only conversation history guidance when history tools are
-enabled, the bound Project’s `AGENTS.md` (when attached to a paired Machine),
-and trailing platform-hygiene guidance to the system prompt.
-When a Thread is bound to a Project, its Turns automatically include the
-Project's owned Space (`projects.space_id`, `kind = 'project'`) in Space
-search and tools (`spaces_list`, `spaces_search`, `space_list_documents`,
+`system_prompt` values fall back to it). The system prompt holds only stable
+text: the Profile prompt, OpenUI guidance when App tools are enabled, static
+pull-only conversation history guidance when history tools are enabled, sandbox
+guidance, guidance for the visible tool families, and trailing
+platform-hygiene guidance. The Member’s installed Skill catalog and matching
+Skill instructions, the visible Space catalog, the bound Project’s `AGENTS.md`,
+deferred tool groups, and routine execution facts are appended as durable
+`context_message` events when their content changes. Each context message is a
+user-role block with a source and digest. A source that becomes empty appends a
+clearing block so an earlier block does not stay active. This keeps the system
+prompt stable and lets a cold session reproduce the same model history. When a Thread is
+bound to a Project, its Turns automatically include the Project's owned Space
+(`projects.space_id`, `kind = 'project'`) in Space search and tools
+(`spaces_list`, `spaces_search`, `space_list_documents`,
 `space_read_document`, `space_create_document`, `space_update_document`)
 alongside permitted standalone Spaces with `auto_search = true`, enabling agents
 to read, draft, and update Project documents even when no paired Machine is
-attached.
-Past-conversation recall is
-pull-only through PostgreSQL-backed `guild-tools` (`recent_threads`,
-`thread_search` over indexed multilingual full-text search on
-message text and Thread titles, and `thread_history` with backward, forward,
-and centered sequence pagination), and is disabled uniformly when a Profile
-disables Guild history tools. Thread attachments and uploaded artifacts live
-in S3-compatible storage under Thread authorization. The worker copies Thread attachments into the sandbox workspace
-with `stage_attachment` and exports generated workspace files as downloadable
-Thread attachments with `upload_file`. Each attachment may contain up to 64 MiB.
-A Project's optional paired-Machine working files stay on its Machine.
+attached. Past-conversation recall is pull-only through PostgreSQL-backed
+`guild-tools` (`recent_threads`, `thread_search` over indexed multilingual
+full-text search on message text and Thread titles, and `thread_history` with
+backward, forward, and centered sequence pagination), and is disabled uniformly
+when a Profile disables Guild history tools. Thread attachments and uploaded
+artifacts live in S3-compatible storage under Thread authorization. The worker
+copies Thread attachments into the sandbox workspace with `stage_attachment`
+and exports generated workspace files as downloadable
+Thread attachments with `upload_file`. Oversized tool results keep a head and
+a tail and save the full output to `.guild/tool-outputs/<id>.txt` in the
+persistent sandbox `/data` workspace. The truncation notice names that file
+and tells the model to inspect it with `exec` and shell tools such as `grep`,
+`sed`, `head`, and `tail`. Tool results and errors use short text made for
+the model, and the loop adds an advisory context message when the same tool
+call repeats three, five, or eight times. Each attachment may contain up to 64 MiB.
+A paired Project's working files stay on its Machine.

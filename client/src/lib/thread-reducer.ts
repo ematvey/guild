@@ -460,7 +460,8 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       break;
     }
     case "system_message":
-      break; // server-owned prompt, log-only
+    case "context_message":
+      break; // server-owned prompt or context, log-only
     case "assistant_message": {
       // This step's streamed buffers are now durable: the live reasoning
       // block the deltas built and the trailing streamed text are superseded

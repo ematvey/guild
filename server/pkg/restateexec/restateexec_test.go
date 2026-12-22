@@ -34,6 +34,7 @@ import (
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/sandboxpb"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/substrate/subtest"
 	"guild.dev/server/pkg/telemetry"
@@ -258,7 +259,7 @@ func TestAlwaysReplay(t *testing.T) {
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Guild-Run-Id")
 		body, _ := io.ReadAll(r.Body)
-		summarizing := strings.Contains(string(body), "You are compacting a conversation history")
+		summarizing := strings.Contains(string(body), "Primary Request and Intent")
 
 		mu.Lock()
 		seen[id]++
@@ -289,8 +290,14 @@ func TestAlwaysReplay(t *testing.T) {
 			}
 			if assert.NoError(t, json.Unmarshal(body, &request)) && assert.NotEmpty(t, request.Messages) {
 				assert.Equal(t, "system", request.Messages[0].Role)
-				for _, section := range []string{"Fixture Skills catalog", "Fixture OpenUI guidance", "Fixture Project AGENTS.md"} {
-					assert.Contains(t, request.Messages[0].Content, section)
+				assert.Contains(t, request.Messages[0].Content, "Fixture OpenUI guidance")
+				var all strings.Builder
+				for _, message := range request.Messages {
+					all.WriteString(message.Content)
+					all.WriteByte('\n')
+				}
+				for _, section := range []string{"Fixture Skills catalog", "Fixture Project AGENTS.md"} {
+					assert.Contains(t, all.String(), section)
 				}
 			}
 		}
@@ -549,7 +556,7 @@ func TestAlwaysReplay(t *testing.T) {
 		require.Equal(t, "completed", waitTurn(t, "second").Status)
 		state, err := client.State(t.Context(), "hot")
 		require.NoError(t, err)
-		require.Len(t, state.Messages, 6)
+		require.Len(t, state.Messages, 8)
 		require.NoError(t, objectCommand(t.Context(), client, chatService, "hot", "EvictColdState", state.ActivitySeq))
 		submit(t, "hot", "cold", "", false)
 		require.Equal(t, "completed", waitTurn(t, "cold").Status)
@@ -1252,19 +1259,38 @@ func TestSandboxProfileEgress(t *testing.T) {
 	require.True(t, mock.spec.IncludeMITMTrustBundle)
 }
 
-type artifactRecordingStore struct {
-	Store
-	spilledContent string
-	spilledID      string
+type offloadSandboxManager struct {
+	ensured     bool
+	actorName   string
+	path        string
+	content     string
+	idempotency string
 }
 
-func (s *artifactRecordingStore) SpillToolOutput(_ context.Context, _ SubmitRequest, _ agentloop.ToolCall, id, content string) (agentloop.AttachmentRef, error) {
-	s.spilledID = id
-	s.spilledContent = content
-	return agentloop.AttachmentRef{ID: id, Filename: "tool-output.txt", ContentType: "text/plain; charset=utf-8", SizeBytes: int64(len(content))}, nil
+func (s *offloadSandboxManager) Ensure(_ context.Context, _ TurnInput, _ SandboxRef) (SandboxRef, error) {
+	s.ensured = true
+	s.actorName = "sandbox-actor"
+	return SandboxRef{ActorName: s.actorName, ActorUID: "uid-1"}, nil
 }
 
-func TestBoundOutputSpillsLargeMCPResult(t *testing.T) {
+func (s *offloadSandboxManager) Execute(context.Context, SubmitRequest, SandboxRef, agentloop.ToolCall, string) (agentloop.ToolResult, error) {
+	return agentloop.ToolResult{}, nil
+}
+
+func (s *offloadSandboxManager) Suspend(context.Context, SandboxRef) error { return nil }
+func (s *offloadSandboxManager) Delete(context.Context, SandboxRef) error  { return nil }
+
+func (s *offloadSandboxManager) WriteWorkspaceFile(_ context.Context, ref SandboxRef, relativePath, content, idempotencyKey string) error {
+	if ref.ActorName == "" {
+		return fmt.Errorf("missing sandbox actor")
+	}
+	s.path = relativePath
+	s.content = content
+	s.idempotency = idempotencyKey
+	return nil
+}
+
+func TestBoundOutputOffloadsLargeMCPResultToSandboxFile(t *testing.T) {
 	large := strings.Repeat("m", 64*1024+2048)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var rpc struct {
@@ -1293,19 +1319,21 @@ func TestBoundOutputSpillsLargeMCPResult(t *testing.T) {
 	}, agentloop.CallerAuth{InternalKey: "key", RunID: "run"}, agentloop.ToolExecutionOptions{})
 	require.NoError(t, err)
 
-	rec := &artifactRecordingStore{}
-	wf := &TurnWorkflow{deps: Deps{Store: rec}}
-	bounded, err := wf.boundOutput(t.Context(), TurnInput{SubmitRequest: SubmitRequest{MessageID: "turn-1", ChatID: "chat-1"}}, 1,
-		agentloop.ToolCall{ID: "call-1", Name: "docs__dump"}, raw, nil)
+	sandbox := &offloadSandboxManager{}
+	wf := &TurnWorkflow{deps: Deps{Sandbox: sandbox}}
+	exec, err := wf.boundOutput(t.Context(), TurnInput{SubmitRequest: SubmitRequest{MessageID: "turn-1", ChatID: "chat-1"}}, 1,
+		agentloop.ToolCall{ID: "call-1", Name: "docs__dump"}, SandboxRef{}, raw, nil)
 	require.NoError(t, err)
-	require.Equal(t, large, rec.spilledContent)
-	require.NotEmpty(t, rec.spilledID)
-	require.Len(t, bounded.Attachments, 1)
-	require.Equal(t, "artifact", bounded.Attachments[0].Modality)
-	require.Equal(t, rec.spilledID, bounded.Attachments[0].ID)
-	require.LessOrEqual(t, len(bounded.Content), 64*1024)
-	require.Contains(t, bounded.Content, "tool output truncated")
-	require.Contains(t, bounded.Content, rec.spilledID)
+	require.True(t, sandbox.ensured)
+	require.Equal(t, "sandbox-actor", exec.Sandbox.ActorName)
+	require.Equal(t, large, sandbox.content)
+	require.NotEmpty(t, sandbox.idempotency)
+	require.Equal(t, ".guild/tool-outputs/"+sandbox.idempotency+".txt", sandbox.path)
+	require.Empty(t, exec.Result.Attachments)
+	require.LessOrEqual(t, len(exec.Result.Content), 64*1024)
+	require.Contains(t, exec.Result.Content, "tool output truncated")
+	require.Contains(t, exec.Result.Content, sandbox.path)
+	require.Contains(t, exec.Result.Content, "exec")
 }
 
 func TestNormalizeQuestionsAlwaysEmitsChoicesAndMultiple(t *testing.T) {
@@ -1612,7 +1640,7 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	require.Equal(t, "completed", waitTurn("judge-deny-turn").Status)
 	store.testStore.mu.Lock()
 	require.True(t, slices.ContainsFunc(store.history["judge-deny-chat"], func(e agentloop.ThreadEvent) bool {
-		return strings.Contains(string(e.Event), `"tool approval denied"`)
+		return strings.Contains(string(e.Event), "tool approval denied")
 	}))
 	store.testStore.mu.Unlock()
 
@@ -1621,7 +1649,7 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	require.Equal(t, "completed", waitTurn("override-ask-turn").Status)
 	store.testStore.mu.Lock()
 	require.True(t, slices.ContainsFunc(store.history["override-ask-chat"], func(e agentloop.ThreadEvent) bool {
-		return strings.Contains(string(e.Event), `"tool approval denied"`)
+		return strings.Contains(string(e.Event), "tool approval denied")
 	}))
 	store.testStore.mu.Unlock()
 
@@ -1711,6 +1739,11 @@ func TestSandboxWriteAndEditIdempotencyReplay(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join(dataDir, "workspace", "work.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "start\nchunk\n", string(contents))
+	require.NoError(t, manager.WriteWorkspaceFile(ctx, ref, ".guild/tool-outputs/out.txt", "full output", "idem-offload-1"))
+	require.NoError(t, manager.WriteWorkspaceFile(ctx, ref, ".guild/tool-outputs/out.txt", "full output", "idem-offload-1"))
+	offloaded, err := os.ReadFile(filepath.Join(dataDir, "workspace", ".guild", "tool-outputs", "out.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "full output", string(offloaded))
 
 	// Distinct key appends normally.
 	_, err = manager.Execute(ctx, in, ref, agentloop.ToolCall{
@@ -1838,7 +1871,7 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 				llmTraceparents["judge"] = tp
 				hdrMu.Unlock()
 				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"judge-model","choices":[{"delta":{"content":"{\"approve\":true,\"reason\":\"safe read\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`)
-			case strings.Contains(bodyStr, "Summarize the following conversation history"):
+			case strings.Contains(bodyStr, "You are now acting as a compaction engine"):
 				hdrMu.Lock()
 				compactTraceparent = tp
 				hdrMu.Unlock()
@@ -2066,39 +2099,50 @@ func TestApplyHistoryGuidanceRespectsPolicy(t *testing.T) {
 	require.Empty(t, noneMode.HistoryGuidance)
 }
 
+func TestClearingContextBlocksOnEmptySource(t *testing.T) {
+	messages := []agentloop.ModelMessage{
+		agentloop.ContextModelMessage("project_instructions", "digest-old", "Old AGENTS.md"),
+	}
+	blocks := clearingContextBlocks(messages, map[string]bool{})
+	require.Len(t, blocks, 1)
+	require.Equal(t, "project_instructions", blocks[0].source)
+	require.Contains(t, blocks[0].content, "No project_instructions context is available")
+	// After the clearing block is in history, the same empty state is a no-op.
+	messages = append(messages, agentloop.ContextModelMessage(blocks[0].source, agentloop.ContextDigest(blocks[0].content), blocks[0].content))
+	require.Empty(t, clearingContextBlocks(messages, map[string]bool{}))
+	// A later non-empty value is allowed to return.
+	require.Empty(t, clearingContextBlocks(messages, map[string]bool{"project_instructions": true}))
+}
+
 func TestBuildTurnSystemPromptDefaultPersonaAndTrailingStyle(t *testing.T) {
 	// Empty Profile system_prompt falls back to DefaultSystemPrompt and places
 	// DefaultCommunicationGuidance at the end after technical capability sections.
-	defaultPrompt := buildTurnSystemPrompt(
-		TurnInput{},
-		TurnSettings{
-			Sections: agentloop.PromptSections{
-				SpacesCatalog:  "## Spaces & Project Workspace\n- **Handbook**",
-				OpenUIGuidance: "Default to concise Markdown.",
-			},
+	settings := TurnSettings{
+		Sections: agentloop.PromptSections{
+			SpacesCatalog:  "## Spaces & Project Workspace\n- **Handbook**",
+			OpenUIGuidance: "Default to concise Markdown.",
 		},
-		agentloop.ToolCatalog{},
-		true,
-		time.Time{},
-	)
+	}
+	defaultPrompt := buildTurnSystemPrompt(settings, true, nil)
 	require.True(t, strings.HasPrefix(defaultPrompt, agentloop.DefaultSystemPrompt))
 	require.True(t, strings.HasSuffix(defaultPrompt, agentloop.DefaultCommunicationGuidance))
 	require.Contains(t, defaultPrompt, "A private workspace at `/data/workspace` is available")
-	require.Greater(t, strings.Index(defaultPrompt, "## Platform hygiene"), strings.Index(defaultPrompt, "## Spaces & Project Workspace"))
+	require.NotContains(t, defaultPrompt, "## Spaces & Project Workspace", "dynamic Spaces catalog belongs in context messages")
+	require.Contains(t, dynamicContextBlocks(TurnInput{}, settings, agentloop.ToolCatalog{}, time.Time{})[0].content, "## Spaces & Project Workspace")
+
+	disabled := settings
+	disabled.Policy.DisableSpaceTools = true
+	for _, block := range dynamicContextBlocks(TurnInput{}, disabled, agentloop.ToolCatalog{}, time.Time{}) {
+		require.NotEqual(t, "spaces", block.source)
+	}
 
 	// Custom Profile system_prompt is preserved without injecting DefaultSystemPrompt.
-	customPrompt := buildTurnSystemPrompt(
-		TurnInput{},
-		TurnSettings{
-			SystemPrompt: "You are a finance analyst.",
-			Sections: agentloop.PromptSections{
-				SpacesCatalog: "## Spaces & Project Workspace",
-			},
+	customPrompt := buildTurnSystemPrompt(TurnSettings{
+		SystemPrompt: "You are a finance analyst.",
+		Sections: agentloop.PromptSections{
+			SpacesCatalog: "## Spaces & Project Workspace",
 		},
-		agentloop.ToolCatalog{},
-		false,
-		time.Time{},
-	)
+	}, false, nil)
 	require.True(t, strings.HasPrefix(customPrompt, "You are a finance analyst."))
 	require.NotContains(t, customPrompt, agentloop.DefaultSystemPrompt)
 	require.True(t, strings.HasSuffix(customPrompt, agentloop.DefaultCommunicationGuidance))
@@ -2221,11 +2265,12 @@ func TestRoutineRunWorkflowPreambleAndSilentPushGate(t *testing.T) {
 
 	reqMu.Lock()
 	require.Len(t, capturedSystem, 1)
-	require.Contains(t, capturedSystem[0], "## Routine execution")
-	require.Contains(t, capturedSystem[0], "Routine: Alert Watch")
-	require.Contains(t, capturedSystem[0], "(Asia/Dubai)")
-	require.Contains(t, capturedSystem[0], "NO_REPLY")
-	require.Equal(t, []string{rawPrompt}, capturedUser)
+	require.Contains(t, capturedUser, rawPrompt)
+	joinedUser := strings.Join(capturedUser, "\n")
+	require.Contains(t, joinedUser, "## Routine execution")
+	require.Contains(t, joinedUser, "Routine: Alert Watch")
+	require.Contains(t, joinedUser, "(Asia/Dubai)")
+	require.Contains(t, joinedUser, "NO_REPLY")
 	reqMu.Unlock()
 
 	push.mu.Lock()
@@ -2273,4 +2318,26 @@ func attachWorkflowEventually[T any](t *testing.T, client *ingress.Client, servi
 		return true
 	}, timeout, 25*time.Millisecond)
 	return res
+}
+
+func TestSandboxResultFormatting(t *testing.T) {
+	readReq := &sandboxpb.ReadFileRequest{Path: "notes/a.txt", StartLine: 2}
+	readRes, err := sandboxResult(readReq, &sandboxpb.ReadFileResponse{Content: "b\nc\n", TotalLines: 4}, nil)
+	if err != nil || readRes.IsError {
+		t.Fatalf("read format: %+v %v", readRes, err)
+	}
+	for _, want := range []string{"notes/a.txt", "2: b", "3: c", "Showing lines 2-3 of 4", `start_line=4`} {
+		if !strings.Contains(readRes.Content, want) {
+			t.Fatalf("read output missing %q: %s", want, readRes.Content)
+		}
+	}
+	execRes, err := sandboxResult(&sandboxpb.ExecRequest{}, &sandboxpb.ExecResponse{Stdout: "ok\n", Stderr: "warn", ExitCode: 2}, nil)
+	if err != nil || !execRes.IsError {
+		t.Fatalf("exec format status: %+v %v", execRes, err)
+	}
+	for _, want := range []string{"ok", "[stderr]\nwarn", "[exit code: 2]"} {
+		if !strings.Contains(execRes.Content, want) {
+			t.Fatalf("exec output missing %q: %s", want, execRes.Content)
+		}
+	}
 }

@@ -12,6 +12,7 @@
     "ThreadEvent": { "$ref": "#/$defs/ThreadEvent" },
     "ThreadEventUserMessage": { "$ref": "#/$defs/ThreadEventUserMessage" },
     "ThreadEventSystemMessage": { "$ref": "#/$defs/ThreadEventSystemMessage" },
+    "ThreadEventContextMessage": { "$ref": "#/$defs/ThreadEventContextMessage" },
     "ThreadEventAssistantMessage": { "$ref": "#/$defs/ThreadEventAssistantMessage" },
     "ThreadEventToolResult": { "$ref": "#/$defs/ThreadEventToolResult" },
     "ThreadEventCompaction": { "$ref": "#/$defs/ThreadEventCompaction" },
@@ -129,6 +130,7 @@
       "oneOf": [
         { "$ref": "#/$defs/ThreadEventUserMessage" },
         { "$ref": "#/$defs/ThreadEventSystemMessage" },
+        { "$ref": "#/$defs/ThreadEventContextMessage" },
         { "$ref": "#/$defs/ThreadEventAssistantMessage" },
         { "$ref": "#/$defs/ThreadEventToolResult" },
         { "$ref": "#/$defs/ThreadEventCompaction" },
@@ -171,6 +173,17 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "system_message" },
+        "content": { "type": "string" }
+      }
+    },
+    "ThreadEventContextMessage": {
+      "type": "object",
+      "required": ["type", "source", "digest", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "context_message" },
+        "source": { "type": "string" },
+        "digest": { "type": "string" },
         "content": { "type": "string" }
       }
     },

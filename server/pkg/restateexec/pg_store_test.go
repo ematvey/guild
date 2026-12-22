@@ -488,7 +488,7 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		var denied bool
-		err := store.Pool.QueryRow(ctx, `SELECT e.payload->>'content'='tool approval denied'
+		err := store.Pool.QueryRow(ctx, `SELECT e.payload->>'content' LIKE '%tool approval denied%'
 			FROM subagent_runs s JOIN thread_events e ON e.chat_id=s.child_chat_id
 			WHERE s.parent_turn_id=$1 AND s.mode='async' AND s.status='completed' AND e.type='tool_result'`, input.MessageID).Scan(&denied)
 		return err == nil && denied

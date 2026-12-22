@@ -398,9 +398,12 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		}
 		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 			w.phaseStep(ctx, in, step, "compacting")
-			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactProactive); err != nil {
+			if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactProactive); err != nil {
 				return false, err
 			}
+		}
+		if err := w.ensureContextMessages(ctx, in, settings, catalog, result, step); err != nil {
+			return false, err
 		}
 		w.phaseStep(ctx, in, step, "working")
 		llm, err := w.modelStep(ctx, in, settings, catalog, result.Messages, result.StartedAt, step, "")
@@ -409,7 +412,10 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		}
 		if llm.Overflow {
 			w.phaseStep(ctx, in, step, "compacting")
-			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactOverflow); err != nil {
+			if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactOverflow); err != nil {
+				return false, err
+			}
+			if err := w.ensureContextMessages(ctx, in, settings, catalog, result, step); err != nil {
 				return false, err
 			}
 			llm, err = w.modelStep(ctx, in, settings, catalog, result.Messages, result.StartedAt, step, "-overflow-retry")
@@ -467,6 +473,24 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		if err := w.runTools(ctx, in, settings, catalog, result, step, llm.ToolCalls, stop, children); err != nil {
 			fillMissingToolResults(result, llm.ToolCalls, err.Error())
 			return false, err
+		}
+		if call, count := agentloop.RepeatedToolCallStreak(result.Messages); count == 3 || count == 5 || count == 8 {
+			content := agentloop.RepeatToolReminder(call, count)
+			digest := agentloop.ContextDigest(content)
+			const source = "repeat_tool_reminder"
+			if !agentloop.HasContextMessage(result.Messages, source, digest) {
+				message := agentloop.ContextModelMessage(source, digest, content)
+				event := Event{
+					ID:      eventID(in.MessageID, "context", step, len(result.Messages), source, digest),
+					Type:    "context_message",
+					RunID:   in.MessageID,
+					Payload: map[string]any{"type": "context_message", "source": source, "digest": digest, "content": content},
+				}
+				if err := w.deps.events(ctx, in.ChatID, "persist-repeat-tool-reminder", event); err != nil {
+					return false, err
+				}
+				result.Messages = append(result.Messages, message)
+			}
 		}
 	}
 	return false, badRequest("turn reached its model step limit", 422)
@@ -537,22 +561,50 @@ func applyHistoryGuidance(sections *agentloop.PromptSections, policy agentloop.T
 	}
 }
 
-func buildTurnSystemPrompt(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, hasSandbox bool, startedAt time.Time) string {
+type contextBlock struct {
+	source  string
+	content string
+}
+
+func dynamicContextBlocks(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, startedAt time.Time) []contextBlock {
+	var blocks []contextBlock
+	if content := strings.TrimSpace(settings.Sections.SkillsCatalog); content != "" {
+		blocks = append(blocks, contextBlock{source: "skills", content: content})
+	}
+	if !settings.Policy.SpaceToolsDisabled() {
+		if content := strings.TrimSpace(settings.Sections.SpacesCatalog); content != "" {
+			blocks = append(blocks, contextBlock{source: "spaces", content: content})
+		}
+	}
+	if content := strings.TrimSpace(settings.Sections.MachineInstructions); content != "" {
+		blocks = append(blocks, contextBlock{source: "project_instructions", content: content})
+	}
+	if content := strings.TrimSpace(catalog.DeferredCatalogPrompt()); content != "" {
+		blocks = append(blocks, contextBlock{source: "deferred_tools", content: content})
+	}
+	if in.Kind == "routine" {
+		if content := strings.TrimSpace(buildRoutineGuidance(in.SubmitRequest, startedAt)); content != "" {
+			blocks = append(blocks, contextBlock{source: "routine", content: content})
+		}
+	}
+	return blocks
+}
+
+func buildTurnSystemPrompt(settings TurnSettings, hasSandbox bool, tools []agentloop.ToolDef) string {
 	sections := settings.Sections
 	if sections.CommunicationGuidance == "" {
 		sections.CommunicationGuidance = agentloop.DefaultCommunicationGuidance
 	}
-	sections.DeferredTools = catalog.DeferredCatalogPrompt()
+	sections.SkillsCatalog = ""
+	sections.SpacesCatalog = ""
+	sections.MachineInstructions = ""
+	sections.RoutineGuidance = ""
+	sections.DeferredTools = ""
+	sections.ToolGuidance = agentloop.ToolGuidance(tools)
 	if hasSandbox {
 		sections.SandboxGuidance = "A private workspace at `/data/workspace` is available when a task requires running commands or creating/editing files (via `exec`, `read`, `write`, `edit`, `stage_attachment`, `upload_file`); attach generated files with `upload_file`. Only use it when needed, and keep workspace paths and tool names out of user-facing replies unless asked."
 	}
-	if in.Kind == "routine" {
-		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
-	}
 	applyHistoryGuidance(&sections, settings.Policy)
-	if settings.Policy.SpaceToolsDisabled() {
-		sections.SpacesCatalog = ""
-	}
 	basePrompt := settings.SystemPrompt
 	if strings.TrimSpace(basePrompt) == "" {
 		basePrompt = agentloop.DefaultSystemPrompt
@@ -560,13 +612,58 @@ func buildTurnSystemPrompt(in TurnInput, settings TurnSettings, catalog agentloo
 	return agentloop.AssembleSystemPrompt(basePrompt, sections)
 }
 
-func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
-	prompt := buildTurnSystemPrompt(in, settings, catalog, w.deps.Sandbox != nil, startedAt)
-	if prompt != "" {
-		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
+var contextSources = []string{"skills", "spaces", "project_instructions", "deferred_tools", "routine"}
+
+func clearingContextBlocks(messages []agentloop.ModelMessage, activeSources map[string]bool) []contextBlock {
+	var blocks []contextBlock
+	for _, source := range contextSources {
+		if activeSources[source] || !agentloop.HasContextSource(messages, source) {
+			continue
+		}
+		content := fmt.Sprintf("No %s context is available for this turn.", source)
+		if agentloop.HasContextMessage(messages, source, agentloop.ContextDigest(content)) {
+			continue
+		}
+		blocks = append(blocks, contextBlock{source: source, content: content})
 	}
+	return blocks
+}
+
+func (w *TurnWorkflow) ensureContextMessages(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int) error {
+	blocks := dynamicContextBlocks(in, settings, catalog, result.StartedAt)
+	activeSources := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		activeSources[block.source] = true
+	}
+	blocks = append(blocks, clearingContextBlocks(result.Messages, activeSources)...)
+	var messages []agentloop.ModelMessage
+	var events []Event
+	for _, block := range blocks {
+		digest := agentloop.ContextDigest(block.content)
+		if agentloop.HasContextMessage(result.Messages, block.source, digest) {
+			continue
+		}
+		messages = append(messages, agentloop.ContextModelMessage(block.source, digest, block.content))
+		events = append(events, Event{
+			ID:      eventID(in.MessageID, "context", step, len(result.Messages), block.source, digest),
+			Type:    "context_message",
+			RunID:   in.MessageID,
+			Payload: map[string]any{"type": "context_message", "source": block.source, "digest": digest, "content": block.content},
+		})
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	if err := w.deps.events(ctx, in.ChatID, "persist-context-messages", events...); err != nil {
+		return err
+	}
+	result.Messages = append(result.Messages, messages...)
+	return nil
+}
+
+func (d Deps) turnTools(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog) []agentloop.ToolDef {
 	tools := slices.Clone(settings.Tools)
-	if w.deps.Sandbox != nil {
+	if d.Sandbox != nil {
 		tools = append(tools, sandboxTools...)
 	}
 	tools = slices.DeleteFunc(tools, func(tool agentloop.ToolDef) bool {
@@ -575,7 +672,15 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		}
 		return !settings.Policy.Allows(localMCPServer(tool.Name), tool.Name)
 	})
-	tools = append(tools, catalog.ToolDefs()...)
+	return append(tools, catalog.ToolDefs()...)
+}
+
+func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
+	tools := w.deps.turnTools(in, settings, catalog)
+	prompt := buildTurnSystemPrompt(settings, w.deps.Sandbox != nil, tools)
+	if prompt != "" {
+		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
+	}
 	llmSpanID := eventID(in.MessageID, step, "llm"+suffix)
 	req := agentloop.LLMStepRequest{
 		ChatID:          in.ChatID,

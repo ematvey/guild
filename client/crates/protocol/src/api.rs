@@ -642,6 +642,13 @@ pub enum ThreadEvent {
     /// Server-owned system prompt for this turn. Log-only: rebuilds the
     /// request header on derivation, never rendered as a chat message.
     SystemMessage { content: String },
+    /// Server-owned dynamic context appended to the model history. Log-only:
+    /// hydrated as a user-role context block, never rendered as a chat message.
+    ContextMessage {
+        source: String,
+        digest: String,
+        content: String,
+    },
     AssistantMessage {
         turn: u32,
         step: u32,

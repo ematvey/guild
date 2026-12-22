@@ -480,7 +480,6 @@ func resolveActorSessionScope(
 	return &scope, nil
 }
 
-// threadHistoryAdapter implements mcptools.HistoryReader on top of threads.Store.
 type threadHistoryAdapter struct {
 	store *threads.Store
 }

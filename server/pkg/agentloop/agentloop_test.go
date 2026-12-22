@@ -255,31 +255,42 @@ func TestCompactionAndColdHydration(t *testing.T) {
 		row(7, `{"type":"tool_result","call_id":"call-b","content":"found"}`),
 		row(9, `{"type":"tool_result","call_id":"orphan","content":"ignored"}`),
 	})
-	if err != nil || len(history) != 7 {
+	if err != nil || len(history) != 6 {
 		t.Fatalf("hydrate: %+v, %v", history, err)
 	}
-	if !strings.Contains(history[0].Text, "retained facts") || history[3].Thinking != "thinking" ||
-		len(history[3].ToolCalls) != 2 || history[4].ToolCallID != "call-a" || !history[4].IsError ||
-		history[5].ToolCallID != "call-b" || history[6].Parts[0].Attachment.ID != "attachment" {
+	if !strings.Contains(history[0].Text, "retained facts") || history[2].Thinking != "thinking" ||
+		len(history[2].ToolCalls) != 2 || history[3].ToolCallID != "call-a" || !history[3].IsError ||
+		history[4].ToolCallID != "call-b" || history[5].Parts[0].Attachment.ID != "attachment" {
 		t.Fatalf("incorrect hydrated history: %+v", history)
 	}
 	prefix, tail := SplitHistoryForCompaction(history, 80, true, false)
-	if len(prefix) != 2 || tail[0].Role != "user" {
+	if len(prefix) != 1 || tail[0].Role != "user" {
 		t.Fatalf("split crossed tool group: %+v %+v", prefix, tail)
 	}
 	prefix, tail = SplitHistoryForCompaction(history, 1, true, true)
-	if len(prefix) != 6 || len(tail) != 1 || tail[0].Text != "continue" {
+	if len(prefix) != 5 || len(tail) != 1 || tail[0].Text != "continue" {
 		t.Fatalf("overflow split: %+v %+v", prefix, tail)
 	}
 	req := CompactionRequest{History: history, Mode: CompactOverflow, Occupancy: ContextOccupancy{ContextLimit: 1000},
-		Step: LLMStepRequest{Model: "route"}}
+		SystemPrompt: "stable system prompt",
+		Step:         LLMStepRequest{Model: "route", Tools: []ToolDef{{Name: "read"}}}}
 	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
-		if !strings.Contains(step.Messages[1].Text, "looking") {
+		if len(step.Messages) < 3 || step.Messages[0].Role != "system" || step.Messages[0].Text != "stable system prompt" {
+			t.Fatalf("compaction must replay the prior system prompt: %+v", step.Messages)
+		}
+		if !slices.ContainsFunc(step.Messages[:len(step.Messages)-1], func(m ModelMessage) bool { return strings.Contains(m.Text, "looking") }) {
 			t.Fatal(step.Messages)
+		}
+		last := step.Messages[len(step.Messages)-1]
+		if last.Role != "user" || !strings.Contains(last.Text, "compaction engine") {
+			t.Fatalf("compaction instruction must be the final user message: %+v", last)
+		}
+		if len(step.Tools) != 1 || step.Tools[0].Name != "read" {
+			t.Fatalf("compaction must replay the prior tools: %+v", step.Tools)
 		}
 		return LLMStepResult{Text: "updated summary", Model: "upstream", Usage: Usage{InputTokens: 32}}, nil
 	})
-	if err != nil || !out.Compacted || out.Summary != "updated summary" || len(out.Messages) != 3 || len(out.Usage) != 1 {
+	if err != nil || !out.Compacted || out.Summary != "updated summary" || len(out.Messages) != 2 || len(out.Usage) != 1 {
 		t.Fatalf("compaction: %+v, %v", out, err)
 	}
 	for _, bad := range []struct {
@@ -299,13 +310,23 @@ func TestCompactionAndColdHydration(t *testing.T) {
 	calls := 0
 	_, err = Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
 		calls++
-		if calls > 1 && !strings.Contains(step.Messages[1].Text, "running summary") {
-			t.Fatal("previous summary not carried")
+		if len(step.Messages) != len(req.History)+2 {
+			t.Fatalf("summarizer did not replay the exact prefix: %d messages", len(step.Messages))
+		}
+		for i, original := range req.History {
+			got := step.Messages[i+1]
+			if got.Role != original.Role || got.Text != original.Text {
+				t.Fatalf("prefix message %d changed: got %+v want %+v", i, got, original)
+			}
+		}
+		last := step.Messages[len(step.Messages)-1]
+		if last.Role != "user" || !strings.Contains(last.Text, "## Primary Request and Intent") {
+			t.Fatalf("final instruction missing: %+v", last)
 		}
 		return LLMStepResult{Text: "running summary"}, nil
 	})
-	if err != nil || calls != 2 {
-		t.Fatalf("rolling summary calls: %d, %v", calls, err)
+	if err != nil || calls != 1 {
+		t.Fatalf("single-pass summary calls: %d, %v", calls, err)
 	}
 	req.Mode = CompactProactive
 	req.Occupancy.Tokens = 100
@@ -765,15 +786,15 @@ func TestUsageJSONSnakeCaseAndBoundedArtifactNotice(t *testing.T) {
 	}
 
 	large := strings.Repeat("x", 70*1024)
-	bounded := BoundToolResultWithArtifact(large, "artifact-uuid-123")
+	bounded := BoundToolResultWithFile(large, ".guild/tool-outputs/artifact-uuid-123.txt")
 	if len(bounded) > maxToolResultHistoryBytes {
-		t.Fatalf("bounded artifact output exceeded 64 KiB: %d", len(bounded))
+		t.Fatalf("bounded file output exceeded 64 KiB: %d", len(bounded))
 	}
-	if !strings.Contains(bounded, "artifact-uuid-123") {
-		t.Fatalf("bounded output missing artifact reference: %s", bounded[len(bounded)-120:])
+	if !strings.Contains(bounded, ".guild/tool-outputs/artifact-uuid-123.txt") {
+		t.Fatalf("bounded output missing workspace file path: %s", bounded[len(bounded)-200:])
 	}
 	if again := BoundToolResultForHistory(bounded); again != bounded {
-		t.Fatal("BoundToolResultForHistory must be idempotent on BoundToolResultWithArtifact output")
+		t.Fatal("BoundToolResultForHistory must be idempotent on BoundToolResultWithFile output")
 	}
 }
 
@@ -1057,5 +1078,144 @@ func TestTraceparentPropagationInJudgeCompactionAndPersonalMCP(t *testing.T) {
 	})
 	if err != nil || res.Content != "ok" || gotPersonalTP != personalTP {
 		t.Fatalf("unexpected personal MCP result/traceparent: res=%+v err=%v tp=%q", res, err, gotPersonalTP)
+	}
+}
+
+func TestContextMessageHydrationAndDedupe(t *testing.T) {
+	events := []ThreadEvent{{Seq: 1, Event: json.RawMessage(`{"type":"context_message","source":"skills","digest":"abc","content":"Skill catalog"}`)}}
+	messages, err := BuildColdHydrationMessages(events)
+	if err != nil || len(messages) != 1 || messages[0].Role != "user" || !strings.Contains(messages[0].Text, `<guild_context source="skills" digest="abc">`) || !strings.Contains(messages[0].Text, "Skill catalog") {
+		t.Fatalf("context hydration: %+v %v", messages, err)
+	}
+	if !HasContextMessage(messages, "skills", "abc") || HasContextMessage(messages, "skills", "other") {
+		t.Fatal("context digest detection failed")
+	}
+}
+
+func TestContextMessageUsesLatestDigest(t *testing.T) {
+	messages := []ModelMessage{
+		ContextModelMessage("skills", "digest-a", "catalog A"),
+		ContextModelMessage("skills", "digest-b", "catalog B"),
+	}
+	if HasContextMessage(messages, "skills", "digest-a") {
+		t.Fatal("older digest must not suppress an A to B update")
+	}
+	if !HasContextMessage(messages, "skills", "digest-b") {
+		t.Fatal("latest digest must match")
+	}
+	messages = append(messages, ContextModelMessage("skills", "digest-a", "catalog A"))
+	if !HasContextMessage(messages, "skills", "digest-a") {
+		t.Fatal("reverting B back to A must append a new block")
+	}
+	if HasContextMessage(messages, "skills", "digest-b") {
+		t.Fatal("superseded digest must not match")
+	}
+}
+
+func TestRepeatedToolCallStreakSkipsContextBlocks(t *testing.T) {
+	call := ToolCall{ID: "c", Name: "read", Arguments: `{"path":"same.txt"}`}
+	step := func(i int) []ModelMessage {
+		return []ModelMessage{
+			{Role: "assistant", ToolCalls: []ToolCall{call}},
+			{Role: "tool", ToolCallID: "c", Name: "read", Text: "ok"},
+			ContextModelMessage("repeat_tool_reminder", fmt.Sprintf("r%d", i), "reminder"),
+		}
+	}
+	var messages []ModelMessage
+	messages = append(messages, ModelMessage{Role: "user", Text: "real request"})
+	for i := 0; i < 8; i++ {
+		messages = append(messages, step(i)...)
+	}
+	if _, count := RepeatedToolCallStreak(messages); count != 8 {
+		t.Fatalf("context reminders broke streak: got %d want 8", count)
+	}
+	messages = append(messages, ModelMessage{Role: "user", Text: "new real request"})
+	// A real user turn after the next assistant call stops the streak.
+	messages = append(messages, step(8)...)
+	if _, count := RepeatedToolCallStreak(messages); count != 1 {
+		t.Fatalf("real user turn must break streak: got %d want 1", count)
+	}
+}
+
+func TestCompactionCutRejectsContextBlock(t *testing.T) {
+	messages := []ModelMessage{
+		{Role: "user", Text: "old request"},
+		{Role: "assistant", Text: "ok"},
+		ContextModelMessage("skills", "digest", "catalog"),
+		{Role: "assistant", Text: "answer"},
+	}
+	if isSafeCompactionCut(messages, 2) {
+		t.Fatal("context block must not be a compaction cut")
+	}
+}
+
+func TestBoundToolResultKeepsHeadAndTail(t *testing.T) {
+	head := "HEAD-MARKER " + strings.Repeat("a", 60*1024)
+	tail := strings.Repeat("z", 10*1024) + " TAIL-MARKER"
+	bounded := BoundToolResultWithFile(head+tail, ".guild/tool-outputs/artifact-1.txt")
+	if len(bounded) > maxToolResultHistoryBytes {
+		t.Fatalf("bounded output exceeded limit: %d", len(bounded))
+	}
+	if !strings.Contains(bounded, "HEAD-MARKER") || !strings.Contains(bounded, "TAIL-MARKER") {
+		t.Fatalf("head or tail missing: %q", bounded[len(bounded)-160:])
+	}
+	if !strings.Contains(bounded, "exec") || !strings.Contains(bounded, ".guild/tool-outputs/artifact-1.txt") {
+		t.Fatalf("workspace file recovery notice missing")
+	}
+	if again := BoundToolResultForHistory(bounded); again != bounded {
+		t.Fatal("bounding must be idempotent")
+	}
+}
+
+func TestPruneLargeToolResults(t *testing.T) {
+	msgs := []ModelMessage{
+		{Role: "user", Text: "ask"},
+		{Role: "tool", ToolCallID: "c1", Text: "HEAD " + strings.Repeat("x", 10*1024) + " TAIL"},
+		{Role: "assistant", Text: "done"},
+	}
+	pruned := PruneLargeToolResults(msgs, 1024)
+	if len(pruned[1].Text) > 1024 || !strings.Contains(pruned[1].Text, "HEAD") || !strings.Contains(pruned[1].Text, "TAIL") || !strings.Contains(pruned[1].Text, "pruned") {
+		t.Fatalf("prune failed: %q", pruned[1].Text)
+	}
+	if pruned[0].Text != "ask" || pruned[2].Text != "done" || pruned[1].ToolCallID != "c1" {
+		t.Fatal("prune changed non-tool fields")
+	}
+	path := ".guild/tool-outputs/artifact-1.txt"
+	bounded := BoundToolResultWithFile("HEAD "+strings.Repeat("x", 70*1024)+" TAIL", path)
+	msgs[1].Text = bounded
+	pruned = PruneLargeToolResults(msgs, 1024)
+	if len(pruned[1].Text) > 1024 || !strings.Contains(pruned[1].Text, path) || !strings.Contains(pruned[1].Text, "pruned") {
+		t.Fatalf("prune dropped workspace file path or exceeded limit: len=%d text=%q", len(pruned[1].Text), pruned[1].Text[len(pruned[1].Text)-200:])
+	}
+}
+
+func TestRepeatedToolCallStreakCanonicalArguments(t *testing.T) {
+	call := ToolCall{ID: "c1", Name: "read", Arguments: `{"b":2,"a":1}`}
+	other := ToolCall{ID: "c1", Name: "read", Arguments: `{"a":1,"b":2}`}
+	msgs := []ModelMessage{
+		{Role: "user", Text: "inspect"},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "c0", Name: "read", Arguments: `{"a":1,"b":2}`}}},
+		{Role: "tool", ToolCallID: "c0", Text: "ok"},
+		{Role: "assistant", ToolCalls: []ToolCall{other}},
+		{Role: "tool", ToolCallID: "c1", Text: "ok"},
+		{Role: "assistant", ToolCalls: []ToolCall{call}},
+		{Role: "tool", ToolCallID: "c1", Text: "ok"},
+	}
+	got, count := RepeatedToolCallStreak(msgs)
+	if count != 3 || got.Name != "read" {
+		t.Fatalf("streak = %+v %d, want 3", got, count)
+	}
+	msgs[len(msgs)-2] = ModelMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "c1", Name: "read", Arguments: `{"a":2}`}}}
+	if _, count := RepeatedToolCallStreak(msgs); count != 1 {
+		t.Fatalf("different arguments must break streak, got %d", count)
+	}
+}
+
+func TestToolGuidanceForVisibleFamilies(t *testing.T) {
+	guidance := ToolGuidance([]ToolDef{{Name: "read"}, {Name: "exec"}, {Name: "project_read"}})
+	for _, want := range []string{"## Sandbox tools", "## Project tools"} {
+		if !strings.Contains(guidance, want) {
+			t.Fatalf("guidance missing %q: %s", want, guidance)
+		}
 	}
 }

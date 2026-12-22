@@ -63,7 +63,7 @@ func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.Model
 		events[i] = r.event
 	}
 	messages, err := agentloop.BuildColdHydrationMessages(events)
-	if err != nil || len(events) == 0 || len(messages) < 2 {
+	if err != nil || len(events) == 0 {
 		return messages, err
 	}
 	var anchor struct {
@@ -86,7 +86,8 @@ func (s *PGStore) Hydrate(ctx context.Context, chatID string) ([]agentloop.Model
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		messages = slices.Insert(messages, 2, tail...)
+		insertAt := min(agentloop.SummaryMessageCount, len(messages))
+		messages = slices.Insert(messages, insertAt, tail...)
 	}
 	return messages, nil
 }
@@ -1233,25 +1234,6 @@ func (s *PGStore) FailChild(ctx context.Context, id, reason string) error {
 func (s *PGStore) DeliverChild(ctx context.Context, id string) error {
 	_, err := s.Runtime.MarkSubagentDelivered(ctx, id)
 	return err
-}
-
-func (s *PGStore) SpillToolOutput(ctx context.Context, in SubmitRequest, call agentloop.ToolCall, id, content string) (agentloop.AttachmentRef, error) {
-	if s.Objects == nil {
-		return agentloop.AttachmentRef{}, nil
-	}
-	const filename = "tool-output.txt"
-	const contentType = "text/plain; charset=utf-8"
-	key := threads.ToolArtifactObjectKey(in.OrgID, id, filename)
-	if err := s.Objects.Put(ctx, key, []byte(content), contentType); err != nil {
-		return agentloop.AttachmentRef{}, err
-	}
-	_, err := s.Pool.Exec(ctx, `INSERT INTO tool_artifacts(id,org_id,chat_id,filename,content_type,size_bytes,object_key,tool_name,call_id)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING`,
-		id, in.OrgID, in.ChatID, filename, contentType, len(content), key, call.Name, call.ID)
-	if err != nil {
-		return agentloop.AttachmentRef{}, err
-	}
-	return agentloop.AttachmentRef{ID: id, Filename: filename, ContentType: contentType, SizeBytes: int64(len(content))}, nil
 }
 
 func (s *PGStore) ResolveAttachments(ctx context.Context, chat string, ids []string) ([]agentloop.AttachmentRef, error) {
