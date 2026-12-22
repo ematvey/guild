@@ -24,6 +24,7 @@ const (
 	maxRecentThreads       = 30
 	previewMaxChars        = 240
 	snippetRadius          = 90
+	previewRadius          = 360
 	minQueryChars          = 2
 	fallbackEventScanLimit = 2000
 )
@@ -72,6 +73,7 @@ type SearchHit struct {
 	Type      string  `json:"type"`
 	TS        string  `json:"ts"`
 	Snippet   string  `json:"snippet"`
+	Preview   string  `json:"preview,omitempty"`
 	Archived  bool    `json:"archived"`
 	ProjectID *string `json:"project_id"`
 }
@@ -669,7 +671,7 @@ func scanSearchHits(rows pgx.Rows, lowerQ string) ([]SearchHit, error) {
 		if err := rows.Scan(&cid, &title, &seq, &evType, &payload, &ts, &archived, &projectID); err != nil {
 			return nil, err
 		}
-		var snippet string
+		var snippet, preview string
 		if evType == "title" {
 			if title != nil {
 				snippet = clipRunes(strings.TrimSpace(*title), snippetRadius*2)
@@ -677,6 +679,7 @@ func scanSearchHits(rows pgx.Rows, lowerQ string) ([]SearchHit, error) {
 		} else {
 			txt := clipRunes(ThreadEventText(evType, payload), 8*maxEventChars)
 			snippet = snippetOf(txt, lowerQ)
+			preview = snippetOfWithRadius(txt, lowerQ, previewRadius)
 		}
 		hits = append(hits, SearchHit{
 			ChatID:    cid,
@@ -685,6 +688,7 @@ func scanSearchHits(rows pgx.Rows, lowerQ string) ([]SearchHit, error) {
 			Type:      evType,
 			TS:        ts.UTC().Format(time.RFC3339Nano),
 			Snippet:   snippet,
+			Preview:   preview,
 			Archived:  archived,
 			ProjectID: projectID,
 		})
@@ -1160,23 +1164,27 @@ func clipRunes(s string, max int) string {
 }
 
 func snippetOf(text, lowerQuery string) string {
+	return snippetOfWithRadius(text, lowerQuery, snippetRadius)
+}
+
+func snippetOfWithRadius(text, lowerQuery string, radius int) string {
 	if text == "" {
 		return ""
 	}
 	lowerText := strings.ToLower(text)
 	byteIdx, matchLen := locateSnippetMatch(lowerText, lowerQuery)
 	if byteIdx < 0 {
-		return clipRunes(text, snippetRadius*2)
+		return clipRunes(text, radius*2)
 	}
 	// Convert byte offsets to rune offsets for clean UTF-8 slicing.
 	runes := []rune(text)
 	runeStart := utf8.RuneCountInString(lowerText[:byteIdx])
 	queryRunes := utf8.RuneCountInString(lowerText[byteIdx : byteIdx+matchLen])
-	start := runeStart - snippetRadius
+	start := runeStart - radius
 	if start < 0 {
 		start = 0
 	}
-	end := runeStart + queryRunes + snippetRadius
+	end := runeStart + queryRunes + radius
 	if end > len(runes) {
 		end = len(runes)
 	}

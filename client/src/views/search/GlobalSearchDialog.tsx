@@ -7,10 +7,12 @@ import {
   useState,
   type ComponentType,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 import {
   Archive,
   CalendarClock,
+  CornerDownLeft,
   FileText,
   Folder,
   FolderPlus,
@@ -81,7 +83,9 @@ interface PaletteItem {
   title: string;
   untitled?: boolean;
   subtitle?: string;
-  snippet?: string;
+  preview?: string;
+  previewKindLabel?: string;
+  actionLabel?: string;
   ts?: string;
   shortcut?: string;
   projectBadge?: boolean;
@@ -140,12 +144,51 @@ function readMetaBoolean(meta: Record<string, unknown> | undefined, key: string)
   return meta?.[key] === true;
 }
 
+function cleanPreviewParagraphs(raw: string): string[] {
+  return raw
+    .replace(/\r\n/g, "\n")
+    .split(/\n{2,}/)
+    .map((para) =>
+      para
+        .split("\n")
+        .map((line) => stripMarkdown(line).trim())
+        .filter(Boolean)
+        .join("\n"),
+    )
+    .filter(Boolean);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightMatches(text: string, query: string): ReactNode {
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/^["(-]+|["()]+$/g, ""))
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return text;
+  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join("|")})`, "gi");
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="rounded-sm bg-primary/20 px-0.5 text-foreground">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 export interface GlobalSearchDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   chatId: string | null;
   personalAgentId: string | null;
-  onOpenChat: (chatId: string) => void;
+  onOpenChat: (chatId: string, messageSeq?: number | null) => void;
   onOpenProject: (projectId: string) => void;
   onNewChat: () => void;
   onNewProject: () => void;
@@ -153,15 +196,21 @@ export interface GlobalSearchDialogProps {
 }
 
 export function GlobalSearchDialog(props: GlobalSearchDialogProps) {
+  const [hasPreviewPane, setHasPreviewPane] = useState(false);
+  useEffect(() => {
+    if (!props.open) setHasPreviewPane(false);
+  }, [props.open]);
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent
         hideClose
         aria-describedby={undefined}
-        className="top-[12dvh] max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-2xl translate-y-0 gap-0 overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-2xl max-sm:top-4"
+        className={`top-[12dvh] max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] translate-y-0 gap-0 overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-2xl max-sm:top-4 ${
+          hasPreviewPane ? "max-w-4xl" : "max-w-2xl"
+        }`}
       >
         <DialogTitle className="sr-only">Search Guild</DialogTitle>
-        {props.open ? <GlobalSearchPalette {...props} /> : null}
+        {props.open ? <GlobalSearchPalette {...props} onPreviewPaneChange={setHasPreviewPane} /> : null}
       </DialogContent>
     </Dialog>
   );
@@ -178,7 +227,8 @@ export function GlobalSearchPalette({
   onNewChat,
   onNewProject,
   onNavigate,
-}: GlobalSearchDialogProps) {
+  onPreviewPaneChange,
+}: GlobalSearchDialogProps & { onPreviewPaneChange?: (visible: boolean) => void }) {
   const { chats, grouping, archivedRows } = useSidebarRows();
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
@@ -409,9 +459,13 @@ export function GlobalSearchPalette({
     (hit: GlobalSearchHit) => {
       const meta = hit.meta;
       switch (hit.kind) {
-        case "chat":
-          closeAnd(() => onOpenChat(hit.id));
+        case "chat": {
+          const seq = readMetaNumber(meta, "seq");
+          const matchType = readMetaString(meta, "match_type");
+          const targetSeq = matchType !== "title" && seq !== null && seq >= 1 ? seq : null;
+          closeAnd(() => onOpenChat(hit.id, targetSeq));
           return;
+        }
         case "project":
           closeAnd(() => onOpenProject(hit.id));
           return;
@@ -499,6 +553,8 @@ export function GlobalSearchPalette({
       section: "actions",
       icon: a.icon,
       title: a.title,
+      previewKindLabel: "Quick action",
+      actionLabel: "Run action",
       shortcut: a.shortcut,
       onSelect: a.onSelect,
     });
@@ -511,6 +567,8 @@ export function GlobalSearchPalette({
         icon: chat.type === "routine" ? CalendarClock : MessageSquare,
         title: displayTitle === "" ? "New thread" : displayTitle,
         untitled: displayTitle === "",
+        previewKindLabel: chat.type === "routine" ? "Scheduled task thread" : "Thread",
+        actionLabel: "Open thread",
         ts: chat.last_activity_at ?? chat.created_at,
         projectBadge: Boolean(chat.project_id),
         archivedBadge: Boolean(chat.archived),
@@ -548,6 +606,9 @@ export function GlobalSearchPalette({
           icon: Folder,
           title: p.name,
           subtitle: p.machine_label ?? (p.folder || undefined),
+          preview: p.folder || undefined,
+          previewKindLabel: "Project",
+          actionLabel: "Open project",
           onSelect: () => closeAnd(() => onOpenProject(p.id)),
         }));
         pushSection("projects", "Projects", liveProjItems);
@@ -597,6 +658,8 @@ export function GlobalSearchPalette({
         const displayTitle = stripMarkdown(rawTitle);
         const matchType = readMetaString(hit.meta, "match_type");
         const seq = readMetaNumber(hit.meta, "seq") ?? 0;
+        const isMessageHit = matchType !== "title" && seq >= 1;
+        const previewText = matchType !== "title" ? hit.preview || hit.snippet || undefined : undefined;
         seenChatIds.add(hit.id);
         reconciledServerChats.push({
           key: `chat:${hit.id}:${seq}`,
@@ -604,7 +667,14 @@ export function GlobalSearchPalette({
           icon: live?.type === "routine" ? CalendarClock : MessageSquare,
           title: displayTitle === "" ? "New thread" : displayTitle,
           untitled: displayTitle === "",
-          snippet: matchType !== "title" && hit.snippet ? hit.snippet : undefined,
+          preview: previewText,
+          previewKindLabel:
+            matchType === "user_message"
+              ? "Your message"
+              : matchType === "assistant_message"
+                ? "Assistant reply"
+                : "Thread",
+          actionLabel: isMessageHit ? "Jump to message" : "Open thread",
           ts: hit.ts,
           projectBadge: Boolean(projectId),
           archivedBadge: archived,
@@ -637,6 +707,9 @@ export function GlobalSearchPalette({
           icon: Folder,
           title: p.name,
           subtitle: p.machine_label ?? (p.folder || undefined),
+          preview: p.folder || undefined,
+          previewKindLabel: "Project",
+          actionLabel: "Open project",
           archivedBadge: archivedProjectIds.has(p.id),
           onSelect: () => closeAnd(() => onOpenProject(p.id)),
         }));
@@ -646,7 +719,9 @@ export function GlobalSearchPalette({
         icon: Folder,
         title: hit.title,
         subtitle: hit.subtitle,
-        snippet: hit.snippet,
+        preview: hit.preview || hit.snippet || readMetaString(hit.meta, "folder") || undefined,
+        previewKindLabel: "Project",
+        actionLabel: "Open project",
         archivedBadge: readMetaBoolean(hit.meta, "archived"),
         onSelect: () => openHit(hit),
       }));
@@ -665,7 +740,9 @@ export function GlobalSearchPalette({
           icon: hit.kind === "space" ? Layers : FileText,
           title: hit.title,
           subtitle: hit.subtitle,
-          snippet: hit.snippet,
+          preview: hit.preview || hit.snippet || undefined,
+          previewKindLabel: hit.kind === "space" ? "Space" : "Document",
+          actionLabel: hit.kind === "space" ? "Open space" : "Open document",
           onSelect: () => openHit(hit),
         })),
       );
@@ -684,7 +761,9 @@ export function GlobalSearchPalette({
             icon: LayoutGrid,
             title: hit.title,
             subtitle: hit.subtitle,
-            snippet: hit.snippet,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "App",
+            actionLabel: "Open app",
             onSelect: () => openHit(hit),
           })),
       );
@@ -703,7 +782,9 @@ export function GlobalSearchPalette({
             icon: CalendarClock,
             title: hit.title,
             subtitle: hit.subtitle,
-            snippet: hit.snippet,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "Scheduled task",
+            actionLabel: "Open task",
             onSelect: () => openHit(hit),
           })),
       );
@@ -722,7 +803,9 @@ export function GlobalSearchPalette({
             icon: Package,
             title: hit.title,
             subtitle: hit.subtitle,
-            snippet: hit.snippet,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "Skill",
+            actionLabel: "Open skill",
             onSelect: () => openHit(hit),
           })),
       );
@@ -741,7 +824,9 @@ export function GlobalSearchPalette({
             icon: Plug,
             title: hit.title,
             subtitle: hit.subtitle,
-            snippet: hit.snippet,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "Connection",
+            actionLabel: "Open connection",
             onSelect: () => openHit(hit),
           })),
       );
@@ -769,6 +854,17 @@ export function GlobalSearchPalette({
 
   const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections]);
 
+  // Show the right-side preview pane steadily whenever a search query has at
+  // least one result with preview content (keeps dialog width steady on hover).
+  const showPreviewPane = useMemo(
+    () => normalizedQuery !== "" && flatItems.some((item) => Boolean(item.preview)),
+    [normalizedQuery, flatItems],
+  );
+
+  useEffect(() => {
+    onPreviewPaneChange?.(showPreviewPane);
+  }, [showPreviewPane, onPreviewPaneChange]);
+
   // Clamp active highlight when the visible item list changes.
   useEffect(() => {
     setActiveIndex((prev) => {
@@ -789,6 +885,11 @@ export function GlobalSearchPalette({
 
   const activeItem = flatItems[activeIndex];
   const activeOptionId = activeItem ? `${listboxId}-opt-${activeIndex}` : undefined;
+  const activePreviewParagraphs = useMemo(
+    () => (activeItem?.preview ? cleanPreviewParagraphs(activeItem.preview) : []),
+    [activeItem?.preview],
+  );
+  const activeTimestamp = activeItem?.ts ? formatSearchTimestamp(activeItem.ts) : null;
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
@@ -865,114 +966,153 @@ export function GlobalSearchPalette({
         )}
       </div>
 
-      {/* Scrollable grouped results */}
-      <div
-        id={listboxId}
-        role="listbox"
-        aria-label="Search results"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
-        style={{ maxHeight: "min(56dvh, 440px)" }}
-      >
-        {sections.map((section, sectionIdx) => (
-          <div key={section.id} role="group" aria-label={section.label} className={sectionIdx > 0 ? "mt-2" : ""}>
-            <div className="px-2.5 pb-1 pt-1 text-sm font-medium text-muted-foreground">{section.label}</div>
-            <div className="space-y-0.5">
-              {section.items.map((item) => {
-                const idx = runningIndex++;
-                const isSelected = idx === activeIndex;
-                const Icon = item.icon;
-                const timestamp = item.ts ? formatSearchTimestamp(item.ts) : null;
-                return (
-                  <button
-                    key={item.key}
-                    id={`${listboxId}-opt-${idx}`}
-                    ref={(el) => {
-                      optionRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    aria-current={item.active ? "page" : undefined}
-                    onMouseMove={() => {
-                      if (activeIndex !== idx) setActiveIndex(idx);
-                    }}
-                    onClick={item.onSelect}
-                    className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm outline-none transition-colors ${
-                      isSelected ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/60"
-                    }`}
-                  >
-                    <Icon
-                      aria-hidden="true"
-                      className={`mt-0.5 size-4 shrink-0 ${isSelected ? "text-foreground" : "text-muted-foreground"}`}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex w-full min-w-0 items-center gap-2">
-                        <FadeText
-                          className={`min-w-0 flex-1 ${
-                            item.untitled ? "text-muted-foreground" : isSelected ? "font-medium" : ""
-                          }`}
-                        >
-                          {item.title}
-                        </FadeText>
-                        {item.projectBadge && (
-                          <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        {item.archivedBadge && (
-                          <Archive aria-label="Archived" className="size-3.5 shrink-0 text-muted-foreground" />
-                        )}
-                        {item.shortcut && (
-                          <kbd className="shrink-0 whitespace-nowrap font-sans text-sm text-muted-foreground">
-                            {item.shortcut}
-                          </kbd>
-                        )}
-                        {!item.shortcut && item.subtitle && (
-                          <FadeText className="max-w-[42%] shrink-0 text-sm text-muted-foreground">
-                            {item.subtitle}
-                          </FadeText>
-                        )}
-                        {!item.shortcut && !item.subtitle && timestamp && (
-                          <time
-                            dateTime={item.ts}
-                            title={timestamp.full}
-                            className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
-                          >
-                            {timestamp.label}
-                          </time>
-                        )}
-                      </span>
-                      {item.snippet && (
-                        <span className="mt-0.5 line-clamp-2 block w-full text-sm text-muted-foreground">
-                          {item.snippet}
-                        </span>
+      {/* Body: left results list + right content preview pane */}
+      <div className="flex min-h-0 flex-1" style={{ maxHeight: "min(56dvh, 440px)" }}>
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Search results"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
+        >
+          {sections.map((section, sectionIdx) => (
+            <div key={section.id} role="group" aria-label={section.label} className={sectionIdx > 0 ? "mt-2" : ""}>
+              <div className="px-2.5 pb-1 pt-1 text-sm font-medium text-muted-foreground">{section.label}</div>
+              <div className="space-y-0.5">
+                {section.items.map((item) => {
+                  const idx = runningIndex++;
+                  const isSelected = idx === activeIndex;
+                  const Icon = item.icon;
+                  const timestamp = item.ts ? formatSearchTimestamp(item.ts) : null;
+                  return (
+                    <button
+                      key={item.key}
+                      id={`${listboxId}-opt-${idx}`}
+                      ref={(el) => {
+                        optionRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-current={item.active ? "page" : undefined}
+                      onMouseMove={() => {
+                        if (activeIndex !== idx) setActiveIndex(idx);
+                      }}
+                      onClick={item.onSelect}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm outline-none transition-colors ${
+                        isSelected ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/60"
+                      }`}
+                    >
+                      <Icon
+                        aria-hidden="true"
+                        className={`size-4 shrink-0 ${isSelected ? "text-foreground" : "text-muted-foreground"}`}
+                      />
+                      <FadeText
+                        className={`min-w-0 flex-1 ${
+                          item.untitled ? "text-muted-foreground" : isSelected ? "font-medium" : ""
+                        }`}
+                      >
+                        {item.title}
+                      </FadeText>
+                      {item.projectBadge && (
+                        <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
-                    </span>
-                  </button>
-                );
-              })}
+                      {item.archivedBadge && (
+                        <Archive aria-label="Archived" className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      {item.shortcut && (
+                        <kbd className="shrink-0 whitespace-nowrap font-sans text-sm text-muted-foreground">
+                          {item.shortcut}
+                        </kbd>
+                      )}
+                      {!item.shortcut && item.subtitle && (
+                        <FadeText className="max-w-[38%] shrink-0 text-sm text-muted-foreground">
+                          {item.subtitle}
+                        </FadeText>
+                      )}
+                      {!item.shortcut && !item.subtitle && timestamp && (
+                        <time
+                          dateTime={item.ts}
+                          title={timestamp.full}
+                          className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
+                        >
+                          {timestamp.label}
+                        </time>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
 
-        {searching && flatItems.length === 0 && (
-          <div
-            className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground"
-            role="status"
+          {searching && flatItems.length === 0 && (
+            <div
+              className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground"
+              role="status"
+            >
+              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              <span>Searching…</span>
+            </div>
+          )}
+
+          {!searching && normalizedQuery !== "" && flatItems.length === 0 && (
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+              No matching results for “{trimmedQuery}”.
+            </div>
+          )}
+
+          {!searching && normalizedQuery === "" && flatItems.length === 0 && (
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+              Type to search across chats, spaces, projects, apps, tasks, skills, and connections.
+            </div>
+          )}
+        </div>
+
+        {/* Right-side content preview pane */}
+        {showPreviewPane && activeItem && (
+          <aside
+            aria-label="Result preview"
+            className="hidden w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
           >
-            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-            <span>Searching…</span>
-          </div>
-        )}
-
-        {!searching && normalizedQuery !== "" && flatItems.length === 0 && (
-          <div className="px-4 py-10 text-center text-sm text-muted-foreground">
-            No matching results for “{trimmedQuery}”.
-          </div>
-        )}
-
-        {!searching && normalizedQuery === "" && flatItems.length === 0 && (
-          <div className="px-4 py-10 text-center text-sm text-muted-foreground">
-            Type to search across chats, spaces, projects, apps, tasks, skills, and connections.
-          </div>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
+                <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
+                {activeTimestamp && (
+                  <time
+                    dateTime={activeItem.ts}
+                    title={activeTimestamp.full}
+                    className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
+                  >
+                    {activeTimestamp.label}
+                  </time>
+                )}
+              </div>
+              <div className="mt-1.5 text-sm font-semibold text-foreground">{activeItem.title}</div>
+              {activeItem.subtitle && <div className="mt-0.5 text-sm text-muted-foreground">{activeItem.subtitle}</div>}
+              {activePreviewParagraphs.length > 0 ? (
+                <div className="mt-3 space-y-2.5 text-sm leading-relaxed text-foreground/90">
+                  {activePreviewParagraphs.map((para, i) => (
+                    <p key={i} className="whitespace-pre-wrap break-words">
+                      {highlightMatches(para, trimmedQuery)}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-3 text-sm text-muted-foreground">Matched by title.</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center justify-between border-t border-border/60 px-4 py-2">
+              <button
+                type="button"
+                onClick={activeItem.onSelect}
+                className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <CornerDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
+                <span>{activeItem.actionLabel ?? "Open"}</span>
+              </button>
+            </div>
+          </aside>
         )}
       </div>
 

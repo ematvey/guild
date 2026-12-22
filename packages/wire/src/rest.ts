@@ -1276,6 +1276,7 @@ export interface GlobalSearchHit {
   id: string;
   title: string;
   snippet?: string;
+  preview?: string;
   subtitle?: string;
   ts?: string;
   score: number;

@@ -280,3 +280,12 @@ it("round-trips Work Projects, search and the chat history filter", () => {
   expect(routePath(applyRoutePatch(projects, { searchOpen: false }))).toBe("/projects?history=tasks");
   expect(routePath(applyRoutePatch(projects, { chatId: "c1" }))).toBe("/thread/c1?history=tasks");
 });
+
+it("round-trips matched message ?seq= on thread routes and drops it on chat switch", () => {
+  const jumped = parseChatRoute("/thread/c1", "?seq=42");
+  expect(jumped.messageSeq).toBe(42);
+  expect(routePath(jumped)).toBe("/thread/c1?seq=42");
+  expect(routePath(applyRoutePatch(jumped, { chatId: "c2" }))).toBe("/thread/c2");
+  expect(routePath(applyRoutePatch(jumped, { chatId: "c2", messageSeq: 99 }))).toBe("/thread/c2?seq=99");
+  expect(parseChatRoute("/chats", "?seq=42").messageSeq).toBeUndefined();
+});

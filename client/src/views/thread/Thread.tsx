@@ -279,10 +279,16 @@ function ThreadView(props: ThreadProps) {
     [pushRoute],
   );
   const openChat = useCallback(
-    (id: string) => {
+    (id: string, messageSeq?: number | null) => {
       const row = chatsStore.get()?.find((c) => c.id === id) ?? archivedChatsStore.get()?.find((c) => c.id === id);
       setOpen(false);
-      pushRoute({ chatId: id, projectId: row?.project_id ?? null, overlay: null, tab: "chats" });
+      pushRoute({
+        chatId: id,
+        projectId: row?.project_id ?? null,
+        overlay: null,
+        tab: "chats",
+        messageSeq: messageSeq ?? null,
+      });
     },
     [pushRoute],
   );

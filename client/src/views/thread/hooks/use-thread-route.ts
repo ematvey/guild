@@ -59,6 +59,14 @@ export function routePath(resolved: ChatRoute): string {
   for (const [key, value] of new URLSearchParams(previewQuery(resolved))) {
     query.set(key, value);
   }
+  if (
+    resolved.chatId !== null &&
+    typeof resolved.messageSeq === "number" &&
+    Number.isSafeInteger(resolved.messageSeq) &&
+    resolved.messageSeq >= 1
+  ) {
+    query.set("seq", String(resolved.messageSeq));
+  }
   if (resolved.searchOpen) query.set("search", "1");
   if (resolved.historyFilter && !isOrgRoute(resolved)) query.set("history", resolved.historyFilter);
   const surfacePath = isOrgRoute(resolved) ? ORG_PREFIX + pathname : pathname;

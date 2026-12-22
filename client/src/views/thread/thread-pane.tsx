@@ -39,6 +39,7 @@ const TextBlock = memo(function TextBlock({
   intermediate = false,
   inWorkRun = false,
   showStamp = true,
+  highlighted = false,
   origin,
   onOpenOrigin,
 }: {
@@ -60,6 +61,8 @@ const TextBlock = memo(function TextBlock({
   /** Show the timestamp and copy button. False on the still-running turn's
    *  last message until the turn settles and confirms it as final. */
   showStamp?: boolean;
+  /** Temporary highlight when jumped to from search. */
+  highlighted?: boolean;
   /** The run this message was delivered from. Rendered in the body so the
    *  timestamp stays under the link. */
   origin?: { chat_id: string; title: string } | null;
@@ -69,8 +72,15 @@ const TextBlock = memo(function TextBlock({
   return (
     <div
       data-agent-message
+      data-message-seq={b.seq}
       data-agent-intermediate={intermediate ? "" : undefined}
-      className={inWorkRun ? "group py-1.5" : "group"}
+      className={
+        highlighted
+          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2`
+          : inWorkRun
+            ? "group py-1.5"
+            : "group"
+      }
     >
       <div
         className={
@@ -162,6 +172,8 @@ export function ThreadPane({
   onOpenChildChat,
   scroll,
   readOnly = false,
+  highlightedSeq = null,
+  expandSeq = null,
 }: {
   blocks: RenderBlock[];
   loading: boolean;
@@ -186,6 +198,10 @@ export function ThreadPane({
   onOpenChildChat: (chatId: string) => void;
   scroll: ThreadPaneScroll;
   readOnly?: boolean;
+  /** Message sequence currently highlighted after jumping from search. */
+  highlightedSeq?: number | null;
+  /** Message sequence that should auto-expand a collapsed worked-for run. */
+  expandSeq?: number | null;
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
@@ -229,6 +245,7 @@ export function ThreadPane({
   const transcriptElements = useMemo(() => {
     const renderEntry = (e: ViewEntry) => {
       if (e.kind === "work") {
+        const containsExpandTarget = expandSeq !== null && e.run.some((b) => b.seq === expandSeq);
         return (
           <WorkedForBlock
             key={`work-${e.run[0]!.key}`}
@@ -237,6 +254,7 @@ export function ThreadPane({
             stopping={isStopping}
             turnStart={e.turnStart}
             truncated={hasMore && e === firstEntry}
+            forceOpen={containsExpandTarget}
           >
             {e.run.map((b) =>
               b.kind === "reasoning" ? (
@@ -257,6 +275,7 @@ export function ThreadPane({
                   intermediate
                   inWorkRun
                   showStamp={false}
+                  highlighted={highlightedSeq !== null && b.seq === highlightedSeq}
                   origin={null}
                   onOpenOrigin={onOpenChat}
                 />
@@ -274,8 +293,17 @@ export function ThreadPane({
         );
       }
       if (e.b.kind === "user") {
+        const isHighlighted = highlightedSeq !== null && e.b.seq === highlightedSeq;
         return (
-          <div key={e.b.key} className="group ml-auto w-fit max-w-[80%]">
+          <div
+            key={e.b.key}
+            data-message-seq={e.b.seq}
+            className={
+              isHighlighted
+                ? "group ml-auto w-fit max-w-[80%] guild-message-highlight p-1.5"
+                : "group ml-auto w-fit max-w-[80%]"
+            }
+          >
             <div
               className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.75] ${WRAP_ANYWHERE}`}
             >
@@ -330,6 +358,7 @@ export function ThreadPane({
           showInterrupted={!busy}
           intermediate={e.intermediate}
           showStamp={!e.unsettled}
+          highlighted={highlightedSeq !== null && e.b.seq === highlightedSeq}
           origin={!originAsThreadLink && e.b.key === firstTextKey ? originLink : null}
           onOpenOrigin={onOpenChat}
         />
@@ -377,6 +406,8 @@ export function ThreadPane({
     firstEntry,
     lastEntry,
     answers,
+    highlightedSeq,
+    expandSeq,
   ]);
 
   if (blocks.length === 0) {

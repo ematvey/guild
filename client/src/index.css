@@ -443,6 +443,16 @@ html.dark .guild-cited-block {
   box-shadow: inset 3px 0 0 oklch(0.78 0.15 78);
 }
 
+/* Temporary highlight when jumping to a matched message from global search. */
+.guild-message-highlight {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent);
+  border-radius: 0.75rem;
+  transition:
+    background-color 300ms ease,
+    box-shadow 300ms ease;
+}
+
 .guild-tiptap {
   color: var(--foreground);
   font-size: var(--text-base);
