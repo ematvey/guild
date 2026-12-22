@@ -527,6 +527,94 @@ func TestCompactionFallbackPlannerReservesTranscriptBudget(t *testing.T) {
 	}
 }
 
+func TestCompactionFallbackBoundsUnsetOutputTokens(t *testing.T) {
+	const limit = int64(4000)
+	system := "system " + strings.Repeat("guidance ", 2000)
+	plan := planCompactionFallback(limit, system, nil, compactionInstruction, 0)
+	if plan.maxOutput <= 0 {
+		t.Fatalf("unset max output must receive an explicit bound, got %d", plan.maxOutput)
+	}
+	if int64(plan.maxOutput) > limit/4 {
+		t.Fatalf("fallback output bound %d exceeds reserved headroom %d", plan.maxOutput, limit/4)
+	}
+	req := CompactionRequest{
+		History:      []ModelMessage{{Role: "user", Text: strings.Repeat("history ", 1000)}},
+		Mode:         CompactOverflow,
+		Occupancy:    ContextOccupancy{ContextLimit: limit},
+		SystemPrompt: system,
+		Step:         LLMStepRequest{Model: "compact-model"},
+	}
+	calls := 0
+	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		calls++
+		if step.MaxOutputTokens <= 0 {
+			t.Fatalf("fallback call %d omitted its output bound", calls)
+		}
+		effectiveLimit := limit
+		if calls > 1 {
+			effectiveLimit = limit / 2
+		}
+		if got := EstimateHistoryTokens(step.Messages) + estimateToolDefsTokens(step.Tools) + int64(step.MaxOutputTokens); got > effectiveLimit {
+			t.Fatalf("fallback call %d input plus output exceeds window: %d > %d", calls, got, effectiveLimit)
+		}
+		if calls == 1 {
+			return LLMStepResult{Overflow: true}, nil
+		}
+		return LLMStepResult{Text: "## Primary Request and Intent\nbounded fallback", Model: "compact-model"}, nil
+	})
+	if err != nil || !out.Compacted || calls < 2 {
+		t.Fatalf("compaction fallback retry failed: calls=%d out=%+v err=%v", calls, out, err)
+	}
+}
+
+func TestCompactionMergeContinuesWhenCheckpointCountUnchanged(t *testing.T) {
+	first := "FIRST_MARKER " + strings.Repeat("a ", 598)
+	second := "SECOND_MARKER " + strings.Repeat("b ", 596)
+	doCall := func(group string) (string, bool, error) {
+		switch {
+		case strings.Contains(group, "FIRST_MARKER") && strings.Contains(group, "SECOND_MARKER"):
+			partOne := "PART_ONE " + strings.Repeat("c ", 850)
+			partTwo := "PART_TWO " + strings.Repeat("d ", 145)
+			return partOne + "\n" + partTwo, false, nil
+		case strings.Contains(group, "PART_ONE"):
+			return "R1 " + strings.Repeat("e ", 398), false, nil
+		case strings.Contains(group, "PART_TWO"):
+			return "R2 " + strings.Repeat("f ", 398), false, nil
+		case strings.Contains(group, "R1") && strings.Contains(group, "R2"):
+			return "FINAL_MERGED", false, nil
+		default:
+			return "", false, fmt.Errorf("unexpected merge input: %q", group)
+		}
+	}
+	got, overflow, err := mergeCompactionSummaries([]string{first, second}, 1000, doCall)
+	if err != nil || overflow || got != "FINAL_MERGED" {
+		t.Fatalf("merge did not continue after content shrank: got=%q overflow=%v err=%v", got, overflow, err)
+	}
+}
+
+func TestCompactionFallbackRendersAttachmentIDs(t *testing.T) {
+	msg := ModelMessage{
+		Role: "user",
+		Parts: []ContentPart{{
+			Type: "attachment",
+			Attachment: &AttachmentRef{
+				ID:          "att-123",
+				Filename:    "report.pdf",
+				ContentType: "application/pdf",
+				TextExcerpt: "excerpt",
+			},
+		}},
+	}
+	rendered := renderCompactionMessage(msg)
+	if !strings.Contains(rendered, "attachment_id: att-123") || !strings.Contains(rendered, "report.pdf") {
+		t.Fatalf("rendered transcript missing attachment ID: %s", rendered)
+	}
+	chunks := buildCompactionTextChunks([]ModelMessage{msg}, 200)
+	if len(chunks) == 0 || !strings.Contains(chunks[0], "attachment_id: att-123") {
+		t.Fatalf("fallback transcript chunks missing attachment ID: %+v", chunks)
+	}
+}
+
 func TestDeferredMCPPolicyAndValidation(t *testing.T) {
 	var calls atomic.Int32
 	schema := json.RawMessage(`{"type":"object","properties":{"key":{"$ref":"#/$defs/key"}},"required":["key"],"additionalProperties":false,"$defs":{"key":{"type":"string","minLength":2}}}`)

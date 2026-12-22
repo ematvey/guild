@@ -592,16 +592,55 @@ func planCompactionFallback(limit int64, systemPrompt string, tools []ToolDef, i
 	if contentBudget < 32 {
 		contentBudget = 32
 	}
-	if maxOutput > 0 {
-		maxOut := int(contentBudget / 2)
-		if maxOut < 32 {
-			maxOut = 32
+	// Always return an explicit output bound. A zero incoming limit otherwise
+	// leaves the request without max_tokens, and providers apply their own
+	// default that can exceed the fallback window.
+	maxOut := int(contentBudget / 2)
+	if maxOut < 32 {
+		maxOut = 32
+	}
+	if maxOutput <= 0 || maxOutput > maxOut {
+		maxOutput = maxOut
+	}
+	if reserve > 0 && int64(maxOutput) > reserve {
+		maxOutput = int(reserve)
+	}
+	if maxOutput <= 0 {
+		maxOutput = 1
+	}
+	// Keep the explicit output bound inside the window for every plan,
+	// including retries with a halved effective limit. Shrink the transcript
+	// budget only when the fixed instruction, system prompt, and tools leave
+	// no room for a positive output limit.
+	messageTokens := func(text string) int64 {
+		if text == "" {
+			return 0
 		}
-		if maxOutput > maxOut {
-			maxOutput = maxOut
+		return int64((len(text) + 16) / 4)
+	}
+	chunkTokens := func(budget int64) int64 {
+		bytes := int(budget * 4)
+		if bytes > 32 {
+			bytes -= 16
 		}
-		if reserve > 0 && int64(maxOutput) > reserve {
-			maxOutput = int(reserve)
+		return int64((bytes + 16) / 4)
+	}
+	inputTokens := func(budget int64) int64 {
+		return messageTokens(systemText) + messageTokens(instruction) + chunkTokens(budget) + toolsTokens
+	}
+	if residual := limit - inputTokens(contentBudget); int64(maxOutput) > residual {
+		if deficit := 1 - residual; deficit > 0 {
+			contentBudget -= deficit
+			if contentBudget < 16 {
+				contentBudget = 16
+			}
+		}
+		residual = limit - inputTokens(contentBudget)
+		if residual < 1 {
+			residual = 1
+		}
+		if int64(maxOutput) > residual {
+			maxOutput = int(residual)
 		}
 	}
 	return compactFallbackPlan{
@@ -637,7 +676,11 @@ func renderCompactionMessage(m ModelMessage) string {
 			b.WriteByte('\n')
 		}
 		if part.Attachment != nil {
-			fmt.Fprintf(&b, "[Attachment: %s (%s)]\n", part.Attachment.Filename, part.Attachment.ContentType)
+			fmt.Fprintf(&b, "[Attachment: %s (%s)", part.Attachment.Filename, part.Attachment.ContentType)
+			if part.Attachment.ID != "" {
+				fmt.Fprintf(&b, ", attachment_id: %s", part.Attachment.ID)
+			}
+			b.WriteString("]\n")
 			if part.Attachment.TextExcerpt != "" {
 				b.WriteString(part.Attachment.TextExcerpt)
 				b.WriteByte('\n')
@@ -791,6 +834,16 @@ func packCompactionMergeGroups(summaries []string, groupBudget int64) [][]string
 	return groups
 }
 
+func compactionSummaryTokens(summaries []string) int64 {
+	var total int64
+	for _, summary := range summaries {
+		total += estimateTextTokens(summary)
+	}
+	return total
+}
+
+const maxCompactionMergeStallRounds = 4
+
 func mergeCompactionSummaries(
 	summaries []string,
 	contentBudget int64,
@@ -804,7 +857,9 @@ func mergeCompactionSummaries(
 	if err != nil || overflow {
 		return "", overflow, err
 	}
+	stalledRounds := 0
 	for len(summaries) > 1 {
+		previousTokens := compactionSummaryTokens(summaries)
 		groups := packCompactionMergeGroups(summaries, groupBudget)
 		next := make([]string, 0, len(groups))
 		for _, group := range groups {
@@ -819,7 +874,15 @@ func mergeCompactionSummaries(
 			return "", overflow, err
 		}
 		if len(next) >= len(summaries) {
-			return "", false, &PermanentError{errors.New("compaction merge made no progress")}
+			if compactionSummaryTokens(next) >= previousTokens {
+				return "", false, &PermanentError{errors.New("compaction merge made no progress")}
+			}
+			stalledRounds++
+			if stalledRounds > maxCompactionMergeStallRounds {
+				return "", false, &PermanentError{errors.New("compaction merge made no progress")}
+			}
+		} else {
+			stalledRounds = 0
 		}
 		summaries = next
 	}
