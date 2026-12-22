@@ -125,6 +125,8 @@ import {
   getCachedDocumentDetail,
   getCachedDocumentMarkdown,
   getCachedSpaceWorkspace,
+  getInFlightDraftFlush,
+  getSpacesCacheEpoch,
   invalidateCachedSpaceWorkspace,
   isCachedSpaceWorkspaceFresh,
   mergeSpaceEventWorkspace,
@@ -549,6 +551,7 @@ function FolderReadmeSection({
 
   useEffect(() => {
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     const cached = resolveCachedReadme();
     if (cached !== null) {
       setContent(cached);
@@ -565,8 +568,8 @@ function FolderReadmeSection({
     }
     getSpaceDocumentMarkdown(spaceId, readmeDoc.id, includeDeleted ? { includeDeleted: true } : undefined)
       .then((text) => {
-        if (dead) return;
-        setCachedDocumentMarkdown(spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted, text);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedDocumentMarkdown(spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted, text, epoch);
         setContent(text);
       })
       .catch(() => {
@@ -1709,25 +1712,32 @@ export function SpaceWorkspace({
   const fetchWorkspace = useCallback(
     async (opts?: { silent?: boolean; resetSearchOnCommit?: boolean; prefetchDocId?: string | null }) => {
       const seq = ++workspaceFetchSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       const prefetchDocId = opts?.prefetchDocId ?? null;
-      const docPrefetch =
-        prefetchDocId && !getCachedDocumentDetail(spaceId, prefetchDocId, showDeleted)
-          ? (showDeleted
-              ? getSpaceDocument(spaceId, prefetchDocId, { includeDeleted: true })
-              : getSpaceDocument(spaceId, prefetchDocId)
-            )
-              .then((docRes) => {
-                setCachedDocumentDetail(spaceId, prefetchDocId, showDeleted, docRes);
-              })
-              .catch(() => {
-                // Non-fatal: DocumentViewer handles unavailable document states cleanly.
-              })
-          : null;
+      const prefetchPendingFlush = prefetchDocId ? getInFlightDraftFlush(spaceId, prefetchDocId) : null;
+      const shouldPrefetchDoc =
+        Boolean(prefetchDocId) &&
+        (prefetchPendingFlush !== null || !getCachedDocumentDetail(spaceId, prefetchDocId!, showDeleted));
+      const docPrefetch = shouldPrefetchDoc
+        ? (async () => {
+            if (prefetchPendingFlush) {
+              await prefetchPendingFlush;
+              if (seq !== workspaceFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+            }
+            const docRes = showDeleted
+              ? await getSpaceDocument(spaceId, prefetchDocId!, { includeDeleted: true })
+              : await getSpaceDocument(spaceId, prefetchDocId!);
+            if (seq !== workspaceFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+            setCachedDocumentDetail(spaceId, prefetchDocId!, showDeleted, docRes, epoch);
+          })().catch(() => {
+            // Non-fatal: DocumentViewer handles unavailable document states cleanly.
+          })
+        : null;
       try {
         const res = showDeleted ? await getSpace(spaceId, { includeDeleted: true }) : await getSpace(spaceId);
         if (docPrefetch) await docPrefetch;
-        if (seq !== workspaceFetchSeqRef.current) return;
-        setCachedSpaceWorkspace(spaceId, showDeleted, res);
+        if (seq !== workspaceFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+        setCachedSpaceWorkspace(spaceId, showDeleted, res, epoch);
         if (opts?.resetSearchOnCommit) {
           setFilterText("");
           setInSpaceHits(null);
@@ -1735,7 +1745,7 @@ export function SpaceWorkspace({
         setDetail(res);
         setError(null);
       } catch (err: unknown) {
-        if (seq !== workspaceFetchSeqRef.current) return;
+        if (seq !== workspaceFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
         const isNotFoundOrForbidden = err instanceof ApiError && (err.status === 404 || err.status === 403);
         if (opts?.silent && !isNotFoundOrForbidden) {
           return;
@@ -1756,6 +1766,22 @@ export function SpaceWorkspace({
     },
     [spaceId, isProject, showDeleted],
   );
+
+  // Close transient dialogs/overlays when navigating to another space.
+  useEffect(() => {
+    setShareOpen(false);
+    setEditSpaceOpen(false);
+    setDeleteSpaceOpen(false);
+    setPermanentDeleteSpaceOpen(false);
+    setPermanentDeleteDocTarget(null);
+    setNewFolderParentId(undefined);
+    setRenamingFolder(null);
+    setDeletingFolder(null);
+    setOverviewMoveTarget(null);
+    setOverviewContext(null);
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+  }, [spaceId]);
 
   // Switch spaces using the thread-switching transition pattern:
   //   - Cache hit: swap immediately (zero skeleton/progress bar) + silent reconcile.
@@ -1834,6 +1860,15 @@ export function SpaceWorkspace({
     });
   }, [spaceId, isProject, docId, folderId, showDeleted, activeRoute.showDeleted, onBack, onNavigate]);
 
+  const workspaceFrozen = navigating || isSwitchingSpace;
+  const folders = detail?.folders ?? [];
+  const documents = detail?.documents ?? [];
+  const space = detail?.space ?? null;
+  const searchSpaceId = space?.id ?? spaceId;
+  const isSpaceTrashed = Boolean(space?.deleted_at);
+  const canEditActive = Boolean(space?.can_edit && !isSpaceTrashed && !workspaceFrozen);
+  const canPermanentlyDeleteSpace = Boolean(space && !workspaceFrozen && (isAdmin || space.can_permanently_delete));
+
   // In-space RAG search when sidebar filter has >= 2 characters.
   useEffect(() => {
     if (debouncedFilter.length < 2) {
@@ -1843,7 +1878,7 @@ export function SpaceWorkspace({
     }
     let dead = false;
     setInSpaceSearching(true);
-    searchSpaces({ query: debouncedFilter, space_ids: [spaceId], limit: 8 })
+    searchSpaces({ query: debouncedFilter, space_ids: [searchSpaceId], limit: 8 })
       .then((res) => {
         if (!dead) setInSpaceHits(res.hits);
       })
@@ -1856,14 +1891,7 @@ export function SpaceWorkspace({
     return () => {
       dead = true;
     };
-  }, [debouncedFilter, spaceId]);
-
-  const folders = detail?.folders ?? [];
-  const documents = detail?.documents ?? [];
-  const space = detail?.space ?? null;
-  const isSpaceTrashed = Boolean(space?.deleted_at);
-  const canEditActive = Boolean(space?.can_edit && !isSpaceTrashed);
-  const canPermanentlyDeleteSpace = Boolean(space && (isAdmin || space.can_permanently_delete));
+  }, [debouncedFilter, searchSpaceId]);
 
   const activeDocuments = useMemo(() => documents.filter((d) => !d.deleted_at), [documents]);
 
@@ -1961,7 +1989,7 @@ export function SpaceWorkspace({
 
   // Upload batch helper
   const uploadItems = async (items: DroppedFileItem[], targetFolderId: string | null) => {
-    if (!canEditActive || items.length === 0) return;
+    if (!canEditActive || workspaceFrozen || items.length === 0) return;
     setUploadProgress({ done: 0, total: items.length, current: items[0].file.name });
     let succeeded = 0;
     let lastDocId: string | null = null;
@@ -2027,7 +2055,7 @@ export function SpaceWorkspace({
 
   // Notion-style instant Markdown page creation (no blocking modal!)
   const handleCreateInstantPage = async (targetFolderId: string | null) => {
-    if (!canEditActive || creatingPage) return;
+    if (!canEditActive || workspaceFrozen || creatingPage) return;
     setCreatingPage(true);
     try {
       const created = await createSpaceMarkdown(spaceId, {
@@ -2050,6 +2078,7 @@ export function SpaceWorkspace({
   };
 
   const handleMoveDocument = async (targetDocId: string, targetFolderId: string | null) => {
+    if (workspaceFrozen) return;
     try {
       await updateSpaceDocument(spaceId, targetDocId, {
         folder_id: targetFolderId,
@@ -2072,6 +2101,7 @@ export function SpaceWorkspace({
     targetParentId: string | null;
     orderedIds: string[];
   }) => {
+    if (workspaceFrozen) return;
     const orderMap = new Map<string, number>();
     payload.orderedIds.forEach((id, idx) => {
       orderMap.set(id, (idx + 1) * 10);
@@ -2121,6 +2151,7 @@ export function SpaceWorkspace({
   };
 
   const handleRestoreDocument = async (doc: SpaceDocument) => {
+    if (workspaceFrozen) return;
     try {
       await restoreSpaceDocument(spaceId, doc.id);
       await fetchWorkspace();
@@ -2133,6 +2164,7 @@ export function SpaceWorkspace({
   };
 
   const handleDeleteDocument = async (doc: SpaceDocument) => {
+    if (workspaceFrozen) return;
     try {
       await deleteSpaceDocument(spaceId, doc.id);
       if (docId === doc.id) {
@@ -2157,7 +2189,7 @@ export function SpaceWorkspace({
   };
 
   const handlePermanentDeleteDocument = async () => {
-    if (!permanentDeleteDocTarget) return;
+    if (workspaceFrozen || !permanentDeleteDocTarget) return;
     const target = permanentDeleteDocTarget;
     setPermanentDeletingDoc(true);
     try {
@@ -2183,6 +2215,7 @@ export function SpaceWorkspace({
   };
 
   const handleToggleShowDeleted = () => {
+    if (workspaceFrozen) return;
     const nextShowDeleted = !showDeleted;
     if (!nextShowDeleted && isSpaceTrashed) {
       onNavigate({
@@ -2228,16 +2261,19 @@ export function SpaceWorkspace({
   };
 
   const triggerUploadFiles = (targetFolderId: string | null) => {
+    if (workspaceFrozen) return;
     uploadTargetFolderRef.current = targetFolderId;
     fileInputRef.current?.click();
   };
 
   const triggerUploadFolder = (targetFolderId: string | null) => {
+    if (workspaceFrozen) return;
     uploadTargetFolderRef.current = targetFolderId;
     folderInputRef.current?.click();
   };
 
   const triggerReplaceDocument = (doc: SpaceDocument) => {
+    if (workspaceFrozen) return;
     replaceTargetDocRef.current = doc;
     replaceDocInputRef.current?.click();
   };
@@ -2245,7 +2281,7 @@ export function SpaceWorkspace({
   const handleReplaceSidebarDocument = async (file: File) => {
     const target = replaceTargetDocRef.current;
     replaceTargetDocRef.current = null;
-    if (!target) return;
+    if (workspaceFrozen || !target) return;
     try {
       await replaceSpaceDocument(spaceId, target.id, file);
       await fetchWorkspace();
@@ -2258,12 +2294,14 @@ export function SpaceWorkspace({
   };
 
   const handleUpdateSpace = async (values: { name: string; description: string }) => {
+    if (workspaceFrozen) return;
     await updateSpace(spaceId, { name: values.name, description: values.description });
     await fetchWorkspace();
     toast.success("Space updated");
   };
 
   const handleDeleteSpace = async () => {
+    if (workspaceFrozen) return;
     setDeletingSpace(true);
     try {
       await deleteSpace(spaceId);
@@ -2284,6 +2322,7 @@ export function SpaceWorkspace({
   };
 
   const handleRestoreSpace = async () => {
+    if (workspaceFrozen) return;
     setRestoringSpace(true);
     try {
       await restoreSpace(spaceId);
@@ -2299,6 +2338,7 @@ export function SpaceWorkspace({
   };
 
   const handlePermanentDeleteSpace = async () => {
+    if (workspaceFrozen) return;
     setPermanentDeletingSpace(true);
     try {
       await deleteSpace(spaceId, { permanent: true });
@@ -2319,6 +2359,7 @@ export function SpaceWorkspace({
   };
 
   const handleCreateFolder = async (name: string) => {
+    if (workspaceFrozen) return;
     const folder = await createSpaceFolder(spaceId, {
       name,
       parent_id: newFolderParentId ?? null,
@@ -2332,14 +2373,14 @@ export function SpaceWorkspace({
   };
 
   const handleRenameFolder = async (name: string) => {
-    if (!renamingFolder) return;
+    if (workspaceFrozen || !renamingFolder) return;
     await updateSpaceFolder(spaceId, renamingFolder.id, { name });
     await fetchWorkspace();
     toast.success("Folder renamed");
   };
 
   const handleDeleteFolder = async () => {
-    if (!deletingFolder) return;
+    if (workspaceFrozen || !deletingFolder) return;
     try {
       await deleteSpaceFolder(spaceId, deletingFolder.id);
       const wasActive = folderId === deletingFolder.id;
@@ -2382,6 +2423,15 @@ export function SpaceWorkspace({
   }
 
   const displayedSpaceId = space.id;
+  const displayedSpace = workspaceFrozen
+    ? {
+        ...space,
+        can_edit: false,
+        can_delete: false,
+        can_manage: false,
+        can_permanently_delete: false,
+      }
+    : space;
   const displayedDocId = activeRoute.docId ?? null;
   const displayedFolderId = activeRoute.folderId ?? null;
   const effectiveTitle = (isProject && activeRoute.projectTitle?.trim()) || space.name;
@@ -2421,7 +2471,7 @@ export function SpaceWorkspace({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {space.can_manage && (
+            {space.can_manage && !workspaceFrozen && (
               <Button
                 type="button"
                 variant="outline"
@@ -2509,7 +2559,7 @@ export function SpaceWorkspace({
 
         {/* Resizable Collapsible Notion/Confluence Sidebar */}
         <SpaceSidebar
-          space={space}
+          space={displayedSpace}
           displayTitle={effectiveTitle}
           surface={surface}
           folders={folders}
@@ -2534,26 +2584,34 @@ export function SpaceWorkspace({
           creatingPage={creatingPage}
           onBack={!isProject ? onBack : undefined}
           onNavigate={onNavigate}
-          onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
-          onOpenEditSpace={!isProject ? () => setEditSpaceOpen(true) : undefined}
-          onOpenDeleteSpace={!isProject ? () => setDeleteSpaceOpen(true) : undefined}
+          onOpenShare={!isProject && !workspaceFrozen ? () => setShareOpen(true) : undefined}
+          onOpenEditSpace={!isProject && !workspaceFrozen ? () => setEditSpaceOpen(true) : undefined}
+          onOpenDeleteSpace={!isProject && !workspaceFrozen ? () => setDeleteSpaceOpen(true) : undefined}
           onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
           onTriggerUploadFiles={triggerUploadFiles}
           onTriggerUploadFolder={triggerUploadFolder}
-          onOpenNewFolder={(pid) => setNewFolderParentId(pid)}
-          onRenameFolder={(f) => setRenamingFolder(f)}
-          onDeleteFolder={(f) => setDeletingFolder(f)}
+          onOpenNewFolder={(pid) => {
+            if (!workspaceFrozen) setNewFolderParentId(pid);
+          }}
+          onRenameFolder={(f) => {
+            if (!workspaceFrozen) setRenamingFolder(f);
+          }}
+          onDeleteFolder={(f) => {
+            if (!workspaceFrozen) setDeletingFolder(f);
+          }}
           onMoveDocument={(targetDocId, targetFolderId) => void handleMoveDocument(targetDocId, targetFolderId)}
           onReorderItem={(payload) => void handleReorderTreeItem(payload)}
           onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
           onReplaceDocument={triggerReplaceDocument}
-          showDeleted={showDeleted}
-          onToggleShowDeleted={handleToggleShowDeleted}
-          isAdmin={isAdmin}
+          showDeleted={activeRoute.showDeleted}
+          onToggleShowDeleted={!workspaceFrozen ? handleToggleShowDeleted : undefined}
+          isAdmin={isAdmin && !workspaceFrozen}
           onRestoreDocument={(doc) => void handleRestoreDocument(doc)}
-          onPermanentDeleteDocument={(doc) => setPermanentDeleteDocTarget(doc)}
-          onRestoreSpace={!isProject ? () => void handleRestoreSpace() : undefined}
-          onPermanentDeleteSpace={!isProject ? () => setPermanentDeleteSpaceOpen(true) : undefined}
+          onPermanentDeleteDocument={(doc) => {
+            if (!workspaceFrozen) setPermanentDeleteDocTarget(doc);
+          }}
+          onRestoreSpace={!isProject && !workspaceFrozen ? () => void handleRestoreSpace() : undefined}
+          onPermanentDeleteSpace={!isProject && !workspaceFrozen ? () => setPermanentDeleteSpaceOpen(true) : undefined}
         />
 
         {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
@@ -2583,7 +2641,7 @@ export function SpaceWorkspace({
               spaceDeleted={isSpaceTrashed}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
-              onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
+              onOpenShare={!isProject && !workspaceFrozen ? () => setShareOpen(true) : undefined}
               onBack={() => onNavigate({ spaceId: displayedSpaceId, folderId: displayedFolderId, docId: null })}
               onNavigate={onNavigate}
               onDeleted={() => void fetchWorkspace()}
@@ -2619,7 +2677,7 @@ export function SpaceWorkspace({
                   >
                     <button
                       type="button"
-                      onClick={() => onNavigate({ spaceId, folderId: null, docId: null })}
+                      onClick={() => onNavigate({ spaceId: displayedSpaceId, folderId: null, docId: null })}
                       className={`min-w-0 max-w-44 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${
                         overviewBreadcrumbs.length === 0 ? "font-medium text-foreground" : ""
                       }`}
@@ -2636,7 +2694,7 @@ export function SpaceWorkspace({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => onNavigate({ spaceId, folderId: b.id, docId: null })}
+                            onClick={() => onNavigate({ spaceId: displayedSpaceId, folderId: b.id, docId: null })}
                             className="min-w-0 max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
                           >
                             <FadeText fadeWidth={14}>{b.name}</FadeText>
@@ -2784,7 +2842,7 @@ export function SpaceWorkspace({
                                 type="button"
                                 onClick={() => {
                                   setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
-                                  onNavigate({ spaceId, folderId: folder.id, docId: null });
+                                  onNavigate({ spaceId: displayedSpaceId, folderId: folder.id, docId: null });
                                 }}
                                 onContextMenu={(e) => {
                                   e.preventDefault();
@@ -2813,7 +2871,7 @@ export function SpaceWorkspace({
                               <button
                                 key={doc.id}
                                 type="button"
-                                onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null })}
+                                onClick={() => onNavigate({ spaceId: displayedSpaceId, docId: doc.id, folderId: null })}
                                 onContextMenu={(e) => {
                                   e.preventDefault();
                                   setOverviewContext({ kind: "document", doc, point: { x: e.clientX, y: e.clientY } });
@@ -2877,7 +2935,7 @@ export function SpaceWorkspace({
               <DropdownMenuItem
                 onSelect={() => {
                   setExpandedFolders((prev) => ({ ...prev, [overviewContext.folder.id]: true }));
-                  onNavigate({ spaceId, folderId: overviewContext.folder.id, docId: null });
+                  onNavigate({ spaceId: displayedSpaceId, folderId: overviewContext.folder.id, docId: null });
                 }}
                 className="text-sm"
               >
@@ -2940,7 +2998,9 @@ export function SpaceWorkspace({
           ) : overviewContext?.kind === "document" ? (
             <>
               <DropdownMenuItem
-                onSelect={() => onNavigate({ spaceId, docId: overviewContext.doc.id, folderId: null })}
+                onSelect={() =>
+                  onNavigate({ spaceId: displayedSpaceId, docId: overviewContext.doc.id, folderId: null })
+                }
                 className="text-sm"
               >
                 <DocTypeIcon doc={overviewContext.doc} className="size-3.5" />
@@ -2950,7 +3010,12 @@ export function SpaceWorkspace({
                 canEditActive && (
                   <DropdownMenuItem
                     onSelect={() =>
-                      onNavigate({ spaceId, docId: overviewContext.doc.id, folderId: null, mode: "edit" })
+                      onNavigate({
+                        spaceId: displayedSpaceId,
+                        docId: overviewContext.doc.id,
+                        folderId: null,
+                        mode: "edit",
+                      })
                     }
                     className="text-sm"
                   >
@@ -3053,7 +3118,7 @@ export function SpaceWorkspace({
             <SpaceShareDialog
               open={shareOpen}
               onOpenChange={setShareOpen}
-              spaceId={spaceId}
+              spaceId={displayedSpaceId}
               spaceName={space.name}
               canManage={space.can_manage}
               autoSearch={space.auto_search ?? true}

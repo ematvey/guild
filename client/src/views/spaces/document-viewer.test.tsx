@@ -574,4 +574,80 @@ describe("DocumentViewer", () => {
     });
     expect(screen.getByRole("heading", { name: "Doc C" })).toBeTruthy();
   });
+
+  it("invalidates cache and awaits in-flight flushed draft before re-hydrating on rapid A -> B -> A switch", async () => {
+    const docAInitial = makeDetail({
+      document: makeDoc({ id: "doc-a", title: "Doc A" }),
+      markdown_content: "# Doc A\n\nOriginal published body.",
+      draft: null,
+    });
+    const docAWithFlushedDraft = makeDetail({
+      document: makeDoc({ id: "doc-a", title: "Doc A" }),
+      markdown_content: "# Doc A\n\nOriginal published body.",
+      draft: {
+        document_id: "doc-a",
+        user_id: "user-alice",
+        title: "Doc A",
+        content: "# Doc A\n\nFlushed dirty edit.",
+        base_version_num: 1,
+        updated_at: "2026-01-03T00:00:00Z",
+      },
+    });
+    const docB = makeDetail({
+      document: makeDoc({ id: "doc-b", title: "Doc B" }),
+      markdown_content: "# Doc B\n\nBody B.",
+    });
+
+    let resolveFlush!: (draft: SpaceDocumentDraft) => void;
+    let docAFetchCount = 0;
+    apiMocks.getSpaceDocument.mockImplementation((_spaceId: string, id: string) => {
+      if (id === "doc-a") {
+        docAFetchCount += 1;
+        return Promise.resolve(docAFetchCount === 1 ? docAInitial : docAWithFlushedDraft);
+      }
+      if (id === "doc-b") {
+        return Promise.resolve(docB);
+      }
+      return Promise.reject(new Error(`Unexpected doc ${id}`));
+    });
+    apiMocks.saveSpaceDocumentDraft.mockImplementation(
+      () =>
+        new Promise<SpaceDocumentDraft>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+
+    const onNavigate = vi.fn();
+    const { rerender } = render(<DocumentViewer spaceId="space-1" docId="doc-a" mode="edit" onNavigate={onNavigate} />);
+
+    // 1. Edit Doc A inside the debounce window (dirty, not yet autosaved).
+    const editor = await screen.findByLabelText<HTMLTextAreaElement>("Mock markdown editor");
+    fireEvent.change(editor, { target: { value: "# Doc A\n\nFlushed dirty edit." } });
+    expect(apiMocks.saveSpaceDocumentDraft).not.toHaveBeenCalled();
+
+    // 2. Switch A -> B: cleanup starts flushing Doc A's dirty draft and invalidates Doc A's cache.
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-b" mode="view" onNavigate={onNavigate} />);
+    await waitFor(() => {
+      expect(apiMocks.saveSpaceDocumentDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole("heading", { name: "Doc B" })).toBeTruthy();
+
+    // 3. Switch immediately back B -> A while Doc A's flush is STILL in flight.
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-a" mode="edit" onNavigate={onNavigate} />);
+    // Must NOT hydrate pre-flush cached content or fetch Doc A before the flush settles!
+    expect(docAFetchCount).toBe(1);
+    expect(screen.getByRole("heading", { name: "Doc B" })).toBeTruthy();
+    expect(screen.getAllByRole("progressbar", { name: "Loading document" })).toHaveLength(1);
+
+    // 4. Once the flush settles, Doc A fetches fresh server state with the persisted draft and hydrates it.
+    await act(async () => {
+      resolveFlush(docAWithFlushedDraft.draft!);
+    });
+    await waitFor(() => {
+      expect(docAFetchCount).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("editor-initial-markdown").textContent).toBe("# Doc A\n\nFlushed dirty edit.");
+    });
+  });
 });

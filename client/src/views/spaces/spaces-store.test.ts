@@ -15,7 +15,11 @@ import {
   applySpaceEvent,
   applySpaceList,
   getCachedDocumentDetail,
+  getCachedDocumentMarkdown,
+  getCachedOriginalBytes,
+  getCachedOriginalText,
   getCachedSpaceWorkspace,
+  getSpacesCacheEpoch,
   mergeSpaceEventDeletedSpaces,
   mergeSpaceEventDocumentDetail,
   mergeSpaceEventOrgSpaces,
@@ -23,6 +27,9 @@ import {
   resolveHydratedDraftBaseline,
   resolveSpaceEventNavigation,
   setCachedDocumentDetail,
+  setCachedDocumentMarkdown,
+  setCachedOriginalBytes,
+  setCachedOriginalText,
   setCachedSpaceWorkspace,
   setCanCreateSpaces,
   shouldAdvanceCleanBaselineOnSpaceEvent,
@@ -1022,5 +1029,78 @@ describe("spaces-store", () => {
       resetSessionState();
     });
     expect(getCachedSpaceWorkspace("space-1", false)).toBeNull();
+  });
+
+  it("rejects cache writes stamped with a stale session epoch after resetSessionState", () => {
+    const priorEpoch = getSpacesCacheEpoch();
+    const space = makeSpace({ id: "space-stale", name: "Private Account A" });
+    const doc = makeDocument({ id: "doc-stale", space_id: "space-stale", title: "Secret" });
+    const ws: SpaceDetail = { space, folders: [], documents: [doc] };
+    const detail = makeDocumentDetail({ document: doc, space_name: space.name, markdown_content: "Confidential" });
+
+    act(() => {
+      resetSessionState();
+    });
+    expect(getSpacesCacheEpoch()).toBeGreaterThan(priorEpoch);
+
+    // Late async completions from the ended session must be dropped.
+    setCachedSpaceWorkspace("space-stale", false, ws, priorEpoch);
+    setCachedDocumentDetail("space-stale", "doc-stale", false, detail, priorEpoch);
+    setCachedDocumentMarkdown("space-stale", "doc-stale", "1", false, "Confidential", priorEpoch);
+    setCachedOriginalText("doc-stale", "1", false, "a,b\n1,2", priorEpoch);
+    setCachedOriginalBytes("doc-stale", "1", false, new ArrayBuffer(8), priorEpoch);
+
+    expect(getCachedSpaceWorkspace("space-stale", false)).toBeNull();
+    expect(getCachedDocumentDetail("space-stale", "doc-stale", false)).toBeNull();
+    expect(getCachedDocumentMarkdown("space-stale", "doc-stale", "1", false)).toBeNull();
+    expect(getCachedOriginalText("doc-stale", "1", false)).toBeNull();
+    expect(getCachedOriginalBytes("doc-stale", "1", false)).toBeNull();
+  });
+
+  it("invalidates cached standalone space workspaces, documents, and payloads when applySpaceList removes a space", () => {
+    const spaceKeep = makeSpace({ id: "space-keep", name: "Keep" });
+    const spaceRevoked = makeSpace({ id: "space-revoked", name: "Revoked" });
+    const projectSpace = { ...makeSpace({ id: "space-proj", name: "Proj WS" }), kind: "project" } as SpaceSummary;
+
+    const revokedDoc = makeDocument({ id: "doc-revoked", space_id: "space-revoked", title: "Private Doc" });
+    const projDoc = makeDocument({ id: "doc-proj", space_id: "space-proj", title: "Project Doc" });
+
+    act(() => {
+      applySpaceList([spaceKeep, spaceRevoked], true, []);
+    });
+
+    setCachedSpaceWorkspace("space-revoked", false, { space: spaceRevoked, folders: [], documents: [revokedDoc] });
+    setCachedDocumentDetail(
+      "space-revoked",
+      "doc-revoked",
+      false,
+      makeDocumentDetail({ document: revokedDoc, space_name: "Revoked" }),
+    );
+    setCachedDocumentMarkdown("space-revoked", "doc-revoked", "1", false, "Secret md");
+    setCachedOriginalText("doc-revoked", "1", false, "col1,col2");
+    setCachedOriginalBytes("doc-revoked", "1", false, new ArrayBuffer(16));
+
+    setCachedSpaceWorkspace("space-proj", false, { space: projectSpace, folders: [], documents: [projDoc] });
+    setCachedDocumentDetail(
+      "space-proj",
+      "doc-proj",
+      false,
+      makeDocumentDetail({ document: projDoc, space_name: "Proj WS" }),
+    );
+
+    // Authoritative space_list drops space-revoked (e.g. access revoked).
+    act(() => {
+      applySpaceList([spaceKeep], true, []);
+    });
+
+    expect(getCachedSpaceWorkspace("space-revoked", false)).toBeNull();
+    expect(getCachedDocumentDetail("space-revoked", "doc-revoked", false)).toBeNull();
+    expect(getCachedDocumentMarkdown("space-revoked", "doc-revoked", "1", false)).toBeNull();
+    expect(getCachedOriginalText("doc-revoked", "1", false)).toBeNull();
+    expect(getCachedOriginalBytes("doc-revoked", "1", false)).toBeNull();
+
+    // Project-kind spaces are not listed in standalone space_list and stay cached.
+    expect(getCachedSpaceWorkspace("space-proj", false)?.space.id).toBe("space-proj");
+    expect(getCachedDocumentDetail("space-proj", "doc-proj", false)?.document.id).toBe("doc-proj");
   });
 });

@@ -539,7 +539,50 @@ const documentCache = new Map<string, CachedDocumentEntry>();
 const markdownCache = new Map<string, string>();
 const originalTextCache = new Map<string, string>();
 const originalBytesCache = new Map<string, ArrayBuffer>();
+const inFlightDraftFlushes = new Map<string, Promise<void>>();
 let originalBytesTotal = 0;
+let spacesCacheEpoch = 0;
+
+/** Monotonic counter incremented on every session reset so late async fetches
+ *  from an ended session can never repopulate caches for the next account. */
+export function getSpacesCacheEpoch(): number {
+  return spacesCacheEpoch;
+}
+
+function isStaleCacheEpoch(expectedEpoch?: number): boolean {
+  return expectedEpoch !== undefined && expectedEpoch !== spacesCacheEpoch;
+}
+
+function draftFlushKey(spaceId: string, docId: string): string {
+  return `${spaceId}:${docId}`;
+}
+
+export function trackInFlightDraftFlush(spaceId: string, docId: string, promise: Promise<void>): void {
+  const key = draftFlushKey(spaceId, docId);
+  const tracked = promise.finally(() => {
+    if (inFlightDraftFlushes.get(key) === tracked) {
+      inFlightDraftFlushes.delete(key);
+    }
+  });
+  inFlightDraftFlushes.set(key, tracked);
+}
+
+export function getInFlightDraftFlush(spaceId: string, docId: string): Promise<void> | null {
+  return inFlightDraftFlushes.get(draftFlushKey(spaceId, docId)) ?? null;
+}
+
+function invalidateCachedDocumentPayloads(docId: string): void {
+  const prefix = `${docId}:`;
+  for (const key of originalTextCache.keys()) {
+    if (key.startsWith(prefix)) originalTextCache.delete(key);
+  }
+  for (const [key, val] of Array.from(originalBytesCache.entries())) {
+    if (key.startsWith(prefix)) {
+      originalBytesCache.delete(key);
+      originalBytesTotal = Math.max(0, originalBytesTotal - val.byteLength);
+    }
+  }
+}
 
 function workspaceCacheKey(spaceId: string, showDeleted: boolean): string {
   return `${spaceId}:${showDeleted ? "1" : "0"}`;
@@ -588,7 +631,13 @@ export function isCachedSpaceWorkspaceFresh(
   return entry !== undefined && Date.now() - entry.cachedAt < maxAgeMs;
 }
 
-export function setCachedSpaceWorkspace(spaceId: string, showDeleted: boolean, detail: SpaceDetail): void {
+export function setCachedSpaceWorkspace(
+  spaceId: string,
+  showDeleted: boolean,
+  detail: SpaceDetail,
+  expectedEpoch?: number,
+): void {
+  if (isStaleCacheEpoch(expectedEpoch)) return;
   lruSet(
     workspaceCache,
     workspaceCacheKey(spaceId, showDeleted),
@@ -598,8 +647,30 @@ export function setCachedSpaceWorkspace(spaceId: string, showDeleted: boolean, d
 }
 
 export function invalidateCachedSpaceWorkspace(spaceId: string): void {
-  workspaceCache.delete(workspaceCacheKey(spaceId, false));
-  workspaceCache.delete(workspaceCacheKey(spaceId, true));
+  const removedDocIds = new Set<string>();
+  for (const showDeleted of [false, true] as const) {
+    const key = workspaceCacheKey(spaceId, showDeleted);
+    const existing = workspaceCache.get(key);
+    if (existing) {
+      for (const doc of existing.detail.documents) {
+        removedDocIds.add(doc.id);
+      }
+      workspaceCache.delete(key);
+    }
+  }
+  for (const [key, entry] of Array.from(documentCache.entries())) {
+    if (entry.spaceId === spaceId) {
+      removedDocIds.add(entry.docId);
+      documentCache.delete(key);
+    }
+  }
+  const mdPrefix = `${spaceId}:`;
+  for (const key of markdownCache.keys()) {
+    if (key.startsWith(mdPrefix)) markdownCache.delete(key);
+  }
+  for (const docId of removedDocIds) {
+    invalidateCachedDocumentPayloads(docId);
+  }
 }
 
 export function getCachedDocumentDetail(spaceId: string, docId: string, showDeleted = false): DocumentDetail | null {
@@ -640,7 +711,9 @@ export function setCachedDocumentDetail(
   docId: string,
   showDeleted: boolean,
   detail: DocumentDetail,
+  expectedEpoch?: number,
 ): void {
+  if (isStaleCacheEpoch(expectedEpoch)) return;
   lruSet(
     documentCache,
     documentCacheKey(spaceId, docId, showDeleted),
@@ -656,6 +729,20 @@ export function invalidateCachedDocumentDetail(spaceId: string, docId: string): 
   for (const key of markdownCache.keys()) {
     if (key.startsWith(mdPrefix)) markdownCache.delete(key);
   }
+  invalidateCachedDocumentPayloads(docId);
+}
+
+export function invalidateCachedDocumentDetailById(docId: string): void {
+  for (const [key, entry] of Array.from(documentCache.entries())) {
+    if (entry.docId === docId) {
+      documentCache.delete(key);
+      const mdPrefix = `${entry.spaceId}:${docId}:`;
+      for (const mdKey of markdownCache.keys()) {
+        if (mdKey.startsWith(mdPrefix)) markdownCache.delete(mdKey);
+      }
+    }
+  }
+  invalidateCachedDocumentPayloads(docId);
 }
 
 export function getCachedDocumentMarkdown(
@@ -673,7 +760,9 @@ export function setCachedDocumentMarkdown(
   versionKey: string,
   includeDeleted: boolean,
   markdown: string,
+  expectedEpoch?: number,
 ): void {
+  if (isStaleCacheEpoch(expectedEpoch)) return;
   lruSet(markdownCache, markdownCacheKey(spaceId, docId, versionKey, includeDeleted), markdown, MARKDOWN_CACHE_LIMIT);
 }
 
@@ -681,7 +770,14 @@ export function getCachedOriginalText(docId: string, versionKey: string, include
   return lruGet(originalTextCache, originalCacheKey(docId, versionKey, includeDeleted)) ?? null;
 }
 
-export function setCachedOriginalText(docId: string, versionKey: string, includeDeleted: boolean, text: string): void {
+export function setCachedOriginalText(
+  docId: string,
+  versionKey: string,
+  includeDeleted: boolean,
+  text: string,
+  expectedEpoch?: number,
+): void {
+  if (isStaleCacheEpoch(expectedEpoch)) return;
   if (text.length > ORIGINAL_TEXT_MAX_CHARS) return;
   lruSet(originalTextCache, originalCacheKey(docId, versionKey, includeDeleted), text, ORIGINAL_TEXT_CACHE_LIMIT);
 }
@@ -695,7 +791,9 @@ export function setCachedOriginalBytes(
   versionKey: string,
   includeDeleted: boolean,
   bytes: ArrayBuffer,
+  expectedEpoch?: number,
 ): void {
+  if (isStaleCacheEpoch(expectedEpoch)) return;
   if (bytes.byteLength > ORIGINAL_BYTES_MAX_ITEM) return;
   const key = originalCacheKey(docId, versionKey, includeDeleted);
   const prev = originalBytesCache.get(key);
@@ -715,11 +813,13 @@ export function setCachedOriginalBytes(
 }
 
 function clearSpaceCaches(): void {
+  spacesCacheEpoch += 1;
   workspaceCache.clear();
   documentCache.clear();
   markdownCache.clear();
   originalTextCache.clear();
   originalBytesCache.clear();
+  inFlightDraftFlushes.clear();
   originalBytesTotal = 0;
 }
 
@@ -814,14 +914,54 @@ function reconcileSpaceCachesOnEvent(event: SpaceEventPayload): void {
 
 /** Replaces the visible Spaces and trashed Spaces lists (called on the `space_list` frame). */
 export function applySpaceList(spaces: SpaceSummary[], canCreate?: boolean, deletedSpaces?: SpaceSummary[]): void {
+  const prevState = spacesStore.get();
+  const nextSpaces = Array.isArray(spaces) ? spaces.map((s) => normalizeSpaceSummary(undefined, s)) : [];
+  const nextDeleted = Array.isArray(deletedSpaces)
+    ? deletedSpaces.map((s) => normalizeSpaceSummary(undefined, s))
+    : prevState.deletedSpaces;
+
   spacesStore.update((prev) => ({
-    spaces: Array.isArray(spaces) ? spaces.map((s) => normalizeSpaceSummary(undefined, s)) : [],
-    deletedSpaces: Array.isArray(deletedSpaces)
-      ? deletedSpaces.map((s) => normalizeSpaceSummary(undefined, s))
-      : prev.deletedSpaces,
+    spaces: nextSpaces,
+    deletedSpaces: nextDeleted,
     ready: true,
     canCreate: typeof canCreate === "boolean" ? canCreate : prev.canCreate,
   }));
+
+  // Invalidate cached workspaces/documents/payloads for standalone spaces that
+  // disappeared from the authoritative list (e.g. access revoked or deleted).
+  const activeIds = new Set(nextSpaces.map((s) => s.id));
+  const visibleIds = new Set([...activeIds, ...nextDeleted.map((s) => s.id)]);
+  const removedStandaloneIds = new Set<string>();
+  const trashedOnlyIds = new Set<string>();
+
+  for (const s of prevState.spaces) {
+    if (!visibleIds.has(s.id)) removedStandaloneIds.add(s.id);
+    else if (!activeIds.has(s.id)) trashedOnlyIds.add(s.id);
+  }
+  for (const s of prevState.deletedSpaces) {
+    if (!visibleIds.has(s.id)) removedStandaloneIds.add(s.id);
+  }
+  for (const entry of workspaceCache.values()) {
+    const isProjectSpace = (entry.detail.space as SpaceSummary & { kind?: string }).kind === "project";
+    if (isProjectSpace) continue;
+    if (!visibleIds.has(entry.spaceId)) {
+      removedStandaloneIds.add(entry.spaceId);
+    } else if (!activeIds.has(entry.spaceId) && !entry.showDeleted) {
+      trashedOnlyIds.add(entry.spaceId);
+    }
+  }
+
+  for (const spaceId of removedStandaloneIds) {
+    invalidateCachedSpaceWorkspace(spaceId);
+  }
+  for (const spaceId of trashedOnlyIds) {
+    workspaceCache.delete(workspaceCacheKey(spaceId, false));
+    for (const [key, entry] of Array.from(documentCache.entries())) {
+      if (entry.spaceId === spaceId && !entry.showDeleted) {
+        documentCache.delete(key);
+      }
+    }
+  }
 }
 
 /** Updates whether the current member is permitted to create new spaces (HTTP fallback seed). */

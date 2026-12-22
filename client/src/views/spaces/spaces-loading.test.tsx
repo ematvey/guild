@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DocumentDetail,
@@ -9,18 +9,28 @@ import type {
   SpaceDocumentVersion,
   SpaceSummary,
 } from "../../lib/api/spaces";
+import { ApiError } from "../../lib/api/request";
 import { resetSessionState } from "../../lib/session-reset";
+import {
+  getCachedDocumentDetail,
+  getCachedDocumentDetailById,
+  getCachedSpaceWorkspace,
+  setCachedDocumentDetail,
+} from "./spaces-store";
 
 const apiMocks = vi.hoisted(() => ({
   getSpace: vi.fn(),
   getSpaceDocument: vi.fn(),
+  getSpaceDocumentByID: vi.fn(),
   getSpaceDocumentMarkdown: vi.fn(),
+  createSpaceMarkdown: vi.fn(),
+  uploadSpaceDocument: vi.fn(),
 }));
 
 vi.mock("../../lib/api/spaces", () => ({
   createSpace: vi.fn(),
   createSpaceFolder: vi.fn(),
-  createSpaceMarkdown: vi.fn(),
+  createSpaceMarkdown: apiMocks.createSpaceMarkdown,
   deleteSpace: vi.fn(),
   deleteSpaceDocument: vi.fn(),
   deleteSpaceFolder: vi.fn(),
@@ -29,9 +39,11 @@ vi.mock("../../lib/api/spaces", () => ({
   fetchSpaceOriginalBlob: vi.fn(),
   getSpace: apiMocks.getSpace,
   getSpaceDocument: apiMocks.getSpaceDocument,
+  getSpaceDocumentByID: apiMocks.getSpaceDocumentByID,
   getSpaceDocumentMarkdown: apiMocks.getSpaceDocumentMarkdown,
   getSpacePolicy: vi.fn(),
   listSpaceDocumentChunks: vi.fn(),
+  listSpaceDocumentChunksByID: vi.fn(),
   listSpaces: vi.fn(),
   reindexSpaceDocument: vi.fn(),
   reorderSpaceTreeItem: vi.fn(),
@@ -45,7 +57,7 @@ vi.mock("../../lib/api/spaces", () => ({
   updateSpace: vi.fn(),
   updateSpaceDocument: vi.fn(),
   updateSpaceFolder: vi.fn(),
-  uploadSpaceDocument: vi.fn(),
+  uploadSpaceDocument: apiMocks.uploadSpaceDocument,
 }));
 
 vi.mock("./editor/RichMarkdownEditor", () => ({
@@ -61,6 +73,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
+import { SpaceDocumentPreview } from "./SpaceDocumentPreview";
 import { SpaceWorkspace } from "./SpacesPage";
 
 function makeSpace(id: string, name: string): SpaceSummary {
@@ -265,5 +278,124 @@ describe("SpaceWorkspace loading UX (thread-consistent transitions)", () => {
     render(<SpaceWorkspace spaceId="space-a" docId="doc-a" onNavigate={onNavigate} />);
     expect(screen.getByRole("heading", { name: "Alpha Spec" })).toBeTruthy();
     expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  it("drops late space and document prefetch cache writes after session reset", async () => {
+    const docA = makeDoc("space-secret", "doc-secret", "Account A Secret");
+    const wsA = makeWorkspace("space-secret", "Account A Space", docA);
+    const detailA = makeDocDetail("Account A Space", docA, "Private body");
+
+    let resolveWs!: (ws: SpaceDetail) => void;
+    let resolveDoc!: (doc: DocumentDetail) => void;
+    apiMocks.getSpace.mockImplementation(
+      () =>
+        new Promise<SpaceDetail>((resolve) => {
+          resolveWs = resolve;
+        }),
+    );
+    apiMocks.getSpaceDocument.mockImplementation(
+      () =>
+        new Promise<DocumentDetail>((resolve) => {
+          resolveDoc = resolve;
+        }),
+    );
+
+    const { unmount } = render(<SpaceWorkspace spaceId="space-secret" docId="doc-secret" onNavigate={vi.fn()} />);
+
+    // User signs out while both getSpace and the parallel doc prefetch are still in flight.
+    unmount();
+    act(() => {
+      resetSessionState();
+    });
+
+    await act(async () => {
+      resolveDoc(detailA);
+      resolveWs(wsA);
+    });
+
+    // Neither workspace nor prefetched document may populate caches for the next session.
+    expect(getCachedSpaceWorkspace("space-secret", false)).toBeNull();
+    expect(getCachedDocumentDetail("space-secret", "doc-secret", false)).toBeNull();
+  });
+
+  it("freezes workspace mutations while navigating during a warm space switch", async () => {
+    const docA = makeDoc("space-a", "doc-a", "Alpha Spec");
+    const docB = makeDoc("space-b", "doc-b", "Beta Spec");
+    const wsA = makeWorkspace("space-a", "Alpha Space", docA);
+    const wsB = makeWorkspace("space-b", "Beta Space", docB);
+
+    let resolveWsB!: (ws: SpaceDetail) => void;
+    apiMocks.getSpace.mockImplementation((id: string) => {
+      if (id === "space-a") return Promise.resolve(wsA);
+      if (id === "space-b") {
+        return new Promise<SpaceDetail>((resolve) => {
+          resolveWsB = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unexpected space ${id}`));
+    });
+
+    const onNavigate = vi.fn();
+    const { rerender, container } = render(<SpaceWorkspace spaceId="space-a" onNavigate={onNavigate} />);
+
+    // Space A overview is editable when settled.
+    expect(await screen.findByRole("heading", { name: "Alpha Space" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "New page" }).length).toBeGreaterThan(0);
+
+    // Begin warm switch to uncached Space B: Alpha stays visible, but all edit/create/drop mutations are frozen.
+    rerender(<SpaceWorkspace spaceId="space-b" onNavigate={onNavigate} />);
+    expect(screen.getByRole("heading", { name: "Alpha Space" })).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "Loading space" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New page" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Upload" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New folder" })).toBeNull();
+
+    // External file drop during warm switch must not upload into Space B.
+    const file = new File(["hello"], "note.md", { type: "text/markdown" });
+    fireEvent.drop(container.firstElementChild!, {
+      dataTransfer: {
+        types: ["Files"],
+        files: [file],
+        items: [],
+      },
+    });
+    expect(apiMocks.uploadSpaceDocument).not.toHaveBeenCalled();
+    expect(apiMocks.createSpaceMarkdown).not.toHaveBeenCalled();
+
+    // Clicking a retained Space A doc navigates with Alpha's spaceId (displayedSpaceId), never Space B's.
+    fireEvent.click(screen.getAllByRole("button", { name: /Alpha Spec/i })[0]!);
+    expect(onNavigate).toHaveBeenCalledWith({ spaceId: "space-a", docId: "doc-a", folderId: null });
+
+    // Once Space B lands, mutations unlock for Space B.
+    await act(async () => {
+      resolveWsB(wsB);
+    });
+    expect(await screen.findByRole("heading", { name: "Beta Space" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "New page" }).length).toBeGreaterThan(0);
+  });
+
+  it("clears cached SpaceDocumentPreview and evicts cache on authoritative 403/404, while keeping cache on 5xx", async () => {
+    const doc = makeDoc("space-1", "doc-cited", "Cited Architecture");
+    const detail = makeDocDetail("Engineering", doc, "Cached cited body.");
+    setCachedDocumentDetail("space-1", "doc-cited", false, detail);
+
+    // Transient 500 error retains the cached preview.
+    apiMocks.getSpaceDocumentByID.mockRejectedValueOnce(new ApiError("internal", "Temporary error", 500));
+    const { unmount } = render(<SpaceDocumentPreview docId="doc-cited" />);
+    expect(screen.getByRole("heading", { name: "Cited Architecture" })).toBeTruthy();
+    await waitFor(() => {
+      expect(apiMocks.getSpaceDocumentByID).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByRole("heading", { name: "Cited Architecture" })).toBeTruthy();
+    expect(getCachedDocumentDetailById("doc-cited")).not.toBeNull();
+    unmount();
+
+    // Authoritative 403 clears the cached preview and evicts the cached entry.
+    apiMocks.getSpaceDocumentByID.mockRejectedValueOnce(new ApiError("forbidden", "Access revoked", 403));
+    render(<SpaceDocumentPreview docId="doc-cited" />);
+    expect(await screen.findByText("Unable to preview document")).toBeTruthy();
+    expect(screen.getByText("Access revoked")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Cited Architecture" })).toBeNull();
+    expect(getCachedDocumentDetailById("doc-cited")).toBeNull();
   });
 });

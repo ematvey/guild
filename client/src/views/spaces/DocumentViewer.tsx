@@ -114,6 +114,8 @@ import {
   getCachedDocumentMarkdown,
   getCachedOriginalBytes,
   getCachedOriginalText,
+  getInFlightDraftFlush,
+  getSpacesCacheEpoch,
   invalidateCachedDocumentDetail,
   isCachedDocumentDetailFresh,
   mergeSpaceEventDocumentDetail,
@@ -125,6 +127,7 @@ import {
   shouldAdvanceCleanBaselineOnSpaceEvent,
   shouldPreserveLocalDraftBuffer,
   subscribeSpaceEvents,
+  trackInFlightDraftFlush,
 } from "./spaces-store";
 
 const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
@@ -446,7 +449,7 @@ export function DocumentViewer({
   const showShare = !isProject && !spaceDeleted && Boolean(onOpenShare);
 
   const [detail, setDetail] = useState<DocumentDetail | null>(() =>
-    getCachedDocumentDetail(spaceId, docId, showDeleted),
+    getInFlightDraftFlush(spaceId, docId) ? null : getCachedDocumentDetail(spaceId, docId, showDeleted),
   );
   const detailRef = useRef<DocumentDetail | null>(detail);
   detailRef.current = detail;
@@ -595,6 +598,9 @@ export function DocumentViewer({
       clearAutosaveTimer();
       const snapshot = { ...pending };
       pendingDraftRef.current = { ...pending, dirty: false };
+      // Immediately drop any pre-flush cached snapshot so a rapid revisit cannot
+      // hydrate stale content before the server persists this flushed draft.
+      invalidateCachedDocumentDetail(snapshot.spaceId, snapshot.documentId);
       const sendFlush = () =>
         saveSpaceDocumentDraft(
           snapshot.spaceId,
@@ -620,6 +626,7 @@ export function DocumentViewer({
         }
       });
       draftSavePromiseRef.current = flushPromise;
+      trackInFlightDraftFlush(snapshot.spaceId, snapshot.documentId, flushPromise);
     },
     [clearAutosaveTimer],
   );
@@ -685,12 +692,18 @@ export function DocumentViewer({
   const fetchDetail = useCallback(
     async (opts?: { forceHydrate?: boolean; resetViewOnCommit?: boolean; silent?: boolean }) => {
       const seq = ++detailFetchSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       try {
+        const pendingFlush = getInFlightDraftFlush(spaceId, docId);
+        if (pendingFlush) {
+          await pendingFlush;
+          if (seq !== detailFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+        }
         const res = showDeletedRef.current
           ? await getSpaceDocument(spaceId, docId, { includeDeleted: true })
           : await getSpaceDocument(spaceId, docId);
-        if (seq !== detailFetchSeqRef.current) return;
-        setCachedDocumentDetail(spaceId, docId, showDeletedRef.current, res);
+        if (seq !== detailFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+        setCachedDocumentDetail(spaceId, docId, showDeletedRef.current, res, epoch);
         staleOmittedMarkdownRef.current = null;
         if (opts?.resetViewOnCommit) {
           resetTransientDocView();
@@ -726,7 +739,7 @@ export function DocumentViewer({
           publishedContentRef.current = res.markdown_content;
         }
       } catch (err: unknown) {
-        if (seq !== detailFetchSeqRef.current) return;
+        if (seq !== detailFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
         const isNotFoundOrForbidden = err instanceof ApiError && (err.status === 404 || err.status === 403);
         if (opts?.silent && !isNotFoundOrForbidden) {
           return;
@@ -769,7 +782,8 @@ export function DocumentViewer({
     draftSavePromiseRef.current = null;
     staleOmittedMarkdownRef.current = null;
 
-    const cached = getCachedDocumentDetail(spaceId, docId, showDeletedRef.current);
+    const hasPendingFlush = getInFlightDraftFlush(spaceId, docId) !== null;
+    const cached = hasPendingFlush ? null : getCachedDocumentDetail(spaceId, docId, showDeletedRef.current);
     if (cached) {
       const switchingDoc = detailRef.current?.document.id !== cached.document.id;
       if (switchingDoc) {
@@ -1113,10 +1127,11 @@ export function DocumentViewer({
       return;
     }
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     getSpaceDocumentMarkdown(spaceId, doc.id, docReadOpts)
       .then((text) => {
-        if (dead) return;
-        setCachedDocumentMarkdown(spaceId, doc.id, versionParam, includeDeletedForRead, text);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedDocumentMarkdown(spaceId, doc.id, versionParam, includeDeletedForRead, text, epoch);
         setVersionMarkdown(text);
       })
       .catch(() => {
@@ -1142,13 +1157,14 @@ export function DocumentViewer({
       return;
     }
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     setPdfBytes(null);
     setPdfLoading(true);
     fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then((res) => res.blob.arrayBuffer())
       .then((buf) => {
-        if (dead) return;
-        setCachedOriginalBytes(doc.id, versionKey, includeDeletedForRead, buf);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedOriginalBytes(doc.id, versionKey, includeDeletedForRead, buf, epoch);
         setPdfBytes(buf);
       })
       .catch((err: unknown) => {
@@ -1203,11 +1219,12 @@ export function DocumentViewer({
       return;
     }
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then(({ blob }) => blob.text())
       .then((text) => {
-        if (dead) return;
-        setCachedOriginalText(doc.id, versionKey, includeDeletedForRead, text);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedOriginalText(doc.id, versionKey, includeDeletedForRead, text, epoch);
         setRawText(text);
       })
       .catch(() => {
@@ -1297,7 +1314,9 @@ export function DocumentViewer({
 
       const sessionSeq = docSessionSeqRef.current;
       const opSeq = draftOpSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       clearAutosaveTimer();
+      invalidateCachedDocumentDetail(spaceId, doc.id);
       const prevInFlight = draftSavePromiseRef.current;
       // Keep dirty=true while waiting on an in-flight draft save so navigation/unmount
       // cleanup can still flush these queued edits if the editor session ends first.
@@ -1321,6 +1340,7 @@ export function DocumentViewer({
         resolveTracked = resolve;
       });
       draftSavePromiseRef.current = trackedPromise;
+      trackInFlightDraftFlush(spaceId, doc.id, trackedPromise);
 
       try {
         if (prevInFlight) {
@@ -1345,7 +1365,10 @@ export function DocumentViewer({
           base_version_num: effectiveBaseVersionNum,
           ...(effectiveBaseUpdatedAt ? { base_updated_at: effectiveBaseUpdatedAt } : {}),
         });
-        if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) return;
+        if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) {
+          invalidateCachedDocumentDetail(spaceId, doc.id);
+          return;
+        }
 
         lastSavedDraftTitleRef.current = nextTitle;
         lastSavedDraftContentRef.current = nextContent;
@@ -1353,7 +1376,7 @@ export function DocumentViewer({
         setDetail((prev) => {
           if (!prev || prev.document.id !== doc.id) return prev;
           const next = { ...prev, draft: savedDraft };
-          setCachedDocumentDetail(spaceId, doc.id, showDeletedRef.current, next);
+          setCachedDocumentDetail(spaceId, doc.id, showDeletedRef.current, next, epoch);
           return next;
         });
 
@@ -1436,6 +1459,7 @@ export function DocumentViewer({
     }) => {
       if (!doc || !canEnterEditMode) return false;
       const sessionSeq = docSessionSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       clearAutosaveTimer();
 
       const nextContent = contentDraftRef.current;
@@ -1506,6 +1530,7 @@ export function DocumentViewer({
         }
 
         if (sessionSeq !== docSessionSeqRef.current) {
+          invalidateCachedDocumentDetail(spaceId, doc.id);
           onUpdated?.();
           return true;
         }
@@ -1548,7 +1573,7 @@ export function DocumentViewer({
             markdown_content: kind === "markdown" ? nextContent : prev.markdown_content,
             draft: null,
           };
-          setCachedDocumentDetail(spaceId, updatedDoc.id, showDeletedRef.current, next);
+          setCachedDocumentDetail(spaceId, updatedDoc.id, showDeletedRef.current, next, epoch);
           return next;
         });
         setSaveState(hasMidPublishEdits ? "dirty" : "idle");
@@ -1613,8 +1638,10 @@ export function DocumentViewer({
   const handleDiscardDraft = useCallback(
     async (opts?: { exitEditMode?: boolean; reloadLatest?: boolean }) => {
       if (!doc) return;
+      const epoch = getSpacesCacheEpoch();
       draftOpSeqRef.current += 1;
       clearAutosaveTimer();
+      invalidateCachedDocumentDetail(spaceId, doc.id);
       pendingDraftRef.current.dirty = false;
       const inFlightPromise = draftSavePromiseRef.current;
       const hadInFlight = inFlightPromise !== null;
@@ -1637,7 +1664,7 @@ export function DocumentViewer({
         setDetail((prev) => {
           if (!prev) return prev;
           const next = { ...prev, draft: null };
-          setCachedDocumentDetail(spaceId, prev.document.id, showDeletedRef.current, next);
+          setCachedDocumentDetail(spaceId, prev.document.id, showDeletedRef.current, next, epoch);
           return next;
         });
         hydrateEditorBuffer(

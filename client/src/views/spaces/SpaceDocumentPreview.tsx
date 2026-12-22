@@ -15,6 +15,7 @@ import {
   type DocumentDetail,
   type SpaceChunk,
 } from "../../lib/api/spaces";
+import { ApiError } from "../../lib/api/request";
 import { MD_CLASS, MD_TABLE_CLASS } from "../markdown";
 import { archivedProjectsStore, projectsStore } from "../thread/chat-stores";
 import { classifyDocument, fileExtBadgeLabel } from "./file-helpers";
@@ -23,6 +24,9 @@ import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 import {
   getCachedDocumentDetailById,
   getCachedOriginalBytes,
+  getSpacesCacheEpoch,
+  invalidateCachedDocumentDetail,
+  invalidateCachedDocumentDetailById,
   setCachedDocumentDetail,
   setCachedOriginalBytes,
 } from "./spaces-store";
@@ -50,6 +54,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
 
   useEffect(() => {
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     const cached = getCachedDocumentDetailById(docId);
     const applyResolved = (res: DocumentDetail) => {
       setDetail(res);
@@ -85,13 +90,26 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
 
     getSpaceDocumentByID(docId)
       .then((res) => {
-        if (dead) return;
-        setCachedDocumentDetail(res.document.space_id, res.document.id, false, res);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedDocumentDetail(res.document.space_id, res.document.id, false, res, epoch);
         setFetchedCitedChunk(null);
         applyResolved(res);
       })
       .catch((err: unknown) => {
-        if (dead) return;
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        const isNotFoundOrForbidden = err instanceof ApiError && (err.status === 404 || err.status === 403);
+        if (isNotFoundOrForbidden) {
+          if (cached) {
+            invalidateCachedDocumentDetail(cached.document.space_id, cached.document.id);
+          } else {
+            invalidateCachedDocumentDetailById(docId);
+          }
+          setDetail(null);
+          setPdfBytes(null);
+          setFetchedCitedChunk(null);
+          setError(err.message || "You may no longer have access to this space.");
+          return;
+        }
         if (!cached) {
           setDetail(null);
           setError(err instanceof Error ? err.message : "Could not load cited document.");
@@ -165,13 +183,14 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
       return;
     }
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     setPdfBytes(null);
     setPdfLoading(true);
     fetchSpaceOriginalBlob(doc.id)
       .then(({ blob }) => blob.arrayBuffer())
       .then((buf) => {
-        if (dead) return;
-        setCachedOriginalBytes(doc.id, versionKey, false, buf);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedOriginalBytes(doc.id, versionKey, false, buf, epoch);
         setPdfBytes(buf);
       })
       .catch(() => {
