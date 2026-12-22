@@ -28,7 +28,7 @@ import { BlockGutterMenu } from "./BlockGutterMenu";
 import { BubbleFormatBar } from "./BubbleFormatBar";
 import { findSlashTrigger, SlashCommandMenu, type SlashTriggerMatch } from "./SlashCommandMenu";
 import { SpaceImageExtension, type SpaceImageExtensionOptions } from "./SpaceAssetImage";
-import { uploadSpaceImageAsset } from "./space-asset-url";
+import { extractImageFiles, uploadSpaceImageAsset } from "./space-asset-url";
 import { TableControls } from "./TableControls";
 import { findWikiLinkTrigger, type WikiDocItem, WikiLinkMenu, type WikiLinkTriggerMatch } from "./WikiLinkMenu";
 
@@ -56,6 +56,12 @@ export interface RichMarkdownEditorProps {
   placeholder?: string;
   /** Optional cited chunk content to highlight inline in View mode. */
   highlightText?: string | null;
+  /** Registers an imperative callback so the enclosing editing canvas can embed dropped images. */
+  onRegisterImageDropHandler?: (
+    handler: ((files: File[], coords?: { clientX: number; clientY: number }) => void) | null,
+  ) => void;
+  /** Notifies the enclosing surface when ProseMirror consumes a dropped image directly. */
+  onImageDropHandled?: () => void;
 }
 
 const lowlight = createLowlight(common);
@@ -231,28 +237,6 @@ function looksLikeMarkdown(text: string): boolean {
   );
 }
 
-function extractImageFiles(list: FileList | null | undefined, items?: DataTransferItemList | null): File[] {
-  const files: File[] = [];
-  if (list && list.length > 0) {
-    for (let i = 0; i < list.length; i += 1) {
-      const f = list.item(i);
-      if (f?.type.startsWith("image/")) {
-        files.push(f);
-      }
-    }
-  }
-  if (files.length === 0 && items) {
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-  }
-  return files;
-}
-
 export function RichMarkdownEditor({
   spaceId,
   docId,
@@ -266,6 +250,8 @@ export function RichMarkdownEditor({
   onHeadingsChange,
   placeholder,
   highlightText,
+  onRegisterImageDropHandler,
+  onImageDropHandled,
 }: RichMarkdownEditorProps) {
   const [rawMarkdown, setRawMarkdown] = useState(initialMarkdown);
   const [slashTrigger, setSlashTrigger] = useState<SlashTriggerMatch | null>(null);
@@ -275,6 +261,16 @@ export function RichMarkdownEditor({
 
   const editorRef = useRef<Editor | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  const onImageDropHandledRef = useRef(onImageDropHandled);
+  onImageDropHandledRef.current = onImageDropHandled;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImageRangeRef = useRef<{ from: number; to: number } | null>(null);
   const slashKeyHandlerRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
@@ -350,26 +346,65 @@ export function RichMarkdownEditor({
   }, []);
 
   const uploadAndInsertImages = useCallback(
-    async (files: File[], opts?: { replaceRange?: { from: number; to: number }; dropPos?: number }) => {
-      const ed = editorRef.current;
-      if (!ed || !editableRef.current || files.length === 0) return;
+    async (
+      files: File[],
+      opts?: { replaceRange?: { from: number; to: number }; dropPos?: number; appendToEnd?: boolean },
+    ) => {
+      if (!editableRef.current || files.length === 0) return;
 
+      const targetSpaceId = spaceIdRef.current;
+      const targetDocId = docIdRef.current;
+      const rawInsertOffset =
+        rawSourceModeRef.current && rawTextareaRef.current && typeof rawTextareaRef.current.selectionEnd === "number"
+          ? rawTextareaRef.current.selectionEnd
+          : null;
       setUploadError(null);
       setUploadingCount((c) => c + files.length);
 
       try {
-        const uploadedNodes: Array<{ type: string; attrs: { src: string; alt: string } }> = [];
+        const uploadedItems: Array<{ assetUrl: string; alt: string }> = [];
         for (const file of files) {
-          const uploaded = await uploadSpaceImageAsset(spaceIdRef.current, file, docIdRef.current);
+          const uploaded = await uploadSpaceImageAsset(targetSpaceId, file, targetDocId);
+          if (!isMountedRef.current || spaceIdRef.current !== targetSpaceId || docIdRef.current !== targetDocId) {
+            return;
+          }
           const alt = uploaded.filename.replace(/\.[^.]+$/, "");
-          uploadedNodes.push({
-            type: "image",
-            attrs: { src: uploaded.assetUrl, alt },
-          });
+          uploadedItems.push({ assetUrl: uploaded.assetUrl, alt });
+        }
+        if (
+          uploadedItems.length === 0 ||
+          !isMountedRef.current ||
+          !editableRef.current ||
+          spaceIdRef.current !== targetSpaceId ||
+          docIdRef.current !== targetDocId
+        ) {
+          return;
+        }
+
+        if (rawSourceModeRef.current) {
+          const snippet = uploadedItems.map((u) => `![${u.alt}](${u.assetUrl})`).join("\n\n");
+          const prev = rawMarkdownRef.current;
+          let next: string;
+          if (rawInsertOffset !== null) {
+            const insertAt = Math.min(rawInsertOffset, prev.length);
+            const prefix = insertAt > 0 && prev[insertAt - 1] !== "\n" ? "\n" : "";
+            const suffix = insertAt < prev.length && prev[insertAt] !== "\n" ? "\n" : "";
+            next = `${prev.slice(0, insertAt)}${prefix}${snippet}${suffix}${prev.slice(insertAt)}`;
+          } else {
+            next = prev.trimEnd() ? `${prev.trimEnd()}\n\n${snippet}\n` : `${snippet}\n`;
+          }
+          rawMarkdownRef.current = next;
+          setRawMarkdown(next);
+          onChangeRef.current?.(next);
+          return;
         }
 
         const currentEditor = editorRef.current;
-        if (!currentEditor || currentEditor.isDestroyed || uploadedNodes.length === 0) return;
+        if (!currentEditor || currentEditor.isDestroyed) return;
+        const uploadedNodes = uploadedItems.map((u) => ({
+          type: "image",
+          attrs: { src: u.assetUrl, alt: u.alt },
+        }));
 
         if (opts?.replaceRange) {
           if (opts.replaceRange.from < opts.replaceRange.to) {
@@ -380,18 +415,43 @@ export function RichMarkdownEditor({
           }
         } else if (typeof opts?.dropPos === "number") {
           currentEditor.chain().focus().insertContentAt(opts.dropPos, uploadedNodes).run();
+        } else if (opts?.appendToEnd) {
+          const endPos = currentEditor.state.doc.content.size;
+          currentEditor.chain().focus().insertContentAt(endPos, uploadedNodes).run();
         } else {
           currentEditor.chain().focus().insertContent(uploadedNodes).run();
         }
       } catch (err) {
+        if (!isMountedRef.current) return;
         const message = err instanceof Error ? err.message : "Failed to upload image";
         setUploadError(message);
       } finally {
-        setUploadingCount((c) => Math.max(0, c - files.length));
+        if (isMountedRef.current) {
+          setUploadingCount((c) => Math.max(0, c - files.length));
+        }
       }
     },
     [],
   );
+
+  useEffect(() => {
+    if (!onRegisterImageDropHandler) return;
+    onRegisterImageDropHandler((files, coords) => {
+      if (!editableRef.current || files.length === 0) return;
+      const currentEditor = editorRef.current;
+      if (!rawSourceModeRef.current && currentEditor && !currentEditor.isDestroyed && coords) {
+        const pos = currentEditor.view.posAtCoords({ left: coords.clientX, top: coords.clientY });
+        if (pos) {
+          void uploadAndInsertImages(files, { dropPos: pos.pos });
+          return;
+        }
+      }
+      void uploadAndInsertImages(files, { appendToEnd: true });
+    });
+    return () => {
+      onRegisterImageDropHandler(null);
+    };
+  }, [onRegisterImageDropHandler, uploadAndInsertImages]);
 
   const editor = useEditor({
     extensions: createSpaceMarkdownExtensions(placeholder, {
@@ -444,10 +504,13 @@ export function RichMarkdownEditor({
       },
       handleDrop: (view: EditorView, event: DragEvent, _slice, moved: boolean) => {
         if (moved || !editableRef.current) return false;
+        const allCount = event.dataTransfer?.files?.length ?? 0;
         const imageFiles = extractImageFiles(event.dataTransfer?.files, event.dataTransfer?.items);
-        if (imageFiles.length === 0) return false;
+        if (imageFiles.length === 0 || (allCount > 0 && imageFiles.length !== allCount)) return false;
 
         event.preventDefault();
+        event.stopPropagation();
+        onImageDropHandledRef.current?.();
         const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
         void uploadAndInsertImages(imageFiles, coords ? { dropPos: coords.pos } : undefined);
         return true;
@@ -700,6 +763,7 @@ export function RichMarkdownEditor({
 
       {rawSourceMode ? (
         <textarea
+          ref={rawTextareaRef}
           data-scrollable
           aria-label="Markdown source"
           value={rawMarkdown}

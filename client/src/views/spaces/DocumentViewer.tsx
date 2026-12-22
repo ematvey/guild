@@ -22,6 +22,7 @@ import {
   Copy,
   Download,
   History,
+  ImagePlus,
   Layers,
   Link2,
   Loader2,
@@ -88,6 +89,7 @@ import { ApiError } from "../../lib/api/request";
 import { formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
 import { AccessIcon } from "./access-pill";
+import { extractImageOnlyDropFiles, isImageOnlyDrag } from "./editor/space-asset-url";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
@@ -462,6 +464,21 @@ export function DocumentViewer({
 
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const editorImageDropRef = useRef<((files: File[], coords?: { clientX: number; clientY: number }) => void) | null>(
+    null,
+  );
+  const registerEditorImageDropHandler = useCallback(
+    (fn: ((files: File[], coords?: { clientX: number; clientY: number }) => void) | null) => {
+      editorImageDropRef.current = fn;
+    },
+    [],
+  );
+  const handleEditorImageDropHandled = useCallback(() => {
+    editorImageDragDepthRef.current = 0;
+    setIsDraggingEditorImage(false);
+  }, []);
+  const editorImageDragDepthRef = useRef(0);
+  const [isDraggingEditorImage, setIsDraggingEditorImage] = useState(false);
   const detailFetchSeqRef = useRef(0);
   const docSessionSeqRef = useRef(0);
 
@@ -2163,7 +2180,47 @@ export function DocumentViewer({
 
       {/* Main Content Surface by Document Kind */}
       {kind === "markdown" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div
+          className="relative flex min-h-0 flex-1 flex-col"
+          onDragEnter={(e) => {
+            if (!isEditableMarkdown || !isImageOnlyDrag(e.dataTransfer)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            editorImageDragDepthRef.current += 1;
+            setIsDraggingEditorImage(true);
+          }}
+          onDragOver={(e) => {
+            if (!isEditableMarkdown || !isImageOnlyDrag(e.dataTransfer)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = "copy";
+          }}
+          onDragLeave={(e) => {
+            if (editorImageDragDepthRef.current === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            editorImageDragDepthRef.current = Math.max(0, editorImageDragDepthRef.current - 1);
+            if (editorImageDragDepthRef.current === 0) setIsDraggingEditorImage(false);
+          }}
+          onDrop={(e) => {
+            editorImageDragDepthRef.current = 0;
+            setIsDraggingEditorImage(false);
+            if (!isEditableMarkdown) return;
+            const imageFiles = extractImageOnlyDropFiles(e.dataTransfer);
+            if (imageFiles.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            editorImageDropRef.current?.(imageFiles, { clientX: e.clientX, clientY: e.clientY });
+          }}
+        >
+          {isDraggingEditorImage && isEditableMarkdown && (
+            <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/70 bg-background/80 backdrop-blur-xs">
+              <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground shadow-sm">
+                <ImagePlus className="size-4 text-primary" aria-hidden="true" />
+                <span>Drop image to embed in page</span>
+              </div>
+            </div>
+          )}
           {activeHighlightChunk && !isEditMode && (
             <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />
           )}
@@ -2236,6 +2293,8 @@ export function DocumentViewer({
                     }
                     onHeadingsChange={setHeadings}
                     highlightText={!isEditMode ? (activeHighlightChunk?.content ?? null) : null}
+                    onRegisterImageDropHandler={registerEditorImageDropHandler}
+                    onImageDropHandled={handleEditorImageDropHandled}
                     placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
                   />
                 </Suspense>

@@ -106,3 +106,81 @@ export async function uploadSpaceImageAsset(
   const filename = data.filename ?? file.name;
   return { id: data.id, url, assetUrl, filename };
 }
+
+const SUPPORTED_INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"]);
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+
+/** Returns true when a File is an inline-embeddable image supported by `/api/v1/spaces/{id}/assets`. */
+export function isImageFile(file: File | null | undefined): file is File {
+  if (!file) return false;
+  const mime = file.type.toLowerCase().trim();
+  if (mime) return SUPPORTED_INLINE_IMAGE_MIMES.has(mime);
+  return IMAGE_FILE_EXT_RE.test(file.name);
+}
+
+/** Extracts all image File objects from a FileList and/or DataTransferItemList. */
+export function extractImageFiles(list: FileList | null | undefined, items?: DataTransferItemList | null): File[] {
+  const files: File[] = [];
+  if (list && list.length > 0) {
+    for (let i = 0; i < list.length; i += 1) {
+      const f = list.item(i);
+      if (isImageFile(f)) {
+        files.push(f);
+      }
+    }
+  }
+  if (files.length === 0 && items) {
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (isImageFile(f)) files.push(f);
+      }
+    }
+  }
+  return files;
+}
+
+/** Returns true during dragenter/dragover when the dragged payload consists exclusively of image files. */
+export function isImageOnlyDrag(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false;
+  if (dt.files && dt.files.length > 0) {
+    for (let i = 0; i < dt.files.length; i += 1) {
+      if (!isImageFile(dt.files.item(i))) return false;
+    }
+    return true;
+  }
+  if (dt.items && dt.items.length > 0) {
+    let fileItemCount = 0;
+    for (let i = 0; i < dt.items.length; i += 1) {
+      const item = dt.items[i];
+      if (item.kind !== "file") continue;
+      fileItemCount += 1;
+      if (!SUPPORTED_INLINE_IMAGE_MIMES.has(item.type.toLowerCase().trim())) return false;
+    }
+    return fileItemCount > 0;
+  }
+  return false;
+}
+
+/** On drop, returns image files only when every dropped file is an image (so mixed/non-image drops still upload to the Space). */
+export function extractImageOnlyDropFiles(dt: DataTransfer | null | undefined): File[] {
+  if (!dt) return [];
+  const allFiles: File[] = [];
+  if (dt.files && dt.files.length > 0) {
+    for (let i = 0; i < dt.files.length; i += 1) {
+      const f = dt.files.item(i);
+      if (f) allFiles.push(f);
+    }
+  } else if (dt.items && dt.items.length > 0) {
+    for (let i = 0; i < dt.items.length; i += 1) {
+      const item = dt.items[i];
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) allFiles.push(f);
+      }
+    }
+  }
+  if (allFiles.length === 0) return [];
+  return allFiles.every((f) => isImageFile(f)) ? allFiles : [];
+}
