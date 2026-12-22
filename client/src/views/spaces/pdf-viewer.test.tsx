@@ -219,4 +219,54 @@ describe("PdfViewer", () => {
 
     nowSpy.mockRestore();
   });
+
+  it("resets the viewport scroll and page indicator when loading another PDF, and honors explicit initialPage", async () => {
+    const bytesA = new Uint8Array([1, 2, 3, 4]);
+    const bytesB = new Uint8Array([5, 6, 7, 8]);
+    const bytesC = new Uint8Array([9, 10, 11, 12]);
+
+    const { container, rerender } = render(<PdfViewer data={bytesA} initialPage={null} />);
+    const pageInput = screen.getByLabelText<HTMLInputElement>("Page number");
+    await waitFor(() => {
+      expect(pageInput.disabled).toBe(false);
+    });
+
+    const viewport = container.querySelector<HTMLElement>("[data-scrollable]") as HTMLElement;
+    const scrollToSpy = vi.fn();
+    viewport.scrollTo = scrollToSpy as unknown as typeof viewport.scrollTo;
+    Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
+
+    const pageSlots = container.querySelectorAll<HTMLElement>("[data-pdf-page]");
+    pageSlots.forEach((slot, idx) => {
+      Object.defineProperty(slot, "offsetTop", { configurable: true, value: idx * 900 });
+      Object.defineProperty(slot, "offsetHeight", { configurable: true, value: 850 });
+    });
+
+    // Scroll down to page 4 before switching documents.
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    viewport.scrollTop = 2800;
+    fireEvent.scroll(viewport);
+    await waitFor(() => {
+      expect(pageInput.value).toBe("4");
+    });
+    nowSpy.mockRestore();
+    scrollToSpy.mockClear();
+
+    // Loading another PDF resets the viewport to the top and the indicator to page 1.
+    rerender(<PdfViewer data={bytesB} initialPage={null} />);
+    await waitFor(() => {
+      expect(getDocumentMock).toHaveBeenCalledTimes(2);
+      expect(pageInput.value).toBe("1");
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "auto" });
+
+    // An explicit initialPage positions the new document at that page.
+    scrollToSpy.mockClear();
+    rerender(<PdfViewer data={bytesC} initialPage={3} />);
+    await waitFor(() => {
+      expect(getDocumentMock).toHaveBeenCalledTimes(3);
+      expect(pageInput.value).toBe("3");
+    });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 1800 - 16, behavior: "auto" });
+  });
 });

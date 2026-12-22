@@ -650,4 +650,30 @@ describe("DocumentViewer", () => {
       expect(screen.getByTestId("editor-initial-markdown").textContent).toBe("# Doc A\n\nFlushed dirty edit.");
     });
   });
+
+  it("fades overflowing metadata labels in the document actions menu instead of truncating", async () => {
+    apiMocks.getSpaceDocument.mockResolvedValue(
+      makeDetail({
+        document: makeDoc({
+          updated_by_name: "Alice Example",
+          status: "failed",
+          status_message: "A very long indexing error message that would overflow the menu width",
+        }),
+      }),
+    );
+
+    render(
+      <DocumentViewer spaceId="space-1" docId="doc-1" mode="view" onNavigate={vi.fn()} />,
+    );
+
+    const header = await screen.findByRole("banner");
+    fireEvent.contextMenu(header, { clientX: 100, clientY: 20 });
+
+    for (const text of [/Edited /, /^v1 /, /very long indexing error/]) {
+      const label = await screen.findByText(text);
+      expect(label.className).not.toContain("truncate");
+      expect(label.className).toContain("overflow-hidden");
+      expect(label.className).toContain("whitespace-nowrap");
+    }
+  });
 });
