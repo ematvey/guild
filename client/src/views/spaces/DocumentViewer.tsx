@@ -1656,7 +1656,10 @@ export function DocumentViewer({
     new Set((activeHighlightChunk?.bboxes ?? []).map((b) => b.page).filter((p) => p >= 1)),
   ).sort((a, b) => a - b);
 
-  const activePdfPage = activeHighlightPages[0] ?? activeHighlightChunk?.page_number ?? page;
+  const activePdfPage =
+    page && activeHighlightPages.includes(page)
+      ? page
+      : (activeHighlightPages[0] ?? activeHighlightChunk?.page_number ?? page);
   const activePdfPageLabel =
     activeHighlightPages.length > 1
       ? `Pages ${activeHighlightPages[0]}–${activeHighlightPages[activeHighlightPages.length - 1]}`
@@ -2363,18 +2366,26 @@ export function DocumentViewer({
               initialPage={activePdfPage}
               highlights={activeHighlightChunk?.bboxes}
               filename={activeMeta?.filename ?? doc.filename}
-              onPageChange={(nextPage) =>
-                onNavigate({
-                  spaceId,
-                  docId,
-                  folderId: null,
-                  versionId: versionId ?? null,
-                  mode,
-                  chunk: null,
-                  page: nextPage,
-                  panel: panel ?? null,
-                })
-              }
+              onPageChange={(nextPage, opts) => {
+                const keepChunk =
+                  Boolean(opts?.replace) &&
+                  activeHighlightChunk !== null &&
+                  (activeHighlightChunk.bboxes?.some((b) => b.page === nextPage) ||
+                    activeHighlightChunk.page_number === nextPage);
+                onNavigate(
+                  {
+                    spaceId,
+                    docId,
+                    folderId: null,
+                    versionId: versionId ?? null,
+                    mode,
+                    chunk: keepChunk ? (chunk ?? null) : null,
+                    page: nextPage,
+                    panel: panel ?? null,
+                  },
+                  opts,
+                );
+              }}
             />
           )}
         </div>
