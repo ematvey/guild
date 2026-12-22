@@ -372,6 +372,25 @@ func (s *Store) ListVisibleJSON(ctx context.Context, orgID, userID string, isAdm
 	return json.RawMessage(raw), nil
 }
 
+// ListDeletedVisibleJSON returns a JSON array of soft-deleted standalone Spaces visible to userID.
+func (s *Store) ListDeletedVisibleJSON(ctx context.Context, orgID, userID string, isAdmin bool) (json.RawMessage, error) {
+	rows, err := s.ListSpaces(ctx, orgID, userID, isAdmin, true)
+	if err != nil {
+		return nil, err
+	}
+	deleted := make([]SpaceSummary, 0)
+	for _, r := range rows {
+		if r.DeletedAt != nil {
+			deleted = append(deleted, r)
+		}
+	}
+	raw, err := json.Marshal(deleted)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
 // ListAllOrg returns every standalone Space in orgID for organization admin oversight.
 // Soft-deleted Spaces are excluded unless includeDeleted is true.
 func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string, includeDeleted ...bool) ([]SpaceSummary, error) {

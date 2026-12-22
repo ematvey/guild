@@ -100,7 +100,7 @@ export function OrgSpacesSection({
   onOpenSpace?: (spaceId: string, opts?: { showDeleted?: boolean }) => void;
 }) {
   const { providers: llmProviders, routes: llmRoutes } = useAdminLLMConfig();
-  const { spaces: liveSpaces, ready: liveSpacesReady } = useSpaces();
+  const { spaces: liveSpaces, deletedSpaces: liveDeletedSpaces, ready: liveSpacesReady } = useSpaces();
 
   const [uncontrolledShowDeleted, setUncontrolledShowDeleted] = useState(false);
   const showDeleted = controlledShowDeleted !== undefined ? controlledShowDeleted : uncontrolledShowDeleted;
@@ -113,10 +113,12 @@ export function OrgSpacesSection({
   const [settings, setSettings] = useState<OrgSpaceSettings | null>(null);
   const [seededSpaces, setSeededSpaces] = useState<SpaceSummary[] | null>(null);
   const spaces = useMemo(() => {
-    if (showDeleted) return seededSpaces;
-    const base = liveSpacesReady ? liveSpaces : seededSpaces;
-    return base ? base.filter((s) => !s.deleted_at) : null;
-  }, [showDeleted, liveSpacesReady, liveSpaces, seededSpaces]);
+    if (liveSpacesReady) {
+      return showDeleted ? [...liveSpaces, ...liveDeletedSpaces] : liveSpaces.filter((s) => !s.deleted_at);
+    }
+    if (!seededSpaces) return null;
+    return showDeleted ? seededSpaces : seededSpaces.filter((s) => !s.deleted_at);
+  }, [showDeleted, liveSpacesReady, liveSpaces, liveDeletedSpaces, seededSpaces]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -163,13 +165,10 @@ export function OrgSpacesSection({
   const loadAll = useCallback(
     async (syncForm: boolean) => {
       try {
-        const [st, rows] = await Promise.all([
-          getOrgSpaceSettings(),
-          listOrgSpaces(showDeleted ? { includeDeleted: true } : undefined),
-        ]);
+        const [st, rows] = await Promise.all([getOrgSpaceSettings(), listOrgSpaces({ includeDeleted: true })]);
         setSettings(st);
         setSeededSpaces(rows);
-        if (syncForm) hydrateForm(st);
+        if (syncForm && !formDirtyRef.current) hydrateForm(st);
         setError(null);
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Could not load organization space settings.");
@@ -177,14 +176,14 @@ export function OrgSpacesSection({
         setLoading(false);
       }
     },
-    [hydrateForm, showDeleted],
+    [hydrateForm],
   );
 
   useEffect(() => {
     void loadAll(true);
   }, [loadAll]);
 
-  // Apply authoritative space_event frames directly to settings and spaces without HTTP refetches.
+  // Apply authoritative space_event frames directly to settings and fallback spaces without HTTP refetches.
   useEffect(() => {
     return subscribeSpaceEvents((event) => {
       if (event.kind === "settings_updated" && event.settings && typeof event.settings === "object") {
@@ -195,9 +194,9 @@ export function OrgSpacesSection({
         }
         return;
       }
-      setSeededSpaces((prev) => (prev ? mergeSpaceEventOrgSpaces(prev, event, { showDeleted }) : prev));
+      setSeededSpaces((prev) => (prev ? mergeSpaceEventOrgSpaces(prev, event, { showDeleted: true }) : prev));
     });
-  }, [hydrateForm, showDeleted]);
+  }, [hydrateForm]);
 
   const providerProtocolByName = useMemo(() => {
     const map = new Map<string, string>();

@@ -15,6 +15,7 @@ import { createStore } from "../../lib/store";
 
 export interface SpacesState {
   spaces: SpaceSummary[];
+  deletedSpaces: SpaceSummary[];
   ready: boolean;
   canCreate: boolean;
 }
@@ -488,6 +489,7 @@ interface SpaceEventVersions {
 
 const INITIAL_SPACES: SpacesState = {
   spaces: [],
+  deletedSpaces: [],
   ready: false,
   canCreate: false,
 };
@@ -501,10 +503,13 @@ const spacesStore = createStore<SpacesState>(INITIAL_SPACES);
 const versionsStore = createStore<SpaceEventVersions>(INITIAL_VERSIONS);
 const spaceEventListeners = new Set<SpaceEventListener>();
 
-/** Replaces the visible Spaces list (called on the `space_list` frame). */
-export function applySpaceList(spaces: SpaceSummary[], canCreate?: boolean): void {
+/** Replaces the visible Spaces and trashed Spaces lists (called on the `space_list` frame). */
+export function applySpaceList(spaces: SpaceSummary[], canCreate?: boolean, deletedSpaces?: SpaceSummary[]): void {
   spacesStore.update((prev) => ({
-    spaces: Array.isArray(spaces) ? spaces : [],
+    spaces: Array.isArray(spaces) ? spaces.map((s) => normalizeSpaceSummary(undefined, s)) : [],
+    deletedSpaces: Array.isArray(deletedSpaces)
+      ? deletedSpaces.map((s) => normalizeSpaceSummary(undefined, s))
+      : prev.deletedSpaces,
     ready: true,
     canCreate: typeof canCreate === "boolean" ? canCreate : prev.canCreate,
   }));
@@ -540,30 +545,32 @@ export function applySpaceEvent(event: SpaceEventPayload): void {
   });
 
   if (event.kind === "space_deleted" && event.space_id) {
-    spacesStore.update((prev) => {
-      if (!prev.spaces.some((space) => space.id === event.space_id)) return prev;
-      return {
-        ...prev,
-        spaces: prev.spaces.filter((space) => space.id !== event.space_id),
-      };
-    });
+    spacesStore.update((prev) => ({
+      ...prev,
+      spaces: prev.spaces.filter((space) => space.id !== event.space_id),
+      deletedSpaces: mergeSpaceEventDeletedSpaces(prev.deletedSpaces, event),
+    }));
   } else if (event.space) {
     const incomingSpace = event.space;
     const isProjectSpace = (incomingSpace as SpaceSummary & { kind?: string }).kind === "project";
     spacesStore.update((prev) => {
+      const nextDeleted = mergeSpaceEventDeletedSpaces(prev.deletedSpaces, event);
       const idx = prev.spaces.findIndex((space) => space.id === incomingSpace.id);
       const normalized = normalizeSpaceSummary(idx >= 0 ? prev.spaces[idx] : undefined, incomingSpace);
       if (normalized.deleted_at) {
-        if (idx < 0) return prev;
-        return { ...prev, spaces: prev.spaces.filter((space) => space.id !== normalized.id) };
+        return {
+          ...prev,
+          spaces: idx >= 0 ? prev.spaces.filter((space) => space.id !== normalized.id) : prev.spaces,
+          deletedSpaces: nextDeleted,
+        };
       }
       if (idx >= 0) {
         const nextSpaces = [...prev.spaces];
         nextSpaces[idx] = normalized;
-        return { ...prev, spaces: nextSpaces };
+        return { ...prev, spaces: nextSpaces, deletedSpaces: nextDeleted };
       }
-      if (isProjectSpace) return prev;
-      return { ...prev, spaces: [normalized, ...prev.spaces] };
+      if (isProjectSpace) return { ...prev, deletedSpaces: nextDeleted };
+      return { ...prev, spaces: [normalized, ...prev.spaces], deletedSpaces: nextDeleted };
     });
   }
 
@@ -572,8 +579,13 @@ export function applySpaceEvent(event: SpaceEventPayload): void {
   }
 }
 
-/** Subscribes to the member's Spaces list, readiness flag, and creation permission. */
-export function useSpaces(): { spaces: SpaceSummary[]; ready: boolean; canCreate: boolean } {
+/** Subscribes to the member's active & trashed Spaces lists, readiness flag, and creation permission. */
+export function useSpaces(): {
+  spaces: SpaceSummary[];
+  deletedSpaces: SpaceSummary[];
+  ready: boolean;
+  canCreate: boolean;
+} {
   return spacesStore.use();
 }
 

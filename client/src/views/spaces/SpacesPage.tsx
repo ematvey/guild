@@ -120,7 +120,6 @@ import {
 import { SPACES_HOME, type SpaceDocPanel, type SpacesFilter, type SpacesRoute } from "./spaces-route";
 import {
   applySpaceList,
-  mergeSpaceEventDeletedSpaces,
   mergeSpaceEventWorkspace,
   resolveSpaceEventNavigation,
   subscribeSpaceEvents,
@@ -612,7 +611,7 @@ function HighlightedSnippet({ text, query }: { text: string; query: string }) {
 // --- Index View (/spaces) ---
 
 function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Navigate }) {
-  const { spaces, ready, canCreate } = useSpaces();
+  const { spaces, deletedSpaces, ready, canCreate } = useSpaces();
   const me = useMemberProfile();
   const isAdmin = me?.role === "admin";
   const showDeleted = Boolean(route.showDeleted);
@@ -626,8 +625,6 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const [permanentDeleteSpace, setPermanentDeleteSpace] = useState<SpaceSummary | null>(null);
   const [permanentDeleteBusy, setPermanentDeleteBusy] = useState(false);
   const [restoringSpaceId, setRestoringSpaceId] = useState<string | null>(null);
-  const [deletedSpaces, setDeletedSpaces] = useState<SpaceSummary[]>([]);
-  const [loadingDeleted, setLoadingDeleted] = useState(false);
   const [queryInput, setQueryInput] = useState(route.q ?? "");
   const debouncedQuery = useDebounced(queryInput.trim(), 280);
   const [searchResult, setSearchResult] = useState<SpaceSearchResponse | null>(null);
@@ -638,17 +635,20 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const activeFilter: "all" | "editable" = route.filter === "editable" ? "editable" : "all";
   const activeSpaces = useMemo(() => spaces.filter((s) => !s.deleted_at), [spaces]);
 
-  // Seed list and creation policy once via HTTP if the WebSocket hasn't pushed space_list yet.
+  // Seed active + trashed lists and creation policy once via HTTP if the WebSocket hasn't pushed space_list yet.
+  // Once connected (and on every reconnect), authoritative `space_list` and `space_event` frames reconcile both lists.
   useEffect(() => {
     if (ready) return;
     let dead = false;
-    Promise.all([listSpaces(), getSpacePolicy().catch(() => null)])
+    Promise.all([listSpaces({ includeDeleted: true }), getSpacePolicy().catch(() => null)])
       .then(([rows, policy]) => {
-        if (!dead)
+        if (!dead) {
           applySpaceList(
             rows.filter((s) => !s.deleted_at),
             policy?.can_create,
+            rows.filter((s) => Boolean(s.deleted_at)),
           );
+        }
       })
       .catch(() => {
         // WS will deliver when connected.
@@ -657,40 +657,6 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
       dead = true;
     };
   }, [ready]);
-
-  // Seed trashed spaces once via HTTP when "Show deleted" is enabled; live
-  // updates arrive directly via WebSocket space_event frames below.
-  useEffect(() => {
-    if (!showDeleted) {
-      setDeletedSpaces([]);
-      setLoadingDeleted(false);
-      return;
-    }
-    let dead = false;
-    setLoadingDeleted(true);
-    listSpaces({ includeDeleted: true })
-      .then((rows) => {
-        if (dead) return;
-        setDeletedSpaces(rows.filter((s) => Boolean(s.deleted_at)));
-      })
-      .catch(() => {
-        if (!dead) setDeletedSpaces([]);
-      })
-      .finally(() => {
-        if (!dead) setLoadingDeleted(false);
-      });
-    return () => {
-      dead = true;
-    };
-  }, [showDeleted]);
-
-  // Apply authoritative space_event frames directly to deletedSpaces without HTTP refetches.
-  useEffect(() => {
-    if (!showDeleted) return;
-    return subscribeSpaceEvents((event) => {
-      setDeletedSpaces((prev) => mergeSpaceEventDeletedSpaces(prev, event));
-    });
-  }, [showDeleted]);
 
   // Keep input aligned with URL changes (e.g. browser back/forward) without
   // clobbering trailing spaces while the user is actively typing.
@@ -835,11 +801,12 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
 
   const refreshSpaceList = async () => {
     try {
-      const rows = await listSpaces(showDeleted ? { includeDeleted: true } : undefined);
-      applySpaceList(rows.filter((s) => !s.deleted_at));
-      if (showDeleted) {
-        setDeletedSpaces(rows.filter((s) => Boolean(s.deleted_at)));
-      }
+      const rows = await listSpaces({ includeDeleted: true });
+      applySpaceList(
+        rows.filter((s) => !s.deleted_at),
+        undefined,
+        rows.filter((s) => Boolean(s.deleted_at)),
+      );
     } catch {
       // Socket updates will keep list in sync.
     }
@@ -1258,11 +1225,11 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                       <span>Deleted spaces</span>
                     </h2>
                     <span className="text-sm text-muted-foreground">
-                      {loadingDeleted ? "Loading…" : count(filteredDeletedSpaces.length, "space", "spaces")}
+                      {!ready ? "Loading…" : count(filteredDeletedSpaces.length, "space", "spaces")}
                     </span>
                   </div>
 
-                  {loadingDeleted && filteredDeletedSpaces.length === 0 ? (
+                  {!ready && filteredDeletedSpaces.length === 0 ? (
                     <SkeletonRows rows={2} />
                   ) : filteredDeletedSpaces.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-border/80 bg-muted/15 px-4 py-6 text-center text-sm text-muted-foreground">

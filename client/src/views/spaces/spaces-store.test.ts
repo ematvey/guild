@@ -143,32 +143,46 @@ describe("spaces-store", () => {
     });
   });
 
-  it("starts unready with canCreate false and updates when applySpaceList is called", () => {
+  it("starts unready with canCreate false and reconciles active and deleted spaces on applySpaceList", () => {
     const { result } = renderHook(() => useSpaces());
-    expect(result.current).toEqual({ spaces: [], ready: false, canCreate: false });
+    expect(result.current).toEqual({ spaces: [], deletedSpaces: [], ready: false, canCreate: false });
 
     const spaceA = makeSpace({ id: "space-a", name: "Alpha" });
     const spaceB = makeSpace({ id: "space-b", name: "Beta" });
+    const spaceTrash = makeSpace({
+      id: "space-trash",
+      name: "Old",
+      deleted_at: "2026-01-03T09:00:00Z",
+      deleted_by: "user-1",
+      deleted_by_name: "Alice",
+    });
 
     act(() => {
-      applySpaceList([spaceA, spaceB], true);
+      applySpaceList([spaceA, spaceB], true, [spaceTrash]);
     });
 
     expect(result.current.ready).toBe(true);
     expect(result.current.canCreate).toBe(true);
-    expect(result.current.spaces).toEqual([spaceA, spaceB]);
+    expect(result.current.spaces).toEqual([
+      { ...spaceA, deleted_at: null, deleted_by: null, deleted_by_name: "" },
+      { ...spaceB, deleted_at: null, deleted_by: null, deleted_by_name: "" },
+    ]);
+    expect(result.current.deletedSpaces).toEqual([spaceTrash]);
 
-    // Omitting canCreate preserves previous permission.
+    // Omitting canCreate and deletedSpaces preserves prior values.
     act(() => {
       applySpaceList([spaceA]);
     });
     expect(result.current.canCreate).toBe(true);
+    expect(result.current.deletedSpaces).toEqual([spaceTrash]);
 
-    // Explicit false updates permission.
+    // Reconnect snapshot reconciles restored/purged deleted spaces cleanly.
     act(() => {
-      applySpaceList([spaceA], false);
+      applySpaceList([spaceA, { ...spaceTrash, deleted_at: null, deleted_by: null, deleted_by_name: "" }], false, []);
     });
     expect(result.current.canCreate).toBe(false);
+    expect(result.current.deletedSpaces).toEqual([]);
+    expect(result.current.spaces.map((s) => s.id)).toEqual(["space-a", "space-trash"]);
 
     // HTTP fallback setter updates permission independently.
     act(() => {
@@ -291,7 +305,7 @@ describe("spaces-store", () => {
       resetSessionState();
     });
 
-    expect(listHook.current).toEqual({ spaces: [], ready: false, canCreate: false });
+    expect(listHook.current).toEqual({ spaces: [], deletedSpaces: [], ready: false, canCreate: false });
     expect(verHook.current).toBe(0);
   });
 

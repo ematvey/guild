@@ -44,6 +44,7 @@ type SnapshotProviders struct {
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Spaces               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	DeletedSpaces        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
 	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
 	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (SpaceEventSnapshotPayload, error)
@@ -1738,6 +1739,14 @@ func (f *FeedForwarder) buildSpaceListFrame(ctx context.Context, orgID, userID s
 		raw = json.RawMessage("[]")
 	}
 	frame := ServerFrame{Type: "space_list", Spaces: raw}
+	if f.providers.DeletedSpaces != nil {
+		if deletedRaw, err := f.providers.DeletedSpaces(ctx, orgID, userID); err == nil {
+			if len(deletedRaw) == 0 {
+				deletedRaw = json.RawMessage("[]")
+			}
+			frame.DeletedSpaces = deletedRaw
+		}
+	}
 	if f.providers.CanCreateSpace != nil {
 		if canCreate, err := f.providers.CanCreateSpace(ctx, orgID, userID); err == nil {
 			frame.CanCreate = BoolPtr(canCreate)

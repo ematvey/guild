@@ -258,6 +258,11 @@ func (s *Service) ListVisibleJSON(ctx context.Context, orgID, userID string, isA
 	return s.store.ListVisibleJSON(ctx, orgID, userID, isAdmin)
 }
 
+// ListDeletedVisibleJSON returns a JSON array of soft-deleted standalone Spaces visible to userID.
+func (s *Service) ListDeletedVisibleJSON(ctx context.Context, orgID, userID string, isAdmin bool) (json.RawMessage, error) {
+	return s.store.ListDeletedVisibleJSON(ctx, orgID, userID, isAdmin)
+}
+
 // ListAllOrg returns all standalone Spaces in the organization (admin only).
 // Soft-deleted Spaces are excluded unless includeDeleted is true.
 func (s *Service) ListAllOrg(ctx context.Context, viewer Viewer, includeDeleted ...bool) ([]SpaceSummary, error) {

@@ -1357,6 +1357,18 @@ func buildSnapshotProviders(
 			}
 			return spacesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
 		},
+		DeletedSpaces: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if spacesSvc == nil {
+				return json.RawMessage("[]"), nil
+			}
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			return spacesSvc.ListDeletedVisibleJSON(ctx, orgID, userID, isAdmin)
+		},
 		CanCreateSpace: func(ctx context.Context, orgID, userID string) (bool, error) {
 			if spacesSvc == nil {
 				return false, nil
