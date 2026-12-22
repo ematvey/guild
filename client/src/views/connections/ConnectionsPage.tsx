@@ -735,7 +735,11 @@ function CustomIntegrationRow({
                   disabled={startingSignIn}
                   onClick={() => void triggerSignIn()}
                 >
-                  {startingSignIn ? <SpinnerGap className="size-3 animate-spin" /> : <ArrowSquareOut className="size-3" />}
+                  {startingSignIn ? (
+                    <SpinnerGap className="size-3 animate-spin" />
+                  ) : (
+                    <ArrowSquareOut className="size-3" />
+                  )}
                   {server.oauth ? "Reconnect" : "Sign in"}
                 </Button>
               )}

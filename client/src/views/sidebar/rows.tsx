@@ -116,7 +116,11 @@ function RowActions({
         )}
         {onArchive && (
           <DropdownMenuItem onSelect={() => onArchive()}>
-            {archiveLabel === "Unarchive" ? <ArrowCounterClockwise className="size-4" /> : <Archive className="size-4" />}
+            {archiveLabel === "Unarchive" ? (
+              <ArrowCounterClockwise className="size-4" />
+            ) : (
+              <Archive className="size-4" />
+            )}
             {archiveLabel ?? "Archive"}
           </DropdownMenuItem>
         )}

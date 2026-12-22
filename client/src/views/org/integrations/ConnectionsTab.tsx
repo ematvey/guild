@@ -53,11 +53,7 @@ export function CapabilityBadge({ label, compact = false }: { label: string; com
         : lower.includes("personal") || lower.includes("token")
           ? "text-sky-700 dark:text-sky-400"
           : "text-muted-foreground";
-  return (
-    <span className={`shrink-0 text-sm font-medium ${compact ? "leading-none" : ""} ${tone}`}>
-      {label}
-    </span>
-  );
+  return <span className={`shrink-0 text-sm font-medium ${compact ? "leading-none" : ""} ${tone}`}>{label}</span>;
 }
 
 const MEMBER_AUTH_METHOD_OPTIONS: readonly {

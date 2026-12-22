@@ -6,14 +6,7 @@
 // org installs arrive in the pushed skill catalog.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Prohibit,
-  ArrowCircleUp,
-  CheckCircle,
-  ArrowsClockwise,
-  Trash,
-  UploadSimple,
-} from "@phosphor-icons/react";
+import { Prohibit, ArrowCircleUp, CheckCircle, ArrowsClockwise, Trash, UploadSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { rpcCall } from "../../lib/machine-rpc";
 import { resolveProjectDir } from "../settings/resolve-project-dir";

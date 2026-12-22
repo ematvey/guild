@@ -175,10 +175,7 @@ export const ChatsPanel = memo(function ChatsPanel({
     ...grouping.visible,
     ...Object.entries(grouping.chatsByProject).flatMap(([id, chats]) => (activeProjectIds.has(id) ? chats : [])),
   ].sort(byRecentActivity);
-  const renderChat = (
-    chat: ChatSummary,
-    { restricted = false, showChatIcon = false, showActivity = false } = {},
-  ) => {
+  const renderChat = (chat: ChatSummary, { restricted = false, showChatIcon = false, showActivity = false } = {}) => {
     const sharedInbox = chat.shared_agent_inbox === true;
     return (
       <ChatListItem

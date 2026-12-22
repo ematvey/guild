@@ -436,7 +436,9 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                                 <XCircle className="size-3.5" /> Blocked
                               </span>
                             )}
-                            {c.admin_override && <span className="text-sm text-muted-foreground">· Admin override</span>}
+                            {c.admin_override && (
+                              <span className="text-sm text-muted-foreground">· Admin override</span>
+                            )}
                           </div>
                         </td>
                         <td className="px-3 py-2.5 font-mono text-[11px] text-muted-foreground">{c.reason || "—"}</td>

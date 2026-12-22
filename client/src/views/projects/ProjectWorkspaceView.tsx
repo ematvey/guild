@@ -4,16 +4,7 @@
 // Keeps one rock-steady h-11 full-width chrome header (project identity,
 // Chats | Workspace tabs, + New chat) so switching tabs never shifts layout.
 import { useCallback, useMemo, useEffect, useState } from "react";
-import {
-  CaretLeft,
-  Cloud,
-  Folder,
-  Stack,
-  Chat,
-  Plus,
-  MagnifyingGlass,
-  X,
-} from "@phosphor-icons/react";
+import { CaretLeft, Cloud, Folder, Stack, Chat, Plus, MagnifyingGlass, X } from "@phosphor-icons/react";
 import {
   AlertDialog,
   AlertDialogAction,

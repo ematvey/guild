@@ -4,10 +4,7 @@
 import { HandPalm, ShieldCheck, Warning, type Icon } from "@phosphor-icons/react";
 import type { ApprovalPolicy, ChatApprovalMode } from "../../lib/api/approvals";
 
-export const APPROVAL_MODES: Record<
-  ChatApprovalMode,
-  { label: string; hint: string; icon: Icon; iconCls?: string }
-> = {
+export const APPROVAL_MODES: Record<ChatApprovalMode, { label: string; hint: string; icon: Icon; iconCls?: string }> = {
   ask: {
     label: "Ask for approval",
     hint: "Ask before any potentially unsafe actions.",

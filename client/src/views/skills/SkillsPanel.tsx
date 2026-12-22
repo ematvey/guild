@@ -441,10 +441,7 @@ export function SkillsPanel({
                               </span>
                             )}
                             {row.installed && (
-                              <span
-                                className="text-sm text-muted-foreground"
-                                title="You have this installed"
-                              >
+                              <span className="text-sm text-muted-foreground" title="You have this installed">
                                 · ✓ {row.pin ?? "latest"}
                               </span>
                             )}

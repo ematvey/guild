@@ -86,9 +86,7 @@ function ToolCount({ serverId }: { serverId: string }) {
 function StatusBadge({ enabled }: { enabled: boolean }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-      <span
-        className={`inline-block size-1.5 rounded-full ${enabled ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-      />
+      <span className={`inline-block size-1.5 rounded-full ${enabled ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
       {enabled ? "enabled" : "disabled"}
     </span>
   );

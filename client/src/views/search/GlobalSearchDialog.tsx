@@ -941,7 +941,9 @@ export function GlobalSearchPalette({
           onKeyDown={handleInputKeyDown}
           className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none focus:outline-none focus-visible:outline-none"
         />
-        {searching && <SpinnerGap aria-label="Searching" className="size-4 shrink-0 animate-spin text-muted-foreground" />}
+        {searching && (
+          <SpinnerGap aria-label="Searching" className="size-4 shrink-0 animate-spin text-muted-foreground" />
+        )}
         {query !== "" ? (
           <button
             type="button"

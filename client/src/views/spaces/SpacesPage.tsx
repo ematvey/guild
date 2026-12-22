@@ -1313,9 +1313,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                                     {space.name}
                                   </FadeText>
                                 </div>
-                                <span className="shrink-0 text-sm font-medium text-destructive">
-                                  In trash
-                                </span>
+                                <span className="shrink-0 text-sm font-medium text-destructive">In trash</span>
                               </div>
 
                               {space.description ? (
@@ -2475,7 +2473,11 @@ export function SpaceWorkspace({
                 onClick={() => void handleRestoreSpace()}
                 className="h-7 gap-1.5 px-2.5 text-sm"
               >
-                {restoringSpace ? <SpinnerGap className="size-3.5 animate-spin" /> : <ArrowCounterClockwise className="size-3.5" />}
+                {restoringSpace ? (
+                  <SpinnerGap className="size-3.5 animate-spin" />
+                ) : (
+                  <ArrowCounterClockwise className="size-3.5" />
+                )}
                 Restore space
               </Button>
             )}

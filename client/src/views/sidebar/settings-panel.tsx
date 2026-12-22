@@ -1,13 +1,4 @@
-import {
-  Pulse,
-  ArrowLeft,
-  Robot,
-  Cpu,
-  Stack,
-  SquaresFour,
-  Package,
-  Plug,
-} from "@phosphor-icons/react";
+import { Pulse, ArrowLeft, Robot, Cpu, Stack, SquaresFour, Package, Plug } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import { APPS_HOME } from "../apps/apps-route";

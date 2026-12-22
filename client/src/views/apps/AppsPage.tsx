@@ -115,7 +115,9 @@ function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
               {t.status === "ready" ? (
                 <span className="text-sm font-medium text-emerald-700 dark:text-emerald-400">Ready</span>
               ) : t.status === "requires_user_connection" ? (
-                <span className="text-sm font-medium text-amber-800 dark:text-amber-300">Needs personal connection</span>
+                <span className="text-sm font-medium text-amber-800 dark:text-amber-300">
+                  Needs personal connection
+                </span>
               ) : (
                 <span className="text-sm font-medium text-destructive">Blocked</span>
               )}

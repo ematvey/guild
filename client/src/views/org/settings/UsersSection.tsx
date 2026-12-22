@@ -139,9 +139,7 @@ function SpendSparkline({ points }: { points: { bucket: string; cost: number }[]
 
 function RoleBadge({ role }: { role: string }) {
   return (
-    <span className={`text-sm ${role === "admin" ? "font-medium text-primary" : "text-muted-foreground"}`}>
-      {role}
-    </span>
+    <span className={`text-sm ${role === "admin" ? "font-medium text-primary" : "text-muted-foreground"}`}>{role}</span>
   );
 }
 
@@ -210,10 +208,7 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           const visible = teams.slice(0, MAX_INLINE_TEAMS);
           const overflow = teams.slice(MAX_INLINE_TEAMS);
           return (
-            <span
-              title={overflow.length > 0 ? teams.join(", ") : undefined}
-              className="text-sm text-muted-foreground"
-            >
+            <span title={overflow.length > 0 ? teams.join(", ") : undefined} className="text-sm text-muted-foreground">
               {visible.join(", ")}
               {overflow.length > 0 ? ` +${overflow.length}` : ""}
             </span>

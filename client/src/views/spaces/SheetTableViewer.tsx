@@ -2,14 +2,7 @@
 // spreadsheets parsed from extracted Markdown (`<!-- sheet: Name -->` or `## SheetName`).
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  DownloadSimple,
-  FileCode,
-  FileXls,
-  SpinnerGap,
-  Table,
-  UploadSimple,
-} from "@phosphor-icons/react";
+import { DownloadSimple, FileCode, FileXls, SpinnerGap, Table, UploadSimple } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { SkeletonRows, SkeletonText } from "@guild/ui/components/skeleton";

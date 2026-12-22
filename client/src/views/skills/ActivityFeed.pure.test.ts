@@ -4,14 +4,7 @@
 // `npm test` (vitest).
 
 import { describe, expect, it } from "vitest";
-import {
-  DownloadSimple,
-  EyeSlash,
-  GitFork,
-  PushPin,
-  ArrowsClockwise,
-  UploadSimple,
-} from "@phosphor-icons/react";
+import { DownloadSimple, EyeSlash, GitFork, PushPin, ArrowsClockwise, UploadSimple } from "@phosphor-icons/react";
 import {
   activityEmptyState,
   activityIcon,
@@ -88,7 +81,12 @@ describe("activityText", () => {
   it("renders actor-bearing publish/update rows in the row view-model too", () => {
     const rows = activityRows([publishedByActor], "all");
     expect(rows).toEqual([
-      { event: publishedByActor, icon: UploadSimple, text: "maya published `sql-explorer` v3", time: "2026-10-13 10:00" },
+      {
+        event: publishedByActor,
+        icon: UploadSimple,
+        text: "maya published `sql-explorer` v3",
+        time: "2026-10-13 10:00",
+      },
     ]);
   });
 

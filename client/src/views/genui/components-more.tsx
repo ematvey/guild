@@ -3,15 +3,7 @@
 // extra charts, follow-up chips and the richer form inputs.
 
 import { useContext, useMemo } from "react";
-import {
-  Check,
-  CaretRight,
-  Circle,
-  RadioButton,
-  Plus,
-  Trash,
-  X,
-} from "@phosphor-icons/react";
+import { Check, CaretRight, Circle, RadioButton, Plus, Trash, X } from "@phosphor-icons/react";
 import { useIsStreaming, useStateField, useTriggerAction, type ComponentRenderer } from "@openuidev/react-lang";
 import {
   PolarAngleAxis,

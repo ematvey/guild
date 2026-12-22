@@ -705,9 +705,7 @@ function ServerTools({
             </span>
           )}
           <span
-            className={
-              bindings.length ? "font-medium text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"
-            }
+            className={bindings.length ? "font-medium text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}
           >
             {bindings.length
               ? available.length

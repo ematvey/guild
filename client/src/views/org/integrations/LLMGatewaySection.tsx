@@ -1,14 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-  Copy,
-  Cpu,
-  Key as KeyIcon,
-  PencilSimple,
-  Plus,
-  ShieldCheck,
-  Trash,
-  X,
-} from "@phosphor-icons/react";
+import { Copy, Cpu, Key as KeyIcon, PencilSimple, Plus, ShieldCheck, Trash, X } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -395,11 +386,11 @@ export function LLMGatewaySection() {
                 }`}
               >
                 <div className="space-y-0.5">
-          <div className="flex items-center gap-2 text-sm">
-            <span className="font-mono font-medium text-foreground">{p.provider}</span>
-            <span className="text-muted-foreground">· {p.protocol}</span>
-            <span className="text-muted-foreground">· {p.has_key ? "Key stored" : "No key"}</span>
-          </div>
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="font-mono font-medium text-foreground">{p.provider}</span>
+                    <span className="text-muted-foreground">· {p.protocol}</span>
+                    <span className="text-muted-foreground">· {p.has_key ? "Key stored" : "No key"}</span>
+                  </div>
                   <div className="font-mono text-muted-foreground">{p.base_url}</div>
                 </div>
                 <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
