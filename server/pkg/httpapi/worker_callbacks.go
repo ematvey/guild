@@ -376,8 +376,12 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				WriteJSON(w, http.StatusOK, rpcResp)
 				return
 			}
-			w.WriteHeader(rec.status)
-			_, _ = w.Write(rec.body.Bytes())
+			var rawResp any
+			if json.Unmarshal(rec.body.Bytes(), &rawResp) == nil {
+				WriteJSON(w, rec.status, rawResp)
+				return
+			}
+			WriteError(w, rec.status, "mcp_error", "personal MCP request failed")
 			return
 		}
 		personalMCP.ServeMemberHTTP(w, r, mcpActor)

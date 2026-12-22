@@ -1731,12 +1731,12 @@ func (s *Store) GetDocumentDraft(ctx context.Context, orgID, spaceID, docID, use
 	}
 	var d DocumentDraft
 	err := s.pool.QueryRow(ctx,
-		`SELECT document_id::text, user_id::text, title, content, base_version_num,
+		`SELECT document_id::text, user_id::text, title, content, base_version_num, base_updated_at,
 		        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
 		 FROM space_document_drafts
 		 WHERE org_id = $1::uuid AND space_id = $2::uuid AND document_id = $3::uuid AND user_id = $4::uuid`,
 		orgID, spaceID, docID, userID,
-	).Scan(&d.DocumentID, &d.UserID, &d.Title, &d.Content, &d.BaseVersionNum, &d.UpdatedAt)
+	).Scan(&d.DocumentID, &d.UserID, &d.Title, &d.Content, &d.BaseVersionNum, &d.BaseUpdatedAt, &d.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1751,26 +1751,29 @@ func (s *Store) UpsertDocumentDraft(
 	ctx context.Context,
 	orgID, spaceID, docID, userID, title, content string,
 	baseVersionNum int,
+	baseUpdatedAt string,
 ) (*DocumentDraft, error) {
 	if baseVersionNum < 1 {
 		baseVersionNum = 1
 	}
+	baseUpdatedAt = strings.TrimSpace(baseUpdatedAt)
 	var d DocumentDraft
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO space_document_drafts (
-			org_id, space_id, document_id, user_id, title, content, base_version_num, updated_at
+			org_id, space_id, document_id, user_id, title, content, base_version_num, base_updated_at, updated_at
 		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, now()
+			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, now()
 		)
 		ON CONFLICT (document_id, user_id) DO UPDATE SET
 			title = EXCLUDED.title,
 			content = EXCLUDED.content,
 			base_version_num = EXCLUDED.base_version_num,
+			base_updated_at = CASE WHEN EXCLUDED.base_updated_at <> '' THEN EXCLUDED.base_updated_at ELSE space_document_drafts.base_updated_at END,
 			updated_at = now()
-		RETURNING document_id::text, user_id::text, title, content, base_version_num,
+		RETURNING document_id::text, user_id::text, title, content, base_version_num, base_updated_at,
 		          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`,
-		orgID, spaceID, docID, userID, title, content, baseVersionNum,
-	).Scan(&d.DocumentID, &d.UserID, &d.Title, &d.Content, &d.BaseVersionNum, &d.UpdatedAt)
+		orgID, spaceID, docID, userID, title, content, baseVersionNum, baseUpdatedAt,
+	).Scan(&d.DocumentID, &d.UserID, &d.Title, &d.Content, &d.BaseVersionNum, &d.BaseUpdatedAt, &d.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1977,7 +1980,7 @@ func (s *Store) SetDocumentStatus(
 		if pageCount != nil {
 			if _, err := tx.Exec(ctx,
 				`UPDATE space_documents
-				 SET status = $4, status_message = $5, page_count = $6, updated_at = now()
+				 SET status = $4, status_message = $5, page_count = $6
 				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
 				orgID, spaceID, docID, string(status), statusMessage, *pageCount,
 			); err != nil {
@@ -1986,7 +1989,7 @@ func (s *Store) SetDocumentStatus(
 		} else {
 			if _, err := tx.Exec(ctx,
 				`UPDATE space_documents
-				 SET status = $4, status_message = $5, updated_at = now()
+				 SET status = $4, status_message = $5
 				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
 				orgID, spaceID, docID, string(status), statusMessage,
 			); err != nil {
@@ -2125,8 +2128,7 @@ func (s *Store) ReplaceDocumentChunks(
 			     chunk_count = $4,
 			     page_count = $5,
 			     embedding_model = $6,
-			     embedding_dims = $7,
-			     updated_at = now()
+			     embedding_dims = $7
 			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
 			orgID, spaceID, docID, len(chunks), pageCount, embeddingModel, embeddingDims,
 		); err != nil {

@@ -1494,7 +1494,8 @@ func recoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				logger.Error("http handler panic", "panic", rec, "path", r.URL.Path, "stack", string(debug.Stack()))
+				safePath := strings.NewReplacer("\r", "", "\n", "").Replace(r.URL.Path)
+				logger.Error("http handler panic", "panic", rec, "path", safePath, "stack", string(debug.Stack()))
 				WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
 			}
 		}()

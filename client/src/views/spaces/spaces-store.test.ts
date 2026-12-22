@@ -602,6 +602,32 @@ describe("spaces-store", () => {
       isStale: false,
       conflictMessage: null,
     });
+
+    // Coalesced publication: same version_num (v2), but document.updated_at advanced past draft.base_updated_at.
+    const coalescedDoc = makeDocument({
+      id: "doc-1",
+      current_version_num: 2,
+      updated_at: "2026-01-02T16:05:00Z",
+    });
+    const coalescedStale = resolveHydratedDraftBaseline(
+      makeDocumentDetail({
+        document: coalescedDoc,
+        versions: [v2, v1],
+        draft: {
+          document_id: "doc-1",
+          user_id: "user-bob",
+          title: "Architecture",
+          content: "# Bob edits on earlier coalesced v2",
+          base_version_num: 2,
+          base_updated_at: v2UpdatedAt,
+          updated_at: "2026-01-02T16:01:00Z",
+        },
+      }),
+    );
+    expect(coalescedStale.isStale).toBe(true);
+    expect(coalescedStale.expectedVersionNum).toBe(2);
+    expect(coalescedStale.expectedUpdatedAt).toBe(v2UpdatedAt);
+    expect(coalescedStale.conflictMessage).toContain("v2");
   });
 
   it("applies space_updated permissions live to an open DocumentDetail", () => {

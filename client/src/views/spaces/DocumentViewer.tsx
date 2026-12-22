@@ -428,6 +428,7 @@ export function DocumentViewer({
     title: string;
     markdown: string;
     baseVersionNum: number;
+    baseUpdatedAt?: string;
     dirty: boolean;
   }>({
     spaceId,
@@ -435,6 +436,7 @@ export function DocumentViewer({
     title: "",
     markdown: "",
     baseVersionNum: 0,
+    baseUpdatedAt: undefined,
     dirty: false,
   });
   const [discardingDraft, setDiscardingDraft] = useState(false);
@@ -469,25 +471,41 @@ export function DocumentViewer({
     }
   }, []);
 
-  const flushPendingDraft = useCallback(() => {
-    const pending = pendingDraftRef.current;
-    if (!pending.dirty || !pending.spaceId || !pending.documentId) return;
-    clearAutosaveTimer();
-    const snapshot = { ...pending };
-    pendingDraftRef.current = { ...pending, dirty: false };
-    void saveSpaceDocumentDraft(
-      snapshot.spaceId,
-      snapshot.documentId,
-      {
-        title: snapshot.title,
-        content: snapshot.markdown,
-        base_version_num: snapshot.baseVersionNum,
-      },
-      { keepalive: true },
-    ).catch(() => {
-      // Best-effort draft flush on navigation or unmount.
-    });
-  }, [clearAutosaveTimer]);
+  const flushPendingDraft = useCallback(
+    (opts?: { immediate?: boolean }) => {
+      const pending = pendingDraftRef.current;
+      if (!pending.dirty || !pending.spaceId || !pending.documentId) return;
+      clearAutosaveTimer();
+      const snapshot = { ...pending };
+      pendingDraftRef.current = { ...pending, dirty: false };
+      const sendFlush = () =>
+        saveSpaceDocumentDraft(
+          snapshot.spaceId,
+          snapshot.documentId,
+          {
+            title: snapshot.title,
+            content: snapshot.markdown,
+            base_version_num: snapshot.baseVersionNum,
+            ...(snapshot.baseUpdatedAt ? { base_updated_at: snapshot.baseUpdatedAt } : {}),
+          },
+          { keepalive: true },
+        ).then(
+          () => undefined,
+          () => undefined,
+        );
+      draftOpSeqRef.current += 1;
+      const prevInFlight = opts?.immediate ? null : draftSavePromiseRef.current;
+      const flushPromise: Promise<void> = (
+        prevInFlight ? prevInFlight.then(sendFlush, sendFlush) : sendFlush()
+      ).finally(() => {
+        if (draftSavePromiseRef.current === flushPromise) {
+          draftSavePromiseRef.current = null;
+        }
+      });
+      draftSavePromiseRef.current = flushPromise;
+    },
+    [clearAutosaveTimer],
+  );
 
   const hydrateEditorBuffer = useCallback(
     (d: Pick<DocumentDetail, "document" | "versions" | "markdown_content" | "draft">, forceBump = false) => {
@@ -515,6 +533,7 @@ export function DocumentViewer({
         title: activeTitle,
         markdown: activeContent,
         baseVersionNum: baseline.expectedVersionNum,
+        baseUpdatedAt: baseline.expectedUpdatedAt,
         dirty: false,
       };
       const nextSaveState: SaveState = baseline.isStale ? "conflict" : d.draft ? "draft_saved" : "idle";
@@ -615,7 +634,7 @@ export function DocumentViewer({
 
   // Best-effort flush on tab close/backgrounding so recent edits inside the debounce window aren't lost.
   useEffect(() => {
-    const onPageHide = () => flushPendingDraft();
+    const onPageHide = () => flushPendingDraft({ immediate: true });
     window.addEventListener("pagehide", onPageHide);
     return () => window.removeEventListener("pagehide", onPageHide);
   }, [flushPendingDraft]);
@@ -958,8 +977,8 @@ export function DocumentViewer({
   const saveDraftNow = useCallback(
     async (opts?: { content?: string; title?: string; showToast?: boolean }) => {
       if (!doc || !isEditMode) return;
-      const nextContent = opts?.content ?? contentDraftRef.current;
-      const nextTitle = opts?.title ?? titleDraftRef.current;
+      let nextContent = opts?.content ?? contentDraftRef.current;
+      let nextTitle = opts?.title ?? titleDraftRef.current;
 
       // If buffer matches both the published document and has no server draft, stay clean.
       const differsFromPublished =
@@ -971,6 +990,7 @@ export function DocumentViewer({
       }
 
       const effectiveBaseVersionNum = draftBaseVersionNumRef.current ?? doc.current_version_num;
+      const effectiveBaseUpdatedAt = lastKnownUpdatedAtRef.current ?? doc.updated_at;
       const isStaleDraft =
         saveStateRef.current === "conflict" ||
         (effectiveBaseVersionNum > 0 && effectiveBaseVersionNum < doc.current_version_num);
@@ -991,13 +1011,17 @@ export function DocumentViewer({
       const sessionSeq = docSessionSeqRef.current;
       const opSeq = draftOpSeqRef.current;
       clearAutosaveTimer();
+      const prevInFlight = draftSavePromiseRef.current;
+      // Keep dirty=true while waiting on an in-flight draft save so navigation/unmount
+      // cleanup can still flush these queued edits if the editor session ends first.
       pendingDraftRef.current = {
         spaceId,
         documentId: doc.id,
         title: nextTitle,
         markdown: kind === "markdown" ? nextContent : "",
         baseVersionNum: effectiveBaseVersionNum,
-        dirty: false,
+        baseUpdatedAt: effectiveBaseUpdatedAt,
+        dirty: Boolean(prevInFlight),
       };
       draftInFlightRef.current = true;
       if (!isStaleDraft && saveStateRef.current !== "publishing") {
@@ -1005,23 +1029,35 @@ export function DocumentViewer({
         setSaveState("saving_draft");
       }
 
-      const prevInFlight = draftSavePromiseRef.current;
-      const saveRequest = saveSpaceDocumentDraft(spaceId, doc.id, {
-        title: nextTitle,
-        content: kind === "markdown" ? nextContent : "",
-        base_version_num: effectiveBaseVersionNum,
+      let resolveTracked!: () => void;
+      const trackedPromise = new Promise<void>((resolve) => {
+        resolveTracked = resolve;
       });
-      const currentSettled: Promise<void> = saveRequest.then(
-        () => undefined,
-        () => undefined,
-      );
-      const trackedPromise: Promise<void> = prevInFlight
-        ? Promise.all([prevInFlight, currentSettled]).then(() => undefined)
-        : currentSettled;
       draftSavePromiseRef.current = trackedPromise;
 
       try {
-        const savedDraft = await saveRequest;
+        if (prevInFlight) {
+          await prevInFlight;
+          if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) return;
+          nextTitle = titleDraftRef.current;
+          nextContent = contentDraftRef.current;
+          pendingDraftRef.current = {
+            spaceId,
+            documentId: doc.id,
+            title: nextTitle,
+            markdown: kind === "markdown" ? nextContent : "",
+            baseVersionNum: effectiveBaseVersionNum,
+            baseUpdatedAt: effectiveBaseUpdatedAt,
+            dirty: false,
+          };
+        }
+
+        const savedDraft = await saveSpaceDocumentDraft(spaceId, doc.id, {
+          title: nextTitle,
+          content: kind === "markdown" ? nextContent : "",
+          base_version_num: effectiveBaseVersionNum,
+          ...(effectiveBaseUpdatedAt ? { base_updated_at: effectiveBaseUpdatedAt } : {}),
+        });
         if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) return;
 
         lastSavedDraftTitleRef.current = nextTitle;
@@ -1060,6 +1096,7 @@ export function DocumentViewer({
           });
         }
       } finally {
+        resolveTracked();
         if (draftSavePromiseRef.current === trackedPromise) {
           draftSavePromiseRef.current = null;
           draftInFlightRef.current = false;
@@ -1092,11 +1129,13 @@ export function DocumentViewer({
       showToast?: boolean;
     }) => {
       if (!doc || !canEnterEditMode) return false;
+      const sessionSeq = docSessionSeqRef.current;
       clearAutosaveTimer();
-      pendingDraftRef.current.dirty = false;
 
       const nextContent = contentDraftRef.current;
       const nextTitle = titleDraftRef.current.trim() || doc.title;
+      const expectedBaseVersionNum = draftBaseVersionNumRef.current ?? doc.current_version_num;
+      const expectedBaseUpdatedAt = lastKnownUpdatedAtRef.current ?? doc.updated_at;
       const coalesce = opts?.coalesce ?? true;
       const forceOverwrite = Boolean(opts?.forceOverwrite);
 
@@ -1104,6 +1143,7 @@ export function DocumentViewer({
       const titleChanged = nextTitle !== publishedTitleRef.current;
 
       if (coalesce && !contentChanged && !titleChanged) {
+        pendingDraftRef.current.dirty = false;
         draftOpSeqRef.current += 1;
         const inFlightPromise = draftSavePromiseRef.current;
         const hadInFlight = inFlightPromise !== null;
@@ -1112,8 +1152,11 @@ export function DocumentViewer({
         }
         if (detail?.draft || hasUnpublishedDraftRef.current || hadInFlight) {
           await discardSpaceDocumentDraft(spaceId, doc.id).catch(() => {});
-          setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+          if (sessionSeq === docSessionSeqRef.current) {
+            setDetail((prev) => (prev && prev.document.id === doc.id ? { ...prev, draft: null } : prev));
+          }
         }
+        if (sessionSeq !== docSessionSeqRef.current) return true;
         draftBaseVersionNumRef.current = doc.current_version_num;
         lastKnownUpdatedAtRef.current = doc.updated_at;
         hasUnpublishedDraftRef.current = false;
@@ -1146,9 +1189,8 @@ export function DocumentViewer({
             title: titleChanged ? nextTitle : undefined,
             note: opts?.note,
             coalesce,
-            expected_updated_at: forceOverwrite ? undefined : lastKnownUpdatedAtRef.current,
-            expected_version_num:
-              forceOverwrite || !draftBaseVersionNumRef.current ? undefined : draftBaseVersionNumRef.current,
+            expected_updated_at: forceOverwrite ? undefined : expectedBaseUpdatedAt,
+            expected_version_num: forceOverwrite || !expectedBaseVersionNum ? undefined : expectedBaseVersionNum,
           });
         } else if (titleChanged) {
           if (staleBaseline) {
@@ -1157,6 +1199,11 @@ export function DocumentViewer({
           updatedDoc = await updateSpaceDocument(spaceId, doc.id, { title: nextTitle });
         }
 
+        if (sessionSeq !== docSessionSeqRef.current) {
+          onUpdated?.();
+          return true;
+        }
+        pendingDraftRef.current.dirty = false;
         draftOpSeqRef.current += 1;
         staleOmittedMarkdownRef.current = null;
         publishedContentRef.current = kind === "markdown" ? nextContent : publishedContentRef.current;
@@ -1193,6 +1240,25 @@ export function DocumentViewer({
         }
         return true;
       } catch (err: unknown) {
+        if (sessionSeq !== docSessionSeqRef.current) {
+          if (!coalesce) throw err;
+          return false;
+        }
+        if (
+          titleDraftRef.current !== lastSavedDraftTitleRef.current ||
+          (kind === "markdown" && contentDraftRef.current !== lastSavedDraftContentRef.current)
+        ) {
+          pendingDraftRef.current = {
+            ...pendingDraftRef.current,
+            spaceId,
+            documentId: doc.id,
+            title: titleDraftRef.current,
+            markdown: kind === "markdown" ? contentDraftRef.current : "",
+            baseVersionNum: draftBaseVersionNumRef.current ?? doc.current_version_num,
+            baseUpdatedAt: lastKnownUpdatedAtRef.current ?? doc.updated_at,
+            dirty: true,
+          };
+        }
         if (err instanceof ApiError && err.status === 409) {
           saveStateRef.current = "conflict";
           setSaveState("conflict");
@@ -1284,6 +1350,7 @@ export function DocumentViewer({
         markdown: contentDraftRef.current,
         baseVersionNum:
           draftBaseVersionNumRef.current ?? doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        baseUpdatedAt: lastKnownUpdatedAtRef.current ?? doc?.updated_at ?? pendingDraftRef.current.baseUpdatedAt,
         dirty: true,
       };
       scheduleDraftAutosave();
@@ -1301,6 +1368,7 @@ export function DocumentViewer({
         markdown: nextMarkdown,
         baseVersionNum:
           draftBaseVersionNumRef.current ?? doc?.current_version_num ?? pendingDraftRef.current.baseVersionNum,
+        baseUpdatedAt: lastKnownUpdatedAtRef.current ?? doc?.updated_at ?? pendingDraftRef.current.baseUpdatedAt,
         dirty: true,
       };
       scheduleDraftAutosave();

@@ -1203,7 +1203,11 @@ func (s *Service) SaveDocumentDraft(ctx context.Context, viewer Viewer, spaceID,
 	if baseVer < 1 {
 		baseVer = existing.CurrentVersionNum
 	}
-	return s.store.UpsertDocumentDraft(ctx, viewer.OrgID, spaceID, docID, viewer.UserID, title, cleaned, baseVer)
+	baseUpdatedAt := strings.TrimSpace(in.BaseUpdatedAt)
+	if baseUpdatedAt == "" {
+		baseUpdatedAt = existing.UpdatedAt
+	}
+	return s.store.UpsertDocumentDraft(ctx, viewer.OrgID, spaceID, docID, viewer.UserID, title, cleaned, baseVer, baseUpdatedAt)
 }
 
 // DiscardDocumentDraft removes the viewer's unpublished draft for docID.

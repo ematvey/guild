@@ -75,18 +75,27 @@ export function resolveHydratedDraftBaseline(
 ): HydratedDraftBaseline {
   const { document, versions, draft } = detail;
   if (draft && draft.base_version_num > 0) {
+    const savedBaseUpdatedAt = draft.base_updated_at?.trim() || undefined;
     if (draft.base_version_num < document.current_version_num) {
       const baseVersion = versions.find((v) => v.version_num === draft.base_version_num);
       return {
         expectedVersionNum: draft.base_version_num,
-        expectedUpdatedAt: baseVersion?.created_at,
+        expectedUpdatedAt: savedBaseUpdatedAt ?? baseVersion?.created_at,
         isStale: true,
         conflictMessage: `Another collaborator published newer changes (v${document.current_version_num}) since this draft was based on v${draft.base_version_num}.`,
       };
     }
+    if (savedBaseUpdatedAt && document.updated_at && savedBaseUpdatedAt !== document.updated_at) {
+      return {
+        expectedVersionNum: draft.base_version_num,
+        expectedUpdatedAt: savedBaseUpdatedAt,
+        isStale: true,
+        conflictMessage: `Another collaborator published newer changes to v${document.current_version_num} since this draft was saved.`,
+      };
+    }
     return {
       expectedVersionNum: draft.base_version_num,
-      expectedUpdatedAt: document.updated_at,
+      expectedUpdatedAt: savedBaseUpdatedAt ?? document.updated_at,
       isStale: false,
       conflictMessage: null,
     };

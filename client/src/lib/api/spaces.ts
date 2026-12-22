@@ -129,6 +129,7 @@ export interface SpaceDocumentDraft {
   title: string;
   content: string;
   base_version_num: number;
+  base_updated_at?: string;
   updated_at: string;
 }
 
@@ -410,6 +411,7 @@ export function saveSpaceDocumentDraft(
     title: string;
     content: string;
     base_version_num?: number;
+    base_updated_at?: string;
   },
   init?: { keepalive?: boolean },
 ): Promise<SpaceDocumentDraft> {
