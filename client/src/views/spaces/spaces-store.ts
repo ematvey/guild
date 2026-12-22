@@ -2,7 +2,6 @@
 // notifications pushed over the member WebSocket. Automatically resets on
 // session sign-out via `createStore`.
 
-import type { SpaceSummary } from "@guild/wire/rest";
 import type {
   DocumentDetail,
   DocumentStatus,
@@ -10,6 +9,7 @@ import type {
   SpaceDocument,
   SpaceDocumentVersion,
   SpaceFolder,
+  SpaceSummary,
 } from "../../lib/api/spaces";
 import { createStore } from "../../lib/store";
 
@@ -354,7 +354,12 @@ export function applySpaceEvent(event: SpaceEventPayload): void {
   } else if (event.space) {
     const incomingSpace = event.space;
     const isProjectSpace = (incomingSpace as SpaceSummary & { kind?: string }).kind === "project";
+    const isTrashed = Boolean(incomingSpace.deleted_at);
     spacesStore.update((prev) => {
+      if (isTrashed) {
+        if (!prev.spaces.some((space) => space.id === incomingSpace.id)) return prev;
+        return { ...prev, spaces: prev.spaces.filter((space) => space.id !== incomingSpace.id) };
+      }
       const idx = prev.spaces.findIndex((space) => space.id === incomingSpace.id);
       if (idx >= 0) {
         const nextSpaces = [...prev.spaces];

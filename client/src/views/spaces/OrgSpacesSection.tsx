@@ -6,7 +6,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { AlertCircle, Bot, ExternalLink, Layers, Loader2, RefreshCw, Save, Share2, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  ExternalLink,
+  Layers,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Share2,
+  Trash2,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,6 +41,7 @@ import {
   deleteSpace,
   getOrgSpaceSettings,
   listOrgSpaces,
+  restoreSpace,
   triggerOrgSpaceReindex,
   updateOrgSpaceSettings,
   type OCRMode,
@@ -43,7 +56,7 @@ import { useAdminLLMConfig } from "../org/integrations/llm-config-store";
 import { Field } from "../settings/components/field";
 import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { SpaceShareDialog } from "./SpaceShareDialog";
-import { subscribeSpaceEvents, useSpaces } from "./spaces-store";
+import { subscribeSpaceEvents, useSpaceEventVersion, useSpaces } from "./spaces-store";
 
 const NONE_ROUTE = "__none__";
 const BYTES_PER_MB = 1024 * 1024;
@@ -77,13 +90,34 @@ function routeValue(route: LLMModelRouteRow): string {
   return route.alias || route.model;
 }
 
-export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: string) => void }) {
+export function OrgSpacesSection({
+  showDeleted: controlledShowDeleted,
+  onToggleShowDeleted,
+  onOpenSpace,
+}: {
+  showDeleted?: boolean;
+  onToggleShowDeleted?: (next: boolean) => void;
+  onOpenSpace?: (spaceId: string, opts?: { showDeleted?: boolean }) => void;
+}) {
   const { providers: llmProviders, routes: llmRoutes } = useAdminLLMConfig();
   const { spaces: liveSpaces, ready: liveSpacesReady } = useSpaces();
+  const spaceEventVersion = useSpaceEventVersion();
+
+  const [uncontrolledShowDeleted, setUncontrolledShowDeleted] = useState(false);
+  const showDeleted = controlledShowDeleted !== undefined ? controlledShowDeleted : uncontrolledShowDeleted;
+  const toggleShowDeleted = () => {
+    const next = !showDeleted;
+    if (onToggleShowDeleted) onToggleShowDeleted(next);
+    else setUncontrolledShowDeleted(next);
+  };
 
   const [settings, setSettings] = useState<OrgSpaceSettings | null>(null);
   const [seededSpaces, setSeededSpaces] = useState<SpaceSummary[] | null>(null);
-  const spaces = liveSpacesReady ? liveSpaces : seededSpaces;
+  const spaces = useMemo(() => {
+    if (showDeleted) return seededSpaces;
+    const base = liveSpacesReady ? liveSpaces : seededSpaces;
+    return base ? base.filter((s) => !s.deleted_at) : null;
+  }, [showDeleted, liveSpacesReady, liveSpaces, seededSpaces]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,6 +140,9 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
   const [shareTarget, setShareTarget] = useState<SpaceSummary | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SpaceSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<SpaceSummary | null>(null);
+  const [permanentDeleting, setPermanentDeleting] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const hydrateForm = useCallback((st: OrgSpaceSettings) => {
     setEmbeddingRoute(st.embedding_model_route || "");
@@ -127,7 +164,10 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
   const loadAll = useCallback(
     async (syncForm: boolean) => {
       try {
-        const [st, rows] = await Promise.all([getOrgSpaceSettings(), listOrgSpaces()]);
+        const [st, rows] = await Promise.all([
+          getOrgSpaceSettings(),
+          listOrgSpaces(showDeleted ? { includeDeleted: true } : undefined),
+        ]);
         setSettings(st);
         setSeededSpaces(rows);
         if (syncForm) hydrateForm(st);
@@ -138,12 +178,28 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
         setLoading(false);
       }
     },
-    [hydrateForm],
+    [hydrateForm, showDeleted],
   );
 
   useEffect(() => {
     void loadAll(true);
   }, [loadAll]);
+
+  // Keep deleted spaces in sync when live space events arrive while Show deleted is active.
+  useEffect(() => {
+    if (!showDeleted || spaceEventVersion === 0) return;
+    let dead = false;
+    listOrgSpaces({ includeDeleted: true })
+      .then((rows) => {
+        if (!dead) setSeededSpaces(rows);
+      })
+      .catch(() => {
+        // Ignore transient refresh failure.
+      });
+    return () => {
+      dead = true;
+    };
+  }, [showDeleted, spaceEventVersion]);
 
   // Apply authoritative settings_updated frames directly without HTTP refetches.
   useEffect(() => {
@@ -267,18 +323,52 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
 
   const handleDeleteSpace = async () => {
     if (!deleteTarget) return;
+    const target = deleteTarget;
     setDeleting(true);
     try {
-      await deleteSpace(deleteTarget.id);
-      toast.success("Space deleted", { description: deleteTarget.name });
+      await deleteSpace(target.id);
+      toast.success("Moved to trash", { description: target.name });
       setDeleteTarget(null);
       await loadAll(false);
     } catch (err: unknown) {
-      toast.error("Could not delete space", {
+      toast.error("Could not move space to trash", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleRestoreSpace = async (space: SpaceSummary) => {
+    setRestoringId(space.id);
+    try {
+      await restoreSpace(space.id);
+      toast.success("Space restored", { description: space.name });
+      await loadAll(false);
+    } catch (err: unknown) {
+      toast.error("Could not restore space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const handlePermanentDeleteSpace = async () => {
+    if (!permanentDeleteTarget) return;
+    const target = permanentDeleteTarget;
+    setPermanentDeleting(true);
+    try {
+      await deleteSpace(target.id, { permanent: true });
+      toast.success("Space permanently deleted", { description: target.name });
+      setPermanentDeleteTarget(null);
+      await loadAll(false);
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPermanentDeleting(false);
     }
   };
 
@@ -687,13 +777,27 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
 
         {/* Organization Spaces Table */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-foreground">Organization Spaces</h2>
-            {spaces && (
-              <span className="text-sm text-muted-foreground">
-                {spaces.length} {spaces.length === 1 ? "space" : "spaces"}
-              </span>
-            )}
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                variant={showDeleted ? "secondary" : "outline"}
+                size="sm"
+                onClick={toggleShowDeleted}
+                aria-pressed={showDeleted}
+                className="h-7 gap-1.5 px-2.5 text-sm"
+              >
+                <Trash2 className="size-3.5" />
+                <span>Show deleted</span>
+                {showDeleted && <Check className="size-3.5" />}
+              </Button>
+              {spaces && (
+                <span className="text-sm text-muted-foreground">
+                  {spaces.length} {spaces.length === 1 ? "space" : "spaces"}
+                </span>
+              )}
+            </div>
           </div>
 
           {spaces === null ? (
@@ -723,96 +827,163 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border text-sm">
-                  {spaces.map((space) => (
-                    <tr key={space.id} className="transition-colors hover:bg-muted/20">
-                      <td className="max-w-xs px-4 py-3">
-                        <FadeText as="div" className="font-medium text-foreground">
-                          {space.name}
-                        </FadeText>
-                        {space.description && (
-                          <FadeText as="div" className="mt-0.5 text-sm text-muted-foreground">
-                            {space.description}
-                          </FadeText>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
-                        {space.owner_label || "—"}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        <AccessSummaryPill label={resolveAccessSummary(space)} />
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={space.auto_search === false ? "outline" : "secondary"} className="text-sm">
-                            {space.auto_search === false ? "On-demand" : "Auto-search"}
-                          </Badge>
-                          {space.agent_writable && (
-                            <Badge variant="outline" className="gap-1 text-sm text-muted-foreground">
-                              <Bot className="size-3" />
-                              Agent write
-                            </Badge>
-                          )}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-foreground">
-                        {space.document_count}
-                        {space.indexing_count > 0 && (
-                          <span className="ml-1.5 text-sm text-amber-600 dark:text-amber-400">
-                            ({space.indexing_count} indexing)
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums">
-                        {space.failed_count > 0 ? (
-                          <span className="font-medium text-destructive">{space.failed_count}</span>
-                        ) : (
-                          <span className="text-muted-foreground">0</span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-muted-foreground">
-                        {formatBytes(space.total_size_bytes)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
-                        {relativeTime(space.updated_at)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 gap-1 px-2 text-sm"
-                            onClick={() => setShareTarget(space)}
-                          >
-                            <Share2 className="size-3" />
-                            Sharing
-                          </Button>
-                          {onOpenSpace && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 gap-1 px-2 text-sm"
-                              onClick={() => onOpenSpace(space.id)}
+                  {spaces.map((space) => {
+                    const isTrashed = Boolean(space.deleted_at);
+                    const restoringThis = restoringId === space.id;
+                    return (
+                      <tr
+                        key={space.id}
+                        className={`transition-colors hover:bg-muted/20 ${isTrashed ? "bg-muted/15 text-muted-foreground" : ""}`}
+                      >
+                        <td className="max-w-xs px-4 py-3">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <FadeText
+                              as="div"
+                              className={`font-medium ${isTrashed ? "text-foreground/80" : "text-foreground"}`}
                             >
-                              <ExternalLink className="size-3" />
-                              Open
-                            </Button>
+                              {space.name}
+                            </FadeText>
+                            {isTrashed && (
+                              <Badge
+                                variant="outline"
+                                className="shrink-0 border-destructive/30 bg-destructive/10 text-sm text-destructive"
+                              >
+                                In trash
+                              </Badge>
+                            )}
+                          </div>
+                          {space.description && (
+                            <FadeText as="div" className="mt-0.5 text-sm text-muted-foreground">
+                              {space.description}
+                            </FadeText>
                           )}
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-7 text-muted-foreground hover:text-destructive"
-                            aria-label={`Delete ${space.name}`}
-                            onClick={() => setDeleteTarget(space)}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
+                          {space.owner_label || "—"}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <AccessSummaryPill label={resolveAccessSummary(space)} />
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant={space.auto_search === false ? "outline" : "secondary"} className="text-sm">
+                              {space.auto_search === false ? "On-demand" : "Auto-search"}
+                            </Badge>
+                            {space.agent_writable && (
+                              <Badge variant="outline" className="gap-1 text-sm text-muted-foreground">
+                                <Bot className="size-3" />
+                                Agent write
+                              </Badge>
+                            )}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-foreground">
+                          {space.document_count}
+                          {space.indexing_count > 0 && (
+                            <span className="ml-1.5 text-sm text-amber-600 dark:text-amber-400">
+                              ({space.indexing_count} indexing)
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums">
+                          {space.failed_count > 0 ? (
+                            <span className="font-medium text-destructive">{space.failed_count}</span>
+                          ) : (
+                            <span className="text-muted-foreground">0</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-muted-foreground">
+                          {formatBytes(space.total_size_bytes)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-sm text-muted-foreground">
+                          {isTrashed && space.deleted_at
+                            ? `Deleted ${relativeTime(space.deleted_at)}`
+                            : relativeTime(space.updated_at)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {isTrashed ? (
+                              <>
+                                {onOpenSpace && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 gap-1 px-2 text-sm"
+                                    onClick={() => onOpenSpace(space.id, { showDeleted: true })}
+                                  >
+                                    <ExternalLink className="size-3" />
+                                    Open
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={restoringThis}
+                                  className="h-7 gap-1 px-2 text-sm"
+                                  onClick={() => void handleRestoreSpace(space)}
+                                >
+                                  {restoringThis ? (
+                                    <Loader2 className="size-3 animate-spin" />
+                                  ) : (
+                                    <RotateCcw className="size-3" />
+                                  )}
+                                  Restore
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 gap-1 px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                  onClick={() => setPermanentDeleteTarget(space)}
+                                >
+                                  <Trash2 className="size-3" />
+                                  Delete permanently
+                                </Button>
+                              </>
+                            ) : (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 gap-1 px-2 text-sm"
+                                  onClick={() => setShareTarget(space)}
+                                >
+                                  <Share2 className="size-3" />
+                                  Sharing
+                                </Button>
+                                {onOpenSpace && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 gap-1 px-2 text-sm"
+                                    onClick={() => onOpenSpace(space.id)}
+                                  >
+                                    <ExternalLink className="size-3" />
+                                    Open
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-7 text-muted-foreground hover:text-destructive"
+                                  aria-label={`Move ${space.name} to trash`}
+                                  title="Move to trash"
+                                  onClick={() => setDeleteTarget(space)}
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -837,13 +1008,14 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
         />
       )}
 
-      {/* Delete Confirmation Dialog */}
+      {/* Move to Trash Confirmation Dialog */}
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete space “{deleteTarget?.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>Move “{deleteTarget?.name}” to trash?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes the space, all folders, documents, versions, and search index entries.
+              This space will be hidden from members and search. You can restore it anytime from Show deleted, or
+              permanently delete it later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -857,7 +1029,36 @@ export function OrgSpacesSection({ onOpenSpace }: { onOpenSpace?: (spaceId: stri
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deleting && <Loader2 className="size-3.5 animate-spin" />}
-              Delete space
+              Move to trash
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Permanent Delete Confirmation Dialog */}
+      <AlertDialog
+        open={permanentDeleteTarget !== null}
+        onOpenChange={(open) => !open && setPermanentDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Permanently delete “{permanentDeleteTarget?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently erases all pages, files, versions, and search indexes and cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={permanentDeleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={permanentDeleting}
+              onClick={(e) => {
+                e.preventDefault();
+                void handlePermanentDeleteSpace();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {permanentDeleting && <Loader2 className="size-3.5 animate-spin" />}
+              Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

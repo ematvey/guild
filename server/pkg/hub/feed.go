@@ -1752,7 +1752,7 @@ func normalizeSpaceEventKind(kind, action string) string {
 		return strings.TrimSpace(kind)
 	}
 	switch strings.TrimSpace(action) {
-	case "document_created", "document_version_created", "document_updated", "document_status", "document_ready":
+	case "document_created", "document_version_created", "document_updated", "document_status", "document_ready", "document_restored":
 		return "document_updated"
 	case "document_deleted":
 		return "document_deleted"
@@ -1760,7 +1760,7 @@ func normalizeSpaceEventKind(kind, action string) string {
 		return "folder_updated"
 	case "space_deleted":
 		return "space_deleted"
-	case "space_updated", "space_created", "access_updated":
+	case "space_updated", "space_created", "space_restored", "access_updated":
 		return "space_updated"
 	case "settings_updated", "reindex_progress":
 		return "settings_updated"

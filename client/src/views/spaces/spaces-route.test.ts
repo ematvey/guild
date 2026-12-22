@@ -92,4 +92,36 @@ describe("spaces-route", () => {
     expect(clampSpacesRoute(mgmt!, true)).toEqual({ spaceId: null, management: true });
     expect(clampSpacesRoute(mgmt!, false)).toEqual({ spaceId: null });
   });
+
+  it("round-trips ?deleted=1 across index, space, folder, document, and management routes", () => {
+    const indexDeleted: SpacesRoute = { spaceId: null, q: "notes", filter: "editable", showDeleted: true };
+    const indexPath = spacesRoutePath(indexDeleted);
+    expect(indexPath).toBe("/spaces?q=notes&filter=editable&deleted=1");
+    expect(parseSpacesRoute([], `?${indexPath.split("?")[1]}`)).toEqual(indexDeleted);
+
+    const spaceDeleted: SpacesRoute = { spaceId: "space-1", showDeleted: true };
+    const spacePath = spacesRoutePath(spaceDeleted);
+    expect(spacePath).toBe("/spaces/space-1?deleted=1");
+    expect(parseSpacesRoute(["space-1"], `?${spacePath.split("?")[1]}`)).toEqual(spaceDeleted);
+
+    const folderDeleted: SpacesRoute = { spaceId: "space-1", folderId: "fold-2", showDeleted: true };
+    const folderPath = spacesRoutePath(folderDeleted);
+    expect(folderPath).toBe("/spaces/space-1/folder/fold-2?deleted=1");
+    expect(parseSpacesRoute(["space-1", "folder", "fold-2"], `?${folderPath.split("?")[1]}`)).toEqual(folderDeleted);
+
+    const docDeleted: SpacesRoute = { spaceId: "space-1", docId: "doc-42", panel: "history", showDeleted: true };
+    const docPath = spacesRoutePath(docDeleted);
+    expect(docPath).toBe("/spaces/space-1/doc/doc-42?panel=history&deleted=1");
+    expect(parseSpacesRoute(["space-1", "doc", "doc-42"], `?${docPath.split("?")[1]}`)).toEqual(docDeleted);
+
+    const mgmtDeleted: SpacesRoute = { spaceId: null, management: true, showDeleted: true };
+    expect(spacesRoutePath(mgmtDeleted)).toBe("/spaces?deleted=1");
+    expect(parseSpacesRoute([], "?deleted=1", true)).toEqual(mgmtDeleted);
+
+    // Non-"1" values or false omit showDeleted cleanly.
+    expect(parseSpacesRoute([], "?deleted=0")).toEqual(SPACES_HOME);
+    expect(parseSpacesRoute([], "?deleted=true")).toEqual(SPACES_HOME);
+    expect(spacesRoutePath({ spaceId: null, showDeleted: false })).toBe("/spaces");
+    expect(spacesRoutePath({ spaceId: "space-1", showDeleted: false })).toBe("/spaces/space-1");
+  });
 });

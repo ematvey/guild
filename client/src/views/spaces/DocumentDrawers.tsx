@@ -302,6 +302,7 @@ export function RagDetailsDrawer({
           <ChunksInspector
             spaceId={spaceId}
             docId={doc.id}
+            includeDeleted={Boolean(doc.deleted_at)}
             versionKey={chunksVersionKey}
             totalHint={isIndexingStatus(doc.status) ? 0 : doc.chunk_count}
             isIndexing={isIndexingStatus(doc.status)}
@@ -373,7 +374,7 @@ export function RagDetailsDrawer({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Document info</h3>
-                {detail.can_edit && (
+                {detail.can_edit && !doc.deleted_at && (
                   <Button
                     type="button"
                     variant="outline"

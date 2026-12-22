@@ -399,7 +399,15 @@ function ThreadView(props: ThreadProps) {
       </RoutePage>
     ) : route.spaces?.management ? (
       <RoutePage title="Spaces" onOpenDrawer={openDrawerFromContent}>
-        <OrgSpacesSection onOpenSpace={(spaceId) => pushRoute({ spaces: { spaceId } })} />
+        <OrgSpacesSection
+          showDeleted={Boolean(route.spaces.showDeleted)}
+          onToggleShowDeleted={(next) =>
+            pushRoute({ spaces: { spaceId: null, management: true, ...(next ? { showDeleted: true } : {}) } })
+          }
+          onOpenSpace={(spaceId, opts) =>
+            pushRoute({ spaces: { spaceId, ...(opts?.showDeleted ? { showDeleted: true } : {}) } })
+          }
+        />
       </RoutePage>
     ) : route.tab === "settings" && isOrgSection(route.settingsSection) ? (
       <RoutePage title={settingsTitle} onOpenDrawer={openDrawerFromContent}>

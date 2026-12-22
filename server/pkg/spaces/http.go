@@ -61,6 +61,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/spaces/{id}", h.wrapUser(h.handleGetSpace))
 	mux.Handle("PATCH /api/v1/spaces/{id}", h.wrapUser(h.handleUpdateSpace))
 	mux.Handle("DELETE /api/v1/spaces/{id}", h.wrapUser(h.handleDeleteSpace))
+	mux.Handle("POST /api/v1/spaces/{id}/restore", h.wrapUser(h.handleRestoreSpace))
 
 	// Folders CRUD & Tree Reorder
 	mux.Handle("POST /api/v1/spaces/{id}/folders", h.wrapUser(h.handleCreateFolder))
@@ -86,6 +87,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/spaces/{id}/documents/{docId}/versions/{versionId}/restore", h.wrapUser(h.handleRestoreVersion))
 	mux.Handle("POST /api/v1/spaces/{id}/documents/{docId}/reindex", h.wrapUser(h.handleReindexDocument))
 	mux.Handle("DELETE /api/v1/spaces/{id}/documents/{docId}", h.wrapUser(h.handleDeleteDocument))
+	mux.Handle("POST /api/v1/spaces/{id}/documents/{docId}/restore", h.wrapUser(h.handleRestoreDocument))
 	mux.Handle("GET /api/v1/spaces/{id}/documents/{docId}/markdown", h.wrapUser(h.handleGetDocumentMarkdown))
 	mux.Handle("GET /api/v1/spaces/{id}/documents/{docId}/chunks", h.wrapUser(h.handleListDocumentChunks))
 	mux.Handle("GET /api/v1/spaces/{id}/documents/{docId}/preview-token", h.wrapUser(h.handlePreviewToken))
@@ -154,6 +156,11 @@ func viewerFromRequest(r *http.Request) (Viewer, bool) {
 	}, true
 }
 
+func parseBoolQuery(r *http.Request, key string) bool {
+	v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get(key)))
+	return v == "true" || v == "1"
+}
+
 // --- Spaces Handlers ---
 
 func (h *Handler) handleListSpaces(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +169,7 @@ func (h *Handler) handleListSpaces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	rows, err := h.svc.ListSpaces(r.Context(), v)
+	rows, err := h.svc.ListSpaces(r.Context(), v, parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -216,7 +223,7 @@ func (h *Handler) handleGetSpace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	detail, err := h.svc.GetDetail(r.Context(), v, r.PathValue("id"))
+	detail, err := h.svc.GetDetail(r.Context(), v, r.PathValue("id"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -249,11 +256,26 @@ func (h *Handler) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	if err := h.svc.DeleteSpace(r.Context(), v, r.PathValue("id")); err != nil {
+	permanent := parseBoolQuery(r, "permanent")
+	if err := h.svc.DeleteSpace(r.Context(), v, r.PathValue("id"), permanent); err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "permanent": permanent})
+}
+
+func (h *Handler) handleRestoreSpace(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	space, err := h.svc.RestoreSpace(r.Context(), v, r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, space)
 }
 
 func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +406,7 @@ func (h *Handler) handleGetDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	detail, err := h.svc.GetDocumentDetail(r.Context(), v, r.PathValue("id"), r.PathValue("docId"))
+	detail, err := h.svc.GetDocumentDetail(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -398,7 +420,7 @@ func (h *Handler) handleGetDocumentByID(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	detail, err := h.svc.GetDocumentDetailByID(r.Context(), v, r.PathValue("docId"))
+	detail, err := h.svc.GetDocumentDetailByID(r.Context(), v, r.PathValue("docId"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -476,7 +498,7 @@ func (h *Handler) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	rc, contentType, filename, size, err := h.svc.OpenAsset(r.Context(), v, r.PathValue("id"), r.PathValue("assetId"))
+	rc, contentType, filename, size, err := h.svc.OpenAsset(r.Context(), v, r.PathValue("id"), r.PathValue("assetId"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -575,7 +597,7 @@ func (h *Handler) handleListDocumentVersions(w http.ResponseWriter, r *http.Requ
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	versions, err := h.svc.ListDocumentVersions(r.Context(), v, r.PathValue("id"), r.PathValue("docId"))
+	versions, err := h.svc.ListDocumentVersions(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -616,11 +638,26 @@ func (h *Handler) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	if err := h.svc.DeleteDocument(r.Context(), v, r.PathValue("id"), r.PathValue("docId")); err != nil {
+	permanent := parseBoolQuery(r, "permanent")
+	if err := h.svc.DeleteDocument(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), permanent); err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "permanent": permanent})
+}
+
+func (h *Handler) handleRestoreDocument(w http.ResponseWriter, r *http.Request) {
+	v, ok := viewerFromRequest(r)
+	if !ok {
+		writeError(w, errUnauthorized("authentication required"))
+		return
+	}
+	doc, err := h.svc.RestoreDocument(r.Context(), v, r.PathValue("id"), r.PathValue("docId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
 }
 
 func (h *Handler) handlePreviewToken(w http.ResponseWriter, r *http.Request) {
@@ -629,7 +666,7 @@ func (h *Handler) handlePreviewToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	tok, err := h.svc.PreviewToken(r.Context(), v, r.PathValue("id"), r.PathValue("docId"))
+	tok, err := h.svc.PreviewToken(r.Context(), v, r.PathValue("id"), r.PathValue("docId"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -643,7 +680,7 @@ func (h *Handler) handlePreviewTokenByID(w http.ResponseWriter, r *http.Request)
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	tok, err := h.svc.PreviewToken(r.Context(), v, "", r.PathValue("docId"))
+	tok, err := h.svc.PreviewToken(r.Context(), v, "", r.PathValue("docId"), parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -692,7 +729,7 @@ func (h *Handler) serveOriginalAuthenticated(w http.ResponseWriter, r *http.Requ
 	}
 	docID := r.PathValue("docId")
 	verNum, _ := strconv.Atoi(r.URL.Query().Get("version"))
-	rc, filename, ct, size, err := h.svc.OpenOriginal(r.Context(), v, spaceID, docID, verNum)
+	rc, filename, ct, size, err := h.svc.OpenOriginal(r.Context(), v, spaceID, docID, verNum, parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -733,8 +770,9 @@ func (h *Handler) serveDocumentMarkdown(w http.ResponseWriter, r *http.Request, 
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
+	incDel := parseBoolQuery(r, "include_deleted")
 	if spaceID != "" {
-		if _, err := h.svc.GetDocumentDetail(r.Context(), v, spaceID, docID); err != nil {
+		if _, err := h.svc.GetDocumentDetail(r.Context(), v, spaceID, docID, incDel); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -769,7 +807,7 @@ func (h *Handler) serveDocumentMarkdown(w http.ResponseWriter, r *http.Request, 
 		}
 		versionNum = vNum
 	}
-	res, err := h.svc.ReadDocumentMarkdownVersion(r.Context(), v.OrgID, v.UserID, v.IsAdmin(), docID, versionNum, startChunk, endChunk, maxChars)
+	res, err := h.svc.ReadDocumentMarkdownVersion(r.Context(), v.OrgID, v.UserID, v.IsAdmin(), docID, versionNum, startChunk, endChunk, maxChars, incDel)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -820,7 +858,7 @@ func (h *Handler) serveDocumentChunks(w http.ResponseWriter, r *http.Request, sp
 		}
 		limit = parsed
 	}
-	page, err := h.svc.ListDocumentChunks(r.Context(), v, spaceID, docID, offset, limit)
+	page, err := h.svc.ListDocumentChunks(r.Context(), v, spaceID, docID, offset, limit, parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -836,7 +874,7 @@ func (h *Handler) handleAdminListSpaces(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errUnauthorized("authentication required"))
 		return
 	}
-	rows, err := h.svc.ListAllOrg(r.Context(), v)
+	rows, err := h.svc.ListAllOrg(r.Context(), v, parseBoolQuery(r, "include_deleted"))
 	if err != nil {
 		writeError(w, err)
 		return

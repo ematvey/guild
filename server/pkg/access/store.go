@@ -185,7 +185,7 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 			              SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3
 			            ))
 			          )), '{}') AS levels
-			 FROM spaces a WHERE a.org_id = $1 AND a.id = $2`,
+			 FROM spaces a WHERE a.org_id = $1 AND a.id = $2 AND a.deleted_at IS NULL`,
 			orgID, itemID, userID,
 		).Scan(&visibility, &ownerID, &spaceKind, &levels)
 	} else {
@@ -243,7 +243,7 @@ func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, 
 	if kind == KindSpace {
 		var ownerID, spaceKind string
 		err := s.pool.QueryRow(ctx,
-			`SELECT owner_user_id::text, kind FROM spaces WHERE org_id = $1 AND id = $2`,
+			`SELECT owner_user_id::text, kind FROM spaces WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
 			orgID, itemID,
 		).Scan(&ownerID, &spaceKind)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -274,7 +274,7 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 	if kind == KindSpace {
 		var spaceKind string
 		err := s.pool.QueryRow(ctx,
-			`SELECT visibility, kind FROM spaces WHERE org_id = $1 AND id = $2`,
+			`SELECT visibility, kind FROM spaces WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
 			orgID, itemID,
 		).Scan(&visibility, &spaceKind)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -423,7 +423,7 @@ func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID str
 		if kind == KindSpace {
 			var spaceKind string
 			err := tx.QueryRow(ctx,
-				`SELECT kind FROM spaces WHERE org_id = $1 AND id = $2 FOR UPDATE`,
+				`SELECT kind FROM spaces WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
 				orgID, itemID,
 			).Scan(&spaceKind)
 			if errors.Is(err, pgx.ErrNoRows) {

@@ -242,34 +242,37 @@ func ResolveRenameConflict(filename string, exists func(candidate string) (bool,
 // --- Spaces CRUD ---
 
 // ListSpaces returns all standalone Spaces visible to viewer.
-func (s *Service) ListSpaces(ctx context.Context, viewer Viewer) ([]SpaceSummary, error) {
-	return s.store.ListSpaces(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin())
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Service) ListSpaces(ctx context.Context, viewer Viewer, includeDeleted ...bool) ([]SpaceSummary, error) {
+	return s.store.ListSpaces(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), includeDeleted...)
 }
 
 // ListVisible returns all standalone Spaces visible to viewer.
-func (s *Service) ListVisible(ctx context.Context, viewer Viewer) ([]SpaceSummary, error) {
-	return s.store.ListSpaces(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin())
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Service) ListVisible(ctx context.Context, viewer Viewer, includeDeleted ...bool) ([]SpaceSummary, error) {
+	return s.store.ListSpaces(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), includeDeleted...)
 }
 
-// ListVisibleJSON returns visible standalone Spaces marshaled as JSON for hub snapshots.
+// ListVisibleJSON returns visible active standalone Spaces marshaled as JSON for hub snapshots.
 func (s *Service) ListVisibleJSON(ctx context.Context, orgID, userID string, isAdmin bool) (json.RawMessage, error) {
 	return s.store.ListVisibleJSON(ctx, orgID, userID, isAdmin)
 }
 
 // ListAllOrg returns all standalone Spaces in the organization (admin only).
-func (s *Service) ListAllOrg(ctx context.Context, viewer Viewer) ([]SpaceSummary, error) {
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Service) ListAllOrg(ctx context.Context, viewer Viewer, includeDeleted ...bool) ([]SpaceSummary, error) {
 	if !viewer.IsAdmin() {
 		return nil, errForbidden("admin access required")
 	}
-	return s.store.ListAllOrg(ctx, viewer.OrgID, viewer.UserID)
+	return s.store.ListAllOrg(ctx, viewer.OrgID, viewer.UserID, includeDeleted...)
 }
 
 // GetSummary returns one visible SpaceSummary for viewer.
-func (s *Service) GetSummary(ctx context.Context, viewer Viewer, spaceID string) (*SpaceSummary, error) {
+func (s *Service) GetSummary(ctx context.Context, viewer Viewer, spaceID string, includeDeleted ...bool) (*SpaceSummary, error) {
 	if !crypto.IsUUID(spaceID) {
 		return nil, errBadRequest("invalid space id")
 	}
-	return s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
+	return s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), includeDeleted...)
 }
 
 // CanViewSpace reports whether the viewer may view spaceID (standalone or Project Space).
@@ -374,11 +377,13 @@ func (s *Service) BuildSpaceEventSnapshot(
 }
 
 // GetDetail returns one visible Space together with its folders and documents.
-func (s *Service) GetDetail(ctx context.Context, viewer Viewer, spaceID string) (*SpaceDetail, error) {
+// Soft-deleted Spaces and documents are excluded unless includeDeleted is true.
+func (s *Service) GetDetail(ctx context.Context, viewer Viewer, spaceID string, includeDeleted ...bool) (*SpaceDetail, error) {
 	if !crypto.IsUUID(spaceID) {
 		return nil, errBadRequest("invalid space id")
 	}
-	lib, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	lib, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel)
 	if err != nil {
 		return nil, err
 	}
@@ -386,12 +391,12 @@ func (s *Service) GetDetail(ctx context.Context, viewer Viewer, spaceID string) 
 	if err != nil {
 		return nil, err
 	}
-	docs, err := s.store.ListDocuments(ctx, viewer.OrgID, spaceID, nil, true)
+	docs, err := s.store.ListDocuments(ctx, viewer.OrgID, spaceID, nil, true, incDel)
 	if err != nil {
 		return nil, err
 	}
 	return &SpaceDetail{
-		Space:   *lib,
+		Space:     *lib,
 		Folders:   folders,
 		Documents: docs,
 	}, nil
@@ -481,17 +486,32 @@ func (s *Service) UpdateSpace(
 	return s.store.Update(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), in)
 }
 
-// DeleteSpace deletes a Space (owner or admin only) and purges its S3 objects.
-func (s *Service) DeleteSpace(ctx context.Context, viewer Viewer, spaceID string) error {
+// DeleteSpace moves a standalone Space to Trash (owner or org admin) when permanent is false,
+// or permanently deletes the Space and purges its S3 objects (org admin only) when permanent is true.
+func (s *Service) DeleteSpace(ctx context.Context, viewer Viewer, spaceID string, permanent bool) error {
 	if !crypto.IsUUID(spaceID) {
 		return errBadRequest("invalid space id")
 	}
-	keys, err := s.store.Delete(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
-	if err != nil {
-		return err
+	if permanent {
+		if !viewer.IsAdmin() {
+			return errForbidden("only an organization admin can permanently delete a space")
+		}
+		keys, err := s.store.HardDeleteSpace(ctx, viewer.OrgID, spaceID)
+		if err != nil {
+			return err
+		}
+		s.purgeS3Keys(keys)
+		return nil
 	}
-	s.purgeS3Keys(keys)
-	return nil
+	return s.store.SoftDeleteSpace(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
+}
+
+// RestoreSpace restores a soft-deleted standalone Space from Trash (owner or org admin only).
+func (s *Service) RestoreSpace(ctx context.Context, viewer Viewer, spaceID string) (*SpaceSummary, error) {
+	if !crypto.IsUUID(spaceID) {
+		return nil, errBadRequest("invalid space id")
+	}
+	return s.store.RestoreSpace(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
 }
 
 // --- Folder CRUD ---
@@ -539,7 +559,7 @@ func (s *Service) UpdateFolder(
 	return s.store.UpdateFolder(ctx, viewer.OrgID, spaceID, folderID, name, parentID, setParent)
 }
 
-// DeleteFolder recursively deletes a folder and its documents, purging S3 objects.
+// DeleteFolder removes a folder and its subfolders, moving any active documents inside to Trash.
 func (s *Service) DeleteFolder(ctx context.Context, viewer Viewer, spaceID, folderID string) error {
 	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
 		return err
@@ -547,12 +567,7 @@ func (s *Service) DeleteFolder(ctx context.Context, viewer Viewer, spaceID, fold
 	if !crypto.IsUUID(folderID) {
 		return errBadRequest("invalid folder id")
 	}
-	keys, err := s.store.DeleteFolder(ctx, viewer.OrgID, spaceID, folderID)
-	if err != nil {
-		return err
-	}
-	s.purgeS3Keys(keys)
-	return nil
+	return s.store.DeleteFolder(ctx, viewer.OrgID, spaceID, folderID, viewer.UserID)
 }
 
 // EnsureFolderPath walks relative folder segments from baseFolderID, creating missing folders along the way.
@@ -1218,6 +1233,9 @@ func (s *Service) DiscardDocumentDraft(ctx context.Context, viewer Viewer, space
 	if !crypto.IsUUID(docID) {
 		return errBadRequest("invalid document id")
 	}
+	if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID); err != nil {
+		return err
+	}
 	return s.store.DeleteDocumentDraft(ctx, viewer.OrgID, spaceID, docID, viewer.UserID)
 }
 
@@ -1250,34 +1268,64 @@ func (s *Service) ReorderTreeItem(ctx context.Context, viewer Viewer, spaceID st
 	return s.store.ReorderTreeItem(ctx, viewer.OrgID, spaceID, viewer.UserID, kind, in.ID, in.TargetParentID, ordered)
 }
 
-// DeleteDocument removes a document and purges its S3 objects.
-func (s *Service) DeleteDocument(ctx context.Context, viewer Viewer, spaceID, docID string) error {
-	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
-		return err
+// DeleteDocument moves a document to Trash when permanent is false (requiring an editable active Space),
+// or permanently deletes the document (active or trashed) and purges its S3 objects when permanent is true (org admin only).
+func (s *Service) DeleteDocument(ctx context.Context, viewer Viewer, spaceID, docID string, permanent bool) error {
+	if !crypto.IsUUID(spaceID) {
+		return errBadRequest("invalid space id")
 	}
 	if !crypto.IsUUID(docID) {
 		return errBadRequest("invalid document id")
 	}
-	keys, err := s.store.DeleteDocument(ctx, viewer.OrgID, spaceID, docID)
-	if err != nil {
+	if permanent {
+		if !viewer.IsAdmin() {
+			return errForbidden("only an organization admin can permanently delete a document")
+		}
+		lib, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), true)
+		if err != nil {
+			return err
+		}
+		if !lib.CanEdit {
+			return errForbidden("you do not have permission to edit this space")
+		}
+		keys, err := s.store.HardDeleteDocument(ctx, viewer.OrgID, spaceID, docID)
+		if err != nil {
+			return err
+		}
+		s.purgeS3Keys(keys)
+		return nil
+	}
+	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
 		return err
 	}
-	s.purgeS3Keys(keys)
-	return nil
+	return s.store.SoftDeleteDocument(ctx, viewer.OrgID, spaceID, docID, viewer.UserID)
+}
+
+// RestoreDocument restores a soft-deleted document from Trash inside an editable active Space.
+func (s *Service) RestoreDocument(ctx context.Context, viewer Viewer, spaceID, docID string) (*SpaceDocument, error) {
+	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
+		return nil, err
+	}
+	if !crypto.IsUUID(docID) {
+		return nil, errBadRequest("invalid document id")
+	}
+	return s.store.RestoreDocument(ctx, viewer.OrgID, spaceID, docID)
 }
 
 // --- Document Inspection, Download, Preview Token & Agent Read ---
 
 // GetDocumentDetail returns full detail for a document inside spaceID.
-func (s *Service) GetDocumentDetail(ctx context.Context, viewer Viewer, spaceID, docID string) (*DocumentDetail, error) {
+// Soft-deleted Spaces and documents are excluded unless includeDeleted is true.
+func (s *Service) GetDocumentDetail(ctx context.Context, viewer Viewer, spaceID, docID string, includeDeleted ...bool) (*DocumentDetail, error) {
 	if !crypto.IsUUID(spaceID) || !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid space or document id")
 	}
-	lib, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	lib, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID)
+	doc, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID, incDel)
 	if err != nil {
 		return nil, err
 	}
@@ -1285,25 +1333,29 @@ func (s *Service) GetDocumentDetail(ctx context.Context, viewer Viewer, spaceID,
 }
 
 // ListDocumentVersions returns all immutable versions of a document after enforcing Space read access.
-func (s *Service) ListDocumentVersions(ctx context.Context, viewer Viewer, spaceID, docID string) ([]SpaceDocumentVersion, error) {
+// Soft-deleted Spaces and documents are excluded unless includeDeleted is true.
+func (s *Service) ListDocumentVersions(ctx context.Context, viewer Viewer, spaceID, docID string, includeDeleted ...bool) ([]SpaceDocumentVersion, error) {
 	if !crypto.IsUUID(spaceID) || !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid space or document id")
 	}
-	if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin()); err != nil {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 		return nil, err
 	}
-	if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID); err != nil {
+	if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID, incDel); err != nil {
 		return nil, err
 	}
 	return s.store.ListVersions(ctx, viewer.OrgID, spaceID, docID)
 }
 
 // GetDocumentDetailByID returns full detail for a document resolved by ID alone (checking space visibility).
-func (s *Service) GetDocumentDetailByID(ctx context.Context, viewer Viewer, docID string) (*DocumentDetail, error) {
+// Soft-deleted Spaces and documents are excluded unless includeDeleted is true.
+func (s *Service) GetDocumentDetailByID(ctx context.Context, viewer Viewer, docID string, includeDeleted ...bool) (*DocumentDetail, error) {
 	if !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid document id")
 	}
-	doc, lib, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin())
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	doc, lib, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin(), incDel)
 	if err != nil {
 		return nil, err
 	}
@@ -1324,7 +1376,7 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *SpaceDocument, l
 		return nil, err
 	}
 	var draft *DocumentDraft
-	if lib.CanEdit && viewerUserID != "" {
+	if lib.CanEdit && lib.DeletedAt == nil && doc.DeletedAt == nil && viewerUserID != "" {
 		if d, derr := s.store.GetDocumentDraft(ctx, doc.OrgID, doc.SpaceID, doc.ID, viewerUserID); derr == nil {
 			draft = d
 		}
@@ -1341,15 +1393,16 @@ func (s *Service) buildDocumentDetail(ctx context.Context, doc *SpaceDocument, l
 		}
 	}
 	return &DocumentDetail{
-		Document:        *doc,
-		SpaceName:     lib.Name,
-		CanEdit:         lib.CanEdit,
-		CanDelete:       lib.CanDelete,
-		Versions:        versions,
-		MarkdownContent: mdContent,
-		ChunksPreview:   chunks,
-		Backlinks:       backlinks,
-		Draft:           draft,
+		Document:             *doc,
+		SpaceName:            lib.Name,
+		CanEdit:              lib.CanEdit,
+		CanDelete:            lib.CanDelete,
+		CanPermanentlyDelete: lib.CanPermanentlyDelete,
+		Versions:             versions,
+		MarkdownContent:      mdContent,
+		ChunksPreview:        chunks,
+		Backlinks:            backlinks,
+		Draft:                draft,
 	}, nil
 }
 
@@ -1465,6 +1518,7 @@ func (s *Service) OpenAsset(
 	ctx context.Context,
 	viewer Viewer,
 	spaceID, assetID string,
+	includeDeleted ...bool,
 ) (io.ReadCloser, string, string, int64, error) {
 	if !crypto.IsUUID(spaceID) || !crypto.IsUUID(assetID) {
 		return nil, "", "", 0, errBadRequest("invalid space or asset id")
@@ -1472,7 +1526,8 @@ func (s *Service) OpenAsset(
 	if s.objects == nil {
 		return nil, "", "", 0, errInternal("object store is not configured")
 	}
-	if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin()); err != nil {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 		return nil, "", "", 0, err
 	}
 	asset, err := s.store.GetAsset(ctx, viewer.OrgID, spaceID, assetID)
@@ -1498,22 +1553,24 @@ func (s *Service) ListDocumentChunks(
 	viewer Viewer,
 	spaceID, docID string,
 	offset, limit int,
+	includeDeleted ...bool,
 ) (*ChunksPageResponse, error) {
 	if !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid document id")
 	}
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
 	if spaceID != "" {
 		if !crypto.IsUUID(spaceID) {
 			return nil, errBadRequest("invalid space id")
 		}
-		if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin()); err != nil {
+		if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 			return nil, err
 		}
-		if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID); err != nil {
+		if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID, incDel); err != nil {
 			return nil, err
 		}
 	} else {
-		if _, _, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin()); err != nil {
+		if _, _, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 			return nil, err
 		}
 	}
@@ -1526,22 +1583,24 @@ func (s *Service) OpenOriginal(
 	viewer Viewer,
 	spaceID, docID string,
 	versionNum int,
+	includeDeleted ...bool,
 ) (io.ReadCloser, string, string, int64, error) {
 	if !crypto.IsUUID(docID) {
 		return nil, "", "", 0, errBadRequest("invalid document id")
 	}
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
 	var doc *SpaceDocument
 	var err error
 	if spaceID != "" {
 		if !crypto.IsUUID(spaceID) {
 			return nil, "", "", 0, errBadRequest("invalid space id")
 		}
-		if _, err = s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin()); err != nil {
+		if _, err = s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 			return nil, "", "", 0, err
 		}
-		doc, err = s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID)
+		doc, err = s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID, incDel)
 	} else {
-		doc, _, err = s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin())
+		doc, _, err = s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin(), incDel)
 	}
 	if err != nil {
 		return nil, "", "", 0, err
@@ -1551,10 +1610,11 @@ func (s *Service) OpenOriginal(
 
 // OpenOriginalByPreviewToken validates a signed preview token and streams the document's original file.
 func (s *Service) OpenOriginalByPreviewToken(ctx context.Context, docID, token string, versionNum int) (io.ReadCloser, string, string, int64, error) {
-	if err := s.VerifyPreviewToken(token, docID); err != nil {
+	claims, err := s.verifyPreviewTokenClaims(token, docID)
+	if err != nil {
 		return nil, "", "", 0, err
 	}
-	doc, err := s.store.GetDocumentByIDUnchecked(ctx, docID)
+	doc, err := s.store.GetDocumentByIDUnchecked(ctx, docID, claims.IncludeDeleted)
 	if err != nil {
 		return nil, "", "", 0, err
 	}
@@ -1586,38 +1646,41 @@ func (s *Service) openVersionOriginal(ctx context.Context, doc *SpaceDocument, v
 }
 
 type previewTokenClaims struct {
-	Sub   string `json:"sub"`
-	DocID string `json:"doc_id"`
-	Exp   int64  `json:"exp"`
+	Sub            string `json:"sub"`
+	DocID          string `json:"doc_id"`
+	IncludeDeleted bool   `json:"include_deleted,omitempty"`
+	Exp            int64  `json:"exp"`
 }
 
 // PreviewToken mints a short-lived signed HS256 JWT token for inline document preview.
-func (s *Service) PreviewToken(ctx context.Context, viewer Viewer, spaceID, docID string) (string, error) {
+func (s *Service) PreviewToken(ctx context.Context, viewer Viewer, spaceID, docID string, includeDeleted ...bool) (string, error) {
 	if s.jwtSecret == "" {
 		return "", errInternal("preview token signing is not configured")
 	}
 	if !crypto.IsUUID(docID) {
 		return "", errBadRequest("invalid document id")
 	}
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
 	if spaceID != "" {
 		if !crypto.IsUUID(spaceID) {
 			return "", errBadRequest("invalid space id")
 		}
-		if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin()); err != nil {
+		if _, err := s.store.GetVisible(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 			return "", err
 		}
-		if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID); err != nil {
+		if _, err := s.store.GetDocument(ctx, viewer.OrgID, spaceID, docID, incDel); err != nil {
 			return "", err
 		}
 	} else {
-		if _, _, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin()); err != nil {
+		if _, _, err := s.store.GetDocumentByID(ctx, viewer.OrgID, docID, viewer.UserID, viewer.IsAdmin(), incDel); err != nil {
 			return "", err
 		}
 	}
 	token, err := crypto.SignHS256JWT(s.jwtSecret, previewTokenClaims{
-		Sub:   "space-doc-preview",
-		DocID: docID,
-		Exp:   time.Now().Unix() + PreviewTokenTTLSeconds,
+		Sub:            "space-doc-preview",
+		DocID:          docID,
+		IncludeDeleted: incDel,
+		Exp:            time.Now().Unix() + PreviewTokenTTLSeconds,
 	})
 	if err != nil {
 		return "", errInternal("failed to sign preview token")
@@ -1627,23 +1690,28 @@ func (s *Service) PreviewToken(ctx context.Context, viewer Viewer, spaceID, docI
 
 // VerifyPreviewToken validates a short-lived preview token for docID.
 func (s *Service) VerifyPreviewToken(token, docID string) error {
+	_, err := s.verifyPreviewTokenClaims(token, docID)
+	return err
+}
+
+func (s *Service) verifyPreviewTokenClaims(token, docID string) (*previewTokenClaims, error) {
 	if s.jwtSecret == "" || token == "" || !crypto.IsUUID(docID) {
-		return errUnauthorized("invalid preview token")
+		return nil, errUnauthorized("invalid preview token")
 	}
 	var claims previewTokenClaims
 	if err := crypto.VerifyHS256JWT(s.jwtSecret, token, 5*time.Second, &claims); err != nil {
 		if strings.Contains(err.Error(), "expired") {
-			return errUnauthorized("preview token expired")
+			return nil, errUnauthorized("preview token expired")
 		}
-		return errUnauthorized("invalid preview token")
+		return nil, errUnauthorized("invalid preview token")
 	}
 	if claims.Sub != "space-doc-preview" || claims.DocID != docID {
-		return errUnauthorized("invalid preview token")
+		return nil, errUnauthorized("invalid preview token")
 	}
-	return nil
+	return &claims, nil
 }
 
-// ReadDocumentMarkdown returns converted Markdown (or a specific chunk slice) for a visible document.
+// ReadDocumentMarkdown returns converted Markdown (or a specific chunk slice) for an active visible document.
 // Designed for both the Agent space_read_document tool and the UI document viewer.
 func (s *Service) ReadDocumentMarkdown(
 	ctx context.Context,
@@ -1653,7 +1721,7 @@ func (s *Service) ReadDocumentMarkdown(
 	startChunk, endChunk *int,
 	maxChars int,
 ) (*DocumentReadResult, error) {
-	return s.ReadDocumentMarkdownVersion(ctx, orgID, userID, isAdmin, docID, 0, startChunk, endChunk, maxChars)
+	return s.ReadDocumentMarkdownVersion(ctx, orgID, userID, isAdmin, docID, 0, startChunk, endChunk, maxChars, false)
 }
 
 func (s *Service) ReadDocumentMarkdownVersion(
@@ -1664,6 +1732,7 @@ func (s *Service) ReadDocumentMarkdownVersion(
 	versionNum int,
 	startChunk, endChunk *int,
 	maxChars int,
+	includeDeleted ...bool,
 ) (*DocumentReadResult, error) {
 	if !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid document id")
@@ -1678,7 +1747,8 @@ func (s *Service) ReadDocumentMarkdownVersion(
 		maxChars = 200000
 	}
 
-	doc, lib, err := s.store.GetDocumentByID(ctx, orgID, docID, userID, isAdmin)
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	doc, lib, err := s.store.GetDocumentByID(ctx, orgID, docID, userID, isAdmin, incDel)
 	if err != nil {
 		return nil, err
 	}

@@ -1608,7 +1608,9 @@ func serveSpacePreviewLink(
 			Email:  u.Email,
 			Role:   u.Role,
 		}
-		if _, err := svc.GetDocumentDetailByID(req.Context(), viewer, id); err != nil {
+		incDel := strings.EqualFold(strings.TrimSpace(req.URL.Query().Get("include_deleted")), "true") ||
+			strings.TrimSpace(req.URL.Query().Get("include_deleted")) == "1"
+		if _, err := svc.GetDocumentDetailByID(req.Context(), viewer, id, incDel); err != nil {
 			var apiErr *spaces.APIError
 			if errors.As(err, &apiErr) {
 				WriteError(rw, apiErr.HTTPStatus(), apiErr.ErrorCode(), apiErr.Error())
@@ -1617,7 +1619,7 @@ func serveSpacePreviewLink(
 			WriteError(rw, http.StatusInternalServerError, "internal", "internal server error")
 			return
 		}
-		tok, err := svc.PreviewToken(req.Context(), viewer, "", id)
+		tok, err := svc.PreviewToken(req.Context(), viewer, "", id, incDel)
 		if err != nil {
 			var apiErr *spaces.APIError
 			if errors.As(err, &apiErr) {

@@ -91,6 +91,7 @@ export interface ProjectWorkspaceRoute {
   chunk?: number | null;
   page?: number | null;
   panel?: SpaceDocPanel | null;
+  showDeleted?: boolean;
 }
 
 export interface ChatRoute {
@@ -569,11 +570,14 @@ const parsePreviewInt = (raw: string | null): number | undefined => {
 };
 
 function parseProjectWorkspaceRoute(segments: string[], search: string): ProjectWorkspaceRoute {
+  const params = new URLSearchParams(search);
+  const showDeleted = params.get("deleted") === "1" ? true : undefined;
+  const deletedField: Pick<ProjectWorkspaceRoute, "showDeleted"> = showDeleted ? { showDeleted: true } : {};
+
   if (segments[0] === "folder" && segments[1] && segments.length === 2) {
-    return { folderId: segments[1] };
+    return { folderId: segments[1], ...deletedField };
   }
   if (segments[0] === "doc" && segments[1] && segments.length === 2) {
-    const params = new URLSearchParams(search);
     const versionId = params.get("v");
     const mode = params.get("mode") === "edit" ? "edit" : undefined;
     const chunk = parsePreviewInt(params.get("chunk"));
@@ -587,9 +591,10 @@ function parseProjectWorkspaceRoute(segments: string[], search: string): Project
       ...(chunk !== undefined ? { chunk } : {}),
       ...(page !== undefined ? { page } : {}),
       ...(panel ? { panel } : {}),
+      ...deletedField,
     };
   }
-  return {};
+  return { ...deletedField };
 }
 
 function projectWorkspacePath(projectId: string, ws: ProjectWorkspaceRoute): string {
@@ -606,13 +611,15 @@ function projectWorkspacePath(projectId: string, ws: ProjectWorkspaceRoute): str
     }
     const panel = parseSpaceDocPanel(ws.panel ?? null);
     if (panel) params.set("panel", panel);
+    if (ws.showDeleted) params.set("deleted", "1");
     const qs = params.toString();
     return `${base}/doc/${encodeURIComponent(ws.docId)}${qs ? `?${qs}` : ""}`;
   }
   if (ws.folderId) {
-    return `${base}/folder/${encodeURIComponent(ws.folderId)}`;
+    const qs = ws.showDeleted ? "?deleted=1" : "";
+    return `${base}/folder/${encodeURIComponent(ws.folderId)}${qs}`;
   }
-  return base;
+  return ws.showDeleted ? `${base}?deleted=1` : base;
 }
 
 /** `?preview=<kind>:<id>[&chunk=<n>&page=<p>]`: the file or space document

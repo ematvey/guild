@@ -134,6 +134,7 @@ export function ProjectWorkspaceView({
 
   const handleWorkspaceNavigate = useCallback(
     (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
+      const nextShowDeleted = next.showDeleted !== undefined ? next.showDeleted : Boolean(workspace?.showDeleted);
       const patch: ProjectWorkspaceRoute = {};
       if (next.docId) {
         patch.docId = next.docId;
@@ -144,6 +145,9 @@ export function ProjectWorkspaceView({
         if (next.panel) patch.panel = next.panel;
       } else if (next.folderId) {
         patch.folderId = next.folderId;
+      }
+      if (nextShowDeleted) {
+        patch.showDeleted = true;
       }
 
       if (next.spaceId && effectiveSpaceId && next.spaceId !== effectiveSpaceId) {
@@ -163,7 +167,15 @@ export function ProjectWorkspaceView({
 
       onNavigateWorkspace(patch, opts);
     },
-    [archivedProjects, effectiveSpaceId, onNavigateProjectWorkspace, onNavigateSpace, onNavigateWorkspace, projects],
+    [
+      archivedProjects,
+      effectiveSpaceId,
+      onNavigateProjectWorkspace,
+      onNavigateSpace,
+      onNavigateWorkspace,
+      projects,
+      workspace?.showDeleted,
+    ],
   );
 
   if (projects === null) {
@@ -422,6 +434,7 @@ export function ProjectWorkspaceView({
               chunk={workspace?.chunk}
               page={workspace?.page}
               panel={workspace?.panel}
+              showDeleted={Boolean(workspace?.showDeleted)}
               onNavigate={handleWorkspaceNavigate}
             />
           ) : provisionError ? (
