@@ -29,6 +29,7 @@ import {
   setCachedDocumentDetail,
   setCachedOriginalBytes,
 } from "./spaces-store";
+import { DocTypeIcon } from "./SpaceSidebar";
 
 export interface SpaceDocumentPreviewProps {
   docId: string;
@@ -235,6 +236,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
+              <DocTypeIcon doc={doc} className="size-4" />
               <FadeText as="h2" className="text-sm font-semibold text-foreground">
                 {doc.title}
               </FadeText>

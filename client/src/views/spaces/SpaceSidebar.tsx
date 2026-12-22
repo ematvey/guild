@@ -23,11 +23,20 @@ import {
   CaretDoubleLeft,
   CaretUpDown,
   DownloadSimple,
+  File,
+  FileAudio,
   FileCode,
+  FileCsv,
+  FileDoc,
   FileImage,
+  FilePdf,
   FilePlus,
+  FilePpt,
   FileXls,
   FileText,
+  FileTxt,
+  FileVideo,
+  FileZip,
   Folder,
   FolderSimplePlus,
   FolderOpen,
@@ -71,7 +80,7 @@ import {
   type SpaceSearchHit,
   type SpaceSummary,
 } from "../../lib/api/spaces";
-import { classifyDocument, isIndexingStatus, stripSnippetHtml } from "./file-helpers";
+import { classifyDocument, isDelimitedFile, isIndexingStatus, normalizedExt, stripSnippetHtml } from "./file-helpers";
 import type { SpaceWorkspaceNavigateTarget } from "./SpacesPage";
 
 export const INTERNAL_DOC_DRAG_MIME = "application/x-guild-space-doc";
@@ -108,12 +117,79 @@ function loadStoredSidebarWidth(): number {
   return SIDEBAR_DEFAULT_WIDTH;
 }
 
-export function DocTypeIcon({ doc, className = "size-3.5" }: { doc: SpaceDocument; className?: string }) {
+const DOC_EXTS = new Set(["doc", "docx", "odt", "rtf"]);
+const PPT_EXTS = new Set(["ppt", "pptx", "odp", "key"]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "m4a", "aac", "ogg", "opus", "flac"]);
+const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "avi", "m4v"]);
+const ARCHIVE_EXTS = new Set(["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]);
+const TXT_EXTS = new Set(["txt", "log"]);
+
+export function FileTypeIcon({
+  filename,
+  contentType = "",
+  fileExt = "",
+  isMarkdown = false,
+  className = "size-3.5",
+}: {
+  filename: string;
+  contentType?: string;
+  fileExt?: string;
+  isMarkdown?: boolean;
+  className?: string;
+}) {
+  const cls = `${className} shrink-0 text-muted-foreground`;
+  const doc = { filename, content_type: contentType, file_ext: fileExt, is_markdown: isMarkdown };
+  const ext = normalizedExt(doc);
+  const ct = contentType.split(";", 1)[0].trim().toLowerCase();
   const kind = classifyDocument(doc);
-  if (kind === "image") return <FileImage className={`${className} shrink-0 text-muted-foreground`} />;
-  if (kind === "tabular") return <FileXls className={`${className} shrink-0 text-muted-foreground`} />;
-  if (kind === "code") return <FileCode className={`${className} shrink-0 text-muted-foreground`} />;
-  return <FileText className={`${className} shrink-0 text-muted-foreground`} />;
+
+  if (kind === "markdown") return <FileText className={cls} aria-hidden="true" />;
+  if (kind === "pdf") return <FilePdf className={cls} aria-hidden="true" />;
+  if (kind === "image") return <FileImage className={cls} aria-hidden="true" />;
+  if (kind === "tabular") {
+    return isDelimitedFile(doc) ? (
+      <FileCsv className={cls} aria-hidden="true" />
+    ) : (
+      <FileXls className={cls} aria-hidden="true" />
+    );
+  }
+  if (
+    DOC_EXTS.has(ext) ||
+    ct === "application/msword" ||
+    ct === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    ct === "application/vnd.oasis.opendocument.text" ||
+    ct === "application/rtf"
+  ) {
+    return <FileDoc className={cls} aria-hidden="true" />;
+  }
+  if (
+    PPT_EXTS.has(ext) ||
+    ct === "application/vnd.ms-powerpoint" ||
+    ct === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
+    ct === "application/vnd.oasis.opendocument.presentation"
+  ) {
+    return <FilePpt className={cls} aria-hidden="true" />;
+  }
+  if (AUDIO_EXTS.has(ext) || ct.startsWith("audio/")) return <FileAudio className={cls} aria-hidden="true" />;
+  if (VIDEO_EXTS.has(ext) || ct.startsWith("video/")) return <FileVideo className={cls} aria-hidden="true" />;
+  if (ARCHIVE_EXTS.has(ext) || ct === "application/zip" || ct === "application/gzip" || ct === "application/x-tar") {
+    return <FileZip className={cls} aria-hidden="true" />;
+  }
+  if (TXT_EXTS.has(ext) || ct === "text/plain") return <FileTxt className={cls} aria-hidden="true" />;
+  if (kind === "code") return <FileCode className={cls} aria-hidden="true" />;
+  return <File className={cls} aria-hidden="true" />;
+}
+
+export function DocTypeIcon({ doc, className = "size-3.5" }: { doc: SpaceDocument; className?: string }) {
+  return (
+    <FileTypeIcon
+      filename={doc.filename}
+      contentType={doc.content_type}
+      fileExt={doc.file_ext}
+      isMarkdown={doc.is_markdown}
+      className={className}
+    />
+  );
 }
 
 export function DocStatusDot({ status }: { status: SpaceDocument["status"] }) {

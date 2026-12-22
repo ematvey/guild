@@ -2364,7 +2364,7 @@ export function DocumentViewer({
             </div>
           )}
 
-          {!isEditMode && (
+          {kind !== "markdown" && (
             <button
               type="button"
               onClick={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}

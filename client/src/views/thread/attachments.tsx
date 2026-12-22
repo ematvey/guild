@@ -1,9 +1,10 @@
 // Attachment widgets shared by the composer strip and the user bubbles:
 // image thumbnails and file chips, both backed by an authed blob fetch.
 import { useEffect, useState } from "react";
-import { FileText, FilmStrip, Image as ImageIcon, MusicNote, X as XIcon } from "@phosphor-icons/react";
+import { Image as ImageIcon, X as XIcon } from "@phosphor-icons/react";
 import { openExternal } from "../../lib/open-external";
 import { formatBytes } from "../../lib/format";
+import { FileTypeIcon } from "../spaces/SpaceSidebar";
 import {
   cachedAttachmentBlobUrl,
   peekCachedAttachmentBlobUrl,
@@ -20,13 +21,9 @@ export function modalityOf(contentType: string): string {
   return "document";
 }
 
-/** Icon for a non-image attachment by modality/type. */
+/** Icon for a non-image attachment by file type / MIME. */
 function AttachmentFileIcon({ att }: { att: MessageAttachmentMeta }) {
-  if (att.modality === "video" || att.content_type.startsWith("video/"))
-    return <FilmStrip className="size-3.5 shrink-0 text-muted-foreground" />;
-  if (att.modality === "audio" || att.content_type.startsWith("audio/"))
-    return <MusicNote className="size-3.5 shrink-0 text-muted-foreground" />;
-  return <FileText className="size-3.5 shrink-0 text-muted-foreground" />;
+  return <FileTypeIcon filename={att.filename} contentType={att.content_type} className="size-3.5" />;
 }
 
 /** Authed blob fetch → object URL for a stored attachment (thumbnails and
