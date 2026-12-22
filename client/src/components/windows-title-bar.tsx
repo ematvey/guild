@@ -6,7 +6,7 @@
 // free — dragging any side or corner to resize.
 
 import { useEffect, useState } from "react";
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Square, X } from "@phosphor-icons/react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
 

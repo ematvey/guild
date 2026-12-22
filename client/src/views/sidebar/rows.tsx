@@ -2,21 +2,21 @@ import { useRef, useState, type HTMLAttributes } from "react";
 import { FadeTitle } from "./chrome";
 import {
   Archive,
-  ArchiveRestore,
-  Layers,
-  CalendarClock,
+  ArrowCounterClockwise,
+  Stack,
+  CalendarDot,
   Cloud,
   Folder,
   FolderOpen,
-  EllipsisVertical,
-  Loader2,
-  MessageCircle,
-  Pencil,
-  Pin,
+  DotsThreeVertical,
+  SpinnerGap,
+  ChatCircle,
+  PencilSimple,
+  PushPin,
   Plus,
   Repeat,
-  Trash2,
-} from "lucide-react";
+  Trash,
+} from "@phosphor-icons/react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,29 +60,11 @@ function RenameInput({ initial, onDone }: { initial: string; onDone: (value: str
 }
 
 const ROW_FOCUS = "has-[>button:focus-visible]:bg-sidebar-accent";
-const PIN_INDICATOR =
-  "size-3 shrink-0 text-muted-foreground group-hover/row:hidden group-focus-within/row:hidden group-has-[[data-state=open]]/row:hidden pointer-coarse:hidden";
 
 const ROW_BUTTON =
   "flex h-6 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground data-[state=open]:bg-sidebar-accent";
 const ROW_ACTIONS =
   "flex max-w-0 shrink-0 items-center overflow-hidden group-hover/row:max-w-none group-focus-within/row:max-w-none group-has-[[data-state=open]]/row:max-w-none pointer-coarse:max-w-none";
-
-function PinButton({ pinned, onPin }: { pinned?: boolean; onPin?: () => void }) {
-  if (!onPin) return null;
-  const label = pinned ? "Unpin" : "Pin";
-  return (
-    <button
-      type="button"
-      className={`${ROW_BUTTON}${pinned ? "" : " max-md:hidden pointer-coarse:hidden"}`}
-      aria-label={label}
-      title={label}
-      onClick={onPin}
-    >
-      <Pin aria-hidden="true" className="size-3.5 fill-current" />
-    </button>
-  );
-}
 
 function RowActions({
   onOpenWorkspace,
@@ -110,31 +92,31 @@ function RowActions({
     <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button type="button" aria-label="Row actions" title="Row actions" className={ROW_BUTTON}>
-          <EllipsisVertical aria-hidden="true" className="size-4" />
+          <DotsThreeVertical aria-hidden="true" className="size-4" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-36">
         {onOpenWorkspace && (
           <DropdownMenuItem onSelect={onOpenWorkspace}>
-            <Layers className="size-4" />
+            <Stack className="size-4" />
             Workspace
           </DropdownMenuItem>
         )}
         {onPin && (
           <DropdownMenuItem onSelect={onPin}>
-            <Pin aria-hidden="true" className="size-4 fill-current" />
+            <PushPin aria-hidden="true" className="size-4" />
             {pinned ? "Unpin" : "Pin"}
           </DropdownMenuItem>
         )}
         {onRename && (
           <DropdownMenuItem onSelect={() => onRename()}>
-            <Pencil className="size-4" />
+            <PencilSimple className="size-4" />
             Rename
           </DropdownMenuItem>
         )}
         {onArchive && (
           <DropdownMenuItem onSelect={() => onArchive()}>
-            {archiveLabel === "Unarchive" ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
+            {archiveLabel === "Unarchive" ? <ArrowCounterClockwise className="size-4" /> : <Archive className="size-4" />}
             {archiveLabel ?? "Archive"}
           </DropdownMenuItem>
         )}
@@ -142,7 +124,7 @@ function RowActions({
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onDelete()}>
-              <Trash2 className="size-4" />
+              <Trash className="size-4" />
               Delete
             </DropdownMenuItem>
           </>
@@ -176,7 +158,7 @@ function RowStatus({ status }: { status: RowState }) {
       );
     case "working":
       return (
-        <Loader2
+        <SpinnerGap
           className="size-4 shrink-0 animate-spin text-muted-foreground"
           aria-label={status.generating ? "Generating" : "Working"}
         />
@@ -202,7 +184,6 @@ export function ChatListItem({
   onArchive,
   onDelete,
   pinned,
-  showPinIndicator = true,
   dragProps,
   onPin,
   archiveLabel,
@@ -226,9 +207,6 @@ export function ChatListItem({
   onArchive?: () => void;
   onDelete?: () => void;
   pinned?: boolean;
-  /** Show the resting pin icon next to the title. Omitted inside the Pinned
-   *  section itself, where membership already communicates pinned state. */
-  showPinIndicator?: boolean;
   dragProps?: Pick<HTMLAttributes<HTMLButtonElement>, "draggable" | "onDragStart" | "onDragEnd">;
   onPin?: () => void;
   /** Row-menu label for the archive action ("Unarchive" in the Archived
@@ -276,7 +254,7 @@ export function ChatListItem({
         type="button"
         className="flex h-8 min-w-0 flex-1 items-center gap-1.5 pl-2 text-left outline-none"
       >
-        {showChatIcon && <MessageCircle aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />}
+        {showChatIcon && <ChatCircle aria-hidden="true" className="mr-0.5 size-4 shrink-0 text-muted-foreground" />}
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className="flex min-w-0">
             {displayTitle === "" ? (
@@ -300,10 +278,9 @@ export function ChatListItem({
           </Repeat>
         ) : (
           scheduledTask && (
-            <CalendarClock aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
+            <CalendarDot aria-label="Scheduled task run" className="size-3.5 shrink-0 text-muted-foreground" />
           )
         )}
-        {onPin && pinned && showPinIndicator && <Pin aria-label="Pinned" className={`${PIN_INDICATOR} fill-current`} />}
         {lastActivity && (
           <time dateTime={lastActivity} className="shrink-0 whitespace-nowrap text-muted-foreground">
             {new Date(lastActivity).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
@@ -312,7 +289,6 @@ export function ChatListItem({
       </button>
       {hasActions && (
         <div className={ROW_ACTIONS}>
-          <PinButton pinned={pinned} onPin={onPin} />
           <RowActions
             open={menuOpen}
             onOpenChange={setMenuOpen}
@@ -405,7 +381,7 @@ export function ProjectHeader({
       className={ROW_BUTTON}
       onClick={onOpenWorkspace}
     >
-      <Layers aria-hidden="true" className="size-3.5" />
+      <Stack aria-hidden="true" className="size-3.5" />
     </button>
   );
   const newChatButton = onNewChat && (
@@ -451,14 +427,13 @@ export function ProjectHeader({
         {standalone ? (
           machineLabel
         ) : open ? (
-          <FolderOpen aria-hidden="true" className="size-4 shrink-0" />
+          <FolderOpen data-icon="folder-open" aria-hidden="true" className="size-4 shrink-0" />
         ) : (
-          <Folder aria-hidden="true" className="size-4 shrink-0" />
+          <Folder data-icon="folder" aria-hidden="true" className="size-4 shrink-0" />
         )}
         <span className="flex min-w-10 flex-1">
           <FadeTitle text={name} fadeWidth={10} />
         </span>
-        {standalone && onPin && pinned && <Pin aria-label="Pinned" className={`${PIN_INDICATOR} fill-current`} />}
         <RowStatus status={status} />
         {standalone && createdAt && (
           <time dateTime={createdAt} className="shrink-0 whitespace-nowrap text-muted-foreground">
@@ -467,11 +442,9 @@ export function ProjectHeader({
         )}
       </button>
       {!standalone && newChatButton}
-      {!standalone && pinned && <PinButton pinned onPin={onPin} />}
       <div className={ROW_ACTIONS}>
         {workspaceButton}
         {standalone && newChatButton}
-        {standalone && <PinButton pinned={pinned} onPin={onPin} />}
         <RowActions
           open={menuOpen}
           onOpenChange={setMenuOpen}

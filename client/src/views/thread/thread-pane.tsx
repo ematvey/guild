@@ -3,7 +3,7 @@
 // the jump-to-bottom button.
 import { memo, useMemo, type RefObject, type UIEvent } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown, CornerUpLeft, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowElbowUpLeft, SpinnerGap } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
@@ -85,8 +85,8 @@ const TextBlock = memo(function TextBlock({
       <div
         className={
           inWorkRun
-            ? `max-w-none space-y-2 text-base leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
-            : `max-w-none space-y-3 text-base leading-[1.75] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
+            ? `max-w-none space-y-2.5 text-base leading-[1.75] text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
+            : `max-w-none space-y-4 text-base leading-[1.85] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
         }
       >
         <GenuiPlacementContext.Provider value={placement}>
@@ -114,7 +114,7 @@ const TextBlock = memo(function TextBlock({
             onClick={() => onOpenOrigin?.(origin.chat_id)}
             className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
             <FadeText>Opened by the agent run</FadeText>
             <FadeText className="max-w-56 text-foreground">{origin.title}</FadeText>
           </button>
@@ -305,7 +305,7 @@ export function ThreadPane({
             }
           >
             <div
-              className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.75] ${WRAP_ANYWHERE}`}
+              className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.85] ${WRAP_ANYWHERE}`}
             >
               {e.b.text && <div className="whitespace-pre-wrap">{e.b.text}</div>}
               {e.b.attachments && e.b.attachments.length > 0 && (
@@ -442,7 +442,7 @@ export function ThreadPane({
                   onClick={() => onOpenChat(originLink.chat_id)}
                   className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
-                  <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+                  <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
                   <FadeText>Latest routine run</FadeText>
                   <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
                 </button>
@@ -482,7 +482,7 @@ export function ThreadPane({
                 exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
             {compacting && (
               <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-                <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
                 <span>Compacting thread…</span>
               </div>
             )}

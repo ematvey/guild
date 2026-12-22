@@ -1,4 +1,4 @@
-import { PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
+import { SidebarSimple, Sidebar, X } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { DesktopTooltip } from "../../components/desktop-tooltip";
@@ -28,7 +28,7 @@ export function CollapseButton({ onCollapse, expanded }: { onCollapse?: () => vo
         aria-expanded={expanded}
         aria-controls={expanded === undefined ? undefined : "work-sidebar"}
       >
-        {expanded === false ? <PanelLeftOpen /> : <PanelLeftClose />}
+        {expanded === false ? <Sidebar /> : <SidebarSimple />}
       </Button>
     </DesktopTooltip>
   ) : null;

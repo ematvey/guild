@@ -4,7 +4,16 @@
 // Keeps one rock-steady h-11 full-width chrome header (project identity,
 // Chats | Workspace tabs, + New chat) so switching tabs never shifts layout.
 import { useCallback, useMemo, useEffect, useState } from "react";
-import { ChevronLeft, Cloud, Folder, Layers, MessageSquare, Plus, Search, X } from "lucide-react";
+import {
+  CaretLeft,
+  Cloud,
+  Folder,
+  Stack,
+  Chat,
+  Plus,
+  MagnifyingGlass,
+  X,
+} from "@phosphor-icons/react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -232,7 +241,7 @@ export function ProjectWorkspaceView({
               aria-label="Back to Projects"
               title="Back to Projects"
             >
-              <ChevronLeft className="size-4" aria-hidden="true" />
+              <CaretLeft className="size-4" aria-hidden="true" />
             </Button>
           )}
           <Folder className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -293,7 +302,7 @@ export function ProjectWorkspaceView({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <MessageSquare className="size-3.5" aria-hidden="true" />
+              <Chat className="size-3.5" aria-hidden="true" />
               <span>Chats</span>
             </button>
             <button
@@ -310,7 +319,7 @@ export function ProjectWorkspaceView({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Layers className="size-3.5" aria-hidden="true" />
+              <Stack className="size-3.5" aria-hidden="true" />
               <span>Workspace</span>
             </button>
           </div>
@@ -336,7 +345,7 @@ export function ProjectWorkspaceView({
           <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
             {projectChats.length > 0 && (
               <div className="mb-4 flex items-center gap-2 border-b border-border/60 pb-2">
-                <Search className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+                <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />
                 <input
                   type="text"
                   value={chatQuery}
@@ -406,7 +415,7 @@ export function ProjectWorkspaceView({
             ) : (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/80 bg-muted/15 px-6 py-16 text-center">
                 <div className="mb-3 flex size-10 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
-                  <MessageSquare className="size-4" aria-hidden="true" />
+                  <Chat className="size-4" aria-hidden="true" />
                 </div>
                 <p className="text-sm font-medium text-foreground">No chats in {project.name} yet</p>
                 <p className="mt-1 max-w-md text-sm text-muted-foreground">

@@ -1,7 +1,8 @@
-// Notion/Confluence-inspired document workspace view:
-//   - Single whisper-quiet top bar aligned with the window chrome: sidebar toggle / mobile back,
-//     breadcrumbs, quiet autosave status, Share pill (Space surface only),
-//     clickable RAG status pill, and clean ••• overflow menu.
+// Document workspace view:
+//   - Minimal top bar matching threads: sidebar toggle / mobile back,
+//     breadcrumbs + document title with a single down-chevron dropdown menu
+//     holding all metadata and secondary actions, and only Download / Edit
+//     buttons on the right.
 //   - Direct click-to-edit Markdown via lazy-loaded TipTap RichMarkdownEditor
 //     with inline borderless title, debounced coalesced autosave (with 409
 //     conflict recovery), named checkpoints, raw source toggle, and floating TOC.
@@ -13,29 +14,28 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  AlertCircle,
+  WarningCircle,
   ArrowLeft,
   Check,
-  ChevronRight,
-  ChevronsRight,
-  Code2,
+  CaretDown,
+  CaretDoubleRight,
+  CodeSimple,
   Copy,
-  Download,
-  History,
-  ImagePlus,
-  Layers,
-  Link2,
-  Loader2,
-  MoreHorizontal,
-  Pencil,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Trash2,
-  Upload,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+  DownloadSimple,
+  ClockCounterClockwise,
+  Images,
+  Stack,
+  Link,
+  SpinnerGap,
+  PencilSimple,
+  ArrowsClockwise,
+  ArrowCounterClockwise,
+  FloppyDisk,
+  Trash,
+  UploadSimple,
+  MagnifyingGlassPlus,
+  MagnifyingGlassMinus,
+} from "@phosphor-icons/react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -186,44 +186,6 @@ export interface DocumentViewerProps {
   onUpdated?: () => void;
 }
 
-function QuietRagPill({
-  status,
-  statusMessage,
-  onClick,
-}: {
-  status: DocumentDetail["document"]["status"];
-  statusMessage: string;
-  onClick: () => void;
-}) {
-  if (isIndexingStatus(status)) {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        title="Indexing in progress — click to inspect status"
-        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-amber-600 transition-colors hover:bg-amber-500/10 dark:text-amber-400"
-      >
-        <Loader2 className="size-3 animate-spin" />
-        <span className="hidden sm:inline">{statusLabel(status)}</span>
-      </button>
-    );
-  }
-  if (status === "failed") {
-    return (
-      <button
-        type="button"
-        onClick={onClick}
-        title={statusMessage || "Indexing failed — click for details"}
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium text-destructive transition-colors hover:bg-destructive/10"
-      >
-        <AlertCircle className="size-3" />
-        <span>Failed</span>
-      </button>
-    );
-  }
-  return null;
-}
-
 function CitedChunkChip({ chunk, onClear }: { chunk: SpaceChunk; onClear: () => void }) {
   return (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
@@ -343,7 +305,7 @@ function NamedCheckpointDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={saving}>
-              {saving && <Loader2 className="size-3.5 animate-spin" />}
+              {saving && <SpinnerGap className="size-3.5 animate-spin" />}
               Save checkpoint
             </Button>
           </DialogFooter>
@@ -396,7 +358,7 @@ function DocumentSkeleton({
               aria-label={isProject ? "Show workspace tree" : "Show space tree"}
               className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
             >
-              <ChevronsRight className="size-4" />
+              <CaretDoubleRight className="size-4" />
             </Button>
           )}
           <Skeleton className="hidden h-3.5 w-32 md:block" />
@@ -1984,7 +1946,7 @@ export function DocumentViewer({
           </div>
         )}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center sm:p-8">
-          <AlertCircle className="size-6 text-destructive" />
+          <WarningCircle className="size-6 text-destructive" />
           <p className="text-base font-semibold text-foreground">Document unavailable</p>
           <p className="max-w-sm text-sm text-muted-foreground">{error ?? "This document may have been deleted."}</p>
           <Button
@@ -2038,20 +2000,63 @@ export function DocumentViewer({
     .filter(Boolean)
     .join(" · ");
 
+  const ragStatusText = isIndexingStatus(doc.status)
+    ? statusLabel(doc.status)
+    : doc.status === "failed"
+      ? "Failed"
+      : `${doc.chunk_count} ${doc.chunk_count === 1 ? "chunk" : "chunks"}`;
+
   const docActionMenuItems = (
     <>
+      <div className="space-y-1 px-2 py-1.5 text-sm text-muted-foreground" title={headerMetaTooltip || undefined}>
+        {updatedDateLabel && (
+          <p className="truncate">
+            Edited {updatedDateLabel}
+            {lastAuthorName ? ` · ${lastAuthorName}` : ""}
+          </p>
+        )}
+        <p className="truncate">
+          v{doc.current_version_num} · {formatBytes(doc.size_bytes)}
+          {showShare && accessSummary ? ` · ${accessSummary}` : ""}
+        </p>
+        {(isIndexingStatus(doc.status) || doc.status === "failed") && (
+          <p
+            className={
+              doc.status === "failed"
+                ? "truncate font-medium text-destructive"
+                : "truncate font-medium text-amber-600 dark:text-amber-400"
+            }
+          >
+            {doc.status === "failed" ? doc.status_message || "Indexing failed" : `${statusLabel(doc.status)}…`}
+          </p>
+        )}
+      </div>
+
+      <DropdownMenuSeparator />
+
       <DropdownMenuItem onSelect={() => setUrlPanel("history")} className="text-sm">
-        <History className="size-3.5" />
+        <ClockCounterClockwise className="size-4" />
         Version history
         <span className="ml-auto font-mono text-sm text-muted-foreground">v{doc.current_version_num}</span>
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => openRagDrawer("chunks")} className="text-sm">
-        <Layers className="size-3.5" />
+      <DropdownMenuItem onSelect={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")} className="text-sm">
+        <Stack className="size-4" />
         RAG &amp; Chunks
+        <span
+          className={`ml-auto text-sm ${
+            doc.status === "failed"
+              ? "text-destructive"
+              : isIndexingStatus(doc.status)
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground"
+          }`}
+        >
+          {ragStatusText}
+        </span>
       </DropdownMenuItem>
       {showShare && onOpenShare && (
         <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
-          <AccessIcon label={shareLabel} className="size-3.5" />
+          <AccessIcon label={shareLabel} className="size-4" />
           Share &amp; settings
         </DropdownMenuItem>
       )}
@@ -2062,24 +2067,31 @@ export function DocumentViewer({
         <>
           {isEditableMarkdown && (
             <DropdownMenuItem onSelect={() => setCheckpointOpen(true)} className="text-sm">
-              <Save className="size-3.5" />
+              <FloppyDisk className="size-4" />
               Save named checkpoint…
             </DropdownMenuItem>
           )}
           <DropdownMenuItem onSelect={() => setRawSourceMode((prev) => !prev)} className="text-sm">
-            <Code2 className="size-3.5" />
+            <CodeSimple className="size-4" />
             {rawSourceMode ? "Rich editor view" : "Raw Markdown source"}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
+            className="text-sm"
+          >
+            <DownloadSimple className="size-4" />
+            Download
           </DropdownMenuItem>
         </>
       ) : (
         <>
-          {effectiveCanEdit && (
+          {effectiveCanEdit && !isHistoricalVersion && (
             <DropdownMenuItem
               disabled={replacing}
               onSelect={() => replaceInputRef.current?.click()}
               className="text-sm"
             >
-              <Upload className="size-3.5" />
+              <UploadSimple className="size-4" />
               Replace file
             </DropdownMenuItem>
           )}
@@ -2087,7 +2099,7 @@ export function DocumentViewer({
             onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
             className="text-sm"
           >
-            <Download className="size-3.5" />
+            <DownloadSimple className="size-4" />
             Download original
           </DropdownMenuItem>
         </>
@@ -2101,12 +2113,12 @@ export function DocumentViewer({
           onSelect={() => void handleRetryIndex()}
           className="text-sm"
         >
-          <RefreshCw className="size-3.5" />
+          <ArrowsClockwise className="size-4" />
           Re-index
         </DropdownMenuItem>
       )}
       <DropdownMenuItem onSelect={() => void handleCopyLink()} className="text-sm">
-        <Link2 className="size-3.5" />
+        <Link className="size-4" />
         Copy link
       </DropdownMenuItem>
       {isDocTrashed ? (
@@ -2115,7 +2127,7 @@ export function DocumentViewer({
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem disabled={restoringDoc} onSelect={() => void handleRestoreDoc()} className="text-sm">
-                <RotateCcw className="size-3.5" />
+                <ArrowCounterClockwise className="size-4" />
                 Restore
               </DropdownMenuItem>
             </>
@@ -2127,7 +2139,7 @@ export function DocumentViewer({
                 onSelect={() => setPermanentDeleteConfirmOpen(true)}
                 className="text-sm text-destructive focus:text-destructive"
               >
-                <Trash2 className="size-3.5" />
+                <Trash className="size-4" />
                 Delete permanently
               </DropdownMenuItem>
             </>
@@ -2143,7 +2155,7 @@ export function DocumentViewer({
               onSelect={() => void handleMoveToTrash()}
               className="text-sm text-destructive focus:text-destructive"
             >
-              <Trash2 className="size-3.5" />
+              <Trash className="size-4" />
               Move to trash
             </DropdownMenuItem>
           </>
@@ -2166,7 +2178,7 @@ export function DocumentViewer({
         }}
       />
 
-      {/* Single Whisper-Quiet Top Bar (aligned with window chrome & draggable on desktop) */}
+      {/* Minimal Top Bar matching ThreadHeader: breadcrumbs + title + single chevron dropdown; only Download / Edit on right */}
       <header
         {...(!isProject ? titleBarDragDeep : {})}
         onContextMenu={(e) => {
@@ -2177,17 +2189,16 @@ export function DocumentViewer({
           isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
         }`}
       >
-        {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs */}
+        {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs + Title + Chevron Menu */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
               aria-label={isProject ? "Back to workspace" : "Back to space"}
-              className="inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:hidden"
             >
               <ArrowLeft className="size-4 shrink-0" />
-              {!isEditMode && <FadeText>{rootTitle}</FadeText>}
             </button>
           )}
 
@@ -2201,39 +2212,68 @@ export function DocumentViewer({
               aria-label={isProject ? "Show workspace tree" : "Show space tree"}
               className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
             >
-              <ChevronsRight className="size-4" />
+              <CaretDoubleRight className="size-4" />
             </Button>
           )}
 
           <nav
             aria-label="Breadcrumb"
-            className="hidden min-w-0 items-center gap-1 text-sm text-muted-foreground md:flex"
+            className="hidden min-w-0 items-center gap-1.5 text-sm text-muted-foreground md:flex"
           >
             <button
               type="button"
               onClick={() => onNavigate({ spaceId, folderId: null, docId: null })}
-              className="max-w-44 rounded px-1 py-0.5 font-medium text-foreground/85 transition-colors hover:bg-accent hover:text-foreground"
+              className="max-w-36 rounded-sm text-muted-foreground transition-colors hover:text-foreground hover:underline"
             >
               <FadeText fadeWidth={14}>{rootTitle}</FadeText>
             </button>
+            <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+              /
+            </span>
             {displayedFolderPath.map((folder) => (
-              <span key={folder.id} className="inline-flex min-w-0 items-center gap-1">
-                <ChevronRight className="size-3 shrink-0 opacity-60" />
+              <span key={folder.id} className="inline-flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onNavigate({ spaceId, folderId: folder.id, docId: null })}
-                  className="max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                  className="max-w-32 rounded-sm text-muted-foreground transition-colors hover:text-foreground hover:underline"
                 >
                   <FadeText fadeWidth={14}>{folder.name}</FadeText>
                 </button>
+                <span aria-hidden="true" className="shrink-0 text-muted-foreground">
+                  /
+                </span>
               </span>
             ))}
           </nav>
+
+          <span className="flex min-w-0 font-bold text-foreground">
+            <FadeText fadeWidth={14}>{doc.title}</FadeText>
+          </span>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="-ml-1 size-8 shrink-0 text-muted-foreground pointer-coarse:size-10"
+                aria-label="Document actions"
+              >
+                <CaretDown className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-64">
+              {docActionMenuItems}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <PointerContextMenu point={headerContextPoint} onClose={() => setHeaderContextPoint(null)} className="w-64">
+            {docActionMenuItems}
+          </PointerContextMenu>
         </div>
 
-        {/* Right: Draft status (Edit) or Updated date+author (View), Edit/Done boundary, Share, RAG Pill, Overflow Menu */}
+        {/* Right: Download and Edit buttons only (plus minimal draft/conflict actions while editing) */}
         <div className="flex shrink-0 items-center gap-1.5">
-          {isEditMode ? (
+          {isEditMode && (
             <div className="flex items-center gap-1.5">
               {saveState === "conflict" ? (
                 <>
@@ -2253,18 +2293,18 @@ export function DocumentViewer({
                     onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
                     className="h-7 gap-1 px-2 text-sm text-muted-foreground hover:text-foreground"
                   >
-                    <RefreshCw className="size-3" />
+                    <ArrowsClockwise className="size-3.5" />
                     Reload
                   </Button>
                 </>
               ) : saveState === "publishing" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
-                  <Loader2 className="size-3 animate-spin" />
+                  <SpinnerGap className="size-3.5 animate-spin" />
                   <span className="hidden sm:inline">Publishing…</span>
                 </span>
               ) : saveState === "saving_draft" ? (
                 <span className="inline-flex items-center gap-1 px-1.5 text-sm text-muted-foreground">
-                  <Loader2 className="size-3 animate-spin" />
+                  <SpinnerGap className="size-3.5 animate-spin" />
                   <span className="hidden sm:inline">Saving draft…</span>
                 </span>
               ) : saveState === "dirty" ? (
@@ -2287,7 +2327,6 @@ export function DocumentViewer({
                 </button>
               ) : null}
 
-              {/* Discard draft / Cancel edit */}
               <Button
                 type="button"
                 variant="ghost"
@@ -2323,119 +2362,56 @@ export function DocumentViewer({
                   : "Cancel"}
               </Button>
             </div>
-          ) : (
-            updatedDateLabel && (
-              <FadeText
-                title={headerMetaTooltip}
-                fadeWidth={14}
-                className="hidden max-w-64 px-1.5 text-sm text-muted-foreground/85 md:block"
-              >
-                Edited {updatedDateLabel}
-                {lastAuthorName ? ` · ${lastAuthorName}` : ""}
-              </FadeText>
-            )
           )}
 
-          {/* Markdown: View <-> Edit boundary; Non-Markdown: Download & Replace */}
-          {kind === "markdown" ? (
-            canEnterEditMode && (
-              <button
-                type="button"
-                disabled={saveState === "publishing" || (isEditMode && saveState === "conflict")}
-                onClick={() => void handleToggleEditMode()}
-                title={
-                  isEditMode && saveState === "conflict"
-                    ? "Resolve conflict before publishing"
-                    : isEditMode
-                      ? "Publish draft & finish editing (Ctrl/Cmd+E)"
-                      : "Edit document (Ctrl/Cmd+E)"
-                }
-                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors disabled:opacity-50 ${
-                  isEditMode
-                    ? "bg-foreground text-background hover:bg-foreground/90"
-                    : "bg-muted/65 text-foreground hover:bg-muted"
-                }`}
-              >
-                {isEditMode ? (
-                  <>
-                    {saveState === "publishing" ? (
-                      <Loader2 className="size-3.5 animate-spin" />
-                    ) : (
-                      <Check className="size-3.5" />
-                    )}
-                    <span>Done</span>
-                  </>
-                ) : (
-                  <>
-                    <Pencil className="size-3.5 text-muted-foreground" />
-                    <span>{detail.draft ? "Resume edit" : "Edit"}</span>
-                  </>
-                )}
-              </button>
-            )
-          ) : (
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
-                title="Download original file"
-                aria-label="Download original file"
-                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <Download className="size-3.5" />
-                <span className="hidden sm:inline">Download</span>
-              </button>
-              {effectiveCanEdit && !isHistoricalVersion && (
-                <button
-                  type="button"
-                  disabled={replacing}
-                  onClick={() => replaceInputRef.current?.click()}
-                  title="Replace with a newer file version"
-                  aria-label="Replace file"
-                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-muted/65 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-                >
-                  {replacing ? (
-                    <Loader2 className="size-3.5 animate-spin" />
+          {!isEditMode && (
+            <button
+              type="button"
+              onClick={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
+              title="Download"
+              aria-label="Download"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <DownloadSimple className="size-4" />
+              <span className="hidden sm:inline">Download</span>
+            </button>
+          )}
+
+          {kind === "markdown" && canEnterEditMode && (
+            <button
+              type="button"
+              disabled={saveState === "publishing" || (isEditMode && saveState === "conflict")}
+              onClick={() => void handleToggleEditMode()}
+              title={
+                isEditMode && saveState === "conflict"
+                  ? "Resolve conflict before publishing"
+                  : isEditMode
+                    ? "Publish draft & finish editing (Ctrl/Cmd+E)"
+                    : "Edit document (Ctrl/Cmd+E)"
+              }
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition-colors disabled:opacity-50 ${
+                isEditMode
+                  ? "bg-foreground text-background hover:bg-foreground/90"
+                  : "bg-muted/65 text-foreground hover:bg-muted"
+              }`}
+            >
+              {isEditMode ? (
+                <>
+                  {saveState === "publishing" ? (
+                    <SpinnerGap className="size-3.5 animate-spin" />
                   ) : (
-                    <Upload className="size-3.5 text-muted-foreground" />
+                    <Check className="size-3.5" />
                   )}
-                  <span className="hidden sm:inline">Replace</span>
-                </button>
+                  <span>Done</span>
+                </>
+              ) : (
+                <>
+                  <PencilSimple className="size-3.5 text-muted-foreground" />
+                  <span>{detail.draft ? "Resume edit" : "Edit"}</span>
+                </>
               )}
-            </div>
+            </button>
           )}
-
-          {/* RAG Status Pill — shown only while indexing or on failure (hidden when ready) */}
-          {(isIndexingStatus(doc.status) || doc.status === "failed") && (
-            <div className={isEditMode ? "hidden sm:flex" : "flex"}>
-              <QuietRagPill
-                status={doc.status}
-                statusMessage={doc.status_message}
-                onClick={() => openRagDrawer(doc.status === "failed" ? "info" : "chunks")}
-              />
-            </div>
-          )}
-
-          {/* Overflow Menu */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7 text-muted-foreground hover:text-foreground pointer-coarse:size-10"
-                aria-label="Document actions"
-              >
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              {docActionMenuItems}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <PointerContextMenu point={headerContextPoint} onClose={() => setHeaderContextPoint(null)} className="w-56">
-            {docActionMenuItems}
-          </PointerContextMenu>
         </div>
       </header>
 
@@ -2449,7 +2425,7 @@ export function DocumentViewer({
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
           >
             <div className="flex min-w-0 items-center gap-2">
-              <Trash2 className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+              <Trash className="size-4 shrink-0 text-destructive" aria-hidden="true" />
               <span className="min-w-0">
                 This page is in trash
                 {doc.deleted_at ? ` · Deleted ${relativeTime(doc.deleted_at)}` : ""}
@@ -2466,7 +2442,7 @@ export function DocumentViewer({
                   onClick={() => void handleRestoreDoc()}
                   className="h-7 gap-1.5 px-2.5 text-sm"
                 >
-                  {restoringDoc ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
+                  {restoringDoc ? <SpinnerGap className="size-3.5 animate-spin" /> : <ArrowCounterClockwise className="size-3.5" />}
                   Restore
                 </Button>
               )}
@@ -2479,7 +2455,7 @@ export function DocumentViewer({
                   onClick={() => setPermanentDeleteConfirmOpen(true)}
                   className="h-7 gap-1.5 px-2.5 text-sm"
                 >
-                  <Trash2 className="size-3.5" />
+                  <Trash className="size-3.5" />
                   Delete permanently
                 </Button>
               )}
@@ -2506,7 +2482,7 @@ export function DocumentViewer({
                 className="h-6 gap-1 px-2 text-sm"
                 onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
               >
-                <RefreshCw className="size-3" />
+                <ArrowsClockwise className="size-3" />
                 Reload latest
               </Button>
               <Button
@@ -2567,7 +2543,7 @@ export function DocumentViewer({
               className="h-6 gap-1 px-2 text-sm"
               onClick={() => void fetchDetail({ forceHydrate: true })}
             >
-              <RefreshCw className="size-3" />
+              <ArrowsClockwise className="size-3" />
               Reload latest
             </Button>
           </div>
@@ -2602,9 +2578,9 @@ export function DocumentViewer({
                   onClick={() => void handleRestoreVersion(activeVersion)}
                 >
                   {restoringId === activeVersion.id ? (
-                    <Loader2 className="size-3 animate-spin" />
+                    <SpinnerGap className="size-3 animate-spin" />
                   ) : (
-                    <RotateCcw className="size-3" />
+                    <ArrowCounterClockwise className="size-3" />
                   )}
                   Restore this version
                 </Button>
@@ -2651,7 +2627,7 @@ export function DocumentViewer({
             {isDraggingEditorImage && isEditableMarkdown && (
               <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/70 bg-background/80 backdrop-blur-xs">
                 <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground shadow-sm">
-                  <ImagePlus className="size-4 text-primary" aria-hidden="true" />
+                  <Images className="size-4 text-primary" aria-hidden="true" />
                   <span>Drop image to embed in page</span>
                 </div>
               </div>
@@ -2868,7 +2844,7 @@ export function DocumentViewer({
                   aria-label="Zoom out"
                   onClick={() => setImageZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
                 >
-                  <ZoomOut className="size-3.5" />
+                  <MagnifyingGlassMinus className="size-3.5" />
                 </Button>
                 <button
                   type="button"
@@ -2885,7 +2861,7 @@ export function DocumentViewer({
                   aria-label="Zoom in"
                   onClick={() => setImageZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
                 >
-                  <ZoomIn className="size-3.5" />
+                  <MagnifyingGlassPlus className="size-3.5" />
                 </Button>
                 <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
                 <Button
@@ -2897,7 +2873,7 @@ export function DocumentViewer({
                     void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                   }
                 >
-                  <Download className="size-3.5" />
+                  <DownloadSimple className="size-3.5" />
                   Download
                 </Button>
                 {effectiveCanEdit && (
@@ -2909,7 +2885,7 @@ export function DocumentViewer({
                     disabled={replacing}
                     onClick={() => replaceInputRef.current?.click()}
                   >
-                    <Upload className="size-3.5" />
+                    <UploadSimple className="size-3.5" />
                     Replace
                   </Button>
                 )}
@@ -2970,7 +2946,7 @@ export function DocumentViewer({
                           void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                         }
                       >
-                        <Download className="size-3.5" />
+                        <DownloadSimple className="size-3.5" />
                         Download
                       </Button>
                     </div>
@@ -3002,7 +2978,7 @@ export function DocumentViewer({
                       }
                       className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
                     >
-                      <Download className="size-3" />
+                      <DownloadSimple className="size-3" />
                       Download
                     </button>
                     {effectiveCanEdit && (
@@ -3014,7 +2990,7 @@ export function DocumentViewer({
                           onClick={() => replaceInputRef.current?.click()}
                           className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
                         >
-                          <Upload className="size-3" />
+                          <UploadSimple className="size-3" />
                           Replace
                         </button>
                       </>
@@ -3139,7 +3115,7 @@ export function DocumentViewer({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting && <Loader2 className="size-3.5 animate-spin" />}
+              {deleting && <SpinnerGap className="size-3.5 animate-spin" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -44,6 +44,14 @@ export const TOP_ROW = `h-11 text-sm ${TITLE_BAR_FIXED}`;
  *  the Windows caption buttons occupy, so no control sits under them. */
 export const CAPTION_BUTTONS_INSET = CUSTOM_TITLE_BAR ? "pr-[138px]!" : "";
 
+/** Right padding for a sidebar or pane that only reaches the window's right
+ *  edge on narrow viewports (< md). */
+export const CAPTION_BUTTONS_INSET_MOBILE = CUSTOM_TITLE_BAR ? "max-md:pr-[138px]!" : "";
+
+/** Top offset for right-edge drawers/sheets so their close button and header
+ *  sit cleanly below the Windows caption buttons. */
+export const RIGHT_SHEET_TOP_INSET = CUSTOM_TITLE_BAR ? "top-11! h-[calc(100%-44px)]!" : "";
+
 /** Spread onto a column or a full-page surface so its top band moves the
  *  window. Children keep their own clicks. */
 export const titleBarDrag: Record<string, string> =

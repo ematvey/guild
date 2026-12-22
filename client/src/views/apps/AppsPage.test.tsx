@@ -75,7 +75,8 @@ describe("Apps list display", () => {
     expect(screen.getByText("updated 2h ago")).toBeTruthy();
     expect(screen.getByText("1 live tool")).toBeTruthy();
     expect(screen.getByText("AL")).toBeTruthy();
-    expect(container.querySelector(".lucide-layout-grid")).toBeNull();
+    expect(container.querySelector('[data-icon="app-tile"]')).toBeNull();
+    expect(screen.getByText("Pipeline").closest("button")?.querySelectorAll("svg").length).toBe(2);
   });
 
   it("omits the live tools badge for an App with no functions", () => {

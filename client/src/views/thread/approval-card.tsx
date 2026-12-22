@@ -1,7 +1,7 @@
 // The approval card: a tool call waiting for the user's decision. Pending
 // cards offer Approve/Deny wired to the approvals endpoint.
 import { useState } from "react";
-import { ShieldAlert, ShieldCheck } from "lucide-react";
+import { ShieldWarning, ShieldCheck } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Frame } from "../frame";
 import { postApproval } from "../../lib/api/approvals";
@@ -10,17 +10,15 @@ import type { ApprovalBlock } from "../../lib/thread-reducer";
 import { toolDisplayName } from "./tool-text";
 import { FadeText } from "@guild/ui/components/fade-text";
 
-/// Status pill on approval cards (mirrors the tool-frame pill palette).
+/// Status text on approval cards (mirrors the tool-frame status palette).
 function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | "expired" }) {
   const cls = {
-    pending: "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-    approved: "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-    denied: "border-destructive/40 bg-destructive/10 text-destructive",
-    expired: "border-border bg-muted text-muted-foreground",
+    pending: "text-amber-600 dark:text-amber-400",
+    approved: "text-emerald-600 dark:text-emerald-400",
+    denied: "text-destructive",
+    expired: "text-muted-foreground",
   }[status];
-  return (
-    <span className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>{status}</span>
-  );
+  return <span className={`shrink-0 text-sm font-medium ${cls}`}>{status}</span>;
 }
 
 /// Collapsible approval card (design spec section F), styled like the tool
@@ -85,7 +83,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
     <Frame
       icon={
         settled && status !== "approved" ? (
-          <ShieldAlert className="size-3 shrink-0 text-muted-foreground" />
+          <ShieldWarning className="size-3 shrink-0 text-muted-foreground" />
         ) : (
           <ShieldCheck className="size-3 shrink-0 text-muted-foreground" />
         )

@@ -1,18 +1,18 @@
 import {
-  Layers,
-  Building2,
-  CalendarClock,
+  Stack,
+  Buildings,
+  CalendarDot,
   ArrowLeft,
   ArrowRight,
-  MonitorSmartphone,
+  Devices,
   Folder,
-  Search,
-  SquarePen,
-  Settings,
-  LayoutGrid,
+  MagnifyingGlass,
+  NotePencil,
+  Gear,
+  SquaresFour,
   Package,
   Plug,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@guild/ui/components/dropdown-menu";
 import { Button } from "@guild/ui/components/button";
 import { modKey } from "../components/hotkey-hint";
@@ -96,11 +96,11 @@ export function WorkNavigation({
   const newChatShortcut = showNewChatShortcut ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
   const searchShortcut = showNewChatShortcut ? `${modKey()}+K` : null;
   const items = [
-    { label: "New", icon: SquarePen, open: onNewChat, shortcut: newChatShortcut },
-    { label: "Search", icon: Search, open: onSearch, shortcut: searchShortcut },
+    { label: "New", icon: NotePencil, open: onNewChat, shortcut: newChatShortcut },
+    { label: "Search", icon: MagnifyingGlass, open: onSearch, shortcut: searchShortcut },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
-    { id: "spaces", label: "Spaces", icon: Layers, open: () => onTabChange("spaces") },
-    { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
+    { id: "spaces", label: "Spaces", icon: Stack, open: () => onTabChange("spaces") },
+    { id: "apps", label: "Apps", icon: SquaresFour, open: () => onTabChange("apps") },
     {
       id: "connections",
       label: "Connections",
@@ -108,7 +108,7 @@ export function WorkNavigation({
       open: onConnections,
       badge: requiredConnectionsCount > 0 ? requiredConnectionsCount : undefined,
     },
-    { id: "routines", label: "Scheduled tasks", icon: CalendarClock, open: onOpenRoutines },
+    { id: "routines", label: "Scheduled tasks", icon: CalendarDot, open: onOpenRoutines },
     { id: "skills", label: "Customize", icon: Package, open: () => onTabChange("skills") },
   ];
   return (
@@ -191,16 +191,16 @@ export function SidebarMenu({
             )
           )}
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
-            <Settings />
+            <Gear />
             Settings
           </DropdownMenuItem>
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
-            <MonitorSmartphone />
+            <Devices />
             Devices
           </DropdownMenuItem>
           {onOpenOrgSettings && (
             <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
-              <Building2 />
+              <Buildings />
               Organization settings
             </DropdownMenuItem>
           )}
@@ -222,7 +222,7 @@ export function SidebarMenu({
         className="shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         onClick={onSetupDevice}
       >
-        <MonitorSmartphone />
+        <Devices />
       </Button>
     </div>
   );

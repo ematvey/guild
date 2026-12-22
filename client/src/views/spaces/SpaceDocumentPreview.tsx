@@ -2,8 +2,7 @@
 // when a member clicks an inline Space document citation link.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Download, ExternalLink, FileCode2, FileText } from "lucide-react";
-import { Badge } from "@guild/ui/components/badge";
+import { WarningCircle, DownloadSimple, ArrowSquareOut, FileCode, FileText } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
@@ -18,7 +17,7 @@ import {
 import { ApiError } from "../../lib/api/request";
 import { MD_CLASS, MD_TABLE_CLASS } from "../markdown";
 import { archivedProjectsStore, projectsStore } from "../thread/chat-stores";
-import { classifyDocument, fileExtBadgeLabel } from "./file-helpers";
+import { classifyDocument } from "./file-helpers";
 import { PdfViewer } from "./PdfViewer";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
 import {
@@ -221,7 +220,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
   if (error || !detail || !doc) {
     return (
       <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 p-6 text-center">
-        <AlertCircle className="size-5 text-destructive" />
+        <WarningCircle className="size-5 text-destructive" />
         <p className="text-sm font-medium text-foreground">Unable to preview document</p>
         <p className="text-sm text-muted-foreground">{error ?? "You may no longer have access to this space."}</p>
       </div>
@@ -239,9 +238,6 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
               <FadeText as="h2" className="text-sm font-semibold text-foreground">
                 {doc.title}
               </FadeText>
-              <Badge variant="outline" className="shrink-0 text-sm uppercase text-muted-foreground">
-                {fileExtBadgeLabel(doc)}
-              </Badge>
             </div>
             <FadeText as="p" className="mt-0.5 text-sm text-muted-foreground">
               {detail.space_name}
@@ -258,7 +254,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
                 className="h-7 gap-1 px-2 text-sm"
                 onClick={() => onOpenInSpace(doc.space_id, doc.id, chunk, page)}
               >
-                <ExternalLink className="size-3" />
+                <ArrowSquareOut className="size-3" />
                 {ownerProject ? "Open in Workspace" : "Open in Space"}
               </Button>
             )}
@@ -271,7 +267,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
               aria-label="Download original"
               onClick={() => void downloadSpaceOriginal(doc.id, doc.filename)}
             >
-              <Download className="size-3.5" />
+              <DownloadSimple className="size-3.5" />
             </Button>
           </div>
         </div>
@@ -299,7 +295,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <FileCode2 className="size-3" />
+              <FileCode className="size-3" />
               Cited Markdown
             </button>
           </div>

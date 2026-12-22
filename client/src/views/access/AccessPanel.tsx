@@ -4,7 +4,7 @@
 // management.
 
 import { useEffect, useState } from "react";
-import { Globe, Loader2, Trash2, User, Users } from "lucide-react";
+import { Globe, SpinnerGap, Trash, User, Users } from "@phosphor-icons/react";
 import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -87,7 +87,7 @@ function EntryRow({
         disabled={disabled}
         onClick={onRemove}
       >
-        <Trash2 className="size-4" />
+        <Trash className="size-4" />
       </Button>
     </li>
   );
@@ -267,7 +267,7 @@ export function AccessPanel({ kind, id, disabled = false }: { kind: AccessKind; 
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {busy && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+          {busy && <SpinnerGap className="size-4 animate-spin text-muted-foreground" />}
         </div>
       )}
       {error !== null && (

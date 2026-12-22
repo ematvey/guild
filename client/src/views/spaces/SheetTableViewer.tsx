@@ -2,7 +2,14 @@
 // spreadsheets parsed from extracted Markdown (`<!-- sheet: Name -->` or `## SheetName`).
 
 import { useEffect, useMemo, useState } from "react";
-import { Download, FileCode2, FileSpreadsheet, Loader2, Table2, Upload } from "lucide-react";
+import {
+  DownloadSimple,
+  FileCode,
+  FileXls,
+  SpinnerGap,
+  Table,
+  UploadSimple,
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { SkeletonRows, SkeletonText } from "@guild/ui/components/skeleton";
@@ -239,7 +246,7 @@ export function SheetTableViewer({
       {/* Discreet original file & sheet tabs bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <FileSpreadsheet className="size-3.5 shrink-0 text-muted-foreground" />
+          <FileXls className="size-3.5 shrink-0 text-muted-foreground" />
           <FadeText className="text-sm font-medium text-foreground">{filename}</FadeText>
           <span className="text-sm text-muted-foreground">
             ({formatBytes(sizeBytes)} · v{versionNum})
@@ -256,7 +263,7 @@ export function SheetTableViewer({
                   !showRaw ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Table2 className="size-3" />
+                <Table className="size-3" />
                 Table
               </button>
               <button
@@ -266,13 +273,13 @@ export function SheetTableViewer({
                   showRaw ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <FileCode2 className="size-3" />
+                <FileCode className="size-3" />
                 Raw
               </button>
             </div>
           )}
           <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-2 text-sm" onClick={onDownload}>
-            <Download className="size-3.5" />
+            <DownloadSimple className="size-3.5" />
             Download
           </Button>
           {canEdit && (
@@ -284,7 +291,7 @@ export function SheetTableViewer({
               disabled={replacing}
               onClick={onReplace}
             >
-              {replacing ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+              {replacing ? <SpinnerGap className="size-3.5 animate-spin" /> : <UploadSimple className="size-3.5" />}
               Replace
             </Button>
           )}

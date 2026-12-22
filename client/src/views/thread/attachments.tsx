@@ -1,7 +1,7 @@
 // Attachment widgets shared by the composer strip and the user bubbles:
 // image thumbnails and file chips, both backed by an authed blob fetch.
 import { useEffect, useState } from "react";
-import { FileText, Film, Image as ImageIcon, Music, X as XIcon } from "lucide-react";
+import { FileText, FilmStrip, Image as ImageIcon, MusicNote, X as XIcon } from "@phosphor-icons/react";
 import { openExternal } from "../../lib/open-external";
 import { formatBytes } from "../../lib/format";
 import {
@@ -23,9 +23,9 @@ export function modalityOf(contentType: string): string {
 /** Icon for a non-image attachment by modality/type. */
 function AttachmentFileIcon({ att }: { att: MessageAttachmentMeta }) {
   if (att.modality === "video" || att.content_type.startsWith("video/"))
-    return <Film className="size-3.5 shrink-0 text-muted-foreground" />;
+    return <FilmStrip className="size-3.5 shrink-0 text-muted-foreground" />;
   if (att.modality === "audio" || att.content_type.startsWith("audio/"))
-    return <Music className="size-3.5 shrink-0 text-muted-foreground" />;
+    return <MusicNote className="size-3.5 shrink-0 text-muted-foreground" />;
   return <FileText className="size-3.5 shrink-0 text-muted-foreground" />;
 }
 

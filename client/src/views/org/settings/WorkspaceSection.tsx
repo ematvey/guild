@@ -3,9 +3,17 @@
 //! Telemetry is always enabled and has no toggle.
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowUpRight, Bot, Building2, ImagePlus, Loader2, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  WarningCircle,
+  ArrowUpRight,
+  Robot,
+  Buildings,
+  Images,
+  SpinnerGap,
+  ShieldCheck,
+  Trash,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -52,9 +60,7 @@ function DefaultProfileRow({
               {profile.slug}
             </code>
             {profile.model_route && (
-              <Badge variant="outline" className="font-mono text-sm">
-                {profile.model_route}
-              </Badge>
+              <span className="font-mono text-sm text-muted-foreground">· {profile.model_route}</span>
             )}
           </div>
         ) : (
@@ -253,7 +259,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           role="alert"
           className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <WarningCircle className="mt-0.5 size-4 shrink-0" />
           <span>{loadError}</span>
         </div>
       </section>
@@ -302,7 +308,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                 {resolvedLogoSrc ? (
                   <img src={resolvedLogoSrc} alt="Workspace logo" className="size-full object-contain p-1" />
                 ) : (
-                  <Building2 className="size-6 text-muted-foreground" />
+                  <Buildings className="size-6 text-muted-foreground" />
                 )}
               </div>
               <input
@@ -324,7 +330,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                   disabled={uploadingLogo}
                   onClick={() => logoInputRef.current?.click()}
                 >
-                  {uploadingLogo ? <Loader2 className="animate-spin" /> : <ImagePlus className="size-4" />}
+                  {uploadingLogo ? <SpinnerGap className="animate-spin" /> : <Images className="size-4" />}
                   {logoUrl ? "Replace logo" : "Upload logo"}
                 </Button>
                 {logoUrl && (
@@ -336,7 +342,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
                     className="text-destructive hover:text-destructive"
                     onClick={() => void handleDeleteLogo()}
                   >
-                    {removingLogo ? <Loader2 className="animate-spin" /> : <Trash2 className="size-4" />}
+                    {removingLogo ? <SpinnerGap className="animate-spin" /> : <Trash className="size-4" />}
                     Remove logo
                   </Button>
                 )}
@@ -352,7 +358,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingBrand || !brandDirty || !workspaceName.trim()}>
-              {savingBrand && <Loader2 className="animate-spin" />}
+              {savingBrand && <SpinnerGap className="animate-spin" />}
               Save identity
             </Button>
           </div>
@@ -362,7 +368,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <Bot className="size-4 text-muted-foreground" /> Default execution profiles
+                <Robot className="size-4 text-muted-foreground" /> Default execution profiles
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Threads and Routines inherit their model route, prompt, tool policy, and MCP hooks from the profiles
@@ -430,7 +436,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
 
           <div className="flex justify-end">
             <Button type="submit" size="sm" disabled={savingPolicy || !policyDirty}>
-              {savingPolicy && <Loader2 className="animate-spin" />}
+              {savingPolicy && <SpinnerGap className="animate-spin" />}
               Save policy
             </Button>
           </div>
@@ -486,7 +492,7 @@ export default function WorkspaceSection({ onOpenProfiles }: { onOpenProfiles?: 
               </Button>
             )}
             <Button type="submit" size="sm" disabled={savingApproval || !approvalDirty}>
-              {savingApproval && <Loader2 className="animate-spin" />}
+              {savingApproval && <SpinnerGap className="animate-spin" />}
               Save policy
             </Button>
           </div>

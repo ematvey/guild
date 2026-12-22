@@ -89,7 +89,7 @@ describe("ThreadPane turn folding", () => {
     const html = render(true);
     expect(html).toContain('data-agent-intermediate="" class="group"');
     expect(html).not.toContain('data-agent-intermediate="" class="group py-2"');
-    expect(html).toContain("text-base leading-[1.75] transition-colors duration-200 text-muted-foreground");
+    expect(html).toContain("text-base leading-[1.85] transition-colors duration-200 text-muted-foreground");
     // Only the user message has a copy button; neither live agent message has one.
     expect(html.match(/aria-label="Copy message"/g)?.length).toBe(1);
   });

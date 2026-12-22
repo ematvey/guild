@@ -6,7 +6,14 @@
 // org installs arrive in the pushed skill catalog.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Ban, CircleArrowUp, CircleCheck, RefreshCw, Trash2, Upload } from "lucide-react";
+import {
+  Prohibit,
+  ArrowCircleUp,
+  CheckCircle,
+  ArrowsClockwise,
+  Trash,
+  UploadSimple,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { rpcCall } from "../../lib/machine-rpc";
 import { resolveProjectDir } from "../settings/resolve-project-dir";
@@ -16,7 +23,6 @@ import { skillsPin, skillsUninstall, type SkillInstall } from "./skills-api";
 import { formatVersion } from "./version";
 import { useSkillCatalog } from "./skills-store";
 import { Button } from "@guild/ui/components/button";
-import { Badge } from "@guild/ui/components/badge";
 import { Input } from "@guild/ui/components/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@guild/ui/components/dialog";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -103,25 +109,21 @@ function SourceBadge({ row }: { row: LocalSkillRow }) {
   if (kind === "yours") {
     const v = row.provenance?.version;
     return (
-      <Badge variant="outline" className="border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400">
+      <span className="text-sm font-medium text-sky-600 dark:text-sky-400">
         Yours{v ? ` · ${formatVersion(v)}` : ""}
-      </Badge>
+      </span>
     );
   }
   if (kind === "installed") {
     const p = row.provenance;
     return (
-      <Badge variant="outline" className="border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-400">
+      <span className="text-sm font-medium text-violet-600 dark:text-violet-400">
         Installed{p?.version ? ` ${formatVersion(p.version)}` : ""}
         {p?.publisher ? ` by ${p.publisher}` : ""}
-      </Badge>
+      </span>
     );
   }
-  return (
-    <Badge variant="outline" className="text-muted-foreground">
-      Local
-    </Badge>
-  );
+  return <span className="text-sm text-muted-foreground">Local</span>;
 }
 
 const SCOPE_LABELS: Record<string, string> = {
@@ -189,7 +191,7 @@ export default function LocalSkills() {
           Guild-installed skills.
         </p>
         <Button size="sm" variant="ghost" onClick={() => void reload()} title="Re-scan skill folders">
-          <RefreshCw className="size-4" />
+          <ArrowsClockwise className="size-4" />
         </Button>
       </div>
 
@@ -227,7 +229,7 @@ export default function LocalSkills() {
                       }
                       title={`Advance the pin to ${vm.pinTarget}`}
                     >
-                      <CircleArrowUp className="size-4" />
+                      <ArrowCircleUp className="size-4" />
                       Update pin
                     </Button>
                   )}
@@ -245,7 +247,7 @@ export default function LocalSkills() {
                     }
                     title="Delete the install: the pin goes and every machine's copy is removed at its next sync (this machine's immediately)"
                   >
-                    <Trash2 className="size-4" />
+                    <Trash className="size-4" />
                     Uninstall
                   </Button>
                 </div>
@@ -271,11 +273,7 @@ export default function LocalSkills() {
                   <span className={`font-medium ${row.disabled ? "text-muted-foreground" : ""}`}>/{row.name}</span>
                   <SourceBadge row={row} />
                   <span className="text-sm text-muted-foreground">{SCOPE_LABELS[row.scope] ?? row.scope}</span>
-                  {row.disabled && (
-                    <Badge variant="outline" className="text-muted-foreground">
-                      disabled
-                    </Badge>
-                  )}
+                  {row.disabled && <span className="text-sm text-muted-foreground">· disabled</span>}
                 </div>
                 <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{stripMarkdown(row.description)}</p>
               </div>
@@ -295,7 +293,7 @@ export default function LocalSkills() {
                     row.disabled ? "Show in the agent index and composer" : "Hide from the agent index and composer"
                   }
                 >
-                  {row.disabled ? <CircleCheck className="size-4" /> : <Ban className="size-4" />}
+                  {row.disabled ? <CheckCircle className="size-4" /> : <Prohibit className="size-4" />}
                   {row.disabled ? "Enable" : "Disable"}
                 </Button>
                 <Button
@@ -308,7 +306,7 @@ export default function LocalSkills() {
                   }}
                   title="Publish this folder to the org registry"
                 >
-                  <Upload className="size-4" />
+                  <UploadSimple className="size-4" />
                   Publish
                 </Button>
                 {row.installed && (
@@ -326,7 +324,7 @@ export default function LocalSkills() {
                     }
                     title="Remove this registry-installed skill"
                   >
-                    <Trash2 className="size-4" />
+                    <Trash className="size-4" />
                     Uninstall
                   </Button>
                 )}

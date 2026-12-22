@@ -1,7 +1,18 @@
 import Markdown from "react-markdown";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Clock, Ellipsis, ExternalLink, Loader2, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import {
+  Warning,
+  Clock,
+  DotsThree,
+  ArrowSquareOut,
+  SpinnerGap,
+  Pause,
+  PencilSimple,
+  Play,
+  Plus,
+  Trash,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
@@ -372,7 +383,7 @@ function RoutineList({
       onClick={() => void start()}
       disabled={starting}
     >
-      {starting ? <Loader2 className="animate-spin" /> : <Plus />}
+      {starting ? <SpinnerGap className="animate-spin" /> : <Plus />}
     </Button>
   );
 
@@ -477,7 +488,7 @@ function RoutineList({
             </DropdownMenuItem>
             {canManage && (
               <DropdownMenuItem onSelect={() => void onEditRoutine(rowContext.routine)}>
-                <Pencil /> Edit in chat
+                <PencilSimple /> Edit in chat
               </DropdownMenuItem>
             )}
           </>
@@ -688,7 +699,7 @@ function RoutineDetail({
               )}
               {run.chat_id && (
                 <Button variant="outline" size="sm" onClick={() => onOpenChat(run.chat_id!)}>
-                  <ExternalLink />
+                  <ArrowSquareOut />
                   Open run thread
                 </Button>
               )}
@@ -705,7 +716,7 @@ function RoutineDetail({
   const routineActionMenuItems = (
     <>
       <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
-        <Pencil /> Edit in chat
+        <PencilSimple /> Edit in chat
       </DropdownMenuItem>
       {routine.kind === "cron" && (
         <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
@@ -715,7 +726,7 @@ function RoutineDetail({
       )}
       {memberOwned && (
         <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(true)}>
-          <Trash2 /> Delete
+          <Trash /> Delete
         </DropdownMenuItem>
       )}
     </>
@@ -742,7 +753,7 @@ function RoutineDetail({
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm"
           >
             <div className="flex items-start gap-2.5 text-destructive">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <Warning className="mt-0.5 size-4 shrink-0" />
               <div>
                 <p className="font-medium">Paused automatically after consecutive failed runs</p>
                 <p className="text-sm text-muted-foreground">
@@ -754,7 +765,7 @@ function RoutineDetail({
             </div>
             {canManage && (
               <Button size="sm" onClick={() => void toggleSchedule(true)} disabled={changingSchedule}>
-                {changingSchedule ? <Loader2 className="animate-spin" /> : <Play />}
+                {changingSchedule ? <SpinnerGap className="animate-spin" /> : <Play />}
                 Resume
               </Button>
             )}
@@ -798,7 +809,7 @@ function RoutineDetail({
           {canManage && (
             <div className="flex items-center gap-1">
               <Button variant="outline" onClick={() => void runNow()} disabled={running}>
-                {running ? <Loader2 className="animate-spin" /> : <Play />}
+                {running ? <SpinnerGap className="animate-spin" /> : <Play />}
                 Run now
               </Button>
               <DropdownMenu>
@@ -809,7 +820,7 @@ function RoutineDetail({
                     aria-label="Scheduled task actions"
                     title="Scheduled task actions"
                   >
-                    <Ellipsis />
+                    <DotsThree />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">{routineActionMenuItems}</DropdownMenuContent>
@@ -839,7 +850,7 @@ function RoutineDetail({
             </SelectContent>
           </Select>
           <Button variant="ghost" onClick={() => void openDeliveryChat()} disabled={openingDelivery}>
-            {openingDelivery && <Loader2 className="animate-spin" />}
+            {openingDelivery && <SpinnerGap className="animate-spin" />}
             Open
           </Button>
           {deliveryMessage && (
@@ -909,7 +920,7 @@ function RoutineDetail({
                         aria-label={`Open run thread for ${formatDate(date)}`}
                         title="Open run thread"
                       >
-                        <ExternalLink />
+                        <ArrowSquareOut />
                       </Button>
                     )}
                   </li>

@@ -9,11 +9,10 @@
 // plus the breadcrumb in the top bar.
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Info, Lock } from "lucide-react";
+import { Info, Lock } from "@phosphor-icons/react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Avatar } from "@guild/ui/components/avatar";
 import { PageHeader } from "../../components/page-header";
 import { Button } from "@guild/ui/components/button";
@@ -563,27 +562,27 @@ export function SkillDetail({
             <div className="flex flex-wrap items-center gap-2.5">
               {!management && <h2 className="min-w-0 break-words text-sm font-bold">{detail.slug}</h2>}
               {detail.maintainer_gated && (
-                <Badge variant="secondary" className="gap-1">
-                  <Lock className="size-3" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
-                </Badge>
+                <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                  <Lock className="size-3.5" /> {editAccessLabel(editAccess(detail), detail.owner?.label)}
+                </span>
               )}
               {detail.forked_from !== null && (
-                <Badge variant="outline" className="gap-1 text-muted-foreground">
+                <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
                   fork of{" "}
                   <button
-                    className="font-medium outline-none underline-offset-2 hover:underline"
+                    className="font-medium text-foreground outline-none underline-offset-2 hover:underline"
                     onClick={() => onOpenSkill?.(detail.forked_from as string)}
                   >
                     {detail.forked_from}
                   </button>
-                </Badge>
+                </span>
               )}
               {detail.my_install !== null && (
-                <Badge variant="outline" className="text-muted-foreground">
+                <span className="text-sm text-muted-foreground">
                   installed {detail.my_install.pinned_version ?? "latest"}
-                </Badge>
+                </span>
               )}
-              {detail.tombstoned && <Badge variant="destructive">unpublished</Badge>}
+              {detail.tombstoned && <span className="text-sm font-medium text-destructive">unpublished</span>}
             </div>
             {detail.description !== "" && (
               <p className="mt-1.5 max-w-prose text-base text-muted-foreground">{detail.description}</p>
@@ -672,11 +671,7 @@ export function SkillDetail({
                       </td>
                       <td className="px-2.5 py-2 text-right text-muted-foreground tabular-nums">{pinCount}</td>
                       <td className="whitespace-nowrap px-2.5 py-2 text-right">
-                        {isMyPin && (
-                          <Badge variant="outline" className="text-muted-foreground">
-                            your pin
-                          </Badge>
-                        )}
+                        {isMyPin && <span className="mr-2 text-sm text-muted-foreground">your pin</span>}
                         {detail.latest_version !== null && v.version !== detail.latest_version && (
                           <Button
                             variant="outline"

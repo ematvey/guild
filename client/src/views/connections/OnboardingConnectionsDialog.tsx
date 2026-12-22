@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Plug } from "lucide-react";
+import { ArrowRight, Plug } from "@phosphor-icons/react";
 import type { MemberConnection } from "@guild/wire/rest";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -104,18 +103,10 @@ export function OnboardingConnectionsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-wrap gap-1.5 py-1">
-          {visible.map((conn) => (
-            <Badge key={conn.integration} variant="secondary" className="font-normal">
-              {conn.label}
-            </Badge>
-          ))}
-          {overflowCount > 0 && (
-            <Badge variant="outline" className="font-normal text-muted-foreground">
-              +{overflowCount} more
-            </Badge>
-          )}
-        </div>
+        <p className="py-1 text-sm text-muted-foreground">
+          {visible.map((conn) => conn.label).join(" · ")}
+          {overflowCount > 0 ? ` · +${overflowCount} more` : ""}
+        </p>
 
         <DialogFooter>
           <Button variant="ghost" onClick={dismiss}>

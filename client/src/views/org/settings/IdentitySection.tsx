@@ -2,20 +2,20 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
+  WarningCircle,
+  CheckCircle,
+  CaretDown,
   Copy,
-  KeyRound,
-  Loader2,
-  Pencil,
+  Key,
+  SpinnerGap,
+  PencilSimple,
   Play,
   Plus,
-  RefreshCw,
+  ArrowsClockwise,
   ShieldCheck,
-  Trash2,
+  Trash,
   X,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -27,7 +27,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -523,9 +522,9 @@ function TestResultBanner({ result }: { result: AuthProviderTestResult }) {
     >
       <div className="flex items-start gap-2">
         {result.ok ? (
-          <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
+          <CheckCircle className="mt-0.5 size-3.5 shrink-0" />
         ) : (
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+          <WarningCircle className="mt-0.5 size-3.5 shrink-0" />
         )}
         <div className="min-w-0 space-y-1">
           <p className="font-medium">{result.message}</p>
@@ -895,7 +894,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
               role="alert"
               className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
             >
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
+              <WarningCircle className="mt-0.5 size-4 shrink-0" />
               <span>{providersError}</span>
             </div>
           )}
@@ -940,31 +939,39 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                             {provider.slug}
                           </code>
-                          <Badge variant="outline" className="text-sm">
-                            {isSaml ? "SAML 2.0" : "OIDC"}
-                          </Badge>
+                          <span aria-hidden="true" className="text-muted-foreground">
+                            ·
+                          </span>
+                          <span className="text-sm text-muted-foreground">{isSaml ? "SAML 2.0" : "OIDC"}</span>
                           {provider.is_default && (
-                            <Badge variant="secondary" className="text-sm">
-                              Default
-                            </Badge>
+                            <>
+                              <span aria-hidden="true" className="text-muted-foreground">
+                                ·
+                              </span>
+                              <span className="text-sm font-medium text-foreground">Default</span>
+                            </>
                           )}
-                          <Badge
-                            variant="outline"
+                          <span aria-hidden="true" className="text-muted-foreground">
+                            ·
+                          </span>
+                          <span
                             className={
                               provider.enabled
-                                ? "border-emerald-500/30 bg-emerald-500/10 text-sm text-emerald-700 dark:text-emerald-300"
+                                ? "text-sm font-medium text-emerald-700 dark:text-emerald-300"
                                 : "text-sm text-muted-foreground"
                             }
                           >
                             {provider.enabled ? "Enabled" : "Disabled"}
-                          </Badge>
+                          </span>
                           {isEnv && (
-                            <Badge
-                              variant="outline"
-                              className="border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-300"
-                            >
-                              Environment
-                            </Badge>
+                            <>
+                              <span aria-hidden="true" className="text-muted-foreground">
+                                ·
+                              </span>
+                              <span className="text-sm font-medium text-amber-700 dark:text-amber-300">
+                                Environment
+                              </span>
+                            </>
                           )}
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
@@ -1006,7 +1013,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                           onClick={() => void handleTestProvider(provider)}
                         >
                           {testingId === provider.id ? (
-                            <Loader2 className="size-3.5 animate-spin" />
+                            <SpinnerGap className="size-3.5 animate-spin" />
                           ) : (
                             <Play className="size-3.5" />
                           )}
@@ -1021,7 +1028,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                               aria-label={`Edit ${provider.name}`}
                               onClick={() => openEditProvider(provider)}
                             >
-                              <Pencil className="size-3.5" />
+                              <PencilSimple className="size-3.5" />
                               Edit
                             </Button>
                             <Button
@@ -1032,7 +1039,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                               aria-label={`Delete ${provider.name}`}
                               onClick={() => setDeleteTarget(provider)}
                             >
-                              <Trash2 className="size-3.5" />
+                              <Trash className="size-3.5" />
                               Delete
                             </Button>
                           </>
@@ -1066,7 +1073,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-semibold">
-                  <RefreshCw className="size-4 text-muted-foreground" /> SCIM 2.0 Endpoint
+                  <ArrowsClockwise className="size-4 text-muted-foreground" /> SCIM 2.0 Endpoint
                 </h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Connect Okta, Microsoft Entra ID, Google Workspace, or Keycloak SCIM 2.0 to automatically
@@ -1083,7 +1090,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
           >
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <KeyRound className="size-4 text-muted-foreground" /> Create SCIM Bearer Token
+                <Key className="size-4 text-muted-foreground" /> Create SCIM Bearer Token
               </h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Paste the generated bearer token into your identity provider&apos;s SCIM 2.0 provisioning integration.
@@ -1114,7 +1121,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
             )}
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={creatingToken}>
-                {creatingToken ? <Loader2 className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+                {creatingToken ? <SpinnerGap className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
                 {creatingToken ? "Creating…" : "Create token"}
               </Button>
             </div>
@@ -1169,7 +1176,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
               <SkeletonRows rows={3} />
             ) : scimTokens.length === 0 ? (
               <EmptyState
-                icon={KeyRound}
+                icon={Key}
                 title="No SCIM tokens yet"
                 hint="Create a SCIM bearer token above to connect your directory."
               />
@@ -1192,24 +1199,15 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                           <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                             {token.token_prefix}
                           </code>
+                          <span aria-hidden="true" className="text-muted-foreground">
+                            ·
+                          </span>
                           {status === "active" ? (
-                            <Badge
-                              variant="outline"
-                              className="border-emerald-500/30 bg-emerald-500/10 text-sm text-emerald-700 dark:text-emerald-300"
-                            >
-                              Active
-                            </Badge>
+                            <span className="text-sm font-medium text-emerald-700 dark:text-emerald-300">Active</span>
                           ) : status === "revoked" ? (
-                            <Badge variant="outline" className="text-sm text-muted-foreground">
-                              Revoked
-                            </Badge>
+                            <span className="text-sm text-muted-foreground">Revoked</span>
                           ) : (
-                            <Badge
-                              variant="outline"
-                              className="border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-300"
-                            >
-                              Expired
-                            </Badge>
+                            <span className="text-sm font-medium text-amber-700 dark:text-amber-300">Expired</span>
                           )}
                         </div>
                         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground">
@@ -1378,7 +1376,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5">
                   <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium text-foreground">
                     <span>Claim Mappings &amp; Advanced</span>
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
+                    <CaretDown className="size-3.5 text-muted-foreground" />
                   </summary>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     <Field label="Groups claim">
@@ -1492,7 +1490,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 <details className="rounded-md border border-border bg-muted/20 px-3.5 py-2.5">
                   <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-medium text-foreground">
                     <span>Attribute Mappings &amp; Advanced</span>
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
+                    <CaretDown className="size-3.5 text-muted-foreground" />
                   </summary>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
                     <Field label="Email attribute">
@@ -1608,7 +1606,7 @@ export default function IdentitySection({ detail = null, onDetailChange }: Ident
                 Cancel
               </Button>
               <Button type="submit" disabled={savingProvider}>
-                {savingProvider && <Loader2 className="size-3.5 animate-spin" />}
+                {savingProvider && <SpinnerGap className="size-3.5 animate-spin" />}
                 {editingProvider ? "Save changes" : "Create provider"}
               </Button>
             </DialogFooter>

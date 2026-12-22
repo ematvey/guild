@@ -1,4 +1,13 @@
-import { Activity, ArrowLeft, Bot, Cpu, Layers, LayoutGrid, Package, Plug } from "lucide-react";
+import {
+  Pulse,
+  ArrowLeft,
+  Robot,
+  Cpu,
+  Stack,
+  SquaresFour,
+  Package,
+  Plug,
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { OVERLAY_TITLE_BAR, titleBarDragDeep } from "../../lib/titlebar";
 import { APPS_HOME } from "../apps/apps-route";
@@ -17,7 +26,7 @@ const ORG_SPACES = { ...SPACES_HOME, management: true } as const;
 
 const ORG_SECTIONS = [
   ...SETTINGS_SECTIONS.filter(({ group }) => group === "workspace"),
-  { id: "profiles" as const, label: "Profiles", icon: <Bot className="size-4" />, admin: true },
+  { id: "profiles" as const, label: "Profiles", icon: <Robot className="size-4" />, admin: true },
   { id: "integrations" as const, label: "Integrations", icon: <Plug className="size-4" />, admin: true },
   { id: "llm-gateway" as const, label: "Models & LLM", icon: <Cpu className="size-4" />, admin: true },
 ];
@@ -136,14 +145,14 @@ export function OrgSettingsPanel({
         {
           id: "org-apps",
           label: "Apps",
-          icon: <LayoutGrid className="size-4" />,
+          icon: <SquaresFour className="size-4" />,
           active: route.apps?.management === true,
           destination: { ...CHAT_ROOT, apps: ORG_APPS } satisfies RoutePatch,
         },
         {
           id: "org-spaces",
           label: "Spaces",
-          icon: <Layers className="size-4" />,
+          icon: <Stack className="size-4" />,
           active: route.spaces?.management === true,
           destination: { ...CHAT_ROOT, spaces: ORG_SPACES } satisfies RoutePatch,
         },
@@ -155,7 +164,7 @@ export function OrgSettingsPanel({
         {
           id: "org-activity",
           label: "Activity",
-          icon: <Activity className="size-4" />,
+          icon: <Pulse className="size-4" />,
           active: isActivityRoute,
           destination: { ...CHAT_ROOT, agents: AGENTS_ACTIVITY } satisfies RoutePatch,
         },

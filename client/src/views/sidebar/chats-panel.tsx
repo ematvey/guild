@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ChevronRight, Cloud, Layers, MessageSquare, Plus } from "lucide-react";
+import { CaretRight, Cloud, Stack, Chat, Plus } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { PageHeader } from "../../components/page-header";
@@ -57,7 +57,7 @@ function ChatSection({
           onClick={onToggle}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
+          <CaretRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
           <FadeText className="whitespace-nowrap">{label}</FadeText>
         </button>
         {action}
@@ -177,7 +177,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   ].sort(byRecentActivity);
   const renderChat = (
     chat: ChatSummary,
-    { restricted = false, showChatIcon = false, showActivity = false, showPinIndicator = true } = {},
+    { restricted = false, showChatIcon = false, showActivity = false } = {},
   ) => {
     const sharedInbox = chat.shared_agent_inbox === true;
     return (
@@ -202,7 +202,6 @@ export const ChatsPanel = memo(function ChatsPanel({
             : undefined
         }
         pinned={!!chat.pinned_at}
-        showPinIndicator={showPinIndicator}
         onPin={!restricted && !sharedInbox && onPinChat ? () => onPinChat(chat.id, !chat.pinned_at) : undefined}
         onClick={() => onOpenChat(chat.id)}
         onRename={!chat.archived && !sharedInbox && onRenameChat ? (title) => onRenameChat(chat.id, title) : undefined}
@@ -293,7 +292,7 @@ export const ChatsPanel = memo(function ChatsPanel({
               id: chat.id,
               rank: chat.pin_rank,
               time: chat.pinned_at,
-              render: () => renderChat(chat, { showChatIcon: true, showPinIndicator: false }),
+              render: () => renderChat(chat, { showChatIcon: true }),
             },
           ]
         : [],
@@ -407,7 +406,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                         aria-selected="true"
                         className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
                       >
-                        <MessageSquare className="size-3.5" aria-hidden="true" />
+                        <Chat className="size-3.5" aria-hidden="true" />
                         <span>Chats</span>
                       </button>
                       <button
@@ -417,7 +416,7 @@ export const ChatsPanel = memo(function ChatsPanel({
                         onClick={() => onOpenProjectWorkspace(project.id)}
                         className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
                       >
-                        <Layers className="size-3.5" aria-hidden="true" />
+                        <Stack className="size-3.5" aria-hidden="true" />
                         <span>Workspace</span>
                       </button>
                     </div>

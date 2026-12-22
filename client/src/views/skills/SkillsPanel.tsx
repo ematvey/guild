@@ -8,12 +8,11 @@
 // user action navigates through onNavigate (see skills-route.ts); only the
 // catalog's search/filter/sort stay local component state.
 
-import { Lock, Plus, Search } from "lucide-react";
+import { Lock, Plus, MagnifyingGlass } from "@phosphor-icons/react";
 import { HAS_ENGINE } from "../../lib/session";
 import { Input } from "@guild/ui/components/input";
 import { Button } from "@guild/ui/components/button";
 import { Avatar } from "@guild/ui/components/avatar";
-import { Badge } from "@guild/ui/components/badge";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
@@ -277,7 +276,7 @@ export function SkillsPanel({
 
   const searchField = (
     <div className="relative w-full sm:w-[280px]">
-      <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         type="search"
         value={query}
@@ -434,27 +433,23 @@ export function SkillsPanel({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-sm font-semibold">{row.slug}</span>
                             {row.gated && (
-                              <Badge
-                                variant="outline"
-                                className="gap-1 text-muted-foreground"
+                              <span
+                                className="inline-flex items-center gap-1 text-sm text-muted-foreground"
                                 title="Publishing updates is limited to the owner/team and admins"
                               >
-                                <Lock className="size-3" /> {row.gatedLabel}
-                              </Badge>
+                                <Lock className="size-3.5" /> {row.gatedLabel}
+                              </span>
                             )}
                             {row.installed && (
-                              <Badge
-                                variant="outline"
-                                className="text-muted-foreground"
+                              <span
+                                className="text-sm text-muted-foreground"
                                 title="You have this installed"
                               >
-                                ✓ {row.pin ?? "latest"}
-                              </Badge>
+                                · ✓ {row.pin ?? "latest"}
+                              </span>
                             )}
                             {row.updateTo !== null && (
-                              <Badge variant="outline" className="text-muted-foreground">
-                                update → {row.updateTo}
-                              </Badge>
+                              <span className="text-sm text-muted-foreground">· update → {row.updateTo}</span>
                             )}
                           </div>
                           <p className="mt-0.5 line-clamp-3 text-sm text-muted-foreground">

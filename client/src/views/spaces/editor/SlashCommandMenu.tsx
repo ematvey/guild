@@ -5,19 +5,19 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
   CheckSquare,
-  Code2,
+  CodeSimple,
   FileText,
-  Heading1,
-  Heading2,
-  Heading3,
-  ImagePlus,
-  List,
-  ListOrdered,
-  type LucideIcon,
+  TextHOne,
+  TextHTwo,
+  TextHThree,
+  Images,
+  ListBullets,
+  ListNumbers,
+  type Icon as PhosphorIcon,
   Minus,
-  Quote,
-  Table2,
-} from "lucide-react";
+  Quotes,
+  Table as TableIcon,
+} from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface SlashTriggerMatch {
@@ -30,7 +30,7 @@ export interface SlashCommandItem {
   title: string;
   description: string;
   keywords: string[];
-  icon: LucideIcon;
+  icon: PhosphorIcon;
   shortcut?: string;
   run: (editor: Editor, range: { from: number; to: number }) => void;
 }
@@ -85,7 +85,7 @@ export function SlashCommandMenu({
         title: "Heading 1",
         description: "Large document title",
         keywords: ["h1", "heading", "title", "#"],
-        icon: Heading1,
+        icon: TextHOne,
         shortcut: "#",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 1 }).run(),
       },
@@ -94,7 +94,7 @@ export function SlashCommandMenu({
         title: "Heading 2",
         description: "Section heading",
         keywords: ["h2", "heading", "section", "##"],
-        icon: Heading2,
+        icon: TextHTwo,
         shortcut: "##",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 2 }).run(),
       },
@@ -103,7 +103,7 @@ export function SlashCommandMenu({
         title: "Heading 3",
         description: "Subsection heading",
         keywords: ["h3", "heading", "subsection", "###"],
-        icon: Heading3,
+        icon: TextHThree,
         shortcut: "###",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 3 }).run(),
       },
@@ -112,7 +112,7 @@ export function SlashCommandMenu({
         title: "Bullet list",
         description: "Unordered list of items",
         keywords: ["bullet", "list", "ul", "-"],
-        icon: List,
+        icon: ListBullets,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleBulletList().run(),
       },
       {
@@ -120,7 +120,7 @@ export function SlashCommandMenu({
         title: "Numbered list",
         description: "Ordered sequential list",
         keywords: ["number", "numbered", "ordered", "list", "ol", "1."],
-        icon: ListOrdered,
+        icon: ListNumbers,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleOrderedList().run(),
       },
       {
@@ -136,7 +136,7 @@ export function SlashCommandMenu({
         title: "Code block",
         description: "Syntax-highlighted code",
         keywords: ["code", "fence", "snippet", "pre", "```"],
-        icon: Code2,
+        icon: CodeSimple,
         shortcut: "```",
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleCodeBlock().run(),
       },
@@ -145,7 +145,7 @@ export function SlashCommandMenu({
         title: "Table",
         description: "3×3 table with header row",
         keywords: ["table", "grid", "columns", "rows"],
-        icon: Table2,
+        icon: TableIcon,
         run: (ed, range) =>
           ed.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
       },
@@ -154,7 +154,7 @@ export function SlashCommandMenu({
         title: "Callout / Quote",
         description: "Highlighted note or quotation",
         keywords: ["quote", "callout", "blockquote", "note", ">"],
-        icon: Quote,
+        icon: Quotes,
         shortcut: ">",
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleBlockquote().run(),
       },
@@ -172,7 +172,7 @@ export function SlashCommandMenu({
         title: "Image",
         description: "Upload an image to this space",
         keywords: ["image", "img", "photo", "picture", "upload"],
-        icon: ImagePlus,
+        icon: Images,
         run: (_ed, range) => {
           onTriggerImageUpload(range);
         },

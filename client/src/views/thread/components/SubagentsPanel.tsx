@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, GitBranch, Loader2, Send, Square } from "lucide-react";
+import {
+  CaretDown,
+  CaretRight,
+  ArrowSquareOut,
+  GitBranch,
+  SpinnerGap,
+  PaperPlaneRight,
+  Square,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
@@ -187,9 +194,9 @@ export function SubagentsPanel({
         >
           <span className="flex min-w-0 items-center gap-2">
             {expanded ? (
-              <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
+              <CaretDown className="size-3.5 shrink-0" aria-hidden="true" />
             ) : (
-              <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
+              <CaretRight className="size-3.5 shrink-0" aria-hidden="true" />
             )}
             <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="font-medium text-foreground">Subagents</span>
@@ -226,23 +233,19 @@ export function SubagentsPanel({
                       aria-label={`Status: ${friendlyStatus}`}
                     />
                     <span className="font-medium text-foreground">{sub.role || "subagent"}</span>
-                    <Badge variant="outline" className="h-4 px-1.5 font-mono text-sm">
-                      {sub.mode || "sync"}
-                    </Badge>
-                    {sub.status === "spawning" || sub.status === "waiting_approval" ? (
-                      <Badge
-                        variant={sub.status === "waiting_approval" ? "secondary" : "outline"}
-                        className={`h-4 px-1.5 text-sm ${
-                          sub.status === "waiting_approval"
-                            ? "border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                            : ""
-                        }`}
-                      >
-                        {friendlyStatus}
-                      </Badge>
-                    ) : (
-                      <span className="text-sm text-muted-foreground">{friendlyStatus}</span>
-                    )}
+                    <span className="font-mono text-sm text-muted-foreground">{sub.mode || "sync"}</span>
+                    <span className="text-muted-foreground" aria-hidden="true">
+                      ·
+                    </span>
+                    <span
+                      className={`text-sm ${
+                        sub.status === "waiting_approval"
+                          ? "font-medium text-amber-600 dark:text-amber-400"
+                          : "text-muted-foreground"
+                      }`}
+                    >
+                      {friendlyStatus}
+                    </span>
                     {sub.depth > 1 && <span className="text-sm text-muted-foreground">depth {sub.depth}</span>}
 
                     <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -265,7 +268,7 @@ export function SubagentsPanel({
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >
                           Open transcript
-                          <ExternalLink className="size-3" aria-hidden="true" />
+                          <ArrowSquareOut className="size-3" aria-hidden="true" />
                         </a>
                       )}
                       {isActive && !readOnly && (
@@ -291,7 +294,7 @@ export function SubagentsPanel({
                             onClick={() => void handleCancel(sub)}
                           >
                             {cancellingId === sub.id ? (
-                              <Loader2 className="size-3 animate-spin" />
+                              <SpinnerGap className="size-3 animate-spin" />
                             ) : (
                               <Square className="size-2.5 fill-current" />
                             )}
@@ -338,9 +341,9 @@ export function SubagentsPanel({
                         className="h-7 px-2.5 text-sm"
                       >
                         {steeringId === sub.id ? (
-                          <Loader2 className="size-3 animate-spin" />
+                          <SpinnerGap className="size-3 animate-spin" />
                         ) : (
-                          <Send className="size-3" />
+                          <PaperPlaneRight className="size-3" />
                         )}
                         Send
                       </Button>

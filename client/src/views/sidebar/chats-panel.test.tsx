@@ -102,10 +102,12 @@ it("shows synced pins, keeps project threads in Recent, and hides archived proje
   expect(pinned.getAllByText("Active conversation")).toHaveLength(1);
   expect(pinned.queryByLabelText("Pinned")).toBeNull();
   expect(recent.getByText("Active conversation")).toBeDefined();
-  expect(recent.getByLabelText("Pinned")).toBeDefined();
+  expect(recent.queryByLabelText("Pinned")).toBeNull();
+  expect(recent.queryByRole("button", { name: "Unpin" })).toBeNull();
   expect(screen.queryByText("Hidden conversation")).toBeNull();
   expect(screen.getAllByText("Active folder")).toHaveLength(1);
-  fireEvent.click(recent.getByRole("button", { name: "Unpin" }));
+  fireEvent.contextMenu(recent.getByText("Active conversation"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
   expect(onPinChat).toHaveBeenCalledWith(liveChat.id, false);
 });
 
@@ -152,7 +154,7 @@ it("opens a project destination from its list row", () => {
   const row = screen.getByRole("button", { name: /Work folder/ });
   expect(row.textContent?.startsWith("dev-1Work folder")).toBe(true);
   expect(row.querySelector("time")?.getAttribute("dateTime")).toBe(folder.created_at);
-  expect(row.querySelector(".lucide-folder")).toBeNull();
+  expect(row.querySelector('[data-icon="folder"]')).toBeNull();
   fireEvent.click(row);
   expect(onOpenProject).toHaveBeenCalledWith(folder.id);
 

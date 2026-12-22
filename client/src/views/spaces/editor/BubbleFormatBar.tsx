@@ -7,27 +7,27 @@ import type { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { BubbleMenu } from "@tiptap/react/menus";
 import {
-  Bold,
+  TextB,
   Check,
   CheckSquare,
-  ChevronDown,
+  CaretDown,
   Code,
-  Code2,
-  Heading1,
-  Heading2,
-  Heading3,
+  CodeSimple,
+  TextHOne,
+  TextHTwo,
+  TextHThree,
   Highlighter,
-  Italic,
-  Link2,
-  List,
-  ListOrdered,
-  type LucideIcon,
-  Pilcrow,
-  Quote,
-  Strikethrough,
-  Unlink,
+  TextItalic,
+  Link as LinkIcon,
+  ListBullets,
+  ListNumbers,
+  type Icon as PhosphorIcon,
+  Paragraph,
+  Quotes,
+  TextStrikethrough,
+  LinkBreak,
   X,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 
 export interface BubbleFormatBarProps {
@@ -39,7 +39,7 @@ interface BlockTypeOption {
   id: string;
   label: string;
   shortLabel: string;
-  icon: LucideIcon;
+  icon: PhosphorIcon;
   isActive: (editor: Editor) => boolean;
   apply: (editor: Editor) => void;
 }
@@ -49,7 +49,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "paragraph",
     label: "Text",
     shortLabel: "Text",
-    icon: Pilcrow,
+    icon: Paragraph,
     isActive: (ed) =>
       ed.isActive("paragraph") &&
       !ed.isActive("bulletList") &&
@@ -64,7 +64,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "h1",
     label: "Heading 1",
     shortLabel: "Heading 1",
-    icon: Heading1,
+    icon: TextHOne,
     isActive: (ed) => ed.isActive("heading", { level: 1 }),
     apply: (ed) => {
       ed.chain().focus().clearNodes().setHeading({ level: 1 }).run();
@@ -74,7 +74,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "h2",
     label: "Heading 2",
     shortLabel: "Heading 2",
-    icon: Heading2,
+    icon: TextHTwo,
     isActive: (ed) => ed.isActive("heading", { level: 2 }),
     apply: (ed) => {
       ed.chain().focus().clearNodes().setHeading({ level: 2 }).run();
@@ -84,7 +84,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "h3",
     label: "Heading 3",
     shortLabel: "Heading 3",
-    icon: Heading3,
+    icon: TextHThree,
     isActive: (ed) => ed.isActive("heading", { level: 3 }),
     apply: (ed) => {
       ed.chain().focus().clearNodes().setHeading({ level: 3 }).run();
@@ -94,7 +94,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "bullet-list",
     label: "Bulleted list",
     shortLabel: "Bulleted list",
-    icon: List,
+    icon: ListBullets,
     isActive: (ed) => ed.isActive("bulletList"),
     apply: (ed) => {
       ed.chain().focus().toggleBulletList().run();
@@ -104,7 +104,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "ordered-list",
     label: "Numbered list",
     shortLabel: "Numbered list",
-    icon: ListOrdered,
+    icon: ListNumbers,
     isActive: (ed) => ed.isActive("orderedList"),
     apply: (ed) => {
       ed.chain().focus().toggleOrderedList().run();
@@ -124,7 +124,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "blockquote",
     label: "Quote",
     shortLabel: "Quote",
-    icon: Quote,
+    icon: Quotes,
     isActive: (ed) => ed.isActive("blockquote"),
     apply: (ed) => {
       ed.chain().focus().toggleBlockquote().run();
@@ -134,7 +134,7 @@ const BLOCK_TYPE_OPTIONS: BlockTypeOption[] = [
     id: "code-block",
     label: "Code block",
     shortLabel: "Code",
-    icon: Code2,
+    icon: CodeSimple,
     isActive: (ed) => ed.isActive("codeBlock"),
     apply: (ed) => {
       ed.chain().focus().toggleCodeBlock().run();
@@ -313,7 +313,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 }}
                 className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               >
-                <Unlink className="size-3.5" aria-hidden="true" />
+                <LinkBreak className="size-3.5" aria-hidden="true" />
               </button>
             )}
             <button
@@ -349,7 +349,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
                 }`}
               >
                 <span>{activeOption.shortLabel}</span>
-                <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
+                <CaretDown className="size-3 text-muted-foreground" aria-hidden="true" />
               </button>
 
               {turnIntoOpen && (
@@ -396,21 +396,21 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               active={editor.isActive("bold")}
               onClick={() => editor.chain().focus().toggleBold().run()}
             >
-              <Bold className="size-3.5" aria-hidden="true" />
+              <TextB className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Italic"
               active={editor.isActive("italic")}
               onClick={() => editor.chain().focus().toggleItalic().run()}
             >
-              <Italic className="size-3.5" aria-hidden="true" />
+              <TextItalic className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Strikethrough"
               active={editor.isActive("strike")}
               onClick={() => editor.chain().focus().toggleStrike().run()}
             >
-              <Strikethrough className="size-3.5" aria-hidden="true" />
+              <TextStrikethrough className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton
               label="Inline code"
@@ -427,7 +427,7 @@ export function BubbleFormatBar({ editor, disabled = false }: BubbleFormatBarPro
               <Highlighter className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
             <ToolbarButton label="Link" active={isLinkActive} onClick={openLinkInput}>
-              <Link2 className="size-3.5" aria-hidden="true" />
+              <LinkIcon className="size-3.5" aria-hidden="true" />
             </ToolbarButton>
           </>
         )}

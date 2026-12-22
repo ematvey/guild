@@ -2,7 +2,7 @@
 // search dialog and account menu. It owns its store subscriptions (chats,
 // projects, machines, agents, connections) so chat state never renders it.
 import { memo, useCallback, useRef } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 import { useAgentList } from "../../agents/agents-store";

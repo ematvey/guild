@@ -1,7 +1,7 @@
 // A full main-column page under the rail, with the mobile bar that opens
 // the drawer (a route page has no drawer control of its own).
 import type { ReactNode } from "react";
-import { Menu } from "lucide-react";
+import { List } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { CAPTION_BUTTONS_INSET, TITLE_BAR_FIXED, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../../../lib/titlebar";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -21,7 +21,7 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
         onClick={onOpenDrawer}
         aria-label="Open sidebar"
       >
-        <Menu />
+        <List />
       </Button>
       {title !== undefined && <FadeText className="min-w-0 flex-1 font-medium">{title}</FadeText>}
     </header>

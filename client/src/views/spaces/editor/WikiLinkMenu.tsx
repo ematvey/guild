@@ -4,7 +4,7 @@
 
 import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
-import { FileText, Layers } from "lucide-react";
+import { FileText, Stack } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface WikiDocItem {
@@ -219,7 +219,7 @@ export function WikiLinkMenu({
                 }`}
               >
                 {doc.is_markdown ? (
-                  <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 ) : (
                   <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}

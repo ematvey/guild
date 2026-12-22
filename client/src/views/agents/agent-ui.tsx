@@ -3,9 +3,8 @@
 // design system.
 
 import type { ReactNode } from "react";
-import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
+import { Warning, SpinnerGap, ArrowsClockwise } from "@phosphor-icons/react";
 import type { Agent } from "@guild/wire/rest";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Skeleton } from "@guild/ui/components/skeleton";
 import {
@@ -18,18 +17,18 @@ import {
 } from "./agents-route";
 
 const toneClass: Record<Tone, string> = {
-  neutral: "border-border bg-secondary text-secondary-foreground",
-  success: "border-emerald-700/40 bg-emerald-500/10 text-emerald-500",
-  warning: "border-amber-700/40 bg-amber-500/10 text-amber-500",
-  danger: "border-destructive/40 bg-destructive/10 text-destructive",
-  info: "border-sky-700/40 bg-sky-500/10 text-sky-500",
+  neutral: "text-muted-foreground",
+  success: "text-emerald-600 dark:text-emerald-400",
+  warning: "text-amber-600 dark:text-amber-400",
+  danger: "text-destructive",
+  info: "text-sky-600 dark:text-sky-400",
 };
 
 export function ToneBadge({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
   return (
-    <Badge variant="outline" className={toneClass[tone]} title={title}>
+    <span className={`inline-flex shrink-0 items-center gap-1 text-sm font-medium ${toneClass[tone]}`} title={title}>
       {children}
-    </Badge>
+    </span>
   );
 }
 
@@ -119,7 +118,7 @@ export function ErrorState({
       role="alert"
       className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-4 sm:flex-row sm:items-center"
     >
-      <AlertTriangle className="size-5 shrink-0 text-destructive" />
+      <Warning className="size-5 shrink-0 text-destructive" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium">{title}</p>
         {message !== undefined && message !== "" && (
@@ -128,7 +127,7 @@ export function ErrorState({
       </div>
       {onRetry !== undefined && (
         <Button variant="outline" size="sm" onClick={onRetry}>
-          <RefreshCw />
+          <ArrowsClockwise />
           Retry
         </Button>
       )}
@@ -156,7 +155,7 @@ export function LoadingRows({ rows = 4 }: { rows?: number }) {
 export function InlineLoading({ label = "Loading" }: { label?: string }) {
   return (
     <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-      <Loader2 className="size-4 animate-spin" />
+      <SpinnerGap className="size-4 animate-spin" />
       {label}
     </div>
   );

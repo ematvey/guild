@@ -6,21 +6,20 @@ import { PageHeader } from "../../components/page-header";
 
 import { useEffect, useState } from "react";
 import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
+  WarningCircle,
+  CheckCircle,
+  CaretDown,
   Globe,
-  LayoutGrid,
-  MessageSquare,
+  SquaresFour,
+  Chat,
   Plug,
   Plus,
   ShieldCheck,
-  Trash2,
+  Trash,
   Users,
-  Zap,
-} from "lucide-react";
+  Lightning,
+} from "@phosphor-icons/react";
 import { Avatar } from "@guild/ui/components/avatar";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -75,21 +74,21 @@ function AccessStatusBadge({
 }) {
   if (!status || status === "ready") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-sm font-medium text-emerald-700 dark:text-emerald-400">
-        <CheckCircle2 className="size-3" /> Ready
+      <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-emerald-700 dark:text-emerald-400">
+        <CheckCircle className="size-3.5" /> Ready
       </span>
     );
   }
   if (status === "needs_connection") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
-        <Plug className="size-3" /> Connect {missingConnections?.join(", ") || "account"}
+      <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-amber-800 dark:text-amber-300">
+        <Plug className="size-3.5" /> Connect {missingConnections?.join(", ") || "account"}
       </span>
     );
   }
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm font-medium text-muted-foreground">
-      <AlertCircle className="size-3" /> Unavailable
+    <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-muted-foreground">
+      <WarningCircle className="size-3.5" /> Unavailable
     </span>
   );
 }
@@ -114,15 +113,11 @@ function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
                 </span>
               </div>
               {t.status === "ready" ? (
-                <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
-                  Ready
-                </Badge>
+                <span className="text-sm font-medium text-emerald-700 dark:text-emerald-400">Ready</span>
               ) : t.status === "requires_user_connection" ? (
-                <Badge variant="secondary" className="bg-amber-500/10 text-amber-800 dark:text-amber-300">
-                  Needs personal connection
-                </Badge>
+                <span className="text-sm font-medium text-amber-800 dark:text-amber-300">Needs personal connection</span>
               ) : (
-                <Badge variant="destructive">Blocked</Badge>
+                <span className="text-sm font-medium text-destructive">Blocked</span>
               )}
             </div>
             {t.required_connections.length > 0 && (
@@ -176,9 +171,9 @@ function AppRow({
             <FadeText className="text-sm font-medium">{app.name}</FadeText>
             {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
             {appHasLiveTools(app) && (
-              <Badge variant="outline" className="gap-1 text-muted-foreground">
-                <Zap className="size-3" /> {liveToolsLabel(app)}
-              </Badge>
+              <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                <Lightning className="size-3.5" /> {liveToolsLabel(app)}
+              </span>
             )}
             {app.access_status && (
               <AccessStatusBadge status={app.access_status} missingConnections={app.missing_connections} />
@@ -214,7 +209,7 @@ function NoApps() {
   return (
     <div className="flex h-full items-center justify-center p-6">
       <EmptyState
-        icon={LayoutGrid}
+        icon={SquaresFour}
         title="Apps your agents build"
         hint={
           <>
@@ -284,9 +279,12 @@ function AppHeader({
         updated {relativeTime(app.updated_at)}
       </time>
       {appHasLiveTools(app) && (
-        <Badge variant="outline" className="gap-1 text-muted-foreground">
-          <Zap className="size-3" /> {liveToolsLabel(app)}
-        </Badge>
+        <>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1 text-muted-foreground">
+            <Lightning className="size-3.5" /> {liveToolsLabel(app)}
+          </span>
+        </>
       )}
       <span aria-hidden="true">·</span>
       <span>{app.visibility === "org" ? "Shared with the org" : "Private"}</span>
@@ -303,7 +301,7 @@ function AppHeader({
       )}
       {onOpenChat !== null && app.chat_id !== null && (
         <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
-          <MessageSquare className="size-4" /> Open the chat that built it
+          <Chat className="size-4" /> Open the chat that built it
         </DropdownMenuItem>
       )}
       {canSimulateTeams && (
@@ -329,7 +327,7 @@ function AppHeader({
               });
             }}
           >
-            <Trash2 className="size-4" /> Delete
+            <Trash className="size-4" /> Delete
           </DropdownMenuItem>
         </>
       )}
@@ -347,7 +345,7 @@ function AppHeader({
             title={work ? "App options" : undefined}
             disabled={busy}
           >
-            {work ? <ChevronDown aria-hidden="true" /> : "Manage"}
+            {work ? <CaretDown aria-hidden="true" /> : "Manage"}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align={work ? "start" : "end"} className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}>
@@ -568,7 +566,7 @@ export function AppsPage({
     ) : missing ? (
       <div className="flex h-full items-center justify-center p-6">
         <EmptyState
-          icon={LayoutGrid}
+          icon={SquaresFour}
           title="This app is gone"
           hint="It was deleted, or its owner stopped sharing it."
           action={
@@ -628,7 +626,7 @@ export function AppsPage({
             ) : apps?.length === 0 ? (
               <NoApps />
             ) : visible.length === 0 ? (
-              <EmptyState icon={LayoutGrid} title="No matching apps" />
+              <EmptyState icon={SquaresFour} title="No matching apps" />
             ) : (
               groups
                 .filter(({ items }) => items.length > 0)
@@ -658,11 +656,11 @@ export function AppsPage({
           {rowContext && (
             <>
               <DropdownMenuItem onSelect={() => navigate({ appId: rowContext.app.id })}>
-                <LayoutGrid className="size-4" /> Open app
+                <SquaresFour className="size-4" /> Open app
               </DropdownMenuItem>
               {onOpenChat !== null && rowContext.app.chat_id !== null && (
                 <DropdownMenuItem onSelect={() => onOpenChat(rowContext.app.chat_id!)}>
-                  <MessageSquare className="size-4" /> Open the chat that built it
+                  <Chat className="size-4" /> Open the chat that built it
                 </DropdownMenuItem>
               )}
             </>
@@ -683,9 +681,9 @@ export function AppsPage({
           <span className="flex flex-wrap items-center gap-1.5">
             <span className="font-medium text-primary [overflow-wrap:anywhere]">{row.original.name}</span>
             {appHasLiveTools(row.original) && (
-              <Badge variant="outline" className="gap-1 text-muted-foreground">
-                <Zap className="size-3" /> {liveToolsLabel(row.original)}
-              </Badge>
+              <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                <Lightning className="size-3.5" /> {liveToolsLabel(row.original)}
+              </span>
             )}
           </span>
           {row.original.description && (
@@ -733,7 +731,7 @@ export function AppsPage({
           search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
           searchPlaceholder="Search apps"
           onRowClick={(app) => navigate({ appId: app.id })}
-          empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
+          empty={<EmptyState icon={SquaresFour} title={apps?.length ? "No matching apps" : "No apps published"} />}
         />
       </div>
     </section>

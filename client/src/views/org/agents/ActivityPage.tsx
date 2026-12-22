@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Search } from "lucide-react";
+import { ArrowLeft, CaretRight, MagnifyingGlass } from "@phosphor-icons/react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -94,7 +94,7 @@ export function ActivityPage({
           aria-label="Activity filters"
         >
           <label className="flex min-w-0 items-center gap-2 rounded-md border px-3">
-            <Search className="size-4 text-muted-foreground" />
+            <MagnifyingGlass className="size-4 text-muted-foreground" />
             <input
               aria-label="Search conversations"
               placeholder="Search conversations"
@@ -187,7 +187,7 @@ export function ActivityPage({
                     <time className="text-sm text-muted-foreground" dateTime={row.last_activity_at}>
                       {time(row.last_activity_at)}
                     </time>
-                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                    <CaretRight className="size-4 shrink-0 text-muted-foreground" />
                   </button>
                 </li>
               ))}

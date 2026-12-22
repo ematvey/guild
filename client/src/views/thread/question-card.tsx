@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { MessageSquareText } from "lucide-react";
+import { ChatText } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { postQuestionAnswer } from "../../lib/api/approvals";
 import type { RenderBlock } from "../../lib/thread-reducer";
@@ -49,7 +49,7 @@ export function QuestionCard({
   return (
     <section aria-labelledby={id} className="overflow-hidden rounded-3xl">
       <header className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
-        <MessageSquareText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <ChatText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <h2 id={id} className="text-sm font-semibold">
           Questions for you
         </h2>

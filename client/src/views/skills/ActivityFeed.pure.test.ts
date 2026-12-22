@@ -4,7 +4,14 @@
 // `npm test` (vitest).
 
 import { describe, expect, it } from "vitest";
-import { Download, EyeOff, GitFork, Pin, RefreshCw, Upload } from "lucide-react";
+import {
+  DownloadSimple,
+  EyeSlash,
+  GitFork,
+  PushPin,
+  ArrowsClockwise,
+  UploadSimple,
+} from "@phosphor-icons/react";
 import {
   activityEmptyState,
   activityIcon,
@@ -81,7 +88,7 @@ describe("activityText", () => {
   it("renders actor-bearing publish/update rows in the row view-model too", () => {
     const rows = activityRows([publishedByActor], "all");
     expect(rows).toEqual([
-      { event: publishedByActor, icon: Upload, text: "maya published `sql-explorer` v3", time: "2026-10-13 10:00" },
+      { event: publishedByActor, icon: UploadSimple, text: "maya published `sql-explorer` v3", time: "2026-10-13 10:00" },
     ]);
   });
 
@@ -93,18 +100,18 @@ describe("activityText", () => {
 describe("activityKind + activityIcon", () => {
   it("maps each event kind to its row icon", () => {
     expect(activityKind(published)).toBe("publish");
-    expect(activityIcon(published)).toBe(Upload);
+    expect(activityIcon(published)).toBe(UploadSimple);
     expect(
       activityIcon({
         ts: "2026-10-13T10:00:00Z",
         kind: "registry.updated",
         payload: { slug: "s", version: "v2" },
       }),
-    ).toBe(RefreshCw);
+    ).toBe(ArrowsClockwise);
     expect(activityIcon(forked)).toBe(GitFork);
-    expect(activityIcon(installed)).toBe(Download);
-    expect(activityIcon(pinned)).toBe(Pin);
-    expect(activityIcon(unpublished)).toBe(EyeOff);
+    expect(activityIcon(installed)).toBe(DownloadSimple);
+    expect(activityIcon(pinned)).toBe(PushPin);
+    expect(activityIcon(unpublished)).toBe(EyeSlash);
   });
 
   it("is null for unknown kinds", () => {
@@ -132,7 +139,7 @@ describe("activityRows", () => {
       "changes",
     );
     expect(rows).toEqual([
-      { event: published, icon: Upload, text: "Published `sql-explorer` v3", time: "2026-10-13 10:00" },
+      { event: published, icon: UploadSimple, text: "Published `sql-explorer` v3", time: "2026-10-13 10:00" },
     ]);
   });
 });
