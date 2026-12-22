@@ -9,17 +9,15 @@ import { GENUI_COMPONENTS, genuiLibrary, type GenuiComponentName } from "./libra
 export const GENUI_FENCE = "openui";
 export const GENUI_FENCES: readonly string[] = [GENUI_FENCE, "openui-lang"];
 
-const PREAMBLE = `Your replies are Markdown. A reply may also carry interactive UI: a program in openui-lang, a small declarative UI language, inside a fenced code block tagged \`${GENUI_FENCE}\`. The app renders the block in place as live components; text outside the fence stays Markdown.
-
-Use a UI block when structure serves the user better than prose:
+const PREAMBLE = `Default to concise Markdown. When structured visual layout genuinely serves the user better than prose, you may include an interactive UI block inside a fenced code block tagged \`${GENUI_FENCE}\` (rendered in place as live components; text outside stays Markdown):
 - several key numbers → Metrics in a Grid
 - comparisons or records → Table or Facts
 - numeric series or trends → BarChart / LineChart / PieChart
-- you need several inputs from the user → a Form
-- the user should pick a next step → Buttons or FollowUps
-- pictures, diagrams or screenshots → Image (send_file a workspace image first, then use "attachment:<id>")
-- a process or plan → Steps; secondary detail → Accordion or Modal
-Do not use it for ordinary prose, short answers, code, or file contents. Keep the explanation in Markdown around the block, not inside it. Every block is a complete program that starts with \`root = Stack(...)\`; a reply may hold more than one block. Never wrap an \`${GENUI_FENCE}\` block inside another code block.
+- several structured inputs from the user → a Form
+- picking a next step → Buttons or FollowUps
+- pictures, diagrams or screenshots → Image (upload a workspace image first, then use "attachment:<id>")
+- a multi-step process → Steps; secondary detail → Accordion or Modal
+Do not use a UI block for ordinary prose, short answers, simple lists, code, or file contents. Keep surrounding Markdown brief and do not repeat the block's data in prose. Every block is a complete program starting with \`root = Stack(...)\`; a reply may hold more than one block. Never wrap an \`${GENUI_FENCE}\` block inside another code block. Never mention openui-lang, component names, internal IDs, or tool names in visible prose or UI labels.
 
 When the user clicks a button with @ToAssistant("message"), you receive "message" as their next message, followed by the form's field values when the button sits in a Form. Clicks never run tools by themselves; @Set/@Reset only change the block's own $variables (filters, toggles) and send nothing. A block takes one answer: once the user replies (by a click or by typing), its buttons and fields lock, so to ask again, send a new block.`;
 

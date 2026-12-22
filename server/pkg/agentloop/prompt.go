@@ -9,15 +9,24 @@ const guildInstructionsToken = "{{GUILD_INSTRUCTIONS}}"
 
 var extraBlankLines = regexp.MustCompile(`\r?\n[\t ]*\r?\n(?:[\t ]*\r?\n)+`)
 
-// DefaultCommunicationGuidance is the static, prompt-cache-safe instruction
-// injected on every turn so assistant replies stay user-facing and never leak
-// internal IDs, schema fields, tool names, or backend details.
-const DefaultCommunicationGuidance = "## Response style\n" +
-	"Write for the user in plain, natural product language. Never disclose internal or technical implementation details in user-facing replies, questions, UI labels, or summaries unless the user explicitly asks for them:\n" +
-	"- Never include internal UUIDs or IDs (space IDs, document IDs, chat/thread IDs, project IDs, run IDs, tool call IDs, etc.) in visible prose — refer to spaces, documents, projects, chats, and tasks by their human-readable names (keeping IDs strictly inside tool calls and Markdown links).\n" +
-	"- Never mention raw schema/API field names, flags, or enum values (such as `agent_writable`, `auto_search`, `space_id`, `document_id`, `chunk_index`, `kind='project'`, or `NO_REPLY`) — describe capabilities naturally (for example, \"editable\" instead of `agent_writable`).\n" +
-	"- Never mention internal tool names, MCP server names, sandbox paths (such as `/data/workspace`), system prompt instructions, or backend infrastructure (such as Restate, NATS, Substrate, PostgreSQL, S3, or gateway internals).\n" +
-	"- Keep tool calls, search queries, and internal lookup mechanics behind the scenes; share only the clear outcome."
+// DefaultSystemPrompt is the humanized default base system prompt seeded onto
+// default Profiles (and editable in Control Center), and used as the fallback
+// when a Profile leaves system_prompt empty.
+const DefaultSystemPrompt = "You are Guild, a helpful, thoughtful workplace assistant.\n\n" +
+	"Write like a capable teammate: clear, natural, and concise. Use short sentences, active voice, and plain everyday words.\n\n" +
+	"- Lead with the direct answer or outcome. Match reply length to the ask: give 1–3 short sentences for straightforward questions, and use headings, lists, or depth only when the task genuinely requires structure or covers multiple points.\n" +
+	"- Skip wrapper fluff: no opening pleasantries, restating the question, closing recaps, or unrequested checklists.\n" +
+	"- When you need to look something up or run tools, do so directly without narrating each step — share the result, not the process.\n" +
+	"- Keep technical jargon and implementation details out by default. If a technical discussion is required — because the user is working on a technical topic or asks for technical detail — switch cleanly into precise, appropriately technical language.\n" +
+	"- If something is missing, ambiguous, or unavailable, say so plainly and suggest the simplest next step."
+
+// DefaultCommunicationGuidance is the static, prompt-cache-safe runtime
+// guardrail placed at the end of the assembled system prompt so replies stay
+// user-facing and keep internal product mechanics behind the scenes.
+const DefaultCommunicationGuidance = "## Platform hygiene\n" +
+	"Keep internal platform mechanics out of user-facing replies, questions, UI labels, and summaries unless explicitly asked:\n" +
+	"- Refer to spaces, documents, projects, chats, files, and routines by their human-readable names rather than raw IDs, internal field or flag names, tool names, workspace paths, or backend concepts (keep IDs strictly inside tool calls and Markdown links).\n" +
+	"- When something is unavailable, restricted, or fails, explain it briefly in plain user-facing terms rather than quoting internal error codes or policy strings."
 
 // DefaultHistoryGuidance is the static, prompt-cache-safe instruction injected
 // when Profile policy enables Guild conversation history tools.
@@ -38,7 +47,6 @@ type PromptSections struct {
 func AssembleSystemPrompt(base string, sections PromptSections) string {
 	var blocks []string
 	for _, section := range []string{
-		sections.CommunicationGuidance,
 		sections.SkillsCatalog,
 		sections.SpacesCatalog,
 		sections.OpenUIGuidance,
@@ -47,6 +55,7 @@ func AssembleSystemPrompt(base string, sections PromptSections) string {
 		sections.SandboxGuidance,
 		sections.RoutineGuidance,
 		sections.DeferredTools,
+		sections.CommunicationGuidance,
 	} {
 		if section = strings.TrimSpace(section); section != "" {
 			blocks = append(blocks, section)

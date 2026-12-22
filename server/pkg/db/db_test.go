@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"guild.dev/server/migrations"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/bus/bustest"
+	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/db"
 	"guild.dev/server/pkg/testutil"
 )
@@ -266,5 +268,74 @@ func TestNotifyHubOnReconnect(t *testing.T) {
 	case <-reconnected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for NotifyHub OnReconnect after NATS restart")
+	}
+}
+
+func TestDefaultProfileSystemPromptMigrationMatchesGoConstant(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	org1 := crypto.UUIDv7()
+	org2 := crypto.UUIDv7()
+	for _, id := range []string{org1, org2} {
+		if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, id); err != nil {
+			t.Fatalf("insert org: %v", err)
+		}
+	}
+
+	var harnessID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM harnesses LIMIT 1`).Scan(&harnessID); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("query harness: %v", err)
+		}
+		harnessID = crypto.UUIDv7()
+		if _, err := pool.Exec(ctx, `INSERT INTO harnesses (id, slug, label, image_ref) VALUES ($1, 'guild-default', 'Guild Default', 'example.test/sandbox:latest')`, harnessID); err != nil {
+			t.Fatalf("insert harness: %v", err)
+		}
+	}
+
+	blankDefaultID := crypto.UUIDv7()
+	customDefaultID := crypto.UUIDv7()
+	nonDefaultID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO profiles (id, org_id, slug, label, harness_id, system_prompt, is_default_thread)
+		 VALUES ($1, $2, 'default', 'Guild Assistant', $3, '', true),
+		        ($4, $5, 'default', 'Custom Assistant', $3, 'Custom org prompt.', true),
+		        ($6, $2, 'specialist', 'Specialist', $3, '', false)`,
+		blankDefaultID, org1, harnessID, customDefaultID, org2, nonDefaultID,
+	); err != nil {
+		t.Fatalf("insert profiles: %v", err)
+	}
+
+	rawSQL, err := migrations.FS.ReadFile("0182_default_profile_system_prompt.sql")
+	if err != nil {
+		t.Fatalf("read migration 0182: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(rawSQL)); err != nil {
+		t.Fatalf("exec migration 0182: %v", err)
+	}
+
+	var gotBlank, gotCustom, gotNonDefault string
+	if err := pool.QueryRow(ctx, `SELECT system_prompt FROM profiles WHERE id = $1`, blankDefaultID).Scan(&gotBlank); err != nil {
+		t.Fatalf("read blank default profile: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT system_prompt FROM profiles WHERE id = $1`, customDefaultID).Scan(&gotCustom); err != nil {
+		t.Fatalf("read custom default profile: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT system_prompt FROM profiles WHERE id = $1`, nonDefaultID).Scan(&gotNonDefault); err != nil {
+		t.Fatalf("read non-default profile: %v", err)
+	}
+	if gotBlank != agentloop.DefaultSystemPrompt {
+		t.Fatalf("migration 0182 system_prompt diverged from agentloop.DefaultSystemPrompt:\ngot:  %q\nwant: %q", gotBlank, agentloop.DefaultSystemPrompt)
+	}
+	if gotCustom != "Custom org prompt." {
+		t.Fatalf("migration 0182 overwrote custom system_prompt: %q", gotCustom)
+	}
+	if gotNonDefault != "" {
+		t.Fatalf("migration 0182 unexpectedly mutated non-default profile: %q", gotNonDefault)
 	}
 }
