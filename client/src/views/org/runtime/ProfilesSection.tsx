@@ -591,7 +591,7 @@ function ProfileEditor({
             <label className="block">
               <span className="sr-only">System prompt</span>
               <textarea
-                className="min-h-60 w-full resize-y rounded-md border border-input bg-background px-3.5 py-2.5 font-mono text-sm leading-relaxed outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/50 disabled:opacity-50"
+                className="min-h-60 w-full resize-y rounded-md border border-input bg-background px-3.5 py-2.5 font-mono text-sm leading-relaxed outline-none transition-colors disabled:opacity-50"
                 maxLength={MAX_SYSTEM_PROMPT_CHARS}
                 placeholder="Leave blank to use Guild's default assistant prompt, or enter custom instructions for this profile…"
                 value={draft.system_prompt}
@@ -695,7 +695,7 @@ function ProfileEditor({
             >
               <textarea
                 rows={3}
-                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-sm outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/50 disabled:opacity-50"
+                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-sm outline-none transition-colors disabled:opacity-50"
                 placeholder={"api.github.com\nregistry.npmjs.org"}
                 value={draft.https_allowlist_text}
                 onChange={(e) => update("https_allowlist_text", e.currentTarget.value)}
