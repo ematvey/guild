@@ -158,10 +158,8 @@ spec:
                   name: {{ .Values.gateway.secretName | default "guild-gateway" | quote }}
                   key: GUILD_GATEWAY_INTERNAL_KEY
             {{- end }}
-            {{- if or .Values.docling.enabled .Values.docling.externalUrl }}
             - name: GUILD_DOCLING_URL
               value: {{- if .Values.docling.externalUrl }} {{ .Values.docling.externalUrl | quote }}{{- else }} {{ printf "http://guild-docling.%s.svc.cluster.local:%v" .Release.Namespace (.Values.docling.port | default 5001) | quote }}{{- end }}
-            {{- end }}
           ports:
             - containerPort: 8080
           volumeMounts:
@@ -268,7 +266,7 @@ spec:
               app: guild-nats
       ports:
         - {port: 4222, protocol: TCP}
-    {{- if .Values.docling.enabled }}
+    {{- if not .Values.docling.externalUrl }}
     - to:
         - podSelector:
             matchLabels:
