@@ -1267,7 +1267,7 @@ export function SpaceSidebar({
                   onDragStart={(e) => handleDragStart(e, { kind: "document", id: doc.id }, doc.title)}
                   onDragEnd={handleDragEnd}
                   onClick={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null })}
-                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-6 pr-1 text-left text-sm"
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2 pr-1 text-left text-sm"
                 >
                   <DocTypeIcon doc={doc} />
                   <FadeText className="flex-1 text-sm" fadeWidth={12}>
