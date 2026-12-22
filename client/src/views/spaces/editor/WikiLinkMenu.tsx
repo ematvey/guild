@@ -189,13 +189,13 @@ export function WikiLinkMenu({
       style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
       className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
     >
-      <div className="flex items-center justify-between border-b border-border/70 px-2.5 py-1.5 text-sm font-medium text-muted-foreground">
+      <div className="flex items-center justify-between border-b border-border/70 px-3 py-2 text-sm font-medium text-muted-foreground">
         <span>Link to document</span>
         <span className="font-mono text-sm">[[</span>
       </div>
-      <div ref={listRef} className="max-h-60 overflow-y-auto p-1">
+      <div ref={listRef} className="max-h-60 space-y-0.5 overflow-y-auto p-1.5">
         {filtered.length === 0 ? (
-          <div className="px-2.5 py-3 text-sm text-muted-foreground">
+          <div className="px-3 py-3 text-sm text-muted-foreground">
             {docs.length <= 1 ? "No other documents in this space" : "No matching documents"}
           </div>
         ) : (
@@ -214,7 +214,7 @@ export function WikiLinkMenu({
                   selectDoc(doc);
                 }}
                 onMouseEnter={() => setSelectedIndex(idx)}
-                className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors ${
                   isSelected ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-muted/60"
                 }`}
               >
@@ -223,12 +223,12 @@ export function WikiLinkMenu({
                 ) : (
                   <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
-                <span className="min-w-0 flex-1">
-                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
                     {title}
                   </FadeText>
                   {doc.filename && doc.filename !== title && (
-                    <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
+                    <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
                       {doc.filename}
                     </FadeText>
                   )}

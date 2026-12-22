@@ -380,7 +380,7 @@ export function BlockGutterMenu({
     const btn = buttonRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const menuWidth = 264;
+    const menuWidth = 300;
     const menuMaxH = 360;
     const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12));
     const spaceBelow = window.innerHeight - rect.bottom;
@@ -422,10 +422,10 @@ export function BlockGutterMenu({
           ref={menuRef}
           role="menu"
           aria-label="Insert block"
-          style={{ top: menuCoords.top, left: menuCoords.left, width: 264 }}
-          className="fixed z-50 max-h-[22rem] overflow-y-auto rounded-lg border border-border bg-card p-1 text-foreground shadow-xl"
+          style={{ top: menuCoords.top, left: menuCoords.left, width: 300 }}
+          className="fixed z-50 max-h-[22rem] space-y-0.5 overflow-y-auto rounded-lg border border-border bg-card p-1.5 text-foreground shadow-xl"
         >
-          <div className="px-2 py-1 text-sm font-medium text-muted-foreground">Media &amp; data</div>
+          <div className="px-2.5 py-1.5 text-sm font-medium text-muted-foreground">Media &amp; data</div>
           {mediaItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -438,16 +438,16 @@ export function BlockGutterMenu({
                   setMenuOpen(false);
                   item.run(editor, hovered, onTriggerImageUpload);
                 }}
-                className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
                     {item.label}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
+                  <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>
@@ -455,8 +455,8 @@ export function BlockGutterMenu({
             );
           })}
 
-          <div className="my-1 border-t border-border/60" />
-          <div className="px-2 py-1 text-sm font-medium text-muted-foreground">Basic blocks</div>
+          <div className="my-1.5 border-t border-border/60" />
+          <div className="px-2.5 py-1.5 text-sm font-medium text-muted-foreground">Basic blocks</div>
           {basicItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -469,16 +469,16 @@ export function BlockGutterMenu({
                   setMenuOpen(false);
                   item.run(editor, hovered, onTriggerImageUpload);
                 }}
-                className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
+                className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent hover:text-accent-foreground"
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
                     {item.label}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
+                  <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>

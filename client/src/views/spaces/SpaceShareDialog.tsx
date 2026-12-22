@@ -373,13 +373,17 @@ export function SpaceShareDialog({
                                 className="size-6 text-sm"
                               />
                             )}
-                            <span className="min-w-0 flex-1">
-                              <FadeText className="text-sm font-medium text-foreground">{cand.label}</FadeText>
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <FadeText className="block text-sm font-medium leading-snug text-foreground">
+                                {cand.label}
+                              </FadeText>
                               {cand.email && cand.email.toLowerCase() !== cand.label.toLowerCase() && (
-                                <FadeText className="text-sm text-muted-foreground">{cand.email}</FadeText>
+                                <FadeText className="block text-sm leading-snug text-muted-foreground">
+                                  {cand.email}
+                                </FadeText>
                               )}
                             </span>
-                            <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                            <span className="inline-flex shrink-0 items-center gap-1 text-sm text-muted-foreground">
                               <UserPlus className="size-3" />
                               {cand.kind === "team" ? "Team" : "Member"}
                             </span>
@@ -427,12 +431,12 @@ export function SpaceShareDialog({
                                 className="size-6 text-sm"
                               />
                             )}
-                            <div className="min-w-0 flex-1">
-                              <FadeText as="div" className="text-sm font-medium text-foreground">
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <FadeText as="div" className="text-sm font-medium leading-snug text-foreground">
                                 {entry.subject_label}
                               </FadeText>
                               {emailSubtitle && (
-                                <FadeText as="div" className="text-sm text-muted-foreground">
+                                <FadeText as="div" className="text-sm leading-snug text-muted-foreground">
                                   {emailSubtitle}
                                 </FadeText>
                               )}
