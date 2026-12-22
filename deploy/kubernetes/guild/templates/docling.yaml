@@ -1,4 +1,4 @@
-{{- if .Values.docling.enabled }}
+{{- if not .Values.docling.externalUrl }}
 {{- $port := .Values.docling.port | default 5001 }}
 apiVersion: v1
 kind: Service
@@ -112,6 +112,11 @@ spec:
       ports:
         - {port: 53, protocol: UDP}
         - {port: 53, protocol: TCP}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - {port: 443, protocol: TCP}
     {{- with .Values.docling.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
