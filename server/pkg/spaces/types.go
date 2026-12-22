@@ -366,6 +366,7 @@ type SpaceDocumentDraft struct {
 	Title          string `json:"title"`
 	Content        string `json:"content"`
 	BaseVersionNum int    `json:"base_version_num"`
+	BaseUpdatedAt  string `json:"base_updated_at,omitempty"`
 	UpdatedAt      string `json:"updated_at"`
 }
 
@@ -386,6 +387,7 @@ type SaveDraftInput struct {
 	Title          string `json:"title"`
 	Content        string `json:"content"`
 	BaseVersionNum int    `json:"base_version_num,omitempty"`
+	BaseUpdatedAt  string `json:"base_updated_at,omitempty"`
 }
 
 // DocumentDetail is returned by GET /api/v1/spaces/{id}/documents/{docId} and GET /api/v1/spaces/documents/{docId}.
