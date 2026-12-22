@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -541,10 +542,7 @@ func (m *OAuthManager) CompleteOAuth(ctx context.Context, stateToken, code, oaut
 	refreshToken, _ := tokResp["refresh_token"].(string)
 	tokenType := normalizeOAuthTokenType(stringField(tokResp, "token_type"))
 	scope, _ := tokResp["scope"].(string)
-	var expiresAt int64
-	if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
-		expiresAt = m.nowTime().Unix() + int64(expIn)
-	}
+	expiresAt := parseOAuthExpiresAt(m.nowTime(), tokResp)
 
 	bundle := MemberOAuthBundle{
 		ClientID:     clientID,
@@ -732,6 +730,55 @@ func normalizeOAuthTokenType(tt string) string {
 func stringField(m map[string]any, key string) string {
 	s, _ := m[key].(string)
 	return s
+}
+
+func parsePositiveInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case float64:
+		if x > 0 {
+			return int64(x), true
+		}
+	case int64:
+		if x > 0 {
+			return x, true
+		}
+	case int:
+		if x > 0 {
+			return int64(x), true
+		}
+	case json.Number:
+		if n, err := x.Int64(); err == nil && n > 0 {
+			return n, true
+		}
+		if f, err := x.Float64(); err == nil && f > 0 {
+			return int64(f), true
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0, false
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil && n > 0 {
+			return n, true
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
+			return int64(f), true
+		}
+	}
+	return 0, false
+}
+
+// parseOAuthExpiresAt extracts the access token expiration Unix timestamp from an
+// OAuth token response, accepting numeric or string expires_in (and falling back
+// to an absolute Unix timestamp in expires, as returned by Bitrix24).
+func parseOAuthExpiresAt(now time.Time, tokResp map[string]any) int64 {
+	if expIn, ok := parsePositiveInt64(tokResp["expires_in"]); ok {
+		return now.Unix() + expIn
+	}
+	if expTs, ok := parsePositiveInt64(tokResp["expires"]); ok {
+		return expTs
+	}
+	return 0
 }
 
 func (m *OAuthManager) bundleExpiring(bundle *MemberOAuthBundle) bool {
@@ -977,7 +1024,6 @@ func (m *OAuthManager) executeRefreshLocked(
 		// so subsequent tool calls retry token refresh automatically once the provider recovers.
 		return nil, nil, memberCredentialVersion{}, fmt.Errorf("OAuth token refresh temporarily failed for %q: %w", integrationName, rerr)
 	}
-	creds := credentialVersionFromRow(conn)
 	if newAT, _ := tokResp["access_token"].(string); newAT != "" {
 		bundle.AccessToken = newAT
 		if newRT, _ := tokResp["refresh_token"].(string); newRT != "" {
@@ -986,11 +1032,7 @@ func (m *OAuthManager) executeRefreshLocked(
 		if newTT, _ := tokResp["token_type"].(string); newTT != "" {
 			bundle.TokenType = normalizeOAuthTokenType(newTT)
 		}
-		if expIn, ok := tokResp["expires_in"].(float64); ok && expIn > 0 {
-			bundle.ExpiresAt = m.nowTime().Unix() + int64(expIn)
-		} else {
-			bundle.ExpiresAt = 0
-		}
+		bundle.ExpiresAt = parseOAuthExpiresAt(m.nowTime(), tokResp)
 		raw, _ := json.Marshal(bundle)
 		_, uerr := m.store.UpdateMemberConnectionIfUnchangedOnConn(
 			refreshCtx, pgConn, orgID, userID, integrationName, observedOAuthEnc,
@@ -1016,7 +1058,7 @@ func (m *OAuthManager) executeRefreshLocked(
 		}
 		return latestHeaders, latestBundle, credentialVersionFromRow(latest), nil
 	}
-	return headers, bundle, creds, nil
+	return nil, nil, memberCredentialVersion{}, fmt.Errorf("OAuth token refresh response for %q missing access_token", integrationName)
 }
 
 // keepAliveMemberBundle refreshes one connected OAuth grant under the shared
@@ -1175,7 +1217,7 @@ func isTerminalOAuthRefreshError(err error) bool {
 	switch strings.ToLower(strings.TrimSpace(httpErr.OAuthError)) {
 	case "temporarily_unavailable", "server_error", "slow_down":
 		return false
-	case "invalid_grant", "invalid_client", "unauthorized_client", "invalid_token", "access_denied", "revoked":
+	case "invalid_grant", "invalid_client", "unauthorized_client", "invalid_token", "access_denied", "revoked", "wrong_client", "expired_token", "not_installed":
 		return true
 	}
 	return httpErr.StatusCode == http.StatusBadRequest ||

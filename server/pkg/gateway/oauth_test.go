@@ -1949,3 +1949,132 @@ func TestOAuthDCRClientInvalidationAndExpiryReregisters(t *testing.T) {
 		t.Fatalf("expected 4 total registrations, got %d", regCalls.Load())
 	}
 }
+
+func TestStaticOAuthStringExpiresInAnd200ErrorPayload(t *testing.T) {
+	ctx := context.Background()
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+
+	var refreshMode atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token/":
+			_ = r.ParseForm()
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Form.Get("grant_type") {
+			case "authorization_code":
+				// Bitrix24-shaped payload: string expires_in, extra portal fields.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":    "bx-access-1",
+					"refresh_token":   "bx-refresh-1",
+					"expires_in":      "3600",
+					"domain":          "portal.example.com",
+					"client_endpoint": "https://portal.example.com/rest/",
+					"user_id":         "42",
+				})
+			case "refresh_token":
+				switch refreshMode.Load() {
+				case 0:
+					// Refresh returning absolute expires unix timestamp without expires_in.
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"access_token":  "bx-access-2",
+						"refresh_token": "bx-refresh-2",
+						"expires":       time.Now().Add(time.Hour).Unix(),
+					})
+				case 1:
+					// Non-strict OAuth provider returning HTTP 200 with JSON error payload.
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error":             "expired_token",
+						"error_description": "The refresh token provided has expired.",
+					})
+				}
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "unsupported_grant_type"})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	if _, err := store.UpsertIntegration(ctx, UpsertIntegrationInput{
+		OrgID:   orgID,
+		Name:    "bitrix24-crm",
+		Kind:    "custom",
+		Label:   "Bitrix24 CRM",
+		Mode:    "per_user_oauth",
+		URL:     srv.URL + "/mcp",
+		Enabled: true,
+		MemberAuth: &MemberAuthInput{
+			Enabled:      true,
+			Method:       "oauth_static",
+			AudienceMode: "org",
+			Ceiling:      "write",
+			OAuthConfig: &OAuthClientConfig{
+				AuthorizationURL: srv.URL + "/oauth/authorize/",
+				TokenURL:         srv.URL + "/oauth/token/",
+				ClientID:         "local.test.client",
+			},
+			Secrets: map[string]string{
+				"oauth_client_secret": "bx-static-secret",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("upsert integration: %v", err)
+	}
+
+	policy := mcp.URLPolicy{AllowPrivate: true}
+	mgr := NewOAuthManager(store, mcp.NewClient(policy), policy, "test-state-secret", "https://guild.example.com")
+	baseNow := time.Unix(1_750_000_000, 0)
+	mgr.now = func() time.Time { return baseNow }
+
+	authURL, nonce, err := mgr.StartOAuth(ctx, orgID, userID, "bitrix24-crm", "https://guild.example.com", "/connections")
+	if err != nil {
+		t.Fatalf("StartOAuth: %v", err)
+	}
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("parse authURL: %v", err)
+	}
+	if u.Query().Get("client_id") != "local.test.client" {
+		t.Fatalf("unexpected client_id %q", u.Query().Get("client_id"))
+	}
+
+	if _, _, _, _, err := mgr.CompleteOAuth(ctx, u.Query().Get("state"), "bx-code-1", "", nonce); err != nil {
+		t.Fatalf("CompleteOAuth: %v", err)
+	}
+	conn, err := store.GetMemberConnection(ctx, orgID, userID, "bitrix24-crm")
+	if err != nil || conn == nil {
+		t.Fatalf("GetMemberConnection: %v", err)
+	}
+	bundle, err := mgr.decodeMemberOAuthBundle(conn)
+	if err != nil {
+		t.Fatalf("decode bundle: %v", err)
+	}
+	if bundle.ExpiresAt != baseNow.Unix()+3600 {
+		t.Fatalf("expected ExpiresAt=%d from string expires_in, got %d", baseNow.Unix()+3600, bundle.ExpiresAt)
+	}
+
+	// Refresh via ResolveMemberHeadersIfStale should parse `expires` fallback and rotate token.
+	headers, err := mgr.ResolveMemberHeadersIfStale(ctx, orgID, userID, "bitrix24-crm", "Bearer bx-access-1")
+	if err != nil {
+		t.Fatalf("ResolveMemberHeadersIfStale: %v", err)
+	}
+	if headers["Authorization"] != "Bearer bx-access-2" {
+		t.Fatalf("expected rotated Bearer bx-access-2, got %q", headers["Authorization"])
+	}
+
+	// HTTP 200 JSON {"error": "expired_token"} must fail refresh and mark connection expired.
+	refreshMode.Store(1)
+	if _, err := mgr.ResolveMemberHeadersIfStale(ctx, orgID, userID, "bitrix24-crm", "Bearer bx-access-2"); err == nil {
+		t.Fatal("expected error when refresh endpoint returns HTTP 200 with error payload")
+	}
+	connAfter, err := store.GetMemberConnection(ctx, orgID, userID, "bitrix24-crm")
+	if err != nil || connAfter == nil {
+		t.Fatalf("GetMemberConnection after failed refresh: %v", err)
+	}
+	if connAfter.Status != "expired" {
+		t.Fatalf("expected status=expired after terminal expired_token error, got %q", connAfter.Status)
+	}
+}

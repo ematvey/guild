@@ -386,5 +386,26 @@ func oauthPostRaw(ctx context.Context, targetURL, contentType string, body []byt
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode MCP OAuth response: %w", err)
 	}
+	// Some OAuth 2.0 servers (including Bitrix24 edge cases) return HTTP 200 with an
+	// error payload and no access_token. Surface it as an OAuthHTTPError so callers
+	// never treat an error body as a successful grant or refresh.
+	if errCode, _ := out["error"].(string); strings.TrimSpace(errCode) != "" {
+		if at, _ := out["access_token"].(string); strings.TrimSpace(at) == "" {
+			oauthCode := strings.TrimSpace(errCode)
+			if len(oauthCode) > 64 {
+				oauthCode = oauthCode[:64]
+			}
+			rawDesc, _ := out["error_description"].(string)
+			errDesc := strings.Join(strings.Fields(rawDesc), " ")
+			if runes := []rune(errDesc); len(runes) > 200 {
+				errDesc = string(runes[:200])
+			}
+			return nil, &OAuthHTTPError{
+				StatusCode:       http.StatusBadRequest,
+				OAuthError:       oauthCode,
+				ErrorDescription: errDesc,
+			}
+		}
+	}
 	return out, nil
 }
