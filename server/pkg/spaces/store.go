@@ -1800,13 +1800,15 @@ func (s *Store) ReplaceDocumentLinks(ctx context.Context, orgID, spaceID, source
 		if len(validTargets) == 0 {
 			return nil
 		}
+		// Preserve outbound links to existing targets in the same Space even while a target
+		// is temporarily in trash; ListBacklinks filters visibility on active sources, and
+		// permanent deletion removes edges via ON DELETE CASCADE.
 		_, err := tx.Exec(ctx,
 			`INSERT INTO space_doc_links (org_id, space_id, source_doc_id, target_doc_id)
 			 SELECT $1::uuid, $2::uuid, $3::uuid, d.id
 			 FROM space_documents d
 			 WHERE d.org_id = $1::uuid
 			   AND d.space_id = $2::uuid
-			   AND d.deleted_at IS NULL
 			   AND d.id = ANY($4::uuid[])
 			   AND d.id <> $3::uuid
 			 ON CONFLICT (source_doc_id, target_doc_id) DO NOTHING`,

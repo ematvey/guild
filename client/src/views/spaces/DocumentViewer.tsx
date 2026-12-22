@@ -580,11 +580,14 @@ export function DocumentViewer({
     [clearAutosaveTimer, spaceId, docId],
   );
 
+  const showDeletedRef = useRef(showDeleted);
+  showDeletedRef.current = showDeleted;
+
   const fetchDetail = useCallback(
     async (opts?: { forceHydrate?: boolean }) => {
       const seq = ++detailFetchSeqRef.current;
       try {
-        const res = showDeleted
+        const res = showDeletedRef.current
           ? await getSpaceDocument(spaceId, docId, { includeDeleted: true })
           : await getSpaceDocument(spaceId, docId);
         if (seq !== detailFetchSeqRef.current) return;
@@ -628,8 +631,17 @@ export function DocumentViewer({
         }
       }
     },
-    [spaceId, docId, showDeleted, hydrateEditorBuffer],
+    [spaceId, docId, hydrateEditorBuffer],
   );
+
+  // If the user enables Show deleted while on an unloaded/404 document error state, retry loading it
+  // without disturbing an already-loaded active document or in-progress editor buffer.
+  useEffect(() => {
+    if (showDeleted && error && !detail) {
+      setLoading(true);
+      void fetchDetail({ forceHydrate: true });
+    }
+  }, [showDeleted, error, detail, fetchDetail]);
 
   // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
   useEffect(() => {

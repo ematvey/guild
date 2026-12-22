@@ -999,3 +999,57 @@ func TestSpaces_RestoreResumesInterruptedIngestion(t *testing.T) {
 		t.Fatalf("unexpected resumed doc IDs on RestoreSpace: %+v", jobs)
 	}
 }
+
+func TestSoftDeletePreservesBacklinksAcrossRepublish(t *testing.T) {
+	ctx, orgID, alice, _, _, store, _, svc, _, _, _ := setupSpacesTrashServer(t)
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Backlinks Trash Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+
+	targetDoc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Target Page",
+		Content: "# Target Page",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument(target): %v", err)
+	}
+
+	linkURL := "/spaces/" + sp.ID + "/doc/" + targetDoc.ID
+	sourceDoc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Source Page",
+		Content: "See [Target Page](" + linkURL + ") for details.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument(source): %v", err)
+	}
+
+	// Verify initial backlink exists.
+	links, err := store.ListBacklinks(ctx, orgID, sp.ID, targetDoc.ID)
+	if err != nil || len(links) != 1 || links[0].ID != sourceDoc.ID {
+		t.Fatalf("expected initial backlink from sourceDoc, got links=%+v err=%v", links, err)
+	}
+
+	// Soft-delete targetDoc, then republish sourceDoc keeping the link intact.
+	if err := svc.DeleteDocument(ctx, aliceViewer, sp.ID, targetDoc.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(target): %v", err)
+	}
+	v1 := sourceDoc.CurrentVersionNum
+	if _, err := svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, sourceDoc.ID, spaces.SaveMarkdownInput{
+		Content:            "Updated copy still linking to [Target Page](" + linkURL + ").",
+		ExpectedVersionNum: &v1,
+	}); err != nil {
+		t.Fatalf("SaveMarkdownContent(source): %v", err)
+	}
+
+	// Restore targetDoc -> backlink from sourceDoc must still be intact.
+	if _, err := svc.RestoreDocument(ctx, aliceViewer, sp.ID, targetDoc.ID); err != nil {
+		t.Fatalf("RestoreDocument(target): %v", err)
+	}
+	restoredLinks, err := store.ListBacklinks(ctx, orgID, sp.ID, targetDoc.ID)
+	if err != nil || len(restoredLinks) != 1 || restoredLinks[0].ID != sourceDoc.ID {
+		t.Fatalf("expected preserved backlink after target restore, got links=%+v err=%v", restoredLinks, err)
+	}
+}

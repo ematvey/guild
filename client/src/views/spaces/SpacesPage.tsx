@@ -129,7 +129,7 @@ import {
 type Navigate = (next: SpacesRoute, opts?: { replace?: boolean }) => void;
 
 export interface SpaceWorkspaceNavigateTarget {
-  spaceId?: string;
+  spaceId?: string | null;
   folderId?: string | null;
   docId?: string | null;
   versionId?: string | null;
@@ -1592,7 +1592,7 @@ export function SpaceWorkspace({
         setError(isProject ? "This workspace was deleted." : "This space was deleted.");
         if (!isProject) {
           if (onBack) onBack();
-          else onNavigate({ spaceId: undefined, folderId: null, docId: null }, { replace: true });
+          else onNavigate({ spaceId: null, folderId: null, docId: null }, { replace: true });
         }
         return;
       }
@@ -1951,6 +1951,15 @@ export function SpaceWorkspace({
 
   const handleToggleShowDeleted = () => {
     const nextShowDeleted = !showDeleted;
+    if (!nextShowDeleted && isSpaceTrashed) {
+      onNavigate({
+        spaceId: null,
+        folderId: null,
+        docId: null,
+        showDeleted: false,
+      });
+      return;
+    }
     if (!nextShowDeleted && activeDoc?.deleted_at) {
       onNavigate({
         spaceId,
@@ -2030,7 +2039,7 @@ export function SpaceWorkspace({
       if (onBack) {
         onBack();
       } else {
-        onNavigate({ spaceId: undefined, folderId: null, docId: null }, { replace: true });
+        onNavigate({ spaceId: null, folderId: null, docId: null }, { replace: true });
       }
     } catch (err: unknown) {
       toast.error("Could not move space to trash", {
@@ -2065,7 +2074,7 @@ export function SpaceWorkspace({
       if (onBack) {
         onBack();
       } else {
-        onNavigate({ spaceId: undefined, folderId: null, docId: null }, { replace: true });
+        onNavigate({ spaceId: null, folderId: null, docId: null }, { replace: true });
       }
     } catch (err: unknown) {
       toast.error("Could not permanently delete space", {
@@ -2966,7 +2975,7 @@ export function SpaceWorkspace({
 export function SpacesPage({ route, onNavigate }: { route: SpacesRoute; onNavigate: Navigate }) {
   const handleWorkspaceNavigate = useCallback(
     (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
-      const targetSpaceId = next.spaceId ?? route.spaceId;
+      const targetSpaceId = next.spaceId !== undefined ? next.spaceId : route.spaceId;
       const nextShowDeleted = next.showDeleted !== undefined ? next.showDeleted : Boolean(route.showDeleted);
       if (!targetSpaceId) {
         onNavigate(nextShowDeleted ? { spaceId: null, showDeleted: true } : SPACES_HOME, opts);
