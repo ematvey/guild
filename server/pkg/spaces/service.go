@@ -1819,7 +1819,7 @@ func (s *Service) ConvertVersion(ctx context.Context, job IngestJob) (*ConvertSt
 		if rawSpans, merr := json.Marshal(res.TextSpans); merr == nil {
 			spansKey := SpansS3Key(job.OrgID, job.SpaceID, job.DocumentID, ver.ID)
 			if perr := s.objects.Put(ctx, spansKey, rawSpans, "application/json"); perr != nil {
-				s.logger.Warn("failed to upload docling spans.json", "key", spansKey, "err", perr)
+				s.logger.Warn("failed to upload docling spans.json", "key", sanitizeLogValue(spansKey), "err", sanitizeLogErr(perr))
 			} else {
 				uploadedKeys = append(uploadedKeys, spansKey)
 			}
@@ -2421,7 +2421,7 @@ func (s *Service) ReindexOrg(ctx context.Context, viewer Viewer) (int, error) {
 
 	go func() {
 		if err := s.RunOrgReindex(context.Background(), reindexJob); err != nil {
-			s.logger.Warn("in-process org reindex failed", "org_id", viewer.OrgID, "err", err)
+			s.logger.Warn("in-process org reindex failed", "org_id", sanitizeLogValue(viewer.OrgID), "err", sanitizeLogErr(err))
 		}
 	}()
 	return len(jobs), nil
@@ -2450,7 +2450,7 @@ func (s *Service) RunOrgReindex(ctx context.Context, job ReindexJob) error {
 		if err := s.IngestVersion(ctx, docJob); err != nil {
 			failedDocs++
 			lastErr = err.Error()
-			s.logger.Warn("reindex document failed", "doc_id", docJob.DocumentID, "err", err)
+			s.logger.Warn("reindex document failed", "doc_id", sanitizeLogValue(docJob.DocumentID), "err", sanitizeLogErr(err))
 		}
 		completed++
 		_ = s.store.UpdateReindexProgress(ctx, job.OrgID, ReindexRunning, total, completed, "")
@@ -2482,7 +2482,7 @@ func (s *Service) UpdateOrgSettings(ctx context.Context, viewer Viewer, in Updat
 func (s *Service) syncDocumentWikiLinks(ctx context.Context, orgID, spaceID, sourceDocID, markdown string) {
 	targetIDs := ExtractWikiLinkDocIDs(markdown)
 	if err := s.store.ReplaceDocumentLinks(ctx, orgID, spaceID, sourceDocID, targetIDs); err != nil {
-		s.logger.Warn("failed to sync document wiki links", "doc_id", sourceDocID, "err", err)
+		s.logger.Warn("failed to sync document wiki links", "doc_id", sanitizeLogValue(sourceDocID), "err", sanitizeLogErr(err))
 	}
 }
 
@@ -2541,12 +2541,12 @@ func (s *Service) dispatchIngest(ctx context.Context, job IngestJob) {
 		if err := s.dispatcher.DispatchIngest(ctx, job); err == nil {
 			return
 		} else {
-			s.logger.Warn("ingest dispatcher failed; running in-process fallback", "doc_id", job.DocumentID, "err", err)
+			s.logger.Warn("ingest dispatcher failed; running in-process fallback", "doc_id", sanitizeLogValue(job.DocumentID), "err", sanitizeLogErr(err))
 		}
 	}
 	go func() {
 		if err := s.IngestVersion(context.Background(), job); err != nil {
-			s.logger.Warn("in-process document ingestion failed", "doc_id", job.DocumentID, "err", err)
+			s.logger.Warn("in-process document ingestion failed", "doc_id", sanitizeLogValue(job.DocumentID), "err", sanitizeLogErr(err))
 		}
 	}()
 }
@@ -2573,10 +2573,21 @@ func (s *Service) purgeS3Keys(keys []string) {
 		defer cancel()
 		for _, k := range keys {
 			if err := s.objects.Delete(ctx, k); err != nil {
-				s.logger.Warn("failed to purge space s3 object", "key", k, "err", err)
+				s.logger.Warn("failed to purge space s3 object", "key", sanitizeLogValue(k), "err", sanitizeLogErr(err))
 			}
 		}
 	}()
+}
+
+func sanitizeLogValue(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+}
+
+func sanitizeLogErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeLogValue(err.Error())
 }
 
 func normalizeContentType(raw, ext string) string {

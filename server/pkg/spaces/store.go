@@ -692,14 +692,14 @@ func (s *Store) GetFolderPath(ctx context.Context, orgID, spaceID, folderID stri
 	}
 	rows, err := s.pool.Query(ctx,
 		`WITH RECURSIVE chain AS (
-			SELECT id, parent_id, name, 0 AS depth
+			SELECT id, parent_id, name, 0 AS depth, ARRAY[id] AS path
 			FROM space_folders
 			WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 			UNION ALL
-			SELECT f.id, f.parent_id, f.name, c.depth + 1
+			SELECT f.id, f.parent_id, f.name, c.depth + 1, c.path || f.id
 			FROM space_folders f
 			JOIN chain c ON f.id = c.parent_id
-			WHERE c.depth < 32
+			WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND c.depth < 32 AND NOT (f.id = ANY(c.path))
 		)
 		SELECT name FROM chain ORDER BY depth DESC`,
 		orgID, spaceID, folderID,
@@ -811,6 +811,18 @@ func (s *Store) UpdateFolder(
 ) (*SpaceFolder, error) {
 	var out SpaceFolder
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		// Serialize folder tree mutations within the Space before checking ancestry.
+		var lockedSpaceID string
+		if err := tx.QueryRow(ctx,
+			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			orgID, spaceID,
+		).Scan(&lockedSpaceID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such space")
+			}
+			return err
+		}
+
 		cur, err := scanFolder(tx.QueryRow(ctx,
 			`SELECT `+folderSelectColumns+`
 			 FROM space_folders
@@ -853,11 +865,12 @@ func (s *Store) UpdateFolder(
 				var createsCycle bool
 				if err := tx.QueryRow(ctx,
 					`WITH RECURSIVE ancestors AS (
-						SELECT id, parent_id FROM space_folders
+						SELECT id, parent_id, ARRAY[id] AS path FROM space_folders
 						WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 						UNION ALL
-						SELECT f.id, f.parent_id FROM space_folders f
+						SELECT f.id, f.parent_id, a.path || f.id FROM space_folders f
 						JOIN ancestors a ON f.id = a.parent_id
+						WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(a.path))
 					)
 					SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = $4::uuid)`,
 					orgID, spaceID, *newParent, folderID,
@@ -915,9 +928,10 @@ func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID strin
 
 		keys, err := collectVersionS3Keys(ctx, tx,
 			`WITH RECURSIVE subtree AS (
-				SELECT id FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+				SELECT id, ARRAY[id] AS path FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 				UNION ALL
-				SELECT f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
+				SELECT f.id, s.path || f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
+				WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(s.path))
 			)
 			SELECT v.original_s3_key, v.markdown_s3_key
 			FROM space_document_versions v
@@ -933,9 +947,10 @@ func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID strin
 		// Delete documents in the entire folder subtree explicitly (space_documents.folder_id is ON DELETE SET NULL).
 		if _, err := tx.Exec(ctx,
 			`WITH RECURSIVE subtree AS (
-				SELECT id FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+				SELECT id, ARRAY[id] AS path FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 				UNION ALL
-				SELECT f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
+				SELECT f.id, s.path || f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
+				WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(s.path))
 			)
 			UPDATE space_documents SET current_version_id = NULL
 			WHERE org_id = $1::uuid AND space_id = $2::uuid AND folder_id IN (SELECT id FROM subtree)`,
@@ -945,9 +960,10 @@ func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID strin
 		}
 		if _, err := tx.Exec(ctx,
 			`WITH RECURSIVE subtree AS (
-				SELECT id FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+				SELECT id, ARRAY[id] AS path FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 				UNION ALL
-				SELECT f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
+				SELECT f.id, s.path || f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
+				WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(s.path))
 			)
 			DELETE FROM space_documents
 			WHERE org_id = $1::uuid AND space_id = $2::uuid AND folder_id IN (SELECT id FROM subtree)`,
@@ -1783,6 +1799,18 @@ func (s *Store) ReorderTreeItem(
 	orderedIDs []string,
 ) error {
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		// Serialize folder/document tree mutations within the Space before checking ancestry.
+		var lockedSpaceID string
+		if err := tx.QueryRow(ctx,
+			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			orgID, spaceID,
+		).Scan(&lockedSpaceID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such space")
+			}
+			return err
+		}
+
 		var targetPtr *string
 		if targetParentID != nil && strings.TrimSpace(*targetParentID) != "" {
 			tid := strings.TrimSpace(*targetParentID)
@@ -1819,11 +1847,11 @@ func (s *Store) ReorderTreeItem(
 				var isCycle bool
 				if err := tx.QueryRow(ctx,
 					`WITH RECURSIVE ancestors AS (
-						SELECT id, parent_id FROM space_folders WHERE id = $1::uuid AND space_id = $2::uuid
+						SELECT id, parent_id, ARRAY[id] AS path FROM space_folders WHERE id = $1::uuid AND space_id = $2::uuid
 						UNION ALL
-						SELECT f.id, f.parent_id FROM space_folders f
+						SELECT f.id, f.parent_id, a.path || f.id FROM space_folders f
 						JOIN ancestors a ON f.id = a.parent_id
-						WHERE f.space_id = $2::uuid
+						WHERE f.space_id = $2::uuid AND NOT (f.id = ANY(a.path))
 					)
 					SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $3::uuid)`,
 					*targetPtr, spaceID, itemID,
@@ -2791,11 +2819,12 @@ func (s *Store) searchFTS(
 			SELECT websearch_to_tsquery('public.guild_fts'::regconfig, $4) AS q
 		 ),
 		 scope_folders AS (
-			SELECT id FROM space_folders
+			SELECT id, ARRAY[id] AS path FROM space_folders
 			WHERE org_id = $1::uuid AND cardinality($6::uuid[]) > 0 AND id = ANY($6::uuid[])
 			UNION ALL
-			SELECT f.id FROM space_folders f
+			SELECT f.id, sf.path || f.id FROM space_folders f
 			JOIN scope_folders sf ON f.parent_id = sf.id
+			WHERE f.org_id = $1::uuid AND NOT (f.id = ANY(sf.path))
 		 )
 		 SELECT
 			c.id::text,
@@ -2854,11 +2883,12 @@ func (s *Store) searchFTS(
 			SELECT websearch_to_tsquery('public.guild_fts'::regconfig, $4) AS q
 		 ),
 		 scope_folders AS (
-			SELECT id FROM space_folders
+			SELECT id, ARRAY[id] AS path FROM space_folders
 			WHERE org_id = $1::uuid AND cardinality($6::uuid[]) > 0 AND id = ANY($6::uuid[])
 			UNION ALL
-			SELECT f.id FROM space_folders f
+			SELECT f.id, sf.path || f.id FROM space_folders f
 			JOIN scope_folders sf ON f.parent_id = sf.id
+			WHERE f.org_id = $1::uuid AND NOT (f.id = ANY(sf.path))
 		 )
 		 SELECT
 			c.id::text,
@@ -2951,11 +2981,12 @@ func (s *Store) searchLikeFallback(
 	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
 	rows, err := s.pool.Query(ctx,
 		`WITH RECURSIVE scope_folders AS (
-			SELECT id FROM space_folders
+			SELECT id, ARRAY[id] AS path FROM space_folders
 			WHERE org_id = $1::uuid AND cardinality($6::uuid[]) > 0 AND id = ANY($6::uuid[])
 			UNION ALL
-			SELECT f.id FROM space_folders f
+			SELECT f.id, sf.path || f.id FROM space_folders f
 			JOIN scope_folders sf ON f.parent_id = sf.id
+			WHERE f.org_id = $1::uuid AND NOT (f.id = ANY(sf.path))
 		 )
 		 SELECT
 			c.id::text,
@@ -3015,11 +3046,12 @@ func (s *Store) searchLikeFallback(
 
 func searchVectorQuery(scopePred string) string {
 	return `WITH RECURSIVE scope_folders AS (
-			SELECT id FROM space_folders
+			SELECT id, ARRAY[id] AS path FROM space_folders
 			WHERE org_id = $1::uuid AND cardinality($7::uuid[]) > 0 AND id = ANY($7::uuid[])
 			UNION ALL
-			SELECT f.id FROM space_folders f
+			SELECT f.id, sf.path || f.id FROM space_folders f
 			JOIN scope_folders sf ON f.parent_id = sf.id
+			WHERE f.org_id = $1::uuid AND NOT (f.id = ANY(sf.path))
 		 )
 		 SELECT
 			c.id::text,

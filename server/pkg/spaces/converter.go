@@ -1199,8 +1199,11 @@ func convertHTMLToMarkdown(raw string) string {
 			} else if inLink {
 				inLink = false
 				label := strings.TrimSpace(linkText.String())
-				if linkHref != "" && label != "" && !strings.HasPrefix(strings.ToLower(linkHref), "javascript:") {
-					writeOut(fmt.Sprintf("[%s](%s)", label, linkHref))
+				cleanHref := strings.TrimFunc(linkHref, func(r rune) bool {
+					return unicode.IsSpace(r) || unicode.IsControl(r)
+				})
+				if label != "" && isSafeMarkdownLinkURL(cleanHref) {
+					writeOut(fmt.Sprintf("[%s](%s)", label, cleanHref))
 				} else if label != "" {
 					writeOut(label)
 				}
@@ -1263,6 +1266,61 @@ func convertHTMLToMarkdown(raw string) string {
 		out += "\n"
 	}
 	return out
+}
+
+// isSafeMarkdownLinkURL reports whether raw is a safe link target for emitted Markdown.
+// It trims whitespace/control characters, rejects dangerous schemes (javascript:, data:, vbscript:),
+// and permits only explicit safe schemes (http://, https://, mailto:, tel:) or relative/fragment URLs.
+func isSafeMarkdownLinkURL(raw string) bool {
+	trimmed := strings.TrimFunc(raw, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	})
+	if trimmed == "" {
+		return false
+	}
+	var normalized strings.Builder
+	normalized.Grow(len(trimmed))
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			continue
+		}
+		normalized.WriteRune(unicode.ToLower(r))
+	}
+	lower := normalized.String()
+	if lower == "" {
+		return false
+	}
+	if strings.HasPrefix(lower, "javascript:") ||
+		strings.HasPrefix(lower, "data:") ||
+		strings.HasPrefix(lower, "vbscript:") {
+		return false
+	}
+	if strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "mailto:") ||
+		strings.HasPrefix(lower, "tel:") {
+		return true
+	}
+	if strings.HasPrefix(lower, "//") {
+		return false
+	}
+	if strings.HasPrefix(lower, "/") ||
+		strings.HasPrefix(lower, "#") ||
+		strings.HasPrefix(lower, "?") ||
+		strings.HasPrefix(lower, "./") ||
+		strings.HasPrefix(lower, "../") {
+		return true
+	}
+	// Bare relative path (e.g. "docs/guide.html"): reject any unrecognized scheme before '/', '?', or '#'.
+	for i := 0; i < len(lower); i++ {
+		switch lower[i] {
+		case ':':
+			return false
+		case '/', '?', '#':
+			return true
+		}
+	}
+	return true
 }
 
 func parseHTMLTag(tok string) (name string, isClose bool, attrs string) {
@@ -1619,36 +1677,110 @@ func convertXLSXToMarkdown(data []byte) (string, int, error) {
 	}
 
 	files := make(map[string]*zip.File, len(zr.File))
+	filesLower := make(map[string]*zip.File, len(zr.File))
 	for _, f := range zr.File {
 		files[f.Name] = f
+		filesLower[strings.ToLower(f.Name)] = f
+	}
+	lookupFile := func(name string) *zip.File {
+		if name == "" {
+			return nil
+		}
+		if f, ok := files[name]; ok {
+			return f
+		}
+		return filesLower[strings.ToLower(name)]
 	}
 
 	var sharedStrings []string
-	if f, ok := files["xl/sharedStrings.xml"]; ok {
+	if f := lookupFile("xl/sharedStrings.xml"); f != nil {
 		sharedStrings, err = parseXLSXSharedStrings(f)
 		if err != nil {
 			return "", 0, err
 		}
 	}
 
-	var sheetNames []string
-	if f, ok := files["xl/workbook.xml"]; ok {
-		sheetNames, _ = parseXLSXWorkbookNames(f)
+	var workbookSheets []xlsxWorkbookSheet
+	if f := lookupFile("xl/workbook.xml"); f != nil {
+		workbookSheets, _ = parseXLSXWorkbookSheets(f)
+	}
+	var workbookRels map[string]xlsxRelTarget
+	if f := lookupFile("xl/_rels/workbook.xml.rels"); f != nil {
+		workbookRels, _ = parseXLSXWorkbookRels(f)
 	}
 
 	type sheetFile struct {
 		num  int
 		file *zip.File
 	}
-	var sheets []sheetFile
+	var fallbackSheets []sheetFile
 	for _, f := range zr.File {
 		if m := reXLSXSheetName.FindStringSubmatch(f.Name); m != nil {
 			if n, err := strconv.Atoi(m[1]); err == nil {
-				sheets = append(sheets, sheetFile{num: n, file: f})
+				fallbackSheets = append(fallbackSheets, sheetFile{num: n, file: f})
 			}
 		}
 	}
-	sort.Slice(sheets, func(i, j int) bool { return sheets[i].num < sheets[j].num })
+	sort.Slice(fallbackSheets, func(i, j int) bool { return fallbackSheets[i].num < fallbackSheets[j].num })
+
+	type resolvedSheet struct {
+		name string
+		file *zip.File
+	}
+	var sheets []resolvedSheet
+	if len(workbookSheets) > 0 {
+		// Resolve workbook tabs via xl/_rels/workbook.xml.rels in tab order first.
+		used := make(map[*zip.File]bool, len(workbookSheets))
+		resolvedByIdx := make([]*zip.File, len(workbookSheets))
+		skipByIdx := make([]bool, len(workbookSheets))
+		for idx, ws := range workbookSheets {
+			if ws.RelID == "" || len(workbookRels) == 0 {
+				continue
+			}
+			rel, ok := workbookRels[ws.RelID]
+			if !ok {
+				continue
+			}
+			// Skip explicit non-worksheet tabs (e.g. chartsheets) when relationship Type is declared.
+			if rel.Type != "" && !strings.HasSuffix(strings.ToLower(rel.Type), "/worksheet") {
+				skipByIdx[idx] = true
+				continue
+			}
+			if zf := lookupFile(rel.Target); zf != nil {
+				resolvedByIdx[idx] = zf
+				used[zf] = true
+			}
+		}
+		// Fall back to unused sorted xl/worksheets/sheet*.xml only for tabs without a matching rel.
+		nextFallback := 0
+		for idx, ws := range workbookSheets {
+			if skipByIdx[idx] {
+				continue
+			}
+			zf := resolvedByIdx[idx]
+			if zf == nil {
+				for nextFallback < len(fallbackSheets) && used[fallbackSheets[nextFallback].file] {
+					nextFallback++
+				}
+				if nextFallback < len(fallbackSheets) {
+					zf = fallbackSheets[nextFallback].file
+					used[zf] = true
+					nextFallback++
+				}
+			}
+			if zf != nil {
+				sheets = append(sheets, resolvedSheet{
+					name: strings.TrimSpace(ws.Name),
+					file: zf,
+				})
+			}
+		}
+	}
+	if len(sheets) == 0 {
+		for _, sf := range fallbackSheets {
+			sheets = append(sheets, resolvedSheet{file: sf.file})
+		}
+	}
 	if len(sheets) == 0 {
 		return "", 0, errors.New("xlsx contains no worksheets")
 	}
@@ -1656,9 +1788,9 @@ func convertXLSXToMarkdown(data []byte) (string, int, error) {
 	var out strings.Builder
 	for idx, sf := range sheets {
 		pageNum := idx + 1
-		name := fmt.Sprintf("Sheet %d", pageNum)
-		if idx < len(sheetNames) && strings.TrimSpace(sheetNames[idx]) != "" {
-			name = strings.TrimSpace(sheetNames[idx])
+		name := sf.name
+		if name == "" {
+			name = fmt.Sprintf("Sheet %d", pageNum)
 		}
 		rows, err := parseXLSXSheetRows(sf.file, sharedStrings)
 		if err != nil {
@@ -1729,7 +1861,17 @@ func parseXLSXSharedStrings(f *zip.File) ([]string, error) {
 	return out, nil
 }
 
-func parseXLSXWorkbookNames(f *zip.File) ([]string, error) {
+type xlsxWorkbookSheet struct {
+	Name  string
+	RelID string
+}
+
+type xlsxRelTarget struct {
+	Target string
+	Type   string
+}
+
+func parseXLSXWorkbookSheets(f *zip.File) ([]xlsxWorkbookSheet, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
@@ -1737,7 +1879,7 @@ func parseXLSXWorkbookNames(f *zip.File) ([]string, error) {
 	defer rc.Close()
 
 	dec := xml.NewDecoder(rc)
-	var names []string
+	var sheets []xlsxWorkbookSheet
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -1747,14 +1889,76 @@ func parseXLSXWorkbookNames(f *zip.File) ([]string, error) {
 			return nil, err
 		}
 		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "sheet" {
+			var sh xlsxWorkbookSheet
 			for _, a := range se.Attr {
-				if a.Name.Local == "name" {
-					names = append(names, a.Value)
+				switch a.Name.Local {
+				case "name":
+					sh.Name = a.Value
+				case "id":
+					sh.RelID = strings.TrimSpace(a.Value)
+				}
+			}
+			sheets = append(sheets, sh)
+		}
+	}
+	return sheets, nil
+}
+
+func parseXLSXWorkbookRels(f *zip.File) (map[string]xlsxRelTarget, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+
+	dec := xml.NewDecoder(rc)
+	rels := make(map[string]xlsxRelTarget)
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "Relationship" {
+			var id, target, relType string
+			for _, a := range se.Attr {
+				switch a.Name.Local {
+				case "Id":
+					id = strings.TrimSpace(a.Value)
+				case "Target":
+					target = a.Value
+				case "Type":
+					relType = strings.TrimSpace(a.Value)
+				}
+			}
+			if id != "" {
+				if norm := normalizeXLSXRelTarget(target); norm != "" {
+					rels[id] = xlsxRelTarget{Target: norm, Type: relType}
 				}
 			}
 		}
 	}
-	return names, nil
+	return rels, nil
+}
+
+func normalizeXLSXRelTarget(target string) string {
+	t := strings.TrimSpace(strings.ReplaceAll(target, "\\", "/"))
+	if t == "" {
+		return ""
+	}
+	var cleaned string
+	if strings.HasPrefix(t, "/") {
+		cleaned = path.Clean(strings.TrimPrefix(t, "/"))
+	} else {
+		cleaned = path.Clean(path.Join("xl", t))
+	}
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return ""
+	}
+	return cleaned
 }
 
 func parseXLSXSheetRows(f *zip.File, shared []string) ([][]string, error) {

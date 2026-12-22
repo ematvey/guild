@@ -22,9 +22,10 @@ export interface PdfViewerProps {
   highlights?: ChunkBBox[];
   filename?: string;
   className?: string;
+  onPageChange?: (page: number) => void;
 }
 
-export function PdfViewer({ data, initialPage, highlights, filename, className = "" }: PdfViewerProps) {
+export function PdfViewer({ data, initialPage, highlights, filename, className = "", onPageChange }: PdfViewerProps) {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(() => (initialPage && initialPage >= 1 ? initialPage : 1));
@@ -43,6 +44,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const firstHighlightRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledHighlightKeyRef = useRef<string>("");
   const renderTaskRef = useRef<RenderTask | null>(null);
+  const prevInitialPageRef = useRef<number | null | undefined>(initialPage);
 
   const pageHighlights = useMemo(() => (highlights ?? []).filter((h) => h.page === page), [highlights, page]);
   const highlightedPages = useMemo(() => {
@@ -113,11 +115,19 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
 
   // Jump smoothly when the caller updates initialPage or selects a new citation highlight.
   useEffect(() => {
-    if (!initialPage || initialPage < 1 || numPages === 0) return;
-    const clamped = Math.min(initialPage, numPages);
-    lastScrolledHighlightKeyRef.current = "";
-    setPage(clamped);
-    setPageInput(String(clamped));
+    const prevInitialPage = prevInitialPageRef.current;
+    prevInitialPageRef.current = initialPage;
+    if (numPages === 0) return;
+    if (initialPage && initialPage >= 1) {
+      const clamped = Math.min(initialPage, numPages);
+      lastScrolledHighlightKeyRef.current = "";
+      setPage(clamped);
+      setPageInput(String(clamped));
+    } else if (prevInitialPage && prevInitialPage >= 1) {
+      lastScrolledHighlightKeyRef.current = "";
+      setPage(1);
+      setPageInput("1");
+    }
   }, [initialPage, highlights, numPages]);
 
   // Render the active page onto the HiDPI canvas.
@@ -215,6 +225,9 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     setPageInput(String(clamped));
     if (viewportRef.current) {
       viewportRef.current.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    if (clamped !== page) {
+      onPageChange?.(clamped);
     }
   };
 

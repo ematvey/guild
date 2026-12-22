@@ -143,6 +143,28 @@ export function shouldPreserveLocalDraftBuffer(state: DocumentDraftProtectionSta
   );
 }
 
+/**
+ * Returns true when a clean local editor/viewer baseline may advance to an
+ * incoming `document_updated` revision. Returns false when a newer Markdown
+ * revision omitted its inline body (for example >512 KiB), so the caller keeps
+ * the prior concurrency baseline and flags a conflict instead of overwriting
+ * the newer large revision with stale local content.
+ */
+export function shouldAdvanceCleanBaselineOnSpaceEvent(
+  incomingDoc: Pick<SpaceDocument, "is_markdown" | "current_version_num">,
+  incomingMarkdown: string | undefined,
+  currentBaseVersionNum: number | null,
+): boolean {
+  if (
+    incomingDoc.is_markdown &&
+    incomingMarkdown === undefined &&
+    incomingDoc.current_version_num > (currentBaseVersionNum ?? 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** Applies a `document_updated` or `space_updated` `space_event` onto an open `DocumentDetail` without an HTTP refetch. */
 export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: SpaceEventPayload): DocumentDetail {
   const spacePatch = event.space
@@ -157,6 +179,11 @@ export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: Space
     return spacePatch ? { ...prev, ...spacePatch } : prev;
   }
   if (event.kind !== "document_updated") {
+    return spacePatch ? { ...prev, ...spacePatch } : prev;
+  }
+
+  const matchesPrevDoc = event.document_id === prev.document.id || event.document?.id === prev.document.id;
+  if (!matchesPrevDoc) {
     return spacePatch ? { ...prev, ...spacePatch } : prev;
   }
 

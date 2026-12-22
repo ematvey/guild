@@ -19,6 +19,7 @@ import {
   resolveHydratedDraftBaseline,
   resolveSpaceEventNavigation,
   setCanCreateSpaces,
+  shouldAdvanceCleanBaselineOnSpaceEvent,
   shouldPreserveLocalDraftBuffer,
   subscribeSpaceEvents,
   upsertSpaceDocumentVersion,
@@ -625,5 +626,85 @@ describe("spaces-store", () => {
       space: makeSpace({ id: "space-1", name: "Engineering Handbook", can_edit: false, can_delete: false }),
     });
     expect(downgraded.can_edit).toBe(false);
+  });
+
+  it("merges only space metadata when a document_updated event targets a different document", () => {
+    const doc1 = makeDocument({
+      id: "doc-1",
+      title: "Architecture",
+      current_version_id: "ver-1",
+      current_version_num: 1,
+    });
+    const doc1v1 = makeVersion({ id: "ver-1", document_id: "doc-1", version_num: 1, note: "Initial doc1" });
+    const openDoc1 = makeDocumentDetail({
+      document: doc1,
+      versions: [doc1v1],
+      markdown_content: "# Architecture\n\nDoc 1 body.",
+      space_name: "Engineering Docs",
+      can_edit: true,
+      can_delete: true,
+    });
+
+    const doc2 = makeDocument({
+      id: "doc-2",
+      title: "Runbook",
+      filename: "runbook.md",
+      current_version_id: "doc2-ver-2",
+      current_version_num: 2,
+    });
+    const doc2v2 = makeVersion({
+      id: "doc2-ver-2",
+      document_id: "doc-2",
+      version_num: 2,
+      filename: "runbook.md",
+      note: "Updated doc2",
+    });
+
+    const merged = mergeSpaceEventDocumentDetail(openDoc1, {
+      space_id: "space-1",
+      kind: "document_updated",
+      document_id: "doc-2",
+      space: makeSpace({ id: "space-1", name: "Renamed Space", can_edit: false, can_delete: false }),
+      document: doc2,
+      version: doc2v2,
+      markdown: "doc2 body",
+    });
+
+    expect(merged.space_name).toBe("Renamed Space");
+    expect(merged.can_edit).toBe(false);
+    expect(merged.can_delete).toBe(false);
+    expect(merged.document).toBe(openDoc1.document);
+    expect(merged.versions).toBe(openDoc1.versions);
+    expect(merged.markdown_content).toBe("# Architecture\n\nDoc 1 body.");
+
+    // Without space metadata, another document's event returns prev untouched.
+    const unchanged = mergeSpaceEventDocumentDetail(openDoc1, {
+      space_id: "space-1",
+      kind: "document_updated",
+      document_id: "doc-2",
+      document: doc2,
+      version: doc2v2,
+      markdown: "doc2 body",
+    });
+    expect(unchanged).toBe(openDoc1);
+  });
+
+  it("refuses to advance clean baseline when a newer Markdown revision omits inline markdown (>512 KiB)", () => {
+    const newerMdDoc = makeDocument({ is_markdown: true, current_version_num: 2 });
+    const sameVersionMdDoc = makeDocument({ is_markdown: true, current_version_num: 1 });
+    const newerPdfDoc = makeDocument({ is_markdown: false, current_version_num: 2, file_ext: ".pdf" });
+
+    // Small inline Markdown includes the body -> safe to advance baseline.
+    expect(shouldAdvanceCleanBaselineOnSpaceEvent(newerMdDoc, "# Updated v2", 1)).toBe(true);
+
+    // Large >512 KiB Markdown omits event.markdown for a newer version -> do NOT advance baseline.
+    expect(shouldAdvanceCleanBaselineOnSpaceEvent(newerMdDoc, undefined, 1)).toBe(false);
+    expect(shouldAdvanceCleanBaselineOnSpaceEvent(newerMdDoc, undefined, null)).toBe(false);
+
+    // Same-version metadata/indexing updates without inline markdown -> safe to advance.
+    expect(shouldAdvanceCleanBaselineOnSpaceEvent(sameVersionMdDoc, undefined, 1)).toBe(true);
+
+    // Non-Markdown files never carry inline editable Markdown -> safe to advance.
+    expect(shouldAdvanceCleanBaselineOnSpaceEvent(newerPdfDoc, undefined, 1)).toBe(true);
   });
 });
