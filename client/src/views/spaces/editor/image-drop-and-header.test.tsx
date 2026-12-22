@@ -19,9 +19,12 @@ function makeFileList(files: File[]): FileList {
 }
 
 describe("editor image drop helpers", () => {
-  it("recognizes images by MIME type and filename extension", () => {
+  it("recognizes supported inline-asset images and leaves unsupported image types to document upload", () => {
     expect(isImageFile(new File(["x"], "diagram.png", { type: "image/png" }))).toBe(true);
     expect(isImageFile(new File(["x"], "photo.webp", { type: "" }))).toBe(true);
+    expect(isImageFile(new File(["x"], "icon.svg", { type: "image/svg+xml" }))).toBe(true);
+    expect(isImageFile(new File(["x"], "modern.avif", { type: "image/avif" }))).toBe(false);
+    expect(isImageFile(new File(["x"], "bitmap.bmp", { type: "image/bmp" }))).toBe(false);
     expect(isImageFile(new File(["x"], "report.pdf", { type: "application/pdf" }))).toBe(false);
   });
 

@@ -262,6 +262,13 @@ export function RichMarkdownEditor({
   const editorRef = useRef<Editor | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const onImageDropHandledRef = useRef(onImageDropHandled);
   onImageDropHandledRef.current = onImageDropHandled;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -345,17 +352,30 @@ export function RichMarkdownEditor({
     ) => {
       if (!editableRef.current || files.length === 0) return;
 
+      const targetSpaceId = spaceIdRef.current;
+      const targetDocId = docIdRef.current;
       setUploadError(null);
       setUploadingCount((c) => c + files.length);
 
       try {
         const uploadedItems: Array<{ assetUrl: string; alt: string }> = [];
         for (const file of files) {
-          const uploaded = await uploadSpaceImageAsset(spaceIdRef.current, file, docIdRef.current);
+          const uploaded = await uploadSpaceImageAsset(targetSpaceId, file, targetDocId);
+          if (!isMountedRef.current || spaceIdRef.current !== targetSpaceId || docIdRef.current !== targetDocId) {
+            return;
+          }
           const alt = uploaded.filename.replace(/\.[^.]+$/, "");
           uploadedItems.push({ assetUrl: uploaded.assetUrl, alt });
         }
-        if (uploadedItems.length === 0) return;
+        if (
+          uploadedItems.length === 0 ||
+          !isMountedRef.current ||
+          !editableRef.current ||
+          spaceIdRef.current !== targetSpaceId ||
+          docIdRef.current !== targetDocId
+        ) {
+          return;
+        }
 
         if (rawSourceModeRef.current) {
           const snippet = uploadedItems.map((u) => `![${u.alt}](${u.assetUrl})`).join("\n\n");
@@ -400,10 +420,13 @@ export function RichMarkdownEditor({
           currentEditor.chain().focus().insertContent(uploadedNodes).run();
         }
       } catch (err) {
+        if (!isMountedRef.current) return;
         const message = err instanceof Error ? err.message : "Failed to upload image";
         setUploadError(message);
       } finally {
-        setUploadingCount((c) => Math.max(0, c - files.length));
+        if (isMountedRef.current) {
+          setUploadingCount((c) => Math.max(0, c - files.length));
+        }
       }
     },
     [],

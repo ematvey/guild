@@ -107,12 +107,14 @@ export async function uploadSpaceImageAsset(
   return { id: data.id, url, assetUrl, filename };
 }
 
-const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
+const SUPPORTED_INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"]);
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 
-/** Returns true when a File is an image by MIME type or filename extension. */
+/** Returns true when a File is an inline-embeddable image supported by `/api/v1/spaces/{id}/assets`. */
 export function isImageFile(file: File | null | undefined): file is File {
   if (!file) return false;
-  if (file.type.startsWith("image/")) return true;
+  const mime = file.type.toLowerCase().trim();
+  if (mime) return SUPPORTED_INLINE_IMAGE_MIMES.has(mime);
   return IMAGE_FILE_EXT_RE.test(file.name);
 }
 
@@ -154,7 +156,7 @@ export function isImageOnlyDrag(dt: DataTransfer | null | undefined): boolean {
       const item = dt.items[i];
       if (item.kind !== "file") continue;
       fileItemCount += 1;
-      if (!item.type.startsWith("image/")) return false;
+      if (!SUPPORTED_INLINE_IMAGE_MIMES.has(item.type.toLowerCase().trim())) return false;
     }
     return fileItemCount > 0;
   }
