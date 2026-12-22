@@ -1053,3 +1053,147 @@ func TestSoftDeletePreservesBacklinksAcrossRepublish(t *testing.T) {
 		t.Fatalf("expected preserved backlink after target restore, got links=%+v err=%v", restoredLinks, err)
 	}
 }
+
+func TestSpaces_TitleSearchExcludesTrashedDocumentsAndSpaces(t *testing.T) {
+	ctx, orgID, alice, _, _, store, _, svc, ts, setUser, _ := setupSpacesTrashServer(t)
+	setUser(alice)
+
+	createSpace := func(name string) spaces.SpaceSummary {
+		resp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces", map[string]any{
+			"name":       name,
+			"visibility": "org",
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create space %q status=%d body=%s", name, resp.StatusCode, readBody(t, resp))
+		}
+		defer resp.Body.Close()
+		var sp spaces.SpaceSummary
+		if err := json.NewDecoder(resp.Body).Decode(&sp); err != nil {
+			t.Fatalf("decode space: %v", err)
+		}
+		return sp
+	}
+	createDoc := func(spaceID, title, content string) spaces.SpaceDocument {
+		resp := doJSON(t, ts.Client(), http.MethodPost, ts.URL+"/api/v1/spaces/"+spaceID+"/documents/markdown", map[string]any{
+			"title":   title,
+			"content": content,
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create doc %q status=%d body=%s", title, resp.StatusCode, readBody(t, resp))
+		}
+		defer resp.Body.Close()
+		var doc spaces.SpaceDocument
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+			t.Fatalf("decode doc: %v", err)
+		}
+		return doc
+	}
+
+	sp1 := createSpace("Active Space")
+	doc1 := createDoc(sp1.ID, "Unique Trashed Document Title", "# Unique Trashed Document Title\n\nchunk token trash_doc_771.")
+	sp2 := createSpace("Trashed Space")
+	doc2 := createDoc(sp2.ID, "Unique Trashed Space Title", "# Unique Trashed Space Title\n\nchunk token trash_space_882.")
+
+	viewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+
+	// Both documents are visible to title and chunk search before Trash.
+	hasDoc := func(hits []spaces.SearchHit, id string) bool {
+		for _, h := range hits {
+			if h.DocumentID == id {
+				return true
+			}
+		}
+		return false
+	}
+	preTitle1, err := store.SearchDocumentTitles(ctx, orgID, alice.ID, false, "Unique Trashed Document Title", nil, 10)
+	if err != nil {
+		t.Fatalf("SearchDocumentTitles active doc: %v", err)
+	}
+	if !hasDoc(preTitle1, doc1.ID) {
+		t.Fatalf("expected active doc %s in title search, got %+v", doc1.ID, preTitle1)
+	}
+	preTitle2, err := store.SearchDocumentTitles(ctx, orgID, alice.ID, false, "Unique Trashed Space Title", nil, 10)
+	if err != nil {
+		t.Fatalf("SearchDocumentTitles active space doc: %v", err)
+	}
+	if !hasDoc(preTitle2, doc2.ID) {
+		t.Fatalf("expected doc %s in active space title search, got %+v", doc2.ID, preTitle2)
+	}
+	preFast1, err := svc.SearchFast(ctx, viewer, "trash_doc_771", nil, 10)
+	if err != nil {
+		t.Fatalf("SearchFast active chunk: %v", err)
+	}
+	if !hasDoc(preFast1, doc1.ID) {
+		t.Fatalf("expected active doc %s in SearchFast chunk results, got %+v", doc1.ID, preFast1)
+	}
+	preFast2, err := svc.SearchFast(ctx, viewer, "trash_space_882", nil, 10)
+	if err != nil {
+		t.Fatalf("SearchFast active space chunk: %v", err)
+	}
+	if !hasDoc(preFast2, doc2.ID) {
+		t.Fatalf("expected doc %s in SearchFast chunk results, got %+v", doc2.ID, preFast2)
+	}
+
+	delDoc := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/spaces/"+sp1.ID+"/documents/"+doc1.ID, nil)
+	if delDoc.StatusCode != http.StatusOK {
+		t.Fatalf("soft delete doc status=%d body=%s", delDoc.StatusCode, readBody(t, delDoc))
+	}
+	_ = delDoc.Body.Close()
+	delSpace := doJSON(t, ts.Client(), http.MethodDelete, ts.URL+"/api/v1/spaces/"+sp2.ID, nil)
+	if delSpace.StatusCode != http.StatusOK {
+		t.Fatalf("soft delete space status=%d body=%s", delSpace.StatusCode, readBody(t, delSpace))
+	}
+	_ = delSpace.Body.Close()
+
+	// Title search excludes a trashed document and a document in a trashed Space.
+	for _, tc := range []struct {
+		query string
+		id    string
+	}{
+		{"Unique Trashed Document Title", doc1.ID},
+		{"Unique Trashed Space Title", doc2.ID},
+	} {
+		hits, err := store.SearchDocumentTitles(ctx, orgID, alice.ID, false, tc.query, nil, 10)
+		if err != nil {
+			t.Fatalf("SearchDocumentTitles(%q): %v", tc.query, err)
+		}
+		if hasDoc(hits, tc.id) {
+			t.Fatalf("trashed doc %s appeared in title search %q: %+v", tc.id, tc.query, hits)
+		}
+		fast, err := svc.SearchFast(ctx, viewer, tc.query, nil, 10)
+		if err != nil {
+			t.Fatalf("SearchFast(%q): %v", tc.query, err)
+		}
+		if hasDoc(fast, tc.id) {
+			t.Fatalf("trashed doc %s appeared in SearchFast title query %q: %+v", tc.id, tc.query, fast)
+		}
+	}
+
+	// Chunk search stays consistent: both tokens disappear after Trash.
+	for _, tc := range []struct {
+		query string
+		id    string
+	}{
+		{"trash_doc_771", doc1.ID},
+		{"trash_space_882", doc2.ID},
+	} {
+		res, err := store.Search(ctx, orgID, alice.ID, false, spaces.SearchRequest{
+			Query: tc.query,
+			Limit: 10,
+			Mode:  "fts",
+		}, nil, "")
+		if err != nil {
+			t.Fatalf("store.Search(%q): %v", tc.query, err)
+		}
+		if hasDoc(res.Hits, tc.id) {
+			t.Fatalf("trashed doc %s appeared in chunk search %q: %+v", tc.id, tc.query, res.Hits)
+		}
+		fast, err := svc.SearchFast(ctx, viewer, tc.query, nil, 10)
+		if err != nil {
+			t.Fatalf("SearchFast(%q): %v", tc.query, err)
+		}
+		if hasDoc(fast, tc.id) {
+			t.Fatalf("trashed doc %s appeared in SearchFast chunk query %q: %+v", tc.id, tc.query, fast)
+		}
+	}
+}

@@ -46,6 +46,8 @@ A client sends `sync` (carrying `chat_id`, `run_id`, `activity_chat_id`, or `act
 
 On connect the server sends `hello`, then the Member's workspace (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`, `routine_list`, `workspace_identity`, `member_profile`, `member_connections` required-account badge state), followed by `agent_list`, `profiles`, `skill_catalog`, `app_list` (with per-viewer readiness), and `space_list` (on `work` and `control` surfaces). Admin sockets also receive `admin_profiles`, `admin_integrations`, `admin_llm_config`, and `admin_identity`.
 
+The server tracks each catalog provider that has hydrated successfully on a socket. A provider that fails or exceeds its five-second deadline is retried automatically with bounded backoff while the socket is open, and on later syncs after the retry budget is spent. A provider that already succeeded is not resent.
+
 - **`workspace_identity`** carries the workspace name, logo URL, `server_version`, active `remote_images` policy (default `auto`), and `telemetry: true`. Telemetry is always enabled; browser telemetry proxies through `POST /faro/collect` and server Run traces export over OTLP whenever configured.
 - To show a Thread, the client sends `sync`. Inside `sync_begin` … `sync_done` the server:
   1. Checks read access.

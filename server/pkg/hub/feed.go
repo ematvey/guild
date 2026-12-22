@@ -176,9 +176,18 @@ func (f *FeedForwarder) liveBuffers(ctx context.Context, chatID string) threads.
 // or MCP probe cannot stall the connection indefinitely.
 const catalogProviderTimeout = 5 * time.Second
 
+// catalogProviderRetryDelays defines the bounded automatic retry schedule for
+// catalog providers that fail or time out during WebSocket hydration.
+var catalogProviderRetryDelays = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
 // PushWorkspaceSnapshot pushes workspace identity and all member-scoped catalogs
 // to member's socket. Called asynchronously on the first WebSocket sync so slow
-// catalog providers never block thread_state delivery.
+// catalog providers never block thread_state delivery. Failed providers are
+// retried with bounded backoff while the socket context is active.
 func (f *FeedForwarder) PushWorkspaceSnapshot(ctx context.Context, member *LiveMember, user *auth.User) {
 	if member == nil || member.Sink == nil {
 		return
@@ -186,7 +195,22 @@ func (f *FeedForwarder) PushWorkspaceSnapshot(ctx context.Context, member *LiveM
 	if user != nil {
 		member.SetUser(user)
 	}
-	f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	for attempt := 0; ; attempt++ {
+		f.pushWorkspaceAndCatalogsToMember(ctx, member, true)
+		if ctx.Err() != nil || !member.hasPendingHydration() {
+			return
+		}
+		if attempt >= len(catalogProviderRetryDelays) {
+			return
+		}
+		timer := time.NewTimer(catalogProviderRetryDelays[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 // SyncMember pushes the initial workspace snapshot (when not already pushed),
@@ -195,17 +219,24 @@ func (f *FeedForwarder) PushWorkspaceSnapshot(ctx context.Context, member *LiveM
 // on member.Sink before capturing the snapshot so concurrent commits and live
 // frames cannot fall into the gap between capture and SetView.
 func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user *auth.User, req SyncRequest) error {
+	return f.syncMember(ctx, member, user, req, true)
+}
+
+// syncMember implements SyncMember. hydrateWorkspace is false when the caller
+// already scheduled workspace hydration asynchronously (the WebSocket sync loop).
+func (f *FeedForwarder) syncMember(ctx context.Context, member *LiveMember, user *auth.User, req SyncRequest, hydrateWorkspace bool) error {
 	if user == nil {
 		user = member.CurrentUser()
 	} else {
 		member.SetUser(user)
 	}
 
-	// Push workspace identity and member-scoped catalogs once per connection.
-	// Subsequent chat switches and non-chat navigation on an already-synced
-	// socket already receive live NATS pushes for catalog changes.
-	if !member.workspaceSynced.Swap(true) {
-		f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	// Hydrate workspace identity and member-scoped catalogs. Retry only
+	// providers that failed or timed out on an earlier pass; successful
+	// providers are not resent. Subsequent navigation receives live NATS pushes.
+	if hydrateWorkspace && member.beginWorkspaceHydration() {
+		defer member.endWorkspaceHydration()
+		f.pushWorkspaceAndCatalogsToMember(ctx, member, true)
 	}
 
 	// Update Activity subscriptions and emit initial snapshots.
@@ -1302,13 +1333,16 @@ func (f *FeedForwarder) pushWorkspaceParts(ctx context.Context, orgID, userID st
 	}
 }
 
-func (f *FeedForwarder) pushWorkspaceIdentityToSink(ctx context.Context, orgID string, sink *SocketSink) {
+func (f *FeedForwarder) pushWorkspaceIdentityToSink(ctx context.Context, orgID string, sink *SocketSink) error {
 	if f.providers.OrgIdentity == nil {
-		return
+		return nil
 	}
 	id, err := f.providers.OrgIdentity(ctx, orgID)
-	if err != nil || id == nil {
-		return
+	if err != nil {
+		return err
+	}
+	if id == nil {
+		return nil
 	}
 	telemetryOn := true
 	ri := id.RemoteImages
@@ -1324,6 +1358,7 @@ func (f *FeedForwarder) pushWorkspaceIdentityToSink(ctx context.Context, orgID s
 		frame.ServerVersion = &v
 	}
 	sink.Send(frame)
+	return nil
 }
 
 func (f *FeedForwarder) pushMachineStatus(userID, machineID string, online bool) {
@@ -1354,7 +1389,7 @@ func sinkAllows(sink *SocketSink, frameType string) bool {
 	return allowed == nil || allowed[frameType]
 }
 
-func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, member *LiveMember) {
+func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, member *LiveMember, skipHydrated bool) {
 	if member == nil || member.Sink == nil {
 		return
 	}
@@ -1364,12 +1399,17 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 
 	var wg sync.WaitGroup
 	run := func(name string, fn func(pctx context.Context) error) {
+		if skipHydrated && member.providerHydrated(name) {
+			return
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
 			defer cancel()
-			if err := fn(pctx); err != nil && ctx.Err() == nil {
+			err := fn(pctx)
+			member.markProviderHydrated(name, err == nil)
+			if err != nil && ctx.Err() == nil {
 				f.logger.Warn("ws catalog snapshot provider failed",
 					"provider", name,
 					"conn_id", member.ConnID,
@@ -1382,8 +1422,7 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 
 	if sinkAllows(sink, "workspace_identity") {
 		run("workspace_identity", func(pctx context.Context) error {
-			f.pushWorkspaceIdentityToSink(pctx, orgID, sink)
-			return nil
+			return f.pushWorkspaceIdentityToSink(pctx, orgID, sink)
 		})
 	}
 	if f.store != nil {
@@ -1779,7 +1818,7 @@ func (f *FeedForwarder) handleReconnect() {
 
 		// Republish workspace identity, member profile, sidebar lists, and domain catalogs,
 		// respecting per-member scoping and Work vs Control surface allowlists.
-		f.pushWorkspaceAndCatalogsToMember(ctx, m)
+		f.pushWorkspaceAndCatalogsToMember(ctx, m, false)
 
 		// Refresh active Activity subscriptions with per-member authorization.
 		if q := m.Sink.ActivityListQuery(); q != nil && sinkAllows(m.Sink, "activity_list") {

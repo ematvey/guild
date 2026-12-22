@@ -3374,6 +3374,8 @@ func (s *Store) SearchDocumentTitles(
 		 FROM space_documents d
 		 JOIN spaces s ON s.id = d.space_id
 		 WHERE s.org_id = $1::uuid
+		   AND s.deleted_at IS NULL
+		   AND d.deleted_at IS NULL
 		   AND `+canViewSQL+`
 		   AND (s.kind = 'standalone' OR (cardinality($7::uuid[]) > 0 AND s.id = ANY($7::uuid[])))
 		   AND (d.title ILIKE $5 ESCAPE '\' OR d.filename ILIKE $5 ESCAPE '\')
