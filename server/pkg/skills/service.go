@@ -406,6 +406,9 @@ func (s *Service) PublishRegistryBundle(
 		if skillMD == nil {
 			return errBadRequest("skill bundles must contain SKILL.md at the root")
 		}
+		if err := ValidateSkillFrontmatter(skillMD); err != nil {
+			return errBadRequest(err.Error())
+		}
 		files := make([]FileMeta, 0, len(parsed.Entries))
 		for _, e := range parsed.Entries {
 			if !e.IsFile {

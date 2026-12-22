@@ -137,7 +137,7 @@ A Skill's slug, description, and body are English. Members read the catalog acro
 
 ### Publishing
 
-Publishing uploads a `tar.gz` bundle with a manifest, validates against path traversal and size limits, stores it in S3 under its sha256, and records the version with its `SKILL.md` text and file list in PostgreSQL. HTTP routes (`POST/PUT /api/v1/skills`, `POST /api/v1/registry/skill`), the Skills editor, and the `push_skill` Actor tool all publish through this single path. Publishing is refused when the item is tombstoned, when it is maintainer-gated and the publisher is neither owner, owning-team member, nor admin, or when the version is older than the latest.
+Publishing uploads a `tar.gz` bundle with a manifest, validates against path traversal and size limits, validates optional `SKILL.md` frontmatter as a YAML mapping whose `name` and `description` values are strings when present, stores it in S3 under its sha256, and records the version with its `SKILL.md` text and file list in PostgreSQL. HTTP routes (`POST/PUT /api/v1/skills`, `POST /api/v1/registry/skill`), the Skills editor, and the `push_skill` Actor tool all publish through this single path. Publishing is refused when the item is tombstoned, when it is maintainer-gated and the publisher is neither owner, owning-team member, nor admin, or when the version is older than the latest.
 
 ### Discovery, Reading, and PostgreSQL `read_stats`
 

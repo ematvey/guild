@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	yaml "go.yaml.in/yaml/v3"
 )
 
 const (
@@ -120,6 +122,53 @@ func NextVersion(versions []VersionRow) string {
 		}
 	}
 	return fmt.Sprintf("v%d", maxNum+1)
+}
+
+// ValidateSkillFrontmatter checks that optional YAML frontmatter in SKILL.md
+// is a valid mapping. Skills without frontmatter stay valid. When name or
+// description is present, its value must be a string scalar.
+func ValidateSkillFrontmatter(skillMD []byte) error {
+	body := strings.ReplaceAll(string(skillMD), "\r\n", "\n")
+	lines := strings.Split(body, "\n")
+	if len(lines) == 0 || lines[0] != "---" {
+		return nil
+	}
+	end := -1
+	for i := 1; i < len(lines); i++ {
+		if lines[i] == "---" {
+			end = i
+			break
+		}
+	}
+	if end == -1 {
+		return errors.New("SKILL.md frontmatter is not closed")
+	}
+	front := strings.Join(lines[1:end], "\n")
+	if strings.TrimSpace(front) == "" {
+		return errors.New("SKILL.md frontmatter is empty")
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(front), &root); err != nil {
+		return fmt.Errorf("SKILL.md frontmatter is not valid YAML: %v", err)
+	}
+	if root.Kind == 0 || len(root.Content) == 0 {
+		return errors.New("SKILL.md frontmatter is empty")
+	}
+	mapping := root.Content[0]
+	if mapping.Kind != yaml.MappingNode {
+		return errors.New("SKILL.md frontmatter must be a YAML mapping")
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		key := mapping.Content[i].Value
+		if key != "name" && key != "description" {
+			continue
+		}
+		value := mapping.Content[i+1]
+		if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
+			return fmt.Errorf("SKILL.md frontmatter %s must be a string", key)
+		}
+	}
+	return nil
 }
 
 // ExtractFrontmatterDescription extracts the description field from YAML frontmatter in SKILL.md,

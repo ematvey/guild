@@ -488,7 +488,9 @@ Go server injects per-Turn Skill and Project guidance via
 `https://guild.dev/extensions/turn-instructions/v1` (`{{GUILD_INSTRUCTIONS}}`).
 
 **SRS-39 — Bundle format and scopes.**
-A Skill is a `SKILL.md` directory; Guild metadata lives in the
+A Skill is a `SKILL.md` directory; optional YAML frontmatter in `SKILL.md`
+must parse as a mapping, with string `name` and `description` values when
+present; publishing rejects invalid frontmatter. Guild metadata lives in the
 `agents/guild.yaml` provenance sidecar (`source`, `slug`, `version`, `org`,
 `publisher`, `published_by_me`, `review_status`, `installed_at`,
 `bundle_hash`). Discovery scans config-dir, user `~/.agents`, repo
