@@ -9,9 +9,12 @@ import Image from "@tiptap/extension-image";
 import { type NodeViewProps, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
 import { Captions, Download, ImageOff, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useWorkspaceIdentity } from "../../../lib/workspace-store";
+import { ContentImage } from "../../genui/image";
 import { fetchSpaceAssetBlobUrl, parseGuildAssetUrl } from "./space-asset-url";
 
-const DIRECT_IMAGE_SCHEME_RE = /^(?:https?:\/\/|data:image\/|blob:)/i;
+const REMOTE_IMAGE_SCHEME_RE = /^https?:\/\//i;
+const DIRECT_LOCAL_IMAGE_SCHEME_RE = /^(?:data:image\/[a-z0-9.+-]+[;,]|blob:)/i;
 
 export interface AuthedSpaceImageProps {
   src: string;
@@ -23,8 +26,11 @@ export interface AuthedSpaceImageProps {
 /** Renders a space image asset (`guild-asset://` or `/api/v1/spaces/.../assets/...`)
  *  via authenticated fetch, or renders safe direct image URLs directly. */
 export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedSpaceImageProps) {
-  const parsed = parseGuildAssetUrl(src);
-  const isDirect = !parsed && DIRECT_IMAGE_SCHEME_RE.test(src.trim());
+  const trimmedSrc = src.trim();
+  const parsed = parseGuildAssetUrl(trimmedSrc);
+  const isRemote = !parsed && REMOTE_IMAGE_SCHEME_RE.test(trimmedSrc);
+  const isDirectLocal = !parsed && !isRemote && DIRECT_LOCAL_IMAGE_SCHEME_RE.test(trimmedSrc);
+  const remotePolicy = useWorkspaceIdentity()?.remote_images ?? "auto";
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(parsed !== null);
@@ -40,7 +46,13 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     if (!spaceId || !assetId) {
       setBlobUrl(null);
       setLoading(false);
-      onResolvedRef.current?.(isDirect ? src : null);
+      if (isDirectLocal) {
+        onResolvedRef.current?.(trimmedSrc);
+      } else if (isRemote && remotePolicy === "auto") {
+        onResolvedRef.current?.(trimmedSrc);
+      } else {
+        onResolvedRef.current?.(null);
+      }
       return;
     }
 
@@ -66,7 +78,17 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     return () => {
       cancelled = true;
     };
-  }, [spaceId, assetId, isDirect, src]);
+  }, [spaceId, assetId, isDirectLocal, isRemote, remotePolicy, trimmedSrc]);
+
+  if (isRemote) {
+    return (
+      <ContentImage
+        src={trimmedSrc}
+        alt={alt}
+        className={`my-2 block max-h-[32rem] max-w-full rounded-lg border border-border/80 object-contain ${className ?? ""}`}
+      />
+    );
+  }
 
   if (parsed && loading) {
     return (
@@ -80,7 +102,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     );
   }
 
-  const resolvedSrc = parsed ? blobUrl : isDirect ? src : null;
+  const resolvedSrc = parsed ? blobUrl : isDirectLocal ? trimmedSrc : null;
 
   if (failed || !resolvedSrc) {
     return (
@@ -98,6 +120,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
       src={resolvedSrc}
       alt={alt ?? ""}
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`my-2 block max-h-[32rem] max-w-full rounded-lg border border-border/80 object-contain ${className ?? ""}`}
     />
