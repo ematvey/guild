@@ -200,9 +200,9 @@ describe("specifier paths", () => {
 
   it("anchors Linux breadcrumbs at home or the filesystem root", () => {
     expect(linuxPathBreadcrumbs("/home/me/", "/home/me").map((c) => c.label)).toEqual(["~"]);
-    expect(linuxPathBreadcrumbs("/home/me/diagnocat/", "/home/me").map((c) => [c.label, c.path])).toEqual([
+    expect(linuxPathBreadcrumbs("/home/me/project/", "/home/me").map((c) => [c.label, c.path])).toEqual([
       ["~", "/home/me/"],
-      ["diagnocat", "/home/me/diagnocat/"],
+      ["project", "/home/me/project/"],
     ]);
     expect(linuxPathBreadcrumbs("/etc/", "/home/me").map((c) => c.label)).toEqual(["/", "etc"]);
     expect(linuxPathBreadcrumbs("/home/meet/", "/home/me").map((c) => c.label)).toEqual(["/", "home", "meet"]);
