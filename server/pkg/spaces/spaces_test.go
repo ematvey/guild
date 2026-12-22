@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -3765,5 +3766,329 @@ func TestSpaces_SingleCandidateRerankMinRelevanceCutoff(t *testing.T) {
 	}
 	if completer.calls == 0 {
 		t.Fatalf("expected LLM completer to be invoked on single candidate fallback")
+	}
+}
+
+func TestConverter_HTMLSafeLinkSchemes(t *testing.T) {
+	conv := spaces.NewConverter("", nil)
+	ctx := context.Background()
+
+	htmlDoc := `<html><body>
+<p><a href="https://example.com/docs">HTTPS Link</a></p>
+<p><a href="http://example.org/info">HTTP Link</a></p>
+<p><a href="mailto:alice@example.com">Mail Link</a></p>
+<p><a href="tel:+15551234">Tel Link</a></p>
+<p><a href="/relative/path">Root Relative</a></p>
+<p><a href="#section-1">Fragment Link</a></p>
+<p><a href="docs/guide.html">Bare Relative</a></p>
+<p><a href="javascript:alert(1)">JS Link</a></p>
+<p><a href="  JaVa&#x09;ScRiPt:alert(2)">Obfuscated JS</a></p>
+<p><a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;">Data Link</a></p>
+<p><a href="vbscript:msgbox(1)">VBS Link</a></p>
+<p><a href="//evil.example.com/phish">Proto Relative</a></p>
+<p><a href="file:///etc/passwd">File Link</a></p>
+</body></html>`
+
+	res, err := conv.Convert(ctx, "org", "u", "links.html", "text/html", []byte(htmlDoc), "")
+	if err != nil {
+		t.Fatalf("html convert: %v", err)
+	}
+
+	allowed := []string{
+		"[HTTPS Link](https://example.com/docs)",
+		"[HTTP Link](http://example.org/info)",
+		"[Mail Link](mailto:alice@example.com)",
+		"[Tel Link](tel:+15551234)",
+		"[Root Relative](/relative/path)",
+		"[Fragment Link](#section-1)",
+		"[Bare Relative](docs/guide.html)",
+	}
+	for _, want := range allowed {
+		if !strings.Contains(res.Markdown, want) {
+			t.Fatalf("expected safe link %q in markdown:\n%s", want, res.Markdown)
+		}
+	}
+
+	blockedLabels := []string{"JS Link", "Obfuscated JS", "Data Link", "VBS Link", "Proto Relative", "File Link"}
+	for _, label := range blockedLabels {
+		if !strings.Contains(res.Markdown, label) {
+			t.Fatalf("expected plain text label %q preserved in markdown:\n%s", label, res.Markdown)
+		}
+		if strings.Contains(res.Markdown, "["+label+"](") {
+			t.Fatalf("expected unsafe link for %q to be stripped, got:\n%s", label, res.Markdown)
+		}
+	}
+	for _, forbidden := range []string{"javascript:", "data:text/html", "vbscript:", "file:///etc/passwd", "evil.example.com"} {
+		if strings.Contains(strings.ToLower(res.Markdown), forbidden) {
+			t.Fatalf("unexpected unsafe URL substring %q in markdown:\n%s", forbidden, res.Markdown)
+		}
+	}
+}
+
+func TestConverter_XLSXReorderedSheetRelationships(t *testing.T) {
+	conv := spaces.NewConverter("", nil)
+	ctx := context.Background()
+
+	xlsxBytes := makeZipBytes(t, map[string]string{
+		"xl/workbook.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Costs" sheetId="2" r:id="rId2"/>
+    <sheet name="Revenue" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>`,
+		"xl/sharedStrings.xml": `<sst><si><t>Category</t></si><si><t>CostsValue</t></si><si><t>RevenueValue</t></si></sst>`,
+		"xl/worksheets/sheet1.xml": `<worksheet><sheetData>
+  <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c></row>
+</sheetData></worksheet>`,
+		"xl/worksheets/sheet2.xml": `<worksheet><sheetData>
+  <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+</sheetData></worksheet>`,
+	})
+
+	res, err := conv.Convert(ctx, "org", "u", "reordered.xlsx", "", xlsxBytes, "")
+	if err != nil {
+		t.Fatalf("xlsx convert: %v", err)
+	}
+	if res.PageCount != 2 {
+		t.Fatalf("expected 2 sheets, got %d", res.PageCount)
+	}
+
+	costsIdx := strings.Index(res.Markdown, "## Costs")
+	revIdx := strings.Index(res.Markdown, "## Revenue")
+	if costsIdx < 0 || revIdx < 0 || costsIdx >= revIdx {
+		t.Fatalf("expected '## Costs' before '## Revenue' in tab order:\n%s", res.Markdown)
+	}
+	costsSection := res.Markdown[costsIdx:revIdx]
+	revSection := res.Markdown[revIdx:]
+	if !strings.Contains(costsSection, "CostsValue") || strings.Contains(costsSection, "RevenueValue") {
+		t.Fatalf("expected CostsValue under ## Costs:\n%s", costsSection)
+	}
+	if !strings.Contains(revSection, "RevenueValue") || strings.Contains(revSection, "CostsValue") {
+		t.Fatalf("expected RevenueValue under ## Revenue:\n%s", revSection)
+	}
+}
+
+func TestChunkMarkdown_PreservesHTMLCommentsInCode(t *testing.T) {
+	md := strings.Join([]string{
+		"# Billing Template",
+		"",
+		"<!-- strip top-level prose comment -->",
+		"Use `<!-- inline -->` as a marker in templates.",
+		"",
+		"<!--",
+		"strip multi-line prose comment",
+		"-->",
+		"",
+		"```html",
+		"<!-- Keep billing id -->",
+		"<div>hi</div>",
+		"```",
+	}, "\n")
+
+	chunks, _ := spaces.ChunkMarkdown(md, "Billing Template")
+	if len(chunks) == 0 {
+		t.Fatalf("expected at least 1 chunk")
+	}
+
+	var allContent, allParent strings.Builder
+	for _, c := range chunks {
+		allContent.WriteString(c.Content)
+		allContent.WriteByte('\n')
+		allParent.WriteString(c.ParentContent)
+		allParent.WriteByte('\n')
+	}
+
+	for label, text := range map[string]string{"content": allContent.String(), "parent_content": allParent.String()} {
+		for _, want := range []string{"<!-- Keep billing id -->", "<div>hi</div>", "`<!-- inline -->`"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("expected %s to preserve %q, got:\n%s", label, want, text)
+			}
+		}
+		for _, forbidden := range []string{"strip top-level prose comment", "strip multi-line prose comment"} {
+			if strings.Contains(text, forbidden) {
+				t.Fatalf("expected %s to strip prose comment %q, got:\n%s", label, forbidden, text)
+			}
+		}
+	}
+}
+
+func TestStore_ConcurrentOppositeFolderMovesNoCycle(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+
+	sp, err := store.Create(ctx, orgID, alice.ID, "Concurrent Folder Moves", "", spaces.VisibilityOrg, true)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	runRace := func(name string, moveAIntoB, moveBIntoA func(aID, bID string) error) {
+		t.Helper()
+		for round := 0; round < 5; round++ {
+			folderA, err := store.CreateFolder(ctx, orgID, sp.ID, nil, fmt.Sprintf("%s-A-%d", name, round), alice.ID)
+			if err != nil {
+				t.Fatalf("create folder A: %v", err)
+			}
+			folderB, err := store.CreateFolder(ctx, orgID, sp.ID, nil, fmt.Sprintf("%s-B-%d", name, round), alice.ID)
+			if err != nil {
+				t.Fatalf("create folder B: %v", err)
+			}
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[0] = moveAIntoB(folderA.ID, folderB.ID)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[1] = moveBIntoA(folderA.ID, folderB.ID)
+			}()
+			close(start)
+			wg.Wait()
+
+			succeeded := 0
+			for _, e := range errs {
+				if e == nil {
+					succeeded++
+				}
+			}
+			if succeeded > 1 {
+				t.Fatalf("%s round %d: expected at most 1 move to succeed, got both nil errors", name, round)
+			}
+
+			gotA, err := store.GetFolder(ctx, orgID, sp.ID, folderA.ID)
+			if err != nil {
+				t.Fatalf("GetFolder A: %v", err)
+			}
+			gotB, err := store.GetFolder(ctx, orgID, sp.ID, folderB.ID)
+			if err != nil {
+				t.Fatalf("GetFolder B: %v", err)
+			}
+			aUnderB := gotA.ParentID != nil && *gotA.ParentID == folderB.ID
+			bUnderA := gotB.ParentID != nil && *gotB.ParentID == folderA.ID
+			if aUnderB && bUnderA {
+				t.Fatalf("%s round %d: folder cycle formed between %s and %s", name, round, folderA.ID, folderB.ID)
+			}
+			if _, err := store.GetFolderPath(ctx, orgID, sp.ID, folderA.ID); err != nil {
+				t.Fatalf("GetFolderPath A: %v", err)
+			}
+			if _, err := store.GetFolderPath(ctx, orgID, sp.ID, folderB.ID); err != nil {
+				t.Fatalf("GetFolderPath B: %v", err)
+			}
+		}
+	}
+
+	runRace("UpdateFolder",
+		func(aID, bID string) error {
+			_, err := store.UpdateFolder(ctx, orgID, sp.ID, aID, nil, &bID, true)
+			return err
+		},
+		func(aID, bID string) error {
+			_, err := store.UpdateFolder(ctx, orgID, sp.ID, bID, nil, &aID, true)
+			return err
+		},
+	)
+
+	runRace("ReorderTreeItem",
+		func(aID, bID string) error {
+			return store.ReorderTreeItem(ctx, orgID, sp.ID, alice.ID, "folder", aID, &bID, []string{aID})
+		},
+		func(aID, bID string) error {
+			return store.ReorderTreeItem(ctx, orgID, sp.ID, alice.ID, "folder", bID, &aID, []string{bID})
+		},
+	)
+
+	runRace("Mixed",
+		func(aID, bID string) error {
+			_, err := store.UpdateFolder(ctx, orgID, sp.ID, aID, nil, &bID, true)
+			return err
+		},
+		func(aID, bID string) error {
+			return store.ReorderTreeItem(ctx, orgID, sp.ID, alice.ID, "folder", bID, &aID, []string{bID})
+		},
+	)
+}
+
+type failingDeleteS3Store struct {
+	*s3.MemoryStore
+	err error
+}
+
+func (f *failingDeleteS3Store) Delete(_ context.Context, _ string) error {
+	return f.err
+}
+
+type captureLogHandler struct {
+	mu      sync.Mutex
+	records []map[string]string
+	done    chan struct{}
+}
+
+func (h *captureLogHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+func (h *captureLogHandler) Handle(_ context.Context, r slog.Record) error {
+	rec := map[string]string{"msg": r.Message}
+	r.Attrs(func(a slog.Attr) bool {
+		rec[a.Key] = a.Value.String()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, rec)
+	h.mu.Unlock()
+	select {
+	case h.done <- struct{}{}:
+	default:
+	}
+	return nil
+}
+func (h *captureLogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
+func (h *captureLogHandler) WithGroup(_ string) slog.Handler      { return h }
+
+func TestService_PurgeObjectKeysSanitizesLogValues(t *testing.T) {
+	handler := &captureLogHandler{done: make(chan struct{}, 1)}
+	objStore := &failingDeleteS3Store{
+		MemoryStore: s3.NewMemoryStore(),
+		err:         errors.New("delete failed\r\ninjected=true"),
+	}
+	svc := spaces.NewService(nil, objStore, spaces.NewConverter("", nil)).
+		WithLogger(slog.New(handler))
+
+	svc.PurgeObjectKeys(context.Background(), []string{"spaces/org/space/doc/ver/bad\r\nname.txt"})
+
+	select {
+	case <-handler.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for purgeS3Keys warning log")
+	}
+
+	handler.mu.Lock()
+	defer handler.mu.Unlock()
+	if len(handler.records) == 0 {
+		t.Fatal("expected at least 1 logged record")
+	}
+	rec := handler.records[0]
+	for _, field := range []string{"key", "err"} {
+		val := rec[field]
+		if val == "" {
+			t.Fatalf("expected non-empty %q log field, got %+v", field, rec)
+		}
+		if strings.ContainsAny(val, "\r\n") {
+			t.Fatalf("expected %q log field to strip CR/LF, got %q", field, val)
+		}
 	}
 }

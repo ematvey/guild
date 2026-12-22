@@ -288,29 +288,38 @@ var htmlEntityReplacer = strings.NewReplacer(
 
 // stripHTMLForIndexing removes HTML comments and markup tags from prose outside
 // fenced code blocks and inline code spans so indexed chunks and search previews
-// never expose raw HTML tags while preserving code snippets like generics.
+// never expose raw HTML tags while preserving code snippets like generics and HTML comments.
 func stripHTMLForIndexing(s string) string {
 	if !strings.Contains(s, "<") && !strings.Contains(s, "&") {
 		return strings.TrimSpace(s)
 	}
 	lines := strings.Split(s, "\n")
 	var out []string
+	var proseLines []string
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
+
+	flushProse := func() {
+		if len(proseLines) == 0 {
+			return
+		}
+		out = append(out, cleanHTMLProseBlock(strings.Join(proseLines, "\n")))
+		proseLines = proseLines[:0]
+	}
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if !inFence {
 			if fc, fl := detectFenceOpen(trimmed); fl >= 3 {
+				flushProse()
 				inFence = true
 				fenceChar = fc
 				fenceLen = fl
 				out = append(out, line)
 				continue
 			}
-			cleaned := stripHTMLOutsideInlineCode(line)
-			out = append(out, cleaned)
+			proseLines = append(proseLines, line)
 		} else {
 			out = append(out, line)
 			if isChunkFenceClose(trimmed, fenceChar, fenceLen) {
@@ -320,9 +329,9 @@ func stripHTMLForIndexing(s string) string {
 			}
 		}
 	}
+	flushProse()
 
 	joined := strings.Join(out, "\n")
-	joined = reChunkHTMLComment.ReplaceAllString(joined, "")
 	for strings.Contains(joined, "\n\n\n") {
 		joined = strings.ReplaceAll(joined, "\n\n\n", "\n\n")
 	}
@@ -342,6 +351,11 @@ func detectFenceOpen(trimmed string) (byte, int) {
 		n++
 	}
 	if n >= 3 {
+		// CommonMark: backtick fence info strings cannot contain backticks (prevents misclassifying
+		// single-line inline code spans like ```code``` as an unclosed fenced block).
+		if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+			return 0, 0
+		}
 		return ch, n
 	}
 	return 0, 0
@@ -359,38 +373,72 @@ func isChunkFenceClose(trimmed string, ch byte, minLen int) bool {
 	return true
 }
 
-func stripHTMLOutsideInlineCode(line string) string {
-	if !strings.Contains(line, "<") && !strings.Contains(line, "&") {
-		return line
+func findClosingBackticks(s, delim string) int {
+	n := len(delim)
+	for i := 0; i < len(s); {
+		idx := strings.IndexByte(s[i:], '`')
+		if idx < 0 {
+			return -1
+		}
+		start := i + idx
+		end := start
+		for end < len(s) && s[end] == '`' {
+			end++
+		}
+		if end-start == n {
+			return start
+		}
+		i = end
 	}
-	if !strings.Contains(line, "`") {
-		return cleanHTMLFragment(line)
+	return -1
+}
+
+func cleanHTMLProseBlock(block string) string {
+	if !strings.Contains(block, "<") && !strings.Contains(block, "&") {
+		return block
 	}
 	var b strings.Builder
-	b.Grow(len(line))
+	b.Grow(len(block))
 	i := 0
-	for i < len(line) {
-		tick := strings.IndexByte(line[i:], '`')
-		if tick < 0 {
-			b.WriteString(cleanHTMLFragment(line[i:]))
+	for i < len(block) {
+		tickIdx := strings.IndexByte(block[i:], '`')
+		commentIdx := strings.Index(block[i:], "<!--")
+		if tickIdx < 0 && commentIdx < 0 {
+			b.WriteString(cleanHTMLFragment(block[i:]))
 			break
 		}
-		if tick > 0 {
-			b.WriteString(cleanHTMLFragment(line[i : i+tick]))
+		if commentIdx >= 0 && (tickIdx < 0 || commentIdx < tickIdx) {
+			if commentIdx > 0 {
+				b.WriteString(cleanHTMLFragment(block[i : i+commentIdx]))
+			}
+			commentStart := i + commentIdx
+			closeRel := strings.Index(block[commentStart+4:], "-->")
+			if closeRel < 0 {
+				b.WriteString(cleanHTMLFragment(block[commentStart : commentStart+4]))
+				i = commentStart + 4
+				continue
+			}
+			i = commentStart + 4 + closeRel + 3
+			continue
 		}
-		start := i + tick
+
+		if tickIdx > 0 {
+			b.WriteString(cleanHTMLFragment(block[i : i+tickIdx]))
+		}
+		start := i + tickIdx
 		endTick := start
-		for endTick < len(line) && line[endTick] == '`' {
+		for endTick < len(block) && block[endTick] == '`' {
 			endTick++
 		}
-		delim := line[start:endTick]
-		closeIdx := strings.Index(line[endTick:], delim)
-		if closeIdx < 0 {
-			b.WriteString(cleanHTMLFragment(line[start:]))
-			break
+		delim := block[start:endTick]
+		closeIdx := findClosingBackticks(block[endTick:], delim)
+		if closeIdx < 0 || strings.Contains(block[endTick:endTick+closeIdx], "\n\n") {
+			b.WriteString(delim)
+			i = endTick
+			continue
 		}
 		codeEnd := endTick + closeIdx + len(delim)
-		b.WriteString(line[start:codeEnd])
+		b.WriteString(block[start:codeEnd])
 		i = codeEnd
 	}
 	return b.String()
