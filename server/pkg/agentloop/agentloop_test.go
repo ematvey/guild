@@ -272,10 +272,21 @@ func TestCompactionAndColdHydration(t *testing.T) {
 		t.Fatalf("overflow split: %+v %+v", prefix, tail)
 	}
 	req := CompactionRequest{History: history, Mode: CompactOverflow, Occupancy: ContextOccupancy{ContextLimit: 1000},
-		Step: LLMStepRequest{Model: "route"}}
+		SystemPrompt: "stable system prompt",
+		Step:         LLMStepRequest{Model: "route", Tools: []ToolDef{{Name: "read"}}}}
 	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
-		if !strings.Contains(step.Messages[1].Text, "looking") {
+		if len(step.Messages) < 3 || step.Messages[0].Role != "system" || step.Messages[0].Text != "stable system prompt" {
+			t.Fatalf("compaction must replay the prior system prompt: %+v", step.Messages)
+		}
+		if !slices.ContainsFunc(step.Messages[:len(step.Messages)-1], func(m ModelMessage) bool { return strings.Contains(m.Text, "looking") }) {
 			t.Fatal(step.Messages)
+		}
+		last := step.Messages[len(step.Messages)-1]
+		if last.Role != "user" || !strings.Contains(last.Text, "compaction engine") {
+			t.Fatalf("compaction instruction must be the final user message: %+v", last)
+		}
+		if len(step.Tools) != 1 || step.Tools[0].Name != "read" {
+			t.Fatalf("compaction must replay the prior tools: %+v", step.Tools)
 		}
 		return LLMStepResult{Text: "updated summary", Model: "upstream", Usage: Usage{InputTokens: 32}}, nil
 	})
@@ -299,13 +310,23 @@ func TestCompactionAndColdHydration(t *testing.T) {
 	calls := 0
 	_, err = Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
 		calls++
-		if calls > 1 && !strings.Contains(step.Messages[1].Text, "running summary") {
-			t.Fatal("previous summary not carried")
+		if len(step.Messages) != len(req.History)+2 {
+			t.Fatalf("summarizer did not replay the exact prefix: %d messages", len(step.Messages))
+		}
+		for i, original := range req.History {
+			got := step.Messages[i+1]
+			if got.Role != original.Role || got.Text != original.Text {
+				t.Fatalf("prefix message %d changed: got %+v want %+v", i, got, original)
+			}
+		}
+		last := step.Messages[len(step.Messages)-1]
+		if last.Role != "user" || !strings.Contains(last.Text, "## Primary Request and Intent") {
+			t.Fatalf("final instruction missing: %+v", last)
 		}
 		return LLMStepResult{Text: "running summary"}, nil
 	})
-	if err != nil || calls != 2 {
-		t.Fatalf("rolling summary calls: %d, %v", calls, err)
+	if err != nil || calls != 1 {
+		t.Fatalf("single-pass summary calls: %d, %v", calls, err)
 	}
 	req.Mode = CompactProactive
 	req.Occupancy.Tokens = 100

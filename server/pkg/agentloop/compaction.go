@@ -14,10 +14,6 @@ const (
 	// cannot consume the model window or inflate the working state.
 	maxToolResultHistoryBytes = 64 * 1024
 
-	// maxCompactionEntryBytes bounds each individual message/tool result rendered
-	// into a compaction summarization transcript chunk.
-	maxCompactionEntryBytes = 8 * 1024
-
 	// maxKeepRecentTokens caps verbatim recent-tail preservation during compaction.
 	maxKeepRecentTokens = 20_000
 
@@ -216,25 +212,6 @@ func keepRecentTokenBudget(contextLimit int64) int64 {
 	return budget
 }
 
-// summarizationChunkTokenBudget returns the per-call input token budget for
-// chunked compaction summarization so compaction itself never overflows.
-func summarizationChunkTokenBudget(contextLimit int64) int64 {
-	if contextLimit <= 0 {
-		return 16000
-	}
-	chunk := contextLimit * 55 / 100
-	if contextLimit < 4000 {
-		if chunk < 200 {
-			chunk = 200
-		}
-		return chunk
-	}
-	if chunk < 2000 {
-		chunk = 2000
-	}
-	return chunk
-}
-
 // isSafeCompactionCut reports whether index cutIdx in msgs is a valid boundary
 // between prefix (msgs[:cutIdx]) and kept tail (msgs[cutIdx:]).
 // A cut is safe only at a user message boundary where the immediately preceding
@@ -342,80 +319,6 @@ func SplitHistoryForCompaction(
 	return append([]ModelMessage(nil), msgs...), nil
 }
 
-func renderMessageForCompaction(m ModelMessage) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "### %s", strings.ToUpper(m.Role))
-	if m.Name != "" {
-		fmt.Fprintf(&b, " (%s)", m.Name)
-	}
-	b.WriteByte('\n')
-	if m.Text != "" {
-		txt := m.Text
-		if truncated, did := truncateUTF8Bytes(txt, maxCompactionEntryBytes); did {
-			txt = fmt.Sprintf("%s\n...[truncated %d bytes for compaction]", truncated, len(txt)-len(truncated))
-		}
-		b.WriteString(txt)
-		b.WriteByte('\n')
-	}
-	for _, p := range m.Parts {
-		if p.Type == "text" && p.Text != "" {
-			txt := p.Text
-			if truncated, did := truncateUTF8Bytes(txt, maxCompactionEntryBytes); did {
-				txt = fmt.Sprintf("%s\n...[truncated %d bytes for compaction]", truncated, len(txt)-len(truncated))
-			}
-			b.WriteString(txt)
-			b.WriteByte('\n')
-		} else if p.Attachment != nil {
-			excerpt, _ := truncateUTF8Bytes(p.Attachment.TextExcerpt, maxCompactionEntryBytes)
-			fmt.Fprintf(&b, "[Attachment: %s (%s)]\n%s\n", p.Attachment.Filename, p.Attachment.ContentType, excerpt)
-		}
-	}
-	for _, tc := range m.ToolCalls {
-		args := tc.Arguments
-		if truncated, did := truncateUTF8Bytes(args, maxCompactionEntryBytes/2); did {
-			args = truncated + "...[truncated]"
-		}
-		fmt.Fprintf(&b, "[tool_call %s(%s)]\n", tc.Name, args)
-	}
-	b.WriteByte('\n')
-	return b.String()
-}
-
-// buildCompactionChunks splits rendered transcript entries into chunks whose
-// estimated token counts each stay <= maxChunkTokens.
-func buildCompactionChunks(msgs []ModelMessage, maxChunkTokens int64) []string {
-	if maxChunkTokens <= 0 {
-		maxChunkTokens = 2000
-	}
-	maxEntryBytes := int(maxChunkTokens) * 4
-	const notice = "\n...[entry truncated to fit compaction chunk]\n\n"
-
-	var chunks []string
-	var cur strings.Builder
-	var curTokens int64
-
-	for _, m := range msgs {
-		entry := renderMessageForCompaction(m)
-		if len(entry) > maxEntryBytes {
-			entry, _ = truncateUTF8Bytes(entry, maxEntryBytes-len(notice))
-			suffix, _ := truncateUTF8Bytes(notice, maxEntryBytes)
-			entry += suffix
-		}
-		entryTokens := estimateTextTokens(entry)
-		if cur.Len() > 0 && curTokens+entryTokens > maxChunkTokens {
-			chunks = append(chunks, cur.String())
-			cur.Reset()
-			curTokens = 0
-		}
-		cur.WriteString(entry)
-		curTokens += entryTokens
-	}
-	if cur.Len() > 0 {
-		chunks = append(chunks, cur.String())
-	}
-	return chunks
-}
-
 func toolGroupComplete(prefix []ModelMessage) bool {
 	seen := make(map[string]bool)
 	i := len(prefix) - 1
@@ -460,6 +363,10 @@ type CompactionRequest struct {
 	Occupancy    ContextOccupancy
 	Mode         CompactionMode
 	Instructions string
+	// SystemPrompt is the exact system prompt from the conversation's last
+	// routed request. Compact replays it before the shadowed history so the
+	// summarization call reuses the provider's prefix cache.
+	SystemPrompt string
 	Step         LLMStepRequest
 }
 
@@ -508,53 +415,50 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	}
 	history := PruneLargeToolResults(req.History, maxPrunedToolResultBytes)
 	prefix, tail := SplitHistoryForCompaction(history, keep, req.Mode != CompactManual, req.Mode == CompactOverflow)
-	system := compactSystemPrompt
+	if len(prefix) == 0 {
+		return CompactionResult{}, &PermanentError{errors.New("empty compaction transcript")}
+	}
+	instruction := compactionInstruction
 	if extra := strings.TrimSpace(req.Instructions); extra != "" {
 		bounded, _ := truncateUTF8Bytes(extra, max(64, int(limit)/2))
 		if limit <= 0 {
 			bounded, _ = truncateUTF8Bytes(extra, 16<<10)
 		}
-		system += "\n\nAdditional focus instructions:\n" + bounded
+		instruction += "\n\nAdditional focus instructions:\n" + bounded
 	}
-	budget := summarizationChunkTokenBudget(limit)
-	chunks := buildCompactionChunks(prefix, budget)
-	if len(chunks) == 0 {
-		return CompactionResult{}, &PermanentError{errors.New("empty compaction transcript")}
+	// Replay the conversation's exact system prompt, tool schemas, and
+	// shadowed messages, then append the compaction instruction as the final
+	// user message. This makes the summarization call a genuine prefix of the
+	// last routed request so the provider's KV cache is reused.
+	step := req.Step
+	messages := make([]ModelMessage, 0, len(prefix)+2)
+	if req.SystemPrompt != "" {
+		messages = append(messages, ModelMessage{Role: "system", Text: req.SystemPrompt})
+	}
+	messages = append(messages, prefix...)
+	messages = append(messages, ModelMessage{Role: "user", Text: instruction})
+	step.Messages = messages
+	response, err := summarize(ctx, step)
+	if err != nil {
+		return CompactionResult{}, err
 	}
 	result := CompactionResult{Model: req.Step.Model, TokensBefore: before}
-	step := req.Step
-	step.Tools = nil
-	for i, chunk := range chunks {
-		prompt := "Summarize the following conversation history into the required structured checkpoint. Preserve exact identifiers, file paths, commands, errors, and decisions.\n\n" + chunk
-		if i > 0 {
-			prior, clipped := truncateUTF8Bytes(result.Summary, max(128, int(budget)))
-			if clipped {
-				prior += "...[truncated]"
-			}
-			prompt = fmt.Sprintf("Update and refine the running structured checkpoint with the next conversation segment (%d/%d). Keep all eight required sections.\n\n## Existing Summary\n%s\n\n## Next Conversation Segment\n%s", i+1, len(chunks), prior, chunk)
-		}
-		step.Messages = []ModelMessage{{Role: "system", Text: system}, {Role: "user", Text: prompt}}
-		response, err := summarize(ctx, step)
-		if err != nil {
-			return result, err
-		}
-		if response.Usage != (Usage{}) {
-			result.Usage = append(result.Usage, response.Usage)
-		}
-		switch {
-		case response.Interrupted:
-			return result, context.Canceled
-		case response.Overflow:
-			return result, &PermanentError{errors.New("compaction request exceeded model context")}
-		case response.Truncated:
-			return result, &PermanentError{ErrTruncatedCompactionSummary}
-		case strings.TrimSpace(response.Text) == "":
-			return result, &PermanentError{ErrEmptyCompactionSummary}
-		}
-		result.Summary = strings.TrimSpace(response.Text)
-		if response.Model != "" {
-			result.Model = response.Model
-		}
+	if response.Usage != (Usage{}) {
+		result.Usage = append(result.Usage, response.Usage)
+	}
+	switch {
+	case response.Interrupted:
+		return result, context.Canceled
+	case response.Overflow:
+		return result, &PermanentError{errors.New("compaction request exceeded model context")}
+	case response.Truncated:
+		return result, &PermanentError{ErrTruncatedCompactionSummary}
+	case strings.TrimSpace(response.Text) == "":
+		return result, &PermanentError{ErrEmptyCompactionSummary}
+	}
+	result.Summary = strings.TrimSpace(response.Text)
+	if response.Model != "" {
+		result.Model = response.Model
 	}
 	result.Messages = append(summaryMessages(result.Summary), tail...)
 	result.TokensAfter = EstimateHistoryTokens(result.Messages)
@@ -562,7 +466,7 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	return result, nil
 }
 
-const compactSystemPrompt = `You compact a conversation history so the assistant can continue the task without the earlier messages.
+const compactionInstruction = `You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.
 Return only a Markdown checkpoint with exactly these eight sections in this order:
 ## Primary Request and Intent
 ## Key Technical Concepts

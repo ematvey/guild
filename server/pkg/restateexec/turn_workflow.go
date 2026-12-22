@@ -398,7 +398,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		}
 		if agentloop.ShouldCompact(result.Occupancy, result.Messages) {
 			w.phaseStep(ctx, in, step, "compacting")
-			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactProactive); err != nil {
+			if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactProactive); err != nil {
 				return false, err
 			}
 		}
@@ -412,7 +412,7 @@ func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings 
 		}
 		if llm.Overflow {
 			w.phaseStep(ctx, in, step, "compacting")
-			if err := w.deps.compact(ctx, in, settings, result, step, agentloop.CompactOverflow); err != nil {
+			if err := w.deps.compact(ctx, in, settings, catalog, result, step, agentloop.CompactOverflow); err != nil {
 				return false, err
 			}
 			if err := w.ensureContextMessages(ctx, in, settings, catalog, result, step); err != nil {
@@ -661,9 +661,9 @@ func (w *TurnWorkflow) ensureContextMessages(ctx restate.WorkflowContext, in Tur
 	return nil
 }
 
-func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
+func (d Deps) turnTools(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog) []agentloop.ToolDef {
 	tools := slices.Clone(settings.Tools)
-	if w.deps.Sandbox != nil {
+	if d.Sandbox != nil {
 		tools = append(tools, sandboxTools...)
 	}
 	tools = slices.DeleteFunc(tools, func(tool agentloop.ToolDef) bool {
@@ -672,7 +672,11 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 		}
 		return !settings.Policy.Allows(localMCPServer(tool.Name), tool.Name)
 	})
-	tools = append(tools, catalog.ToolDefs()...)
+	return append(tools, catalog.ToolDefs()...)
+}
+
+func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
+	tools := w.deps.turnTools(in, settings, catalog)
 	prompt := buildTurnSystemPrompt(settings, w.deps.Sandbox != nil, tools)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)

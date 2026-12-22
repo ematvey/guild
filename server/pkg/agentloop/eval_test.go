@@ -155,15 +155,21 @@ func evalCompactionMetrics(t *testing.T) map[string]any {
 		{Role: "assistant", Text: "second result"},
 		{Role: "user", Text: "finish"},
 	}
+	tools := []ToolDef{{Name: "read"}, {Name: "exec"}}
 	req := CompactionRequest{
-		History:   history,
-		Mode:      CompactProactive,
-		Occupancy: ContextOccupancy{Tokens: 8500, ContextLimit: 10000},
-		Step:      LLMStepRequest{Model: "eval-model"},
+		History:      history,
+		Mode:         CompactProactive,
+		Occupancy:    ContextOccupancy{Tokens: 8500, ContextLimit: 10000},
+		SystemPrompt: "eval stable system prompt",
+		Step:         LLMStepRequest{Model: "eval-model", Tools: tools},
 	}
+	expectedPrefix, _ := SplitHistoryForCompaction(PruneLargeToolResults(history, maxPrunedToolResultBytes), keepRecentTokenBudget(10000), true, false)
 	summary := "## Primary Request and Intent\nInvestigate.\n## Key Technical Concepts\nTools.\n## Files and Code\nNone.\n## Errors and Fixes\nNone.\n## Pending Jobs\nFinish.\n## Current Work\nDone.\n## Next Step\nReport.\n## Critical Context\nKeep facts."
 	calls := 0
 	sawPrune := false
+	prefixReused := false
+	toolsReused := false
+	instructionLast := false
 	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
 		calls++
 		for _, message := range step.Messages {
@@ -171,6 +177,21 @@ func evalCompactionMetrics(t *testing.T) map[string]any {
 				sawPrune = true
 			}
 		}
+		if len(step.Messages) == len(expectedPrefix)+2 && step.Messages[0].Role == "system" && step.Messages[0].Text == req.SystemPrompt {
+			matches := true
+			for i, original := range expectedPrefix {
+				if step.Messages[i+1].Role != original.Role || step.Messages[i+1].Text != original.Text {
+					matches = false
+					break
+				}
+			}
+			prefixReused = matches
+		}
+		if len(step.Tools) == len(tools) && step.Tools[0].Name == tools[0].Name && step.Tools[1].Name == tools[1].Name {
+			toolsReused = true
+		}
+		last := step.Messages[len(step.Messages)-1]
+		instructionLast = last.Role == "user" && strings.Contains(last.Text, "compaction engine")
 		return LLMStepResult{Text: summary, Model: "eval-model"}, nil
 	})
 	if err != nil {
@@ -192,6 +213,9 @@ func evalCompactionMetrics(t *testing.T) map[string]any {
 		"compacted":                out.Compacted,
 		"compaction_calls":         calls,
 		"pruned_tool_result_seen":  sawPrune,
+		"prefix_reused":            prefixReused,
+		"tools_reused":             toolsReused,
+		"instruction_final_user":   instructionLast,
 		"summary_sections_present": sections,
 		"summary_user_messages":    summaryMessagesCount,
 		"tokens_before":            out.TokensBefore,

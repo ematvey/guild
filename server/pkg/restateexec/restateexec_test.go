@@ -1871,7 +1871,7 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 				llmTraceparents["judge"] = tp
 				hdrMu.Unlock()
 				fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", `{"model":"judge-model","choices":[{"delta":{"content":"{\"approve\":true,\"reason\":\"safe read\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`)
-			case strings.Contains(bodyStr, "Summarize the following conversation history"):
+			case strings.Contains(bodyStr, "You are now acting as a compaction engine"):
 				hdrMu.Lock()
 				compactTraceparent = tp
 				hdrMu.Unlock()
