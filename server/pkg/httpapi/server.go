@@ -930,6 +930,23 @@ func NewApp(
 	})))
 	pushHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	releasesHandler.RegisterRoutes(apiMux)
+	var searchConnections func(ctx context.Context, caller gateway.CallerIdentity) (*gateway.MemberConnectionsSummary, error)
+	if gwClient != nil {
+		searchConnections = gwClient.MemberConnections
+	}
+	searchHandler := NewSearchHandler(SearchDeps{
+		Pool:        pool,
+		Threads:     threadsStore,
+		Projects:    projectsStore,
+		Spaces:      spacesSvc,
+		Apps:        appsSvc,
+		Routines:    routinesStore,
+		Skills:      skillsStore,
+		MCP:         mcpStore,
+		Connections: searchConnections,
+		Logger:      logger,
+	})
+	searchHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	registerGatewayAPIRoutes(apiMux, gwClient, pool, authHandler.RequireUser, authHandler.RequireAdmin)
 
 	// Unmatched /api/* paths return the uniform JSON not-found envelope.

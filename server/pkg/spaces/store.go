@@ -2970,6 +2970,72 @@ func (s *Store) searchFTS(
 	return hits, nil
 }
 
+// SearchDocumentTitles searches visible SpaceDocument titles and filenames via prefix/substring ILIKE
+// using the same Space visibility ACLs as Search. Designed for instant command-palette lookups,
+// including documents whose titles match short prefixes or are still ingesting.
+func (s *Store) SearchDocumentTitles(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	query string,
+	includeSpaceIDs []string,
+	limit int,
+) ([]SearchHit, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+	pattern := "%" + escapeLike(q) + "%"
+	prefix := escapeLike(q) + "%"
+	rows, err := s.pool.Query(ctx,
+		`SELECT
+			d.id::text,
+			d.space_id::text,
+			s.name AS space_name,
+			d.title,
+			d.filename,
+			(
+				CASE WHEN lower(d.title) = lower($4) THEN 4.0
+				     WHEN d.title ILIKE $6 ESCAPE '\' THEN 3.0
+				     WHEN d.title ILIKE $5 ESCAPE '\' THEN 2.0
+				     WHEN d.filename ILIKE $6 ESCAPE '\' THEN 1.5
+				     ELSE 1.0 END
+			)::double precision AS score
+		 FROM space_documents d
+		 JOIN spaces s ON s.id = d.space_id
+		 WHERE s.org_id = $1::uuid
+		   AND `+canViewSQL+`
+		   AND (s.kind = 'standalone' OR (cardinality($7::uuid[]) > 0 AND s.id = ANY($7::uuid[])))
+		   AND (d.title ILIKE $5 ESCAPE '\' OR d.filename ILIKE $5 ESCAPE '\')
+		 ORDER BY score DESC, d.updated_at DESC, d.id
+		 LIMIT $8`,
+		orgID, isAdmin, userID, q, pattern, prefix, uuidSliceArg(includeSpaceIDs), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]SearchHit, 0)
+	for rows.Next() {
+		var h SearchHit
+		if err := rows.Scan(&h.DocumentID, &h.SpaceID, &h.SpaceName, &h.Title, &h.Filename, &h.Score); err != nil {
+			return nil, err
+		}
+		h.ChunkIndex = -1
+		h.ParentIndex = -1
+		h.MatchMode = "title"
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) searchLikeFallback(
 	ctx context.Context,
 	orgID, userID string,

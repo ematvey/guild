@@ -37,7 +37,7 @@ var (
 	reControlSignedPreview    = regexp.MustCompile(`^/(?:attachments|tool_artifacts)/[^/]+$`)
 	reControlSignedSpaceDoc   = regexp.MustCompile(`^/(?:spaces/[^/]+/documents/[^/]+/original|space_documents/[^/]+/original)$`)
 	reSharedCommon            = regexp.MustCompile(`^/(?:orgs/[^/]+/logo$|org/logo$|org$|access(?:/|$)|apps(?:/|$)|spaces(?:/|$)|space_documents(?:/|$)|health$|updates/latest\.json$)`)
-	reWorkOnly             = regexp.MustCompile(`^/(?:threads|profiles|subagents|runs|attachments|tool_artifacts|api-keys|models|projects|machines|sidebar|releases|push|me|preview_link|mcp|routines|connections|ws)(?:/|$)`)
+	reWorkOnly             = regexp.MustCompile(`^/(?:threads|search|profiles|subagents|runs|attachments|tool_artifacts|api-keys|models|projects|machines|sidebar|releases|push|me|preview_link|mcp|routines|connections|ws)(?:/|$)`)
 	reWorkAuth             = regexp.MustCompile(`^/auth/(?:pair|pairing-tokens)(?:/|$)`)
 	reControlOnly          = regexp.MustCompile(`^/(?:admin|activity|usage|api-keys|mcp|registry|events|org|runs|agents|skills|gateway|ws)(?:/|$)`)
 	reControlRead          = regexp.MustCompile(`^/(?:threads|attachments|tool_artifacts|preview_link)(?:/|$)`)

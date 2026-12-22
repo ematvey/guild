@@ -178,7 +178,6 @@ describe("panels", () => {
     };
     const history = renderToStaticMarkup(<ChatsPanel {...props} />);
     const projects = renderToStaticMarkup(<ChatsPanel {...props} mode="projects" />);
-    const search = renderToStaticMarkup(<ChatsPanel {...props} mode="search" />);
     const navigation = renderToStaticMarkup(
       <WorkNavigation
         active="projects"
@@ -195,8 +194,6 @@ describe("panels", () => {
     expect(history).not.toContain('aria-label="Projects"');
     expect(projects).toContain("New project");
     expect(projects).toContain('aria-label="Projects"');
-    expect(search).toContain('aria-label="Search chats and messages"');
-    expect(search).toContain('placeholder="Search chats and messages"');
   });
 
   it("omits workspace administration from Work settings", () => {

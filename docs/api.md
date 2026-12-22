@@ -74,6 +74,25 @@ Optional query parameters: `limit` (default 15, max 30), `project_id` (UUID),
 `{"hits": [...], "truncated": bool}` where each hit carries `chat_id`,
 `chat_title`, `seq`, `type`, `ts`, `snippet`, `archived`, and `project_id`.
 
+## Global search
+
+`GET /api/v1/search` runs federated, ACL-enforced search across all Guild items
+visible to the authenticated Member: Threads and message text (`chat`),
+Projects (`project`), Spaces (`space`), Space and Project workspace documents
+(`space_doc`), Apps (`app`), Scheduled tasks (`routine`), Skills (`skill`), and
+Connections (`connection`, covering both Gateway integrations and personal
+custom MCP servers):
+
+```bash
+curl "http://localhost:8080/api/v1/search?q=nebula&types=chat,space,space_doc&limit=10" \
+  -H "authorization: Bearer $TOKEN"
+```
+
+Optional query parameters: `types` (comma-separated list of kinds; defaults to
+all kinds) and `limit` (per-kind cap; default 6 when searching all kinds, 20
+when filtering to one or two kinds, max 50). Responses return
+`{"query": "...", "hits": [...], "counts": {...}, "truncated": bool}`.
+
 ## Conversation recall
 
 Hosted conversation recall is pull-only via `guild-tools` (`recent_threads`,

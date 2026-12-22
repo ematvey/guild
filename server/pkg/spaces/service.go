@@ -2234,6 +2234,79 @@ func (s *Service) Search(ctx context.Context, viewer Viewer, req SearchRequest) 
 	return res, nil
 }
 
+// SearchFast runs pure PostgreSQL FTS + title/filename prefix search across Spaces visible to viewer,
+// bypassing LLM query embedding and second-stage reranking so interactive global search stays low-latency.
+func (s *Service) SearchFast(ctx context.Context, viewer Viewer, query string, includeSpaceIDs []string, limit int) ([]SearchHit, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+
+	// Fetch chunk-level FTS hits and title/filename prefix hits, then deduplicate per document
+	// keeping the highest-scoring hit (preferring chunk hits with snippets on ties).
+	chunkLimit := min(limit*2, MaxSearchLimit)
+	ftsRes, ftsErr := s.store.Search(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), SearchRequest{
+		Query:           q,
+		IncludeSpaceIDs: includeSpaceIDs,
+		Limit:           chunkLimit,
+		Mode:            "fts",
+	}, nil, "")
+	titleHits, titleErr := s.store.SearchDocumentTitles(ctx, viewer.OrgID, viewer.UserID, viewer.IsAdmin(), q, includeSpaceIDs, limit)
+	if ftsErr != nil && titleErr != nil {
+		return nil, ftsErr
+	}
+
+	byDoc := make(map[string]SearchHit, limit)
+	order := make([]string, 0, limit)
+	addHit := func(h SearchHit) {
+		if existing, ok := byDoc[h.DocumentID]; ok {
+			// Keep chunk hit snippet/anchors when a title hit also matched, boosting score slightly.
+			if existing.ChunkIndex >= 0 && h.ChunkIndex < 0 {
+				if h.Score > existing.Score {
+					existing.Score = h.Score
+				}
+				byDoc[h.DocumentID] = existing
+				return
+			}
+			if h.Score > existing.Score {
+				byDoc[h.DocumentID] = h
+			}
+			return
+		}
+		byDoc[h.DocumentID] = h
+		order = append(order, h.DocumentID)
+	}
+	if ftsRes != nil {
+		for _, h := range ftsRes.Hits {
+			addHit(h)
+		}
+	}
+	for _, h := range titleHits {
+		addHit(h)
+	}
+
+	out := make([]SearchHit, 0, len(order))
+	for _, id := range order {
+		out = append(out, byDoc[id])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		return out[i].Title < out[j].Title
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *Service) applySecondStageRerank(
 	ctx context.Context,
 	orgID, userID string,

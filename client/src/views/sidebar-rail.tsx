@@ -94,9 +94,10 @@ export function WorkNavigation({
   showNewChatShortcut?: boolean;
 }) {
   const newChatShortcut = showNewChatShortcut ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
+  const searchShortcut = showNewChatShortcut ? `${modKey()}+K` : null;
   const items = [
-    { label: "New", icon: SquarePen, open: onNewChat },
-    { label: "Search", icon: Search, open: onSearch },
+    { label: "New", icon: SquarePen, open: onNewChat, shortcut: newChatShortcut },
+    { label: "Search", icon: Search, open: onSearch, shortcut: searchShortcut },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
     { id: "spaces", label: "Spaces", icon: Layers, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
@@ -112,7 +113,7 @@ export function WorkNavigation({
   ];
   return (
     <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 pl-1.5 pr-0.5 pb-4 pt-1">
-      {items.map(({ id, label, icon: Icon, open, badge }) => (
+      {items.map(({ id, label, icon: Icon, open, badge, shortcut }) => (
         <Button
           key={label}
           variant="ghost"
@@ -133,9 +134,9 @@ export function WorkNavigation({
               {badge}
             </span>
           )}
-          {label === "New" && newChatShortcut && (
-            <kbd className="invisible ml-2 whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
-              {newChatShortcut}
+          {shortcut && (
+            <kbd className="invisible ml-auto whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
+              {shortcut}
             </kbd>
           )}
         </Button>
