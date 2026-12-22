@@ -14,12 +14,16 @@ import { resetSessionState } from "../../lib/session-reset";
 import {
   applySpaceEvent,
   applySpaceList,
+  getCachedDocumentDetail,
+  getCachedSpaceWorkspace,
   mergeSpaceEventDeletedSpaces,
   mergeSpaceEventDocumentDetail,
   mergeSpaceEventOrgSpaces,
   mergeSpaceEventWorkspace,
   resolveHydratedDraftBaseline,
   resolveSpaceEventNavigation,
+  setCachedDocumentDetail,
+  setCachedSpaceWorkspace,
   setCanCreateSpaces,
   shouldAdvanceCleanBaselineOnSpaceEvent,
   shouldPreserveLocalDraftBuffer,
@@ -958,5 +962,65 @@ describe("spaces-store", () => {
       { showDeleted: true },
     );
     expect(orgList).toEqual([]);
+  });
+
+  it("caches workspaces and documents, reconciles them live on space_event, and clears on session reset", () => {
+    const space = makeSpace({ id: "space-1", name: "Handbook" });
+    const doc = makeDocument({ id: "doc-1", space_id: "space-1", title: "Overview", current_version_num: 1 });
+    const ws: SpaceDetail = { space, folders: [], documents: [doc] };
+    const detail = makeDocumentDetail({ document: doc, space_name: "Handbook", markdown_content: "Initial" });
+
+    setCachedSpaceWorkspace("space-1", false, ws);
+    setCachedDocumentDetail("space-1", "doc-1", false, detail);
+
+    expect(getCachedSpaceWorkspace("space-1", false)).toEqual(ws);
+    expect(getCachedDocumentDetail("space-1", "doc-1", false)).toEqual(detail);
+
+    // Live document_updated reconciles both workspace and document caches in place.
+    const v2Doc = makeDocument({
+      id: "doc-1",
+      space_id: "space-1",
+      title: "Overview v2",
+      current_version_id: "ver-2",
+      current_version_num: 2,
+    });
+    act(() => {
+      applySpaceEvent({
+        space_id: "space-1",
+        kind: "document_updated",
+        document_id: "doc-1",
+        space: makeSpace({ id: "space-1", name: "Engineering Handbook" }),
+        document: v2Doc,
+        version: makeVersion({ id: "ver-2", document_id: "doc-1", version_num: 2 }),
+        markdown: "Updated body",
+      });
+    });
+
+    expect(getCachedSpaceWorkspace("space-1", false)?.space.name).toBe("Engineering Handbook");
+    expect(getCachedSpaceWorkspace("space-1", false)?.documents[0]?.title).toBe("Overview v2");
+    expect(getCachedDocumentDetail("space-1", "doc-1", false)?.document.title).toBe("Overview v2");
+    expect(getCachedDocumentDetail("space-1", "doc-1", false)?.markdown_content).toBe("Updated body");
+
+    // Large (>512 KiB) update omitting markdown evicts the document cache so next open fetches full body.
+    act(() => {
+      applySpaceEvent({
+        space_id: "space-1",
+        kind: "document_updated",
+        document_id: "doc-1",
+        document: makeDocument({
+          id: "doc-1",
+          space_id: "space-1",
+          current_version_id: "ver-3",
+          current_version_num: 3,
+        }),
+      });
+    });
+    expect(getCachedDocumentDetail("space-1", "doc-1", false)).toBeNull();
+
+    // Session sign-out clears all cached workspaces and documents.
+    act(() => {
+      resetSessionState();
+    });
+    expect(getCachedSpaceWorkspace("space-1", false)).toBeNull();
   });
 });

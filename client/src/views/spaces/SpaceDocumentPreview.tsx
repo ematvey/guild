@@ -1,11 +1,12 @@
 // Compact document preview mounted inside Thread's right-hand PreviewPane
 // when a member clicks an inline Space document citation link.
 
-import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Download, ExternalLink, FileCode2, FileText, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, Download, ExternalLink, FileCode2, FileText } from "lucide-react";
 import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import {
   downloadSpaceOriginal,
   fetchSpaceOriginalBlob,
@@ -19,6 +20,12 @@ import { archivedProjectsStore, projectsStore } from "../thread/chat-stores";
 import { classifyDocument, fileExtBadgeLabel } from "./file-helpers";
 import { PdfViewer } from "./PdfViewer";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
+import {
+  getCachedDocumentDetailById,
+  getCachedOriginalBytes,
+  setCachedDocumentDetail,
+  setCachedOriginalBytes,
+} from "./spaces-store";
 
 export interface SpaceDocumentPreviewProps {
   docId: string;
@@ -30,43 +37,71 @@ export interface SpaceDocumentPreviewProps {
 export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: SpaceDocumentPreviewProps) {
   const projects = projectsStore.use();
   const archivedProjects = archivedProjectsStore.use();
-  const [detail, setDetail] = useState<DocumentDetail | null>(null);
+  const [detail, setDetail] = useState<DocumentDetail | null>(() => getCachedDocumentDetailById(docId));
+  const detailRef = useRef<DocumentDetail | null>(detail);
+  detailRef.current = detail;
   const [fetchedCitedChunk, setFetchedCitedChunk] = useState<SpaceChunk | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => detail === null);
+  const [navigating, setNavigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfTab, setPdfTab] = useState<"pdf" | "markdown">(() => (page && page >= 1 ? "pdf" : "markdown"));
 
   useEffect(() => {
     let dead = false;
-    setLoading(true);
-    setError(null);
-    setPdfBytes(null);
-    setFetchedCitedChunk(null);
+    const cached = getCachedDocumentDetailById(docId);
+    const applyResolved = (res: DocumentDetail) => {
+      setDetail(res);
+      setError(null);
+      const docKind = classifyDocument(res.document);
+      if (docKind === "pdf") {
+        const previewChunk =
+          chunk !== undefined && chunk !== null
+            ? (res.chunks_preview.find((c) => c.chunk_index === chunk) ?? null)
+            : null;
+        const hasPageOrBBox = Boolean(
+          (page && page >= 1) ||
+            (previewChunk?.page_number !== null && previewChunk?.page_number !== undefined) ||
+            (previewChunk?.bboxes && previewChunk.bboxes.length > 0),
+        );
+        setPdfTab(hasPageOrBBox ? "pdf" : chunk !== undefined && chunk !== null ? "markdown" : "pdf");
+      }
+    };
+
+    if (cached) {
+      applyResolved(cached);
+      setLoading(false);
+      setNavigating(false);
+      setFetchedCitedChunk(null);
+    } else if (detailRef.current !== null) {
+      setNavigating(true);
+      setError(null);
+    } else {
+      setLoading(true);
+      setNavigating(false);
+      setError(null);
+    }
 
     getSpaceDocumentByID(docId)
       .then((res) => {
         if (dead) return;
-        setDetail(res);
-        const docKind = classifyDocument(res.document);
-        if (docKind === "pdf") {
-          const previewChunk =
-            chunk !== undefined && chunk !== null
-              ? (res.chunks_preview.find((c) => c.chunk_index === chunk) ?? null)
-              : null;
-          const hasPageOrBBox = Boolean(
-            (page && page >= 1) ||
-              (previewChunk?.page_number !== null && previewChunk?.page_number !== undefined) ||
-              (previewChunk?.bboxes && previewChunk.bboxes.length > 0),
-          );
-          setPdfTab(hasPageOrBBox ? "pdf" : chunk !== undefined && chunk !== null ? "markdown" : "pdf");
-        }
+        setCachedDocumentDetail(res.document.space_id, res.document.id, false, res);
+        setFetchedCitedChunk(null);
+        applyResolved(res);
       })
       .catch((err: unknown) => {
-        if (!dead) setError(err instanceof Error ? err.message : "Could not load cited document.");
+        if (dead) return;
+        if (!cached) {
+          setDetail(null);
+          setError(err instanceof Error ? err.message : "Could not load cited document.");
+        }
       })
       .finally(() => {
-        if (!dead) setLoading(false);
+        if (!dead) {
+          setLoading(false);
+          setNavigating(false);
+        }
       });
 
     return () => {
@@ -118,26 +153,48 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
 
   // Fetch PDF original when viewing PDF tab.
   useEffect(() => {
-    if (!doc || kind !== "pdf" || pdfTab !== "pdf") return;
+    if (!doc || kind !== "pdf" || pdfTab !== "pdf") {
+      setPdfLoading(false);
+      return;
+    }
+    const versionKey = String(doc.current_version_num);
+    const cachedBytes = getCachedOriginalBytes(doc.id, versionKey, false);
+    if (cachedBytes) {
+      setPdfBytes(cachedBytes);
+      setPdfLoading(false);
+      return;
+    }
     let dead = false;
+    setPdfBytes(null);
+    setPdfLoading(true);
     fetchSpaceOriginalBlob(doc.id)
       .then(({ blob }) => blob.arrayBuffer())
       .then((buf) => {
-        if (!dead) setPdfBytes(buf);
+        if (dead) return;
+        setCachedOriginalBytes(doc.id, versionKey, false, buf);
+        setPdfBytes(buf);
       })
       .catch(() => {
         if (!dead) setPdfTab("markdown");
+      })
+      .finally(() => {
+        if (!dead) setPdfLoading(false);
       });
     return () => {
       dead = true;
     };
   }, [doc, kind, pdfTab]);
 
-  if (loading) {
+  if (loading && !detail) {
     return (
-      <div className="flex h-full min-h-48 items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
-        Loading cited document…
+      <div role="status" aria-label="Loading cited document" className="flex h-full min-h-48 flex-col bg-background">
+        <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
+          <Skeleton className="h-4 w-44" />
+          <Skeleton className="h-3 w-28" />
+        </div>
+        <div className="min-h-0 flex-1 p-4">
+          <SkeletonText lines={5} />
+        </div>
       </div>
     );
   }
@@ -153,7 +210,8 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div className="relative flex h-full min-h-0 flex-col bg-background">
+      {navigating && <NavigationProgress label="Loading cited document" />}
       {/* Compact Preview Header */}
       <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
         <div className="flex items-start justify-between gap-2">
@@ -233,6 +291,7 @@ export function SpaceDocumentPreview({ docId, chunk, page, onOpenInSpace }: Spac
       {kind === "pdf" && pdfTab === "pdf" ? (
         <PdfViewer
           data={pdfBytes}
+          loading={pdfLoading}
           initialPage={citedChunk?.bboxes?.[0]?.page ?? citedChunk?.page_number ?? page}
           highlights={citedChunk?.bboxes}
           filename={doc.filename}

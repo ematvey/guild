@@ -11,6 +11,7 @@ import type {
   SpaceFolder,
   SpaceSummary,
 } from "../../lib/api/spaces";
+import { registerSessionReset } from "../../lib/session-reset";
 import { createStore } from "../../lib/store";
 
 export interface SpacesState {
@@ -503,6 +504,314 @@ const spacesStore = createStore<SpacesState>(INITIAL_SPACES);
 const versionsStore = createStore<SpaceEventVersions>(INITIAL_VERSIONS);
 const spaceEventListeners = new Set<SpaceEventListener>();
 
+// --- Session-scoped LRU caches for instant Space & Document switches ---
+// Live WebSocket `space_event` frames reconcile these entries in place, and
+// `registerSessionReset` clears them on sign-out.
+
+const WORKSPACE_CACHE_LIMIT = 24;
+const DOCUMENT_CACHE_LIMIT = 64;
+const MARKDOWN_CACHE_LIMIT = 48;
+const ORIGINAL_TEXT_CACHE_LIMIT = 24;
+const ORIGINAL_TEXT_MAX_CHARS = 512 * 1024;
+const ORIGINAL_BYTES_CACHE_LIMIT = 8;
+const ORIGINAL_BYTES_MAX_ITEM = 5 * 1024 * 1024;
+const ORIGINAL_BYTES_MAX_TOTAL = 20 * 1024 * 1024;
+
+const CACHE_REVALIDATE_SKIP_MS = 1500;
+
+interface CachedWorkspaceEntry {
+  spaceId: string;
+  showDeleted: boolean;
+  detail: SpaceDetail;
+  cachedAt: number;
+}
+
+interface CachedDocumentEntry {
+  spaceId: string;
+  docId: string;
+  showDeleted: boolean;
+  detail: DocumentDetail;
+  cachedAt: number;
+}
+
+const workspaceCache = new Map<string, CachedWorkspaceEntry>();
+const documentCache = new Map<string, CachedDocumentEntry>();
+const markdownCache = new Map<string, string>();
+const originalTextCache = new Map<string, string>();
+const originalBytesCache = new Map<string, ArrayBuffer>();
+let originalBytesTotal = 0;
+
+function workspaceCacheKey(spaceId: string, showDeleted: boolean): string {
+  return `${spaceId}:${showDeleted ? "1" : "0"}`;
+}
+
+function documentCacheKey(spaceId: string, docId: string, showDeleted: boolean): string {
+  return `${spaceId}:${docId}:${showDeleted ? "1" : "0"}`;
+}
+
+function markdownCacheKey(spaceId: string, docId: string, versionKey: string, includeDeleted: boolean): string {
+  return `${spaceId}:${docId}:${versionKey}:${includeDeleted ? "1" : "0"}`;
+}
+
+function originalCacheKey(docId: string, versionKey: string, includeDeleted: boolean): string {
+  return `${docId}:${versionKey}:${includeDeleted ? "1" : "0"}`;
+}
+
+function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key);
+  if (value === undefined) return undefined;
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+export function getCachedSpaceWorkspace(spaceId: string, showDeleted = false): SpaceDetail | null {
+  return lruGet(workspaceCache, workspaceCacheKey(spaceId, showDeleted))?.detail ?? null;
+}
+
+export function isCachedSpaceWorkspaceFresh(
+  spaceId: string,
+  showDeleted = false,
+  maxAgeMs = CACHE_REVALIDATE_SKIP_MS,
+): boolean {
+  const entry = workspaceCache.get(workspaceCacheKey(spaceId, showDeleted));
+  return entry !== undefined && Date.now() - entry.cachedAt < maxAgeMs;
+}
+
+export function setCachedSpaceWorkspace(spaceId: string, showDeleted: boolean, detail: SpaceDetail): void {
+  lruSet(
+    workspaceCache,
+    workspaceCacheKey(spaceId, showDeleted),
+    { spaceId, showDeleted, detail, cachedAt: Date.now() },
+    WORKSPACE_CACHE_LIMIT,
+  );
+}
+
+export function invalidateCachedSpaceWorkspace(spaceId: string): void {
+  workspaceCache.delete(workspaceCacheKey(spaceId, false));
+  workspaceCache.delete(workspaceCacheKey(spaceId, true));
+}
+
+export function getCachedDocumentDetail(spaceId: string, docId: string, showDeleted = false): DocumentDetail | null {
+  const direct = lruGet(documentCache, documentCacheKey(spaceId, docId, showDeleted))?.detail;
+  if (direct) return direct;
+  if (!showDeleted) {
+    const fromDeletedView = documentCache.get(documentCacheKey(spaceId, docId, true))?.detail;
+    if (fromDeletedView && !fromDeletedView.document.deleted_at) {
+      return fromDeletedView;
+    }
+  }
+  return null;
+}
+
+export function isCachedDocumentDetailFresh(
+  spaceId: string,
+  docId: string,
+  showDeleted = false,
+  maxAgeMs = CACHE_REVALIDATE_SKIP_MS,
+): boolean {
+  const entry = documentCache.get(documentCacheKey(spaceId, docId, showDeleted));
+  return entry !== undefined && Date.now() - entry.cachedAt < maxAgeMs;
+}
+
+export function getCachedDocumentDetailById(docId: string): DocumentDetail | null {
+  for (const [key, entry] of documentCache.entries()) {
+    if (entry.docId === docId && !entry.detail.document.deleted_at) {
+      documentCache.delete(key);
+      documentCache.set(key, entry);
+      return entry.detail;
+    }
+  }
+  return null;
+}
+
+export function setCachedDocumentDetail(
+  spaceId: string,
+  docId: string,
+  showDeleted: boolean,
+  detail: DocumentDetail,
+): void {
+  lruSet(
+    documentCache,
+    documentCacheKey(spaceId, docId, showDeleted),
+    { spaceId, docId, showDeleted, detail, cachedAt: Date.now() },
+    DOCUMENT_CACHE_LIMIT,
+  );
+}
+
+export function invalidateCachedDocumentDetail(spaceId: string, docId: string): void {
+  documentCache.delete(documentCacheKey(spaceId, docId, false));
+  documentCache.delete(documentCacheKey(spaceId, docId, true));
+  const mdPrefix = `${spaceId}:${docId}:`;
+  for (const key of markdownCache.keys()) {
+    if (key.startsWith(mdPrefix)) markdownCache.delete(key);
+  }
+}
+
+export function getCachedDocumentMarkdown(
+  spaceId: string,
+  docId: string,
+  versionKey: string,
+  includeDeleted = false,
+): string | null {
+  return lruGet(markdownCache, markdownCacheKey(spaceId, docId, versionKey, includeDeleted)) ?? null;
+}
+
+export function setCachedDocumentMarkdown(
+  spaceId: string,
+  docId: string,
+  versionKey: string,
+  includeDeleted: boolean,
+  markdown: string,
+): void {
+  lruSet(markdownCache, markdownCacheKey(spaceId, docId, versionKey, includeDeleted), markdown, MARKDOWN_CACHE_LIMIT);
+}
+
+export function getCachedOriginalText(docId: string, versionKey: string, includeDeleted = false): string | null {
+  return lruGet(originalTextCache, originalCacheKey(docId, versionKey, includeDeleted)) ?? null;
+}
+
+export function setCachedOriginalText(docId: string, versionKey: string, includeDeleted: boolean, text: string): void {
+  if (text.length > ORIGINAL_TEXT_MAX_CHARS) return;
+  lruSet(originalTextCache, originalCacheKey(docId, versionKey, includeDeleted), text, ORIGINAL_TEXT_CACHE_LIMIT);
+}
+
+export function getCachedOriginalBytes(docId: string, versionKey: string, includeDeleted = false): ArrayBuffer | null {
+  return lruGet(originalBytesCache, originalCacheKey(docId, versionKey, includeDeleted)) ?? null;
+}
+
+export function setCachedOriginalBytes(
+  docId: string,
+  versionKey: string,
+  includeDeleted: boolean,
+  bytes: ArrayBuffer,
+): void {
+  if (bytes.byteLength > ORIGINAL_BYTES_MAX_ITEM) return;
+  const key = originalCacheKey(docId, versionKey, includeDeleted);
+  const prev = originalBytesCache.get(key);
+  if (prev) {
+    originalBytesTotal -= prev.byteLength;
+    originalBytesCache.delete(key);
+  }
+  originalBytesCache.set(key, bytes);
+  originalBytesTotal += bytes.byteLength;
+  while (originalBytesCache.size > ORIGINAL_BYTES_CACHE_LIMIT || originalBytesTotal > ORIGINAL_BYTES_MAX_TOTAL) {
+    const oldestKey = originalBytesCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestVal = originalBytesCache.get(oldestKey);
+    originalBytesCache.delete(oldestKey);
+    if (oldestVal) originalBytesTotal -= oldestVal.byteLength;
+  }
+}
+
+function clearSpaceCaches(): void {
+  workspaceCache.clear();
+  documentCache.clear();
+  markdownCache.clear();
+  originalTextCache.clear();
+  originalBytesCache.clear();
+  originalBytesTotal = 0;
+}
+
+registerSessionReset(clearSpaceCaches);
+
+function reconcileSpaceCachesOnEvent(event: SpaceEventPayload): void {
+  if (!event.space_id) return;
+
+  // 1. Reconcile cached SpaceWorkspaces for this space.
+  for (const showDeleted of [false, true] as const) {
+    const key = workspaceCacheKey(event.space_id, showDeleted);
+    const entry = workspaceCache.get(key);
+    if (!entry) continue;
+    if (event.kind === "space_deleted" && (!showDeleted || !event.space?.deleted_at)) {
+      workspaceCache.delete(key);
+      continue;
+    }
+    workspaceCache.set(key, {
+      ...entry,
+      detail: mergeSpaceEventWorkspace(entry.detail, event, { showDeleted }),
+    });
+  }
+
+  // 2. Reconcile cached DocumentDetails for this space.
+  for (const [key, entry] of Array.from(documentCache.entries())) {
+    if (entry.spaceId !== event.space_id) continue;
+
+    if (event.kind === "space_deleted") {
+      if (!entry.showDeleted || !event.space?.deleted_at) {
+        documentCache.delete(key);
+      } else {
+        documentCache.set(key, { ...entry, detail: mergeSpaceEventDocumentDetail(entry.detail, event) });
+      }
+      continue;
+    }
+
+    if (isFolderTreeEvent(event.kind) && Array.isArray(event.documents)) {
+      const found = event.documents.find((d) => d.id === entry.docId) as SpaceDocument | undefined;
+      if (!found || (!entry.showDeleted && found.deleted_at)) {
+        documentCache.delete(key);
+      } else {
+        documentCache.set(key, { ...entry, detail: mergeSpaceEventDocumentDetail(entry.detail, event) });
+      }
+      continue;
+    }
+
+    const matchesDoc = event.document_id === entry.docId || event.document?.id === entry.docId;
+    if (event.kind === "document_deleted" && matchesDoc) {
+      if (!entry.showDeleted || !event.document?.deleted_at) {
+        documentCache.delete(key);
+      } else {
+        documentCache.set(key, { ...entry, detail: mergeSpaceEventDocumentDetail(entry.detail, event) });
+      }
+      continue;
+    }
+
+    if (event.kind === "document_updated" && matchesDoc) {
+      const incomingDoc = event.document as SpaceDocument | undefined;
+      const incomingMarkdown = typeof event.markdown === "string" ? event.markdown : undefined;
+      if (
+        incomingDoc &&
+        !shouldAdvanceCleanBaselineOnSpaceEvent(
+          incomingDoc,
+          incomingMarkdown,
+          entry.detail.document.current_version_num,
+        )
+      ) {
+        // Large (>512 KiB) Markdown revision omitted body: evict so next open fetches full content.
+        documentCache.delete(key);
+        continue;
+      }
+    }
+
+    const merged = mergeSpaceEventDocumentDetail(entry.detail, event);
+    if (merged !== entry.detail) {
+      documentCache.set(key, { ...entry, detail: merged });
+    }
+  }
+
+  // 3. Evict stale README/version markdown cache entries for modified/deleted documents.
+  const targetDocId = event.document_id ?? event.document?.id;
+  if (
+    event.kind === "space_deleted" ||
+    (targetDocId && (event.kind === "document_updated" || event.kind === "document_deleted"))
+  ) {
+    const prefix = targetDocId ? `${event.space_id}:${targetDocId}:` : `${event.space_id}:`;
+    for (const key of markdownCache.keys()) {
+      if (key.startsWith(prefix)) markdownCache.delete(key);
+    }
+  }
+}
+
 /** Replaces the visible Spaces and trashed Spaces lists (called on the `space_list` frame). */
 export function applySpaceList(spaces: SpaceSummary[], canCreate?: boolean, deletedSpaces?: SpaceSummary[]): void {
   spacesStore.update((prev) => ({
@@ -573,6 +882,8 @@ export function applySpaceEvent(event: SpaceEventPayload): void {
       return { ...prev, spaces: [normalized, ...prev.spaces], deletedSpaces: nextDeleted };
     });
   }
+
+  reconcileSpaceCachesOnEvent(event);
 
   for (const listener of spaceEventListeners) {
     listener(event);

@@ -68,7 +68,7 @@ import {
 } from "@guild/ui/components/dropdown-menu";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
-import { SkeletonRows } from "@guild/ui/components/skeleton";
+import { NavigationProgress, Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { PageHeader } from "../../components/page-header";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
@@ -81,6 +81,7 @@ import {
   deleteSpaceFolder,
   downloadSpaceOriginal,
   getSpace,
+  getSpaceDocument,
   getSpaceDocumentMarkdown,
   getSpacePolicy,
   listSpaces,
@@ -100,6 +101,7 @@ import {
   type SpaceSearchResponse,
   type SpaceSummary,
 } from "../../lib/api/spaces";
+import { ApiError } from "../../lib/api/request";
 import { count, formatBytes } from "../../lib/format";
 import { useMemberProfile } from "../../lib/profile-store";
 import { relativeTime } from "../../lib/relative-time";
@@ -120,8 +122,16 @@ import {
 import { SPACES_HOME, type SpaceDocPanel, type SpacesFilter, type SpacesRoute } from "./spaces-route";
 import {
   applySpaceList,
+  getCachedDocumentDetail,
+  getCachedDocumentMarkdown,
+  getCachedSpaceWorkspace,
+  invalidateCachedSpaceWorkspace,
+  isCachedSpaceWorkspaceFresh,
   mergeSpaceEventWorkspace,
   resolveSpaceEventNavigation,
+  setCachedDocumentDetail,
+  setCachedDocumentMarkdown,
+  setCachedSpaceWorkspace,
   subscribeSpaceEvents,
   useSpaces,
 } from "./spaces-store";
@@ -523,29 +533,59 @@ function FolderReadmeSection({
   includeDeleted?: boolean;
   onOpenDoc: (docId: string) => void;
 }) {
-  const [content, setContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const resolveCachedReadme = useCallback(() => {
+    const cachedDoc = getCachedDocumentDetail(spaceId, readmeDoc.id, includeDeleted);
+    if (cachedDoc && cachedDoc.document.updated_at === readmeDoc.updated_at) {
+      return cachedDoc.markdown_content;
+    }
+    return getCachedDocumentMarkdown(spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted);
+  }, [spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted]);
+
+  const [content, setContent] = useState<string | null>(() => resolveCachedReadme());
+  const contentRef = useRef<string | null>(content);
+  contentRef.current = content;
+  const [loading, setLoading] = useState(() => content === null);
+  const [navigating, setNavigating] = useState(false);
 
   useEffect(() => {
     let dead = false;
-    setLoading(true);
+    const cached = resolveCachedReadme();
+    if (cached !== null) {
+      setContent(cached);
+      setLoading(false);
+      setNavigating(false);
+      return;
+    }
+    if (contentRef.current !== null) {
+      setNavigating(true);
+      setLoading(false);
+    } else {
+      setLoading(true);
+      setNavigating(false);
+    }
     getSpaceDocumentMarkdown(spaceId, readmeDoc.id, includeDeleted ? { includeDeleted: true } : undefined)
       .then((text) => {
-        if (!dead) setContent(text);
+        if (dead) return;
+        setCachedDocumentMarkdown(spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted, text);
+        setContent(text);
       })
       .catch(() => {
         if (!dead) setContent(null);
       })
       .finally(() => {
-        if (!dead) setLoading(false);
+        if (!dead) {
+          setLoading(false);
+          setNavigating(false);
+        }
       });
     return () => {
       dead = true;
     };
-  }, [spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted]);
+  }, [spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted, resolveCachedReadme]);
 
   return (
-    <section className="rounded-2xl border border-border/80 bg-card/40 px-6 py-6 sm:px-8 sm:py-7">
+    <section className="relative overflow-hidden rounded-2xl border border-border/80 bg-card/40 px-6 py-6 sm:px-8 sm:py-7">
+      {navigating && <NavigationProgress label="Loading README" />}
       <div className="mb-4 flex items-center justify-between gap-2 border-b border-border/60 pb-3">
         <button
           type="button"
@@ -568,9 +608,11 @@ function FolderReadmeSection({
       </div>
 
       {loading ? (
-        <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" />
-          Loading README…
+        <div aria-busy="true" className="space-y-2.5 py-2">
+          <Skeleton className="h-3 w-4/5 max-w-full" />
+          <Skeleton className="h-3 w-3/5 max-w-full" />
+          <Skeleton className="h-3 w-4/5 max-w-full" />
+          <Skeleton className="h-3 w-2/5 max-w-full" />
         </div>
       ) : content && content.trim() !== "" ? (
         <ProgressiveMarkdown content={content} includeDeleted={includeDeleted} />
@@ -1224,9 +1266,11 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                       <Trash2 className="size-3.5" />
                       <span>Deleted spaces</span>
                     </h2>
-                    <span className="text-sm text-muted-foreground">
-                      {!ready ? "Loading…" : count(filteredDeletedSpaces.length, "space", "spaces")}
-                    </span>
+                    {ready && (
+                      <span className="text-sm text-muted-foreground">
+                        {count(filteredDeletedSpaces.length, "space", "spaces")}
+                      </span>
+                    )}
                   </div>
 
                   {!ready && filteredDeletedSpaces.length === 0 ? (
@@ -1482,6 +1526,75 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   );
 }
 
+// --- Cold-load Skeleton matching SpaceWorkspace layout ---
+
+export function SpaceWorkspaceSkeleton({
+  surface = "space",
+  hasOpenDoc = false,
+}: {
+  surface?: "space" | "project";
+  hasOpenDoc?: boolean;
+}) {
+  const isProject = surface === "project";
+  const label = isProject ? "Loading workspace" : "Loading space";
+  return (
+    <div aria-busy="true" className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-background">
+      <NavigationProgress label={label} />
+      <aside
+        aria-hidden="true"
+        className={`${
+          hasOpenDoc ? "hidden md:flex" : "flex w-full md:flex"
+        } min-h-0 shrink-0 flex-col border-r border-border bg-sidebar/40 md:w-[264px]`}
+      >
+        <div
+          {...(!isProject ? titleBarDragDeep : {})}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 ${
+            isProject ? "h-11" : TOP_ROW
+          }`}
+        >
+          <Skeleton className="h-4 w-32" />
+        </div>
+        <div className="space-y-3 px-3 py-4">
+          <Skeleton className="h-3 w-14" />
+          <Skeleton className="h-3.5 w-4/5" />
+          <Skeleton className="h-3.5 w-3/5" />
+          <Skeleton className="h-3.5 w-2/3" />
+          <Skeleton className="h-3.5 w-1/2" />
+        </div>
+      </aside>
+      <div
+        aria-hidden="true"
+        className={
+          hasOpenDoc
+            ? "flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+            : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
+        }
+      >
+        <div
+          {...(!isProject ? titleBarDragDeep : {})}
+          className={`flex shrink-0 items-center border-b border-border/70 px-4 ${
+            isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+          }`}
+        >
+          <Skeleton className="h-3.5 w-36" />
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <div className="mx-auto w-full max-w-3xl space-y-6 px-6 py-8 sm:px-10 sm:py-10">
+            <Skeleton className="h-7 w-2/5" />
+            <div className="space-y-2.5">
+              <Skeleton className="h-3 w-4/5 max-w-full" />
+              <Skeleton className="h-3 w-3/5 max-w-full" />
+              <Skeleton className="h-3 w-4/5 max-w-full" />
+              <Skeleton className="h-3 w-3/5 max-w-full" />
+              <Skeleton className="h-3 w-2/5 max-w-full" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // --- Reusable Workspace View (/spaces/<spaceId>... and /project/<id>/workspace/...) ---
 
 export function SpaceWorkspace({
@@ -1503,9 +1616,48 @@ export function SpaceWorkspace({
   const isAdmin = me?.role === "admin";
   const isProject = surface === "project";
 
-  const [detail, setDetail] = useState<SpaceDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState<SpaceDetail | null>(() => getCachedSpaceWorkspace(spaceId, showDeleted));
+  const detailRef = useRef<SpaceDetail | null>(detail);
+  detailRef.current = detail;
+  const [loading, setLoading] = useState(() => detail === null);
+  const [navigating, setNavigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const workspaceFetchSeqRef = useRef(0);
+  const targetDocIdRef = useRef<string | null | undefined>(docId);
+  targetDocIdRef.current = docId;
+
+  // Keeps the displayed space's route props steady while a cross-space swap is
+  // in flight so DocumentViewer never mounts a competing second loading state.
+  const displayedRouteRef = useRef({
+    spaceId,
+    folderId,
+    docId,
+    versionId,
+    mode,
+    chunk,
+    page,
+    panel,
+    showDeleted,
+    projectTitle,
+  });
+  const isSwitchingSpace = detail !== null && detail.space.id !== spaceId;
+  if (!isSwitchingSpace && detail !== null) {
+    displayedRouteRef.current = {
+      spaceId,
+      folderId,
+      docId,
+      versionId,
+      mode,
+      chunk,
+      page,
+      panel,
+      showDeleted,
+      projectTitle,
+    };
+  }
+  const activeRoute = isSwitchingSpace
+    ? displayedRouteRef.current
+    : { spaceId, folderId, docId, versionId, mode, chunk, page, panel, showDeleted, projectTitle };
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -1554,40 +1706,112 @@ export function SpaceWorkspace({
     }
   }, []);
 
-  const fetchWorkspace = useCallback(async () => {
-    try {
-      const res = showDeleted ? await getSpace(spaceId, { includeDeleted: true }) : await getSpace(spaceId);
-      setDetail(res);
-      setError(null);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : isProject ? "Could not load workspace." : "Could not load space.");
-    } finally {
-      setLoading(false);
-    }
-  }, [spaceId, isProject, showDeleted]);
+  const fetchWorkspace = useCallback(
+    async (opts?: { silent?: boolean; resetSearchOnCommit?: boolean; prefetchDocId?: string | null }) => {
+      const seq = ++workspaceFetchSeqRef.current;
+      const prefetchDocId = opts?.prefetchDocId ?? null;
+      const docPrefetch =
+        prefetchDocId && !getCachedDocumentDetail(spaceId, prefetchDocId, showDeleted)
+          ? (showDeleted
+              ? getSpaceDocument(spaceId, prefetchDocId, { includeDeleted: true })
+              : getSpaceDocument(spaceId, prefetchDocId)
+            )
+              .then((docRes) => {
+                setCachedDocumentDetail(spaceId, prefetchDocId, showDeleted, docRes);
+              })
+              .catch(() => {
+                // Non-fatal: DocumentViewer handles unavailable document states cleanly.
+              })
+          : null;
+      try {
+        const res = showDeleted ? await getSpace(spaceId, { includeDeleted: true }) : await getSpace(spaceId);
+        if (docPrefetch) await docPrefetch;
+        if (seq !== workspaceFetchSeqRef.current) return;
+        setCachedSpaceWorkspace(spaceId, showDeleted, res);
+        if (opts?.resetSearchOnCommit) {
+          setFilterText("");
+          setInSpaceHits(null);
+        }
+        setDetail(res);
+        setError(null);
+      } catch (err: unknown) {
+        if (seq !== workspaceFetchSeqRef.current) return;
+        const isNotFoundOrForbidden = err instanceof ApiError && (err.status === 404 || err.status === 403);
+        if (opts?.silent && !isNotFoundOrForbidden) {
+          return;
+        }
+        if (isNotFoundOrForbidden) {
+          invalidateCachedSpaceWorkspace(spaceId);
+        }
+        setDetail(null);
+        setError(
+          err instanceof Error ? err.message : isProject ? "Could not load workspace." : "Could not load space.",
+        );
+      } finally {
+        if (seq === workspaceFetchSeqRef.current) {
+          setLoading(false);
+          setNavigating(false);
+        }
+      }
+    },
+    [spaceId, isProject, showDeleted],
+  );
 
-  const prevSpaceIdRef = useRef<string | null>(null);
+  // Switch spaces using the thread-switching transition pattern:
+  //   - Cache hit: swap immediately (zero skeleton/progress bar) + silent reconcile.
+  //   - Warm switch (another space already on screen): keep previous space visible
+  //     with one top progress band until target space (and target doc if any) lands.
+  //   - Cold load (nothing displayed yet): render SpaceWorkspaceSkeleton.
   useEffect(() => {
-    if (prevSpaceIdRef.current !== spaceId) {
-      prevSpaceIdRef.current = spaceId;
+    const cached = getCachedSpaceWorkspace(spaceId, showDeleted);
+    const switchingSpace = detailRef.current !== null && detailRef.current.space.id !== spaceId;
+    if (cached) {
+      if (switchingSpace) {
+        setFilterText("");
+        setInSpaceHits(null);
+      }
+      setDetail(cached);
+      setError(null);
+      setLoading(false);
+      setNavigating(false);
+      if (!isCachedSpaceWorkspaceFresh(spaceId, showDeleted)) {
+        void fetchWorkspace({ silent: true });
+      }
+    } else if (detailRef.current !== null) {
+      setError(null);
+      setLoading(false);
+      setNavigating(true);
+      void fetchWorkspace({
+        resetSearchOnCommit: switchingSpace,
+        prefetchDocId: targetDocIdRef.current ?? null,
+      });
+    } else {
+      setError(null);
       setLoading(true);
-      setDetail(null);
-      setFilterText("");
-      setInSpaceHits(null);
+      setNavigating(false);
+      void fetchWorkspace({
+        resetSearchOnCommit: false,
+        prefetchDocId: targetDocIdRef.current ?? null,
+      });
     }
-    void fetchWorkspace();
-  }, [spaceId, fetchWorkspace]);
+    return () => {
+      workspaceFetchSeqRef.current += 1;
+    };
+  }, [spaceId, showDeleted, fetchWorkspace]);
 
   // Apply authoritative WebSocket space_event frames directly without HTTP refetches.
   useEffect(() => {
     return subscribeSpaceEvents((event) => {
-      if (event.space_id !== spaceId) return;
+      const currentDisplayedSpaceId = detailRef.current?.space.id ?? spaceId;
+      if (event.space_id !== currentDisplayedSpaceId) return;
 
       if (event.kind === "space_deleted") {
-        if (showDeleted && event.space?.deleted_at) {
+        if (activeRoute.showDeleted && event.space?.deleted_at) {
           setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted: true }) : prev));
           return;
         }
+        invalidateCachedSpaceWorkspace(currentDisplayedSpaceId);
+        if (currentDisplayedSpaceId !== spaceId) return;
         setDetail(null);
         setError(isProject ? "This workspace was deleted." : "This space was deleted.");
         if (!isProject) {
@@ -1597,14 +1821,18 @@ export function SpaceWorkspace({
         return;
       }
 
-      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted }) : prev));
+      setDetail((prev) =>
+        prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted: activeRoute.showDeleted }) : prev,
+      );
 
-      const redirect = resolveSpaceEventNavigation(event, { docId, folderId }, { showDeleted });
-      if (redirect) {
-        onNavigate({ spaceId, folderId: redirect.folderId, docId: redirect.docId }, { replace: true });
+      if (currentDisplayedSpaceId === spaceId) {
+        const redirect = resolveSpaceEventNavigation(event, { docId, folderId }, { showDeleted });
+        if (redirect) {
+          onNavigate({ spaceId, folderId: redirect.folderId, docId: redirect.docId }, { replace: true });
+        }
       }
     });
-  }, [spaceId, isProject, docId, folderId, showDeleted, onBack, onNavigate]);
+  }, [spaceId, isProject, docId, folderId, showDeleted, activeRoute.showDeleted, onBack, onNavigate]);
 
   // In-space RAG search when sidebar filter has >= 2 characters.
   useEffect(() => {
@@ -1645,9 +1873,12 @@ export function SpaceWorkspace({
     return map;
   }, [folders]);
 
-  const activeDoc = useMemo(() => (docId ? (documents.find((d) => d.id === docId) ?? null) : null), [documents, docId]);
+  const activeDoc = useMemo(
+    () => (activeRoute.docId ? (documents.find((d) => d.id === activeRoute.docId) ?? null) : null),
+    [documents, activeRoute.docId],
+  );
 
-  const activeFolderId = folderId ?? activeDoc?.folder_id ?? null;
+  const activeFolderId = activeRoute.folderId ?? activeDoc?.folder_id ?? null;
 
   const buildFolderPath = useCallback(
     (targetFolderId: string | null): { id: string; name: string }[] => {
@@ -1849,26 +2080,28 @@ export function SpaceWorkspace({
     // Optimistic local state update so drag-and-drop feels instantaneous.
     setDetail((prev) => {
       if (!prev) return prev;
-      if (payload.kind === "folder") {
-        return {
-          ...prev,
-          folders: prev.folders.map((f) => {
-            const nextParent = f.id === payload.id ? payload.targetParentId : f.parent_id;
-            const nextOrder = orderMap.get(f.id);
-            if (nextParent === f.parent_id && nextOrder === undefined) return f;
-            return { ...f, parent_id: nextParent, sort_order: nextOrder ?? f.sort_order };
-          }),
-        };
-      }
-      return {
-        ...prev,
-        documents: prev.documents.map((d) => {
-          const nextFolder = d.id === payload.id ? payload.targetParentId : d.folder_id;
-          const nextOrder = orderMap.get(d.id);
-          if (nextFolder === d.folder_id && nextOrder === undefined) return d;
-          return { ...d, folder_id: nextFolder, sort_order: nextOrder ?? d.sort_order };
-        }),
-      };
+      const next =
+        payload.kind === "folder"
+          ? {
+              ...prev,
+              folders: prev.folders.map((f) => {
+                const nextParent = f.id === payload.id ? payload.targetParentId : f.parent_id;
+                const nextOrder = orderMap.get(f.id);
+                if (nextParent === f.parent_id && nextOrder === undefined) return f;
+                return { ...f, parent_id: nextParent, sort_order: nextOrder ?? f.sort_order };
+              }),
+            }
+          : {
+              ...prev,
+              documents: prev.documents.map((d) => {
+                const nextFolder = d.id === payload.id ? payload.targetParentId : d.folder_id;
+                const nextOrder = orderMap.get(d.id);
+                if (nextFolder === d.folder_id && nextOrder === undefined) return d;
+                return { ...d, folder_id: nextFolder, sort_order: nextOrder ?? d.sort_order };
+              }),
+            };
+      setCachedSpaceWorkspace(prev.space.id, showDeleted, next);
+      return next;
     });
 
     try {
@@ -2121,13 +2354,8 @@ export function SpaceWorkspace({
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex h-full min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
-        {isProject ? "Loading workspace…" : "Loading space…"}
-      </div>
-    );
+  if (loading && !detail) {
+    return <SpaceWorkspaceSkeleton surface={surface} hasOpenDoc={docId != null} />;
   }
 
   if (error || !detail || !space) {
@@ -2153,12 +2381,15 @@ export function SpaceWorkspace({
     );
   }
 
-  const effectiveTitle = (isProject && projectTitle?.trim()) || space.name;
-  const hasOpenDoc = docId != null;
-  const currentFolder = folderId ? (folderById.get(folderId) ?? null) : null;
-  const overviewFolders = childrenFolders(folderId ?? null);
-  const overviewDocs = childrenDocs(folderId ?? null);
-  const overviewBreadcrumbs = buildFolderPath(folderId ?? null);
+  const displayedSpaceId = space.id;
+  const displayedDocId = activeRoute.docId ?? null;
+  const displayedFolderId = activeRoute.folderId ?? null;
+  const effectiveTitle = (isProject && activeRoute.projectTitle?.trim()) || space.name;
+  const hasOpenDoc = displayedDocId != null;
+  const currentFolder = displayedFolderId ? (folderById.get(displayedFolderId) ?? null) : null;
+  const overviewFolders = childrenFolders(displayedFolderId);
+  const overviewDocs = childrenDocs(displayedFolderId);
+  const overviewBreadcrumbs = buildFolderPath(displayedFolderId);
   const readmeDoc = overviewDocs.find((d) => isReadmeDocument(d)) ?? null;
   const accessLabel = resolveAccessSummary(space);
 
@@ -2174,6 +2405,7 @@ export function SpaceWorkspace({
       }}
       onDrop={(e) => void handleDrop(e)}
     >
+      {navigating && <NavigationProgress label={isProject ? "Loading workspace" : "Loading space"} />}
       {/* Trashed Space Banner */}
       {isSpaceTrashed && (
         <div
@@ -2282,8 +2514,8 @@ export function SpaceWorkspace({
           surface={surface}
           folders={folders}
           documents={documents}
-          selectedFolderId={folderId}
-          selectedDocId={docId}
+          selectedFolderId={displayedFolderId}
+          selectedDocId={displayedDocId}
           hasOpenDoc={hasOpenDoc}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
@@ -2332,27 +2564,27 @@ export function SpaceWorkspace({
               : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
           }
         >
-          {docId ? (
+          {displayedDocId ? (
             <DocumentViewer
-              spaceId={spaceId}
+              spaceId={displayedSpaceId}
               spaceName={effectiveTitle}
               surface={surface}
               accessSummary={accessLabel}
-              docId={docId}
+              docId={displayedDocId}
               folderPath={buildFolderPath(activeDoc?.folder_id ?? null)}
               spaceDocs={spaceWikiDocs}
-              versionId={versionId}
-              mode={mode}
-              chunk={chunk}
-              page={page}
-              panel={panel}
-              showDeleted={showDeleted}
+              versionId={activeRoute.versionId}
+              mode={activeRoute.mode}
+              chunk={activeRoute.chunk}
+              page={activeRoute.page}
+              panel={activeRoute.panel}
+              showDeleted={activeRoute.showDeleted}
               isAdmin={isAdmin}
               spaceDeleted={isSpaceTrashed}
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
               onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
-              onBack={() => onNavigate({ spaceId, folderId: folderId ?? null, docId: null })}
+              onBack={() => onNavigate({ spaceId: displayedSpaceId, folderId: displayedFolderId, docId: null })}
               onNavigate={onNavigate}
               onDeleted={() => void fetchWorkspace()}
               onRestored={() => void fetchWorkspace()}
@@ -2477,11 +2709,11 @@ export function SpaceWorkspace({
                   {/* Auto-Displayed README.md / index.md */}
                   {readmeDoc && (
                     <FolderReadmeSection
-                      spaceId={spaceId}
+                      spaceId={displayedSpaceId}
                       readmeDoc={readmeDoc}
                       canEdit={canEditActive}
                       includeDeleted={isSpaceTrashed}
-                      onOpenDoc={(id) => onNavigate({ spaceId, docId: id, folderId: null })}
+                      onOpenDoc={(id) => onNavigate({ spaceId: displayedSpaceId, docId: id, folderId: null })}
                     />
                   )}
 
