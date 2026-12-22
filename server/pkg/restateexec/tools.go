@@ -856,13 +856,11 @@ func (w *TurnWorkflow) boundOutput(ctx context.Context, in TurnInput, step int, 
 	var workspacePath string
 	if len(out.Content) > maxToolOutputHistoryBytes && w.deps.Sandbox != nil {
 		if writer, ok := w.deps.Sandbox.(SandboxWorkspaceWriter); ok {
-			if sandbox.ActorName == "" {
-				ensured, ensureErr := w.deps.Sandbox.Ensure(ctx, in, sandbox)
-				if ensureErr != nil {
-					return toolExecution{}, ensureErr
-				}
-				sandbox = ensured
+			ensured, ensureErr := w.deps.Sandbox.Ensure(ctx, in, sandbox)
+			if ensureErr != nil {
+				return toolExecution{}, ensureErr
 			}
+			sandbox = ensured
 			path, id := toolOutputWorkspacePath(in, step, call)
 			if writeErr := writer.WriteWorkspaceFile(ctx, sandbox, path, out.Content, id); writeErr != nil {
 				return toolExecution{}, writeErr
