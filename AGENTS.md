@@ -119,6 +119,13 @@ only what the repo cannot tell you.
   when they overflow (`docs/work-ui.md`). Do not use CSS `truncate` /
   `text-overflow: ellipsis` for UI labels; let longer content wrap where space
   permits and preserve full text for assistive technology and tooltips.
+- **No focus outlines or focus borders on input fields.**
+  Text inputs, search bars, command inputs, and textareas never draw a browser
+  focus outline, focus ring, or extra focus border (`outline: none`,
+  `box-shadow: none`, no `focus:ring` / `focus-visible:ring` / `focus:border`
+  highlight). `packages/ui/src/theme.css` suppresses `:focus` and
+  `:focus-visible` outlines globally on text fields; never re-introduce them
+  in component classes or custom CSS (`docs/work-ui.md`).
 - **Type sizes come from the theme scale.** `packages/ui/src/theme.css`
   declares the only steps (`text-3xs` … `text-2xl`). Views use those names;
   no raw `text-[Npx]`/`text-[Nrem]` sizes. Resize text by editing the token.

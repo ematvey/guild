@@ -251,7 +251,7 @@ b {
   transition: opacity 150ms ease;
 }
 
-/* Text fields use a quiet outline. The message composer is a single surface. */
+/* Text inputs and textareas never draw focus outlines or focus borders. */
 :where(
   input:not([type]),
   input:is(
@@ -263,11 +263,10 @@ b {
     [type="tel"],
     [type="number"]
   ),
-  select,
-  textarea:not([data-scrollable])
-):focus-visible {
-  outline: 1px solid color-mix(in srgb, var(--muted-foreground) 75%, var(--background));
-  outline-offset: 1px;
+  textarea
+):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
 }
 
 .guild-sidebar-theme {

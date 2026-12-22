@@ -420,7 +420,7 @@ html[data-work-ui] body .guild-inline-title:focus-visible,
   box-shadow: none;
 }
 
-/* Borderless hairline search/filter inputs that suppress theme.css's unlayered input outline. */
+/* Borderless hairline search and filter inputs. */
 .guild-plain-input:focus,
 .guild-plain-input:focus-visible {
   outline: none;
