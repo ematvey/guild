@@ -3,7 +3,7 @@
 // composer and socket state, so the sidebar and the chat never share state.
 import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
-import { ShieldAlert } from "lucide-react";
+import { ShieldWarning } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { HAS_SHELL, apiUrl } from "../../lib/session";
@@ -279,10 +279,16 @@ function ThreadView(props: ThreadProps) {
     [pushRoute],
   );
   const openChat = useCallback(
-    (id: string) => {
+    (id: string, messageSeq?: number | null) => {
       const row = chatsStore.get()?.find((c) => c.id === id) ?? archivedChatsStore.get()?.find((c) => c.id === id);
       setOpen(false);
-      pushRoute({ chatId: id, projectId: row?.project_id ?? null, overlay: null, tab: "chats" });
+      pushRoute({
+        chatId: id,
+        projectId: row?.project_id ?? null,
+        overlay: null,
+        tab: "chats",
+        messageSeq: messageSeq ?? null,
+      });
     },
     [pushRoute],
   );
@@ -324,10 +330,14 @@ function ThreadView(props: ThreadProps) {
   const expandSidebar = useCallback(() => sidebarState.setCollapsed(false), [sidebarState.setCollapsed]);
   const onCloseCreateProject = useCallback((next: boolean) => setCreateProjectOpen(next), []);
 
+  const searchOpenRef = useRef(route.searchOpen === true);
+  searchOpenRef.current = route.searchOpen === true;
+
   // Global hotkeys (desktop client + browser): Cmd/Ctrl+B toggles the
-  // sidebar; Cmd/Ctrl+N opens a new thread on the desktop client, while
-  // browsers hear only Ctrl+Alt+N — Chrome and friends reserve plain
-  // Ctrl+N at the browser level and never deliver it to the page.
+  // sidebar; Cmd/Ctrl+K toggles global search; Cmd/Ctrl+N opens a new thread
+  // on the desktop client, while browsers hear only Ctrl+Alt+N — Chrome and
+  // friends reserve plain Ctrl+N at the browser level and never deliver it to
+  // the page.
   useEffect(() => {
     if (isMobile && !OVERLAY_TITLE_BAR) return;
     const onKey = (e: KeyboardEvent) => {
@@ -336,6 +346,10 @@ function ThreadView(props: ThreadProps) {
         e.preventDefault();
         if (isMobile) setOpen((value) => !value);
         else if (!inSettingsMode) sidebarState.toggleCollapsed();
+      } else if (e.code === "KeyK" && !e.altKey) {
+        e.preventDefault();
+        if (isMobile) setOpen(false);
+        pushRoute({ searchOpen: !searchOpenRef.current });
       } else if (e.code === "KeyN" && (HAS_SHELL ? true : e.altKey)) {
         e.preventDefault();
         newChatRef.current();
@@ -343,7 +357,7 @@ function ThreadView(props: ThreadProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isMobile, inSettingsMode, sidebarState.toggleCollapsed]);
+  }, [isMobile, inSettingsMode, pushRoute, sidebarState.toggleCollapsed]);
 
   const openCreationChat = useCallback((request: string) => {
     chatBridgeRef.current?.openCreationChat(request);
@@ -366,7 +380,7 @@ function ThreadView(props: ThreadProps) {
       <RoutePage title="Organization settings" onOpenDrawer={openDrawerFromContent}>
         <div className="m-auto flex max-w-md flex-col items-center gap-4 p-6 text-center">
           <div className="flex size-11 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-            <ShieldAlert className="size-5" aria-hidden="true" />
+            <ShieldWarning className="size-5" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
             <h1 className="text-lg font-semibold">Admin access required</h1>
@@ -399,7 +413,15 @@ function ThreadView(props: ThreadProps) {
       </RoutePage>
     ) : route.spaces?.management ? (
       <RoutePage title="Spaces" onOpenDrawer={openDrawerFromContent}>
-        <OrgSpacesSection onOpenSpace={(spaceId) => pushRoute({ spaces: { spaceId } })} />
+        <OrgSpacesSection
+          showDeleted={Boolean(route.spaces.showDeleted)}
+          onToggleShowDeleted={(next) =>
+            pushRoute({ spaces: { spaceId: null, management: true, ...(next ? { showDeleted: true } : {}) } })
+          }
+          onOpenSpace={(spaceId, opts) =>
+            pushRoute({ spaces: { spaceId, ...(opts?.showDeleted ? { showDeleted: true } : {}) } })
+          }
+        />
       </RoutePage>
     ) : route.tab === "settings" && isOrgSection(route.settingsSection) ? (
       <RoutePage title={settingsTitle} onOpenDrawer={openDrawerFromContent}>
@@ -468,7 +490,7 @@ function ThreadView(props: ThreadProps) {
     </RoutePage>
   ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
     <RoutePage title="Scheduled tasks" onOpenDrawer={openDrawerFromContent}>
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <div>
           <AgentRoutinesPage
             agentId={route.agents.agentId}

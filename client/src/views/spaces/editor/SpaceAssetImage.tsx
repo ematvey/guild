@@ -7,7 +7,14 @@
 import { FadeText } from "@guild/ui/components/fade-text";
 import Image from "@tiptap/extension-image";
 import { type NodeViewProps, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
-import { Captions, Download, ImageOff, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import {
+  ClosedCaptioning,
+  DownloadSimple,
+  ImageBroken,
+  SpinnerGap,
+  ArrowsClockwise,
+  Trash,
+} from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { ContentImage } from "../../genui/image";
@@ -20,12 +27,19 @@ export interface AuthedSpaceImageProps {
   src: string;
   alt?: string;
   className?: string;
+  includeDeleted?: boolean;
   onResolvedUrl?: (url: string | null) => void;
 }
 
 /** Renders a space image asset (`guild-asset://` or `/api/v1/spaces/.../assets/...`)
  *  via authenticated fetch, or renders safe direct image URLs directly. */
-export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedSpaceImageProps) {
+export function AuthedSpaceImage({
+  src,
+  alt,
+  className,
+  includeDeleted = false,
+  onResolvedUrl,
+}: AuthedSpaceImageProps) {
   const trimmedSrc = src.trim();
   const parsed = parseGuildAssetUrl(trimmedSrc);
   const isRemote = !parsed && REMOTE_IMAGE_SCHEME_RE.test(trimmedSrc);
@@ -61,7 +75,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     setBlobUrl(null);
     onResolvedRef.current?.(null);
 
-    void fetchSpaceAssetBlobUrl(spaceId, assetId)
+    void fetchSpaceAssetBlobUrl(spaceId, assetId, includeDeleted ? { includeDeleted: true } : undefined)
       .then((url) => {
         if (cancelled) return;
         setBlobUrl(url);
@@ -78,7 +92,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     return () => {
       cancelled = true;
     };
-  }, [spaceId, assetId, isDirectLocal, isRemote, remotePolicy, trimmedSrc]);
+  }, [spaceId, assetId, includeDeleted, isDirectLocal, isRemote, remotePolicy, trimmedSrc]);
 
   if (isRemote) {
     return (
@@ -109,7 +123,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
       <span
         className={`my-2 inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground ${className ?? ""}`}
       >
-        <ImageOff className="size-3.5 shrink-0" aria-hidden="true" />
+        <ImageBroken className="size-3.5 shrink-0" aria-hidden="true" />
         <FadeText fadeWidth={12}>{alt?.trim() || "Image unavailable"}</FadeText>
       </span>
     );
@@ -128,6 +142,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
 }
 
 export interface SpaceImageExtensionOptions {
+  includeDeleted?: boolean;
   onReplaceImage?: (file: File) => Promise<{ assetUrl: string; filename: string }>;
 }
 
@@ -135,7 +150,9 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
   const src = typeof node.attrs.src === "string" ? node.attrs.src : "";
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
   const isEditable = editor.isEditable;
-  const onReplaceImage = (extension.options as SpaceImageExtensionOptions | undefined)?.onReplaceImage;
+  const options = extension.options as SpaceImageExtensionOptions | undefined;
+  const onReplaceImage = options?.onReplaceImage;
+  const includeDeleted = Boolean(options?.includeDeleted);
 
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [editingCaption, setEditingCaption] = useState(false);
@@ -186,7 +203,13 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
           selected ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : ""
         }`}
       >
-        <AuthedSpaceImage src={src} alt={alt} className="my-0" onResolvedUrl={setResolvedUrl} />
+        <AuthedSpaceImage
+          src={src}
+          alt={alt}
+          className="my-0"
+          includeDeleted={includeDeleted}
+          onResolvedUrl={setResolvedUrl}
+        />
 
         {/* Notion-style hover / selected action pill */}
         <div
@@ -211,7 +234,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <Captions className="size-3.5" aria-hidden="true" />
+              <ClosedCaptioning className="size-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -239,9 +262,9 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                 className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               >
                 {replacing ? (
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  <SpinnerGap className="size-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <ArrowsClockwise className="size-3.5" aria-hidden="true" />
                 )}
               </button>
             </>
@@ -259,7 +282,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
               }}
               className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <Download className="size-3.5" aria-hidden="true" />
+              <DownloadSimple className="size-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -275,7 +298,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
               }}
               className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             >
-              <Trash2 className="size-3.5" aria-hidden="true" />
+              <Trash className="size-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -326,6 +349,7 @@ export const SpaceImageExtension = Image.extend<SpaceImageExtensionOptions>({
   addOptions() {
     return {
       ...this.parent?.(),
+      includeDeleted: false,
       onReplaceImage: undefined,
     };
   },

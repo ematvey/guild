@@ -281,10 +281,6 @@ type AttachmentMetadataStore interface {
 	ResolveAttachments(ctx context.Context, chat string, ids []string) ([]agentloop.AttachmentRef, error)
 }
 
-type ToolArtifactStore interface {
-	SpillToolOutput(context.Context, SubmitRequest, agentloop.ToolCall, string, string) (agentloop.AttachmentRef, error)
-}
-
 type SubagentFailureStore interface {
 	FailChild(ctx context.Context, id, reason string) error
 }
@@ -323,6 +319,13 @@ type SandboxManager interface {
 	Execute(context.Context, SubmitRequest, SandboxRef, agentloop.ToolCall, string) (agentloop.ToolResult, error)
 	Suspend(context.Context, SandboxRef) error
 	Delete(context.Context, SandboxRef) error
+}
+
+// SandboxWorkspaceWriter writes a file inside a running sandbox workspace. The
+// sandbox /data volume persists, so large tool output files stay inspectable by
+// later shell commands and later Turns.
+type SandboxWorkspaceWriter interface {
+	WriteWorkspaceFile(ctx context.Context, ref SandboxRef, relativePath, content, idempotencyKey string) error
 }
 
 // MachineBridge verifies the bound Machine is online and applies its exec policy

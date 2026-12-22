@@ -2,9 +2,8 @@
 // search dialog and account menu. It owns its store subscriptions (chats,
 // projects, machines, agents, connections) so chat state never renders it.
 import { memo, useCallback, useRef } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
-import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@guild/ui/components/sheet";
 import { useAgentList } from "../../agents/agents-store";
 import { useMemberConnections } from "../../connections/connections-store";
@@ -13,6 +12,7 @@ import { Sidebar, type useSidebar } from "../../sidebar/sidebar";
 import { OrgSettingsPanel, SettingsPanel } from "../../sidebar/settings-panel";
 import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../../sidebar-rail";
 import type { PickedProject } from "../../projects/projects";
+import { GlobalSearchDialog } from "../../search/GlobalSearchDialog";
 import { SidebarSurface } from "./sidebar-surface";
 import { CHAT_ROOT, isOrgRoute, isPersonalSettingsRoute, type ChatRoute, type RoutePatch } from "../route";
 
@@ -71,7 +71,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onOpenProjectWorkspace?: (projectId: string) => void;
   onBackToProjects: () => void;
   onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
-  onOpenChat: (chatId: string) => void;
+  onOpenChat: (chatId: string, messageSeq?: number | null) => void;
   onOpenChatDeleted: () => void;
   onNewProject: () => void;
   onTabChange: (tab: RailTab) => void;
@@ -154,7 +154,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
     />
   );
 
-  const renderSidebar = (mode: "history" | "projects" | "search") => (
+  const renderSidebar = (mode: "history" | "projects") => (
     <SidebarSurface
       mode={mode}
       historyFilter={historyFilter}
@@ -186,7 +186,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       <div
         ref={syncSidebarScroll}
         onScroll={(event) => setSidebarScrolled(event.currentTarget.scrollTop > 0)}
-        className="work-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
+        className="work-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none"
       >
         {sidebarMode === "settings" ? (
           <SettingsPanel
@@ -299,17 +299,22 @@ export const ThreadSidebar = memo(function ThreadSidebar({
           {menu}
         </Sidebar>
       )}
-      <Dialog
+      <GlobalSearchDialog
         open={route.searchOpen === true}
         onOpenChange={(open) => {
           if (!open) pushRoute({ searchOpen: false });
         }}
-      >
-        <DialogContent className="max-w-xl" aria-describedby={undefined}>
-          <DialogTitle className="text-sm">Search</DialogTitle>
-          {renderSidebar("search")}
-        </DialogContent>
-      </Dialog>
+        chatId={chatId}
+        personalAgentId={personalAgent?.id ?? null}
+        onOpenChat={onOpenChat}
+        onOpenProject={onOpenProject}
+        onNewChat={onNewChat}
+        onNewProject={onNewProject}
+        onNavigate={(patch) => {
+          closeMobile();
+          pushRoute(patch);
+        }}
+      />
     </>
   );
 });

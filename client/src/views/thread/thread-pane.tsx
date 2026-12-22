@@ -3,7 +3,7 @@
 // the jump-to-bottom button.
 import { memo, useMemo, type RefObject, type UIEvent } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown, CornerUpLeft, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowElbowUpLeft, SpinnerGap } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
@@ -39,6 +39,7 @@ const TextBlock = memo(function TextBlock({
   intermediate = false,
   inWorkRun = false,
   showStamp = true,
+  highlighted = false,
   origin,
   onOpenOrigin,
 }: {
@@ -60,6 +61,8 @@ const TextBlock = memo(function TextBlock({
   /** Show the timestamp and copy button. False on the still-running turn's
    *  last message until the turn settles and confirms it as final. */
   showStamp?: boolean;
+  /** Temporary highlight when jumped to from search. */
+  highlighted?: boolean;
   /** The run this message was delivered from. Rendered in the body so the
    *  timestamp stays under the link. */
   origin?: { chat_id: string; title: string } | null;
@@ -69,14 +72,21 @@ const TextBlock = memo(function TextBlock({
   return (
     <div
       data-agent-message
+      data-message-seq={b.seq}
       data-agent-intermediate={intermediate ? "" : undefined}
-      className={inWorkRun ? "group py-1.5" : "group"}
+      className={
+        highlighted
+          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2`
+          : inWorkRun
+            ? "group py-1.5"
+            : "group"
+      }
     >
       <div
         className={
           inWorkRun
-            ? `max-w-none space-y-2 text-base leading-relaxed text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
-            : `max-w-none space-y-3 text-base leading-[1.75] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
+            ? `max-w-none space-y-2.5 text-base leading-[1.75] text-muted-foreground ${MD_CLASS} ${MD_TABLE_CLASS}`
+            : `max-w-none space-y-4 text-base leading-[1.85] transition-colors duration-200 ${intermediate ? "text-muted-foreground" : ""} ${MD_CLASS} ${MD_TABLE_CLASS}`
         }
       >
         <GenuiPlacementContext.Provider value={placement}>
@@ -104,7 +114,7 @@ const TextBlock = memo(function TextBlock({
             onClick={() => onOpenOrigin?.(origin.chat_id)}
             className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
           >
-            <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
             <FadeText>Opened by the agent run</FadeText>
             <FadeText className="max-w-56 text-foreground">{origin.title}</FadeText>
           </button>
@@ -162,6 +172,8 @@ export function ThreadPane({
   onOpenChildChat,
   scroll,
   readOnly = false,
+  highlightedSeq = null,
+  expandSeq = null,
 }: {
   blocks: RenderBlock[];
   loading: boolean;
@@ -186,6 +198,10 @@ export function ThreadPane({
   onOpenChildChat: (chatId: string) => void;
   scroll: ThreadPaneScroll;
   readOnly?: boolean;
+  /** Message sequence currently highlighted after jumping from search. */
+  highlightedSeq?: number | null;
+  /** Message sequence that should auto-expand a collapsed worked-for run. */
+  expandSeq?: number | null;
 }) {
   const displayEntries = useDisplayEntries(blocks, busy);
   const isStopping = !!(viewChatId && stopping[viewChatId]);
@@ -229,6 +245,7 @@ export function ThreadPane({
   const transcriptElements = useMemo(() => {
     const renderEntry = (e: ViewEntry) => {
       if (e.kind === "work") {
+        const containsExpandTarget = expandSeq !== null && e.run.some((b) => b.seq === expandSeq);
         return (
           <WorkedForBlock
             key={`work-${e.run[0]!.key}`}
@@ -237,6 +254,7 @@ export function ThreadPane({
             stopping={isStopping}
             turnStart={e.turnStart}
             truncated={hasMore && e === firstEntry}
+            forceOpen={containsExpandTarget}
           >
             {e.run.map((b) =>
               b.kind === "reasoning" ? (
@@ -257,6 +275,7 @@ export function ThreadPane({
                   intermediate
                   inWorkRun
                   showStamp={false}
+                  highlighted={highlightedSeq !== null && b.seq === highlightedSeq}
                   origin={null}
                   onOpenOrigin={onOpenChat}
                 />
@@ -274,10 +293,19 @@ export function ThreadPane({
         );
       }
       if (e.b.kind === "user") {
+        const isHighlighted = highlightedSeq !== null && e.b.seq === highlightedSeq;
         return (
-          <div key={e.b.key} className="group ml-auto w-fit max-w-[80%]">
+          <div
+            key={e.b.key}
+            data-message-seq={e.b.seq}
+            className={
+              isHighlighted
+                ? "group ml-auto w-fit max-w-[80%] guild-message-highlight p-1.5"
+                : "group ml-auto w-fit max-w-[80%]"
+            }
+          >
             <div
-              className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.75] ${WRAP_ANYWHERE}`}
+              className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.85] ${WRAP_ANYWHERE}`}
             >
               {e.b.text && <div className="whitespace-pre-wrap">{e.b.text}</div>}
               {e.b.attachments && e.b.attachments.length > 0 && (
@@ -330,6 +358,7 @@ export function ThreadPane({
           showInterrupted={!busy}
           intermediate={e.intermediate}
           showStamp={!e.unsettled}
+          highlighted={highlightedSeq !== null && e.b.seq === highlightedSeq}
           origin={!originAsThreadLink && e.b.key === firstTextKey ? originLink : null}
           onOpenOrigin={onOpenChat}
         />
@@ -377,6 +406,8 @@ export function ThreadPane({
     firstEntry,
     lastEntry,
     answers,
+    highlightedSeq,
+    expandSeq,
   ]);
 
   if (blocks.length === 0) {
@@ -396,7 +427,7 @@ export function ThreadPane({
         <div
           ref={scroll.pane}
           data-scrollable
-          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable]"
+          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable]"
           onScroll={scroll.onScroll}
         >
           <div
@@ -411,7 +442,7 @@ export function ThreadPane({
                   onClick={() => onOpenChat(originLink.chat_id)}
                   className="flex w-fit items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
-                  <CornerUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
+                  <ArrowElbowUpLeft className="size-3.5 shrink-0" aria-hidden="true" />
                   <FadeText>Latest routine run</FadeText>
                   <FadeText className="max-w-56 text-foreground">{originLink.title}</FadeText>
                 </button>
@@ -451,7 +482,7 @@ export function ThreadPane({
                 exact FRAME_ROW_CLASS 28px chrome geometry as CompactionCard. */}
             {compacting && (
               <div className={`${FRAME_ROW_CLASS} text-muted-foreground`}>
-                <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                <SpinnerGap className="size-3.5 shrink-0 animate-spin" />
                 <span>Compacting thread…</span>
               </div>
             )}

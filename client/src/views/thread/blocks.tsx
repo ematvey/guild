@@ -1,9 +1,9 @@
 // System-style transcript blocks: the loading skeleton, the reasoning frame,
 // the compaction card and the hover stamps under messages.
 import { useEffect, useMemo, useState } from "react";
-import { Brain, Check, Copy } from "lucide-react";
+import { Brain, Check, Copy } from "@phosphor-icons/react";
 import Markdown from "react-markdown";
-import { Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
+import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { FadeTitle } from "../sidebar/chrome";
 import { Frame } from "../frame";
@@ -36,11 +36,7 @@ export function ThreadSkeleton() {
 /// A thread swap in flight: one soft band sweeps the top edge. There is no
 /// track, so an idle view shows no line.
 export function ThreadProgress() {
-  return (
-    <div role="progressbar" aria-label="Loading thread" className="absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden">
-      <div className="h-full w-1/3 bg-gradient-to-r from-transparent via-primary to-transparent opacity-70 motion-safe:animate-thread-progress" />
-    </div>
-  );
+  return <NavigationProgress label="Loading thread" />;
 }
 
 /// The chat header's title slot: a fixed-size placeholder while the title is

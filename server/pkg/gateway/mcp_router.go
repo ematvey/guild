@@ -18,7 +18,16 @@ import (
 // MCPRouter serves curated Org & Personal MCP tools for Direct OIDC clients (`/mcp`, `/mcp/{slug}`),
 // Substrate Actors (`/internal/actor-mcp`), and safe read-only App functions.
 // Hot-path tool listing, resolution, and secret lookup read from Store's atomic in-RAM RuntimeSnapshot.
-const memberEmptyProbeCooldown = 60 * time.Second
+const (
+	memberEmptyProbeCooldown = 60 * time.Second
+	sharedEmptyProbeCooldown = 60 * time.Second
+)
+
+type probeCall struct {
+	done  chan struct{}
+	tools []DiscoveredTool
+	err   error
+}
 
 type MCPRouter struct {
 	store     *Store
@@ -28,6 +37,7 @@ type MCPRouter struct {
 
 	probeMu         sync.Mutex
 	emptyProbeUntil map[string]time.Time
+	inFlightProbes  map[string]*probeCall
 }
 
 // NewMCPRouter constructs the unified Tool Gateway MCP router.
@@ -381,6 +391,8 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 // ensureSharedConnectionTools lazily probes an enabled Shared Connection when its own
 // cached discovered_tools list is empty, ensuring tools/call and discovery never inherit
 // another connection's metadata or authorize a tool using guessed annotations.
+// Concurrent callers share one single-flight probe and failures enter a cooldown so a
+// broken upstream MCP server cannot stall repeated App or catalog checks.
 func (r *MCPRouter) ensureSharedConnectionTools(
 	ctx context.Context,
 	it *IntegrationRow,
@@ -397,36 +409,84 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 	if targetURL == "" {
 		return nil, errors.New("integration URL is empty")
 	}
-	if _, err := mcp.ValidateURL(ctx, targetURL, r.policy); err != nil {
-		return nil, err
+
+	probeKey := "shared:" + it.OrgID + ":" + it.Name + ":" + sc.Name
+	r.probeMu.Lock()
+	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
+		r.probeMu.Unlock()
+		return nil, errors.New("shared connection probe in cooldown")
 	}
-	headers, err := r.buildSharedConnectionHeaders(ctx, it, sc, caller)
-	if err != nil {
-		return nil, err
+	if call, ok := r.inFlightProbes[probeKey]; ok {
+		r.probeMu.Unlock()
+		select {
+		case <-call.done:
+			return call.tools, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers)
-	if err != nil {
-		return nil, err
+	call := &probeCall{done: make(chan struct{})}
+	if r.inFlightProbes == nil {
+		r.inFlightProbes = make(map[string]*probeCall)
 	}
-	discovered := make([]DiscoveredTool, 0, len(tools))
-	for _, t := range tools {
-		discovered = append(discovered, DiscoveredTool{
-			Name:        t.Name,
-			Description: t.Description,
-			Class:       classifyDefaultTool(t.Name, t.Annotations),
-			InputSchema: t.InputSchema,
-		})
+	r.inFlightProbes[probeKey] = call
+	r.probeMu.Unlock()
+
+	go func() {
+		defer close(call.done)
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+
+		var (
+			discovered []DiscoveredTool
+			probeErr   error
+		)
+		if _, err := mcp.ValidateURL(probeCtx, targetURL, r.policy); err != nil {
+			probeErr = err
+		} else if headers, err := r.buildSharedConnectionHeaders(probeCtx, it, sc, caller); err != nil {
+			probeErr = err
+		} else if _, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers); err != nil {
+			probeErr = err
+		} else {
+			discovered = make([]DiscoveredTool, 0, len(tools))
+			for _, t := range tools {
+				discovered = append(discovered, DiscoveredTool{
+					Name:        t.Name,
+					Description: t.Description,
+					Class:       classifyDefaultTool(t.Name, t.Annotations),
+					InputSchema: t.InputSchema,
+				})
+			}
+			if len(discovered) > 0 {
+				_ = r.store.UpdateSharedConnectionProbeResult(probeCtx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
+			}
+		}
+
+		call.tools = discovered
+		call.err = probeErr
+
+		r.probeMu.Lock()
+		delete(r.inFlightProbes, probeKey)
+		if probeErr != nil || len(discovered) == 0 {
+			if r.emptyProbeUntil == nil {
+				r.emptyProbeUntil = make(map[string]time.Time)
+			}
+			r.emptyProbeUntil[probeKey] = time.Now().Add(sharedEmptyProbeCooldown)
+		}
+		r.probeMu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return call.tools, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	if len(discovered) > 0 {
-		_ = r.store.UpdateSharedConnectionProbeResult(ctx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
-	}
-	return discovered, nil
 }
 
 // ensureMemberConnectionTools lazily probes a connected personal connection when its cached
 // discovered_tools list is empty (e.g. pre-migration connection or initial probe timeout).
+// Concurrent callers share one single-flight probe and failures enter a cooldown.
 func (r *MCPRouter) ensureMemberConnectionTools(
 	ctx context.Context,
 	it *IntegrationRow,
@@ -442,21 +502,50 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 	if mQual, _, _, _ := EvaluateMemberAuth(it, caller); !mQual {
 		return mc
 	}
-	probeKey := it.OrgID + ":" + caller.UserID + ":" + it.Name
+	probeKey := "member:" + it.OrgID + ":" + caller.UserID + ":" + it.Name
 	r.probeMu.Lock()
-	until := r.emptyProbeUntil[probeKey]
-	r.probeMu.Unlock()
-	if !until.IsZero() && time.Now().Before(until) {
+	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
+		r.probeMu.Unlock()
 		return mc
 	}
-	probed, err := r.ProbeMemberConnection(ctx, it, caller)
-	if err != nil || len(probed) == 0 {
-		r.probeMu.Lock()
-		if r.emptyProbeUntil == nil {
-			r.emptyProbeUntil = make(map[string]time.Time)
+	call, waiting := r.inFlightProbes[probeKey]
+	if !waiting {
+		call = &probeCall{done: make(chan struct{})}
+		if r.inFlightProbes == nil {
+			r.inFlightProbes = make(map[string]*probeCall)
 		}
-		r.emptyProbeUntil[probeKey] = time.Now().Add(memberEmptyProbeCooldown)
-		r.probeMu.Unlock()
+		r.inFlightProbes[probeKey] = call
+	}
+	r.probeMu.Unlock()
+
+	if !waiting {
+		go func() {
+			defer close(call.done)
+			probeCtx := context.WithoutCancel(ctx)
+			probed, err := r.ProbeMemberConnection(probeCtx, it, caller)
+			call.tools = probed
+			call.err = err
+
+			r.probeMu.Lock()
+			delete(r.inFlightProbes, probeKey)
+			if err != nil || len(probed) == 0 {
+				if r.emptyProbeUntil == nil {
+					r.emptyProbeUntil = make(map[string]time.Time)
+				}
+				r.emptyProbeUntil[probeKey] = time.Now().Add(memberEmptyProbeCooldown)
+			}
+			r.probeMu.Unlock()
+		}()
+	}
+
+	select {
+	case <-call.done:
+	case <-ctx.Done():
+		return mc
+	}
+
+	probed, err := call.tools, call.err
+	if err != nil || len(probed) == 0 {
 		var statusErr *mcp.HTTPStatusError
 		if err != nil && ((errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusUnauthorized) || isTerminalOAuthRefreshError(err)) {
 			cp := *mc

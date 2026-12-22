@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/analytics"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
@@ -818,7 +819,7 @@ func NewApp(
 				isAdmin = u.Role == "admin"
 			}
 		}
-		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
+		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID, true)
 	}
 	providers.SpaceEventSnapshot = func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (hub.SpaceEventSnapshotPayload, error) {
 		if spacesSvc == nil {
@@ -929,6 +930,23 @@ func NewApp(
 	})))
 	pushHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	releasesHandler.RegisterRoutes(apiMux)
+	var searchConnections func(ctx context.Context, caller gateway.CallerIdentity) (*gateway.MemberConnectionsSummary, error)
+	if gwClient != nil {
+		searchConnections = gwClient.MemberConnections
+	}
+	searchHandler := NewSearchHandler(SearchDeps{
+		Pool:        pool,
+		Threads:     threadsStore,
+		Projects:    projectsStore,
+		Spaces:      spacesSvc,
+		Apps:        appsSvc,
+		Routines:    routinesStore,
+		Skills:      skillsStore,
+		MCP:         mcpStore,
+		Connections: searchConnections,
+		Logger:      logger,
+	})
+	searchHandler.RegisterRoutes(apiMux, authHandler.RequireUser)
 	registerGatewayAPIRoutes(apiMux, gwClient, pool, authHandler.RequireUser, authHandler.RequireAdmin)
 
 	// Unmatched /api/* paths return the uniform JSON not-found envelope.
@@ -1254,6 +1272,7 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 			Description:      "Default workspace execution profile",
 			HarnessID:        defaultHarnessID,
 			ModelRoute:       strings.TrimSpace(sub.DefaultModelRoute),
+			SystemPrompt:     agentloop.DefaultSystemPrompt,
 			EgressProfile:    runtime.EgressProfileConfig{Name: "guild-gateway-only"},
 			SubagentPolicy:   runtime.SubagentPolicy{Enabled: true}.Normalized(),
 			AvailableInWork:  true,
@@ -1608,7 +1627,9 @@ func serveSpacePreviewLink(
 			Email:  u.Email,
 			Role:   u.Role,
 		}
-		if _, err := svc.GetDocumentDetailByID(req.Context(), viewer, id); err != nil {
+		incDel := strings.EqualFold(strings.TrimSpace(req.URL.Query().Get("include_deleted")), "true") ||
+			strings.TrimSpace(req.URL.Query().Get("include_deleted")) == "1"
+		if _, err := svc.GetDocumentDetailByID(req.Context(), viewer, id, incDel); err != nil {
 			var apiErr *spaces.APIError
 			if errors.As(err, &apiErr) {
 				WriteError(rw, apiErr.HTTPStatus(), apiErr.ErrorCode(), apiErr.Error())
@@ -1617,7 +1638,7 @@ func serveSpacePreviewLink(
 			WriteError(rw, http.StatusInternalServerError, "internal", "internal server error")
 			return
 		}
-		tok, err := svc.PreviewToken(req.Context(), viewer, "", id)
+		tok, err := svc.PreviewToken(req.Context(), viewer, "", id, incDel)
 		if err != nil {
 			var apiErr *spaces.APIError
 			if errors.As(err, &apiErr) {

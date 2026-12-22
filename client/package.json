@@ -16,6 +16,7 @@
     "@guild/wire": "file:../packages/wire",
     "@openuidev/lang-core": "1.1.0",
     "@openuidev/react-lang": "1.1.0",
+    "@phosphor-icons/react": "^2.1.10",
     "@tanstack/react-table": "^8.21.3",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.4.2",

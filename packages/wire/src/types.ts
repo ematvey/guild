@@ -229,7 +229,7 @@ export type ServerFrame =
   /** The Apps the member sees: their own and those shared with the org. */
   | { type: "app_list"; apps: App[] }
   /** The Spaces visible to the member, newest change first. */
-  | { type: "space_list"; spaces: SpaceSummary[]; can_create?: boolean }
+  | { type: "space_list"; spaces: SpaceSummary[]; deleted_spaces?: SpaceSummary[]; can_create?: boolean }
   /** An incremental Space mutation notice. */
   | {
       type: "space_event";

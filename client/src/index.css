@@ -8,6 +8,7 @@ html,
 body,
 #root {
   min-height: 100%;
+  overscroll-behavior: none;
 }
 
 body {
@@ -249,8 +250,8 @@ html:hover .work-sidebar-scroll,
 
    Layout spacing, radii, content column width and dialog width scale follow
    the same --ui-scale value, so controls, gaps and containers grow or shrink
-   with the text. The desktop shell centers the macOS traffic lights in the
-   scaled top row; the native controls keep their fixed size. */
+   with the text. The chrome row beside native window controls resets these
+   tokens in titlebar.ts and stays fixed. */
 :root {
   --spacing: calc(0.25rem * var(--ui-scale));
   --container-xs: calc(20rem * var(--ui-scale));
@@ -420,7 +421,7 @@ html[data-work-ui] body .guild-inline-title:focus-visible,
   box-shadow: none;
 }
 
-/* Borderless hairline search/filter inputs that suppress theme.css's unlayered input outline. */
+/* Borderless hairline search and filter inputs. */
 .guild-plain-input:focus,
 .guild-plain-input:focus-visible {
   outline: none;
@@ -441,6 +442,16 @@ html[data-work-ui] body .guild-inline-title:focus-visible,
 html.dark .guild-cited-block {
   background: color-mix(in srgb, oklch(0.78 0.15 78) 18%, transparent);
   box-shadow: inset 3px 0 0 oklch(0.78 0.15 78);
+}
+
+/* Temporary highlight when jumping to a matched message from global search. */
+.guild-message-highlight {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent);
+  border-radius: 0.75rem;
+  transition:
+    background-color 300ms ease,
+    box-shadow 300ms ease;
 }
 
 .guild-tiptap {

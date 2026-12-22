@@ -1,6 +1,6 @@
 // Sidebar account button and its caller-supplied menu.
 
-import { ChevronDown } from "lucide-react";
+import { CaretDown } from "@phosphor-icons/react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@guild/ui/components/dropdown-menu";
@@ -31,7 +31,7 @@ export function UserBadge({
           <span className="flex min-w-0 text-left">
             <FadeTitle text={name} />
           </span>
-          <ChevronDown className="text-muted-foreground" aria-hidden="true" />
+          <CaretDown className="text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-56">

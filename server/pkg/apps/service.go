@@ -1056,14 +1056,24 @@ func (s *Service) computeAvailability(ctx context.Context, row *AppRow, viewer V
 	toolSet := map[string]struct{}{}
 	for _, fn := range row.Functions {
 		key := fn.Integration + "\x00" + fn.Tool
+		errKey := "\x00integration_err\x00" + fn.Integration
 		meta, seen := cache[key]
 		if !seen {
-			m, err := s.invoker.CheckReach(ctx, viewer, fn.Integration, fn.Tool)
-			if err != nil {
-				m = &ToolMetadata{Integration: fn.Integration, Tool: fn.Tool, Available: false, Reason: err.Error()}
+			if prevErr, failed := cache[errKey]; failed {
+				meta = &ToolMetadata{Integration: fn.Integration, Tool: fn.Tool, Available: false, Reason: prevErr.Reason}
+				cache[key] = meta
+			} else if ctx.Err() != nil {
+				meta = &ToolMetadata{Integration: fn.Integration, Tool: fn.Tool, Available: false, Reason: ctx.Err().Error()}
+				cache[key] = meta
+			} else {
+				m, err := s.invoker.CheckReach(ctx, viewer, fn.Integration, fn.Tool)
+				if err != nil {
+					m = &ToolMetadata{Integration: fn.Integration, Tool: fn.Tool, Available: false, Reason: err.Error()}
+					cache[errKey] = m
+				}
+				cache[key] = m
+				meta = m
 			}
-			cache[key] = m
-			meta = m
 		}
 		if meta == nil {
 			toolSet[fn.Integration+"/"+fn.Tool] = struct{}{}

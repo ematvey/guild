@@ -8,23 +8,23 @@ import {
   Check,
   Copy,
   Eye,
-  FileCode2,
+  FileCode,
   FileText,
-  History,
+  ClockCounterClockwise,
   Info,
-  Layers,
-  Link2,
-  Loader2,
-  RefreshCw,
-  RotateCcw,
-} from "lucide-react";
-import { Badge } from "@guild/ui/components/badge";
+  Stack,
+  Link,
+  SpinnerGap,
+  ArrowsClockwise,
+  ArrowCounterClockwise,
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@guild/ui/components/sheet";
 import type { DocumentDetail, SpaceChunk, SpaceDocumentVersion } from "../../lib/api/spaces";
 import { count, formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
+import { RIGHT_SHEET_TOP_INSET } from "../../lib/titlebar";
 import { ChunksInspector } from "./ChunksInspector";
 import { isIndexingStatus, statusLabel } from "./file-helpers";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -58,10 +58,13 @@ export function VersionHistoryDrawer({
 }: VersionHistoryDrawerProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:w-[25rem] sm:max-w-md">
+      <SheetContent
+        side="right"
+        className={`flex w-full flex-col gap-0 p-0 sm:w-[25rem] sm:max-w-md ${RIGHT_SHEET_TOP_INSET}`}
+      >
         <div className="shrink-0 border-b border-border/70 px-5 py-4 pr-11">
           <SheetTitle className="flex items-center gap-2 text-base font-semibold">
-            <History className="size-4 text-muted-foreground" />
+            <ClockCounterClockwise className="size-4 text-muted-foreground" />
             Version history
           </SheetTitle>
           <SheetDescription className="mt-0.5 min-w-0 text-sm">
@@ -96,15 +99,11 @@ export function VersionHistoryDrawer({
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-sm font-semibold text-foreground">v{ver.version_num}</span>
-                            {isCurrent && (
-                              <Badge variant="secondary" className="text-sm">
-                                Latest
-                              </Badge>
-                            )}
+                            {isCurrent && <span className="text-sm text-muted-foreground">· Latest</span>}
                             {isViewing && !isCurrent && (
-                              <Badge variant="outline" className="text-sm text-amber-700 dark:text-amber-300">
-                                Previewing
-                              </Badge>
+                              <span className="text-sm font-medium text-amber-700 dark:text-amber-300">
+                                · Previewing
+                              </span>
                             )}
                           </div>
                           {ver.note && <p className="break-words text-sm font-medium text-foreground">{ver.note}</p>}
@@ -139,9 +138,9 @@ export function VersionHistoryDrawer({
                             onClick={() => onRestoreVersion(ver)}
                           >
                             {restoringId === ver.id ? (
-                              <Loader2 className="size-3 animate-spin" />
+                              <SpinnerGap className="size-3 animate-spin" />
                             ) : (
-                              <RotateCcw className="size-3" />
+                              <ArrowCounterClockwise className="size-3" />
                             )}
                             Restore
                           </Button>
@@ -171,6 +170,7 @@ export interface RagDetailsDrawerProps {
   onTabChange?: (tab: RagDrawerTab) => void;
   spaceId: string;
   detail: DocumentDetail;
+  includeDeleted?: boolean;
   isMarkdown: boolean;
   isPdf: boolean;
   displayMarkdown: string;
@@ -189,6 +189,7 @@ export function RagDetailsDrawer({
   onTabChange,
   spaceId,
   detail,
+  includeDeleted = false,
   isMarkdown,
   isPdf,
   displayMarkdown,
@@ -216,6 +217,7 @@ export function RagDetailsDrawer({
   }, [open, initialTab, isMarkdown, controlledTab]);
 
   const doc = detail.document;
+  const includeDeletedRead = Boolean(includeDeleted || doc.deleted_at);
   const backlinks = detail.backlinks ?? [];
   const chunksVersionKey = `${doc.current_version_num}-${doc.chunk_count}-${doc.status}-${doc.updated_at}`;
   const displayedChunkCount = liveChunkTotal ?? (isIndexingStatus(doc.status) ? 0 : doc.chunk_count);
@@ -234,7 +236,10 @@ export function RagDetailsDrawer({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:w-[32rem] sm:max-w-xl">
+      <SheetContent
+        side="right"
+        className={`flex w-full flex-col gap-0 p-0 sm:w-[32rem] sm:max-w-xl ${RIGHT_SHEET_TOP_INSET}`}
+      >
         {/* Header */}
         <div className="shrink-0 space-y-3 border-b border-border/70 px-5 pb-3 pt-4 pr-11">
           <div className="min-w-0">
@@ -260,7 +265,7 @@ export function RagDetailsDrawer({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <Layers className="size-3.5" />
+              <Stack className="size-3.5" />
               Chunks ({displayedChunkCount})
             </button>
             {!isMarkdown && (
@@ -273,7 +278,7 @@ export function RagDetailsDrawer({
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <FileCode2 className="size-3.5" />
+                <FileCode className="size-3.5" />
                 Extracted text
               </button>
             )}
@@ -302,6 +307,7 @@ export function RagDetailsDrawer({
           <ChunksInspector
             spaceId={spaceId}
             docId={doc.id}
+            includeDeleted={includeDeletedRead}
             versionKey={chunksVersionKey}
             totalHint={isIndexingStatus(doc.status) ? 0 : doc.chunk_count}
             isIndexing={isIndexingStatus(doc.status)}
@@ -320,7 +326,7 @@ export function RagDetailsDrawer({
         ) : tab === "extracted" && !isMarkdown ? (
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             {displayMarkdown.trim() ? (
-              <ProgressiveMarkdown content={displayMarkdown} />
+              <ProgressiveMarkdown content={displayMarkdown} includeDeleted={includeDeletedRead} />
             ) : (
               <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
                 {isIndexingStatus(doc.status)
@@ -335,7 +341,7 @@ export function RagDetailsDrawer({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                  <Link2 className="size-3.5" />
+                  <Link className="size-3.5" />
                   Backlinks ({backlinks.length})
                 </h3>
               </div>
@@ -373,7 +379,7 @@ export function RagDetailsDrawer({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Document info</h3>
-                {detail.can_edit && (
+                {detail.can_edit && !doc.deleted_at && (
                   <Button
                     type="button"
                     variant="outline"
@@ -383,9 +389,9 @@ export function RagDetailsDrawer({
                     className="h-7 gap-1.5 px-2.5 text-sm"
                   >
                     {retrying || isIndexingStatus(doc.status) ? (
-                      <Loader2 className="size-3 animate-spin" />
+                      <SpinnerGap className="size-3 animate-spin" />
                     ) : (
-                      <RefreshCw className="size-3" />
+                      <ArrowsClockwise className="size-3" />
                     )}
                     Re-index
                   </Button>

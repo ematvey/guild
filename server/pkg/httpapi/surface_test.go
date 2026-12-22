@@ -12,6 +12,7 @@ func TestSurfaceAllowlistsIncludeConnectionsAndGateway(t *testing.T) {
 		want   bool
 	}{
 		{http.MethodGet, "/connections", true},
+		{http.MethodGet, "/search", true},
 		{http.MethodPost, "/connections/github/oauth/start", true},
 		{http.MethodPost, "/connections/github/token", true},
 		{http.MethodDelete, "/connections/github", true},

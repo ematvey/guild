@@ -78,6 +78,7 @@ type ServerFrame struct {
 	Installs             json.RawMessage `json:"installs,omitempty"`
 	Apps                 json.RawMessage `json:"apps,omitempty"`
 	Spaces               json.RawMessage `json:"spaces,omitempty"`
+	DeletedSpaces        json.RawMessage `json:"deleted_spaces,omitempty"`
 	CanCreate            *bool           `json:"can_create,omitempty"`
 	SpaceID              string          `json:"space_id,omitempty"`
 	DocumentID           string          `json:"document_id,omitempty"`

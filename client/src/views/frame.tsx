@@ -4,7 +4,7 @@
 // the same whatever it carries.
 
 import { createContext, useContext, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { CaretDown, CaretUp } from "@phosphor-icons/react";
 import { FadeText } from "@guild/ui/components/fade-text";
 
 /// Notified when the user opens or closes a frame. The transcript pane uses
@@ -28,6 +28,7 @@ export function Frame({
   title,
   badge,
   defaultOpen = false,
+  forceOpen = false,
   className,
   children,
 }: {
@@ -37,10 +38,21 @@ export function Frame({
   title: React.ReactNode | ((open: boolean) => React.ReactNode);
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** Opens the frame when flipped to true (e.g. jumping to a matched search
+   *  message folded inside a worked-for run). */
+  forceOpen?: boolean;
   className?: string;
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || forceOpen);
+  const [forced, setForced] = useState(forceOpen);
+  // Apply a flip to forceOpen during render so the opened body joins the
+  // same DOM commit. A passive effect would expand only after the parent's
+  // jump effect has already searched the transcript for the target element.
+  if (forceOpen !== forced) {
+    setForced(forceOpen);
+    if (forceOpen) setOpen(true);
+  }
   const onToggle = useContext(FrameToggleContext);
   const titleNode = typeof title === "function" ? title(open) : title;
   return (
@@ -56,9 +68,9 @@ export function Frame({
         <FadeText className="min-w-0 flex-1 text-muted-foreground">{titleNode}</FadeText>
         {badge}
         {open ? (
-          <ChevronUp className="size-3 shrink-0 text-muted-foreground/60" />
+          <CaretUp className="size-3 shrink-0 text-muted-foreground/60" />
         ) : (
-          <ChevronDown className="size-3 shrink-0 text-muted-foreground/60" />
+          <CaretDown className="size-3 shrink-0 text-muted-foreground/60" />
         )}
       </button>
       {open && (

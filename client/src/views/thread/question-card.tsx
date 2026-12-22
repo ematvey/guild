@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { MessageSquareText } from "lucide-react";
+import { ChatText } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { postQuestionAnswer } from "../../lib/api/approvals";
 import type { RenderBlock } from "../../lib/thread-reducer";
@@ -49,7 +49,7 @@ export function QuestionCard({
   return (
     <section aria-labelledby={id} className="overflow-hidden rounded-3xl">
       <header className="flex items-center gap-3 px-4 pb-3 pt-4 sm:px-5">
-        <MessageSquareText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <ChatText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <h2 id={id} className="text-sm font-semibold">
           Questions for you
         </h2>
@@ -66,12 +66,12 @@ export function QuestionCard({
           });
         }}
       >
-        <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-5">
+        <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-none px-4 pb-3 sm:px-5">
           {question.questions.map(({ question: prompt, choices, multiple }, index) => {
             const safeChoices = Array.isArray(choices) ? choices : [];
             return (
-              <fieldset className="min-w-0 space-y-1.5" key={index} disabled={sending || stopping}>
-                <legend className="text-base font-medium">{prompt}</legend>
+              <fieldset className="min-w-0" key={index} disabled={sending || stopping}>
+                <legend className="mb-3 block text-base font-medium">{prompt}</legend>
                 {safeChoices.length === 0 ? (
                   <textarea
                     aria-label={prompt}
@@ -80,7 +80,7 @@ export function QuestionCard({
                     onChange={(event) => setAnswer(index, [event.currentTarget.value])}
                   />
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     {safeChoices.map((choice, i) => (
                       <label
                         key={i}

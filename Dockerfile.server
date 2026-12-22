@@ -2,7 +2,7 @@
 # and static Go server binary into a minimal runtime image serving / on port 8080.
 
 # Stage 1: build the unified SPA bundle.
-FROM public.ecr.aws/docker/library/node:22-alpine AS webui
+FROM mirror.gcr.io/library/node:22-alpine AS webui
 WORKDIR /app
 ENV OPENUI_TELEMETRY_DISABLED=1
 
@@ -22,7 +22,7 @@ COPY client/src ./client/src
 RUN npm run build --workspace client
 
 # Stage 2: compile static Go guild-server binary with embedded SQL migrations.
-FROM public.ecr.aws/docker/library/golang:1.27-alpine AS gobuild
+FROM mirror.gcr.io/library/golang:1.27-alpine AS gobuild
 WORKDIR /src/server
 
 COPY server/go.mod server/go.sum ./

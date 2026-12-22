@@ -19,6 +19,8 @@ type storedEvent struct {
 	Step        int
 	Content     string
 	Summary     string
+	Source      string
+	Digest      string
 	CallID      string `json:"call_id"`
 	Name        string
 	IsError     bool `json:"is_error"`
@@ -81,7 +83,7 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 			return nil, fmt.Errorf("decode thread event %d: %w", row.Seq, err)
 		}
 		switch header.Type {
-		case "user_message", "assistant_message", "tool_result", "system_message":
+		case "user_message", "assistant_message", "tool_result", "system_message", "context_message":
 		default:
 			continue
 		}
@@ -143,6 +145,13 @@ func BuildColdHydrationMessages(events []ThreadEvent) ([]ModelMessage, error) {
 	}
 	for i, event := range decoded {
 		switch event.Type {
+		case "context_message":
+			message := ContextModelMessage(event.Source, event.Digest, event.Content)
+			if pending.Role != "" {
+				deferred = append(deferred, message)
+			} else {
+				messages = append(messages, message)
+			}
 		case "user_message", "system_message":
 			role, _ := strings.CutSuffix(event.Type, "_message")
 			message := ModelMessage{Role: role, Text: event.Content, Parts: attachmentParts(event.Attachments)}

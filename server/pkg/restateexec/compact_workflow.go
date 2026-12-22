@@ -13,15 +13,30 @@ import (
 
 type CompactWorkflow struct{ deps Deps }
 
-func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, step int, mode agentloop.CompactionMode) error {
+func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, result *TurnResult, step int, mode agentloop.CompactionMode) error {
 	if d.LLM == nil {
 		return badRequest("model gateway is unavailable", 503)
 	}
 	if mode == agentloop.CompactManual && len(result.Messages) == 0 {
 		return nil
 	}
-	req := agentloop.CompactionRequest{History: result.Messages, Mode: mode, Occupancy: result.Occupancy, Step: agentloop.LLMStepRequest{
-		ChatID: in.ChatID, TurnID: in.MessageID, Step: step, Model: settings.Model, Protocol: settings.Protocol}}
+	tools := d.turnTools(in, settings, catalog)
+	systemPrompt := buildTurnSystemPrompt(settings, d.Sandbox != nil, tools)
+	req := agentloop.CompactionRequest{
+		History:      result.Messages,
+		Mode:         mode,
+		Occupancy:    result.Occupancy,
+		SystemPrompt: systemPrompt,
+		Step: agentloop.LLMStepRequest{
+			ChatID:          in.ChatID,
+			TurnID:          in.MessageID,
+			Step:            step,
+			Model:           settings.Model,
+			Protocol:        settings.Protocol,
+			Tools:           tools,
+			MaxOutputTokens: settings.MaxOutputTokens,
+		},
+	}
 	compacted, err := restate.Run(ctx, func(rc restate.RunContext) (agentloop.CompactionResult, error) {
 		chunkIndex := 0
 		res, err := agentloop.Compact(rc, req, func(c context.Context, callStep agentloop.LLMStepRequest) (agentloop.LLMStepResult, error) {
@@ -104,7 +119,7 @@ func (d Deps) compact(ctx restate.WorkflowContext, in TurnInput, settings TurnSe
 	if compacted.Model != "" {
 		payload["model"] = compacted.Model
 	}
-	if err := d.events(ctx, in.ChatID, "persist-compaction", Event{ID: eventID(in.MessageID, step, mode), Type: "compaction", RunID: in.MessageID, CompactionTail: compacted.Messages[min(2, len(compacted.Messages)):],
+	if err := d.events(ctx, in.ChatID, "persist-compaction", Event{ID: eventID(in.MessageID, step, mode), Type: "compaction", RunID: in.MessageID, CompactionTail: compacted.Messages[min(agentloop.SummaryMessageCount, len(compacted.Messages)):],
 		Payload: payload}); err != nil {
 		return err
 	}
@@ -139,7 +154,7 @@ func (w *CompactWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (thread
 			in.ProfileSlug = settings.ProfileSlug
 		}
 		result.Occupancy.ContextLimit = settings.ContextLimit
-		err = w.deps.compact(ctx, in, settings, &result, 0, agentloop.CompactManual)
+		err = w.deps.compact(ctx, in, settings, agentloop.ToolCatalog{}, &result, 0, agentloop.CompactManual)
 	}
 	if err != nil {
 		result.Status, result.Error = "failed", err.Error()

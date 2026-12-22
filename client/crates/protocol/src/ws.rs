@@ -340,6 +340,8 @@ pub enum WsServerMsg {
     SpaceList {
         spaces: Vec<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        deleted_spaces: Option<Vec<serde_json::Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         can_create: Option<bool>,
     },
     /// An incremental Space mutation notice pushed to members who can access

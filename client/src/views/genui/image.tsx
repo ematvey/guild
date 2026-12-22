@@ -8,7 +8,7 @@
 // Anything else shows the alt text.
 
 import { useEffect, useState, type ReactNode } from "react";
-import { ImageIcon, ImageOff } from "lucide-react";
+import { Image as ImageIcon, ImageBroken } from "@phosphor-icons/react";
 import {
   cachedAttachmentBlobUrl,
   peekCachedAttachmentBlobUrl,
@@ -96,7 +96,7 @@ export function ContentImage({
   if (remote && policy === "never") {
     return (
       <RemotePlaceholder
-        icon={<ImageOff className="size-3.5 shrink-0" aria-hidden />}
+        icon={<ImageBroken className="size-3.5 shrink-0" aria-hidden />}
         label={`${alt || "Image"} · not loaded (remote images are off)`}
         url={url ?? ""}
       />
@@ -118,7 +118,7 @@ export function ContentImage({
         className={`inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-base text-muted-foreground ${className ?? ""}`}
         title={src ?? undefined}
       >
-        <ImageOff className="size-3.5 shrink-0" aria-hidden />
+        <ImageBroken className="size-3.5 shrink-0" aria-hidden />
         {alt || "Image unavailable"}
       </span>
     );

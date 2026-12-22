@@ -1,0 +1,1154 @@
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  Archive,
+  CalendarDot,
+  ArrowElbowDownLeft,
+  FileText,
+  Folder,
+  FolderPlus,
+  Stack,
+  SquaresFour,
+  SpinnerGap,
+  Chat,
+  Devices,
+  Package,
+  Plug,
+  MagnifyingGlass,
+  Gear,
+  NotePencil,
+  X,
+} from "@phosphor-icons/react";
+import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { modKey } from "../../components/hotkey-hint";
+import type { ChatSummary } from "../../lib/api/chats";
+import { searchGlobal, type GlobalSearchHit, type GlobalSearchKind } from "../../lib/api/search";
+import { relativeTime } from "../../lib/relative-time";
+import { HAS_SHELL } from "../../lib/session";
+import { byRecentActivity } from "../projects/projects";
+import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
+import { CHAT_ROOT, isImeEnter, type ConnectionDetailRef, type RoutePatch } from "../thread/route";
+
+const SEARCH_DEBOUNCE_MS = 140;
+const RECENT_CHATS_ALL_LIMIT = 7;
+const RECENT_CHATS_TAB_LIMIT = 14;
+const QUICK_ACTIONS_ALL_LIMIT = 4;
+
+export type SearchFilterTab =
+  | "all"
+  | "chats"
+  | "spaces"
+  | "projects"
+  | "apps"
+  | "tasks"
+  | "skills"
+  | "connections"
+  | "actions";
+
+interface FilterTabSpec {
+  id: SearchFilterTab;
+  label: string;
+  kinds?: readonly GlobalSearchKind[];
+}
+
+const FILTER_TABS: readonly FilterTabSpec[] = [
+  { id: "all", label: "All" },
+  { id: "chats", label: "Chats", kinds: ["chat"] },
+  { id: "spaces", label: "Spaces", kinds: ["space", "space_doc"] },
+  { id: "projects", label: "Projects", kinds: ["project"] },
+  { id: "apps", label: "Apps", kinds: ["app"] },
+  { id: "tasks", label: "Tasks", kinds: ["routine"] },
+  { id: "skills", label: "Skills", kinds: ["skill"] },
+  { id: "connections", label: "Connections", kinds: ["connection"] },
+  { id: "actions", label: "Actions" },
+];
+
+type PaletteIcon = ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" }>;
+
+interface PaletteItem {
+  key: string;
+  section: string;
+  icon: PaletteIcon;
+  title: string;
+  untitled?: boolean;
+  subtitle?: string;
+  preview?: string;
+  previewKindLabel?: string;
+  actionLabel?: string;
+  ts?: string;
+  shortcut?: string;
+  projectBadge?: boolean;
+  archivedBadge?: boolean;
+  active?: boolean;
+  onSelect: () => void;
+}
+
+interface PaletteSection {
+  id: string;
+  label: string;
+  items: PaletteItem[];
+}
+
+interface QuickActionDef {
+  id: string;
+  title: string;
+  keywords: string;
+  icon: PaletteIcon;
+  shortcut?: string;
+  featured?: boolean;
+  onSelect: () => void;
+}
+
+function formatSearchTimestamp(iso: string): { label: string; full: string } | null {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  const date = new Date(parsed);
+  const full = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const ageMs = Math.max(0, Date.now() - parsed);
+  const label =
+    ageMs < 7 * 24 * 60 * 60 * 1000
+      ? relativeTime(iso)
+      : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return { label, full };
+}
+
+function matchesQuickAction(action: QuickActionDef, normalizedQuery: string): boolean {
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = `${action.title} ${action.keywords}`.toLocaleLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+function readMetaString(meta: Record<string, unknown> | undefined, key: string): string | null {
+  const value = meta?.[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function readMetaNumber(meta: Record<string, unknown> | undefined, key: string): number | null {
+  const value = meta?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function readMetaBoolean(meta: Record<string, unknown> | undefined, key: string): boolean {
+  return meta?.[key] === true;
+}
+
+function cleanPreviewParagraphs(raw: string): string[] {
+  return raw
+    .replace(/\r\n/g, "\n")
+    .split(/\n{2,}/)
+    .map((para) =>
+      para
+        .split("\n")
+        .map((line) => stripMarkdown(line).trim())
+        .filter(Boolean)
+        .join("\n"),
+    )
+    .filter(Boolean);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function highlightMatches(text: string, query: string): ReactNode {
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/^["(-]+|["()]+$/g, ""))
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return text;
+  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join("|")})`, "gi");
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return text;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="rounded-sm bg-primary/20 px-0.5 text-foreground">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
+export interface GlobalSearchDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  chatId: string | null;
+  personalAgentId: string | null;
+  onOpenChat: (chatId: string, messageSeq?: number | null) => void;
+  onOpenProject: (projectId: string) => void;
+  onNewChat: () => void;
+  onNewProject: () => void;
+  onNavigate: (patch: RoutePatch) => void;
+}
+
+export function GlobalSearchDialog(props: GlobalSearchDialogProps) {
+  const [hasPreviewPane, setHasPreviewPane] = useState(false);
+  useEffect(() => {
+    if (!props.open) setHasPreviewPane(false);
+  }, [props.open]);
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogContent
+        hideClose
+        aria-describedby={undefined}
+        className={`top-[12dvh] max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] translate-y-0 gap-0 overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-2xl max-sm:top-4 ${
+          hasPreviewPane ? "max-w-4xl" : "max-w-2xl"
+        }`}
+      >
+        <DialogTitle className="sr-only">Search Guild</DialogTitle>
+        {props.open ? <GlobalSearchPalette {...props} onPreviewPaneChange={setHasPreviewPane} /> : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Inner palette body — mounted only while the dialog is open so store
+ *  subscriptions and timers carry zero cost while closed. */
+export function GlobalSearchPalette({
+  chatId,
+  personalAgentId,
+  onOpenChange,
+  onOpenChat,
+  onOpenProject,
+  onNewChat,
+  onNewProject,
+  onNavigate,
+  onPreviewPaneChange,
+}: GlobalSearchDialogProps & { onPreviewPaneChange?: (visible: boolean) => void }) {
+  const { chats, grouping, archivedRows } = useSidebarRows();
+  const projects = projectsStore.use();
+  const archivedProjects = archivedProjectsStore.use();
+  const loadingChats = chats === null;
+
+  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<SearchFilterTab>("all");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [serverHits, setServerHits] = useState<GlobalSearchHit[]>([]);
+  const [serverCounts, setServerCounts] = useState<Partial<Record<GlobalSearchKind, number>>>({});
+  const [searching, setSearching] = useState(false);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listboxId = useId();
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  const trimmedQuery = query.trim();
+  const normalizedQuery = trimmedQuery.toLocaleLowerCase();
+  const activeTabSpec = FILTER_TABS.find((t) => t.id === tab) ?? FILTER_TABS[0]!;
+  const tabKindsKey = activeTabSpec.kinds ? activeTabSpec.kinds.join(",") : "";
+
+  useEffect(() => {
+    if (trimmedQuery === "" || tab === "actions") {
+      setServerHits([]);
+      if (trimmedQuery === "") setServerCounts({});
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearching(true);
+    const types = tabKindsKey ? (tabKindsKey.split(",") as GlobalSearchKind[]) : undefined;
+    const timer = setTimeout(() => {
+      searchGlobal(trimmedQuery, {
+        ...(types ? { types, limit: 20 } : { limit: 6 }),
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setServerHits(res.hits);
+          if (!types) {
+            setServerCounts(res.counts);
+          } else {
+            setServerCounts((prev) => ({ ...prev, ...res.counts }));
+          }
+          setSearching(false);
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setServerHits([]);
+          setSearching(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmedQuery, tab, tabKindsKey]);
+
+  const closeAnd = useCallback(
+    (fn: () => void) => {
+      onOpenChange(false);
+      fn();
+    },
+    [onOpenChange],
+  );
+
+  const openRoutine = useCallback(
+    (routineId?: string) => {
+      onNavigate({
+        ...CHAT_ROOT,
+        searchOpen: false,
+        agents: {
+          view: "agent",
+          agentId: personalAgentId ?? "me",
+          tab: "routines",
+          ...(routineId ? { routineId } : {}),
+          personalRoutines: true,
+        },
+      });
+    },
+    [onNavigate, personalAgentId],
+  );
+
+  const newChatShortcut = `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N`;
+
+  const quickActions = useMemo<QuickActionDef[]>(
+    () => [
+      {
+        id: "new-chat",
+        title: "New chat",
+        keywords: "new thread start conversation compose",
+        icon: NotePencil,
+        shortcut: newChatShortcut,
+        featured: true,
+        onSelect: () => closeAnd(onNewChat),
+      },
+      {
+        id: "new-project",
+        title: "New project",
+        keywords: "create folder workspace project",
+        icon: FolderPlus,
+        featured: true,
+        onSelect: () => closeAnd(onNewProject),
+      },
+      {
+        id: "go-spaces",
+        title: "Open Spaces",
+        keywords: "knowledge documents rag wiki files spaces",
+        icon: Stack,
+        featured: true,
+        onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, spaces: { spaceId: null } }),
+      },
+      {
+        id: "go-settings",
+        title: "Open Settings",
+        keywords: "preferences account appearance profile api keys settings",
+        icon: Gear,
+        featured: true,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            searchOpen: false,
+            tab: "settings",
+            agents: null,
+            projectsPage: false,
+            connectionsPage: false,
+            settingsSection: "account",
+            settingsDetail: null,
+          }),
+      },
+      {
+        id: "go-projects",
+        title: "Browse Projects",
+        keywords: "folders repositories workspaces projects",
+        icon: Folder,
+        onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, tab: "chats", agents: null, projectsPage: true }),
+      },
+      {
+        id: "go-apps",
+        title: "Open Apps",
+        keywords: "dashboards tools web apps",
+        icon: SquaresFour,
+        onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, apps: { appId: null } }),
+      },
+      {
+        id: "go-connections",
+        title: "Manage Connections",
+        keywords: "integrations oauth mcp connectors",
+        icon: Plug,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            searchOpen: false,
+            tab: "chats",
+            agents: null,
+            connectionsPage: true,
+            connectionDetail: null,
+          }),
+      },
+      {
+        id: "go-routines",
+        title: "Scheduled tasks",
+        keywords: "routines cron schedule automation tasks",
+        icon: CalendarDot,
+        onSelect: () => openRoutine(),
+      },
+      {
+        id: "go-skills",
+        title: "Customize skills",
+        keywords: "skills registry prompts customize",
+        icon: Package,
+        onSelect: () =>
+          onNavigate({
+            ...CHAT_ROOT,
+            searchOpen: false,
+            skills: { view: "catalog", slug: null, editor: null },
+          }),
+      },
+      {
+        id: "setup-device",
+        title: "Set up a device",
+        keywords: "pair machine desktop cli device",
+        icon: Devices,
+        onSelect: () => onNavigate({ searchOpen: false, overlay: { kind: "device" } }),
+      },
+    ],
+    [closeAnd, newChatShortcut, onNavigate, onNewChat, onNewProject, openRoutine],
+  );
+
+  // Build live chat index for zero-state recents + reconciling server hits with
+  // real-time WebSocket updates (rename, archive, delete).
+  const { liveChatsById, recentChats, archivedLoaded } = useMemo(() => {
+    const activeProjectIds = new Set(projects?.map((p) => p.id));
+    const map = new Map<string, ChatSummary>();
+    for (const chat of [
+      ...grouping.visible,
+      ...Object.values(grouping.chatsByProject).flat(),
+      ...(archivedRows ?? []),
+    ]) {
+      if (!map.has(chat.id)) map.set(chat.id, chat);
+    }
+    const recent = [
+      ...grouping.visible,
+      ...Object.entries(grouping.chatsByProject).flatMap(([id, list]) => (activeProjectIds.has(id) ? list : [])),
+    ].sort(byRecentActivity);
+    return {
+      liveChatsById: map,
+      recentChats: recent,
+      archivedLoaded: Array.isArray(archivedRows),
+    };
+  }, [grouping, archivedRows, projects]);
+
+  const { allLiveProjects, archivedProjectIds } = useMemo(() => {
+    const active = projects ?? [];
+    const archived = archivedProjects ?? [];
+    return {
+      allLiveProjects: [...active, ...archived],
+      archivedProjectIds: new Set(archived.map((p) => p.id)),
+    };
+  }, [projects, archivedProjects]);
+
+  const openHit = useCallback(
+    (hit: GlobalSearchHit) => {
+      const meta = hit.meta;
+      switch (hit.kind) {
+        case "chat": {
+          const seq = readMetaNumber(meta, "seq");
+          const matchType = readMetaString(meta, "match_type");
+          const targetSeq = matchType !== "title" && seq !== null && seq >= 1 ? seq : null;
+          closeAnd(() => onOpenChat(hit.id, targetSeq));
+          return;
+        }
+        case "project":
+          closeAnd(() => onOpenProject(hit.id));
+          return;
+        case "space":
+          onNavigate({ ...CHAT_ROOT, searchOpen: false, spaces: { spaceId: hit.id } });
+          return;
+        case "space_doc": {
+          const spaceId = readMetaString(meta, "space_id");
+          const projectId = readMetaString(meta, "project_id");
+          const chunk = readMetaNumber(meta, "chunk_index");
+          const page = readMetaNumber(meta, "page_number");
+          if (projectId) {
+            onNavigate({
+              ...CHAT_ROOT,
+              searchOpen: false,
+              projectId,
+              projectWorkspace: {
+                docId: hit.id,
+                ...(chunk !== null && chunk >= 0 ? { chunk } : {}),
+                ...(page !== null && page >= 1 ? { page } : {}),
+              },
+            });
+            return;
+          }
+          if (spaceId) {
+            onNavigate({
+              ...CHAT_ROOT,
+              searchOpen: false,
+              spaces: {
+                spaceId,
+                docId: hit.id,
+                ...(chunk !== null && chunk >= 0 ? { chunk } : {}),
+                ...(page !== null && page >= 1 ? { page } : {}),
+              },
+            });
+          }
+          return;
+        }
+        case "app":
+          onNavigate({ ...CHAT_ROOT, searchOpen: false, apps: { appId: hit.id } });
+          return;
+        case "routine":
+          openRoutine(hit.id);
+          return;
+        case "skill":
+          onNavigate({
+            ...CHAT_ROOT,
+            searchOpen: false,
+            skills: { view: "catalog", slug: readMetaString(meta, "slug") ?? hit.id, editor: null },
+          });
+          return;
+        case "connection": {
+          const connKind = readMetaString(meta, "connection_kind");
+          let detail: ConnectionDetailRef;
+          if (connKind === "custom") {
+            detail = { kind: "custom", id: readMetaString(meta, "server_id") ?? hit.id };
+          } else {
+            const slug = readMetaString(meta, "slug") ?? hit.id;
+            const scope = readMetaString(meta, "scope");
+            detail = { kind: "integration", id: slug, ...(scope ? { scope } : {}) };
+          }
+          onNavigate({
+            ...CHAT_ROOT,
+            searchOpen: false,
+            tab: "chats",
+            agents: null,
+            connectionsPage: true,
+            connectionDetail: detail,
+          });
+          return;
+        }
+      }
+    },
+    [closeAnd, onNavigate, onOpenChat, onOpenProject, openRoutine],
+  );
+
+  const sections = useMemo<PaletteSection[]>(() => {
+    const out: PaletteSection[] = [];
+    const pushSection = (id: string, label: string, items: PaletteItem[]) => {
+      if (items.length > 0) out.push({ id, label, items });
+    };
+
+    const actionToItem = (a: QuickActionDef): PaletteItem => ({
+      key: `action:${a.id}`,
+      section: "actions",
+      icon: a.icon,
+      title: a.title,
+      previewKindLabel: "Quick action",
+      actionLabel: "Run action",
+      shortcut: a.shortcut,
+      onSelect: a.onSelect,
+    });
+
+    const chatToItem = (chat: ChatSummary): PaletteItem => {
+      const displayTitle = stripMarkdown(chat.title ?? "");
+      return {
+        key: `chat:${chat.id}`,
+        section: "chats",
+        icon: chat.type === "routine" ? CalendarDot : Chat,
+        title: displayTitle === "" ? "New thread" : displayTitle,
+        untitled: displayTitle === "",
+        previewKindLabel: chat.type === "routine" ? "Scheduled task thread" : "Thread",
+        actionLabel: "Open thread",
+        ts: chat.last_activity_at ?? chat.created_at,
+        projectBadge: Boolean(chat.project_id),
+        archivedBadge: Boolean(chat.archived),
+        active: chat.id === chatId,
+        onSelect: () => closeAnd(() => onOpenChat(chat.id)),
+      };
+    };
+
+    // Zero-state (empty query): show instant quick actions + live recent items.
+    if (normalizedQuery === "") {
+      if (tab === "all") {
+        pushSection(
+          "actions",
+          "Quick actions",
+          quickActions
+            .filter((a) => a.featured)
+            .slice(0, QUICK_ACTIONS_ALL_LIMIT)
+            .map(actionToItem),
+        );
+        pushSection("chats", "Recent chats", recentChats.slice(0, RECENT_CHATS_ALL_LIMIT).map(chatToItem));
+        return out;
+      }
+      if (tab === "actions") {
+        pushSection("actions", "Quick actions", quickActions.map(actionToItem));
+        return out;
+      }
+      if (tab === "chats") {
+        pushSection("chats", "Recent chats", recentChats.slice(0, RECENT_CHATS_TAB_LIMIT).map(chatToItem));
+        return out;
+      }
+      if (tab === "projects") {
+        const liveProjItems: PaletteItem[] = (projects ?? []).slice(0, 12).map((p) => ({
+          key: `project:${p.id}`,
+          section: "projects",
+          icon: Folder,
+          title: p.name,
+          subtitle: p.machine_label ?? (p.folder || undefined),
+          preview: p.folder || undefined,
+          previewKindLabel: "Project",
+          actionLabel: "Open project",
+          onSelect: () => closeAnd(() => onOpenProject(p.id)),
+        }));
+        pushSection("projects", "Projects", liveProjItems);
+        return out;
+      }
+      const tabActionMap: Partial<Record<SearchFilterTab, string>> = {
+        spaces: "go-spaces",
+        apps: "go-apps",
+        tasks: "go-routines",
+        skills: "go-skills",
+        connections: "go-connections",
+      };
+      const targetId = tabActionMap[tab];
+      const targetAction = quickActions.find((a) => a.id === targetId);
+      if (targetAction) {
+        pushSection("actions", "Shortcut", [actionToItem(targetAction)]);
+      }
+      return out;
+    }
+
+    // Active query: combine instant local matches with federated server results.
+    const includeTab = (target: SearchFilterTab) => tab === "all" || tab === target;
+
+    // 1. Quick actions (instant local match).
+    if (includeTab("actions")) {
+      const matchedActions = quickActions
+        .filter((a) => matchesQuickAction(a, normalizedQuery))
+        .slice(0, tab === "all" ? 3 : quickActions.length)
+        .map(actionToItem);
+      pushSection("actions", "Quick actions", matchedActions);
+    }
+
+    // 2. Chats & messages (reconcile server hits with live socket store + local-only title hits).
+    if (includeTab("chats")) {
+      const serverChatHits = serverHits.filter((h) => h.kind === "chat");
+      const reconciledServerChats: PaletteItem[] = [];
+      const seenChatIds = new Set<string>();
+      for (const hit of serverChatHits) {
+        const live = liveChatsById.get(hit.id);
+        const archived = live ? Boolean(live.archived) : readMetaBoolean(hit.meta, "archived");
+        if (!live && !loadingChats && (!archived || archivedLoaded)) {
+          // Deleted remotely since the query executed.
+          continue;
+        }
+        const projectId = live ? (live.project_id ?? null) : readMetaString(hit.meta, "project_id");
+        const rawTitle = live ? (live.title ?? "") : hit.title;
+        const displayTitle = stripMarkdown(rawTitle);
+        const matchType = readMetaString(hit.meta, "match_type");
+        const seq = readMetaNumber(hit.meta, "seq") ?? 0;
+        const isMessageHit = matchType !== "title" && seq >= 1;
+        const previewText = matchType !== "title" ? hit.preview || hit.snippet || undefined : undefined;
+        seenChatIds.add(hit.id);
+        reconciledServerChats.push({
+          key: `chat:${hit.id}:${seq}`,
+          section: "chats",
+          icon: live?.type === "routine" ? CalendarDot : Chat,
+          title: displayTitle === "" ? "New thread" : displayTitle,
+          untitled: displayTitle === "",
+          preview: previewText,
+          previewKindLabel:
+            matchType === "user_message"
+              ? "Your message"
+              : matchType === "assistant_message"
+                ? "Assistant reply"
+                : "Thread",
+          actionLabel: isMessageHit ? "Jump to message" : "Open thread",
+          ts: hit.ts,
+          projectBadge: Boolean(projectId),
+          archivedBadge: archived,
+          active: hit.id === chatId,
+          onSelect: () => openHit(hit),
+        });
+      }
+      const localChatMatches = [...liveChatsById.values()]
+        .filter((c) => !seenChatIds.has(c.id) && (c.title ?? "").toLocaleLowerCase().includes(normalizedQuery))
+        .sort(byRecentActivity)
+        .slice(0, tab === "all" ? 4 : 10)
+        .map(chatToItem);
+      pushSection("chats", "Chats", [...localChatMatches, ...reconciledServerChats]);
+    }
+
+    // 3. Projects (server hits + instant local project fallback).
+    if (includeTab("projects")) {
+      const serverProjects = serverHits.filter((h) => h.kind === "project");
+      const seenProjectIds = new Set(serverProjects.map((h) => h.id));
+      const localProjects: PaletteItem[] = allLiveProjects
+        .filter(
+          (p) =>
+            !seenProjectIds.has(p.id) &&
+            `${p.name} ${p.folder} ${p.machine_label ?? ""}`.toLocaleLowerCase().includes(normalizedQuery),
+        )
+        .slice(0, tab === "all" ? 4 : 10)
+        .map((p) => ({
+          key: `project:${p.id}`,
+          section: "projects",
+          icon: Folder,
+          title: p.name,
+          subtitle: p.machine_label ?? (p.folder || undefined),
+          preview: p.folder || undefined,
+          previewKindLabel: "Project",
+          actionLabel: "Open project",
+          archivedBadge: archivedProjectIds.has(p.id),
+          onSelect: () => closeAnd(() => onOpenProject(p.id)),
+        }));
+      const mappedServerProjects: PaletteItem[] = serverProjects.map((hit) => ({
+        key: `project:${hit.id}`,
+        section: "projects",
+        icon: Folder,
+        title: hit.title,
+        subtitle: hit.subtitle,
+        preview: hit.preview || hit.snippet || readMetaString(hit.meta, "folder") || undefined,
+        previewKindLabel: "Project",
+        actionLabel: "Open project",
+        archivedBadge: readMetaBoolean(hit.meta, "archived"),
+        onSelect: () => openHit(hit),
+      }));
+      pushSection("projects", "Projects", [...mappedServerProjects, ...localProjects]);
+    }
+
+    // 4. Spaces & Space documents.
+    if (includeTab("spaces")) {
+      const spaceHits = serverHits.filter((h) => h.kind === "space" || h.kind === "space_doc");
+      pushSection(
+        "spaces",
+        "Spaces & documents",
+        spaceHits.map((hit) => ({
+          key: `${hit.kind}:${hit.id}`,
+          section: "spaces",
+          icon: hit.kind === "space" ? Stack : FileText,
+          title: hit.title,
+          subtitle: hit.subtitle,
+          preview: hit.preview || hit.snippet || undefined,
+          previewKindLabel: hit.kind === "space" ? "Space" : "Document",
+          actionLabel: hit.kind === "space" ? "Open space" : "Open document",
+          onSelect: () => openHit(hit),
+        })),
+      );
+    }
+
+    // 5. Apps.
+    if (includeTab("apps")) {
+      pushSection(
+        "apps",
+        "Apps",
+        serverHits
+          .filter((h) => h.kind === "app")
+          .map((hit) => ({
+            key: `app:${hit.id}`,
+            section: "apps",
+            icon: SquaresFour,
+            title: hit.title,
+            subtitle: hit.subtitle,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "App",
+            actionLabel: "Open app",
+            onSelect: () => openHit(hit),
+          })),
+      );
+    }
+
+    // 6. Scheduled tasks (Routines).
+    if (includeTab("tasks")) {
+      pushSection(
+        "tasks",
+        "Scheduled tasks",
+        serverHits
+          .filter((h) => h.kind === "routine")
+          .map((hit) => ({
+            key: `routine:${hit.id}`,
+            section: "tasks",
+            icon: CalendarDot,
+            title: hit.title,
+            subtitle: hit.subtitle,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "Scheduled task",
+            actionLabel: "Open task",
+            onSelect: () => openHit(hit),
+          })),
+      );
+    }
+
+    // 7. Skills.
+    if (includeTab("skills")) {
+      pushSection(
+        "skills",
+        "Skills",
+        serverHits
+          .filter((h) => h.kind === "skill")
+          .map((hit) => ({
+            key: `skill:${hit.id}`,
+            section: "skills",
+            icon: Package,
+            title: hit.title,
+            subtitle: hit.subtitle,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "Skill",
+            actionLabel: "Open skill",
+            onSelect: () => openHit(hit),
+          })),
+      );
+    }
+
+    // 8. Connections.
+    if (includeTab("connections")) {
+      pushSection(
+        "connections",
+        "Connections",
+        serverHits
+          .filter((h) => h.kind === "connection")
+          .map((hit) => ({
+            key: `connection:${hit.id}`,
+            section: "connections",
+            icon: Plug,
+            title: hit.title,
+            subtitle: hit.subtitle,
+            preview: hit.preview || hit.snippet || undefined,
+            previewKindLabel: "Connection",
+            actionLabel: "Open connection",
+            onSelect: () => openHit(hit),
+          })),
+      );
+    }
+
+    return out;
+  }, [
+    normalizedQuery,
+    tab,
+    quickActions,
+    recentChats,
+    projects,
+    allLiveProjects,
+    archivedProjectIds,
+    serverHits,
+    liveChatsById,
+    loadingChats,
+    archivedLoaded,
+    chatId,
+    closeAnd,
+    onOpenChat,
+    onOpenProject,
+    openHit,
+  ]);
+
+  const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections]);
+
+  // Show the right-side preview pane steadily whenever a search query has at
+  // least one result with preview content (keeps dialog width steady on hover).
+  const showPreviewPane = useMemo(
+    () => normalizedQuery !== "" && flatItems.some((item) => Boolean(item.preview)),
+    [normalizedQuery, flatItems],
+  );
+
+  useEffect(() => {
+    onPreviewPaneChange?.(showPreviewPane);
+  }, [showPreviewPane, onPreviewPaneChange]);
+
+  // Clamp active highlight when the visible item list changes.
+  useEffect(() => {
+    setActiveIndex((prev) => {
+      if (flatItems.length === 0) return 0;
+      return prev >= flatItems.length ? 0 : prev;
+    });
+  }, [flatItems.length]);
+
+  // Reset highlight to the top result whenever query or filter tab changes.
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [normalizedQuery, tab]);
+
+  // Keep the keyboard-selected row visible inside the scroll container.
+  useEffect(() => {
+    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex]);
+
+  const activeItem = flatItems[activeIndex];
+  const activeOptionId = activeItem ? `${listboxId}-opt-${activeIndex}` : undefined;
+  const activePreviewParagraphs = useMemo(
+    () => (activeItem?.preview ? cleanPreviewParagraphs(activeItem.preview) : []),
+    [activeItem?.preview],
+  );
+  const activeTimestamp = activeItem?.ts ? formatSearchTimestamp(activeItem.ts) : null;
+
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") {
+      if (flatItems.length === 0) return;
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % flatItems.length);
+    } else if (event.key === "ArrowUp") {
+      if (flatItems.length === 0) return;
+      event.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + flatItems.length) % flatItems.length);
+    } else if (event.key === "Enter" && !isImeEnter(event)) {
+      if (!activeItem) return;
+      event.preventDefault();
+      activeItem.onSelect();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      const currentIdx = FILTER_TABS.findIndex((t) => t.id === tab);
+      const step = event.shiftKey ? -1 : 1;
+      const nextTab = FILTER_TABS[(currentIdx + step + FILTER_TABS.length) % FILTER_TABS.length];
+      if (nextTab) setTab(nextTab.id);
+    }
+  };
+
+  const tabBadgeCount = (spec: FilterTabSpec): number | null => {
+    if (normalizedQuery === "" || !spec.kinds) return null;
+    const sum = spec.kinds.reduce((acc, kind) => acc + (serverCounts[kind] ?? 0), 0);
+    return sum > 0 ? sum : null;
+  };
+
+  let runningIndex = 0;
+
+  return (
+    <div className="flex max-h-[calc(100dvh-2rem)] flex-col text-sm">
+      {/* Top command input */}
+      <div className="flex shrink-0 items-center gap-2.5 border-b border-border/70 px-4 py-3">
+        <MagnifyingGlass aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-label="Search Guild"
+          aria-expanded="true"
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
+          aria-autocomplete="list"
+          placeholder="Search Guild…"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={handleInputKeyDown}
+          className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none focus:outline-none focus-visible:outline-none"
+        />
+        {searching && (
+          <SpinnerGap aria-label="Searching" className="size-4 shrink-0 animate-spin text-muted-foreground" />
+        )}
+        {query !== "" ? (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => {
+              setQuery("");
+              inputRef.current?.focus();
+            }}
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <X aria-hidden="true" className="size-3.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Close search"
+            onClick={() => onOpenChange(false)}
+            className="hidden shrink-0 rounded-md border border-border/80 px-1.5 py-0.5 font-sans text-sm leading-none text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-flex"
+          >
+            Esc
+          </button>
+        )}
+      </div>
+
+      {/* Body: left results list + right content preview pane */}
+      <div className="flex min-h-0 flex-1" style={{ maxHeight: "min(56dvh, 440px)" }}>
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="Search results"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none px-2 py-2"
+        >
+          {sections.map((section, sectionIdx) => (
+            <div key={section.id} role="group" aria-label={section.label} className={sectionIdx > 0 ? "mt-2" : ""}>
+              <div className="px-2.5 pb-1 pt-1 text-sm font-medium text-muted-foreground">{section.label}</div>
+              <div className="space-y-0.5">
+                {section.items.map((item) => {
+                  const idx = runningIndex++;
+                  const isSelected = idx === activeIndex;
+                  const Icon = item.icon;
+                  const timestamp = item.ts ? formatSearchTimestamp(item.ts) : null;
+                  return (
+                    <button
+                      key={item.key}
+                      id={`${listboxId}-opt-${idx}`}
+                      ref={(el) => {
+                        optionRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-current={item.active ? "page" : undefined}
+                      onMouseMove={() => {
+                        if (activeIndex !== idx) setActiveIndex(idx);
+                      }}
+                      onClick={item.onSelect}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm outline-none transition-colors ${
+                        isSelected ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/60"
+                      }`}
+                    >
+                      <Icon
+                        aria-hidden="true"
+                        className={`size-4 shrink-0 ${isSelected ? "text-foreground" : "text-muted-foreground"}`}
+                      />
+                      <FadeText
+                        className={`min-w-0 flex-1 ${
+                          item.untitled ? "text-muted-foreground" : isSelected ? "font-medium" : ""
+                        }`}
+                      >
+                        {item.title}
+                      </FadeText>
+                      {item.projectBadge && (
+                        <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      {item.archivedBadge && (
+                        <Archive aria-label="Archived" className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      {item.shortcut && (
+                        <kbd className="shrink-0 whitespace-nowrap font-sans text-sm text-muted-foreground">
+                          {item.shortcut}
+                        </kbd>
+                      )}
+                      {!item.shortcut && item.subtitle && (
+                        <FadeText className="max-w-[38%] shrink-0 text-sm text-muted-foreground">
+                          {item.subtitle}
+                        </FadeText>
+                      )}
+                      {!item.shortcut && !item.subtitle && timestamp && (
+                        <time
+                          dateTime={item.ts}
+                          title={timestamp.full}
+                          className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
+                        >
+                          {timestamp.label}
+                        </time>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {searching && flatItems.length === 0 && (
+            <div
+              className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground"
+              role="status"
+            >
+              <SpinnerGap aria-hidden="true" className="size-4 animate-spin" />
+              <span>Searching…</span>
+            </div>
+          )}
+
+          {!searching && normalizedQuery !== "" && flatItems.length === 0 && (
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+              No matching results for “{trimmedQuery}”.
+            </div>
+          )}
+
+          {!searching && normalizedQuery === "" && flatItems.length === 0 && (
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+              Type to search across chats, spaces, projects, apps, tasks, skills, and connections.
+            </div>
+          )}
+        </div>
+
+        {/* Right-side content preview pane */}
+        {showPreviewPane && activeItem && (
+          <aside
+            aria-label="Result preview"
+            className="hidden w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
+          >
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
+                <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
+                {activeTimestamp && (
+                  <time
+                    dateTime={activeItem.ts}
+                    title={activeTimestamp.full}
+                    className="shrink-0 whitespace-nowrap text-sm text-muted-foreground"
+                  >
+                    {activeTimestamp.label}
+                  </time>
+                )}
+              </div>
+              <div className="mt-1.5 text-sm font-semibold text-foreground">{activeItem.title}</div>
+              {activeItem.subtitle && <div className="mt-0.5 text-sm text-muted-foreground">{activeItem.subtitle}</div>}
+              {activePreviewParagraphs.length > 0 ? (
+                <div className="mt-3 space-y-2.5 text-sm leading-relaxed text-foreground/90">
+                  {activePreviewParagraphs.map((para, i) => (
+                    <p key={i} className="whitespace-pre-wrap break-words">
+                      {highlightMatches(para, trimmedQuery)}
+                    </p>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-3 text-sm text-muted-foreground">Matched by title.</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center justify-between border-t border-border/60 px-4 py-2">
+              <button
+                type="button"
+                onClick={activeItem.onSelect}
+                className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowElbowDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
+                <span>{activeItem.actionLabel ?? "Open"}</span>
+              </button>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Bottom category filter bar */}
+      <div
+        role="tablist"
+        aria-label="Filter search results"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border/70 px-3 py-2"
+      >
+        {FILTER_TABS.map((spec) => {
+          const selected = tab === spec.id;
+          const badge = tabBadgeCount(spec);
+          return (
+            <button
+              key={spec.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => {
+                setTab(spec.id);
+                inputRef.current?.focus();
+              }}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-sm transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring ${
+                selected
+                  ? "bg-accent font-medium text-foreground"
+                  : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
+            >
+              <span>{spec.label}</span>
+              {badge !== null && <span className="text-sm text-muted-foreground">{badge}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

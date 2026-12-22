@@ -193,6 +193,9 @@ export interface RenderBlock {
   /// Stable React key. Derived blocks use the source event's seq (plus an
   /// in-event index); streaming-built blocks use a live counter.
   key: string;
+  /// Durable thread-event sequence number on committed blocks (absent on
+  /// optimistic/live streaming blocks).
+  seq?: number;
   /// The server's Turn identity on committed assistant blocks. Steers share
   /// it; a child result waking an idle parent starts a different Turn.
   turn?: number;
@@ -449,6 +452,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
         text: typedText(ev.content),
         attachments: ev.attachments,
         eventId: row.id,
+        seq: row.seq,
         ...queuedFieldsOf(ev),
         ts: row.created_at,
         key: nextKey(),
@@ -456,7 +460,8 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
       break;
     }
     case "system_message":
-      break; // server-owned prompt, log-only
+    case "context_message":
+      break; // server-owned prompt or context, log-only
     case "assistant_message": {
       // This step's streamed buffers are now durable: the live reasoning
       // block the deltas built and the trailing streamed text are superseded
@@ -481,6 +486,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
             kind: "reasoning",
             text: "",
             reasoningText: b.text,
+            seq: row.seq,
             ts: !reasoningSeen && liveThinkTs ? liveThinkTs : row.created_at,
             key: nextKey(),
           });
@@ -489,6 +495,7 @@ export function foldEvent(acc: ThreadFold, row: ThreadEventRow): void {
           append(blocks, {
             kind: "text",
             text: b.text,
+            seq: row.seq,
             ts: row.created_at,
             turn: ev.turn,
             posted: ev.posted,
@@ -1070,6 +1077,13 @@ export function createThreadReducer(): ThreadReducer {
         return result(viewOf(LOOSE), false, false);
       }
       current = chatId;
+      const existing = views.get(chatId);
+      if (existing) {
+        // Refresh insertion order so recently visited chats are not evicted first.
+        views.delete(chatId);
+        views.set(chatId, existing);
+        return result(existing, false, existing.synced);
+      }
       const v = viewOf(chatId);
       return result(v, false, v.synced);
     },

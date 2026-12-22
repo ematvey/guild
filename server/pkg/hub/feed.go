@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"guild.dev/server/pkg/auth"
 	"guild.dev/server/pkg/crypto"
@@ -44,6 +45,7 @@ type SnapshotProviders struct {
 	Machines             func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Apps                 func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Spaces               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
+	DeletedSpaces        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	CanCreateSpace       func(ctx context.Context, orgID, userID string) (bool, error)
 	CanViewSpace         func(ctx context.Context, orgID, userID, spaceID string) (bool, error)
 	SpaceEventSnapshot   func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (SpaceEventSnapshotPayload, error)
@@ -169,24 +171,72 @@ func (f *FeedForwarder) liveBuffers(ctx context.Context, chatID string) threads.
 	return threads.LiveBuffers{}
 }
 
-// SyncMember pushes the initial workspace snapshot, updates any Activity subscriptions,
-// and (when req.ChatID != "") authorizes the Thread, opens the `sync_begin`..`sync_done`
-// bracket, and installs the chat view on member.Sink before capturing the snapshot so
-// concurrent commits and live frames cannot fall into the gap between capture and SetView.
+// catalogProviderTimeout bounds any single workspace catalog provider during
+// initial WebSocket hydration or role-change refresh so a slow external gateway
+// or MCP probe cannot stall the connection indefinitely.
+const catalogProviderTimeout = 5 * time.Second
+
+// catalogProviderRetryDelays defines the bounded automatic retry schedule for
+// catalog providers that fail or time out during WebSocket hydration.
+var catalogProviderRetryDelays = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
+// PushWorkspaceSnapshot pushes workspace identity and all member-scoped catalogs
+// to member's socket. Called asynchronously on the first WebSocket sync so slow
+// catalog providers never block thread_state delivery. Failed providers are
+// retried with bounded backoff while the socket context is active.
+func (f *FeedForwarder) PushWorkspaceSnapshot(ctx context.Context, member *LiveMember, user *auth.User) {
+	if member == nil || member.Sink == nil {
+		return
+	}
+	if user != nil {
+		member.SetUser(user)
+	}
+	for attempt := 0; ; attempt++ {
+		f.pushWorkspaceAndCatalogsToMember(ctx, member, true)
+		if ctx.Err() != nil || !member.hasPendingHydration() {
+			return
+		}
+		if attempt >= len(catalogProviderRetryDelays) {
+			return
+		}
+		timer := time.NewTimer(catalogProviderRetryDelays[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// SyncMember pushes the initial workspace snapshot (when not already pushed),
+// updates any Activity subscriptions, and (when req.ChatID != "") authorizes the
+// Thread, opens the `sync_begin`..`sync_done` bracket, and installs the chat view
+// on member.Sink before capturing the snapshot so concurrent commits and live
+// frames cannot fall into the gap between capture and SetView.
 func (f *FeedForwarder) SyncMember(ctx context.Context, member *LiveMember, user *auth.User, req SyncRequest) error {
+	return f.syncMember(ctx, member, user, req, true)
+}
+
+// syncMember implements SyncMember. hydrateWorkspace is false when the caller
+// already scheduled workspace hydration asynchronously (the WebSocket sync loop).
+func (f *FeedForwarder) syncMember(ctx context.Context, member *LiveMember, user *auth.User, req SyncRequest, hydrateWorkspace bool) error {
 	if user == nil {
 		user = member.CurrentUser()
 	} else {
 		member.SetUser(user)
 	}
 
-	// Push workspace identity and member-scoped catalogs on the connection's first
-	// sync (or when returning to a non-chat surface). Subsequent chat switches and
-	// new-thread opens on an already-synced socket already receive live NATS pushes
-	// for catalog changes, so skipping redundant catalog fetches keeps thread opens
-	// fast and isolated from external integration latency.
-	if !member.workspaceSynced.Swap(true) || req.ChatID == "" {
-		f.pushWorkspaceAndCatalogsToMember(ctx, member)
+	// Hydrate workspace identity and member-scoped catalogs. Retry only
+	// providers that failed or timed out on an earlier pass; successful
+	// providers are not resent. Subsequent navigation receives live NATS pushes.
+	if hydrateWorkspace && member.beginWorkspaceHydration() {
+		defer member.endWorkspaceHydration()
+		f.pushWorkspaceAndCatalogsToMember(ctx, member, true)
 	}
 
 	// Update Activity subscriptions and emit initial snapshots.
@@ -315,7 +365,10 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 	// Refresh Control Center admin integrations registry on admin promotion or demotion.
 	if f.providers.AdminIntegrations != nil && sinkAllows(member.Sink, "admin_integrations") {
 		if newUser.Role == "admin" {
-			if raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
+			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+			raw, err := f.providers.AdminIntegrations(pctx, member.OrgID, member.UserID)
+			cancel()
+			if err == nil {
 				if len(raw) == 0 {
 					raw = json.RawMessage("[]")
 				}
@@ -328,7 +381,10 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 	// Refresh Control Center admin LLM Gateway configuration on admin promotion or demotion.
 	if f.providers.AdminLLMConfig != nil && sinkAllows(member.Sink, "admin_llm_config") {
 		if newUser.Role == "admin" {
-			if providers, routes, err := f.providers.AdminLLMConfig(ctx, member.OrgID, member.UserID); err == nil {
+			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+			providers, routes, err := f.providers.AdminLLMConfig(pctx, member.OrgID, member.UserID)
+			cancel()
+			if err == nil {
 				if len(providers) == 0 {
 					providers = json.RawMessage("[]")
 				}
@@ -1277,13 +1333,16 @@ func (f *FeedForwarder) pushWorkspaceParts(ctx context.Context, orgID, userID st
 	}
 }
 
-func (f *FeedForwarder) pushWorkspaceIdentityToSink(ctx context.Context, orgID string, sink *SocketSink) {
+func (f *FeedForwarder) pushWorkspaceIdentityToSink(ctx context.Context, orgID string, sink *SocketSink) error {
 	if f.providers.OrgIdentity == nil {
-		return
+		return nil
 	}
 	id, err := f.providers.OrgIdentity(ctx, orgID)
-	if err != nil || id == nil {
-		return
+	if err != nil {
+		return err
+	}
+	if id == nil {
+		return nil
 	}
 	telemetryOn := true
 	ri := id.RemoteImages
@@ -1299,6 +1358,7 @@ func (f *FeedForwarder) pushWorkspaceIdentityToSink(ctx context.Context, orgID s
 		frame.ServerVersion = &v
 	}
 	sink.Send(frame)
+	return nil
 }
 
 func (f *FeedForwarder) pushMachineStatus(userID, machineID string, online bool) {
@@ -1329,95 +1389,189 @@ func sinkAllows(sink *SocketSink, frameType string) bool {
 	return allowed == nil || allowed[frameType]
 }
 
-func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, member *LiveMember) {
+func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, member *LiveMember, skipHydrated bool) {
 	if member == nil || member.Sink == nil {
 		return
 	}
 	sink := member.Sink
+	orgID := member.OrgID
+	userID := member.UserID
+
+	var wg sync.WaitGroup
+	run := func(name string, fn func(pctx context.Context) error) {
+		if skipHydrated && member.providerHydrated(name) {
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+			defer cancel()
+			err := fn(pctx)
+			member.markProviderHydrated(name, err == nil)
+			if err != nil && ctx.Err() == nil {
+				f.logger.Warn("ws catalog snapshot provider failed",
+					"provider", name,
+					"conn_id", member.ConnID,
+					"user_id", sanitizeLogField(userID),
+					"err", err,
+				)
+			}
+		}()
+	}
+
 	if sinkAllows(sink, "workspace_identity") {
-		f.pushWorkspaceIdentityToSink(ctx, member.OrgID, sink)
+		run("workspace_identity", func(pctx context.Context) error {
+			return f.pushWorkspaceIdentityToSink(pctx, orgID, sink)
+		})
 	}
 	if f.store != nil {
 		if sinkAllows(sink, "thread_list") {
-			if chats, err := f.store.ListChats(ctx, member.OrgID, member.UserID, false); err == nil {
+			run("thread_list", func(pctx context.Context) error {
+				chats, err := f.store.ListChats(pctx, orgID, userID, false)
+				if err != nil {
+					return err
+				}
 				sink.Send(ServerFrame{Type: "thread_list", Chats: chats})
-			}
+				return nil
+			})
 		}
 		if sinkAllows(sink, "archived_thread_list") {
-			if archived, err := f.store.ListChats(ctx, member.OrgID, member.UserID, true); err == nil {
+			run("archived_thread_list", func(pctx context.Context) error {
+				archived, err := f.store.ListChats(pctx, orgID, userID, true)
+				if err != nil {
+					return err
+				}
 				sink.Send(ServerFrame{Type: "archived_thread_list", Chats: archived})
-			}
+				return nil
+			})
 		}
 	}
 	if f.providers.MemberProfile != nil && sinkAllows(sink, "member_profile") {
-		if raw, err := f.providers.MemberProfile(ctx, member.UserID); err == nil && len(raw) > 0 {
-			sink.Send(ServerFrame{Type: "member_profile", User: raw})
-		}
+		run("member_profile", func(pctx context.Context) error {
+			raw, err := f.providers.MemberProfile(pctx, userID)
+			if err != nil {
+				return err
+			}
+			if len(raw) > 0 {
+				sink.Send(ServerFrame{Type: "member_profile", User: raw})
+			}
+			return nil
+		})
 	}
 	if f.providers.Projects != nil && sinkAllows(sink, "project_list") {
-		if active, arch, err := f.providers.Projects(ctx, member.OrgID, member.UserID); err == nil {
+		run("project_list", func(pctx context.Context) error {
+			active, arch, err := f.providers.Projects(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			sink.Send(ServerFrame{Type: "project_list", Projects: active, ArchivedProjects: arch})
-		}
+			return nil
+		})
 	}
 	if f.providers.Machines != nil && sinkAllows(sink, "machine_list") {
-		if raw, err := f.providers.Machines(ctx, member.OrgID, member.UserID); err == nil {
+		run("machine_list", func(pctx context.Context) error {
+			raw, err := f.providers.Machines(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			sink.Send(ServerFrame{Type: "machine_list", Machines: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.Apps != nil && sinkAllows(sink, "app_list") {
-		if raw, err := f.providers.Apps(ctx, member.OrgID, member.UserID); err == nil {
+		run("app_list", func(pctx context.Context) error {
+			raw, err := f.providers.Apps(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			sink.Send(ServerFrame{Type: "app_list", Apps: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.Spaces != nil && sinkAllows(sink, "space_list") {
-		if raw, err := f.providers.Spaces(ctx, member.OrgID, member.UserID); err == nil {
-			sink.Send(f.buildSpaceListFrame(ctx, member.OrgID, member.UserID, raw))
-		}
+		run("space_list", func(pctx context.Context) error {
+			raw, err := f.providers.Spaces(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
+			sink.Send(f.buildSpaceListFrame(pctx, orgID, userID, raw))
+			return nil
+		})
 	}
 	if f.providers.MemberConnections != nil && sinkAllows(sink, "member_connections") {
-		if missing, conns, err := f.providers.MemberConnections(ctx, member.OrgID, member.UserID); err == nil {
+		run("member_connections", func(pctx context.Context) error {
+			missing, conns, err := f.providers.MemberConnections(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			m := missing
 			sink.Send(ServerFrame{
 				Type:                 "member_connections",
 				RequiredMissingCount: &m,
 				Connections:          conns,
 			})
-		}
+			return nil
+		})
 	}
 	if f.providers.WorkProfiles != nil && sinkAllows(sink, "profiles") {
-		if raw, err := f.providers.WorkProfiles(ctx, member.OrgID, member.UserID); err == nil {
+		run("profiles", func(pctx context.Context) error {
+			raw, err := f.providers.WorkProfiles(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			if len(raw) == 0 {
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "profiles", Profiles: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.AdminProfiles != nil && sinkAllows(sink, "admin_profiles") {
-		if raw, err := f.providers.AdminProfiles(ctx, member.OrgID, member.UserID); err == nil {
+		run("admin_profiles", func(pctx context.Context) error {
+			raw, err := f.providers.AdminProfiles(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			if len(raw) == 0 {
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "admin_profiles", Profiles: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.Harnesses != nil && sinkAllows(sink, "harnesses") {
-		if raw, err := f.providers.Harnesses(ctx, member.OrgID, member.UserID); err == nil {
+		run("harnesses", func(pctx context.Context) error {
+			raw, err := f.providers.Harnesses(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			if len(raw) == 0 {
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "harnesses", Harnesses: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.AdminIntegrations != nil && sinkAllows(sink, "admin_integrations") {
-		if raw, err := f.providers.AdminIntegrations(ctx, member.OrgID, member.UserID); err == nil {
+		run("admin_integrations", func(pctx context.Context) error {
+			raw, err := f.providers.AdminIntegrations(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			if len(raw) == 0 {
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.AdminLLMConfig != nil && sinkAllows(sink, "admin_llm_config") {
-		if providers, routes, err := f.providers.AdminLLMConfig(ctx, member.OrgID, member.UserID); err == nil {
+		run("admin_llm_config", func(pctx context.Context) error {
+			providers, routes, err := f.providers.AdminLLMConfig(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			if len(providers) == 0 {
 				providers = json.RawMessage("[]")
 			}
@@ -1425,10 +1579,15 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				routes = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "admin_llm_config", Providers: providers, Routes: routes})
-		}
+			return nil
+		})
 	}
 	if f.providers.AdminIdentity != nil && sinkAllows(sink, "admin_identity") {
-		if providers, scimTokens, scimBaseURL, err := f.providers.AdminIdentity(ctx, member.OrgID, member.UserID); err == nil {
+		run("admin_identity", func(pctx context.Context) error {
+			providers, scimTokens, scimBaseURL, err := f.providers.AdminIdentity(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			if len(providers) == 0 {
 				providers = json.RawMessage("[]")
 			}
@@ -1436,23 +1595,41 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				scimTokens = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "admin_identity", Providers: providers, SCIMTokens: scimTokens, SCIMBaseURL: scimBaseURL})
-		}
+			return nil
+		})
 	}
 	if f.providers.Agents != nil && sinkAllows(sink, "agent_list") {
-		if raw, err := f.providers.Agents(ctx, member.OrgID, member.UserID); err == nil {
+		run("agent_list", func(pctx context.Context) error {
+			raw, err := f.providers.Agents(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			sink.Send(ServerFrame{Type: "agent_list", Agents: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.MemberRoutines != nil && sinkAllows(sink, "routine_list") {
-		if raw, err := f.providers.MemberRoutines(ctx, member.OrgID, member.UserID); err == nil {
+		run("routine_list", func(pctx context.Context) error {
+			raw, err := f.providers.MemberRoutines(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			sink.Send(ServerFrame{Type: "routine_list", Routines: raw})
-		}
+			return nil
+		})
 	}
 	if f.providers.Skills != nil && sinkAllows(sink, "skill_catalog") {
-		if items, installs, err := f.providers.Skills(ctx, member.OrgID, member.UserID); err == nil {
+		run("skill_catalog", func(pctx context.Context) error {
+			items, installs, err := f.providers.Skills(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
 			sink.Send(ServerFrame{Type: "skill_catalog", Items: items, Installs: installs})
-		}
+			return nil
+		})
 	}
+
+	wg.Wait()
 }
 
 func (f *FeedForwarder) chatOwner(ctx context.Context, chatID string) (orgID, userID string, ok bool) {
@@ -1641,7 +1818,7 @@ func (f *FeedForwarder) handleReconnect() {
 
 		// Republish workspace identity, member profile, sidebar lists, and domain catalogs,
 		// respecting per-member scoping and Work vs Control surface allowlists.
-		f.pushWorkspaceAndCatalogsToMember(ctx, m)
+		f.pushWorkspaceAndCatalogsToMember(ctx, m, false)
 
 		// Refresh active Activity subscriptions with per-member authorization.
 		if q := m.Sink.ActivityListQuery(); q != nil && sinkAllows(m.Sink, "activity_list") {
@@ -1738,6 +1915,14 @@ func (f *FeedForwarder) buildSpaceListFrame(ctx context.Context, orgID, userID s
 		raw = json.RawMessage("[]")
 	}
 	frame := ServerFrame{Type: "space_list", Spaces: raw}
+	if f.providers.DeletedSpaces != nil {
+		if deletedRaw, err := f.providers.DeletedSpaces(ctx, orgID, userID); err == nil {
+			if len(deletedRaw) == 0 {
+				deletedRaw = json.RawMessage("[]")
+			}
+			frame.DeletedSpaces = deletedRaw
+		}
+	}
 	if f.providers.CanCreateSpace != nil {
 		if canCreate, err := f.providers.CanCreateSpace(ctx, orgID, userID); err == nil {
 			frame.CanCreate = BoolPtr(canCreate)
@@ -1752,7 +1937,7 @@ func normalizeSpaceEventKind(kind, action string) string {
 		return strings.TrimSpace(kind)
 	}
 	switch strings.TrimSpace(action) {
-	case "document_created", "document_version_created", "document_updated", "document_status", "document_ready":
+	case "document_created", "document_version_created", "document_updated", "document_status", "document_ready", "document_restored":
 		return "document_updated"
 	case "document_deleted":
 		return "document_deleted"
@@ -1760,7 +1945,7 @@ func normalizeSpaceEventKind(kind, action string) string {
 		return "folder_updated"
 	case "space_deleted":
 		return "space_deleted"
-	case "space_updated", "space_created", "access_updated":
+	case "space_updated", "space_created", "space_restored", "access_updated":
 		return "space_updated"
 	case "settings_updated", "reindex_progress":
 		return "settings_updated"

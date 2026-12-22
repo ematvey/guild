@@ -41,7 +41,7 @@ func spaceToolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        "spaces_list",
-			Description: "List Spaces accessible to the active Member — including standalone Spaces and, when the Turn is bound to a Project, that Project's workspace Space (kind='project') — with id, name, description, kind, auto_search, agent_writable, document_count, and indexing_count.",
+			Description: "List Spaces accessible to the active Member (including the active Project's workspace Space, if any) with metadata, search scope, editability, and document counts.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -862,7 +862,7 @@ func strSliceArg(args map[string]any, key string) ([]string, error) {
 	}
 }
 
-// BuildSpacesPromptSection builds a concise "## Spaces & Project Workspace (RAG)" prompt
+// BuildSpacesPromptSection builds a concise "## Spaces & Project Workspace" prompt
 // section listing the bound Project's workspace Space (if any), accessible standalone Spaces,
 // Profile default Spaces, turn-attached @-references, and inline citation/write rules.
 func (h *Handler) BuildSpacesPromptSection(
@@ -913,8 +913,8 @@ func (h *Handler) BuildSpacesPromptSection(
 	}
 
 	var b strings.Builder
-	b.WriteString("## Spaces & Project Workspace (RAG)\n")
-	b.WriteString("You can browse, search, read, and (where agent-writable) author Markdown documents across Spaces and Project workspaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
+	b.WriteString("## Spaces & Project Workspace\n")
+	b.WriteString("You can browse, search, read, and (where editable) author Markdown documents across Spaces and Project workspaces using `spaces_list`, `spaces_search`, `space_list_documents`, `space_read_document`, `space_create_document`, and `space_update_document`.\n")
 	b.WriteString("Use `space_list_documents(space_id)` (with optional `path`) to browse folders and documents in a Space or Project workspace instead of guessing search queries or running shell `ls` on `/data/workspace`.\n")
 
 	if projSpace != nil {
@@ -925,7 +925,7 @@ func (h *Handler) BuildSpacesPromptSection(
 		}
 		writableTag := "(read-only)"
 		if projSpace.AgentWritable && projSpace.CanEdit {
-			writableTag = "(agent-writable)"
+			writableTag = "(editable)"
 		}
 		b.WriteString("\nCurrent Project workspace Space:\n")
 		fmt.Fprintf(&b, "- **%s** (`%s`, %d %s) [project workspace] %s — this Project's documents live in this Space; use `space_list_documents(space_id: \"%s\")` to browse them (not shell `ls` on `/data/workspace`), and unscoped `spaces_search` automatically includes this Space", name, projSpace.ID, projSpace.DocumentCount, docWord, writableTag, projSpace.ID)
@@ -950,7 +950,7 @@ func (h *Handler) BuildSpacesPromptSection(
 				tags = append(tags, "(on-demand; pass space_ids to search)")
 			}
 			if sp.AgentWritable && sp.CanEdit {
-				tags = append(tags, "(agent-writable)")
+				tags = append(tags, "(editable)")
 			}
 			tag := ""
 			if len(tags) > 0 {
@@ -1003,7 +1003,7 @@ func (h *Handler) BuildSpacesPromptSection(
 		}
 	}
 
-	b.WriteString("\nCitation rule:\nWhen using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).")
+	b.WriteString("\nCitation & presentation rules:\n- When using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).\n- Refer to Spaces, Project workspaces, and documents by their display names in replies — keep raw IDs strictly inside tool calls and Markdown citation links.")
 	return b.String()
 }
 

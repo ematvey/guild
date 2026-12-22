@@ -12,6 +12,7 @@
     "ThreadEvent": { "$ref": "#/$defs/ThreadEvent" },
     "ThreadEventUserMessage": { "$ref": "#/$defs/ThreadEventUserMessage" },
     "ThreadEventSystemMessage": { "$ref": "#/$defs/ThreadEventSystemMessage" },
+    "ThreadEventContextMessage": { "$ref": "#/$defs/ThreadEventContextMessage" },
     "ThreadEventAssistantMessage": { "$ref": "#/$defs/ThreadEventAssistantMessage" },
     "ThreadEventToolResult": { "$ref": "#/$defs/ThreadEventToolResult" },
     "ThreadEventCompaction": { "$ref": "#/$defs/ThreadEventCompaction" },
@@ -129,6 +130,7 @@
       "oneOf": [
         { "$ref": "#/$defs/ThreadEventUserMessage" },
         { "$ref": "#/$defs/ThreadEventSystemMessage" },
+        { "$ref": "#/$defs/ThreadEventContextMessage" },
         { "$ref": "#/$defs/ThreadEventAssistantMessage" },
         { "$ref": "#/$defs/ThreadEventToolResult" },
         { "$ref": "#/$defs/ThreadEventCompaction" },
@@ -171,6 +173,17 @@
       "additionalProperties": false,
       "properties": {
         "type": { "const": "system_message" },
+        "content": { "type": "string" }
+      }
+    },
+    "ThreadEventContextMessage": {
+      "type": "object",
+      "required": ["type", "source", "digest", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "context_message" },
+        "source": { "type": "string" },
+        "digest": { "type": "string" },
         "content": { "type": "string" }
       }
     },
@@ -2007,13 +2020,18 @@
         "can_edit": { "type": "boolean" },
         "can_delete": { "type": "boolean" },
         "can_manage": { "type": "boolean" },
+        "can_permanently_delete": { "type": "boolean" },
         "auto_search": { "type": "boolean" },
         "agent_writable": { "type": "boolean" },
         "access_summary": { "type": "string" },
         "document_count": { "type": "integer", "minimum": 0 },
+        "deleted_document_count": { "type": "integer", "minimum": 0 },
         "indexing_count": { "type": "integer", "minimum": 0 },
         "failed_count": { "type": "integer", "minimum": 0 },
         "total_size_bytes": { "type": "integer", "minimum": 0 },
+        "deleted_at": { "type": ["string", "null"], "format": "date-time" },
+        "deleted_by": { "type": ["string", "null"] },
+        "deleted_by_name": { "type": "string" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }
@@ -2090,6 +2108,9 @@
         "created_by_name": { "type": "string" },
         "updated_by": { "type": "string" },
         "updated_by_name": { "type": "string" },
+        "deleted_at": { "type": ["string", "null"], "format": "date-time" },
+        "deleted_by": { "type": ["string", "null"] },
+        "deleted_by_name": { "type": "string" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }

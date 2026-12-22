@@ -11,7 +11,7 @@ export function SettingsPage(props: {
   onDetailChange?: (detail: string | null) => void;
 }) {
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background" data-scrollable>
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none bg-background" data-scrollable>
       <div className="work-page-content py-6 sm:py-10">
         <SettingsSectionPane
           sectionId={props.section}

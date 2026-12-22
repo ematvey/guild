@@ -11,17 +11,17 @@
 import { useState } from "react";
 import {
   Bell,
-  Bot,
+  Robot,
   Check,
-  FolderKanban,
-  MessagesSquare,
-  MonitorSmartphone,
+  Kanban,
+  Chats as ChatsIcon,
+  Devices,
   Package,
   Plus,
-  Share,
-  Smartphone,
+  Export,
+  DeviceMobile,
   X,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
@@ -95,7 +95,7 @@ export function InstallSteps({
     return (
       <div className={`space-y-3 text-muted-foreground ${text}`}>
         <p className="flex items-start gap-2.5 text-foreground">
-          <Smartphone className="mt-0.5 size-4 shrink-0" />
+          <DeviceMobile className="mt-0.5 size-4 shrink-0" />
           This browser cannot install Guild, and its copy cannot receive notifications.
         </p>
         <p>
@@ -137,7 +137,7 @@ export function InstallSteps({
     <div className={`space-y-3 text-muted-foreground ${text}`}>
       <ol className="space-y-2.5">
         <InstallStep n={1}>
-          Tap the <Share className="inline size-4 align-text-bottom" /> <b>Share</b> button in the toolbar. It is the
+          Tap the <Export className="inline size-4 align-text-bottom" /> <b>Share</b> button in the toolbar. It is the
           square with an arrow pointing up.
         </InstallStep>
         <InstallStep n={2}>
@@ -182,7 +182,7 @@ function InstallSheet({ state, onDismiss }: { state: InstallState; onDismiss: ()
       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col justify-center gap-7 overflow-y-auto py-6">
           <div className="space-y-3">
-            <Smartphone className="size-12 text-muted-foreground" />
+            <DeviceMobile className="size-12 text-muted-foreground" />
             <h1 className="text-lg font-semibold tracking-tight">Install Guild</h1>
             <p className="text-base text-muted-foreground">
               It opens full screen, without browser bars, and it is the copy that can notify you.
@@ -228,7 +228,7 @@ export function InstallPrompt() {
   return (
     <div className="fixed inset-x-3 top-3 z-50 rounded-lg border border-border bg-card p-3 text-sm shadow-lg sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-auto sm:w-80">
       <div className="flex items-start gap-2">
-        <Smartphone className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <DeviceMobile className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <button
             className="text-left font-medium text-foreground outline-none hover:underline"
@@ -369,13 +369,13 @@ function InstallSection() {
 const SECTIONS: {
   id: string;
   label: string;
-  icon: typeof Bot;
+  icon: typeof Robot;
   body: () => React.ReactNode;
 }[] = [
   {
     id: "welcome",
     label: "Welcome",
-    icon: Bot,
+    icon: Robot,
     body: () => (
       <div className="space-y-2 text-sm text-muted-foreground">
         <p>
@@ -389,10 +389,10 @@ const SECTIONS: {
       </div>
     ),
   },
-  { id: "desktop", label: "Desktop app", icon: MonitorSmartphone, body: () => <DesktopSection /> },
-  { id: "chat", label: "Chatting", icon: MessagesSquare, body: () => <ChatSection /> },
+  { id: "desktop", label: "Desktop app", icon: Devices, body: () => <DesktopSection /> },
+  { id: "chat", label: "Chatting", icon: ChatsIcon, body: () => <ChatSection /> },
   { id: "skills", label: "Skills", icon: Package, body: () => <SkillsSection /> },
-  { id: "projects", label: "Projects", icon: FolderKanban, body: () => <ProjectsSection /> },
+  { id: "projects", label: "Projects", icon: Kanban, body: () => <ProjectsSection /> },
 ];
 
 /** The sections this device can use: the Home Screen steps exist only where
@@ -404,7 +404,7 @@ function sectionsForThisDevice(): typeof SECTIONS {
     {
       id: "install",
       label: "On your phone",
-      icon: Smartphone,
+      icon: DeviceMobile,
       body: () => <InstallSection />,
     },
   ];

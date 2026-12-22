@@ -5,19 +5,19 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
   CheckSquare,
-  Code2,
+  CodeSimple,
   FileText,
-  Heading1,
-  Heading2,
-  Heading3,
-  ImagePlus,
-  List,
-  ListOrdered,
-  type LucideIcon,
+  TextHOne,
+  TextHTwo,
+  TextHThree,
+  Images,
+  ListBullets,
+  ListNumbers,
+  type Icon as PhosphorIcon,
   Minus,
-  Quote,
-  Table2,
-} from "lucide-react";
+  Quotes,
+  Table as TableIcon,
+} from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export interface SlashTriggerMatch {
@@ -30,7 +30,7 @@ export interface SlashCommandItem {
   title: string;
   description: string;
   keywords: string[];
-  icon: LucideIcon;
+  icon: PhosphorIcon;
   shortcut?: string;
   run: (editor: Editor, range: { from: number; to: number }) => void;
 }
@@ -64,7 +64,7 @@ export interface SlashCommandMenuProps {
   keyHandlerRef: React.MutableRefObject<((event: KeyboardEvent) => boolean) | null>;
 }
 
-const MENU_WIDTH = 280;
+const MENU_WIDTH = 320;
 const MENU_MAX_HEIGHT = 320;
 
 export function SlashCommandMenu({
@@ -85,7 +85,7 @@ export function SlashCommandMenu({
         title: "Heading 1",
         description: "Large document title",
         keywords: ["h1", "heading", "title", "#"],
-        icon: Heading1,
+        icon: TextHOne,
         shortcut: "#",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 1 }).run(),
       },
@@ -94,7 +94,7 @@ export function SlashCommandMenu({
         title: "Heading 2",
         description: "Section heading",
         keywords: ["h2", "heading", "section", "##"],
-        icon: Heading2,
+        icon: TextHTwo,
         shortcut: "##",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 2 }).run(),
       },
@@ -103,7 +103,7 @@ export function SlashCommandMenu({
         title: "Heading 3",
         description: "Subsection heading",
         keywords: ["h3", "heading", "subsection", "###"],
-        icon: Heading3,
+        icon: TextHThree,
         shortcut: "###",
         run: (ed, range) => ed.chain().focus().deleteRange(range).setHeading({ level: 3 }).run(),
       },
@@ -112,7 +112,7 @@ export function SlashCommandMenu({
         title: "Bullet list",
         description: "Unordered list of items",
         keywords: ["bullet", "list", "ul", "-"],
-        icon: List,
+        icon: ListBullets,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleBulletList().run(),
       },
       {
@@ -120,7 +120,7 @@ export function SlashCommandMenu({
         title: "Numbered list",
         description: "Ordered sequential list",
         keywords: ["number", "numbered", "ordered", "list", "ol", "1."],
-        icon: ListOrdered,
+        icon: ListNumbers,
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleOrderedList().run(),
       },
       {
@@ -136,7 +136,7 @@ export function SlashCommandMenu({
         title: "Code block",
         description: "Syntax-highlighted code",
         keywords: ["code", "fence", "snippet", "pre", "```"],
-        icon: Code2,
+        icon: CodeSimple,
         shortcut: "```",
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleCodeBlock().run(),
       },
@@ -145,7 +145,7 @@ export function SlashCommandMenu({
         title: "Table",
         description: "3×3 table with header row",
         keywords: ["table", "grid", "columns", "rows"],
-        icon: Table2,
+        icon: TableIcon,
         run: (ed, range) =>
           ed.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
       },
@@ -154,7 +154,7 @@ export function SlashCommandMenu({
         title: "Callout / Quote",
         description: "Highlighted note or quotation",
         keywords: ["quote", "callout", "blockquote", "note", ">"],
-        icon: Quote,
+        icon: Quotes,
         shortcut: ">",
         run: (ed, range) => ed.chain().focus().deleteRange(range).toggleBlockquote().run(),
       },
@@ -172,7 +172,7 @@ export function SlashCommandMenu({
         title: "Image",
         description: "Upload an image to this space",
         keywords: ["image", "img", "photo", "picture", "upload"],
-        icon: ImagePlus,
+        icon: Images,
         run: (_ed, range) => {
           onTriggerImageUpload(range);
         },
@@ -285,12 +285,10 @@ export function SlashCommandMenu({
       style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
       className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
     >
-      <div className="border-b border-border/70 px-2.5 py-1.5 text-sm font-medium text-muted-foreground">
-        Insert block
-      </div>
-      <div ref={listRef} className="max-h-72 overflow-y-auto p-1">
+      <div className="border-b border-border/70 px-3 py-2 text-sm font-medium text-muted-foreground">Insert block</div>
+      <div ref={listRef} className="max-h-72 space-y-0.5 overflow-y-auto p-1.5">
         {filtered.length === 0 ? (
-          <div className="px-2.5 py-3 text-sm text-muted-foreground">No matching commands</div>
+          <div className="px-3 py-3 text-sm text-muted-foreground">No matching commands</div>
         ) : (
           filtered.map((item, idx) => {
             const Icon = item.icon;
@@ -307,23 +305,23 @@ export function SlashCommandMenu({
                   executeItem(item);
                 }}
                 onMouseEnter={() => setSelectedIndex(idx)}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors ${
+                className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors ${
                   isSelected ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-muted/60"
                 }`}
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
                     {item.title}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
+                  <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>
                 {item.shortcut && (
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                  <span className="ml-1 shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm leading-none text-muted-foreground">
                     {item.shortcut}
                   </span>
                 )}

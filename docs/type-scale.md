@@ -43,15 +43,29 @@ without changing desktop density; the composer stays compact on a mouse.
   is a control and `size-3.5` when it sits in a line of text. An icon next
   to `text-base` prose is `size-4`.
 - **Line height comes from the step** (`--text-*--line-height`). The one
-  deliberate exception is the reading surface, which sets `leading-[1.75]`:
-  a paragraph needs a looser line than a label does.
+  deliberate exception is the chat reading surface, which sets
+  `leading-[1.85]` with generous paragraph spacing (`space-y-4`): prose in
+  a conversation needs more vertical air than chrome does.
+- **One icon set, one stroke weight.** Every surface uses **Phosphor Icons**
+  (`@phosphor-icons/react`, `regular` weight via `IconContext`), sized
+  strictly by the role table above.
+- **Crisp Inter Variable rendering.** `packages/ui/src/theme.css` loads Inter
+  Variable with both `wght` and `opsz` axes plus real variable italics
+  (`standard.css` and `standard-italic.css`), uses standard weights (`400`
+  body, `500` medium, `600` semibold/strong, `700` bold), enables optical
+  sizing and UI OpenType features (`cv02`, `cv03`, `cv04`, `cv11`, `calt`),
+  applies Inter's dynamic negative tracking per size step, and uses
+  antialiased font smoothing.
+- **No badges anywhere.** Bordered or filled badge/pill elements are
+  forbidden across Work and Control Center; show status and metadata with
+  plain muted or semantic text, a subtle status dot, or `·`-separated
+  metadata.
 - **The phone shifts the text steps.** It adds two pixels to each text step
   and three pixels to each line height, and layout spacing follows that
   effective UI size.
-- **Native window chrome stays aligned.** The first row scales with the rest
-  of the interface. The desktop shell moves the macOS traffic lights to keep
-  them centered in that row, and the Windows caption buttons scale with it.
-  The native traffic lights keep their fixed size and left inset.
+- **Native window chrome does not scale.** The first row beside the macOS
+  traffic lights and the Windows caption buttons keeps the Medium layout and
+  text tokens at every Appearance size.
 
 ## Adding an element
 

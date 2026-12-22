@@ -114,13 +114,14 @@ describe("ProjectHeader", () => {
     const html = renderToStaticMarkup(
       <ProjectHeader {...base} open machine={{ name: "dev-1", online: true }} onNewChat={() => {}} onPin={() => {}} />,
     );
-    expect(html).toContain("lucide-folder-open");
+    expect(html).toContain('data-icon="folder-open"');
     expect(html).not.toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html.indexOf("New chat in this project")).toBeLessThan(html.indexOf("max-w-0 shrink-0"));
     expect(html).not.toContain('aria-label="Pin"');
     const pinned = renderToStaticMarkup(<ProjectHeader {...base} pinned onPin={() => {}} />);
-    expect(pinned).toContain('aria-label="Unpin"');
+    expect(pinned).not.toContain('aria-label="Unpin"');
+    expect(pinned).not.toContain('aria-label="Pinned"');
   });
 });
 
@@ -178,7 +179,6 @@ describe("panels", () => {
     };
     const history = renderToStaticMarkup(<ChatsPanel {...props} />);
     const projects = renderToStaticMarkup(<ChatsPanel {...props} mode="projects" />);
-    const search = renderToStaticMarkup(<ChatsPanel {...props} mode="search" />);
     const navigation = renderToStaticMarkup(
       <WorkNavigation
         active="projects"
@@ -195,8 +195,6 @@ describe("panels", () => {
     expect(history).not.toContain('aria-label="Projects"');
     expect(projects).toContain("New project");
     expect(projects).toContain('aria-label="Projects"');
-    expect(search).toContain('aria-label="Search chats and messages"');
-    expect(search).toContain('placeholder="Search chats and messages"');
   });
 
   it("omits workspace administration from Work settings", () => {

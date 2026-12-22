@@ -43,12 +43,13 @@ export function FadeText<T extends ElementType = "span">({
   }, [children]);
 
   const mask = `linear-gradient(to right, black calc(100% - ${fadeWidth}px), transparent)`;
+  const defaultBlock = !as || as === "span";
   return createElement(
     as ?? "span",
     {
       ...rest,
       ref,
-      className: cn("min-w-0 overflow-hidden whitespace-nowrap", className),
+      className: cn(defaultBlock && "block", "min-w-0 overflow-hidden whitespace-nowrap", className),
       style: overflowing ? { ...style, maskImage: mask, WebkitMaskImage: mask } : style,
     },
     children,

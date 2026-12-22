@@ -113,12 +113,29 @@ only what the repo cannot tell you.
   and its release registry for development. Deploy or release to prod only
   when the user explicitly requests it. A production deployment also requires
   the matching published stable desktop release and exact source commit.
+- **No badges or pill tags anywhere.** Bordered or filled `Badge` components,
+  file-type pills (`PDF`, `DOCX`), status pills, and rounded-full metadata
+  chips are forbidden across Work and Control Center (`docs/work-ui.md`).
+  Render status, visibility, counts, and metadata as plain muted or
+  semantic-colored text, subtle status dots, icons, or `·`-separated lines.
+- **Every top-edge element clears platform window controls.** Reserve
+  `TRAFFIC_LIGHTS_INSET` (macOS top-left) on any first row starting at the
+  window's left edge, and `CAPTION_BUTTONS_INSET` (Windows top-right) on any
+  first row reaching the window's right edge, in both expanded and collapsed
+  sidebar states.
 - **Single-line overflow fades at the trailing edge — never ellipsis.**
   Fixed-width labels, sidebar rows, breadcrumbs, titles, and menu items fade
   out smoothly at the trailing edge via `FadeText` (`@guild/ui/components/fade-text`)
   when they overflow (`docs/work-ui.md`). Do not use CSS `truncate` /
   `text-overflow: ellipsis` for UI labels; let longer content wrap where space
   permits and preserve full text for assistive technology and tooltips.
+- **No focus outlines or focus borders on input fields.**
+  Text inputs, search bars, command inputs, and textareas never draw a browser
+  focus outline, focus ring, or extra focus border (`outline: none`,
+  `box-shadow: none`, no `focus:ring` / `focus-visible:ring` / `focus:border`
+  highlight). `packages/ui/src/theme.css` suppresses `:focus` and
+  `:focus-visible` outlines globally on text fields; never re-introduce them
+  in component classes or custom CSS (`docs/work-ui.md`).
 - **Type sizes come from the theme scale.** `packages/ui/src/theme.css`
   declares the only steps (`text-3xs` … `text-2xl`). Views use those names;
   no raw `text-[Npx]`/`text-[Nrem]` sizes. Resize text by editing the token.

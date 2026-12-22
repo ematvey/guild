@@ -1054,3 +1054,70 @@ func TestAppsMemberAvailabilityAndTeamSimulation(t *testing.T) {
 		t.Fatalf("expected carol unavailable=[tracker/list_tickets], got %+v err=%v", cd, err)
 	}
 }
+
+type failingReachInvoker struct {
+	mu    sync.Mutex
+	fail  bool
+	calls int
+}
+
+func (f *failingReachInvoker) CheckReach(_ context.Context, _ apps.Viewer, integration, tool string) (*apps.ToolMetadata, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.fail {
+		return &apps.ToolMetadata{
+			Integration: integration,
+			Tool:        tool,
+			RawName:     tool,
+			Class:       apps.ClassRead,
+			Available:   true,
+		}, nil
+	}
+	f.calls++
+	return nil, errors.New("gateway timeout")
+}
+
+func (f *failingReachInvoker) Invoke(_ context.Context, _ apps.Viewer, _, _ string, _ map[string]any) (*apps.ToolCallResult, error) {
+	return nil, errors.New("not implemented")
+}
+
+func TestListVisibleShortCircuitsFailingIntegration(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	u := seedOrgAndUsers(t, pool)
+	inv := &failingReachInvoker{}
+	svc := apps.NewService(apps.NewStore(pool), access.NewStore(pool), inv, "test-secret")
+	alice := apps.Viewer{OrgID: u.orgID, UserID: u.alice.ID, Email: u.alice.Email, Role: "member"}
+
+	_, err := svc.Publish(ctx, alice, apps.PublishInput{
+		Name:        "Multi-Tool App",
+		Description: "Calls three tools on one unreachable integration",
+		HTML:        "<!doctype html><html><body>Board</body></html>",
+		Functions: []apps.AppFunction{
+			{Name: "f1", Integration: "broken", Tool: "tool_a"},
+			{Name: "f2", Integration: "broken", Tool: "tool_b"},
+			{Name: "f3", Integration: "broken", Tool: "tool_c"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	inv.mu.Lock()
+	inv.fail = true
+	inv.mu.Unlock()
+
+	rows, err := svc.ListVisible(ctx, alice)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListVisible: rows=%d err=%v", len(rows), err)
+	}
+	if rows[0].AccessStatus != "unavailable" || len(rows[0].MissingTools) != 3 {
+		t.Fatalf("expected unavailable with 3 missing tools, got status=%q missing=%v", rows[0].AccessStatus, rows[0].MissingTools)
+	}
+	if inv.calls != 1 {
+		t.Fatalf("expected integration error short-circuit after 1 CheckReach call, got %d", inv.calls)
+	}
+}

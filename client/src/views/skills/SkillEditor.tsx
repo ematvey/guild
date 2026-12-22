@@ -9,11 +9,10 @@
 // for navigation to the detail page.
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Plus, Trash } from "@phosphor-icons/react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -516,7 +515,7 @@ export function SkillEditor({ mode, slug, onBack, onSaved, file = "SKILL.md", on
                 disabled={busy}
                 onClick={deleteFile}
               >
-                <Trash2 className="size-3.5" />
+                <Trash className="size-3.5" />
                 Delete file
               </Button>
             )}
@@ -625,12 +624,7 @@ function FileDiff({ change }: { change: ReviewChange }) {
     <div className="overflow-hidden rounded-md border border-border">
       <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-sm">
         <span className="font-medium">{change.path}</span>
-        <Badge
-          variant={change.status === "added" ? "secondary" : "outline"}
-          className={change.status === "added" ? "" : "text-muted-foreground"}
-        >
-          {statusLabel}
-        </Badge>
+        <span className="text-sm text-muted-foreground">· {statusLabel}</span>
       </div>
       <div className="max-h-72 overflow-y-auto py-1 font-mono text-sm leading-relaxed" data-scrollable>
         {shown.map((line, i) => (

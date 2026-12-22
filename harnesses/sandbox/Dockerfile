@@ -1,6 +1,6 @@
 # Build context is the repository root.
 
-FROM public.ecr.aws/docker/library/golang:1.27-alpine AS gobuild
+FROM mirror.gcr.io/library/golang:1.27-alpine AS gobuild
 WORKDIR /src/server
 
 COPY server/go.mod server/go.sum ./
@@ -17,7 +17,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /out/guild-sandboxd \
     ./cmd/guild-sandboxd
 
-FROM public.ecr.aws/docker/library/debian:bookworm-slim
+FROM mirror.gcr.io/library/debian:bookworm-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

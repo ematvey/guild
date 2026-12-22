@@ -50,10 +50,6 @@
       "reason": "presentational"
     },
     {
-      "where": "packages/ui/src/components/badge.tsx",
-      "reason": "presentational"
-    },
-    {
       "where": "packages/ui/src/components/button.tsx",
       "reason": "presentational"
     },

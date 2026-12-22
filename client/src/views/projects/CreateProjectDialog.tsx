@@ -5,7 +5,7 @@
 // machine's executor socket (read-only ops).
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Cloud, HardDrive, Monitor, X as XIcon } from "lucide-react";
+import { Cloud, HardDrive, Monitor, X as XIcon } from "@phosphor-icons/react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -231,12 +231,9 @@ export function CreateProjectDialog({
                       className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                     >
                       <Monitor className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1">
-                        <FadeText className="text-sm font-medium">This computer ({localLabel})</FadeText>
-                        <FadeText className="text-xs text-muted-foreground">
-                          Pick a folder with the system dialog
-                        </FadeText>
-                      </span>
+                      <FadeText className="block min-w-0 flex-1 text-sm font-medium">
+                        This computer ({localLabel})
+                      </FadeText>
                     </button>
                   )}
                   {(distros ?? []).map((d) => {
@@ -253,13 +250,10 @@ export function CreateProjectDialog({
                           title={d.running ? "running" : "stopped"}
                         />
                         <HardDrive className="size-4 shrink-0 text-muted-foreground" />
-                        <span className="min-w-0 flex-1">
-                          <FadeText className="text-sm font-medium">
-                            WSL: {d.name}
-                            {d.pretty_name ? ` (${d.pretty_name})` : ""}
-                          </FadeText>
-                          <FadeText className="text-xs text-muted-foreground">Browse folders in the distro</FadeText>
-                        </span>
+                        <FadeText className="block min-w-0 flex-1 text-sm font-medium">
+                          WSL: {d.name}
+                          {d.pretty_name ? ` (${d.pretty_name})` : ""}
+                        </FadeText>
                       </button>
                     );
                   })}
@@ -288,18 +282,20 @@ export function CreateProjectDialog({
                       className={`flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring ${
                         m.connected ? "" : "opacity-50"
                       }`}
-                      title={m.connected ? "Browse folders on this machine" : "Machine is offline"}
+                      title={m.connected ? m.name : "Machine is offline"}
                     >
                       <span
                         className={`size-2 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
                         title={m.connected ? "online" : "offline"}
                       />
                       <HardDrive className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1">
-                        <FadeText className="block text-sm font-medium">{m.name}</FadeText>
-                        <FadeText className="block text-xs text-muted-foreground">
-                          {m.connected ? "Browse folders on this machine" : "Offline — start Guild on it"}
-                        </FadeText>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <FadeText className="block text-sm font-medium leading-snug">{m.name}</FadeText>
+                        {!m.connected && (
+                          <FadeText className="block text-sm leading-snug text-muted-foreground">
+                            Offline — start Guild on it
+                          </FadeText>
+                        )}
                       </span>
                     </button>
                   ))}

@@ -5,11 +5,11 @@
 // path adapter; the body owns only the interaction.
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { ChevronRight, CornerDownLeft, Folder, FolderOpen } from "lucide-react";
+import { CaretRight, ArrowElbowDownLeft, Folder, FolderOpen } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
-import { displayPath, expandError, expandPath, linuxBreadcrumbs, pickerReducer, pickerFor } from "./projects";
+import { displayPath, expandError, expandPath, linuxPathBreadcrumbs, pickerReducer, pickerFor } from "./projects";
 import { FadeText } from "@guild/ui/components/fade-text";
 
 export function FolderBrowser({
@@ -21,7 +21,7 @@ export function FolderBrowser({
   existingFor,
   onConfirm,
 }: {
-  /** The source key for the browse state and the breadcrumb root label. */
+  /** The source key for the browse state. */
   source: string;
   /** The source's home directory (inner Linux path). */
   home: () => Promise<string | null>;
@@ -41,21 +41,33 @@ export function FolderBrowser({
   // exists only at the edges — listing calls and the confirmed folder.
   const [state, dispatch] = useReducer(pickerReducer, undefined, () => pickerFor(source, "/"));
   const [homeLinux, setHomeLinux] = useState<string | null>(null);
+  const [homeSettled, setHomeSettled] = useState(false);
   // The path field holds the DISPLAY form (~-shortened); empty means the
   // user has not typed, so Enter descends the highlighted row.
   const [typed, setTyped] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef(list);
   listRef.current = list;
+  const movedRef = useRef(false);
 
-  // ~ expansion needs the source's home (LINUX $HOME), fetched once.
+  // The source's home (LINUX $HOME) is both the initial folder and the
+  // anchor for `~` expansion. Fall back to the root when it is unavailable.
   useEffect(() => {
     let dead = false;
+    movedRef.current = false;
+    setHomeSettled(false);
     void home()
       .then((h) => {
-        if (!dead && h) setHomeLinux(h);
+        if (dead) return;
+        if (h) {
+          setHomeLinux(h);
+          if (!movedRef.current) dispatch({ type: "go", path: h });
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!dead) setHomeSettled(true);
+      });
     return () => {
       dead = true;
     };
@@ -64,7 +76,7 @@ export function FolderBrowser({
   // Listing effect: every cwd change lists through the source transport.
   // Only a result for the CURRENT cwd lands (the reducer drops stale ones).
   useEffect(() => {
-    if (!state.cwd) return;
+    if (!state.cwd || !homeSettled) return;
     const path = state.cwd;
     dispatch({ type: "loading", path });
     let dead = false;
@@ -84,12 +96,13 @@ export function FolderBrowser({
     return () => {
       dead = true;
     };
-  }, [state.cwd, source]);
+  }, [state.cwd, source, homeSettled]);
 
   // The field mirrors the view's path until the user types over it.
   useEffect(() => {
+    if (!homeSettled) return;
     setTyped(state.cwd ? displayPath(state.cwd, homeLinux) : "");
-  }, [state.cwd, homeLinux]);
+  }, [state.cwd, homeLinux, homeSettled]);
 
   const confirmable = state.entries !== null && state.cwd !== null;
   const dirty = state.cwd !== null && typed !== displayPath(state.cwd, homeLinux);
@@ -106,11 +119,16 @@ export function FolderBrowser({
       return;
     }
     const path = expandPath(typed, homeLinux);
-    if (path) dispatch({ type: "go", path });
-    else dispatch({ type: "descend" });
+    if (path) {
+      movedRef.current = true;
+      dispatch({ type: "go", path });
+    } else if (state.entries) {
+      movedRef.current = true;
+      dispatch({ type: "descend" });
+    }
   };
 
-  const crumbs = state.cwd ? linuxBreadcrumbs(source, state.cwd) : [];
+  const crumbs = state.cwd ? linuxPathBreadcrumbs(state.cwd, homeLinux) : [];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
@@ -140,7 +158,7 @@ export function FolderBrowser({
       <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
-            {i > 0 && <ChevronRight className="size-3 text-muted-foreground/50" />}
+            {i > 0 && <CaretRight className="size-3 text-muted-foreground/50" />}
             <button
               type="button"
               className={`rounded px-1 py-0.5 hover:bg-accent ${
@@ -163,7 +181,7 @@ export function FolderBrowser({
           </button>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-md border border-border">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
         {state.entries === null && !state.error && <SkeletonRows />}
         {state.error && (
           <div className="p-3 text-muted-foreground">
@@ -216,7 +234,7 @@ export function FolderBrowser({
           onClick={() => state.cwd && onConfirm(canonical(state.cwd))}
           title={confirmable ? "Use this folder" : "Navigate to a folder first"}
         >
-          <CornerDownLeft className="size-3.5" />
+          <ArrowElbowDownLeft className="size-3.5" />
           {(() => {
             if (!confirmable) return "Confirm";
             const folder = canonical(state.cwd!);

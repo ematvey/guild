@@ -98,7 +98,7 @@ export interface SocketHandlers {
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
   /** The Spaces visible to the member: on connect and on every Space change. */
-  onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean) => void;
+  onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean, deletedSpaces?: SpaceSummary[]) => void;
   /** An incremental Space mutation notice. */
   onSpaceEvent?: (event: Omit<Extract<ServerFrame, { type: "space_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
@@ -253,7 +253,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onAppList?.(message.apps);
       return;
     case "space_list":
-      handlers.onSpaceList?.(message.spaces, message.can_create);
+      handlers.onSpaceList?.(message.spaces, message.can_create, message.deleted_spaces);
       return;
     case "space_event": {
       const { type: _type, ...event } = message;
@@ -319,6 +319,10 @@ export function startSocket(
     getOpenRunId?: () => string | null;
     getOpenActivityChatId?: () => string | null;
     getOpenActivityList?: () => ActivityListQuery | null;
+    /** Reports whether the caller currently holds a synced view for chatId.
+     *  When false (for example after LRU view eviction), incoming thread_state
+     *  frames are never discarded as duplicates by the socket's watermark map. */
+    isChatSynced?: (chatId: string) => boolean;
     socketFactory?: SocketFactory;
   },
 ): { stop: () => void; resync: () => void; markRead: (chatId: string) => boolean } {
@@ -499,7 +503,11 @@ export function startSocket(
             return;
           }
           if (message.type === "thread_state") {
-            if (message.seq <= (viewWatermarks.get(message.chat_id) ?? -1)) return;
+            const knownWatermark =
+              opts.isChatSynced && !opts.isChatSynced(message.chat_id)
+                ? -1
+                : (viewWatermarks.get(message.chat_id) ?? -1);
+            if (message.seq <= knownWatermark) return;
             viewWatermarks.set(message.chat_id, message.seq);
           }
           routeMessage(message, opts);

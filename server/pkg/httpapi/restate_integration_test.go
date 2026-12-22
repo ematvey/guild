@@ -129,8 +129,8 @@ func TestRestateHeadlessRunStreamsThroughGuildServer(t *testing.T) {
 		var gotPersonalResult, hasOpenUI, hasSkills bool
 		for _, message := range request.Messages {
 			gotPersonalResult = gotPersonalResult || (message.Role == "tool" && strings.Contains(message.Content, "personal fixture result"))
-			hasSkills = hasSkills || (message.Role == "system" && strings.Contains(message.Content, "Installed Skills") &&
-				strings.Contains(message.Content, "Fixture Skill instructions"))
+			hasSkills = hasSkills || (strings.Contains(message.Content, "Fixture Skill instructions") &&
+				(strings.Contains(message.Content, "Installed Skills") || strings.Contains(message.Content, "<guild_context source=\"skills\"")))
 			hasOpenUI = hasOpenUI || (message.Role == "system" && strings.Contains(message.Content, strings.TrimSpace(apps.OpenUIPrompt())))
 		}
 		if !bot && !hasSkills {

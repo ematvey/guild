@@ -44,7 +44,7 @@ import (
 
 func TestPGStoreExistingSchema(t *testing.T) {
 	ctx := t.Context()
-	container, err := testcontainers.Run(ctx, "public.ecr.aws/docker/library/postgres:17-alpine",
+	container, err := testcontainers.Run(ctx, "mirror.gcr.io/library/postgres:17-alpine",
 		testcontainers.WithEnv(map[string]string{"POSTGRES_DB": "guild", "POSTGRES_USER": "guild", "POSTGRES_PASSWORD": "fixture"}),
 		testcontainers.WithExposedPorts("5432/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2)))
@@ -488,7 +488,7 @@ func testHostedApprovalsAndTitles(t *testing.T, store *PGStore, input SubmitRequ
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		var denied bool
-		err := store.Pool.QueryRow(ctx, `SELECT e.payload->>'content'='tool approval denied'
+		err := store.Pool.QueryRow(ctx, `SELECT e.payload->>'content' LIKE '%tool approval denied%'
 			FROM subagent_runs s JOIN thread_events e ON e.chat_id=s.child_chat_id
 			WHERE s.parent_turn_id=$1 AND s.mode='async' AND s.status='completed' AND e.type='tool_result'`, input.MessageID).Scan(&denied)
 		return err == nil && denied

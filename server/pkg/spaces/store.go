@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,6 +23,7 @@ import (
 const (
 	rrfK               = 60.0
 	searchCandidateCap = 40
+	maxHNSWVectorDims  = 2000
 )
 
 // Store manages Spaces, folders, versioned documents, indexed chunks,
@@ -30,9 +32,10 @@ type Store struct {
 	pool   *pgxpool.Pool
 	logger *slog.Logger
 
-	vectorMu      sync.RWMutex
-	vectorChecked bool
-	hasVector     bool
+	vectorMu         sync.RWMutex
+	vectorChecked    bool
+	hasVector        bool
+	hasIterativeScan bool
 
 	trgmMu      sync.RWMutex
 	trgmChecked bool
@@ -59,6 +62,7 @@ func (s *Store) ResetVectorExtensionCache() {
 	s.vectorMu.Lock()
 	s.vectorChecked = false
 	s.hasVector = false
+	s.hasIterativeScan = false
 	s.vectorMu.Unlock()
 }
 
@@ -99,8 +103,30 @@ func (s *Store) HasTrgmExtension(ctx context.Context) bool {
 	return ok
 }
 
+// pgvectorSupportsIterativeScan reports whether a pgvector extension version string
+// supports hnsw.iterative_scan (introduced in pgvector 0.8.0).
+func pgvectorSupportsIterativeScan(version string) bool {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false
+	}
+	minorStr := parts[1]
+	if idx := strings.IndexAny(minorStr, "-+"); idx >= 0 {
+		minorStr = minorStr[:idx]
+	}
+	minor, err := strconv.Atoi(minorStr)
+	if err != nil {
+		return false
+	}
+	return major > 0 || (major == 0 && minor >= 8)
+}
+
 // HasVectorExtension reports whether pgvector is installed and space_chunks has an embedding column.
-// The result is cached after the first successful check.
+// The result (along with pgvector 0.8+ iterative_scan support) is cached after the first successful check.
 func (s *Store) HasVectorExtension(ctx context.Context) bool {
 	if s == nil || s.pool == nil {
 		return false
@@ -113,32 +139,46 @@ func (s *Store) HasVectorExtension(ctx context.Context) bool {
 	}
 	s.vectorMu.RUnlock()
 
-	var ok bool
+	var extVersion string
+	var hasCol bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')
-		   AND EXISTS (
-		       SELECT 1 FROM information_schema.columns
-		       WHERE table_schema = current_schema()
-		         AND table_name = 'space_chunks'
-		         AND column_name = 'embedding'
-		   )`).Scan(&ok)
+		SELECT COALESCE((SELECT extversion FROM pg_extension WHERE extname = 'vector' LIMIT 1), ''),
+		       EXISTS (
+		           SELECT 1 FROM information_schema.columns
+		           WHERE table_schema = current_schema()
+		             AND table_name = 'space_chunks'
+		             AND column_name = 'embedding'
+		       )`).Scan(&extVersion, &hasCol)
 	if err != nil {
 		return false
 	}
+	ok := extVersion != "" && hasCol
+	iterative := ok && pgvectorSupportsIterativeScan(extVersion)
 
 	s.vectorMu.Lock()
 	s.vectorChecked = true
 	s.hasVector = ok
+	s.hasIterativeScan = iterative
 	s.vectorMu.Unlock()
 	return ok
 }
 
+func (s *Store) supportsHNSWIterativeScan(ctx context.Context) bool {
+	if !s.HasVectorExtension(ctx) {
+		return false
+	}
+	s.vectorMu.RLock()
+	v := s.hasIterativeScan
+	s.vectorMu.RUnlock()
+	return v
+}
+
 // EnsureVectorIndex safely attempts to create a partial HNSW cosine index on
-// (embedding::vector(dims)) for 1 <= dims <= 2000 when pgvector is installed.
-// Silently skips dims > 2000 or when pgvector is absent.
+// (embedding::vector(dims)) for 1 <= dims <= maxHNSWVectorDims when pgvector is installed.
+// Silently skips dims > maxHNSWVectorDims or when pgvector is absent.
 func (s *Store) EnsureVectorIndex(ctx context.Context, dims int) error {
-	if dims < 1 || dims > 2000 {
-		if dims > 2000 && s.logger != nil {
+	if dims < 1 || dims > maxHNSWVectorDims {
+		if dims > maxHNSWVectorDims && s.logger != nil {
 			s.logger.Debug("skipping HNSW vector index for dimensions > 2000", "dims", dims)
 		}
 		return nil
@@ -226,7 +266,11 @@ const spaceSummarySelect = `
 	COALESCE(ds.document_count, 0) AS document_count,
 	COALESCE(ds.indexing_count, 0) AS indexing_count,
 	COALESCE(ds.failed_count, 0) AS failed_count,
+	COALESCE(ds.deleted_document_count, 0) AS deleted_document_count,
 	COALESCE(ds.total_size_bytes, 0) AS total_size_bytes,
+	s.deleted_at,
+	s.deleted_by::text AS deleted_by,
+	COALESCE((SELECT COALESCE(NULLIF(du.display_name, ''), du.email) FROM users du WHERE du.id = s.deleted_by), '') AS deleted_by_name,
 	to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
 	to_char(s.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`
 
@@ -244,10 +288,11 @@ const spaceSummaryFrom = `
 	LEFT JOIN (
 		SELECT
 			space_id,
-			COUNT(*)::int AS document_count,
-			COUNT(*) FILTER (WHERE status IN ('pending', 'converting', 'embedding'))::int AS indexing_count,
-			COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_count,
-			COALESCE(SUM(size_bytes), 0)::bigint AS total_size_bytes
+			COUNT(*) FILTER (WHERE deleted_at IS NULL)::int AS document_count,
+			COUNT(*) FILTER (WHERE deleted_at IS NULL AND status IN ('pending', 'converting', 'embedding'))::int AS indexing_count,
+			COUNT(*) FILTER (WHERE deleted_at IS NULL AND status = 'failed')::int AS failed_count,
+			COUNT(*) FILTER (WHERE deleted_at IS NOT NULL)::int AS deleted_document_count,
+			COALESCE(SUM(size_bytes) FILTER (WHERE deleted_at IS NULL), 0)::bigint AS total_size_bytes
 		FROM space_documents
 		GROUP BY space_id
 	) ds ON ds.space_id = s.id`
@@ -277,19 +322,26 @@ func scanSpaceSummary(row pgx.Row, userID string, isAdmin bool) (SpaceSummary, e
 	var r SpaceSummary
 	var vis string
 	var teamCount, userCount int
+	var deletedAt *time.Time
 	var canEdit bool
 	err := row.Scan(
 		&r.ID, &r.OrgID, &r.OwnerUserID, &r.OwnerLabel,
 		&r.Name, &r.Description, &r.Kind, &vis, &r.AutoSearch, &r.AgentWritable, &teamCount, &userCount,
-		&r.DocumentCount, &r.IndexingCount, &r.FailedCount, &r.TotalSizeBytes,
+		&r.DocumentCount, &r.IndexingCount, &r.FailedCount, &r.DeletedDocumentCount, &r.TotalSizeBytes,
+		&deletedAt, &r.DeletedBy, &r.DeletedByName,
 		&r.CreatedAt, &r.UpdatedAt, &canEdit,
 	)
 	if err != nil {
 		return SpaceSummary{}, err
 	}
+	if deletedAt != nil {
+		utc := deletedAt.UTC()
+		r.DeletedAt = &utc
+	}
 	r.Visibility = Visibility(vis)
 	r.CanEdit = canEdit
 	r.CanManage = r.OwnerUserID == userID || (r.Kind == KindStandalone && isAdmin)
+	r.CanPermanentlyDelete = isAdmin
 	r.AccessSummary = formatAccessSummary(r.Visibility, teamCount, userCount)
 	switch {
 	case r.OwnerUserID == userID:
@@ -312,11 +364,17 @@ func scanSpaceSummary(row pgx.Row, userID string, isAdmin bool) (SpaceSummary, e
 
 // ListSpaces returns all standalone Spaces visible to (userID, isAdmin) within orgID, ordered by updated_at DESC.
 // Project-owned workspace Spaces (kind = 'project') are intentionally excluded from the standalone index.
-func (s *Store) ListSpaces(ctx context.Context, orgID, userID string, isAdmin bool) ([]SpaceSummary, error) {
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Store) ListSpaces(ctx context.Context, orgID, userID string, isAdmin bool, includeDeleted ...bool) ([]SpaceSummary, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+spaceSummarySelect+`, `+canEditSQL+` AS can_edit `+
 			spaceSummaryFrom+`
-		 WHERE s.org_id = $1::uuid AND s.kind = 'standalone' AND `+canViewSQL+`
+		 WHERE s.org_id = $1::uuid AND s.kind = 'standalone'`+deletedFilter+` AND `+canViewSQL+`
 		 ORDER BY s.updated_at DESC, s.id`,
 		orgID, isAdmin, userID,
 	)
@@ -336,13 +394,13 @@ func (s *Store) ListSpaces(ctx context.Context, orgID, userID string, isAdmin bo
 }
 
 // ListVisible returns all standalone Spaces visible to (userID, isAdmin) within orgID.
-func (s *Store) ListVisible(ctx context.Context, orgID, userID string, isAdmin bool) ([]SpaceSummary, error) {
-	return s.ListSpaces(ctx, orgID, userID, isAdmin)
+func (s *Store) ListVisible(ctx context.Context, orgID, userID string, isAdmin bool, includeDeleted ...bool) ([]SpaceSummary, error) {
+	return s.ListSpaces(ctx, orgID, userID, isAdmin, includeDeleted...)
 }
 
-// ListVisibleJSON returns visible standalone Spaces marshaled as JSON for hub sync/live snapshot providers.
+// ListVisibleJSON returns visible active standalone Spaces marshaled as JSON for hub sync/live snapshot providers.
 func (s *Store) ListVisibleJSON(ctx context.Context, orgID, userID string, isAdmin bool) (json.RawMessage, error) {
-	rows, err := s.ListSpaces(ctx, orgID, userID, isAdmin)
+	rows, err := s.ListSpaces(ctx, orgID, userID, isAdmin, false)
 	if err != nil {
 		return nil, err
 	}
@@ -353,12 +411,37 @@ func (s *Store) ListVisibleJSON(ctx context.Context, orgID, userID string, isAdm
 	return json.RawMessage(raw), nil
 }
 
+// ListDeletedVisibleJSON returns a JSON array of soft-deleted standalone Spaces visible to userID.
+func (s *Store) ListDeletedVisibleJSON(ctx context.Context, orgID, userID string, isAdmin bool) (json.RawMessage, error) {
+	rows, err := s.ListSpaces(ctx, orgID, userID, isAdmin, true)
+	if err != nil {
+		return nil, err
+	}
+	deleted := make([]SpaceSummary, 0)
+	for _, r := range rows {
+		if r.DeletedAt != nil {
+			deleted = append(deleted, r)
+		}
+	}
+	raw, err := json.Marshal(deleted)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
 // ListAllOrg returns every standalone Space in orgID for organization admin oversight.
-func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string) ([]SpaceSummary, error) {
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string, includeDeleted ...bool) ([]SpaceSummary, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT `+spaceSummarySelect+`, true AS can_edit `+
 			spaceSummaryFrom+`
-		 WHERE s.org_id = $1::uuid AND s.kind = 'standalone'
+		 WHERE s.org_id = $1::uuid AND s.kind = 'standalone'`+deletedFilter+`
 		 ORDER BY s.updated_at DESC, s.id`,
 		orgID,
 	)
@@ -378,27 +461,38 @@ func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string) ([]Sp
 }
 
 // CanViewSpace reports whether (userID, isAdmin) within orgID may view spaceID (standalone or project Space).
-func (s *Store) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string) (bool, error) {
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Store) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string, includeDeleted ...bool) (bool, error) {
 	if !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) || !crypto.IsUUID(spaceID) {
 		return false, nil
+	}
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
 	}
 	var ok bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS (
 			SELECT 1 FROM spaces s
-			WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND `+canViewSQL+`
+			WHERE s.org_id = $1::uuid AND s.id = $4::uuid`+deletedFilter+` AND `+canViewSQL+`
 		)`,
 		orgID, isAdmin, userID, spaceID,
 	).Scan(&ok)
 	return ok, err
 }
 
-// GetVisible returns one Space (standalone or project) visible to (userID, isAdmin), or 404 when missing or invisible.
-func (s *Store) GetVisible(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) (*SpaceSummary, error) {
+// GetVisible returns one Space (standalone or project) visible to (userID, isAdmin), or 404 when missing, trashed (unless includeDeleted), or invisible.
+func (s *Store) GetVisible(ctx context.Context, orgID, spaceID, userID string, isAdmin bool, includeDeleted ...bool) (*SpaceSummary, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	r, err := scanSpaceSummary(s.pool.QueryRow(ctx,
 		`SELECT `+spaceSummarySelect+`, `+canEditSQL+` AS can_edit `+
 			spaceSummaryFrom+`
-		 WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND `+canViewSQL,
+		 WHERE s.org_id = $1::uuid AND s.id = $4::uuid`+deletedFilter+` AND `+canViewSQL,
 		orgID, isAdmin, userID, spaceID,
 	), userID, isAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -452,7 +546,7 @@ func (s *Store) Update(
 		err := tx.QueryRow(ctx,
 			`SELECT s.name, s.description, s.visibility, s.auto_search, s.agent_writable, s.owner_user_id::text, s.kind, `+canEditSQL+` AS can_edit
 			 FROM spaces s
-			 WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND `+canViewSQL+`
+			 WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL AND `+canViewSQL+`
 			 FOR UPDATE OF s`,
 			orgID, isAdmin, userID, spaceID,
 		).Scan(&curName, &curDesc, &curVis, &curAutoSearch, &curAgentWritable, &curOwnerID, &curKind, &canEdit)
@@ -539,15 +633,15 @@ func (s *Store) Update(
 	return s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
 }
 
-// Delete removes a Space (owner or standalone admin only) and returns all S3 object keys to purge.
-func (s *Store) Delete(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) ([]string, error) {
-	var s3Keys []string
-	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+// SoftDeleteSpace moves a standalone Space to Trash (owner or org admin only) without removing DB rows or S3 objects.
+func (s *Store) SoftDeleteSpace(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var ownerID, kind string
+		var deletedAt *time.Time
 		err := tx.QueryRow(ctx,
-			`SELECT owner_user_id::text, kind FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			`SELECT owner_user_id::text, kind, deleted_at FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
 			orgID, spaceID,
-		).Scan(&ownerID, &kind)
+		).Scan(&ownerID, &kind, &deletedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound("no such space")
 		}
@@ -556,6 +650,88 @@ func (s *Store) Delete(ctx context.Context, orgID, spaceID, userID string, isAdm
 		}
 		if ownerID != userID && !(kind == KindStandalone && isAdmin) {
 			return errForbidden("only the space owner or an admin can delete this space")
+		}
+		if kind == KindProject {
+			return errForbidden("project workspace spaces cannot be deleted directly; delete the project instead")
+		}
+		if deletedAt != nil {
+			return errNotFound("no such space")
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE spaces
+			 SET deleted_at = now(), deleted_by = NULLIF($3, '')::uuid, updated_at = now()
+			 WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL`,
+			orgID, spaceID, userID,
+		); err != nil {
+			return err
+		}
+		return notifySpace(ctx, tx, SpaceNotifyEvent{
+			OrgID:   orgID,
+			SpaceID: spaceID,
+			Action:  "space_deleted",
+		})
+	})
+}
+
+// RestoreSpace restores a soft-deleted standalone Space from Trash (owner or org admin only).
+func (s *Store) RestoreSpace(ctx context.Context, orgID, spaceID, userID string, isAdmin bool) (*SpaceSummary, error) {
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var ownerID, kind string
+		var deletedAt *time.Time
+		err := tx.QueryRow(ctx,
+			`SELECT owner_user_id::text, kind, deleted_at FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			orgID, spaceID,
+		).Scan(&ownerID, &kind, &deletedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such space")
+		}
+		if err != nil {
+			return err
+		}
+		if ownerID != userID && !(kind == KindStandalone && isAdmin) {
+			return errForbidden("only the space owner or an admin can restore this space")
+		}
+		if kind == KindProject {
+			return errForbidden("project workspace spaces cannot be restored directly")
+		}
+		if deletedAt == nil {
+			return errNotFound("space is not in trash")
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE spaces
+			 SET deleted_at = NULL, deleted_by = NULL, updated_at = now()
+			 WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NOT NULL`,
+			orgID, spaceID,
+		); err != nil {
+			return err
+		}
+		return notifySpace(ctx, tx, SpaceNotifyEvent{
+			OrgID:   orgID,
+			SpaceID: spaceID,
+			Action:  "space_restored",
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
+}
+
+// HardDeleteSpace permanently removes a standalone Space (active or trashed) and returns all S3 object keys to purge.
+// Callers must enforce Org admin authorization before invoking this method.
+func (s *Store) HardDeleteSpace(ctx context.Context, orgID, spaceID string) ([]string, error) {
+	var s3Keys []string
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var kind string
+		err := tx.QueryRow(ctx,
+			`SELECT kind FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			orgID, spaceID,
+		).Scan(&kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound("no such space")
+		}
+		if err != nil {
+			return err
 		}
 		if kind == KindProject {
 			return errForbidden("project workspace spaces cannot be deleted directly; delete the project instead")
@@ -605,9 +781,9 @@ func (s *Store) Delete(ctx context.Context, orgID, spaceID, userID string, isAdm
 			return err
 		}
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "space_deleted",
+			Action:  "space_deleted",
 		})
 	})
 	if err != nil {
@@ -754,6 +930,16 @@ func (s *Store) CreateFolder(ctx context.Context, orgID, spaceID string, parentI
 	id := crypto.UUIDv7()
 	var out SpaceFolder
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var activeSpace int
+		if err := tx.QueryRow(ctx,
+			`SELECT 1 FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL`,
+			orgID, spaceID,
+		).Scan(&activeSpace); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such space")
+			}
+			return err
+		}
 		if parentID != nil && *parentID != "" {
 			var exists int
 			if err := tx.QueryRow(ctx,
@@ -788,11 +974,17 @@ func (s *Store) CreateFolder(ctx context.Context, orgID, spaceID string, parentI
 			return err
 		}
 		out = f
-		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
+		tag, err := tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid AND deleted_at IS NULL`, spaceID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("no such space")
+		}
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "folder_created",
+			Action:  "folder_created",
 		})
 	})
 	if err != nil {
@@ -814,7 +1006,7 @@ func (s *Store) UpdateFolder(
 		// Serialize folder tree mutations within the Space before checking ancestry.
 		var lockedSpaceID string
 		if err := tx.QueryRow(ctx,
-			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
 			orgID, spaceID,
 		).Scan(&lockedSpaceID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -899,9 +1091,9 @@ func (s *Store) UpdateFolder(
 		out = f
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "folder_updated",
+			Action:  "folder_updated",
 		})
 	})
 	if err != nil {
@@ -910,11 +1102,20 @@ func (s *Store) UpdateFolder(
 	return &out, nil
 }
 
-// DeleteFolder recursively removes a folder, its subfolders, and all contained documents,
-// returning all S3 object keys to purge.
-func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID string) ([]string, error) {
-	var s3Keys []string
-	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+// DeleteFolder removes a folder and its subfolders, moving any active documents inside the
+// subtree to Trash (with folder_id cleared) so non-admins cannot bypass soft-delete.
+func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID, deletedBy string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var lockedSpaceID string
+		if err := tx.QueryRow(ctx,
+			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
+			orgID, spaceID,
+		).Scan(&lockedSpaceID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such space")
+			}
+			return err
+		}
 		var exists int
 		if err := tx.QueryRow(ctx,
 			`SELECT 1 FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid FOR UPDATE`,
@@ -926,25 +1127,8 @@ func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID strin
 			return err
 		}
 
-		keys, err := collectVersionS3Keys(ctx, tx,
-			`WITH RECURSIVE subtree AS (
-				SELECT id, ARRAY[id] AS path FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
-				UNION ALL
-				SELECT f.id, s.path || f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
-				WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(s.path))
-			)
-			SELECT v.original_s3_key, v.markdown_s3_key
-			FROM space_document_versions v
-			JOIN space_documents d ON d.id = v.document_id
-			WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id IN (SELECT id FROM subtree)`,
-			orgID, spaceID, folderID,
-		)
-		if err != nil {
-			return err
-		}
-		s3Keys = keys
-
-		// Delete documents in the entire folder subtree explicitly (space_documents.folder_id is ON DELETE SET NULL).
+		// Move active documents in the entire folder subtree to Trash before deleting the folder
+		// (already-trashed documents keep their deleted_at/deleted_by and have folder_id cleared via ON DELETE SET NULL).
 		if _, err := tx.Exec(ctx,
 			`WITH RECURSIVE subtree AS (
 				SELECT id, ARRAY[id] AS path FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
@@ -952,22 +1136,10 @@ func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID strin
 				SELECT f.id, s.path || f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
 				WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(s.path))
 			)
-			UPDATE space_documents SET current_version_id = NULL
-			WHERE org_id = $1::uuid AND space_id = $2::uuid AND folder_id IN (SELECT id FROM subtree)`,
-			orgID, spaceID, folderID,
-		); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`WITH RECURSIVE subtree AS (
-				SELECT id, ARRAY[id] AS path FROM space_folders WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
-				UNION ALL
-				SELECT f.id, s.path || f.id FROM space_folders f JOIN subtree s ON f.parent_id = s.id
-				WHERE f.org_id = $1::uuid AND f.space_id = $2::uuid AND NOT (f.id = ANY(s.path))
-			)
-			DELETE FROM space_documents
-			WHERE org_id = $1::uuid AND space_id = $2::uuid AND folder_id IN (SELECT id FROM subtree)`,
-			orgID, spaceID, folderID,
+			UPDATE space_documents
+			SET deleted_at = now(), deleted_by = NULLIF($4, '')::uuid, folder_id = NULL, updated_at = now()
+			WHERE org_id = $1::uuid AND space_id = $2::uuid AND folder_id IN (SELECT id FROM subtree) AND deleted_at IS NULL`,
+			orgID, spaceID, folderID, deletedBy,
 		); err != nil {
 			return err
 		}
@@ -979,15 +1151,11 @@ func (s *Store) DeleteFolder(ctx context.Context, orgID, spaceID, folderID strin
 		}
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "folder_deleted",
+			Action:  "folder_deleted",
 		})
 	})
-	if err != nil {
-		return nil, err
-	}
-	return s3Keys, nil
 }
 
 // --- Document & Version CRUD ---
@@ -1002,22 +1170,32 @@ const docSelectColumns = `
 	COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), u.email) FROM users u WHERE u.id = d.created_by), '') AS created_by_name,
 	COALESCE(d.updated_by::text, '') AS updated_by,
 	COALESCE((SELECT COALESCE(NULLIF(u.display_name, ''), u.email) FROM users u WHERE u.id = d.updated_by), '') AS updated_by_name,
+	d.deleted_at,
+	d.deleted_by::text AS deleted_by,
+	COALESCE((SELECT COALESCE(NULLIF(du.display_name, ''), du.email) FROM users du WHERE du.id = d.deleted_by), '') AS deleted_by_name,
 	to_char(d.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
 	to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`
 
 func scanDocument(row pgx.Row) (SpaceDocument, error) {
 	var d SpaceDocument
 	var status string
+	var deletedAt *time.Time
 	err := row.Scan(
 		&d.ID, &d.OrgID, &d.SpaceID, &d.FolderID,
 		&d.Title, &d.Filename, &d.ContentType, &d.FileExt, &d.IsMarkdown,
 		&d.CurrentVersionID, &d.CurrentVersionNum,
 		&d.SizeBytes, &d.SHA256, &status, &d.StatusMessage,
 		&d.ChunkCount, &d.PageCount, &d.EmbeddingModel, &d.EmbeddingDims, &d.SortOrder,
-		&d.CreatedBy, &d.CreatedByName, &d.UpdatedBy, &d.UpdatedByName, &d.CreatedAt, &d.UpdatedAt,
+		&d.CreatedBy, &d.CreatedByName, &d.UpdatedBy, &d.UpdatedByName,
+		&deletedAt, &d.DeletedBy, &d.DeletedByName,
+		&d.CreatedAt, &d.UpdatedAt,
 	)
 	if err != nil {
 		return SpaceDocument{}, err
+	}
+	if deletedAt != nil {
+		utc := deletedAt.UTC()
+		d.DeletedAt = &utc
 	}
 	d.Status = DocumentStatus(status)
 	return d, nil
@@ -1043,7 +1221,13 @@ func scanVersion(row pgx.Row) (SpaceDocumentVersion, error) {
 
 // ListDocuments lists documents in spaceID. When allFolders is true, all documents are returned;
 // otherwise documents matching folderID (or root when folderID is nil) are returned.
-func (s *Store) ListDocuments(ctx context.Context, orgID, spaceID string, folderID *string, allFolders bool) ([]SpaceDocument, error) {
+// Soft-deleted documents are excluded unless includeDeleted is true.
+func (s *Store) ListDocuments(ctx context.Context, orgID, spaceID string, folderID *string, allFolders bool, includeDeleted ...bool) ([]SpaceDocument, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND d.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	var (
 		rows pgx.Rows
 		err  error
@@ -1053,7 +1237,7 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, spaceID string, folder
 		rows, err = s.pool.Query(ctx,
 			`SELECT `+docSelectColumns+`
 			 FROM space_documents d
-			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid`+deletedFilter+`
 			 ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC`,
 			orgID, spaceID,
 		)
@@ -1061,7 +1245,7 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, spaceID string, folder
 		rows, err = s.pool.Query(ctx,
 			`SELECT `+docSelectColumns+`
 			 FROM space_documents d
-			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id IS NULL
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id IS NULL`+deletedFilter+`
 			 ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC`,
 			orgID, spaceID,
 		)
@@ -1069,7 +1253,7 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, spaceID string, folder
 		rows, err = s.pool.Query(ctx,
 			`SELECT `+docSelectColumns+`
 			 FROM space_documents d
-			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id = $3::uuid
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id = $3::uuid`+deletedFilter+`
 			 ORDER BY d.sort_order ASC, d.created_at ASC, d.id ASC`,
 			orgID, spaceID, *folderID,
 		)
@@ -1090,11 +1274,17 @@ func (s *Store) ListDocuments(ctx context.Context, orgID, spaceID string, folder
 }
 
 // GetDocument loads one document scoped to (orgID, spaceID).
-func (s *Store) GetDocument(ctx context.Context, orgID, spaceID, docID string) (*SpaceDocument, error) {
+// Soft-deleted documents are excluded unless includeDeleted is true.
+func (s *Store) GetDocument(ctx context.Context, orgID, spaceID, docID string, includeDeleted ...bool) (*SpaceDocument, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND d.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	d, err := scanDocument(s.pool.QueryRow(ctx,
 		`SELECT `+docSelectColumns+`
 		 FROM space_documents d
-		 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid`,
+		 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid`+deletedFilter,
 		orgID, spaceID, docID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1108,13 +1298,19 @@ func (s *Store) GetDocument(ctx context.Context, orgID, spaceID, docID string) (
 
 // GetDocumentByID loads a document by ID only if its parent Space is visible to (userID, isAdmin).
 // Returns both the document and its parent SpaceSummary.
-func (s *Store) GetDocumentByID(ctx context.Context, orgID, docID, userID string, isAdmin bool) (*SpaceDocument, *SpaceSummary, error) {
+// Soft-deleted documents and Spaces are excluded unless includeDeleted is true.
+func (s *Store) GetDocumentByID(ctx context.Context, orgID, docID, userID string, isAdmin bool, includeDeleted ...bool) (*SpaceDocument, *SpaceSummary, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND d.deleted_at IS NULL AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	var spaceID string
 	err := s.pool.QueryRow(ctx,
 		`SELECT d.space_id::text
 		 FROM space_documents d
 		 JOIN spaces s ON s.id = d.space_id
-		 WHERE d.org_id = $1::uuid AND d.id = $4::uuid AND `+canViewSQL,
+		 WHERE d.org_id = $1::uuid AND d.id = $4::uuid`+deletedFilter+` AND `+canViewSQL,
 		orgID, isAdmin, userID, docID,
 	).Scan(&spaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1123,11 +1319,11 @@ func (s *Store) GetDocumentByID(ctx context.Context, orgID, docID, userID string
 	if err != nil {
 		return nil, nil, err
 	}
-	lib, err := s.GetVisible(ctx, orgID, spaceID, userID, isAdmin)
+	lib, err := s.GetVisible(ctx, orgID, spaceID, userID, isAdmin, incDel)
 	if err != nil {
 		return nil, nil, err
 	}
-	doc, err := s.GetDocument(ctx, orgID, spaceID, docID)
+	doc, err := s.GetDocument(ctx, orgID, spaceID, docID, incDel)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1135,9 +1331,18 @@ func (s *Store) GetDocumentByID(ctx context.Context, orgID, docID, userID string
 }
 
 // GetDocumentByIDUnchecked loads a document by ID alone (used only after preview token verification).
-func (s *Store) GetDocumentByIDUnchecked(ctx context.Context, docID string) (*SpaceDocument, error) {
+// Soft-deleted documents and Spaces are excluded unless includeDeleted is true.
+func (s *Store) GetDocumentByIDUnchecked(ctx context.Context, docID string, includeDeleted ...bool) (*SpaceDocument, error) {
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND d.deleted_at IS NULL AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
+	}
 	d, err := scanDocument(s.pool.QueryRow(ctx,
-		`SELECT `+docSelectColumns+` FROM space_documents d WHERE d.id = $1::uuid`,
+		`SELECT `+docSelectColumns+`
+		 FROM space_documents d
+		 JOIN spaces s ON s.id = d.space_id
+		 WHERE d.id = $1::uuid`+deletedFilter,
 		docID,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1149,7 +1354,7 @@ func (s *Store) GetDocumentByIDUnchecked(ctx context.Context, docID string) (*Sp
 	return &d, nil
 }
 
-// FindDocumentByFolderAndFilename returns an existing document matching (spaceID, folderID, lower(filename)), or nil.
+// FindDocumentByFolderAndFilename returns an existing active document matching (spaceID, folderID, lower(filename)), or nil.
 func (s *Store) FindDocumentByFolderAndFilename(
 	ctx context.Context,
 	orgID, spaceID string,
@@ -1161,7 +1366,7 @@ func (s *Store) FindDocumentByFolderAndFilename(
 		row = s.pool.QueryRow(ctx,
 			`SELECT `+docSelectColumns+`
 			 FROM space_documents d
-			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id IS NULL AND lower(d.filename) = lower($3)
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id IS NULL AND d.deleted_at IS NULL AND lower(d.filename) = lower($3)
 			 LIMIT 1`,
 			orgID, spaceID, filename,
 		)
@@ -1169,7 +1374,7 @@ func (s *Store) FindDocumentByFolderAndFilename(
 		row = s.pool.QueryRow(ctx,
 			`SELECT `+docSelectColumns+`
 			 FROM space_documents d
-			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id = $3::uuid AND lower(d.filename) = lower($4)
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.folder_id = $3::uuid AND d.deleted_at IS NULL AND lower(d.filename) = lower($4)
 			 LIMIT 1`,
 			orgID, spaceID, *folderID, filename,
 		)
@@ -1214,7 +1419,7 @@ func (s *Store) NextDocumentVersionNum(ctx context.Context, orgID, spaceID, docI
 	}
 	var cur int
 	err := s.pool.QueryRow(ctx,
-		`SELECT current_version_num FROM space_documents WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
+		`SELECT current_version_num FROM space_documents WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL`,
 		orgID, spaceID, docID,
 	).Scan(&cur)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1241,6 +1446,17 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 	var ver SpaceDocumentVersion
 
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var activeSpace int
+		if err := tx.QueryRow(ctx,
+			`SELECT 1 FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL`,
+			in.OrgID, in.SpaceID,
+		).Scan(&activeSpace); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such space")
+			}
+			return err
+		}
+
 		creating := true
 		docID := in.DocumentID
 		nextVersion := 1
@@ -1248,15 +1464,20 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 		if docID != "" {
 			var curVer int
 			var curUpdatedAt string
+			var deletedAt *time.Time
 			err := tx.QueryRow(ctx,
 				`SELECT current_version_num,
-				        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+				        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+				        deleted_at
 				 FROM space_documents
 				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
 				 FOR UPDATE`,
 				in.OrgID, in.SpaceID, docID,
-			).Scan(&curVer, &curUpdatedAt)
+			).Scan(&curVer, &curUpdatedAt, &deletedAt)
 			if err == nil {
+				if deletedAt != nil {
+					return errNotFound("no such document")
+				}
 				if in.ExpectedVersionNum != nil && *in.ExpectedVersionNum > 0 && curVer != *in.ExpectedVersionNum {
 					return errConflict("conflict", "document was modified by another session; reload to review latest changes")
 				}
@@ -1283,7 +1504,7 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 			var nextOrder int
 			if err := tx.QueryRow(ctx,
 				`SELECT COALESCE(MAX(sort_order), 0) + 10 FROM space_documents
-				 WHERE org_id = $1::uuid AND space_id = $2::uuid
+				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND deleted_at IS NULL
 				   AND (($3::uuid IS NULL AND folder_id IS NULL) OR folder_id = $3::uuid)`,
 				in.OrgID, in.SpaceID, nullableUUID(in.FolderID),
 			).Scan(&nextOrder); err != nil {
@@ -1352,14 +1573,20 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 		}
 		doc = d
 
-		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, in.SpaceID)
+		tag, err := tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid AND deleted_at IS NULL`, in.SpaceID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("no such space")
+		}
 		action := "document_version_created"
 		if creating {
 			action = "document_created"
 		}
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      in.OrgID,
-			SpaceID:  in.SpaceID,
+			SpaceID:    in.SpaceID,
 			DocumentID: doc.ID,
 			Action:     action,
 			Status:     string(doc.Status),
@@ -1396,7 +1623,7 @@ func (s *Store) CoalesceLatestMarkdownVersion(
 			        current_version_num,
 			        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
 			 FROM space_documents
-			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL
 			 FOR UPDATE`,
 			orgID, spaceID, docID,
 		).Scan(&curVersionID, &curVersionNum, &curUpdatedAt)
@@ -1612,6 +1839,9 @@ func (s *Store) ReplaceDocumentLinks(ctx context.Context, orgID, spaceID, source
 		if len(validTargets) == 0 {
 			return nil
 		}
+		// Preserve outbound links to existing targets in the same Space even while a target
+		// is temporarily in trash; ListBacklinks filters visibility on active sources, and
+		// permanent deletion removes edges via ON DELETE CASCADE.
 		_, err := tx.Exec(ctx,
 			`INSERT INTO space_doc_links (org_id, space_id, source_doc_id, target_doc_id)
 			 SELECT $1::uuid, $2::uuid, $3::uuid, d.id
@@ -1627,14 +1857,14 @@ func (s *Store) ReplaceDocumentLinks(ctx context.Context, orgID, spaceID, source
 	})
 }
 
-// ListBacklinks returns all documents in the same Space that link to targetDocID.
+// ListBacklinks returns all active documents in the same Space that link to targetDocID.
 func (s *Store) ListBacklinks(ctx context.Context, orgID, spaceID, targetDocID string) ([]DocumentBacklink, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT d.id::text, d.title, d.filename, d.folder_id::text,
 		        to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
 		 FROM space_doc_links l
 		 JOIN space_documents d ON d.id = l.source_doc_id
-		 WHERE l.org_id = $1::uuid AND l.space_id = $2::uuid AND l.target_doc_id = $3::uuid
+		 WHERE l.org_id = $1::uuid AND l.space_id = $2::uuid AND l.target_doc_id = $3::uuid AND d.deleted_at IS NULL
 		 ORDER BY d.updated_at DESC, d.id`,
 		orgID, spaceID, targetDocID,
 	)
@@ -1666,7 +1896,7 @@ func (s *Store) UpdateDocumentMeta(
 		cur, err := scanDocument(tx.QueryRow(ctx,
 			`SELECT `+docSelectColumns+`
 			 FROM space_documents d
-			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid AND d.deleted_at IS NULL
 			 FOR UPDATE`,
 			orgID, spaceID, docID,
 		))
@@ -1712,7 +1942,7 @@ func (s *Store) UpdateDocumentMeta(
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: docID,
 			Action:     "document_updated",
 			Status:     string(d.Status),
@@ -1805,7 +2035,7 @@ func (s *Store) ReorderTreeItem(
 		// Serialize folder/document tree mutations within the Space before checking ancestry.
 		var lockedSpaceID string
 		if err := tx.QueryRow(ctx,
-			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid FOR UPDATE`,
+			`SELECT id::text FROM spaces WHERE org_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL FOR UPDATE`,
 			orgID, spaceID,
 		).Scan(&lockedSpaceID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -1894,7 +2124,7 @@ func (s *Store) ReorderTreeItem(
 		case "document":
 			var exists int
 			if err := tx.QueryRow(ctx,
-				`SELECT 1 FROM space_documents WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid FOR UPDATE`,
+				`SELECT 1 FROM space_documents WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL FOR UPDATE`,
 				orgID, spaceID, itemID,
 			).Scan(&exists); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
@@ -1905,7 +2135,7 @@ func (s *Store) ReorderTreeItem(
 			if _, err := tx.Exec(ctx,
 				`UPDATE space_documents
 				 SET folder_id = $4::uuid, updated_by = COALESCE(NULLIF($5, '')::uuid, updated_by)
-				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
+				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL`,
 				orgID, spaceID, itemID, nullableUUID(targetPtr), userID,
 			); err != nil {
 				return err
@@ -1917,7 +2147,7 @@ func (s *Store) ReorderTreeItem(
 				if _, err := tx.Exec(ctx,
 					`UPDATE space_documents
 					 SET sort_order = $4
-					 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
+					 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL
 					   AND (($5::uuid IS NULL AND folder_id IS NULL) OR folder_id = $5::uuid)`,
 					orgID, spaceID, sid, (i+1)*10, nullableUUID(targetPtr),
 				); err != nil {
@@ -1931,9 +2161,9 @@ func (s *Store) ReorderTreeItem(
 
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "tree_reordered",
+			Action:  "tree_reordered",
 		})
 	})
 }
@@ -1952,9 +2182,12 @@ func (s *Store) SetDocumentStatus(
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var curVersionID *string
 		err := tx.QueryRow(ctx,
-			`SELECT current_version_id::text FROM space_documents
-			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
-			 FOR UPDATE`,
+			`SELECT d.current_version_id::text
+			 FROM space_documents d
+			 JOIN spaces s ON s.id = d.space_id
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid
+			   AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+			 FOR UPDATE OF d`,
 			orgID, spaceID, docID,
 		).Scan(&curVersionID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2025,9 +2258,12 @@ func (s *Store) ReplaceDocumentChunks(
 		var curVersionID *string
 		var curSHA256 string
 		err := tx.QueryRow(ctx,
-			`SELECT current_version_id::text, sha256 FROM space_documents
-			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid
-			 FOR UPDATE`,
+			`SELECT d.current_version_id::text, d.sha256
+			 FROM space_documents d
+			 JOIN spaces s ON s.id = d.space_id
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid
+			   AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+			 FOR UPDATE OF d`,
 			orgID, spaceID, docID,
 		).Scan(&curVersionID, &curSHA256)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2138,7 +2374,7 @@ func (s *Store) ReplaceDocumentChunks(
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: docID,
 			Action:     "document_ready",
 			Status:     string(StatusReady),
@@ -2349,8 +2585,94 @@ func (s *Store) ListChunksPaged(ctx context.Context, orgID, docID string, offset
 	}, nil
 }
 
-// DeleteDocument removes a document, its versions, and its chunks, returning all S3 keys to purge.
-func (s *Store) DeleteDocument(ctx context.Context, orgID, spaceID, docID string) ([]string, error) {
+// SoftDeleteDocument moves an active document to Trash without removing DB rows or S3 objects.
+func (s *Store) SoftDeleteDocument(ctx context.Context, orgID, spaceID, docID, userID string) error {
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var deletedAt *time.Time
+		if err := tx.QueryRow(ctx,
+			`SELECT d.deleted_at
+			 FROM space_documents d
+			 JOIN spaces s ON s.id = d.space_id
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid AND s.deleted_at IS NULL
+			 FOR UPDATE OF d`,
+			orgID, spaceID, docID,
+		).Scan(&deletedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such document")
+			}
+			return err
+		}
+		if deletedAt != nil {
+			return errNotFound("no such document")
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE space_documents
+			 SET deleted_at = now(), deleted_by = NULLIF($4, '')::uuid, updated_at = now()
+			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid AND deleted_at IS NULL`,
+			orgID, spaceID, docID, userID,
+		); err != nil {
+			return err
+		}
+		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
+		return notifySpace(ctx, tx, SpaceNotifyEvent{
+			OrgID:      orgID,
+			SpaceID:    spaceID,
+			DocumentID: docID,
+			Action:     "document_deleted",
+		})
+	})
+}
+
+// RestoreDocument restores a soft-deleted document from Trash inside an active Space.
+func (s *Store) RestoreDocument(ctx context.Context, orgID, spaceID, docID string) (*SpaceDocument, error) {
+	var out SpaceDocument
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var deletedAt *time.Time
+		if err := tx.QueryRow(ctx,
+			`SELECT d.deleted_at
+			 FROM space_documents d
+			 JOIN spaces s ON s.id = d.space_id
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid AND s.deleted_at IS NULL
+			 FOR UPDATE OF d`,
+			orgID, spaceID, docID,
+		).Scan(&deletedAt); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound("no such document")
+			}
+			return err
+		}
+		if deletedAt == nil {
+			return errNotFound("document is not in trash")
+		}
+		d, err := scanDocument(tx.QueryRow(ctx,
+			`UPDATE space_documents d
+			 SET deleted_at = NULL, deleted_by = NULL, updated_at = now()
+			 WHERE d.org_id = $1::uuid AND d.space_id = $2::uuid AND d.id = $3::uuid AND d.deleted_at IS NOT NULL
+			 RETURNING `+docSelectColumns,
+			orgID, spaceID, docID,
+		))
+		if err != nil {
+			return err
+		}
+		out = d
+		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
+		return notifySpace(ctx, tx, SpaceNotifyEvent{
+			OrgID:      orgID,
+			SpaceID:    spaceID,
+			DocumentID: docID,
+			Action:     "document_restored",
+			Status:     string(d.Status),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// HardDeleteDocument permanently removes a document (active or trashed), its versions, and its chunks,
+// returning all S3 keys to purge. Callers must enforce Org admin authorization before invoking this method.
+func (s *Store) HardDeleteDocument(ctx context.Context, orgID, spaceID, docID string) ([]string, error) {
 	var s3Keys []string
 	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var exists int
@@ -2388,7 +2710,7 @@ func (s *Store) DeleteDocument(ctx context.Context, orgID, spaceID, docID string
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: docID,
 			Action:     "document_deleted",
 		})
@@ -2591,14 +2913,52 @@ func (s *Store) UpdateReindexProgress(ctx context.Context, orgID string, status 
 	})
 }
 
-// ListOrgDocumentsForReindex returns IngestJobs for every current document version matching the scope.
+// ListInterruptedSpaceDocuments returns IngestJobs for active documents inside spaceID whose
+// ingestion was interrupted in pending, converting, or embedding status (e.g. when the Space was trashed).
+func (s *Store) ListInterruptedSpaceDocuments(ctx context.Context, orgID, spaceID, userID string) ([]IngestJob, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT d.org_id::text, d.space_id::text, d.id::text, d.current_version_id::text, d.current_version_num,
+		        (v.markdown_s3_key <> '') AS has_md
+		 FROM space_documents d
+		 JOIN spaces s ON s.id = d.space_id
+		 JOIN space_document_versions v ON v.id = d.current_version_id
+		 WHERE d.org_id = $1::uuid
+		   AND d.space_id = $2::uuid
+		   AND d.deleted_at IS NULL
+		   AND s.deleted_at IS NULL
+		   AND d.status IN ('pending', 'converting', 'embedding')
+		 ORDER BY d.created_at ASC, d.id ASC`,
+		orgID, spaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IngestJob, 0)
+	for rows.Next() {
+		var job IngestJob
+		var hasMD bool
+		if err := rows.Scan(&job.OrgID, &job.SpaceID, &job.DocumentID, &job.VersionID, &job.VersionNum, &hasMD); err != nil {
+			return nil, err
+		}
+		job.UserID = userID
+		job.SkipConvert = hasMD
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}
+
+// ListOrgDocumentsForReindex returns IngestJobs for every active current document version matching the scope.
 func (s *Store) ListOrgDocumentsForReindex(ctx context.Context, orgID, spaceID, docID, userID string) ([]IngestJob, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT d.org_id::text, d.space_id::text, d.id::text, d.current_version_id::text, d.current_version_num,
 		        (v.markdown_s3_key <> '') AS has_md
 		 FROM space_documents d
+		 JOIN spaces s ON s.id = d.space_id
 		 JOIN space_document_versions v ON v.id = d.current_version_id
 		 WHERE d.org_id = $1::uuid
+		   AND d.deleted_at IS NULL
+		   AND s.deleted_at IS NULL
 		   AND ($2 = '' OR d.space_id = NULLIF($2, '')::uuid)
 		   AND ($3 = '' OR d.id = NULLIF($3, '')::uuid)
 		 ORDER BY d.created_at ASC, d.id ASC`,
@@ -2863,6 +3223,8 @@ func (s *Store) searchFTS(
 		 JOIN spaces s ON s.id = d.space_id
 		 CROSS JOIN tsq
 		 WHERE s.org_id = $1::uuid
+		   AND s.deleted_at IS NULL
+		   AND d.deleted_at IS NULL
 		   AND ` + canViewSQL + `
 		   AND ` + scopePred + `
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
@@ -2924,6 +3286,8 @@ func (s *Store) searchFTS(
 		 CROSS JOIN tsq
 		 WHERE numnode(tsq.q) > 0
 		   AND s.org_id = $1::uuid
+		   AND s.deleted_at IS NULL
+		   AND d.deleted_at IS NULL
 		   AND ` + canViewSQL + `
 		   AND ` + scopePred + `
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
@@ -2968,6 +3332,74 @@ func (s *Store) searchFTS(
 		return s.searchLikeFallback(ctx, orgID, userID, isAdmin, query, spaceIDs, includeSpaceIDs, folderIDs, documentIDs, limit, autoSearchOnly)
 	}
 	return hits, nil
+}
+
+// SearchDocumentTitles searches visible SpaceDocument titles and filenames via prefix/substring ILIKE
+// using the same Space visibility ACLs as Search. Designed for instant command-palette lookups,
+// including documents whose titles match short prefixes or are still ingesting.
+func (s *Store) SearchDocumentTitles(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	query string,
+	includeSpaceIDs []string,
+	limit int,
+) ([]SearchHit, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = DefaultSearchLimit
+	}
+	if limit > MaxSearchLimit {
+		limit = MaxSearchLimit
+	}
+	pattern := "%" + escapeLike(q) + "%"
+	prefix := escapeLike(q) + "%"
+	rows, err := s.pool.Query(ctx,
+		`SELECT
+			d.id::text,
+			d.space_id::text,
+			s.name AS space_name,
+			d.title,
+			d.filename,
+			(
+				CASE WHEN lower(d.title) = lower($4) THEN 4.0
+				     WHEN d.title ILIKE $6 ESCAPE '\' THEN 3.0
+				     WHEN d.title ILIKE $5 ESCAPE '\' THEN 2.0
+				     WHEN d.filename ILIKE $6 ESCAPE '\' THEN 1.5
+				     ELSE 1.0 END
+			)::double precision AS score
+		 FROM space_documents d
+		 JOIN spaces s ON s.id = d.space_id
+		 WHERE s.org_id = $1::uuid
+		   AND s.deleted_at IS NULL
+		   AND d.deleted_at IS NULL
+		   AND `+canViewSQL+`
+		   AND (s.kind = 'standalone' OR (cardinality($7::uuid[]) > 0 AND s.id = ANY($7::uuid[])))
+		   AND (d.title ILIKE $5 ESCAPE '\' OR d.filename ILIKE $5 ESCAPE '\')
+		 ORDER BY score DESC, d.updated_at DESC, d.id
+		 LIMIT $8`,
+		orgID, isAdmin, userID, q, pattern, prefix, uuidSliceArg(includeSpaceIDs), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]SearchHit, 0)
+	for rows.Next() {
+		var h SearchHit
+		if err := rows.Scan(&h.DocumentID, &h.SpaceID, &h.SpaceName, &h.Title, &h.Filename, &h.Score); err != nil {
+			return nil, err
+		}
+		h.ChunkIndex = -1
+		h.ParentIndex = -1
+		h.MatchMode = "title"
+		out = append(out, h)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) searchLikeFallback(
@@ -3016,6 +3448,8 @@ func (s *Store) searchLikeFallback(
 		 JOIN space_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
 		 JOIN spaces s ON s.id = d.space_id
 		 WHERE s.org_id = $1::uuid
+		   AND s.deleted_at IS NULL
+		   AND d.deleted_at IS NULL
 		   AND `+canViewSQL+`
 		   AND `+scopePred+`
 		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
@@ -3046,10 +3480,20 @@ func (s *Store) searchLikeFallback(
 	return hits, nil
 }
 
-func searchVectorQuery(scopePred string) string {
-	return `WITH RECURSIVE scope_folders AS (
+func searchVectorQuery(scopePred string, dims int, useHNSWIndex bool) string {
+	// Match the partial expression HNSW index created by EnsureVectorIndex:
+	//   ON space_chunks USING hnsw ((embedding::vector(D)) vector_cosine_ops)
+	//   WHERE embedding IS NOT NULL AND embedding_dims = D
+	// Only emit the index-matching cast when pgvector 0.8+ iterative scanning is enabled;
+	// on older pgvector versions without iterative_scan, keep the uncast exact scan so
+	// post-filtering (org/access/space/document scope) cannot drop matching results.
+	distExpr := "c.embedding <=> $4::vector"
+	if useHNSWIndex && dims >= 1 && dims <= maxHNSWVectorDims {
+		distExpr = fmt.Sprintf("(c.embedding::vector(%d)) <=> $4::vector(%d)", dims, dims)
+	}
+	return fmt.Sprintf(`WITH RECURSIVE scope_folders AS (
 			SELECT id, ARRAY[id] AS path FROM space_folders
-			WHERE org_id = $1::uuid AND cardinality($7::uuid[]) > 0 AND id = ANY($7::uuid[])
+			WHERE org_id = $1::uuid AND cardinality($6::uuid[]) > 0 AND id = ANY($6::uuid[])
 			UNION ALL
 			SELECT f.id, sf.path || f.id FROM space_folders f
 			JOIN scope_folders sf ON f.parent_id = sf.id
@@ -3071,20 +3515,22 @@ func searchVectorQuery(scopePred string) string {
 			COALESCE(c.bboxes::text, '[]'),
 			c.content,
 			'' AS snippet,
-			(1.0 - (c.embedding <=> $4::vector))::double precision AS score
+			(1.0 - (%s))::double precision AS score
 		 FROM space_chunks c
 		 JOIN space_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
 		 JOIN spaces s ON s.id = d.space_id
 		 WHERE s.org_id = $1::uuid
-		   AND ` + canViewSQL + `
-		   AND ` + scopePred + `
+		   AND s.deleted_at IS NULL
+		   AND d.deleted_at IS NULL
+		   AND %s
+		   AND %s
 		   AND c.embedding IS NOT NULL
-		   AND c.embedding_dims = $5
-		   AND ($12::text = '' OR c.embedding_model = $12::text)
-		   AND (cardinality($7::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
-		   AND (cardinality($8::uuid[]) = 0 OR d.id = ANY($8::uuid[]))
-		 ORDER BY c.embedding <=> $4::vector ASC
-		 LIMIT $9`
+		   AND c.embedding_dims = %d
+		   AND ($11::text = '' OR c.embedding_model = $11::text)
+		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
+		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
+		 ORDER BY %s ASC
+		 LIMIT $8`, distExpr, canViewSQL, scopePred, dims, distExpr)
 }
 
 func (s *Store) searchVector(
@@ -3101,20 +3547,70 @@ func (s *Store) searchVector(
 	vecLit := FormatVectorLiteral(queryEmbedding)
 	dims := len(queryEmbedding)
 	model := strings.TrimSpace(embeddingModel)
-	scopePred := spaceScopePredicate("$6", "$8", "$10", "$11")
-	rows, err := s.pool.Query(ctx,
-		searchVectorQuery(scopePred),
-		orgID, isAdmin, userID, vecLit, dims,
+	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	useIterative := dims >= 1 && dims <= maxHNSWVectorDims && s.supportsHNSWIterativeScan(ctx)
+	sqlQuery := searchVectorQuery(scopePred, dims, useIterative)
+	args := []any{
+		orgID, isAdmin, userID, vecLit,
 		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs), model,
-	)
-	if err != nil {
-		return nil, err
 	}
-	defer rows.Close()
 
-	hits, err := scanSearchHits(rows, "vector")
-	if err != nil {
-		return nil, err
+	var hits []SearchHit
+	if useIterative {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		// Enable pgvector 0.8+ iterative HNSW scanning so filtered queries (org/access/space scope)
+		// continue traversing the graph until LIMIT matching chunks are found.
+		if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = relaxed_order`); err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(ctx, sqlQuery, args...)
+		if err != nil {
+			return nil, err
+		}
+		hits, err = scanSearchHits(rows, "vector")
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		// Iterative HNSW scans are bounded by hnsw.max_scan_tuples (default 20,000) and scan
+		// memory, so highly selective org/space/document/model filters can underfill. Retry
+		// with the exact uncast query (which can use relational B-tree filters) whenever the
+		// ANN pass returns fewer than the requested candidate count.
+		if len(hits) < limit {
+			exactRows, exactErr := tx.Query(ctx, searchVectorQuery(scopePred, dims, false), args...)
+			if exactErr != nil {
+				return nil, exactErr
+			}
+			exactHits, scanErr := scanSearchHits(exactRows, "vector")
+			exactRows.Close()
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			hits = exactHits
+		} else {
+			// relaxed_order may emit rows slightly out of exact cosine order; re-sort
+			// deterministically before RRF fusion.
+			sort.SliceStable(hits, func(i, j int) bool {
+				if hits[i].Score != hits[j].Score {
+					return hits[i].Score > hits[j].Score
+				}
+				return hits[i].ChunkID < hits[j].ChunkID
+			})
+		}
+	} else {
+		rows, err := s.pool.Query(ctx, sqlQuery, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		hits, err = scanSearchHits(rows, "vector")
+		if err != nil {
+			return nil, err
+		}
 	}
 	for i := range hits {
 		hits[i].Snippet = buildExcerpt(hits[i].Content, query, 240)

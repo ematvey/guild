@@ -1,18 +1,18 @@
 import {
-  Layers,
-  Building2,
-  CalendarClock,
+  Stack,
+  Buildings,
+  CalendarDot,
   ArrowLeft,
   ArrowRight,
-  MonitorSmartphone,
+  Devices,
   Folder,
-  Search,
-  SquarePen,
-  Settings,
-  LayoutGrid,
+  MagnifyingGlass,
+  NotePencil,
+  Gear,
+  SquaresFour,
   Package,
   Plug,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@guild/ui/components/dropdown-menu";
 import { Button } from "@guild/ui/components/button";
 import { modKey } from "../components/hotkey-hint";
@@ -20,7 +20,7 @@ import { HAS_SHELL } from "../lib/session";
 import { UserBadge } from "../components/user-badge";
 import { ServerMenuItems } from "./server-menu";
 import { CloseSidebarButton, CollapseButton } from "./sidebar/chrome";
-import { TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
 import type { ChatRoute } from "./thread/route";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -40,7 +40,7 @@ export function WorkSidebarHeader({
   return (
     <div
       {...titleBarDragDeep}
-      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${!onClose ? CAPTION_BUTTONS_INSET : ""} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
     >
       <CollapseButton onCollapse={onToggle} expanded={expanded} />
       {onToggle && (
@@ -94,12 +94,13 @@ export function WorkNavigation({
   showNewChatShortcut?: boolean;
 }) {
   const newChatShortcut = showNewChatShortcut ? `${modKey()}${HAS_SHELL ? "" : "+Alt"}+N` : null;
+  const searchShortcut = showNewChatShortcut ? `${modKey()}+K` : null;
   const items = [
-    { label: "New", icon: SquarePen, open: onNewChat },
-    { label: "Search", icon: Search, open: onSearch },
+    { label: "New", icon: NotePencil, open: onNewChat, shortcut: newChatShortcut },
+    { label: "Search", icon: MagnifyingGlass, open: onSearch, shortcut: searchShortcut },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
-    { id: "spaces", label: "Spaces", icon: Layers, open: () => onTabChange("spaces") },
-    { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
+    { id: "spaces", label: "Spaces", icon: Stack, open: () => onTabChange("spaces") },
+    { id: "apps", label: "Apps", icon: SquaresFour, open: () => onTabChange("apps") },
     {
       id: "connections",
       label: "Connections",
@@ -107,12 +108,12 @@ export function WorkNavigation({
       open: onConnections,
       badge: requiredConnectionsCount > 0 ? requiredConnectionsCount : undefined,
     },
-    { id: "routines", label: "Scheduled tasks", icon: CalendarClock, open: onOpenRoutines },
+    { id: "routines", label: "Scheduled tasks", icon: CalendarDot, open: onOpenRoutines },
     { id: "skills", label: "Customize", icon: Package, open: () => onTabChange("skills") },
   ];
   return (
     <nav aria-label="Guild navigation" className="shrink-0 space-y-0.5 pl-1.5 pr-0.5 pb-4 pt-1">
-      {items.map(({ id, label, icon: Icon, open, badge }) => (
+      {items.map(({ id, label, icon: Icon, open, badge, shortcut }) => (
         <Button
           key={label}
           variant="ghost"
@@ -128,14 +129,14 @@ export function WorkNavigation({
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
-              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-sm font-semibold leading-none text-amber-950"
+              className="ml-auto tabular-nums text-sm font-medium text-amber-600 dark:text-amber-400"
             >
               {badge}
             </span>
           )}
-          {label === "New" && newChatShortcut && (
-            <kbd className="invisible ml-2 whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
-              {newChatShortcut}
+          {shortcut && (
+            <kbd className="invisible ml-auto whitespace-nowrap font-sans text-muted-foreground group-[&:hover]:visible group-focus-visible:visible">
+              {shortcut}
             </kbd>
           )}
         </Button>
@@ -190,16 +191,16 @@ export function SidebarMenu({
             )
           )}
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
-            <Settings />
+            <Gear />
             Settings
           </DropdownMenuItem>
           <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
-            <MonitorSmartphone />
+            <Devices />
             Devices
           </DropdownMenuItem>
           {onOpenOrgSettings && (
             <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
-              <Building2 />
+              <Buildings />
               Organization settings
             </DropdownMenuItem>
           )}
@@ -221,7 +222,7 @@ export function SidebarMenu({
         className="shrink-0 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         onClick={onSetupDevice}
       >
-        <MonitorSmartphone />
+        <Devices />
       </Button>
     </div>
   );

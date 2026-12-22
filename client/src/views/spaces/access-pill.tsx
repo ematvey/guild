@@ -2,7 +2,7 @@
 // "2 teams", "Shared"). Strictly uses Guild semantic tokens and theme type scale.
 
 import { FadeText } from "@guild/ui/components/fade-text";
-import { Globe, Lock, Users } from "lucide-react";
+import { Globe, Lock, Users } from "@phosphor-icons/react";
 import type { SpaceSummary } from "../../lib/api/spaces";
 
 export function resolveAccessSummary(space: Pick<SpaceSummary, "access_summary" | "visibility">): string {
@@ -36,24 +36,23 @@ export function AccessSummaryPill({
   title?: string;
   className?: string;
 }) {
-  const base =
-    "inline-flex max-w-full items-center gap-1 rounded-full border border-border/80 bg-muted/40 px-2 py-0.5 text-sm font-medium text-muted-foreground";
+  const base = "inline-flex max-w-full items-center gap-1.5 text-sm text-muted-foreground";
   if (onClick) {
     return (
       <button
         type="button"
         onClick={onClick}
         title={title ?? `Sharing: ${label}`}
-        className={`${base} cursor-pointer transition-colors hover:border-foreground/25 hover:bg-accent hover:text-foreground ${className}`}
+        className={`${base} cursor-pointer rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${className}`}
       >
-        <AccessIcon label={label} className="size-3" />
+        <AccessIcon label={label} className="size-3.5" />
         <FadeText fadeWidth={12}>{label}</FadeText>
       </button>
     );
   }
   return (
     <span title={title ?? label} className={`${base} ${className}`}>
-      <AccessIcon label={label} className="size-3" />
+      <AccessIcon label={label} className="size-3.5" />
       <FadeText fadeWidth={12}>{label}</FadeText>
     </span>
   );

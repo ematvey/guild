@@ -18,6 +18,7 @@ import {
   expandPath,
   filterProjects,
   linuxJoin,
+  linuxPathBreadcrumbs,
   outgoingProjectId,
   pickerFor,
   pickerReducer,
@@ -195,6 +196,17 @@ describe("specifier paths", () => {
     // the UNC boundary: the confirmed inner path becomes the stored folder
     expect(wslFolder("arch", "/home/me/")).toBe("\\\\wsl.localhost\\arch\\home\\me\\");
     expect(wslFolder("arch", "/")).toBe("\\\\wsl.localhost\\arch\\");
+  });
+
+  it("anchors Linux breadcrumbs at home or the filesystem root", () => {
+    expect(linuxPathBreadcrumbs("/home/me/", "/home/me").map((c) => c.label)).toEqual(["~"]);
+    expect(linuxPathBreadcrumbs("/home/me/project/", "/home/me").map((c) => [c.label, c.path])).toEqual([
+      ["~", "/home/me/"],
+      ["project", "/home/me/project/"],
+    ]);
+    expect(linuxPathBreadcrumbs("/etc/", "/home/me").map((c) => c.label)).toEqual(["/", "etc"]);
+    expect(linuxPathBreadcrumbs("/home/meet/", "/home/me").map((c) => c.label)).toEqual(["/", "home", "meet"]);
+    expect(linuxPathBreadcrumbs("/var/log/", null).map((c) => c.label)).toEqual(["/", "var", "log"]);
   });
 
   it("canonicalizes directory paths and renders breadcrumbs", () => {

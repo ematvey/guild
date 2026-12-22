@@ -1,18 +1,18 @@
 import type { ReactNode } from "react";
-import { Inbox, type LucideIcon } from "lucide-react";
+import { Tray, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 
 import { cn } from "../lib/utils";
 
 /** The standard "nothing here yet" block for a list, a page or a card: an
  *  icon, a heading, an optional hint and an optional action. */
 function EmptyState({
-  icon: Icon = Inbox,
+  icon: Icon = Tray,
   title,
   hint,
   action,
   className,
 }: {
-  icon?: LucideIcon;
+  icon?: PhosphorIcon;
   title: string;
   hint?: ReactNode;
   action?: ReactNode;

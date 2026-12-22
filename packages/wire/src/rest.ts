@@ -37,6 +37,7 @@ export type ThreadEvent =
       mode?: string;
     }
   | { type: "system_message"; content: string }
+  | { type: "context_message"; source: string; digest: string; content: string }
   | {
       type: "assistant_message";
       turn: number;
@@ -1161,13 +1162,18 @@ export interface SpaceSummary {
   can_edit: boolean;
   can_delete: boolean;
   can_manage?: boolean;
+  can_permanently_delete?: boolean;
   auto_search?: boolean;
   agent_writable?: boolean;
   access_summary?: string;
   document_count: number;
+  deleted_document_count?: number;
   indexing_count: number;
   failed_count: number;
   total_size_bytes: number;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_by_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -1211,6 +1217,9 @@ export interface SpaceDocument {
   created_by_name?: string;
   updated_by: string;
   updated_by_name?: string;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_by_name?: string;
   created_at: string;
   updated_at: string;
 }
@@ -1256,5 +1265,29 @@ export interface ThreadSearchHit {
 /** `GET /api/v1/threads/search` response. */
 export interface ThreadSearchResponse {
   hits: ThreadSearchHit[];
+  truncated: boolean;
+}
+
+/** One domain kind returned by federated `GET /api/v1/search`. */
+export type GlobalSearchKind = "chat" | "project" | "space" | "space_doc" | "app" | "routine" | "skill" | "connection";
+
+/** One normalized hit returned by `GET /api/v1/search`. */
+export interface GlobalSearchHit {
+  kind: GlobalSearchKind;
+  id: string;
+  title: string;
+  snippet?: string;
+  preview?: string;
+  subtitle?: string;
+  ts?: string;
+  score: number;
+  meta?: Record<string, unknown>;
+}
+
+/** `GET /api/v1/search` response. */
+export interface GlobalSearchResponse {
+  query: string;
+  hits: GlobalSearchHit[];
+  counts: Partial<Record<GlobalSearchKind, number>>;
   truncated: boolean;
 }

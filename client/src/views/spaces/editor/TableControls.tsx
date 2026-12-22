@@ -6,15 +6,15 @@
 
 import type { Editor } from "@tiptap/core";
 import {
-  BetweenHorizontalEnd,
-  BetweenHorizontalStart,
-  BetweenVerticalEnd,
-  BetweenVerticalStart,
+  RowsPlusBottom,
+  RowsPlusTop,
+  ColumnsPlusRight,
+  ColumnsPlusLeft,
   Minus,
-  PanelTop,
+  Browser,
   Plus,
-  Trash2,
-} from "lucide-react";
+  Trash,
+} from "@phosphor-icons/react";
 import { useCallback, useEffect, useState } from "react";
 
 export interface TableControlsProps {
@@ -196,10 +196,10 @@ export function TableControls({ editor, containerRef, editable, disabled = false
         className="absolute z-30 flex items-center gap-0.5 rounded-lg border border-border bg-card px-1 py-0.5 text-foreground shadow-md"
       >
         <TableActionButton label="Insert row above" onClick={() => editor.chain().focus().addRowBefore().run()}>
-          <BetweenHorizontalStart className="size-3.5" aria-hidden="true" />
+          <RowsPlusTop className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton label="Insert row below" onClick={() => editor.chain().focus().addRowAfter().run()}>
-          <BetweenHorizontalEnd className="size-3.5" aria-hidden="true" />
+          <RowsPlusBottom className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton label="Delete current row" danger onClick={() => editor.chain().focus().deleteRow().run()}>
           <Minus className="size-3" aria-hidden="true" />
@@ -209,10 +209,10 @@ export function TableControls({ editor, containerRef, editable, disabled = false
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
 
         <TableActionButton label="Insert column left" onClick={() => editor.chain().focus().addColumnBefore().run()}>
-          <BetweenVerticalStart className="size-3.5" aria-hidden="true" />
+          <ColumnsPlusLeft className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton label="Insert column right" onClick={() => editor.chain().focus().addColumnAfter().run()}>
-          <BetweenVerticalEnd className="size-3.5" aria-hidden="true" />
+          <ColumnsPlusRight className="size-3.5" aria-hidden="true" />
         </TableActionButton>
         <TableActionButton
           label="Delete current column"
@@ -230,14 +230,14 @@ export function TableControls({ editor, containerRef, editable, disabled = false
           active={box.hasHeaderRow}
           onClick={() => editor.chain().focus().toggleHeaderRow().run()}
         >
-          <PanelTop className="size-3.5" aria-hidden="true" />
+          <Browser className="size-3.5" aria-hidden="true" />
           <span className="hidden text-sm sm:inline">Header</span>
         </TableActionButton>
 
         <span className="mx-0.5 h-3.5 w-px bg-border" aria-hidden="true" />
 
         <TableActionButton label="Delete table" danger onClick={() => editor.chain().focus().deleteTable().run()}>
-          <Trash2 className="size-3.5" aria-hidden="true" />
+          <Trash className="size-3.5" aria-hidden="true" />
         </TableActionButton>
       </div>
 

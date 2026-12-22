@@ -3,7 +3,7 @@
 // a directory folds it, a click on a file selects it.
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight, File, Folder } from "lucide-react";
+import { CaretDown, CaretRight, File, Folder } from "@phosphor-icons/react";
 import type { FileTreeNode } from "./skill-files";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -37,9 +37,9 @@ export function FileTree({ nodes, selected, onSelect }: FileTreeProps) {
             style={{ paddingLeft: `${8 + depth * 14}px` }}
           >
             {collapsed.has(node.path) ? (
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+              <CaretRight className="size-3.5 shrink-0 text-muted-foreground" />
             ) : (
-              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+              <CaretDown className="size-3.5 shrink-0 text-muted-foreground" />
             )}
             <Folder className="size-3.5 shrink-0 text-muted-foreground" />
             <FadeText>{node.name}/</FadeText>

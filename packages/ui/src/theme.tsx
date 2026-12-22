@@ -1,4 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { IconContext } from "@phosphor-icons/react";
+
+const ICON_CONFIG = { size: "1em", weight: "regular" as const };
 
 export type Theme = "dark" | "light" | "system";
 
@@ -44,7 +47,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => mq.removeEventListener("change", onChange);
   }, [theme]);
 
-  return <Ctx.Provider value={{ theme, setTheme }}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={{ theme, setTheme }}>
+      <IconContext.Provider value={ICON_CONFIG}>{children}</IconContext.Provider>
+    </Ctx.Provider>
+  );
 }
 
 export const useTheme = () => useContext(Ctx);

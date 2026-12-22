@@ -20,7 +20,7 @@ import {
   SETTINGS_PATHS,
   updateMcpServer,
 } from "../../../lib/api/settings";
-import { ChevronRight, Plug, Plus, Trash2 } from "lucide-react";
+import { CaretRight, Plug, Plus, Trash } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import {
@@ -35,7 +35,6 @@ import {
 } from "@guild/ui/components/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { DataTable } from "@guild/ui/components/data-table";
-import { Badge } from "@guild/ui/components/badge";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
@@ -86,12 +85,10 @@ function ToolCount({ serverId }: { serverId: string }) {
 
 function StatusBadge({ enabled }: { enabled: boolean }) {
   return (
-    <Badge variant="outline" className="border-transparent bg-accent text-muted-foreground">
-      <span
-        className={`mr-1.5 inline-block size-1.5 rounded-full ${enabled ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-      />
+    <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+      <span className={`inline-block size-1.5 rounded-full ${enabled ? "bg-emerald-500" : "bg-muted-foreground/40"}`} />
       {enabled ? "enabled" : "disabled"}
-    </Badge>
+    </span>
   );
 }
 
@@ -128,7 +125,7 @@ function HeaderEditor({
             onChange={(e) => onChange(rows.map((r, j) => (j === i ? { ...r, value: e.target.value } : r)))}
           />
           <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i))}>
-            <Trash2 className="size-4" />
+            <Trash className="size-4" />
           </Button>
         </div>
       ))}
@@ -480,7 +477,7 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
               <span className="text-muted-foreground">Enabled</span>
             </label>
             <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
-              <Trash2 className="mr-1 size-4" /> Delete
+              <Trash className="mr-1 size-4" /> Delete
             </Button>
           </div>
         }
@@ -534,7 +531,7 @@ function McpDetail({ server, onChanged, onBack }: { server: ServerRow; onChanged
                   {tool.description && (
                     <details name={`mcp-tools-${server.id}`} className="group">
                       <summary className="flex cursor-pointer list-none items-start gap-1.5 rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                        <ChevronRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90" />
+                        <CaretRight aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 group-open:rotate-90" />
                         <FadeText className="min-w-0 group-open:whitespace-pre-wrap group-open:break-words">
                           {tool.description}
                         </FadeText>

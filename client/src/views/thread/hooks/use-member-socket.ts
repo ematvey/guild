@@ -287,7 +287,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onRoutineList: applyRoutineList,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onAppList: applyAppList,
-      onSpaceList: (spaces, canCreate) => applySpaceList(spaces, canCreate),
+      onSpaceList: (spaces, canCreate, deletedSpaces) => applySpaceList(spaces, canCreate, deletedSpaces),
       onSpaceEvent: applySpaceEvent,
       onMemberConnections: applyMemberConnections,
       onProfiles: applyWorkProfiles,
@@ -408,6 +408,7 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onDisplaced: () => toast.error("This chat connection was replaced"),
       onAuthRequired: () => live().signOut(),
       getOpenChatId: () => openChatIdRef.current,
+      isChatSynced: (cid) => store.isChatSynced(cid),
       getOpenActivityList: () => activityListQuery(agentsRouteRef.current, roleRef.current),
       getOpenActivityChatId: () => (agentsRouteRef.current?.view === "chat" ? agentsRouteRef.current.chatId : null),
       getOpenRunId: () =>

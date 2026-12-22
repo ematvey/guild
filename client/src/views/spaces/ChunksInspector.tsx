@@ -4,8 +4,17 @@
 // PDF bounding-box highlighting.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ChevronDown, ChevronRight, FileText, Layers, Loader2, Search, Sparkles, X } from "lucide-react";
-import { Badge } from "@guild/ui/components/badge";
+import {
+  WarningCircle,
+  CaretDown,
+  CaretRight,
+  FileText,
+  Stack,
+  SpinnerGap,
+  MagnifyingGlass,
+  Sparkle,
+  X,
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { Input } from "@guild/ui/components/input";
@@ -16,6 +25,7 @@ const PAGE_LIMIT = 30;
 export interface ChunksInspectorProps {
   spaceId: string;
   docId: string;
+  includeDeleted?: boolean;
   versionKey?: string | number;
   totalHint?: number;
   isIndexing?: boolean;
@@ -66,9 +76,9 @@ function ChunkCard({
       {/* Card Header */}
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Badge variant="outline" className="shrink-0 font-mono text-sm tabular-nums text-foreground">
+          <span className="shrink-0 font-mono text-sm font-medium tabular-nums text-muted-foreground">
             #{chunk.chunk_index}
-          </Badge>
+          </span>
           {chunk.heading_path && (
             <FadeText className="max-w-full text-sm font-medium text-foreground">{chunk.heading_path}</FadeText>
           )}
@@ -83,24 +93,22 @@ function ChunkCard({
                     ? `Jump to ${pageLabel} and highlight excerpt on PDF`
                     : `Jump to ${pageLabel} on PDF`
                 }
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-primary/15"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-accent"
               >
-                <FileText className="size-3" />
+                <FileText className="size-3.5" />
                 {pageLabel}
               </button>
             ) : (
-              <Badge variant="secondary" className="shrink-0 text-sm">
-                {pageLabel}
-              </Badge>
+              <span className="shrink-0 text-sm text-muted-foreground">· {pageLabel}</span>
             ))}
           {!isPdf && onHighlightPdfChunk && (
             <button
               type="button"
               onClick={() => onHighlightPdfChunk(chunk)}
               title="Highlight this passage in the document"
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-primary/15"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-primary transition-colors hover:bg-accent"
             >
-              <FileText className="size-3" />
+              <FileText className="size-3.5" />
               Highlight
             </button>
           )}
@@ -109,9 +117,10 @@ function ChunkCard({
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
           {chunk.token_count > 0 && <span className="tabular-nums">~{chunk.token_count} tokens</span>}
           {embeddingLabel && (
-            <Badge variant="secondary" className="max-w-52 font-mono text-sm font-normal text-muted-foreground">
+            <span className="max-w-52 font-mono text-sm text-muted-foreground">
+              {chunk.token_count > 0 && <span aria-hidden="true">· </span>}
               <FadeText fadeWidth={12}>{embeddingLabel}</FadeText>
-            </Badge>
+            </span>
           )}
         </div>
       </div>
@@ -119,7 +128,7 @@ function ChunkCard({
       {/* Contextual Retrieval Prefix Pill */}
       {chunk.context_prefix && chunk.context_prefix.trim() !== "" && (
         <div className="mb-2.5 flex items-start gap-1.5 rounded-lg border border-border/80 bg-muted/40 px-2.5 py-1.5 text-sm text-muted-foreground">
-          <Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary/70" />
+          <Sparkle className="mt-0.5 size-3.5 shrink-0 text-primary/70" />
           <span className="min-w-0 break-words leading-snug">{chunk.context_prefix}</span>
         </div>
       )}
@@ -135,7 +144,7 @@ function ChunkCard({
             onClick={() => setParentOpen((prev) => !prev)}
             className="inline-flex items-center gap-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
-            {parentOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+            {parentOpen ? <CaretDown className="size-3.5" /> : <CaretRight className="size-3.5" />}
             <span>Parent section</span>
           </button>
           {parentOpen && (
@@ -152,6 +161,7 @@ function ChunkCard({
 export function ChunksInspector({
   spaceId,
   docId,
+  includeDeleted = false,
   versionKey,
   totalHint = 0,
   isIndexing = false,
@@ -178,7 +188,11 @@ export function ChunksInspector({
       }
       setError(null);
       try {
-        const res = await listSpaceDocumentChunks(spaceId, docId, { offset, limit: PAGE_LIMIT });
+        const res = await listSpaceDocumentChunks(spaceId, docId, {
+          offset,
+          limit: PAGE_LIMIT,
+          ...(includeDeleted ? { includeDeleted: true } : {}),
+        });
         setTotal(res.total);
         onTotalChangeRef.current?.(res.total);
         setChunks((prev) => {
@@ -197,7 +211,7 @@ export function ChunksInspector({
         setLoadingMore(false);
       }
     },
-    [spaceId, docId],
+    [spaceId, docId, includeDeleted],
   );
 
   useEffect(() => {
@@ -227,7 +241,7 @@ export function ChunksInspector({
         {/* Filter Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative min-w-48 flex-1 sm:max-w-sm">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
               aria-label="Filter loaded chunks"
@@ -257,12 +271,12 @@ export function ChunksInspector({
         {/* Body */}
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+            <SpinnerGap className="size-4 animate-spin" />
             Loading chunks…
           </div>
         ) : error ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-destructive/40 bg-destructive/5 p-6 text-center">
-            <AlertCircle className="size-5 text-destructive" />
+            <WarningCircle className="size-5 text-destructive" />
             <p className="text-sm font-medium text-foreground">Unable to load chunks</p>
             <p className="text-sm text-muted-foreground">{error}</p>
             <Button
@@ -278,9 +292,9 @@ export function ChunksInspector({
         ) : chunks.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border p-10 text-center">
             {isIndexing ? (
-              <Loader2 className="size-5 animate-spin text-amber-600 dark:text-amber-400" />
+              <SpinnerGap className="size-5 animate-spin text-amber-600 dark:text-amber-400" />
             ) : (
-              <Layers className="size-5 text-muted-foreground" />
+              <Stack className="size-5 text-muted-foreground" />
             )}
             <p className="text-sm font-medium text-foreground">
               {isIndexing ? "Indexing document…" : "No indexed chunks yet"}
@@ -319,7 +333,7 @@ export function ChunksInspector({
               className="gap-1.5 text-sm"
               onClick={() => void loadPage(chunks.length, true)}
             >
-              {loadingMore && <Loader2 className="size-3.5 animate-spin" />}
+              {loadingMore && <SpinnerGap className="size-3.5 animate-spin" />}
               Load more chunks ({chunks.length} of {total})
             </Button>
           </div>

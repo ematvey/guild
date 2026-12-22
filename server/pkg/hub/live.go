@@ -6,7 +6,6 @@ import (
 	"errors"
 	"hash/maphash"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -152,7 +151,80 @@ type LiveMember struct {
 
 	userMu          sync.RWMutex
 	user            *auth.User
-	workspaceSynced atomic.Bool
+	hydrationMu     sync.Mutex
+	workspaceSynced bool
+	hydrationActive bool
+	hydrated        map[string]bool
+}
+
+// beginWorkspaceHydration claims the next catalog hydration pass for this
+// connection. It returns false when a pass is already running or when every
+// previously attempted provider succeeded.
+func (m *LiveMember) beginWorkspaceHydration() bool {
+	if m == nil {
+		return false
+	}
+	m.hydrationMu.Lock()
+	defer m.hydrationMu.Unlock()
+	if m.hydrationActive {
+		return false
+	}
+	if m.workspaceSynced && !m.hasPendingHydrationLocked() {
+		return false
+	}
+	m.workspaceSynced = true
+	m.hydrationActive = true
+	return true
+}
+
+func (m *LiveMember) endWorkspaceHydration() {
+	if m == nil {
+		return
+	}
+	m.hydrationMu.Lock()
+	m.hydrationActive = false
+	m.hydrationMu.Unlock()
+}
+
+func (m *LiveMember) hasPendingHydrationLocked() bool {
+	for _, ok := range m.hydrated {
+		if !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *LiveMember) hasPendingHydration() bool {
+	if m == nil {
+		return false
+	}
+	m.hydrationMu.Lock()
+	defer m.hydrationMu.Unlock()
+	return m.hasPendingHydrationLocked()
+}
+
+// providerHydrated reports whether name already hydrated successfully on this connection.
+func (m *LiveMember) providerHydrated(name string) bool {
+	if m == nil {
+		return false
+	}
+	m.hydrationMu.Lock()
+	defer m.hydrationMu.Unlock()
+	return m.hydrated[name]
+}
+
+// markProviderHydrated records the outcome of one catalog provider attempt.
+func (m *LiveMember) markProviderHydrated(name string, ok bool) {
+	if m == nil {
+		return
+	}
+	m.hydrationMu.Lock()
+	if m.hydrated == nil {
+		m.hydrated = make(map[string]bool)
+	}
+	m.hydrated[name] = ok
+	m.hydrationMu.Unlock()
 }
 
 // SetUser updates the live authenticated user snapshot associated with this connection.

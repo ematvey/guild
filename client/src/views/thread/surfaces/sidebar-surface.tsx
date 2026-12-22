@@ -20,7 +20,7 @@ export const SidebarSurface = memo(function SidebarSurface({
   onBackToProjects,
   onOpenChatDeleted,
 }: {
-  mode?: "history" | "projects" | "search";
+  mode?: "history" | "projects";
   historyFilter?: ChatRoute["historyFilter"];
   onHistoryFilter?: (filter: ChatRoute["historyFilter"] | null) => void;
   /** The chat selected by the route. */

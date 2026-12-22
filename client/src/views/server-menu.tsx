@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { DropdownMenuItem } from "@guild/ui/components/dropdown-menu";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import { Plus, X } from "lucide-react";
+import { Plus, X } from "@phosphor-icons/react";
 import { HAS_ENGINE } from "../lib/session";
 import { serverList, serverSignOut, serverSwitch, type ServerList } from "../lib/api/servers";
 import { FadeText } from "@guild/ui/components/fade-text";

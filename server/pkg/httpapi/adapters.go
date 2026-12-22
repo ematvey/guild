@@ -294,7 +294,7 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 		return nil, time.Time{}, errors.New("invalid or expired session")
 	}
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, fmt.Errorf("%w: %v", hub.ErrValidationTransient, err)
 	}
 	u.SessionGeneration = &sessGen
 	if a.recheck != nil {
@@ -480,7 +480,6 @@ func resolveActorSessionScope(
 	return &scope, nil
 }
 
-// threadHistoryAdapter implements mcptools.HistoryReader on top of threads.Store.
 type threadHistoryAdapter struct {
 	store *threads.Store
 }
@@ -1356,6 +1355,18 @@ func buildSnapshotProviders(
 				}
 			}
 			return spacesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
+		},
+		DeletedSpaces: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if spacesSvc == nil {
+				return json.RawMessage("[]"), nil
+			}
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			return spacesSvc.ListDeletedVisibleJSON(ctx, orgID, userID, isAdmin)
 		},
 		CanCreateSpace: func(ctx context.Context, orgID, userID string) (bool, error) {
 			if spacesSvc == nil {

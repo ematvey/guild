@@ -1825,7 +1825,6 @@ dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "guild-app-server",
- "objc2-app-kit",
  "semver",
  "serde",
  "serde_json",

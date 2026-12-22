@@ -686,6 +686,11 @@
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceSummary" }
         },
+        "deleted_spaces": {
+          "type": "array",
+          "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/SpaceSummary" },
+          "description": "Soft-deleted standalone Spaces visible to the member, newest deletion first."
+        },
         "can_create": {
           "type": "boolean",
           "description": "Whether the member may create new Spaces under the organization's creation policy."

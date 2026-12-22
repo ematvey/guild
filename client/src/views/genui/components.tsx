@@ -5,7 +5,7 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Check } from "lucide-react";
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Check } from "@phosphor-icons/react";
 import {
   FormNameContext,
   FormValidationContext,

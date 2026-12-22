@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 )
 
 // ErrStaleVersion is returned when an ingestion or status update targets a document version
@@ -163,44 +164,54 @@ type SpaceNotifyEvent struct {
 
 // Space represents a row in the spaces table.
 type Space struct {
-	ID          string     `json:"id"`
-	OrgID       string     `json:"org_id"`
-	OwnerUserID string     `json:"owner_user_id"`
-	OwnerLabel  string     `json:"owner_label,omitempty"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Kind        string     `json:"kind"` // "standalone" | "project"
-	Visibility  Visibility `json:"visibility"`
-	AccessLevel string     `json:"access_level,omitempty"` // "owner" | "admin" | "edit" | "read"
-	CanEdit     bool       `json:"can_edit"`
-	CanDelete   bool       `json:"can_delete"`
-	CreatedAt   string     `json:"created_at"`
-	UpdatedAt   string     `json:"updated_at"`
+	ID                   string     `json:"id"`
+	OrgID                string     `json:"org_id"`
+	OwnerUserID          string     `json:"owner_user_id"`
+	OwnerLabel           string     `json:"owner_label,omitempty"`
+	Name                 string     `json:"name"`
+	Description          string     `json:"description"`
+	Kind                 string     `json:"kind"` // "standalone" | "project"
+	Visibility           Visibility `json:"visibility"`
+	AccessLevel          string     `json:"access_level,omitempty"` // "owner" | "admin" | "edit" | "read"
+	CanEdit              bool       `json:"can_edit"`
+	CanDelete            bool       `json:"can_delete"`
+	CanPermanentlyDelete bool       `json:"can_permanently_delete"`
+	DeletedDocumentCount int        `json:"deleted_document_count"`
+	DeletedAt            *time.Time `json:"deleted_at"`
+	DeletedBy            *string    `json:"deleted_by"`
+	DeletedByName        string     `json:"deleted_by_name"`
+	CreatedAt            string     `json:"created_at"`
+	UpdatedAt            string     `json:"updated_at"`
 }
 
 // SpaceSummary is the wire representation for space_list WS frames and list/detail APIs.
 type SpaceSummary struct {
-	ID             string     `json:"id"`
-	OrgID          string     `json:"org_id"`
-	OwnerUserID    string     `json:"owner_user_id"`
-	OwnerLabel     string     `json:"owner_label"`
-	Name           string     `json:"name"`
-	Description    string     `json:"description"`
-	Kind           string     `json:"kind"` // "standalone" | "project"
-	Visibility     Visibility `json:"visibility"`
-	AccessLevel    string     `json:"access_level"` // "owner" | "admin" | "edit" | "read"
-	CanEdit        bool       `json:"can_edit"`
-	CanDelete      bool       `json:"can_delete"`
-	CanManage      bool       `json:"can_manage"`
-	AutoSearch     bool       `json:"auto_search"`
-	AgentWritable  bool       `json:"agent_writable"`
-	AccessSummary  string     `json:"access_summary"`
-	DocumentCount  int        `json:"document_count"`
-	IndexingCount  int        `json:"indexing_count"`
-	FailedCount    int        `json:"failed_count"`
-	TotalSizeBytes int64      `json:"total_size_bytes"`
-	CreatedAt      string     `json:"created_at"`
-	UpdatedAt      string     `json:"updated_at"`
+	ID                   string     `json:"id"`
+	OrgID                string     `json:"org_id"`
+	OwnerUserID          string     `json:"owner_user_id"`
+	OwnerLabel           string     `json:"owner_label"`
+	Name                 string     `json:"name"`
+	Description          string     `json:"description"`
+	Kind                 string     `json:"kind"` // "standalone" | "project"
+	Visibility           Visibility `json:"visibility"`
+	AccessLevel          string     `json:"access_level"` // "owner" | "admin" | "edit" | "read"
+	CanEdit              bool       `json:"can_edit"`
+	CanDelete            bool       `json:"can_delete"`
+	CanPermanentlyDelete bool       `json:"can_permanently_delete"`
+	CanManage            bool       `json:"can_manage"`
+	AutoSearch           bool       `json:"auto_search"`
+	AgentWritable        bool       `json:"agent_writable"`
+	AccessSummary        string     `json:"access_summary"`
+	DocumentCount        int        `json:"document_count"`
+	IndexingCount        int        `json:"indexing_count"`
+	FailedCount          int        `json:"failed_count"`
+	DeletedDocumentCount int        `json:"deleted_document_count"`
+	TotalSizeBytes       int64      `json:"total_size_bytes"`
+	DeletedAt            *time.Time `json:"deleted_at"`
+	DeletedBy            *string    `json:"deleted_by"`
+	DeletedByName        string     `json:"deleted_by_name"`
+	CreatedAt            string     `json:"created_at"`
+	UpdatedAt            string     `json:"updated_at"`
 }
 
 // SpaceAsset represents an inline image asset uploaded to a Space.
@@ -266,6 +277,9 @@ type SpaceDocument struct {
 	CreatedByName     string         `json:"created_by_name,omitempty"`
 	UpdatedBy         string         `json:"updated_by"`
 	UpdatedByName     string         `json:"updated_by_name,omitempty"`
+	DeletedAt         *time.Time     `json:"deleted_at"`
+	DeletedBy         *string        `json:"deleted_by"`
+	DeletedByName     string         `json:"deleted_by_name"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }
@@ -392,15 +406,16 @@ type SaveDraftInput struct {
 
 // DocumentDetail is returned by GET /api/v1/spaces/{id}/documents/{docId} and GET /api/v1/spaces/documents/{docId}.
 type DocumentDetail struct {
-	Document        SpaceDocument          `json:"document"`
-	SpaceName       string                 `json:"space_name"`
-	CanEdit         bool                   `json:"can_edit"`
-	CanDelete       bool                   `json:"can_delete"`
-	Versions        []SpaceDocumentVersion `json:"versions"`
-	MarkdownContent string                 `json:"markdown_content"`
-	ChunksPreview   []SpaceChunk           `json:"chunks_preview"`
-	Backlinks       []DocumentBacklink     `json:"backlinks"`
-	Draft           *SpaceDocumentDraft    `json:"draft,omitempty"`
+	Document             SpaceDocument          `json:"document"`
+	SpaceName            string                 `json:"space_name"`
+	CanEdit              bool                   `json:"can_edit"`
+	CanDelete            bool                   `json:"can_delete"`
+	CanPermanentlyDelete bool                   `json:"can_permanently_delete,omitempty"`
+	Versions             []SpaceDocumentVersion `json:"versions"`
+	MarkdownContent      string                 `json:"markdown_content"`
+	ChunksPreview        []SpaceChunk           `json:"chunks_preview"`
+	Backlinks            []DocumentBacklink     `json:"backlinks"`
+	Draft                *SpaceDocumentDraft    `json:"draft,omitempty"`
 }
 
 // DocumentReadResult is returned by Service.ReadDocumentMarkdown for agent tools and viewers.

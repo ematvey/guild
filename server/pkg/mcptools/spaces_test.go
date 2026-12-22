@@ -366,7 +366,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		{Kind: "document", ID: handbookDoc.ID, Label: "Deployment Runbook"},
 	})
 	for _, want := range []string{
-		"## Spaces & Project Workspace (RAG)",
+		"## Spaces & Project Workspace",
 		"`spaces_list`",
 		"`spaces_search`",
 		"`space_list_documents`",
@@ -875,14 +875,14 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 		t.Fatalf("expected permission error for read-only member update, got %+v", res)
 	}
 
-	// Prompt annotates (agent-writable) for editor but NOT for reader.
+	// Prompt annotates (editable) for editor but NOT for reader.
 	editorPrompt := h.BuildSpacesPromptSection(ctx, editorActor, nil, nil)
-	if !strings.Contains(editorPrompt, "(agent-writable)") {
-		t.Fatalf("expected (agent-writable) in editor prompt:\n%s", editorPrompt)
+	if !strings.Contains(editorPrompt, "(editable)") {
+		t.Fatalf("expected (editable) in editor prompt:\n%s", editorPrompt)
 	}
 	readerPrompt := h.BuildSpacesPromptSection(ctx, readerActor, nil, nil)
-	if strings.Contains(readerPrompt, "(agent-writable)") {
-		t.Fatalf("did not expect (agent-writable) in read-only member prompt:\n%s", readerPrompt)
+	if strings.Contains(readerPrompt, "(editable)") {
+		t.Fatalf("did not expect (editable) in read-only member prompt:\n%s", readerPrompt)
 	}
 
 	// spaces_list exposes agent_writable=true.
@@ -1095,7 +1095,7 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		"Q3 Cloud Launch",
 		projSpaceID,
 		"[project workspace]",
-		"(agent-writable)",
+		"(editable)",
 		"space_list_documents",
 		"/data/workspace",
 		"space_create_document",
@@ -1553,5 +1553,143 @@ func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
 	}
 	if !strings.Contains(out.Content, "Alpha chunk zero.") || !strings.Contains(out.Content, "Gamma chunk two.") {
 		t.Fatalf("expected full document content, got %q", out.Content)
+	}
+}
+
+func TestSpaceMCPTools_ExcludeSoftDeleted(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("ApplyAllMigrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'admin')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	spaceStore := spaces.NewStore(pool)
+	spaceSvc := spaces.NewService(spaceStore, newMemSpaceS3(), spaces.NewConverter("", nil))
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	sp1, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Active Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace sp1: %v", err)
+	}
+	sp2, err := spaceSvc.CreateSpace(ctx, aliceViewer, "Trashed Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace sp2: %v", err)
+	}
+	trueVal := true
+	if _, err := spaceSvc.UpdateSpace(ctx, aliceViewer, sp1.ID, spaces.UpdateSpaceInput{AgentWritable: &trueVal}); err != nil {
+		t.Fatalf("UpdateSpace sp1: %v", err)
+	}
+	if _, err := spaceSvc.UpdateSpace(ctx, aliceViewer, sp2.ID, spaces.UpdateSpaceInput{AgentWritable: &trueVal}); err != nil {
+		t.Fatalf("UpdateSpace sp2: %v", err)
+	}
+
+	activeDoc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, sp1.ID, spaces.CreateMarkdownInput{
+		Title:   "Active Doc",
+		Content: "# Active\n\nActive keyword_delta_771.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument activeDoc: %v", err)
+	}
+	trashedDoc, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, sp1.ID, spaces.CreateMarkdownInput{
+		Title:   "Trashed Doc",
+		Content: "# Trashed\n\nTrashed keyword_gamma_882.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument trashedDoc: %v", err)
+	}
+	if _, err := spaceSvc.CreateMarkdownDocument(ctx, aliceViewer, sp2.ID, spaces.CreateMarkdownInput{
+		Title:   "Doc In Trashed Space",
+		Content: "# Hidden\n\nHidden keyword_omega_993.",
+	}); err != nil {
+		t.Fatalf("CreateMarkdownDocument sp2: %v", err)
+	}
+
+	// Soft-delete trashedDoc and sp2.
+	if err := spaceSvc.DeleteDocument(ctx, aliceViewer, sp1.ID, trashedDoc.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(soft): %v", err)
+	}
+	if err := spaceSvc.DeleteSpace(ctx, aliceViewer, sp2.ID, false); err != nil {
+		t.Fatalf("DeleteSpace(soft): %v", err)
+	}
+
+	h := mcptools.NewHandler(mcptools.Deps{Spaces: spaceSvc})
+	actor := &mcptools.ActorIdentity{OrgID: orgID, UserID: aliceID, Email: "alice@example.com", Role: "admin"}
+
+	// spaces_list returns only sp1 with document_count == 1.
+	listRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "spaces_list", Arguments: `{}`})
+	if listRes.IsError {
+		t.Fatalf("spaces_list error: %s", listRes.Content)
+	}
+	var listOut struct {
+		Spaces []struct {
+			ID            string `json:"id"`
+			DocumentCount int    `json:"document_count"`
+		} `json:"spaces"`
+	}
+	if err := json.Unmarshal([]byte(listRes.Content), &listOut); err != nil {
+		t.Fatalf("decode spaces_list: %v", err)
+	}
+	if len(listOut.Spaces) != 1 || listOut.Spaces[0].ID != sp1.ID || listOut.Spaces[0].DocumentCount != 1 {
+		t.Fatalf("expected only active space with 1 active doc, got %+v", listOut.Spaces)
+	}
+
+	// space_list_documents on sp1 returns only activeDoc; on sp2 returns error.
+	ls1Args, _ := json.Marshal(map[string]any{"space_id": sp1.ID})
+	ls1Res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "space_list_documents", Arguments: string(ls1Args)})
+	if ls1Res.IsError {
+		t.Fatalf("space_list_documents(sp1) error: %s", ls1Res.Content)
+	}
+	if !strings.Contains(ls1Res.Content, activeDoc.ID) || strings.Contains(ls1Res.Content, trashedDoc.ID) {
+		t.Fatalf("space_list_documents leaked trashed doc: %s", ls1Res.Content)
+	}
+
+	ls2Args, _ := json.Marshal(map[string]any{"space_id": sp2.ID})
+	ls2Res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "space_list_documents", Arguments: string(ls2Args)})
+	if !ls2Res.IsError {
+		t.Fatalf("expected error listing trashed space sp2, got %s", ls2Res.Content)
+	}
+
+	// spaces_search excludes both trashedDoc and sp2.
+	for _, kw := range []string{"keyword_gamma_882", "keyword_omega_993"} {
+		sArgs, _ := json.Marshal(map[string]any{"query": kw})
+		sRes := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "spaces_search", Arguments: string(sArgs)})
+		if sRes.IsError {
+			t.Fatalf("spaces_search(%s) error: %s", kw, sRes.Content)
+		}
+		var sOut struct {
+			Hits []any `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(sRes.Content), &sOut); err != nil {
+			t.Fatalf("decode spaces_search: %v", err)
+		}
+		if len(sOut.Hits) != 0 {
+			t.Fatalf("expected 0 hits for trashed keyword %q, got %d", kw, len(sOut.Hits))
+		}
+	}
+
+	// space_read_document and space_update_document reject trashedDoc; space_create_document rejects trashed sp2.
+	readTrashedArgs, _ := json.Marshal(map[string]any{"document_id": trashedDoc.ID})
+	if res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "space_read_document", Arguments: string(readTrashedArgs)}); !res.IsError {
+		t.Fatalf("expected error reading trashed doc, got %s", res.Content)
+	}
+	updTrashedArgs, _ := json.Marshal(map[string]any{"space_id": sp1.ID, "document_id": trashedDoc.ID, "content": "# Nope"})
+	if res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "space_update_document", Arguments: string(updTrashedArgs)}); !res.IsError {
+		t.Fatalf("expected error updating trashed doc, got %s", res.Content)
+	}
+	createTrashedArgs, _ := json.Marshal(map[string]any{"space_id": sp2.ID, "title": "Nope", "content": "# Nope"})
+	if res := h.ExecuteRestateTool(ctx, actor, agentloop.ToolCall{Name: "space_create_document", Arguments: string(createTrashedArgs)}); !res.IsError {
+		t.Fatalf("expected error creating doc in trashed space, got %s", res.Content)
 	}
 }

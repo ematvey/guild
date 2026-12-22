@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertCircle,
+  WarningCircle,
   Check,
-  ChevronDown,
+  CaretDown,
   Info,
   Lock,
-  Network,
+  ShareNetwork,
   Plug,
-  RefreshCw,
-  Search,
-  Server,
+  ArrowsClockwise,
+  MagnifyingGlass,
+  HardDrives,
   ShieldCheck,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -23,7 +23,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   DropdownMenu,
@@ -257,8 +256,8 @@ export function AssistantTools({
 
   const renderSourceIcon = (item: SourceItem, className = "size-4 shrink-0") => {
     if (item.name === GUILD_TOOLS) return <Plug className={className} />;
-    if (item.entry?.source === "Agent Gateway") return <Network className={className} />;
-    return <Server className={className} />;
+    if (item.entry?.source === "Agent Gateway") return <ShareNetwork className={className} />;
+    return <HardDrives className={className} />;
   };
 
   const groups: SourceGroup[] = ["Attached", "Available", "Unavailable"];
@@ -270,7 +269,7 @@ export function AssistantTools({
           role="alert"
           className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <WarningCircle className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 flex-1">{discoveryError}</span>
           <Button size="sm" variant="ghost" className="h-7 px-2 text-sm" onClick={refreshCatalog}>
             Retry
@@ -303,7 +302,7 @@ export function AssistantTools({
                     {selected && renderSourceIcon(selected, "size-3.5 shrink-0 text-muted-foreground")}
                     <FadeText>{selected?.title ?? (discovering ? "Loading sources…" : "Select a source")}</FadeText>
                   </span>
-                  <ChevronDown className="size-3.5 shrink-0 opacity-60" />
+                  <CaretDown className="size-3.5 shrink-0 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="max-h-[60vh] w-72 overflow-y-auto">
@@ -344,7 +343,7 @@ export function AssistantTools({
             </DropdownMenu>
           </div>
           <Button size="sm" variant="outline" disabled={discovering} onClick={refreshCatalog}>
-            <RefreshCw className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
+            <ArrowsClockwise className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
             {discovering ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
@@ -377,14 +376,14 @@ export function AssistantTools({
                 disabled={discovering}
                 onClick={refreshCatalog}
               >
-                <RefreshCw className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
+                <ArrowsClockwise className={`size-3.5 ${discovering ? "animate-spin" : ""}`} />
               </Button>
             </div>
 
             {entries.length > 4 && (
               <div className="flex min-h-[3.25rem] items-center border-b border-border bg-muted/20 px-3 py-2">
                 <div className="relative w-full">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     type="search"
                     aria-label="Filter tool sources"
@@ -684,9 +683,9 @@ function ServerTools({
             {name === GUILD_TOOLS ? (
               <Plug className="size-4" />
             ) : entry?.source === "Agent Gateway" ? (
-              <Network className="size-4" />
+              <ShareNetwork className="size-4" />
             ) : (
-              <Server className="size-4" />
+              <HardDrives className="size-4" />
             )}
           </span>
           <div className="min-w-0">
@@ -698,37 +697,29 @@ function ServerTools({
             </FadeText>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
           {hasApprovalRequired && (
-            <Badge
-              variant="outline"
-              className="gap-1 border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
-            >
-              <ShieldCheck className="size-3" />
+            <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400">
+              <ShieldCheck className="size-3.5" />
               Approval required
-            </Badge>
+            </span>
           )}
-          <Badge
-            variant="outline"
-            className={
-              bindings.length
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                : "border-transparent bg-muted text-muted-foreground"
-            }
+          <span
+            className={bindings.length ? "font-medium text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}
           >
             {bindings.length
               ? available.length
                 ? `${attached.length} of ${available.length} attached`
                 : "Attached"
               : "Not attached"}
-          </Badge>
+          </span>
         </div>
       </div>
 
       {/* Unified filter + bulk toolbar */}
       <div className="flex min-h-[3.25rem] flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-4 py-2 sm:px-5">
         <div className="relative min-w-44 flex-1 sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
             aria-label="Search tools"
@@ -848,12 +839,9 @@ function ServerTools({
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="break-all font-mono text-sm font-medium text-foreground">{toolName}</span>
                         {!isKnown && (
-                          <Badge
-                            variant="outline"
-                            className="border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-400"
-                          >
-                            Unavailable in catalog
-                          </Badge>
+                          <span className="text-sm font-medium text-amber-700 dark:text-amber-400">
+                            · Unavailable in catalog
+                          </span>
                         )}
                       </span>
                       {description && (
@@ -863,13 +851,10 @@ function ServerTools({
                       )}
                     </span>
                     {requireApproval && (
-                      <Badge
-                        variant="outline"
-                        className="shrink-0 gap-1 border-amber-500/30 bg-amber-500/10 text-sm text-amber-700 dark:text-amber-400"
-                      >
-                        <ShieldCheck className="size-3" />
+                      <span className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-amber-700 dark:text-amber-400">
+                        <ShieldCheck className="size-3.5" />
                         Approval
-                      </Badge>
+                      </span>
                     )}
                   </label>
                 </li>

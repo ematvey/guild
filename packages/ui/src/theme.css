@@ -3,29 +3,29 @@
    semantic utilities (bg-card, text-muted-foreground, ...) so light/dark
    needs no per-view classes. Dark is the default. */
 
-@import "@fontsource-variable/inter";
+@import "@fontsource-variable/inter/standard.css";
+@import "@fontsource-variable/inter/standard-italic.css";
 @import "@fontsource-variable/jetbrains-mono";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Inter Variable is the UI font, JetBrains Mono Variable the mono font, both
-   self-hosted so the Tauri client never depends on a webfont CDN. */
+/* Inter Variable (wght + opsz + real italic) is the UI font, JetBrains Mono
+   Variable the mono font, both self-hosted so the Tauri client never depends
+   on a webfont CDN. */
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  /* Both faces are variable fonts, so every weight token resolves to a real
-     axis value. All boldness tiers sit one step lighter than the Tailwind
-     defaults — medium collapses into the body weight (400), semibold is the
-     workhorse emphasis weight (500), and nothing in the UI exceeds 800. */
-  --font-weight-medium: 400;
-  --font-weight-normal: 375;
-  --font-weight-semibold: 500;
-  --font-weight-bold: 600;
-  --font-weight-extrabold: 700;
-  --font-weight-black: 800;
+  /* Standard variable font weights for crisp rendering across macOS and Windows
+     DirectWrite/ClearType. */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --font-weight-extrabold: 800;
+  --font-weight-black: 900;
   /* The type scale. Every text size in the product is one of these steps;
-     views never set a raw font size. Change a value here to resize that tier
-     everywhere. Line heights are unitless ratios, so they follow the size. */
+     views never set a raw font size. Line heights are unitless ratios and
+     tracking follows Inter's dynamic metrics so 14-15px prose stays tight. */
   --text-3xs: 9px;
   --text-3xs--line-height: 1.4;
   --text-2xs: 11px;
@@ -34,14 +34,19 @@
   --text-xs--line-height: 1.3333;
   --text-sm: 13px;
   --text-sm--line-height: 1.4286;
+  --text-sm--letter-spacing: -0.006em;
   --text-base: 15px;
   --text-base--line-height: 1.5;
+  --text-base--letter-spacing: -0.009em;
   --text-lg: 17px;
   --text-lg--line-height: 1.5556;
+  --text-lg--letter-spacing: -0.013em;
   --text-xl: 20px;
   --text-xl--line-height: 1.4;
+  --text-xl--letter-spacing: -0.017em;
   --text-2xl: 24px;
   --text-2xl--line-height: 1.3333;
+  --text-2xl--letter-spacing: -0.019em;
 }
 
 /* A phone holds the same layout in ~440pt that a desktop window holds in
@@ -130,17 +135,24 @@
   --chart-6: #22d3ee;
 }
 
-/* Body text sits below the standard regular weight: Inter 400 reads heavier
-   than the reference typography this theme targets; the variable wght axis
-   makes 375 a real weight, and utilities override where emphasis is set. */
-body {
-  font-weight: 375;
+/* Inter Variable optical sizing, crisp UI OpenType glyphs (open digits,
+   distinct l/I, single-story a, contextual alternates), and clean font
+   smoothing for dark and light modes. */
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11", "calt";
+  overscroll-behavior: none;
 }
 
-/* Markdown **bold** renders <strong>/<b>; Tailwind's preflight pins it to
-   `bolder` (700 in body text). Message bold is the main emphasis voice:
-   clearly heavier than the 375 body, below preflight-heavy — literal 600
-   (the bold token is not emitted; no font-bold utility is in use). */
+body {
+  font-weight: 400;
+  overscroll-behavior: none;
+}
+
+/* Markdown **bold** renders <strong>/<b>; keep bold clearly distinct from
+   400 body prose without overshooting into heavy display weight. */
 strong,
 b {
   font-weight: 600;
@@ -224,12 +236,12 @@ b {
   }
 }
 
-/* Floating scrollbars: native bars are hidden and take no space; the
-   scroll tracker (client scroll-activity.ts) renders a
-   .floating-scrollbar-thumb over each scrolling container's right edge
-   while it is being scrolled. */
+/* Floating scrollbars and no overscroll bounce: native bars are hidden and
+   take no space, and overscroll bounce/chaining is disabled across every
+   scrolling container. */
 * {
   scrollbar-width: none;
+  overscroll-behavior: none;
 }
 
 ::-webkit-scrollbar {
@@ -251,7 +263,7 @@ b {
   transition: opacity 150ms ease;
 }
 
-/* Text fields use a quiet outline. The message composer is a single surface. */
+/* Text inputs and textareas never draw focus outlines or focus borders. */
 :where(
   input:not([type]),
   input:is(
@@ -263,11 +275,10 @@ b {
     [type="tel"],
     [type="number"]
   ),
-  select,
-  textarea:not([data-scrollable])
-):focus-visible {
-  outline: 1px solid color-mix(in srgb, var(--muted-foreground) 75%, var(--background));
-  outline-offset: 1px;
+  textarea
+):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
 }
 
 .guild-sidebar-theme {

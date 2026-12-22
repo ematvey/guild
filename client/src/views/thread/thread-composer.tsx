@@ -5,21 +5,21 @@
 import { useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
-  Layers,
+  Stack,
   Check,
-  ChevronLeft,
-  ChevronRight,
-  CornerDownRight,
+  CaretLeft,
+  CaretRight,
+  ArrowElbowDownRight,
   Folder,
-  Loader2,
-  Navigation,
+  SpinnerGap,
+  NavigationArrow,
   Paperclip,
   Plus,
-  Search,
+  MagnifyingGlass,
   ShieldCheck,
   Square,
-  Trash2,
-} from "lucide-react";
+  Trash,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -408,7 +408,7 @@ export function ThreadComposer({
                 const chipPreview = stripMarkdown(b.text);
                 return (
                   <div key={b.key} className="flex items-center gap-2 rounded-xl bg-background/40 px-3 py-2 text-sm">
-                    <CornerDownRight className="size-3.5 shrink-0 text-muted-foreground" />
+                    <ArrowElbowDownRight className="size-3.5 shrink-0 text-muted-foreground" />
                     <FadeText className="min-w-0 flex-1 " title={chipPreview}>
                       {chipPreview}
                     </FadeText>
@@ -442,7 +442,7 @@ export function ThreadComposer({
                         className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                         onClick={() => void withdrawChip(b)}
                       >
-                        <Trash2 className="size-3.5" />
+                        <Trash className="size-3.5" />
                       </button>
                     )}
                   </div>
@@ -476,7 +476,7 @@ export function ThreadComposer({
                       className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                       onClick={() => dismissOutgoing(command)}
                     >
-                      <Trash2 className="size-3.5" />
+                      <Trash className="size-3.5" />
                     </button>
                   </div>
                   {command.error && (
@@ -559,7 +559,7 @@ export function ThreadComposer({
                     {item.kind === "project" ? (
                       <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     ) : (
-                      <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                     )}
                     <FadeText className="max-w-[55%] shrink-0 text-sm font-medium text-foreground" fadeWidth={14}>
                       {item.name}
@@ -748,14 +748,14 @@ export function ThreadComposer({
                             setAddMenuView("spaces");
                           }}
                         >
-                          <Layers className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <Stack className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <span className="shrink-0 text-sm font-medium text-foreground">
                             Reference a space or project
                           </span>
                           <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={14}>
                             Browse
                           </FadeText>
-                          <ChevronRight className="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <CaretRight className="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                         </DropdownMenuItem>
                       )}
                     </>
@@ -772,14 +772,14 @@ export function ThreadComposer({
                             setSpacePickerQuery("");
                           }}
                         >
-                          <ChevronLeft className="size-3.5" aria-hidden="true" />
+                          <CaretLeft className="size-3.5" aria-hidden="true" />
                           <span>Spaces & Projects</span>
                         </Button>
                       </div>
                       {mentionableSpaces.length > 1 && (
                         <div className="px-1 pb-1.5">
                           <div className="relative">
-                            <Search
+                            <MagnifyingGlass
                               className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
                               aria-hidden="true"
                             />
@@ -823,7 +823,7 @@ export function ThreadComposer({
                                 {item.kind === "project" ? (
                                   <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                                 ) : (
-                                  <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                  <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                                 )}
                                 <FadeText
                                   className="max-w-[60%] shrink-0 text-sm font-medium text-foreground"
@@ -862,9 +862,9 @@ export function ThreadComposer({
                   onClick={() => void handleSteer()}
                 >
                   {steering ? (
-                    <Loader2 className="size-3.5 animate-spin" />
+                    <SpinnerGap className="size-3.5 animate-spin" />
                   ) : (
-                    <Navigation className="size-3.5" aria-hidden="true" />
+                    <NavigationArrow className="size-3.5" aria-hidden="true" />
                   )}
                   <span>Steer</span>
                 </Button>
@@ -907,7 +907,7 @@ export function ThreadComposer({
                 {mode === "stop" || mode === "stopping" ? (
                   <Square className={`size-3.5 fill-current ${mode === "stopping" ? "animate-pulse" : ""}`} />
                 ) : mode === "pending" ? (
-                  <Loader2 className="size-3.5 animate-spin" />
+                  <SpinnerGap className="size-3.5 animate-spin" />
                 ) : (
                   <ArrowUp />
                 )}

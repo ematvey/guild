@@ -3626,3 +3626,431 @@ func TestFeedForwarder_SpaceEventEmptyMarkdownExplicit(t *testing.T) {
 		t.Fatalf("expected serialized JSON to omit \"markdown\" when nil, got %s", string(rawNil))
 	}
 }
+
+// TestWebSocketSyncDecoupledFromReaderAndCatalogs verifies that:
+// 1. A slow workspace catalog provider does not block ping/pong or thread_state delivery.
+// 2. Subsequent chat_id=="" syncs on an already-synced socket do not re-fetch catalogs.
+// 3. Transient session validation errors keep the socket open instead of sending session_revoked.
+func TestWebSocketSyncDecoupledFromReaderAndCatalogs(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID := crypto.UUIDv7()
+	aliceID := crypto.UUIDv7()
+	if _, err := pool.Exec(ctx, `INSERT INTO orgs (id, name) VALUES ($1, 'Example Org')`, orgID); err != nil {
+		t.Fatalf("insert org: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO users (id, org_id, email, password_hash, role) VALUES ($1, $2, 'alice@example.com', '', 'member')`,
+		aliceID, orgID,
+	); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	alice := &auth.User{ID: aliceID, OrgID: orgID, Email: "alice@example.com", Role: "member"}
+
+	b, _ := bustest.Start(t)
+	t.Cleanup(db.BindBus(pool, b))
+	nh := db.NewNotifyHub(ctx, b, nil)
+	t.Cleanup(nh.Close)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := nh.WaitReady(waitCtx); err != nil {
+		t.Fatalf("NotifyHub ready: %v", err)
+	}
+
+	liveHub := hub.NewLiveHub()
+	store := threads.NewStore(pool, liveHub)
+	chat, err := store.CreateChat(ctx, orgID, alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("create chat: %v", err)
+	}
+
+	blockApps := make(chan struct{})
+	appsStarted := make(chan struct{}, 4)
+	var appsCalls atomic.Int32
+
+	feed := hub.NewFeedForwarder(liveHub, store, nh, hub.SnapshotProviders{
+		Apps: func(pctx context.Context, _, _ string) (json.RawMessage, error) {
+			appsCalls.Add(1)
+			select {
+			case appsStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-blockApps:
+				return json.RawMessage(`[]`), nil
+			case <-pctx.Done():
+				return nil, pctx.Err()
+			}
+		},
+	}, nil)
+	feed.Start()
+	t.Cleanup(feed.Close)
+
+	tok := "tok-transient"
+	sessHash := crypto.SHA256HexString(tok)
+	var transientFail atomic.Bool
+	validator := &transientMockValidator{
+		sessionHash:   sessHash,
+		user:          alice,
+		expiresAt:     time.Now().Add(time.Hour),
+		transientFail: &transientFail,
+	}
+
+	tickets := hub.NewTicketStore("test-secret", b)
+	t.Cleanup(tickets.Close)
+	wsHandler := hub.NewHandler(liveHub, tickets, feed, store, nil,
+		hub.WithSessionValidator(validator),
+		hub.WithRevalidateInterval(10*time.Second),
+	)
+	mux := http.NewServeMux()
+	wsHandler.RegisterRoutes(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), alice)))
+		})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/ws/ticket", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("mint ticket: err=%v resp=%v", err, resp)
+	}
+	var minted struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&minted)
+	_ = resp.Body.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/ws?ticket=" + minted.Ticket
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.Close()
+
+	readFrame := func() hub.ServerFrame {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read ws frame: %v", err)
+		}
+		var f hub.ServerFrame
+		if err := json.Unmarshal(raw, &f); err != nil {
+			t.Fatalf("unmarshal frame: %v", err)
+		}
+		return f
+	}
+
+	if f := readFrame(); f.Type != "hello" {
+		t.Fatalf("expected hello, got %+v", f)
+	}
+
+	// Send initial sync + ping while Apps catalog provider is still blocked.
+	if err := conn.WriteJSON(map[string]any{"type": "sync", "chat_id": chat.ID}); err != nil {
+		t.Fatalf("send sync: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatalf("send ping: %v", err)
+	}
+
+	// Both pong and thread_state must arrive BEFORE blockApps is released!
+	var sawPong, sawState, sawDone bool
+	for !(sawPong && sawState && sawDone) {
+		f := readFrame()
+		switch f.Type {
+		case "pong":
+			sawPong = true
+		case "thread_state":
+			if f.ChatID == chat.ID {
+				sawState = true
+			}
+		case "sync_done":
+			if f.ChatID == chat.ID {
+				sawDone = true
+			}
+		}
+	}
+
+	// Wait for Apps provider to have started, then unblock it and observe app_list.
+	select {
+	case <-appsStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected async Apps catalog provider to start")
+	}
+	close(blockApps)
+	for {
+		f := readFrame()
+		if f.Type == "app_list" {
+			break
+		}
+	}
+
+	// Subsequent chat_id=="" sync must NOT re-run workspace catalogs, and a transient
+	// DB error during session revalidation must keep the socket open.
+	transientFail.Store(true)
+	if err := conn.WriteJSON(map[string]any{"type": "sync", "chat_id": ""}); err != nil {
+		t.Fatalf("send empty sync: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatalf("send second ping: %v", err)
+	}
+	for {
+		f := readFrame()
+		if f.Type == "auth_required" {
+			t.Fatalf("transient validation error must not trigger auth_required")
+		}
+		if f.Type == "pong" {
+			break
+		}
+	}
+	if got := appsCalls.Load(); got != 1 {
+		t.Fatalf("expected Apps catalog provider to run once per connection, ran %d times", got)
+	}
+}
+
+func TestWorkspaceCatalogHydrationRetriesFailedProvider(t *testing.T) {
+	ctx := context.Background()
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var appsCalls, projectCalls atomic.Int32
+	var failApps atomic.Bool
+	failApps.Store(true)
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			appsCalls.Add(1)
+			if failApps.Load() {
+				return nil, errors.New("transient apps outage")
+			}
+			return json.RawMessage(`[{"id":"app-1"}]`), nil
+		},
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			projectCalls.Add(1)
+			return json.RawMessage(`[{"id":"project-1"}]`), json.RawMessage(`[]`), nil
+		},
+	}, nil)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  user.ID,
+		OrgID:   user.OrgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(user)
+
+	drainFrameTypes := func() map[string]int {
+		items, _, _, _, _, _ := sink.Drain()
+		counts := make(map[string]int)
+		for _, it := range items {
+			counts[it.Frame.Type]++
+		}
+		return counts
+	}
+
+	// First sync: Apps fails, Projects succeeds.
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("first SyncMember: %v", err)
+	}
+	got := drainFrameTypes()
+	if got["app_list"] != 0 {
+		t.Fatalf("failed Apps provider must not send app_list, got %v", got)
+	}
+	if got["project_list"] != 1 {
+		t.Fatalf("expected one project_list frame, got %v", got)
+	}
+	if appsCalls.Load() != 1 || projectCalls.Load() != 1 {
+		t.Fatalf("after first sync expected apps=1 projects=1, got apps=%d projects=%d", appsCalls.Load(), projectCalls.Load())
+	}
+
+	// Second sync: only the failed Apps provider retries and succeeds.
+	failApps.Store(false)
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("second SyncMember: %v", err)
+	}
+	got = drainFrameTypes()
+	if got["app_list"] != 1 {
+		t.Fatalf("expected retried app_list frame, got %v", got)
+	}
+	if got["project_list"] != 0 {
+		t.Fatalf("successful project_list provider must not be resent, got %v", got)
+	}
+	if appsCalls.Load() != 2 || projectCalls.Load() != 1 {
+		t.Fatalf("after retry expected apps=2 projects=1, got apps=%d projects=%d", appsCalls.Load(), projectCalls.Load())
+	}
+
+	// Third sync: all providers hydrated, so no provider runs again.
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("third SyncMember: %v", err)
+	}
+	if got = drainFrameTypes(); len(got) != 0 {
+		t.Fatalf("expected no catalog frames after full hydration, got %v", got)
+	}
+	if appsCalls.Load() != 2 || projectCalls.Load() != 1 {
+		t.Fatalf("after full hydration expected apps=2 projects=1, got apps=%d projects=%d", appsCalls.Load(), projectCalls.Load())
+	}
+}
+
+func TestWorkspaceCatalogHydrationAutomaticallyRetriesFailedProvider(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var appsCalls, projectCalls atomic.Int32
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			if appsCalls.Add(1) == 1 {
+				return nil, errors.New("transient apps outage")
+			}
+			return json.RawMessage(`[{"id":"app-1"}]`), nil
+		},
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			projectCalls.Add(1)
+			return json.RawMessage(`[{"id":"project-1"}]`), json.RawMessage(`[]`), nil
+		},
+	}, nil)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  user.ID,
+		OrgID:   user.OrgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(user)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		feed.PushWorkspaceSnapshot(ctx, member, user)
+	}()
+
+	var sawApp bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "app_list" {
+				sawApp = true
+			}
+		}
+		if sawApp {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawApp {
+		t.Fatal("expected automatic retry to send app_list without another sync")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PushWorkspaceSnapshot did not return after hydration completed")
+	}
+	if appsCalls.Load() != 2 {
+		t.Fatalf("expected Apps provider to run twice, ran %d times", appsCalls.Load())
+	}
+	if projectCalls.Load() != 1 {
+		t.Fatalf("expected successful Projects provider to run once, ran %d times", projectCalls.Load())
+	}
+}
+
+func TestWorkspaceCatalogHydrationRetryStopsWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var appsCalls atomic.Int32
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			appsCalls.Add(1)
+			return nil, errors.New("apps outage")
+		},
+	}, nil)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  user.ID,
+		OrgID:   user.OrgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(user)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		feed.PushWorkspaceSnapshot(ctx, member, user)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for appsCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if appsCalls.Load() == 0 {
+		t.Fatal("expected Apps provider initial attempt")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PushWorkspaceSnapshot did not stop after context cancellation")
+	}
+	after := appsCalls.Load()
+	time.Sleep(350 * time.Millisecond)
+	if got := appsCalls.Load(); got != after {
+		t.Fatalf("retry continued after context ended: calls went from %d to %d", after, got)
+	}
+}
+
+type transientMockValidator struct {
+	sessionHash   string
+	user          *auth.User
+	expiresAt     time.Time
+	transientFail *atomic.Bool
+}
+
+func (v *transientMockValidator) ValidateSession(_ context.Context, sessionHash string) (*auth.User, time.Time, error) {
+	if sessionHash != v.sessionHash {
+		return nil, time.Time{}, errors.New("invalid session")
+	}
+	if v.transientFail.Load() {
+		return nil, time.Time{}, fmt.Errorf("%w: db timeout", hub.ErrValidationTransient)
+	}
+	cp := *v.user
+	return &cp, v.expiresAt, nil
+}

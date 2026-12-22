@@ -4,7 +4,15 @@
 // PDFs in a frame, images as images, and text as text; anything else offers
 // the download. On a narrow screen the pane is a full-window overlay.
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { Download, ExternalLink, FileText, Layers, Maximize2, Minimize2, X } from "lucide-react";
+import {
+  DownloadSimple,
+  ArrowSquareOut,
+  FileText,
+  Stack,
+  ArrowsOutSimple,
+  ArrowsInSimple,
+  X,
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { openExternal } from "../../../lib/open-external";
 import { HAS_SHELL } from "../../../lib/session";
@@ -204,7 +212,7 @@ export function PreviewPane(props: PreviewPaneProps) {
         className={`flex ${TOP_ROW} shrink-0 items-center gap-2 border-b border-border px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
         {isSpaceDoc ? (
-          <Layers className="size-4 shrink-0 text-muted-foreground" />
+          <Stack className="size-4 shrink-0 text-muted-foreground" />
         ) : (
           <FileText className="size-4 shrink-0 text-muted-foreground" />
         )}
@@ -222,7 +230,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           {!isSpaceDoc && (
             <>
               <Button variant="ghost" size="sm" className="size-9 px-0" onClick={download} title="Download">
-                <Download className="size-4" />
+                <DownloadSimple className="size-4" />
               </Button>
               <Button
                 variant="ghost"
@@ -231,7 +239,7 @@ export function PreviewPane(props: PreviewPaneProps) {
                 title="Open in a new window"
                 onClick={() => source?.url !== null && source !== null && openExternal(source.url)}
               >
-                <ExternalLink className="size-4" />
+                <ArrowSquareOut className="size-4" />
               </Button>
             </>
           )}
@@ -242,7 +250,7 @@ export function PreviewPane(props: PreviewPaneProps) {
             title={full ? "Leave full screen" : "Full screen"}
             onClick={onToggleFull}
           >
-            {full ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+            {full ? <ArrowsInSimple className="size-4" /> : <ArrowsOutSimple className="size-4" />}
           </Button>
           <Button variant="ghost" size="sm" className="size-9 px-0" title="Close preview" onClick={onCloseAll}>
             <X className="size-4" />
@@ -297,7 +305,7 @@ export function PreviewPane(props: PreviewPaneProps) {
           header keeps its whole drag region and only this 4 px edge resizes
           the pane. */}
       <div
-        className="absolute bottom-0 left-0 top-11 z-10 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-ring"
+        className="absolute bottom-0 left-0 top-[44px] z-10 w-1 cursor-col-resize bg-transparent transition-colors hover:bg-ring"
         title="Drag to resize · double-click to reset"
         onMouseDown={startDrag}
         onDoubleClick={resetWidth}
