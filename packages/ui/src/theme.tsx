@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { IconContext } from "@phosphor-icons/react";
 
-const ICON_CONFIG = { weight: "regular" as const };
+const ICON_CONFIG = { size: "1em", weight: "regular" as const };
 
 export type Theme = "dark" | "light" | "system";
 

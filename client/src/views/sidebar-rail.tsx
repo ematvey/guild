@@ -129,7 +129,7 @@ export function WorkNavigation({
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
-              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-sm font-semibold leading-none text-amber-950"
+              className="ml-auto tabular-nums text-sm font-medium text-amber-600 dark:text-amber-400"
             >
               {badge}
             </span>
