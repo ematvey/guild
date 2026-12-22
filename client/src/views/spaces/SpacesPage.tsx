@@ -789,18 +789,26 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
         <PageHeader
           variant="work"
           title="Spaces"
-          description="Write pages, organize documents, and search shared knowledge with citations."
           actions={
             canCreate ? (
-              <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-                <Plus className="size-4" />
-                New space
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="New space"
+                title="New space"
+                onClick={() => setCreateOpen(true)}
+              >
+                <Plus />
               </Button>
             ) : undefined
           }
         />
 
-        <div className="work-page-content space-y-6 pb-14 pt-2">
+        <div className="work-page-content space-y-6 pb-14">
+          <p className="text-sm text-muted-foreground">
+            Write pages, organize documents, and search shared knowledge with citations.
+          </p>
           {/* Prominent Global Hybrid Search Bar (Cmd/Ctrl+K) */}
           <div className="space-y-3">
             <form

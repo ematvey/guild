@@ -70,8 +70,8 @@ export function QuestionCard({
           {question.questions.map(({ question: prompt, choices, multiple }, index) => {
             const safeChoices = Array.isArray(choices) ? choices : [];
             return (
-              <fieldset className="min-w-0 space-y-1.5" key={index} disabled={sending || stopping}>
-                <legend className="text-base font-medium">{prompt}</legend>
+              <fieldset className="min-w-0" key={index} disabled={sending || stopping}>
+                <legend className="mb-3 block text-base font-medium">{prompt}</legend>
                 {safeChoices.length === 0 ? (
                   <textarea
                     aria-label={prompt}
@@ -80,7 +80,7 @@ export function QuestionCard({
                     onChange={(event) => setAnswer(index, [event.currentTarget.value])}
                   />
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     {safeChoices.map((choice, i) => (
                       <label
                         key={i}
