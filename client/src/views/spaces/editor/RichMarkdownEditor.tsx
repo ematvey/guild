@@ -303,6 +303,7 @@ export function RichMarkdownEditor({
   onHeadingsChangeRef.current = onHeadingsChange;
 
   const lastDocIdRef = useRef(docId);
+  const lastSeedMarkdownRef = useRef(initialMarkdown);
   const lastEmittedMarkdownRef = useRef(initialMarkdown);
   const lastHeadingsRef = useRef<TocHeading[]>([]);
   const prevRawSourceModeRef = useRef(rawSourceMode);
@@ -538,14 +539,19 @@ export function RichMarkdownEditor({
     }
   }, [editable, editor]);
 
-  // Sync external document switches or resets (e.g. version restore) without
-  // clobbering active typing on the current document.
+  // Sync external document switches or genuine incoming seed resets (e.g. version restore)
+  // without clobbering active typing or raw-source mode switches on the current document.
   useEffect(() => {
     const docSwitched = docId !== lastDocIdRef.current;
-    const externalReset = initialMarkdown !== lastEmittedMarkdownRef.current;
-    if (!docSwitched && !externalReset) return;
+    const seedChanged = initialMarkdown !== lastSeedMarkdownRef.current;
+    const externalReset = seedChanged && initialMarkdown !== lastEmittedMarkdownRef.current;
+    if (!docSwitched && !externalReset) {
+      lastSeedMarkdownRef.current = initialMarkdown;
+      return;
+    }
 
     lastDocIdRef.current = docId;
+    lastSeedMarkdownRef.current = initialMarkdown;
     lastEmittedMarkdownRef.current = initialMarkdown;
     setRawMarkdown(initialMarkdown);
     setSlashTrigger(null);
@@ -555,10 +561,10 @@ export function RichMarkdownEditor({
     if (editor && !editor.isDestroyed) {
       editor.commands.setContent(initialMarkdown, { contentType: "markdown", emitUpdate: false });
       reportHeadings(extractHeadingsFromDoc(editor.state.doc));
-    } else if (rawSourceMode) {
+    } else if (rawSourceModeRef.current) {
       reportHeadings(extractHeadingsFromMarkdown(initialMarkdown));
     }
-  }, [docId, editor, initialMarkdown, rawSourceMode, reportHeadings]);
+  }, [docId, editor, initialMarkdown, reportHeadings]);
 
   // Seamlessly preserve edits when toggling between Rich Editor and Raw Markdown source mode.
   useEffect(() => {

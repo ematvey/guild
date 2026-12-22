@@ -456,6 +456,7 @@ export function DocumentViewer({
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const editorSurfaceRef = useRef<HTMLDivElement | null>(null);
   const detailFetchSeqRef = useRef(0);
+  const docSessionSeqRef = useRef(0);
 
   const clearAutosaveTimer = useCallback(() => {
     if (autosaveTimerRef.current !== null) {
@@ -575,7 +576,9 @@ export function DocumentViewer({
 
   // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
   useEffect(() => {
+    docSessionSeqRef.current += 1;
     clearAutosaveTimer();
+    draftInFlightRef.current = false;
     hasUnpublishedDraftRef.current = false;
     saveStateRef.current = "idle";
     draftBaseVersionNumRef.current = null;
@@ -594,6 +597,7 @@ export function DocumentViewer({
     setSaveState("idle");
     void fetchDetail({ forceHydrate: true });
     return () => {
+      docSessionSeqRef.current += 1;
       detailFetchSeqRef.current += 1;
       flushPendingDraft();
       clearAutosaveTimer();
@@ -930,6 +934,7 @@ export function DocumentViewer({
         return;
       }
 
+      const sessionSeq = docSessionSeqRef.current;
       clearAutosaveTimer();
       pendingDraftRef.current = {
         spaceId,
@@ -951,11 +956,12 @@ export function DocumentViewer({
           content: kind === "markdown" ? nextContent : "",
           base_version_num: effectiveBaseVersionNum,
         });
+        if (sessionSeq !== docSessionSeqRef.current) return;
 
         lastSavedDraftTitleRef.current = nextTitle;
         lastSavedDraftContentRef.current = nextContent;
         hasUnpublishedDraftRef.current = true;
-        setDetail((prev) => (prev ? { ...prev, draft: savedDraft } : prev));
+        setDetail((prev) => (prev && prev.document.id === doc.id ? { ...prev, draft: savedDraft } : prev));
 
         if (contentDraftRef.current !== nextContent || titleDraftRef.current !== nextTitle) {
           if (!isStaleDraft) {
@@ -963,6 +969,7 @@ export function DocumentViewer({
             setSaveState("dirty");
           }
           autosaveTimerRef.current = setTimeout(() => {
+            if (sessionSeq !== docSessionSeqRef.current) return;
             void saveDraftNow();
           }, DRAFT_AUTOSAVE_DEBOUNCE_MS);
         } else if (!isStaleDraft) {
@@ -973,6 +980,7 @@ export function DocumentViewer({
           toast.success("Draft saved");
         }
       } catch (err: unknown) {
+        if (sessionSeq !== docSessionSeqRef.current) return;
         if (!isStaleDraft) {
           saveStateRef.current = "error";
           setSaveState("error");
@@ -983,7 +991,9 @@ export function DocumentViewer({
           });
         }
       } finally {
-        draftInFlightRef.current = false;
+        if (sessionSeq === docSessionSeqRef.current) {
+          draftInFlightRef.current = false;
+        }
       }
     },
     [doc, isEditMode, kind, detail?.draft, clearAutosaveTimer, spaceId],

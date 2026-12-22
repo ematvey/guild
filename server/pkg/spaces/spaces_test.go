@@ -2799,6 +2799,34 @@ func TestSpaces_StaleVersionIngestionRejected(t *testing.T) {
 		t.Fatalf("ReplaceDocumentChunks(stale sha256) err = %v, want ErrStaleVersion", err)
 	}
 
+	// 2c. Uploaded Markdown containing UTF-8 BOM + CRLF line endings must still pass the SHA256 generation check and become StatusReady.
+	bomCRLF := append([]byte{0xEF, 0xBB, 0xBF}, []byte("# Windows Note\r\n\r\nParagraph with CRLF line endings.\r\n")...)
+	bomDoc, err := svc.UploadDocument(ctx, aliceViewer, sp.ID, spaces.UploadDocumentInput{
+		Filename:    "bom-crlf.md",
+		ContentType: "text/markdown",
+		Data:        bomCRLF,
+	})
+	if err != nil {
+		t.Fatalf("UploadDocument(bom+crlf): %v", err)
+	}
+	if bomDoc.CurrentVersionID == nil {
+		t.Fatalf("expected CurrentVersionID for BOM+CRLF Markdown upload")
+	}
+	if _, err := svc.EmbedAndIndexVersion(ctx, spaces.IngestJob{
+		OrgID:      orgID,
+		SpaceID:    sp.ID,
+		DocumentID: bomDoc.ID,
+		VersionID:  *bomDoc.CurrentVersionID,
+		VersionNum: bomDoc.CurrentVersionNum,
+		UserID:     alice.ID,
+	}, "", 0); err != nil {
+		t.Fatalf("EmbedAndIndexVersion(bom+crlf): %v", err)
+	}
+	reloadedBOM, err := store.GetDocument(ctx, orgID, sp.ID, bomDoc.ID)
+	if err != nil || reloadedBOM.Status != spaces.StatusReady || reloadedBOM.ChunkCount < 1 {
+		t.Fatalf("expected BOM+CRLF Markdown upload to be ready with >=1 chunks, got doc=%+v err=%v", reloadedBOM, err)
+	}
+
 	// 3. Service.ConvertVersion / EmbedAndIndexVersion / IngestVersion for stale v1ID must be clean no-ops (nil error, not failed).
 	staleJob := spaces.IngestJob{
 		OrgID:      orgID,

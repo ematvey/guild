@@ -13,7 +13,7 @@ import { GenuiBlock, isGenuiLanguage } from "./genui/genui-block";
 import { ContentImage } from "./genui/image";
 import { AuthedSpaceImage } from "./spaces/editor/SpaceAssetImage";
 import { parseGuildAssetUrl } from "./spaces/editor/space-asset-url";
-import { usePreview } from "./thread/preview/PreviewContext";
+import { useOptionalPreview } from "./thread/preview/PreviewContext";
 
 const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SPACE_DOC_PATH_RE = new RegExp(`^/spaces/(${UUID_PATTERN})/doc/(${UUID_PATTERN})/?$`, "i");
@@ -87,7 +87,7 @@ export const chatUrlTransform: UrlTransform = (url, key) => {
 };
 
 function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
-  const openPreview = usePreview();
+  const openPreview = useOptionalPreview();
   const citation = parseSpaceDocCitation(href);
   if (citation !== null) {
     return (
@@ -96,7 +96,7 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
         href={href}
         data-space-citation="true"
         onClick={(e) => {
-          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+          if (openPreview && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
             e.preventDefault();
             openPreview({
               kind: "space_doc",

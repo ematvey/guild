@@ -1867,25 +1867,29 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 		s.logger.Info("skipping indexing for superseded document version", "doc_id", job.DocumentID, "version_id", job.VersionID)
 		return &IndexStepResult{}, nil
 	}
-	if markdownS3Key == "" {
-		ver, verr := s.store.GetVersion(ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID)
-		if verr != nil {
-			s.markFailed(ctx, job, verr)
-			return nil, verr
+	expectedSHA256 := doc.SHA256
+	if ver, verr := s.store.GetVersion(ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID); verr == nil && ver != nil {
+		if ver.SHA256 != "" {
+			expectedSHA256 = ver.SHA256
 		}
-		markdownS3Key = ver.MarkdownS3Key
 		if markdownS3Key == "" {
-			// Fall back to running conversion if markdown was never generated.
-			convRes, cerr := s.ConvertVersion(ctx, job)
-			if cerr != nil {
-				return nil, cerr
-			}
-			if convRes == nil || convRes.MarkdownS3Key == "" {
-				return &IndexStepResult{}, nil
-			}
-			markdownS3Key = convRes.MarkdownS3Key
-			pageCount = convRes.PageCount
+			markdownS3Key = ver.MarkdownS3Key
 		}
+	} else if markdownS3Key == "" {
+		s.markFailed(ctx, job, verr)
+		return nil, verr
+	}
+	if markdownS3Key == "" {
+		// Fall back to running conversion if markdown was never generated.
+		convRes, cerr := s.ConvertVersion(ctx, job)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if convRes == nil || convRes.MarkdownS3Key == "" {
+			return &IndexStepResult{}, nil
+		}
+		markdownS3Key = convRes.MarkdownS3Key
+		pageCount = convRes.PageCount
 	}
 
 	mdBytes, err := s.objects.Get(ctx, markdownS3Key)
@@ -1971,10 +1975,6 @@ func (s *Service) EmbedAndIndexVersion(ctx context.Context, job IngestJob, markd
 		}
 	}
 
-	expectedSHA256 := doc.SHA256
-	if doc.IsMarkdown {
-		expectedSHA256 = crypto.SHA256Hex(mdBytes)
-	}
 	if err := s.store.ReplaceDocumentChunks(
 		ctx, job.OrgID, job.SpaceID, job.DocumentID, job.VersionID, expectedSHA256,
 		chunks, pageCount, embeddingModel, embeddingDims,

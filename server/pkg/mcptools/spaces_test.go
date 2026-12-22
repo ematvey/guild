@@ -1490,7 +1490,7 @@ func TestSpaceReadDocument_ChunkZeroDistinctFromOmitted(t *testing.T) {
 	if doc.CurrentVersionID == nil {
 		t.Fatalf("expected current_version_id")
 	}
-	if err := spaceStore.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, []spaces.ChunkDraft{
+	if err := spaceStore.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, doc.SHA256, []spaces.ChunkDraft{
 		{ChunkIndex: 0, HeadingPath: "Zero", Content: "Alpha chunk zero."},
 		{ChunkIndex: 1, HeadingPath: "One", Content: "Beta chunk one."},
 		{ChunkIndex: 2, HeadingPath: "Two", Content: "Gamma chunk two."},
