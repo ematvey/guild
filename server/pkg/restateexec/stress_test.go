@@ -226,7 +226,7 @@ func TestStressEngineConcurrencyAndChaos(t *testing.T) {
 	ctx := t.Context()
 
 	// 1. Start real Postgres 17 container and apply all migrations.
-	pgContainer, err := testcontainers.Run(ctx, "public.ecr.aws/docker/library/postgres:17-alpine",
+	pgContainer, err := testcontainers.Run(ctx, "mirror.gcr.io/library/postgres:17-alpine",
 		testcontainers.WithEnv(map[string]string{"POSTGRES_DB": "guild", "POSTGRES_USER": "guild", "POSTGRES_PASSWORD": "fixture"}),
 		testcontainers.WithExposedPorts("5432/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2)))
