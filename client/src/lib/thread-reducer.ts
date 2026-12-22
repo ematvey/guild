@@ -1070,6 +1070,13 @@ export function createThreadReducer(): ThreadReducer {
         return result(viewOf(LOOSE), false, false);
       }
       current = chatId;
+      const existing = views.get(chatId);
+      if (existing) {
+        // Refresh insertion order so recently visited chats are not evicted first.
+        views.delete(chatId);
+        views.set(chatId, existing);
+        return result(existing, false, existing.synced);
+      }
       const v = viewOf(chatId);
       return result(v, false, v.synced);
     },

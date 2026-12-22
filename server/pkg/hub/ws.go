@@ -26,6 +26,11 @@ const (
 	wsRevalidateInterval = 30 * time.Second
 )
 
+// ErrValidationTransient wraps transient session-validation errors (such as a
+// momentary database timeout) so revalidateSession keeps a live socket open
+// instead of falsely closing it with session_revoked.
+var ErrValidationTransient = errors.New("transient session validation error")
+
 // SessionValidator revalidates a WebSocket's backing session by sha256 token hash.
 type SessionValidator interface {
 	ValidateSession(ctx context.Context, sessionHash string) (*auth.User, time.Time, error)
@@ -323,7 +328,7 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.writerLoop(ctx, conn, sink)
+		h.writerLoop(ctx, conn, member, sink)
 		cancel()
 		// Closing conn after writerLoop exits unblocks readerLoop immediately.
 		_ = conn.Close()
@@ -345,6 +350,12 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-ticker.C:
 				if _, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu); !ok {
+					h.logger.Info("websocket closing: session invalid on periodic revalidation",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+						"machine_id", sanitizeLogField(machineID),
+					)
 					member.Sink.Send(ServerFrame{Type: "auth_required", Reason: "session_revoked"})
 					return
 				}
@@ -352,11 +363,116 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	h.readerLoop(ctx, conn, member, identity.SessionHash, &expiresAt, &authMu, machineID)
+	// Decouple sync and read DB/gateway work from readerLoop so conn.ReadMessage()
+	// always runs promptly to process WebSocket Pong frames (avoiding wsPongWait
+	// timeouts) and newer sync requests supersede stale ones without head-of-line
+	// blocking behind catalog hydration.
+	var (
+		syncMu      sync.Mutex
+		pendingSync *SyncRequest
+		syncWake    = make(chan struct{}, 1)
+		bgWG        sync.WaitGroup
+	)
+	enqueueSync := func(req SyncRequest) {
+		syncMu.Lock()
+		cp := req
+		pendingSync = &cp
+		syncMu.Unlock()
+		select {
+		case syncWake <- struct{}{}:
+		default:
+		}
+	}
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-syncWake:
+				syncMu.Lock()
+				reqPtr := pendingSync
+				pendingSync = nil
+				syncMu.Unlock()
+				if reqPtr == nil {
+					continue
+				}
+				req := *reqPtr
+				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu)
+				if !ok {
+					h.logger.Info("websocket closing: session invalid on sync",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+					)
+					member.Sink.Send(ServerFrame{Type: "auth_required", Reason: "session_revoked"})
+					return
+				}
+				if h.feed != nil {
+					// Hydrate workspace catalogs asynchronously on the first sync so
+					// slow external gateway/MCP providers never delay thread_state.
+					if !member.workspaceSynced.Swap(true) {
+						bgWG.Add(1)
+						snapshotUser := liveUser
+						go func() {
+							defer bgWG.Done()
+							h.feed.PushWorkspaceSnapshot(ctx, member, snapshotUser)
+						}()
+					}
+					if err := h.feed.SyncMember(ctx, member, liveUser, req); err != nil {
+						h.logger.Debug("ws sync error", "conn_id", member.ConnID, "chat_id", req.ChatID, "err", err)
+					}
+				}
+			}
+		}
+	}()
+
+	readCh := make(chan string, 64)
+	enqueueRead := func(chatID string) {
+		select {
+		case readCh <- chatID:
+		default:
+			h.logger.Warn("websocket dropping read mark: read worker queue full",
+				"conn_id", member.ConnID,
+				"user_id", sanitizeLogField(member.UserID),
+				"chat_id", sanitizeLogField(chatID),
+			)
+		}
+	}
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case chatID := <-readCh:
+				liveUser, ok := h.revalidateSession(ctx, member, identity.SessionHash, &expiresAt, &authMu)
+				if !ok {
+					h.logger.Info("websocket closing: session invalid on read",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+					)
+					member.Sink.Send(ServerFrame{Type: "auth_required", Reason: "session_revoked"})
+					return
+				}
+				if h.store != nil {
+					_ = h.store.MarkRead(ctx, member.OrgID, chatID, liveUser)
+				}
+			}
+		}
+	}()
+
+	h.readerLoop(ctx, conn, member, machineID, enqueueSync, enqueueRead)
 	sink.SignalShutdown()
 	cancel()
 	<-done
 	<-revalDone
+	<-syncDone
+	<-readDone
+	bgWG.Wait()
 	_ = conn.Close()
 }
 
@@ -381,7 +497,20 @@ func (h *Handler) revalidateSession(
 	}
 	prevUser := member.CurrentUser()
 	liveUser, newExp, err := h.sessions.ValidateSession(ctx, sessionHash)
-	if err != nil || liveUser == nil {
+	if err != nil {
+		if errors.Is(err, ErrValidationTransient) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() == nil {
+				h.logger.Warn("websocket session revalidation transient error; keeping socket open",
+					"conn_id", member.ConnID,
+					"user_id", sanitizeLogField(member.UserID),
+					"err", err,
+				)
+			}
+			return prevUser, true
+		}
+		return nil, false
+	}
+	if liveUser == nil {
 		return nil, false
 	}
 	if !newExp.IsZero() {
@@ -395,13 +524,17 @@ func (h *Handler) revalidateSession(
 		h.feed.HandleRoleChange(ctx, member, prevUser, liveUser)
 	}
 	if member.Surface == "control" && liveUser.Role != "admin" {
+		h.logger.Info("websocket closing: control surface admin role revoked",
+			"conn_id", member.ConnID,
+			"user_id", sanitizeLogField(member.UserID),
+		)
 		member.Sink.SignalShutdown()
 		return liveUser, true
 	}
 	return liveUser, true
 }
 
-func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, sink *SocketSink) {
+func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, member *LiveMember, sink *SocketSink) {
 	var gate SocketGate
 	pingTicker := time.NewTicker(wsPingPeriod)
 	defer pingTicker.Stop()
@@ -409,6 +542,12 @@ func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, sink *So
 	flush := func() bool {
 		items, authReq, authReason, overloaded, shutdown, dead := sink.Drain()
 		if authReq {
+			h.logger.Info("websocket closing: sending auth_required",
+				"conn_id", member.ConnID,
+				"user_id", sanitizeLogField(member.UserID),
+				"surface", sanitizeLogField(member.Surface),
+				"reason", sanitizeLogField(authReason),
+			)
 			_ = writeFrameNow(conn, ServerFrame{Type: "auth_required", Reason: authReason})
 			return false
 		}
@@ -416,11 +555,23 @@ func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, sink *So
 			frames := gate.Push(item)
 			for _, frame := range frames {
 				if err := writeFrameNow(conn, frame); err != nil {
+					h.logger.Warn("websocket closing: frame write failed",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+						"frame_type", frame.Type,
+						"err", err,
+					)
 					return false
 				}
 			}
 		}
 		if overloaded {
+			h.logger.Warn("websocket closing: socket overloaded",
+				"conn_id", member.ConnID,
+				"user_id", sanitizeLogField(member.UserID),
+				"surface", sanitizeLogField(member.Surface),
+			)
 			_ = writeFrameNow(conn, ServerFrame{Type: "error", Message: "socket overloaded"})
 			return false
 		}
@@ -439,6 +590,12 @@ func (h *Handler) writerLoop(ctx context.Context, conn *websocket.Conn, sink *So
 		case <-pingTicker.C:
 			_ = conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				h.logger.Warn("websocket closing: ping write failed",
+					"conn_id", member.ConnID,
+					"user_id", sanitizeLogField(member.UserID),
+					"surface", sanitizeLogField(member.Surface),
+					"err", err,
+				)
 				return
 			}
 		case <-ctx.Done():
@@ -452,10 +609,9 @@ func (h *Handler) readerLoop(
 	ctx context.Context,
 	conn *websocket.Conn,
 	member *LiveMember,
-	sessionHash string,
-	expiresAt *time.Time,
-	authMu *sync.Mutex,
 	machineID string,
+	enqueueSync func(SyncRequest),
+	enqueueRead func(string),
 ) {
 	if machineID != "" {
 		conn.SetReadLimit(wsMaxMachineMessage)
@@ -471,6 +627,35 @@ func (h *Handler) readerLoop(
 	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
+			if ctx.Err() == nil {
+				var netErr net.Error
+				switch {
+				case websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived):
+					h.logger.Debug("websocket closed by peer",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+						"machine_id", sanitizeLogField(machineID),
+						"err", err,
+					)
+				case errors.As(err, &netErr) && netErr.Timeout():
+					h.logger.Warn("websocket closing: read/pong timeout",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+						"machine_id", sanitizeLogField(machineID),
+						"err", err,
+					)
+				default:
+					h.logger.Info("websocket closing: read error",
+						"conn_id", member.ConnID,
+						"user_id", sanitizeLogField(member.UserID),
+						"surface", sanitizeLogField(member.Surface),
+						"machine_id", sanitizeLogField(machineID),
+						"err", err,
+					)
+				}
+			}
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -485,11 +670,6 @@ func (h *Handler) readerLoop(
 		case "ping":
 			member.Sink.Send(ServerFrame{Type: "pong"})
 		case "sync":
-			liveUser, ok := h.revalidateSession(ctx, member, sessionHash, expiresAt, authMu)
-			if !ok {
-				member.Sink.Send(ServerFrame{Type: "auth_required", Reason: "session_revoked"})
-				return
-			}
 			var req SyncRequest
 			if frame.ChatID != nil {
 				req.ChatID = *frame.ChatID
@@ -503,19 +683,10 @@ func (h *Handler) readerLoop(
 			if q, err := ParseActivityListQuery(frame.ActivityList); err == nil {
 				req.ActivityList = q
 			}
-			if h.feed != nil {
-				if err := h.feed.SyncMember(ctx, member, liveUser, req); err != nil {
-					h.logger.Debug("ws sync error", "chat_id", req.ChatID, "err", err)
-				}
-			}
+			enqueueSync(req)
 		case "read":
-			liveUser, ok := h.revalidateSession(ctx, member, sessionHash, expiresAt, authMu)
-			if !ok {
-				member.Sink.Send(ServerFrame{Type: "auth_required", Reason: "session_revoked"})
-				return
-			}
-			if frame.ChatID != nil && h.store != nil {
-				_ = h.store.MarkRead(ctx, member.OrgID, *frame.ChatID, liveUser)
+			if frame.ChatID != nil {
+				enqueueRead(*frame.ChatID)
 			}
 		case "machine_response":
 			if machineID != "" && frame.OK != nil {

@@ -319,6 +319,10 @@ export function startSocket(
     getOpenRunId?: () => string | null;
     getOpenActivityChatId?: () => string | null;
     getOpenActivityList?: () => ActivityListQuery | null;
+    /** Reports whether the caller currently holds a synced view for chatId.
+     *  When false (for example after LRU view eviction), incoming thread_state
+     *  frames are never discarded as duplicates by the socket's watermark map. */
+    isChatSynced?: (chatId: string) => boolean;
     socketFactory?: SocketFactory;
   },
 ): { stop: () => void; resync: () => void; markRead: (chatId: string) => boolean } {
@@ -499,7 +503,11 @@ export function startSocket(
             return;
           }
           if (message.type === "thread_state") {
-            if (message.seq <= (viewWatermarks.get(message.chat_id) ?? -1)) return;
+            const knownWatermark =
+              opts.isChatSynced && !opts.isChatSynced(message.chat_id)
+                ? -1
+                : (viewWatermarks.get(message.chat_id) ?? -1);
+            if (message.seq <= knownWatermark) return;
             viewWatermarks.set(message.chat_id, message.seq);
           }
           routeMessage(message, opts);

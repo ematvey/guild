@@ -294,7 +294,7 @@ func (a *hubSessionValidatorAdapter) ValidateSession(ctx context.Context, sessio
 		return nil, time.Time{}, errors.New("invalid or expired session")
 	}
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, fmt.Errorf("%w: %v", hub.ErrValidationTransient, err)
 	}
 	u.SessionGeneration = &sessGen
 	if a.recheck != nil {

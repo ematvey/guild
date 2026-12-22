@@ -63,9 +63,9 @@ function threadState(seq: number, events: ThreadEventRow[], generating: boolean)
 }
 
 /** The slice of the thread view this test drives: data, store, socket. */
-function useHarness() {
+function useHarness(onCancelPending?: (failedChatId: string, fallbackChatId: string | null) => void) {
   const data = useChatData();
-  const thread = useThreadStore(CHAT);
+  const thread = useThreadStore(CHAT, onCancelPending);
   const outgoingRef = useRef(new Map<string, OutgoingCommand>());
   const observedUserIdsRef = useRef(new Set<string>());
   const recoverMissingChatRef = useRef<() => void>(() => {});
@@ -301,7 +301,8 @@ describe("member socket → thread store (integration)", () => {
   });
 
   it("an open whose state never arrives asks for one more sync, then gives up", async () => {
-    const { result, unmount } = renderHook(() => useHarness());
+    const onCancelPending = vi.fn();
+    const { result, unmount } = renderHook(() => useHarness(onCancelPending));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -315,12 +316,15 @@ describe("member socket → thread store (integration)", () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(syncs()).toBe(2);
+    expect(onCancelPending).not.toHaveBeenCalled();
 
-    // The second window expires too: one retry per open, never a loop.
+    // The second window expires too: one retry per open, never a loop, and
+    // notifies the route owner so the URL/selection reverts to the displayed chat.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
     expect(syncs()).toBe(2);
+    expect(onCancelPending).toHaveBeenCalledWith(CHAT, null);
 
     // Both windows spent: the open is dropped, so a late state no longer
     // swaps the view in and the old screen stays.
