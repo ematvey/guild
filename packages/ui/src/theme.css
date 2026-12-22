@@ -236,12 +236,13 @@ b {
   }
 }
 
-/* Floating scrollbars and no overscroll bounce: native bars are hidden and
-   take no space, and overscroll bounce/chaining is disabled across every
-   scrolling container. */
+/* Floating scrollbars: native bars are hidden and take no space; the scroll
+   tracker renders a .floating-scrollbar-thumb while a container scrolls.
+   Keep overscroll-behavior scoped to html, body, and explicit scroll
+   containers — setting it on `*` blocks wheel scroll chaining through
+   overflow:hidden elements such as FadeText. */
 * {
   scrollbar-width: none;
-  overscroll-behavior: none;
 }
 
 ::-webkit-scrollbar {
