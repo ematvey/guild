@@ -179,6 +179,28 @@ export function linuxBreadcrumbs(distro: string, cwd: string): { label: string; 
   return out;
 }
 
+/** Breadcrumbs for a Linux path: when the path is inside the source's
+ * home, the trail starts at `~`; otherwise it starts at `/`. */
+export function linuxPathBreadcrumbs(cwd: string, home: string | null): { label: string; path: string }[] {
+  const h = home ? linuxCanonical(home) : null;
+  if (h && (cwd === h || cwd.startsWith(h))) {
+    const out = [{ label: "~", path: h }];
+    let acc = h;
+    for (const seg of cwd.slice(h.length).split("/").filter(Boolean)) {
+      acc = linuxJoin(acc, seg);
+      out.push({ label: seg, path: acc });
+    }
+    return out;
+  }
+  const out = [{ label: "/", path: "/" }];
+  let acc = "/";
+  for (const seg of cwd.replace(/^\/+/, "").replace(/\/+$/, "").split("/").filter(Boolean)) {
+    acc = linuxJoin(acc, seg);
+    out.push({ label: seg, path: acc });
+  }
+  return out;
+}
+
 /** The project folder (UNC) for a confirmed inner Linux path — the boundary
  * where the specifier's Linux view meets the server's stored form. */
 export function wslFolder(distro: string, inner: string): string {
