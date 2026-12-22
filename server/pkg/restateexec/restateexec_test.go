@@ -2084,7 +2084,7 @@ func TestBuildTurnSystemPromptDefaultPersonaAndTrailingStyle(t *testing.T) {
 	require.True(t, strings.HasPrefix(defaultPrompt, agentloop.DefaultSystemPrompt))
 	require.True(t, strings.HasSuffix(defaultPrompt, agentloop.DefaultCommunicationGuidance))
 	require.Contains(t, defaultPrompt, "A private workspace at `/data/workspace` is available")
-	require.Greater(t, strings.Index(defaultPrompt, "## Response style"), strings.Index(defaultPrompt, "## Spaces & Project Workspace"))
+	require.Greater(t, strings.Index(defaultPrompt, "## Platform hygiene"), strings.Index(defaultPrompt, "## Spaces & Project Workspace"))
 
 	// Custom Profile system_prompt is preserved without injecting DefaultSystemPrompt.
 	customPrompt := buildTurnSystemPrompt(

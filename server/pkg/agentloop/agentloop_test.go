@@ -888,16 +888,19 @@ func TestAssembleSystemPromptIncludesCommunicationGuidance(t *testing.T) {
 	if !strings.HasPrefix(got, DefaultSystemPrompt) {
 		t.Fatalf("DefaultSystemPrompt missing at start of assembled prompt: %s", got)
 	}
-	if !strings.Contains(got, "Keep replies brief by default") {
-		t.Fatalf("CommunicationGuidance missing conciseness rule: %s", got)
+	if !strings.Contains(got, "Lead with the direct answer or outcome") {
+		t.Fatalf("DefaultSystemPrompt missing conciseness/clarity rule: %s", got)
 	}
-	if !strings.Contains(got, "Keep internal implementation details out of user-facing replies") {
-		t.Fatalf("CommunicationGuidance missing non-disclosure rule: %s", got)
+	if !strings.Contains(got, "If a technical discussion is required") {
+		t.Fatalf("DefaultSystemPrompt missing conditional technical depth rule: %s", got)
+	}
+	if !strings.Contains(got, "Keep internal platform mechanics out of user-facing replies") {
+		t.Fatalf("CommunicationGuidance missing platform hygiene rule: %s", got)
 	}
 	if !strings.HasSuffix(got, DefaultCommunicationGuidance) {
 		t.Fatalf("expected CommunicationGuidance at the end of assembled prompt: %s", got)
 	}
-	if strings.Index(got, "## Response style") < strings.Index(got, "## Deferred Tools") {
+	if strings.Index(got, "## Platform hygiene") < strings.Index(got, "## Deferred Tools") {
 		t.Fatalf("expected CommunicationGuidance after DeferredTools: %s", got)
 	}
 }
