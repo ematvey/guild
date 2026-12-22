@@ -1129,11 +1129,14 @@ export function DocumentViewer({
       showToast?: boolean;
     }) => {
       if (!doc || !canEnterEditMode) return false;
+      const sessionSeq = docSessionSeqRef.current;
       clearAutosaveTimer();
       pendingDraftRef.current.dirty = false;
 
       const nextContent = contentDraftRef.current;
       const nextTitle = titleDraftRef.current.trim() || doc.title;
+      const expectedBaseVersionNum = draftBaseVersionNumRef.current ?? doc.current_version_num;
+      const expectedBaseUpdatedAt = lastKnownUpdatedAtRef.current ?? doc.updated_at;
       const coalesce = opts?.coalesce ?? true;
       const forceOverwrite = Boolean(opts?.forceOverwrite);
 
@@ -1149,8 +1152,11 @@ export function DocumentViewer({
         }
         if (detail?.draft || hasUnpublishedDraftRef.current || hadInFlight) {
           await discardSpaceDocumentDraft(spaceId, doc.id).catch(() => {});
-          setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+          if (sessionSeq === docSessionSeqRef.current) {
+            setDetail((prev) => (prev && prev.document.id === doc.id ? { ...prev, draft: null } : prev));
+          }
         }
+        if (sessionSeq !== docSessionSeqRef.current) return true;
         draftBaseVersionNumRef.current = doc.current_version_num;
         lastKnownUpdatedAtRef.current = doc.updated_at;
         hasUnpublishedDraftRef.current = false;
@@ -1183,9 +1189,8 @@ export function DocumentViewer({
             title: titleChanged ? nextTitle : undefined,
             note: opts?.note,
             coalesce,
-            expected_updated_at: forceOverwrite ? undefined : lastKnownUpdatedAtRef.current,
-            expected_version_num:
-              forceOverwrite || !draftBaseVersionNumRef.current ? undefined : draftBaseVersionNumRef.current,
+            expected_updated_at: forceOverwrite ? undefined : expectedBaseUpdatedAt,
+            expected_version_num: forceOverwrite || !expectedBaseVersionNum ? undefined : expectedBaseVersionNum,
           });
         } else if (titleChanged) {
           if (staleBaseline) {
@@ -1194,6 +1199,10 @@ export function DocumentViewer({
           updatedDoc = await updateSpaceDocument(spaceId, doc.id, { title: nextTitle });
         }
 
+        if (sessionSeq !== docSessionSeqRef.current) {
+          onUpdated?.();
+          return true;
+        }
         draftOpSeqRef.current += 1;
         staleOmittedMarkdownRef.current = null;
         publishedContentRef.current = kind === "markdown" ? nextContent : publishedContentRef.current;
@@ -1230,6 +1239,23 @@ export function DocumentViewer({
         }
         return true;
       } catch (err: unknown) {
+        if (sessionSeq !== docSessionSeqRef.current) {
+          // User navigated away before publication settled; preserve the captured snapshot as a draft
+          // without mutating refs belonging to the newly opened document.
+          void saveSpaceDocumentDraft(
+            spaceId,
+            doc.id,
+            {
+              title: nextTitle,
+              content: kind === "markdown" ? nextContent : "",
+              base_version_num: expectedBaseVersionNum,
+              ...(expectedBaseUpdatedAt ? { base_updated_at: expectedBaseUpdatedAt } : {}),
+            },
+            { keepalive: true },
+          ).catch(() => {});
+          if (!coalesce) throw err;
+          return false;
+        }
         if (
           titleDraftRef.current !== lastSavedDraftTitleRef.current ||
           (kind === "markdown" && contentDraftRef.current !== lastSavedDraftContentRef.current)
