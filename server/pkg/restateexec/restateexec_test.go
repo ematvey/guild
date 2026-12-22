@@ -2066,6 +2066,44 @@ func TestApplyHistoryGuidanceRespectsPolicy(t *testing.T) {
 	require.Empty(t, noneMode.HistoryGuidance)
 }
 
+func TestBuildTurnSystemPromptDefaultPersonaAndTrailingStyle(t *testing.T) {
+	// Empty Profile system_prompt falls back to DefaultSystemPrompt and places
+	// DefaultCommunicationGuidance at the end after technical capability sections.
+	defaultPrompt := buildTurnSystemPrompt(
+		TurnInput{},
+		TurnSettings{
+			Sections: agentloop.PromptSections{
+				SpacesCatalog:  "## Spaces & Project Workspace\n- **Handbook**",
+				OpenUIGuidance: "Default to concise Markdown.",
+			},
+		},
+		agentloop.ToolCatalog{},
+		true,
+		time.Time{},
+	)
+	require.True(t, strings.HasPrefix(defaultPrompt, agentloop.DefaultSystemPrompt))
+	require.True(t, strings.HasSuffix(defaultPrompt, agentloop.DefaultCommunicationGuidance))
+	require.Contains(t, defaultPrompt, "A private workspace at `/data/workspace` is available")
+	require.Greater(t, strings.Index(defaultPrompt, "## Response style"), strings.Index(defaultPrompt, "## Spaces & Project Workspace"))
+
+	// Custom Profile system_prompt is preserved without injecting DefaultSystemPrompt.
+	customPrompt := buildTurnSystemPrompt(
+		TurnInput{},
+		TurnSettings{
+			SystemPrompt: "You are a finance analyst.",
+			Sections: agentloop.PromptSections{
+				SpacesCatalog: "## Spaces & Project Workspace",
+			},
+		},
+		agentloop.ToolCatalog{},
+		false,
+		time.Time{},
+	)
+	require.True(t, strings.HasPrefix(customPrompt, "You are a finance analyst."))
+	require.NotContains(t, customPrompt, agentloop.DefaultSystemPrompt)
+	require.True(t, strings.HasSuffix(customPrompt, agentloop.DefaultCommunicationGuidance))
+}
+
 type spyPushNotifier struct {
 	mu    sync.Mutex
 	calls []PostTurnInput

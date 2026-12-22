@@ -879,15 +879,26 @@ func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testin
 }
 
 func TestAssembleSystemPromptIncludesCommunicationGuidance(t *testing.T) {
-	got := AssembleSystemPrompt("base", PromptSections{
+	got := AssembleSystemPrompt(DefaultSystemPrompt, PromptSections{
 		CommunicationGuidance: DefaultCommunicationGuidance,
 		SpacesCatalog:         "## Spaces",
+		OpenUIGuidance:        "## OpenUI",
+		DeferredTools:         "## Deferred Tools",
 	})
-	if !strings.Contains(got, "Never disclose internal or technical implementation details") {
-		t.Fatalf("CommunicationGuidance missing from assembled prompt: %s", got)
+	if !strings.HasPrefix(got, DefaultSystemPrompt) {
+		t.Fatalf("DefaultSystemPrompt missing at start of assembled prompt: %s", got)
 	}
-	if strings.Index(got, "## Response style") > strings.Index(got, "## Spaces") {
-		t.Fatalf("expected CommunicationGuidance before SpacesCatalog: %s", got)
+	if !strings.Contains(got, "Keep replies brief by default") {
+		t.Fatalf("CommunicationGuidance missing conciseness rule: %s", got)
+	}
+	if !strings.Contains(got, "Keep internal implementation details out of user-facing replies") {
+		t.Fatalf("CommunicationGuidance missing non-disclosure rule: %s", got)
+	}
+	if !strings.HasSuffix(got, DefaultCommunicationGuidance) {
+		t.Fatalf("expected CommunicationGuidance at the end of assembled prompt: %s", got)
+	}
+	if strings.Index(got, "## Response style") < strings.Index(got, "## Deferred Tools") {
+		t.Fatalf("expected CommunicationGuidance after DeferredTools: %s", got)
 	}
 }
 

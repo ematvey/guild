@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"guild.dev/server/pkg/access"
+	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/analytics"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/auth"
@@ -1254,6 +1255,7 @@ func (a *App) seedRuntimeDefaults(ctx context.Context) {
 			Description:      "Default workspace execution profile",
 			HarnessID:        defaultHarnessID,
 			ModelRoute:       strings.TrimSpace(sub.DefaultModelRoute),
+			SystemPrompt:     agentloop.DefaultSystemPrompt,
 			EgressProfile:    runtime.EgressProfileConfig{Name: "guild-gateway-only"},
 			SubagentPolicy:   runtime.SubagentPolicy{Enabled: true}.Normalized(),
 			AvailableInWork:  true,
