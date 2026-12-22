@@ -62,11 +62,15 @@ const NONE_ROUTE = "__none__";
 const BYTES_PER_MB = 1024 * 1024;
 const BYTES_PER_GB = 1024 * 1024 * 1024;
 
-function isEmbeddingRoute(route: LLMModelRouteRow): boolean {
+const EMBEDDING_MODEL_RE =
+  /(?:embed|bge-m3|bge-(?:large|base|small)|e5-(?:large|base|small|mistral)|gte-(?:large|base|small|qwen))/i;
+
+export function isEmbeddingRoute(route: LLMModelRouteRow): boolean {
   const modalities = (route.modalities ?? []).map((m) => m.toLowerCase());
   if (modalities.includes("embedding") || modalities.includes("embeddings")) return true;
-  const hay = `${route.alias} ${route.model} ${route.upstream_model}`.toLowerCase();
-  return hay.includes("embed");
+  if (isRerankRoute(route)) return false;
+  const hay = `${route.alias} ${route.model} ${route.upstream_model}`;
+  return EMBEDDING_MODEL_RE.test(hay);
 }
 
 function isVisionRoute(route: LLMModelRouteRow): boolean {
@@ -88,6 +92,28 @@ function normalizeOCRMode(mode: string | undefined): OCRMode {
 
 function routeValue(route: LLMModelRouteRow): string {
   return route.alias || route.model;
+}
+
+export function routeLabel(route: LLMModelRouteRow): string {
+  const alias = route.alias?.trim() ?? "";
+  const model = route.model?.trim() ?? "";
+  if (alias && model && alias.toLowerCase() !== model.toLowerCase()) {
+    return `${alias} (${model})`;
+  }
+  return alias || model;
+}
+
+export function filterEmbeddingRoutes(
+  routes: LLMModelRouteRow[],
+  providerProtocolByName: ReadonlyMap<string, string>,
+): LLMModelRouteRow[] {
+  return routes
+    .filter((r) => {
+      if (!r.enabled || !isEmbeddingRoute(r)) return false;
+      const protocol = providerProtocolByName.get(r.provider);
+      return protocol !== "anthropic";
+    })
+    .sort((a, b) => routeValue(a).localeCompare(routeValue(b)));
 }
 
 export function OrgSpacesSection({
@@ -206,21 +232,10 @@ export function OrgSpacesSection({
     return map;
   }, [llmProviders]);
 
-  const sortedEmbeddingRoutes = useMemo(() => {
-    const enabled = llmRoutes.filter((r) => {
-      if (!r.enabled) return false;
-      if (isEmbeddingRoute(r)) return true;
-      const protocol = providerProtocolByName.get(r.provider);
-      // Include OpenAI-compatible routes (or unknown protocol if providers haven't loaded yet).
-      return protocol === undefined || protocol === "openai";
-    });
-    return [...enabled].sort((a, b) => {
-      const ae = isEmbeddingRoute(a) ? 0 : 1;
-      const be = isEmbeddingRoute(b) ? 0 : 1;
-      if (ae !== be) return ae - be;
-      return routeValue(a).localeCompare(routeValue(b));
-    });
-  }, [llmRoutes, providerProtocolByName]);
+  const sortedEmbeddingRoutes = useMemo(
+    () => filterEmbeddingRoutes(llmRoutes, providerProtocolByName),
+    [llmRoutes, providerProtocolByName],
+  );
 
   const sortedVisionRoutes = useMemo(() => {
     const enabled = llmRoutes.filter((r) => r.enabled && !isEmbeddingRoute(r) && !isRerankRoute(r));
@@ -410,7 +425,11 @@ export function OrgSpacesSection({
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                 <Field
                   label="Embedding Model Route"
-                  hint="Used for hybrid semantic + keyword retrieval. Leave as None for keyword FTS only."
+                  hint={
+                    sortedEmbeddingRoutes.length === 0
+                      ? "No embedding routes enabled yet. Add an embedding model in LLM Gateway to enable semantic retrieval."
+                      : "Used for hybrid semantic + keyword retrieval. Only embedding-capable routes are listed; leave as None for keyword FTS only."
+                  }
                 >
                   <Select
                     value={embeddingRoute || NONE_ROUTE}
@@ -429,21 +448,20 @@ export function OrgSpacesSection({
                       </SelectItem>
                       {!embeddingRouteKnown && embeddingRoute && (
                         <SelectItem value={embeddingRoute} className="text-sm">
-                          {embeddingRoute} (configured)
+                          {llmRoutes.length > 0
+                            ? `${embeddingRoute} (not an embedding route)`
+                            : `${embeddingRoute} (configured)`}
                         </SelectItem>
                       )}
                       {sortedEmbeddingRoutes.map((route) => {
                         const val = routeValue(route);
-                        const tagged = isEmbeddingRoute(route);
                         return (
                           <SelectItem key={val} value={val} className="text-sm">
                             <span className="flex items-center gap-2">
-                              <span>{val}</span>
-                              {tagged && (
-                                <Badge variant="secondary" className="text-sm">
-                                  embedding
-                                </Badge>
-                              )}
+                              <span>{routeLabel(route)}</span>
+                              <Badge variant="secondary" className="text-sm">
+                                embedding
+                              </Badge>
                             </span>
                           </SelectItem>
                         );
@@ -500,7 +518,7 @@ export function OrgSpacesSection({
                         return (
                           <SelectItem key={val} value={val} className="text-sm">
                             <span className="flex items-center gap-2">
-                              <span>{val}</span>
+                              <span>{routeLabel(route)}</span>
                               {vision && (
                                 <Badge variant="secondary" className="text-sm">
                                   vision
@@ -544,7 +562,7 @@ export function OrgSpacesSection({
                         return (
                           <SelectItem key={val} value={val} className="text-sm">
                             <span className="flex items-center gap-2">
-                              <span>{val}</span>
+                              <span>{routeLabel(route)}</span>
                               {tagged && (
                                 <Badge variant="secondary" className="text-sm">
                                   rerank
@@ -586,7 +604,7 @@ export function OrgSpacesSection({
                         const val = routeValue(route);
                         return (
                           <SelectItem key={val} value={val} className="text-sm">
-                            {val}
+                            {routeLabel(route)}
                           </SelectItem>
                         );
                       })}
