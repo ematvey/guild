@@ -66,6 +66,7 @@ import {
   PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { Input } from "@guild/ui/components/input";
+import { NavigationProgress, Skeleton } from "@guild/ui/components/skeleton";
 import {
   deleteSpaceDocument,
   discardSpaceDocumentDraft,
@@ -109,11 +110,24 @@ import type { SpaceWorkspaceNavigateTarget } from "./SpacesPage";
 import { spacesRoutePath, type SpaceDocPanel } from "./spaces-route";
 import {
   type DocumentSaveState,
+  getCachedDocumentDetail,
+  getCachedDocumentMarkdown,
+  getCachedOriginalBytes,
+  getCachedOriginalText,
+  getInFlightDraftFlush,
+  getSpacesCacheEpoch,
+  invalidateCachedDocumentDetail,
+  isCachedDocumentDetailFresh,
   mergeSpaceEventDocumentDetail,
   resolveHydratedDraftBaseline,
+  setCachedDocumentDetail,
+  setCachedDocumentMarkdown,
+  setCachedOriginalBytes,
+  setCachedOriginalText,
   shouldAdvanceCleanBaselineOnSpaceEvent,
   shouldPreserveLocalDraftBuffer,
   subscribeSpaceEvents,
+  trackInFlightDraftFlush,
 } from "./spaces-store";
 
 const RichMarkdownEditor = lazy(() => import("./editor/RichMarkdownEditor"));
@@ -339,6 +353,71 @@ function NamedCheckpointDialog({
   );
 }
 
+function DocumentSkeleton({
+  isProject,
+  rootTitle,
+  sidebarCollapsed,
+  onToggleSidebar,
+  onBack,
+}: {
+  isProject: boolean;
+  rootTitle: string;
+  sidebarCollapsed: boolean;
+  onToggleSidebar?: () => void;
+  onBack?: () => void;
+}) {
+  return (
+    <div aria-busy="true" className="relative flex min-h-0 flex-1 flex-col bg-background">
+      <NavigationProgress label="Loading document" />
+      <div
+        {...(!isProject ? titleBarDragDeep : {})}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-background px-3 sm:px-4 ${
+          isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex h-8 min-w-0 items-center gap-1 rounded-md px-1.5 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
+            >
+              <ArrowLeft className="size-4 shrink-0" />
+              <FadeText>{rootTitle}</FadeText>
+            </button>
+          )}
+          {onToggleSidebar && sidebarCollapsed && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={onToggleSidebar}
+              title={isProject ? "Show workspace tree" : "Show space tree"}
+              aria-label={isProject ? "Show workspace tree" : "Show space tree"}
+              className="hidden size-7 shrink-0 text-muted-foreground hover:text-foreground md:inline-flex"
+            >
+              <ChevronsRight className="size-4" />
+            </Button>
+          )}
+          <Skeleton className="hidden h-3.5 w-32 md:block" />
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="mx-auto w-full max-w-3xl space-y-6 px-4 py-8 sm:px-10 sm:py-12">
+          <Skeleton className="h-7 w-2/5" />
+          <div className="space-y-2.5">
+            <Skeleton className="h-3 w-4/5 max-w-full" />
+            <Skeleton className="h-3 w-3/5 max-w-full" />
+            <Skeleton className="h-3 w-4/5 max-w-full" />
+            <Skeleton className="h-3 w-3/5 max-w-full" />
+            <Skeleton className="h-3 w-2/5 max-w-full" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function DocumentViewer({
   spaceId,
   spaceName,
@@ -369,9 +448,19 @@ export function DocumentViewer({
   const isProject = surface === "project";
   const showShare = !isProject && !spaceDeleted && Boolean(onOpenShare);
 
-  const [detail, setDetail] = useState<DocumentDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState<DocumentDetail | null>(() =>
+    getInFlightDraftFlush(spaceId, docId) ? null : getCachedDocumentDetail(spaceId, docId, showDeleted),
+  );
+  const detailRef = useRef<DocumentDetail | null>(detail);
+  detailRef.current = detail;
+  const [loading, setLoading] = useState(() => detail === null);
+  const [navigating, setNavigating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const displayedFolderPathRef = useRef(folderPath);
+  if (!detail || detail.document.id === docId) {
+    displayedFolderPathRef.current = folderPath;
+  }
+  const displayedFolderPath = displayedFolderPathRef.current;
 
   // URL-driven slide-over panels (`?panel=history|chunks|parsed`)
   const historyOpen = panel === "history";
@@ -509,6 +598,9 @@ export function DocumentViewer({
       clearAutosaveTimer();
       const snapshot = { ...pending };
       pendingDraftRef.current = { ...pending, dirty: false };
+      // Immediately drop any pre-flush cached snapshot so a rapid revisit cannot
+      // hydrate stale content before the server persists this flushed draft.
+      invalidateCachedDocumentDetail(snapshot.spaceId, snapshot.documentId);
       const sendFlush = () =>
         saveSpaceDocumentDraft(
           snapshot.spaceId,
@@ -534,6 +626,7 @@ export function DocumentViewer({
         }
       });
       draftSavePromiseRef.current = flushPromise;
+      trackInFlightDraftFlush(snapshot.spaceId, snapshot.documentId, flushPromise);
     },
     [clearAutosaveTimer],
   );
@@ -583,15 +676,38 @@ export function DocumentViewer({
   const showDeletedRef = useRef(showDeleted);
   showDeletedRef.current = showDeleted;
 
+  const resetTransientDocView = useCallback(() => {
+    setPdfBytes(null);
+    setPdfLoading(false);
+    setImageUrl(null);
+    setRawText(null);
+    setVersionMarkdown(null);
+    setRawSourceMode(false);
+    setHeadings([]);
+    setImageZoom(1);
+    setFetchedCitedChunk(null);
+    setActiveHighlightChunk(null);
+  }, []);
+
   const fetchDetail = useCallback(
-    async (opts?: { forceHydrate?: boolean }) => {
+    async (opts?: { forceHydrate?: boolean; resetViewOnCommit?: boolean; silent?: boolean }) => {
       const seq = ++detailFetchSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       try {
+        const pendingFlush = getInFlightDraftFlush(spaceId, docId);
+        if (pendingFlush) {
+          await pendingFlush;
+          if (seq !== detailFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+        }
         const res = showDeletedRef.current
           ? await getSpaceDocument(spaceId, docId, { includeDeleted: true })
           : await getSpaceDocument(spaceId, docId);
-        if (seq !== detailFetchSeqRef.current) return;
+        if (seq !== detailFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+        setCachedDocumentDetail(spaceId, docId, showDeletedRef.current, res, epoch);
         staleOmittedMarkdownRef.current = null;
+        if (opts?.resetViewOnCommit) {
+          resetTransientDocView();
+        }
         setDetail(res);
         setError(null);
 
@@ -623,15 +739,24 @@ export function DocumentViewer({
           publishedContentRef.current = res.markdown_content;
         }
       } catch (err: unknown) {
-        if (seq !== detailFetchSeqRef.current) return;
+        if (seq !== detailFetchSeqRef.current || epoch !== getSpacesCacheEpoch()) return;
+        const isNotFoundOrForbidden = err instanceof ApiError && (err.status === 404 || err.status === 403);
+        if (opts?.silent && !isNotFoundOrForbidden) {
+          return;
+        }
+        if (isNotFoundOrForbidden) {
+          invalidateCachedDocumentDetail(spaceId, docId);
+        }
+        setDetail(null);
         setError(err instanceof Error ? err.message : "Could not load document.");
       } finally {
         if (seq === detailFetchSeqRef.current) {
           setLoading(false);
+          setNavigating(false);
         }
       }
     },
-    [spaceId, docId, hydrateEditorBuffer],
+    [spaceId, docId, hydrateEditorBuffer, resetTransientDocView],
   );
 
   // If the user enables Show deleted while on an unloaded/404 document error state, retry loading it
@@ -643,7 +768,12 @@ export function DocumentViewer({
     }
   }, [showDeleted, error, detail, fetchDetail]);
 
-  // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
+  // Switch documents using the same transition pattern as thread switching:
+  //   - Cache hit: swap synchronously with zero skeleton/progress bar, then silently reconcile.
+  //   - Warm switch (another document already on screen): keep the previous document visible
+  //     with a single top progress band until the target lands, then swap atomically.
+  //   - Cold load (nothing on screen yet): render the layout skeleton until the document arrives.
+  // Always flushes any pending dirty draft for the outgoing document before switching.
   useEffect(() => {
     docSessionSeqRef.current += 1;
     draftOpSeqRef.current += 1;
@@ -651,23 +781,45 @@ export function DocumentViewer({
     draftInFlightRef.current = false;
     draftSavePromiseRef.current = null;
     staleOmittedMarkdownRef.current = null;
-    hasUnpublishedDraftRef.current = false;
-    saveStateRef.current = "idle";
-    draftBaseVersionNumRef.current = null;
-    lastKnownUpdatedAtRef.current = undefined;
-    setLoading(true);
-    setDetail(null);
-    setPdfBytes(null);
-    setRawText(null);
-    setVersionMarkdown(null);
-    setRawSourceMode(false);
-    setHeadings([]);
-    setImageZoom(1);
-    setFetchedCitedChunk(null);
-    setActiveHighlightChunk(null);
-    setConflictMessage(null);
-    setSaveState("idle");
-    void fetchDetail({ forceHydrate: true });
+
+    const hasPendingFlush = getInFlightDraftFlush(spaceId, docId) !== null;
+    const cached = hasPendingFlush ? null : getCachedDocumentDetail(spaceId, docId, showDeletedRef.current);
+    if (cached) {
+      const switchingDoc = detailRef.current?.document.id !== cached.document.id;
+      if (switchingDoc) {
+        resetTransientDocView();
+      }
+      setDetail(cached);
+      setError(null);
+      setLoading(false);
+      setNavigating(false);
+      hydrateEditorBuffer(cached, switchingDoc);
+      if (!isCachedDocumentDetailFresh(spaceId, docId, showDeletedRef.current)) {
+        void fetchDetail({ forceHydrate: false, silent: true });
+      }
+    } else if (detailRef.current !== null) {
+      hasUnpublishedDraftRef.current = false;
+      saveStateRef.current = "idle";
+      draftBaseVersionNumRef.current = null;
+      lastKnownUpdatedAtRef.current = undefined;
+      setError(null);
+      setLoading(false);
+      setNavigating(true);
+      void fetchDetail({ forceHydrate: true, resetViewOnCommit: true });
+    } else {
+      hasUnpublishedDraftRef.current = false;
+      saveStateRef.current = "idle";
+      draftBaseVersionNumRef.current = null;
+      lastKnownUpdatedAtRef.current = undefined;
+      resetTransientDocView();
+      setConflictMessage(null);
+      setSaveState("idle");
+      setError(null);
+      setLoading(true);
+      setNavigating(false);
+      void fetchDetail({ forceHydrate: true, resetViewOnCommit: true });
+    }
+
     return () => {
       docSessionSeqRef.current += 1;
       draftOpSeqRef.current += 1;
@@ -675,7 +827,7 @@ export function DocumentViewer({
       flushPendingDraft();
       clearAutosaveTimer();
     };
-  }, [fetchDetail, clearAutosaveTimer, flushPendingDraft]);
+  }, [spaceId, docId, fetchDetail, clearAutosaveTimer, flushPendingDraft, hydrateEditorBuffer, resetTransientDocView]);
 
   // Best-effort flush on tab close/backgrounding so recent edits inside the debounce window aren't lost.
   useEffect(() => {
@@ -688,6 +840,7 @@ export function DocumentViewer({
   useEffect(() => {
     return subscribeSpaceEvents((event) => {
       if (event.space_id !== spaceId) return;
+      if (detailRef.current && detailRef.current.document.id !== docId) return;
       if (event.kind === "space_deleted") {
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
@@ -936,7 +1089,7 @@ export function DocumentViewer({
     [includeDeletedForRead, versionParam],
   );
   const canEnterEditMode = Boolean(kind === "markdown" && effectiveCanEdit && !isHistoricalVersion);
-  const isEditMode = Boolean(canEnterEditMode && mode === "edit");
+  const isEditMode = Boolean(canEnterEditMode && mode === "edit" && !navigating);
   isEditModeRef.current = isEditMode;
   const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
 
@@ -968,10 +1121,18 @@ export function DocumentViewer({
       setVersionMarkdown(null);
       return;
     }
+    const cached = getCachedDocumentMarkdown(spaceId, doc.id, versionParam, includeDeletedForRead);
+    if (cached !== null) {
+      setVersionMarkdown(cached);
+      return;
+    }
     let dead = false;
-    getSpaceDocumentMarkdown(spaceId, docId, docReadOpts)
+    const epoch = getSpacesCacheEpoch();
+    getSpaceDocumentMarkdown(spaceId, doc.id, docReadOpts)
       .then((text) => {
-        if (!dead) setVersionMarkdown(text);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedDocumentMarkdown(spaceId, doc.id, versionParam, includeDeletedForRead, text, epoch);
+        setVersionMarkdown(text);
       })
       .catch(() => {
         if (!dead) setVersionMarkdown(null);
@@ -979,21 +1140,32 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [doc, isHistoricalVersion, versionParam, docReadOpts, spaceId, docId]);
+  }, [doc, isHistoricalVersion, versionParam, docReadOpts, spaceId, includeDeletedForRead]);
 
   // Fetch PDF original bytes lazily when viewing PDF.
   useEffect(() => {
     if (!doc || kind !== "pdf") {
       setPdfBytes(null);
+      setPdfLoading(false);
+      return;
+    }
+    const versionKey = versionParam ?? String(doc.current_version_num);
+    const cachedBytes = getCachedOriginalBytes(doc.id, versionKey, includeDeletedForRead);
+    if (cachedBytes) {
+      setPdfBytes(cachedBytes);
+      setPdfLoading(false);
       return;
     }
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     setPdfBytes(null);
     setPdfLoading(true);
     fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then((res) => res.blob.arrayBuffer())
       .then((buf) => {
-        if (!dead) setPdfBytes(buf);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedOriginalBytes(doc.id, versionKey, includeDeletedForRead, buf, epoch);
+        setPdfBytes(buf);
       })
       .catch((err: unknown) => {
         if (!dead) {
@@ -1008,7 +1180,7 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [doc?.id, doc?.current_version_num, kind, docReadOpts]);
+  }, [doc?.id, doc?.current_version_num, kind, docReadOpts, versionParam, includeDeletedForRead]);
 
   // Fetch Image original blob as object URL.
   useEffect(() => {
@@ -1040,11 +1212,20 @@ export function DocumentViewer({
       setRawText(null);
       return;
     }
+    const versionKey = versionParam ?? String(doc.current_version_num);
+    const cachedText = getCachedOriginalText(doc.id, versionKey, includeDeletedForRead);
+    if (cachedText !== null) {
+      setRawText(cachedText);
+      return;
+    }
     let dead = false;
+    const epoch = getSpacesCacheEpoch();
     fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then(({ blob }) => blob.text())
       .then((text) => {
-        if (!dead) setRawText(text);
+        if (dead || epoch !== getSpacesCacheEpoch()) return;
+        setCachedOriginalText(doc.id, versionKey, includeDeletedForRead, text, epoch);
+        setRawText(text);
       })
       .catch(() => {
         if (!dead) setRawText(null);
@@ -1052,7 +1233,7 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [doc?.id, doc?.current_version_num, needsRawText, docReadOpts]);
+  }, [doc?.id, doc?.current_version_num, needsRawText, docReadOpts, versionParam, includeDeletedForRead]);
 
   const previewCitedChunk = useMemo(() => {
     if (chunk === undefined || chunk === null || !detail) return null;
@@ -1133,7 +1314,9 @@ export function DocumentViewer({
 
       const sessionSeq = docSessionSeqRef.current;
       const opSeq = draftOpSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       clearAutosaveTimer();
+      invalidateCachedDocumentDetail(spaceId, doc.id);
       const prevInFlight = draftSavePromiseRef.current;
       // Keep dirty=true while waiting on an in-flight draft save so navigation/unmount
       // cleanup can still flush these queued edits if the editor session ends first.
@@ -1157,6 +1340,7 @@ export function DocumentViewer({
         resolveTracked = resolve;
       });
       draftSavePromiseRef.current = trackedPromise;
+      trackInFlightDraftFlush(spaceId, doc.id, trackedPromise);
 
       try {
         if (prevInFlight) {
@@ -1181,12 +1365,20 @@ export function DocumentViewer({
           base_version_num: effectiveBaseVersionNum,
           ...(effectiveBaseUpdatedAt ? { base_updated_at: effectiveBaseUpdatedAt } : {}),
         });
-        if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) return;
+        if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) {
+          invalidateCachedDocumentDetail(spaceId, doc.id);
+          return;
+        }
 
         lastSavedDraftTitleRef.current = nextTitle;
         lastSavedDraftContentRef.current = nextContent;
         hasUnpublishedDraftRef.current = true;
-        setDetail((prev) => (prev && prev.document.id === doc.id ? { ...prev, draft: savedDraft } : prev));
+        setDetail((prev) => {
+          if (!prev || prev.document.id !== doc.id) return prev;
+          const next = { ...prev, draft: savedDraft };
+          setCachedDocumentDetail(spaceId, doc.id, showDeletedRef.current, next, epoch);
+          return next;
+        });
 
         if (saveStateRef.current === "publishing") {
           return;
@@ -1267,6 +1459,7 @@ export function DocumentViewer({
     }) => {
       if (!doc || !canEnterEditMode) return false;
       const sessionSeq = docSessionSeqRef.current;
+      const epoch = getSpacesCacheEpoch();
       clearAutosaveTimer();
 
       const nextContent = contentDraftRef.current;
@@ -1337,6 +1530,7 @@ export function DocumentViewer({
         }
 
         if (sessionSeq !== docSessionSeqRef.current) {
+          invalidateCachedDocumentDetail(spaceId, doc.id);
           onUpdated?.();
           return true;
         }
@@ -1371,16 +1565,17 @@ export function DocumentViewer({
           saveStateRef.current = "idle";
         }
         setConflictMessage(null);
-        setDetail((prev) =>
-          prev
-            ? {
-                ...prev,
-                document: updatedDoc,
-                markdown_content: kind === "markdown" ? nextContent : prev.markdown_content,
-                draft: null,
-              }
-            : prev,
-        );
+        setDetail((prev) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            document: updatedDoc,
+            markdown_content: kind === "markdown" ? nextContent : prev.markdown_content,
+            draft: null,
+          };
+          setCachedDocumentDetail(spaceId, updatedDoc.id, showDeletedRef.current, next, epoch);
+          return next;
+        });
         setSaveState(hasMidPublishEdits ? "dirty" : "idle");
         onUpdated?.();
         void fetchDetail();
@@ -1443,8 +1638,10 @@ export function DocumentViewer({
   const handleDiscardDraft = useCallback(
     async (opts?: { exitEditMode?: boolean; reloadLatest?: boolean }) => {
       if (!doc) return;
+      const epoch = getSpacesCacheEpoch();
       draftOpSeqRef.current += 1;
       clearAutosaveTimer();
+      invalidateCachedDocumentDetail(spaceId, doc.id);
       pendingDraftRef.current.dirty = false;
       const inFlightPromise = draftSavePromiseRef.current;
       const hadInFlight = inFlightPromise !== null;
@@ -1464,7 +1661,12 @@ export function DocumentViewer({
           }
         }
         hasUnpublishedDraftRef.current = false;
-        setDetail((prev) => (prev ? { ...prev, draft: null } : prev));
+        setDetail((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, draft: null };
+          setCachedDocumentDetail(spaceId, prev.document.id, showDeletedRef.current, next, epoch);
+          return next;
+        });
         hydrateEditorBuffer(
           {
             document: { ...doc, title: publishedTitleRef.current },
@@ -1647,6 +1849,7 @@ export function DocumentViewer({
     setDeleting(true);
     try {
       await deleteSpaceDocument(spaceId, deletedDoc.id);
+      invalidateCachedDocumentDetail(spaceId, deletedDoc.id);
       toast.success("Moved to trash", {
         description: deletedDoc.title,
         action: {
@@ -1688,6 +1891,7 @@ export function DocumentViewer({
     setDeleting(true);
     try {
       await deleteSpaceDocument(spaceId, deletedDoc.id, { permanent: true });
+      invalidateCachedDocumentDetail(spaceId, deletedDoc.id);
       setPermanentDeleteConfirmOpen(false);
       toast.success("Permanently deleted", { description: deletedDoc.title });
       onDeleted?.();
@@ -1747,31 +1951,15 @@ export function DocumentViewer({
 
   const rootTitle = spaceName || detail?.space_name || (isProject ? "Workspace" : "Space");
 
-  if (loading) {
+  if (loading && !detail) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col bg-background">
-        {onBack && (
-          <div
-            {...(!isProject ? titleBarDragDeep : {})}
-            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${
-              isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-            }`}
-          >
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
-            >
-              <ArrowLeft className="size-4" />
-              <FadeText>{rootTitle}</FadeText>
-            </button>
-          </div>
-        )}
-        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" />
-          Loading document…
-        </div>
-      </div>
+      <DocumentSkeleton
+        isProject={isProject}
+        rootTitle={rootTitle}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={onToggleSidebar}
+        onBack={onBack}
+      />
     );
   }
 
@@ -2028,7 +2216,7 @@ export function DocumentViewer({
             >
               <FadeText fadeWidth={14}>{rootTitle}</FadeText>
             </button>
-            {folderPath.map((folder) => (
+            {displayedFolderPath.map((folder) => (
               <span key={folder.id} className="inline-flex min-w-0 items-center gap-1">
                 <ChevronRight className="size-3 shrink-0 opacity-60" />
                 <button
@@ -2251,358 +2439,361 @@ export function DocumentViewer({
         </div>
       </header>
 
-      {/* Trash Banner (read-only view for soft-deleted page) */}
-      {isDocTrashed && (
-        <div
-          role="status"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <Trash2 className="size-4 shrink-0 text-destructive" aria-hidden="true" />
-            <span className="min-w-0">
-              This page is in trash
-              {doc.deleted_at ? ` · Deleted ${relativeTime(doc.deleted_at)}` : ""}
-              {doc.deleted_by_name ? ` by ${doc.deleted_by_name}` : ""}
-            </span>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {navigating && <NavigationProgress label="Loading document" />}
+
+        {/* Trash Banner (read-only view for soft-deleted page) */}
+        {isDocTrashed && (
+          <div
+            role="status"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Trash2 className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+              <span className="min-w-0">
+                This page is in trash
+                {doc.deleted_at ? ` · Deleted ${relativeTime(doc.deleted_at)}` : ""}
+                {doc.deleted_by_name ? ` by ${doc.deleted_by_name}` : ""}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {detail.can_edit && !spaceDeleted && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={restoringDoc}
+                  onClick={() => void handleRestoreDoc()}
+                  className="h-7 gap-1.5 px-2.5 text-sm"
+                >
+                  {restoringDoc ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
+                  Restore
+                </Button>
+              )}
+              {canPermanentlyDelete && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={deleting}
+                  onClick={() => setPermanentDeleteConfirmOpen(true)}
+                  className="h-7 gap-1.5 px-2.5 text-sm"
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete permanently
+                </Button>
+              )}
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {detail.can_edit && !spaceDeleted && (
+        )}
+
+        {/* Stale Draft / Publish Conflict Banner (Edit mode) */}
+        {isEditMode && (saveState === "conflict" || conflictMessage) && (
+          <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300"
+          >
+            <span>
+              {conflictMessage ??
+                "Another collaborator published newer changes. Reload the latest version, discard this draft, or overwrite anyway."}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={discardingDraft || saveState === "publishing"}
+                className="h-6 gap-1 px-2 text-sm"
+                onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
+              >
+                <RefreshCw className="size-3" />
+                Reload latest
+              </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={restoringDoc}
-                onClick={() => void handleRestoreDoc()}
-                className="h-7 gap-1.5 px-2.5 text-sm"
+                disabled={discardingDraft || saveState === "publishing"}
+                className="h-6 border-amber-500/40 bg-amber-500/10 px-2 text-sm text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
               >
-                {restoringDoc ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
-                Restore
+                Overwrite anyway
               </Button>
-            )}
-            {canPermanentlyDelete && (
+            </div>
+          </div>
+        )}
+
+        {/* Unpublished Draft Banner (View mode only — View always renders published version) */}
+        {!isEditMode && canEnterEditMode && detail.draft && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-sm text-muted-foreground">
+            <span>
+              {conflictMessage
+                ? `${conflictMessage} Showing the published version.`
+                : `You have an unpublished draft (saved ${relativeTime(detail.draft.updated_at)}). Showing the published version.`}
+            </span>
+            <div className="flex items-center gap-1.5">
               <Button
                 type="button"
-                variant="destructive"
+                variant="ghost"
                 size="sm"
-                disabled={deleting}
-                onClick={() => setPermanentDeleteConfirmOpen(true)}
-                className="h-7 gap-1.5 px-2.5 text-sm"
+                disabled={discardingDraft}
+                className="h-6 px-2 text-sm text-muted-foreground hover:text-foreground"
+                onClick={() => void handleDiscardDraft()}
               >
-                <Trash2 className="size-3.5" />
-                Delete permanently
+                Discard draft
               </Button>
-            )}
+              <button
+                type="button"
+                className="inline-flex h-6 items-center rounded-md bg-muted/80 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+                onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "edit" })}
+              >
+                Resume editing
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Stale Draft / Publish Conflict Banner (Edit mode) */}
-      {isEditMode && (saveState === "conflict" || conflictMessage) && (
-        <div
-          role="alert"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300"
-        >
-          <span>
-            {conflictMessage ??
-              "Another collaborator published newer changes. Reload the latest version, discard this draft, or overwrite anyway."}
-          </span>
-          <div className="flex items-center gap-1.5">
+        {/* Stale Large Revision Banner (View mode when a >512 KiB Markdown body was omitted from live frame) */}
+        {!isEditMode && !detail.draft && conflictMessage && (
+          <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300"
+          >
+            <span>{conflictMessage}</span>
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              disabled={discardingDraft || saveState === "publishing"}
               className="h-6 gap-1 px-2 text-sm"
-              onClick={() => void handleDiscardDraft({ exitEditMode: true, reloadLatest: true })}
+              onClick={() => void fetchDetail({ forceHydrate: true })}
             >
               <RefreshCw className="size-3" />
               Reload latest
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={discardingDraft || saveState === "publishing"}
-              className="h-6 border-amber-500/40 bg-amber-500/10 px-2 text-sm text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
-              onClick={() => void publishEdits({ coalesce: true, forceOverwrite: true, exitAfter: true })}
-            >
-              Overwrite anyway
-            </Button>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Unpublished Draft Banner (View mode only — View always renders published version) */}
-      {!isEditMode && canEnterEditMode && detail.draft && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/35 px-4 py-2 text-sm text-muted-foreground">
-          <span>
-            {conflictMessage
-              ? `${conflictMessage} Showing the published version.`
-              : `You have an unpublished draft (saved ${relativeTime(detail.draft.updated_at)}). Showing the published version.`}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={discardingDraft}
-              className="h-6 px-2 text-sm text-muted-foreground hover:text-foreground"
-              onClick={() => void handleDiscardDraft()}
-            >
-              Discard draft
-            </Button>
-            <button
-              type="button"
-              className="inline-flex h-6 items-center rounded-md bg-muted/80 px-2.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
-              onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, mode: "edit" })}
-            >
-              Resume editing
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Stale Large Revision Banner (View mode when a >512 KiB Markdown body was omitted from live frame) */}
-      {!isEditMode && !detail.draft && conflictMessage && (
-        <div
-          role="alert"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300"
-        >
-          <span>{conflictMessage}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 gap-1 px-2 text-sm"
-            onClick={() => void fetchDetail({ forceHydrate: true })}
-          >
-            <RefreshCw className="size-3" />
-            Reload latest
-          </Button>
-        </div>
-      )}
-
-      {/* Historical Version Banner */}
-      {isHistoricalVersion && activeVersion && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300">
-          <span>
-            Previewing version <strong>v{activeVersion.version_num}</strong> ({relativeTime(activeVersion.created_at)}
-            {activeVersion.note ? ` · ${activeVersion.note}` : ""}).
-          </span>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 px-2 text-sm"
-              onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null }, { replace: true })}
-            >
-              Back to latest
-            </Button>
-            {effectiveCanEdit && (
+        {/* Historical Version Banner */}
+        {isHistoricalVersion && activeVersion && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-sm text-amber-800 dark:text-amber-300">
+            <span>
+              Previewing version <strong>v{activeVersion.version_num}</strong> ({relativeTime(activeVersion.created_at)}
+              {activeVersion.note ? ` · ${activeVersion.note}` : ""}).
+            </span>
+            <div className="flex items-center gap-2">
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="sm"
-                disabled={restoringId === activeVersion.id}
-                className="h-6 gap-1 px-2 text-sm"
-                onClick={() => void handleRestoreVersion(activeVersion)}
+                className="h-6 px-2 text-sm"
+                onClick={() =>
+                  onNavigate({ spaceId, docId: doc.id, folderId: null, versionId: null }, { replace: true })
+                }
               >
-                {restoringId === activeVersion.id ? (
-                  <Loader2 className="size-3 animate-spin" />
-                ) : (
-                  <RotateCcw className="size-3" />
-                )}
-                Restore this version
+                Back to latest
               </Button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Main Content Surface by Document Kind */}
-      {kind === "markdown" ? (
-        <div
-          className="relative flex min-h-0 flex-1 flex-col"
-          onDragEnter={(e) => {
-            if (!isEditableMarkdown || !isImageOnlyDrag(e.dataTransfer)) return;
-            e.preventDefault();
-            e.stopPropagation();
-            editorImageDragDepthRef.current += 1;
-            setIsDraggingEditorImage(true);
-          }}
-          onDragOver={(e) => {
-            if (!isEditableMarkdown || !isImageOnlyDrag(e.dataTransfer)) return;
-            e.preventDefault();
-            e.stopPropagation();
-            e.dataTransfer.dropEffect = "copy";
-          }}
-          onDragLeave={(e) => {
-            if (editorImageDragDepthRef.current === 0) return;
-            e.preventDefault();
-            e.stopPropagation();
-            editorImageDragDepthRef.current = Math.max(0, editorImageDragDepthRef.current - 1);
-            if (editorImageDragDepthRef.current === 0) setIsDraggingEditorImage(false);
-          }}
-          onDrop={(e) => {
-            editorImageDragDepthRef.current = 0;
-            setIsDraggingEditorImage(false);
-            if (!isEditableMarkdown) return;
-            const imageFiles = extractImageOnlyDropFiles(e.dataTransfer);
-            if (imageFiles.length === 0) return;
-            e.preventDefault();
-            e.stopPropagation();
-            editorImageDropRef.current?.(imageFiles, { clientX: e.clientX, clientY: e.clientY });
-          }}
-        >
-          {isDraggingEditorImage && isEditableMarkdown && (
-            <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/70 bg-background/80 backdrop-blur-xs">
-              <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground shadow-sm">
-                <ImagePlus className="size-4 text-primary" aria-hidden="true" />
-                <span>Drop image to embed in page</span>
-              </div>
-            </div>
-          )}
-          {activeHighlightChunk && !isEditMode && (
-            <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />
-          )}
-          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-            <div className="mx-auto flex w-full max-w-6xl justify-center gap-10 px-4 py-8 sm:px-10 sm:py-12">
-              {/* Primary Reading / Editing Column */}
-              <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
-                {rawSourceMode && (
-                  <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
-                    <span>Editing raw Markdown source</span>
-                    <button
-                      type="button"
-                      onClick={() => setRawSourceMode(false)}
-                      className="font-medium text-foreground underline underline-offset-2"
-                    >
-                      Switch to rich editor
-                    </button>
-                  </div>
-                )}
-
-                {/* Borderless inline page title — owned independently of body content */}
-                {isEditableMarkdown ? (
-                  <input
-                    type="text"
-                    aria-label="Page title"
-                    value={titleDraft}
-                    maxLength={240}
-                    placeholder="Untitled"
-                    onChange={(e) => handleMarkdownTitleChange(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
-                        pm?.focus();
-                      }
-                    }}
-                    className="guild-inline-title mb-4 w-full text-2xl placeholder:text-muted-foreground/40"
-                  />
-                ) : (
-                  <h1 className="guild-inline-title mb-4 text-2xl">{doc.title}</h1>
-                )}
-
-                {/* Lazy-loaded TipTap Rich Markdown Editor */}
-                <Suspense
-                  fallback={
-                    <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
-                      <Loader2 className="size-4 animate-spin" />
-                      Loading editor…
-                    </div>
-                  }
+              {effectiveCanEdit && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={restoringId === activeVersion.id}
+                  className="h-6 gap-1 px-2 text-sm"
+                  onClick={() => void handleRestoreVersion(activeVersion)}
                 >
-                  <RichMarkdownEditor
-                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${includeDeletedForRead ? "deleted" : "active"}-${editorResetKey}`}
-                    spaceId={spaceId}
-                    docId={doc.id}
-                    initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
-                    editable={isEditableMarkdown}
-                    rawSourceMode={rawSourceMode}
-                    includeDeleted={includeDeletedForRead}
-                    spaceDocs={spaceDocs}
-                    onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
-                    onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
-                    onOpenDocLink={(targetId, opts) =>
-                      onNavigate({
-                        spaceId: opts?.spaceId ?? spaceId,
-                        docId: targetId,
-                        folderId: null,
-                        ...(opts?.chunk !== undefined ? { chunk: opts.chunk } : {}),
-                        ...(opts?.page !== undefined ? { page: opts.page } : {}),
-                      })
-                    }
-                    onHeadingsChange={setHeadings}
-                    highlightText={!isEditMode ? (activeHighlightChunk?.content ?? null) : null}
-                    onRegisterImageDropHandler={registerEditorImageDropHandler}
-                    onImageDropHandled={handleEditorImageDropHandled}
-                    placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
-                  />
-                </Suspense>
-              </div>
-
-              {/* Subtle Floating Table of Contents on Wide Screens */}
-              {showFloatingToc && (
-                <aside className="hidden w-48 shrink-0 xl:block">
-                  <div className="sticky top-8 space-y-2 border-l border-border/70 pl-3.5">
-                    <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                      On this page
-                    </div>
-                    <nav aria-label="Table of contents" className="space-y-1">
-                      {headings.map((h, idx) => (
-                        <button
-                          key={h.id}
-                          type="button"
-                          onClick={() => scrollToHeadingIndex(idx)}
-                          className={`block w-full text-left text-sm leading-snug text-muted-foreground transition-colors hover:text-foreground ${
-                            h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
-                          }`}
-                        >
-                          <FadeText fadeWidth={14}>{h.text}</FadeText>
-                        </button>
-                      ))}
-                    </nav>
-                  </div>
-                </aside>
+                  {restoringId === activeVersion.id ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <RotateCcw className="size-3" />
+                  )}
+                  Restore this version
+                </Button>
               )}
             </div>
           </div>
-        </div>
-      ) : kind === "pdf" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {/* Canvas title for opaque PDF */}
-          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            <FadeText as="h1" className="guild-inline-title text-2xl">
-              {doc.title}
-            </FadeText>
-          </div>
-          {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
-          {activeHighlightChunk && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
-              <span>
-                Highlighting chunk #{activeHighlightChunk.chunk_index}
-                {activePdfPageLabel ? ` · ${activePdfPageLabel}` : ""}
-              </span>
-              <button
-                type="button"
-                onClick={clearCitation}
-                className="rounded px-1.5 py-0.5 text-sm font-medium transition-colors hover:bg-amber-500/20"
-              >
-                Clear
-              </button>
-            </div>
-          )}
+        )}
 
-          {pdfLoading && !pdfBytes ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              Loading PDF…
+        {/* Main Content Surface by Document Kind */}
+        {kind === "markdown" ? (
+          <div
+            className="relative flex min-h-0 flex-1 flex-col"
+            onDragEnter={(e) => {
+              if (!isEditableMarkdown || !isImageOnlyDrag(e.dataTransfer)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              editorImageDragDepthRef.current += 1;
+              setIsDraggingEditorImage(true);
+            }}
+            onDragOver={(e) => {
+              if (!isEditableMarkdown || !isImageOnlyDrag(e.dataTransfer)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = "copy";
+            }}
+            onDragLeave={(e) => {
+              if (editorImageDragDepthRef.current === 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              editorImageDragDepthRef.current = Math.max(0, editorImageDragDepthRef.current - 1);
+              if (editorImageDragDepthRef.current === 0) setIsDraggingEditorImage(false);
+            }}
+            onDrop={(e) => {
+              editorImageDragDepthRef.current = 0;
+              setIsDraggingEditorImage(false);
+              if (!isEditableMarkdown) return;
+              const imageFiles = extractImageOnlyDropFiles(e.dataTransfer);
+              if (imageFiles.length === 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              editorImageDropRef.current?.(imageFiles, { clientX: e.clientX, clientY: e.clientY });
+            }}
+          >
+            {isDraggingEditorImage && isEditableMarkdown && (
+              <div className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary/70 bg-background/80 backdrop-blur-xs">
+                <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-foreground shadow-sm">
+                  <ImagePlus className="size-4 text-primary" aria-hidden="true" />
+                  <span>Drop image to embed in page</span>
+                </div>
+              </div>
+            )}
+            {activeHighlightChunk && !isEditMode && (
+              <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />
+            )}
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              <div className="mx-auto flex w-full max-w-6xl justify-center gap-10 px-4 py-8 sm:px-10 sm:py-12">
+                {/* Primary Reading / Editing Column */}
+                <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
+                  {rawSourceMode && (
+                    <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+                      <span>Editing raw Markdown source</span>
+                      <button
+                        type="button"
+                        onClick={() => setRawSourceMode(false)}
+                        className="font-medium text-foreground underline underline-offset-2"
+                      >
+                        Switch to rich editor
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Borderless inline page title — owned independently of body content */}
+                  {isEditableMarkdown ? (
+                    <input
+                      type="text"
+                      aria-label="Page title"
+                      value={titleDraft}
+                      maxLength={240}
+                      placeholder="Untitled"
+                      onChange={(e) => handleMarkdownTitleChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          const pm = editorSurfaceRef.current?.querySelector<HTMLElement>(".guild-tiptap");
+                          pm?.focus();
+                        }
+                      }}
+                      className="guild-inline-title mb-4 w-full text-2xl placeholder:text-muted-foreground/40"
+                    />
+                  ) : (
+                    <h1 className="guild-inline-title mb-4 text-2xl">{doc.title}</h1>
+                  )}
+
+                  {/* Lazy-loaded TipTap Rich Markdown Editor */}
+                  <Suspense
+                    fallback={
+                      <div className="space-y-2.5 py-4">
+                        <Skeleton className="h-3 w-4/5 max-w-full" />
+                        <Skeleton className="h-3 w-3/5 max-w-full" />
+                        <Skeleton className="h-3 w-4/5 max-w-full" />
+                        <Skeleton className="h-3 w-3/5 max-w-full" />
+                        <Skeleton className="h-3 w-2/5 max-w-full" />
+                      </div>
+                    }
+                  >
+                    <RichMarkdownEditor
+                      key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${includeDeletedForRead ? "deleted" : "active"}-${editorResetKey}`}
+                      spaceId={spaceId}
+                      docId={doc.id}
+                      initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
+                      editable={isEditableMarkdown}
+                      rawSourceMode={rawSourceMode}
+                      includeDeleted={includeDeletedForRead}
+                      spaceDocs={spaceDocs}
+                      onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
+                      onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
+                      onOpenDocLink={(targetId, opts) =>
+                        onNavigate({
+                          spaceId: opts?.spaceId ?? spaceId,
+                          docId: targetId,
+                          folderId: null,
+                          ...(opts?.chunk !== undefined ? { chunk: opts.chunk } : {}),
+                          ...(opts?.page !== undefined ? { page: opts.page } : {}),
+                        })
+                      }
+                      onHeadingsChange={setHeadings}
+                      highlightText={!isEditMode ? (activeHighlightChunk?.content ?? null) : null}
+                      onRegisterImageDropHandler={registerEditorImageDropHandler}
+                      onImageDropHandled={handleEditorImageDropHandled}
+                      placeholder="Start writing, type '/' for commands, or click '+' to insert tables & images…"
+                    />
+                  </Suspense>
+                </div>
+
+                {/* Subtle Floating Table of Contents on Wide Screens */}
+                {showFloatingToc && (
+                  <aside className="hidden w-48 shrink-0 xl:block">
+                    <div className="sticky top-8 space-y-2 border-l border-border/70 pl-3.5">
+                      <div className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                        On this page
+                      </div>
+                      <nav aria-label="Table of contents" className="space-y-1">
+                        {headings.map((h, idx) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            onClick={() => scrollToHeadingIndex(idx)}
+                            className={`block w-full text-left text-sm leading-snug text-muted-foreground transition-colors hover:text-foreground ${
+                              h.level === 2 ? "pl-2" : h.level >= 3 ? "pl-4" : ""
+                            }`}
+                          >
+                            <FadeText fadeWidth={14}>{h.text}</FadeText>
+                          </button>
+                        ))}
+                      </nav>
+                    </div>
+                  </aside>
+                )}
+              </div>
             </div>
-          ) : (
+          </div>
+        ) : kind === "pdf" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            {/* Canvas title for opaque PDF */}
+            <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
+              <FadeText as="h1" className="guild-inline-title text-2xl">
+                {doc.title}
+              </FadeText>
+            </div>
+            {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
+            {activeHighlightChunk && (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
+                <span>
+                  Highlighting chunk #{activeHighlightChunk.chunk_index}
+                  {activePdfPageLabel ? ` · ${activePdfPageLabel}` : ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={clearCitation}
+                  className="rounded px-1.5 py-0.5 text-sm font-medium transition-colors hover:bg-amber-500/20"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+
             <PdfViewer
               data={pdfBytes}
+              loading={pdfLoading}
               initialPage={activePdfPage}
               highlights={activeHighlightChunk?.bboxes}
               filename={activeMeta?.filename ?? doc.filename}
@@ -2627,231 +2818,232 @@ export function DocumentViewer({
                 );
               }}
             />
-          )}
-        </div>
-      ) : kind === "tabular" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-            <FadeText as="h1" className="guild-inline-title text-2xl">
-              {doc.title}
-            </FadeText>
           </div>
-          <SheetTableViewer
-            filename={activeMeta?.filename ?? doc.filename}
-            sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
-            versionNum={activeVersion?.version_num ?? doc.current_version_num}
-            isDelimited={activeIsDelimited}
-            delimiter={
-              activeFileExt === "tsv" || activeMeta?.content_type.toLowerCase().startsWith("text/tab-separated-values")
-                ? "\t"
-                : ","
-            }
-            rawText={rawText}
-            extractedMarkdown={displayMarkdown}
-            isIndexing={isIndexingStatus(doc.status)}
-            canEdit={effectiveCanEdit}
-            replacing={replacing}
-            onDownload={() => void downloadSpaceOriginal(doc.id, activeMeta?.filename ?? doc.filename, docReadOpts)}
-            onReplace={() => replaceInputRef.current?.click()}
-          />
-        </div>
-      ) : kind === "image" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
-            <FadeText as="h1" className="guild-inline-title text-2xl">
-              {doc.title}
-            </FadeText>
+        ) : kind === "tabular" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
+              <FadeText as="h1" className="guild-inline-title text-2xl">
+                {doc.title}
+              </FadeText>
+            </div>
+            <SheetTableViewer
+              filename={activeMeta?.filename ?? doc.filename}
+              sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
+              versionNum={activeVersion?.version_num ?? doc.current_version_num}
+              isDelimited={activeIsDelimited}
+              delimiter={
+                activeFileExt === "tsv" ||
+                activeMeta?.content_type.toLowerCase().startsWith("text/tab-separated-values")
+                  ? "\t"
+                  : ","
+              }
+              rawText={rawText}
+              extractedMarkdown={displayMarkdown}
+              isIndexing={isIndexingStatus(doc.status)}
+              canEdit={effectiveCanEdit}
+              replacing={replacing}
+              onDownload={() => void downloadSpaceOriginal(doc.id, activeMeta?.filename ?? doc.filename, docReadOpts)}
+              onReplace={() => replaceInputRef.current?.click()}
+            />
           </div>
-          {/* Discreet Original Strip + Zoom */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
-            <FadeText className="flex-1 text-sm text-muted-foreground">
-              Original: <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
-              {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
-            </FadeText>
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                aria-label="Zoom out"
-                onClick={() => setImageZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
-              >
-                <ZoomOut className="size-3.5" />
-              </Button>
-              <button
-                type="button"
-                onClick={() => setImageZoom(1)}
-                className="min-w-11 rounded px-1.5 py-0.5 text-center text-sm tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                {Math.round(imageZoom * 100)}%
-              </button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-7"
-                aria-label="Zoom in"
-                onClick={() => setImageZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
-              >
-                <ZoomIn className="size-3.5" />
-              </Button>
-              <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 gap-1 px-2 text-sm"
-                onClick={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
-              >
-                <Download className="size-3.5" />
-                Download
-              </Button>
-              {effectiveCanEdit && (
+        ) : kind === "image" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
+              <FadeText as="h1" className="guild-inline-title text-2xl">
+                {doc.title}
+              </FadeText>
+            </div>
+            {/* Discreet Original Strip + Zoom */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
+              <FadeText className="flex-1 text-sm text-muted-foreground">
+                Original: <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span>{" "}
+                ({formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
+              </FadeText>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  aria-label="Zoom out"
+                  onClick={() => setImageZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))}
+                >
+                  <ZoomOut className="size-3.5" />
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setImageZoom(1)}
+                  className="min-w-11 rounded px-1.5 py-0.5 text-center text-sm tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  {Math.round(imageZoom * 100)}%
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  aria-label="Zoom in"
+                  onClick={() => setImageZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100))}
+                >
+                  <ZoomIn className="size-3.5" />
+                </Button>
+                <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   className="h-7 gap-1 px-2 text-sm"
-                  disabled={replacing}
-                  onClick={() => replaceInputRef.current?.click()}
+                  onClick={() =>
+                    void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
+                  }
                 >
-                  <Upload className="size-3.5" />
-                  Replace
+                  <Download className="size-3.5" />
+                  Download
                 </Button>
-              )}
+                {effectiveCanEdit && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-sm"
+                    disabled={replacing}
+                    onClick={() => replaceInputRef.current?.click()}
+                  >
+                    <Upload className="size-3.5" />
+                    Replace
+                  </Button>
+                )}
+              </div>
             </div>
-          </div>
 
-          <div data-scrollable className="min-h-0 flex-1 overflow-auto p-6 sm:p-10">
-            <div className="flex min-h-full items-center justify-center">
-              {imageUrl ? (
-                <img
-                  src={imageUrl}
-                  alt={doc.title}
-                  onClick={() => setImageZoom((z) => (z === 1 ? 1.5 : 1))}
-                  style={{ transform: `scale(${imageZoom})`, transformOrigin: "center center" }}
-                  className="max-h-[76vh] max-w-full cursor-zoom-in rounded-xl border border-border bg-muted/20 object-contain shadow-xs transition-transform"
-                />
-              ) : (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" />
-                  Loading image…
-                </div>
-              )}
+            <div data-scrollable className="relative min-h-0 flex-1 overflow-auto p-6 sm:p-10">
+              {!imageUrl && <NavigationProgress label="Loading image" />}
+              <div className="flex min-h-full items-center justify-center">
+                {imageUrl ? (
+                  <img
+                    src={imageUrl}
+                    alt={doc.title}
+                    onClick={() => setImageZoom((z) => (z === 1 ? 1.5 : 1))}
+                    style={{ transform: `scale(${imageZoom})`, transformOrigin: "center center" }}
+                    className="max-h-[76vh] max-w-full cursor-zoom-in rounded-xl border border-border bg-muted/20 object-contain shadow-xs transition-transform"
+                  />
+                ) : (
+                  <Skeleton className="h-64 w-96 max-w-full rounded-xl" />
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      ) : kind === "code" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
-          <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
-            <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-              <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
-              <div className="overflow-hidden rounded-xl border border-border bg-card">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
-                  <FadeText className="flex-1 font-mono text-sm text-muted-foreground">
-                    {activeVersion?.filename ?? doc.filename} ·{" "}
-                    {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
+        ) : kind === "code" ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
+            <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
+              <div className="mx-auto min-w-0 max-w-4xl space-y-4">
+                <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
+                <div className="overflow-hidden rounded-xl border border-border bg-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
+                    <FadeText className="flex-1 font-mono text-sm text-muted-foreground">
+                      {activeVersion?.filename ?? doc.filename} ·{" "}
+                      {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)}
+                    </FadeText>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 gap-1 px-2 text-sm"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
+                            setCopiedCode(true);
+                            setTimeout(() => setCopiedCode(false), 1600);
+                          });
+                        }}
+                      >
+                        {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                        {copiedCode ? "Copied" : "Copy"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 gap-1 px-2 text-sm"
+                        onClick={() =>
+                          void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
+                        }
+                      >
+                        <Download className="size-3.5" />
+                        Download
+                      </Button>
+                    </div>
+                  </div>
+                  <HighlightedCodePre text={rawText ?? displayMarkdown} cited={activeHighlightChunk?.content ?? null} />
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Office Documents (Word, PowerPoint, RTF, ODT) */
+          <div className="flex min-h-0 flex-1 flex-col">
+            {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
+              <div className="mx-auto min-w-0 max-w-3xl space-y-6">
+                <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
+                {/* Discreet Original File Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-sm text-muted-foreground">
+                  <FadeText className="flex-1">
+                    Original:{" "}
+                    <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
+                    {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
                   </FadeText>
-                  <div className="flex items-center gap-1">
-                    <Button
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
                       type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 gap-1 px-2 text-sm"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(rawText ?? displayMarkdown).then(() => {
-                          setCopiedCode(true);
-                          setTimeout(() => setCopiedCode(false), 1600);
-                        });
-                      }}
-                    >
-                      {copiedCode ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
-                      {copiedCode ? "Copied" : "Copy"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 gap-1 px-2 text-sm"
                       onClick={() =>
                         void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                       }
+                      className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
                     >
-                      <Download className="size-3.5" />
+                      <Download className="size-3" />
                       Download
-                    </Button>
+                    </button>
+                    {effectiveCanEdit && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          disabled={replacing}
+                          onClick={() => replaceInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
+                        >
+                          <Upload className="size-3" />
+                          Replace
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
-                <HighlightedCodePre text={rawText ?? displayMarkdown} cited={activeHighlightChunk?.content ?? null} />
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* Office Documents (Word, PowerPoint, RTF, ODT) */
-        <div className="flex min-h-0 flex-1 flex-col">
-          {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
-          <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
-            <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-              <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
-              {/* Discreet Original File Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-sm text-muted-foreground">
-                <FadeText className="flex-1">
-                  Original:{" "}
-                  <span className="font-medium text-foreground">{activeVersion?.filename ?? doc.filename}</span> (
-                  {formatBytes(activeVersion?.size_bytes ?? doc.size_bytes)})
-                </FadeText>
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
-                    }
-                    className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
-                  >
-                    <Download className="size-3" />
-                    Download
-                  </button>
-                  {effectiveCanEdit && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <button
-                        type="button"
-                        disabled={replacing}
-                        onClick={() => replaceInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline disabled:opacity-50"
-                      >
-                        <Upload className="size-3" />
-                        Replace
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
 
-              {displayMarkdown.trim() ? (
-                <ProgressiveMarkdown
-                  content={displayMarkdown}
-                  highlightText={activeHighlightChunk?.content ?? null}
-                  includeDeleted={includeDeletedForRead}
-                />
-              ) : (
-                <div className="rounded-xl border border-dashed border-border p-10 text-center">
-                  <p className="text-sm text-muted-foreground">
-                    {isIndexingStatus(doc.status)
-                      ? "Indexing document for reading and search…"
-                      : doc.status === "failed"
-                        ? doc.status_message || "Conversion failed. You can still download the original file above."
-                        : "Preview unavailable. Download the original file to view it locally."}
-                  </p>
-                </div>
-              )}
+                {displayMarkdown.trim() ? (
+                  <ProgressiveMarkdown
+                    content={displayMarkdown}
+                    highlightText={activeHighlightChunk?.content ?? null}
+                    includeDeleted={includeDeletedForRead}
+                  />
+                ) : (
+                  <div className="rounded-xl border border-dashed border-border p-10 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      {isIndexingStatus(doc.status)
+                        ? "Indexing document for reading and search…"
+                        : doc.status === "failed"
+                          ? doc.status_message || "Conversion failed. You can still download the original file above."
+                          : "Preview unavailable. Download the original file to view it locally."}
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Slide-Over Drawers */}
       <VersionHistoryDrawer

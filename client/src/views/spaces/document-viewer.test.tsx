@@ -474,4 +474,180 @@ describe("DocumentViewer", () => {
     expect(screen.queryByText(/This page is in trash/)).toBeNull();
     expect(apiMocks.getSpaceDocument).toHaveBeenCalledTimes(1);
   });
+
+  it("uses thread-style switching: skeleton on cold load, keep-previous + top progress bar on warm switch, instant on cached revisit", async () => {
+    let resolveDoc1!: (d: DocumentDetail) => void;
+    let resolveDoc2!: (d: DocumentDetail) => void;
+    const doc1Detail = makeDetail({
+      document: makeDoc({ id: "doc-1", title: "First Doc" }),
+      markdown_content: "# First Doc\n\nBody one.",
+    });
+    const doc2Detail = makeDetail({
+      document: makeDoc({ id: "doc-2", title: "Second Doc" }),
+      markdown_content: "# Second Doc\n\nBody two.",
+    });
+
+    apiMocks.getSpaceDocument.mockImplementation((_spaceId: string, id: string) => {
+      if (id === "doc-1") {
+        return new Promise<DocumentDetail>((resolve) => {
+          resolveDoc1 = resolve;
+        });
+      }
+      if (id === "doc-2") {
+        return new Promise<DocumentDetail>((resolve) => {
+          resolveDoc2 = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unexpected doc ${id}`));
+    });
+
+    const onNavigate = vi.fn();
+    const { rerender } = render(<DocumentViewer spaceId="space-1" docId="doc-1" mode="view" onNavigate={onNavigate} />);
+
+    // Cold load: layout skeleton + single top progress bar, NO "Loading document…" spinner text.
+    expect(screen.getAllByRole("progressbar", { name: "Loading document" })).toHaveLength(1);
+    expect(screen.queryByText(/Loading document/i)).toBeNull();
+
+    await act(async () => {
+      resolveDoc1(doc1Detail);
+    });
+    expect(await screen.findByRole("heading", { name: "First Doc" })).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+
+    // Warm switch to uncached doc-2: keeps First Doc visible with ONE top progress bar (no blank flash).
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-2" mode="view" onNavigate={onNavigate} />);
+    expect(screen.getByRole("heading", { name: "First Doc" })).toBeTruthy();
+    expect(screen.getAllByRole("progressbar", { name: "Loading document" })).toHaveLength(1);
+    expect(screen.queryByText(/Loading document/i)).toBeNull();
+
+    // Atomic swap once doc-2 resolves.
+    await act(async () => {
+      resolveDoc2(doc2Detail);
+    });
+    expect(await screen.findByRole("heading", { name: "Second Doc" })).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+
+    // Cached revisit back to doc-1: swaps immediately with zero progress bar and zero skeleton.
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-1" mode="view" onNavigate={onNavigate} />);
+    expect(screen.getByRole("heading", { name: "First Doc" })).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+  });
+
+  it("ignores stale responses when rapidly switching between uncached documents", async () => {
+    let resolveDocB!: (d: DocumentDetail) => void;
+    let resolveDocC!: (d: DocumentDetail) => void;
+    const docA = makeDetail({ document: makeDoc({ id: "doc-a", title: "Doc A" }), markdown_content: "A" });
+    const docB = makeDetail({ document: makeDoc({ id: "doc-b", title: "Doc B" }), markdown_content: "B" });
+    const docC = makeDetail({ document: makeDoc({ id: "doc-c", title: "Doc C" }), markdown_content: "C" });
+
+    apiMocks.getSpaceDocument.mockImplementation((_spaceId: string, id: string) => {
+      if (id === "doc-a") return Promise.resolve(docA);
+      if (id === "doc-b") {
+        return new Promise<DocumentDetail>((resolve) => {
+          resolveDocB = resolve;
+        });
+      }
+      if (id === "doc-c") {
+        return new Promise<DocumentDetail>((resolve) => {
+          resolveDocC = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unexpected doc ${id}`));
+    });
+
+    const onNavigate = vi.fn();
+    const { rerender } = render(<DocumentViewer spaceId="space-1" docId="doc-a" mode="view" onNavigate={onNavigate} />);
+    expect(await screen.findByRole("heading", { name: "Doc A" })).toBeTruthy();
+
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-b" mode="view" onNavigate={onNavigate} />);
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-c" mode="view" onNavigate={onNavigate} />);
+
+    // Fast doc-c settles first, then slow doc-b arrives late and must be ignored.
+    await act(async () => {
+      resolveDocC(docC);
+    });
+    expect(await screen.findByRole("heading", { name: "Doc C" })).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+
+    await act(async () => {
+      resolveDocB(docB);
+    });
+    expect(screen.getByRole("heading", { name: "Doc C" })).toBeTruthy();
+  });
+
+  it("invalidates cache and awaits in-flight flushed draft before re-hydrating on rapid A -> B -> A switch", async () => {
+    const docAInitial = makeDetail({
+      document: makeDoc({ id: "doc-a", title: "Doc A" }),
+      markdown_content: "# Doc A\n\nOriginal published body.",
+      draft: null,
+    });
+    const docAWithFlushedDraft = makeDetail({
+      document: makeDoc({ id: "doc-a", title: "Doc A" }),
+      markdown_content: "# Doc A\n\nOriginal published body.",
+      draft: {
+        document_id: "doc-a",
+        user_id: "user-alice",
+        title: "Doc A",
+        content: "# Doc A\n\nFlushed dirty edit.",
+        base_version_num: 1,
+        updated_at: "2026-01-03T00:00:00Z",
+      },
+    });
+    const docB = makeDetail({
+      document: makeDoc({ id: "doc-b", title: "Doc B" }),
+      markdown_content: "# Doc B\n\nBody B.",
+    });
+
+    let resolveFlush!: (draft: SpaceDocumentDraft) => void;
+    let docAFetchCount = 0;
+    apiMocks.getSpaceDocument.mockImplementation((_spaceId: string, id: string) => {
+      if (id === "doc-a") {
+        docAFetchCount += 1;
+        return Promise.resolve(docAFetchCount === 1 ? docAInitial : docAWithFlushedDraft);
+      }
+      if (id === "doc-b") {
+        return Promise.resolve(docB);
+      }
+      return Promise.reject(new Error(`Unexpected doc ${id}`));
+    });
+    apiMocks.saveSpaceDocumentDraft.mockImplementation(
+      () =>
+        new Promise<SpaceDocumentDraft>((resolve) => {
+          resolveFlush = resolve;
+        }),
+    );
+
+    const onNavigate = vi.fn();
+    const { rerender } = render(<DocumentViewer spaceId="space-1" docId="doc-a" mode="edit" onNavigate={onNavigate} />);
+
+    // 1. Edit Doc A inside the debounce window (dirty, not yet autosaved).
+    const editor = await screen.findByLabelText<HTMLTextAreaElement>("Mock markdown editor");
+    fireEvent.change(editor, { target: { value: "# Doc A\n\nFlushed dirty edit." } });
+    expect(apiMocks.saveSpaceDocumentDraft).not.toHaveBeenCalled();
+
+    // 2. Switch A -> B: cleanup starts flushing Doc A's dirty draft and invalidates Doc A's cache.
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-b" mode="view" onNavigate={onNavigate} />);
+    await waitFor(() => {
+      expect(apiMocks.saveSpaceDocumentDraft).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole("heading", { name: "Doc B" })).toBeTruthy();
+
+    // 3. Switch immediately back B -> A while Doc A's flush is STILL in flight.
+    rerender(<DocumentViewer spaceId="space-1" docId="doc-a" mode="edit" onNavigate={onNavigate} />);
+    // Must NOT hydrate pre-flush cached content or fetch Doc A before the flush settles!
+    expect(docAFetchCount).toBe(1);
+    expect(screen.getByRole("heading", { name: "Doc B" })).toBeTruthy();
+    expect(screen.getAllByRole("progressbar", { name: "Loading document" })).toHaveLength(1);
+
+    // 4. Once the flush settles, Doc A fetches fresh server state with the persisted draft and hydrates it.
+    await act(async () => {
+      resolveFlush(docAWithFlushedDraft.draft!);
+    });
+    await waitFor(() => {
+      expect(docAFetchCount).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("editor-initial-markdown").textContent).toBe("# Doc A\n\nFlushed dirty edit.");
+    });
+  });
 });

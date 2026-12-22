@@ -17,13 +17,12 @@ import {
 } from "@guild/ui/components/alert-dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
-import { SkeletonRows } from "@guild/ui/components/skeleton";
-import { Spinner } from "@guild/ui/components/spinner";
+import { Skeleton, SkeletonRows } from "@guild/ui/components/skeleton";
 import { ensureProjectSpace } from "../../lib/api/projects";
 import { useMachines } from "../../lib/machines-store";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { ChatListItem } from "../sidebar/rows";
-import { SpaceWorkspace, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
+import { SpaceWorkspace, SpaceWorkspaceSkeleton, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
 import type { SpacesRoute } from "../spaces/spaces-route";
 import { archivedProjectsStore, projectsStore, useSidebarRows } from "../thread/chat-stores";
 import { useChatActions } from "../thread/hooks/use-chat-actions";
@@ -79,7 +78,6 @@ export function ProjectWorkspaceView({
   const [chatQuery, setChatQuery] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [provisionedSpaceId, setProvisionedSpaceId] = useState<string | null>(null);
-  const [provisioning, setProvisioning] = useState(false);
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
@@ -88,7 +86,6 @@ export function ProjectWorkspaceView({
     setChatQuery("");
     setDeleteTarget(null);
     setProvisionedSpaceId(null);
-    setProvisioning(false);
     setProvisionError(null);
   }, [projectId]);
 
@@ -99,7 +96,6 @@ export function ProjectWorkspaceView({
   useEffect(() => {
     if (activeTab !== "workspace" || !project || effectiveSpaceId) return;
     let cancelled = false;
-    setProvisioning(true);
     setProvisionError(null);
     void ensureProjectSpace(project.id)
       .then((res) => {
@@ -109,9 +105,6 @@ export function ProjectWorkspaceView({
       .catch((err) => {
         if (cancelled) return;
         setProvisionError(err instanceof Error ? err.message : "Could not initialize project workspace");
-      })
-      .finally(() => {
-        if (!cancelled) setProvisioning(false);
       });
     return () => {
       cancelled = true;
@@ -180,9 +173,20 @@ export function ProjectWorkspaceView({
 
   if (projects === null) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Spinner className="size-4" />
-        <span>Loading project…</span>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <div
+          {...titleBarDragDeep}
+          className={`flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 border-b border-border px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+        >
+          <Skeleton className="h-4 w-36" />
+        </div>
+        {activeTab === "workspace" ? (
+          <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
+        ) : (
+          <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+            <SkeletonRows rows={4} className="[&>div]:h-10 [&>div]:px-2" />
+          </div>
+        )}
       </div>
     );
   }
@@ -445,10 +449,7 @@ export function ProjectWorkspaceView({
               </Button>
             </div>
           ) : (
-            <div className="flex min-h-0 flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-              <Spinner className="size-4" />
-              <span>{provisioning ? "Setting up project workspace…" : "Loading workspace…"}</span>
-            </div>
+            <SpaceWorkspaceSkeleton surface="project" hasOpenDoc={Boolean(workspace?.docId)} />
           )}
         </div>
       )}

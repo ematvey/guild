@@ -51,4 +51,18 @@ function SkeletonForm({ className }: { className?: string }) {
   );
 }
 
-export { Skeleton, SkeletonText, SkeletonRows, SkeletonForm };
+/** A navigation swap in flight: one soft band sweeps the top edge. There is no
+ *  track, so an idle view shows no line. */
+function NavigationProgress({ label = "Loading", className }: { label?: string; className?: string }) {
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      className={cn("pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 overflow-hidden", className)}
+    >
+      <div className="h-full w-1/3 bg-gradient-to-r from-transparent via-primary to-transparent opacity-70 motion-safe:animate-thread-progress" />
+    </div>
+  );
+}
+
+export { Skeleton, SkeletonText, SkeletonRows, SkeletonForm, NavigationProgress };

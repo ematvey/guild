@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Download, FileCode2, FileSpreadsheet, Loader2, Table2, Upload } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { SkeletonRows, SkeletonText } from "@guild/ui/components/skeleton";
 import { formatBytes } from "../../lib/format";
 import { parseDelimitedTable } from "./file-helpers";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -322,9 +323,8 @@ export function SheetTableViewer({
                 {rawText}
               </pre>
             ) : (
-              <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
-                Loading file…
+              <div className="rounded-xl border border-border bg-muted/25 p-4">
+                <SkeletonText lines={6} />
               </div>
             )
           ) : delimitedParsed && delimitedParsed.rows.length > 0 ? (
@@ -334,9 +334,8 @@ export function SheetTableViewer({
               This table is empty.
             </div>
           ) : (
-            <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              Loading table…
+            <div className="overflow-hidden rounded-xl border border-border bg-card">
+              <SkeletonRows rows={6} />
             </div>
           )
         ) : activeSheet ? (

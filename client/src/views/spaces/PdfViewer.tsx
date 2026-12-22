@@ -6,9 +6,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
-import { AlertCircle, Loader2, Maximize2, Minus, Plus } from "lucide-react";
+import { AlertCircle, Maximize2, Minus, Plus } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
+import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import type { ChunkBBox } from "../../lib/api/spaces";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
@@ -25,6 +26,7 @@ const OBSERVER_ROOT_MARGIN = "900px 0px";
 
 export interface PdfViewerProps {
   data: ArrayBuffer | Uint8Array | null;
+  loading?: boolean;
   initialPage?: number | null;
   highlights?: ChunkBBox[];
   filename?: string;
@@ -232,8 +234,8 @@ function PdfPageRow({
       )}
 
       {isActive && rendering && !hasRendered && !pageError && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/80">
-          <Loader2 className="size-5 animate-spin text-muted-foreground" />
+        <div className="pointer-events-none absolute inset-0 bg-white/80">
+          <Skeleton className="size-full rounded-md" />
         </div>
       )}
     </div>
@@ -261,7 +263,15 @@ function setsEqual(a: Set<number>, b: Set<number>): boolean {
   return true;
 }
 
-export function PdfViewer({ data, initialPage, highlights, filename, className = "", onPageChange }: PdfViewerProps) {
+export function PdfViewer({
+  data,
+  loading: externalLoading = false,
+  initialPage,
+  highlights,
+  filename,
+  className = "",
+  onPageChange,
+}: PdfViewerProps) {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(() => (initialPage && initialPage >= 1 ? initialPage : 1));
@@ -345,11 +355,13 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   // Load PDF document and measure page 1 base viewport for immediate continuous layout.
   useEffect(() => {
     if (!data) {
-      setPdfDoc(null);
-      setNumPages(0);
-      setPageSizes({});
-      setRenderedSeqByPage({});
-      setError(null);
+      if (!externalLoading) {
+        setPdfDoc(null);
+        setNumPages(0);
+        setPageSizes({});
+        setRenderedSeqByPage({});
+        setError(null);
+      }
       setLoading(false);
       return;
     }
@@ -409,7 +421,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
       cancelled = true;
       void loadingTask.destroy();
     };
-  }, [data]);
+  }, [data, externalLoading]);
 
   const scrollToPage = useCallback(
     (targetPage: number, behavior: ScrollBehavior = "smooth") => {
@@ -649,6 +661,9 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const zoomPercent = Math.round(effectiveScale * 100);
   const pageNumbers = useMemo(() => Array.from({ length: numPages }, (_, i) => i + 1), [numPages]);
 
+  const isLoading = externalLoading || loading;
+  const loadingLabel = filename ? `Loading ${filename}` : "Loading PDF";
+
   return (
     <div className={`flex min-h-0 flex-1 flex-col bg-muted/30 ${className}`}>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-border bg-background/90 px-3 py-1.5 backdrop-blur-sm">
@@ -762,58 +777,66 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
         </div>
       </div>
 
-      <div
-        ref={viewportRef}
-        data-scrollable
-        onWheel={() => {
-          userScrolledRef.current = true;
-        }}
-        onTouchMove={() => {
-          userScrolledRef.current = true;
-        }}
-        onPointerDown={() => {
-          userScrolledRef.current = true;
-        }}
-        onScroll={handleScroll}
-        className="relative flex min-h-0 flex-1 flex-col overflow-auto p-3 sm:p-6"
-      >
-        {loading ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-            <Loader2 className="size-5 animate-spin" />
-            <span>Loading {filename || "PDF"}…</span>
-          </div>
-        ) : error ? (
-          <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
-            <AlertCircle className="size-5 text-destructive" />
-            <p className="text-sm font-medium text-foreground">Unable to display PDF</p>
-            <p className="text-sm text-muted-foreground">{error}</p>
-          </div>
-        ) : !data ? (
-          <div className="flex flex-1 items-center justify-center py-16 text-sm text-muted-foreground">
-            No PDF data available.
-          </div>
-        ) : pdfDoc ? (
-          <div className="flex min-w-full flex-col gap-4">
-            {pageNumbers.map((pageNumber) => (
-              <PdfPageRow
-                key={pageNumber}
-                pdfDoc={pdfDoc}
-                pageNumber={pageNumber}
-                baseSize={pageSizes[pageNumber] ?? defaultPageSize}
-                scale={effectiveScale}
-                fitWidth={fitWidth}
-                containerWidth={containerWidth}
-                isActive={activePages.has(pageNumber)}
-                highlights={highlightsByPage.get(pageNumber) ?? []}
-                isHighlightScrollTarget={highlightTargetPage === pageNumber}
-                registerPageEl={registerPageEl}
-                onMeasuredSize={handleMeasuredSize}
-                onPageRendered={handlePageRendered}
-                firstHighlightRef={firstHighlightRef}
-              />
-            ))}
-          </div>
-        ) : null}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {isLoading && <NavigationProgress label={loadingLabel} />}
+        <div
+          ref={viewportRef}
+          data-scrollable
+          onWheel={() => {
+            userScrolledRef.current = true;
+          }}
+          onTouchMove={() => {
+            userScrolledRef.current = true;
+          }}
+          onPointerDown={() => {
+            userScrolledRef.current = true;
+          }}
+          onScroll={handleScroll}
+          className="relative flex min-h-0 flex-1 flex-col overflow-auto p-3 sm:p-6"
+        >
+          {isLoading && !pdfDoc ? (
+            <div
+              role="status"
+              aria-label={loadingLabel}
+              className="mx-auto w-full max-w-2xl space-y-6 rounded-md border border-border bg-card p-6 sm:p-10"
+            >
+              <Skeleton className="h-6 w-2/5" />
+              <SkeletonText lines={6} />
+              <SkeletonText lines={5} />
+            </div>
+          ) : error ? (
+            <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
+              <AlertCircle className="size-5 text-destructive" />
+              <p className="text-sm font-medium text-foreground">Unable to display PDF</p>
+              <p className="text-sm text-muted-foreground">{error}</p>
+            </div>
+          ) : !data && !pdfDoc ? (
+            <div className="flex flex-1 items-center justify-center py-16 text-sm text-muted-foreground">
+              No PDF data available.
+            </div>
+          ) : pdfDoc ? (
+            <div className="flex min-w-full flex-col gap-4">
+              {pageNumbers.map((pageNumber) => (
+                <PdfPageRow
+                  key={pageNumber}
+                  pdfDoc={pdfDoc}
+                  pageNumber={pageNumber}
+                  baseSize={pageSizes[pageNumber] ?? defaultPageSize}
+                  scale={effectiveScale}
+                  fitWidth={fitWidth}
+                  containerWidth={containerWidth}
+                  isActive={activePages.has(pageNumber)}
+                  highlights={highlightsByPage.get(pageNumber) ?? []}
+                  isHighlightScrollTarget={highlightTargetPage === pageNumber}
+                  registerPageEl={registerPageEl}
+                  onMeasuredSize={handleMeasuredSize}
+                  onPageRendered={handlePageRendered}
+                  firstHighlightRef={firstHighlightRef}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );
