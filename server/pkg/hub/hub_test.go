@@ -3815,6 +3815,228 @@ func TestWebSocketSyncDecoupledFromReaderAndCatalogs(t *testing.T) {
 	}
 }
 
+func TestWorkspaceCatalogHydrationRetriesFailedProvider(t *testing.T) {
+	ctx := context.Background()
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var appsCalls, projectCalls atomic.Int32
+	var failApps atomic.Bool
+	failApps.Store(true)
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			appsCalls.Add(1)
+			if failApps.Load() {
+				return nil, errors.New("transient apps outage")
+			}
+			return json.RawMessage(`[{"id":"app-1"}]`), nil
+		},
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			projectCalls.Add(1)
+			return json.RawMessage(`[{"id":"project-1"}]`), json.RawMessage(`[]`), nil
+		},
+	}, nil)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  user.ID,
+		OrgID:   user.OrgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(user)
+
+	drainFrameTypes := func() map[string]int {
+		items, _, _, _, _, _ := sink.Drain()
+		counts := make(map[string]int)
+		for _, it := range items {
+			counts[it.Frame.Type]++
+		}
+		return counts
+	}
+
+	// First sync: Apps fails, Projects succeeds.
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("first SyncMember: %v", err)
+	}
+	got := drainFrameTypes()
+	if got["app_list"] != 0 {
+		t.Fatalf("failed Apps provider must not send app_list, got %v", got)
+	}
+	if got["project_list"] != 1 {
+		t.Fatalf("expected one project_list frame, got %v", got)
+	}
+	if appsCalls.Load() != 1 || projectCalls.Load() != 1 {
+		t.Fatalf("after first sync expected apps=1 projects=1, got apps=%d projects=%d", appsCalls.Load(), projectCalls.Load())
+	}
+
+	// Second sync: only the failed Apps provider retries and succeeds.
+	failApps.Store(false)
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("second SyncMember: %v", err)
+	}
+	got = drainFrameTypes()
+	if got["app_list"] != 1 {
+		t.Fatalf("expected retried app_list frame, got %v", got)
+	}
+	if got["project_list"] != 0 {
+		t.Fatalf("successful project_list provider must not be resent, got %v", got)
+	}
+	if appsCalls.Load() != 2 || projectCalls.Load() != 1 {
+		t.Fatalf("after retry expected apps=2 projects=1, got apps=%d projects=%d", appsCalls.Load(), projectCalls.Load())
+	}
+
+	// Third sync: all providers hydrated, so no provider runs again.
+	if err := feed.SyncMember(ctx, member, user, hub.SyncRequest{}); err != nil {
+		t.Fatalf("third SyncMember: %v", err)
+	}
+	if got = drainFrameTypes(); len(got) != 0 {
+		t.Fatalf("expected no catalog frames after full hydration, got %v", got)
+	}
+	if appsCalls.Load() != 2 || projectCalls.Load() != 1 {
+		t.Fatalf("after full hydration expected apps=2 projects=1, got apps=%d projects=%d", appsCalls.Load(), projectCalls.Load())
+	}
+}
+
+func TestWorkspaceCatalogHydrationAutomaticallyRetriesFailedProvider(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var appsCalls, projectCalls atomic.Int32
+
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			if appsCalls.Add(1) == 1 {
+				return nil, errors.New("transient apps outage")
+			}
+			return json.RawMessage(`[{"id":"app-1"}]`), nil
+		},
+		Projects: func(_ context.Context, _, _ string) (json.RawMessage, json.RawMessage, error) {
+			projectCalls.Add(1)
+			return json.RawMessage(`[{"id":"project-1"}]`), json.RawMessage(`[]`), nil
+		},
+	}, nil)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  user.ID,
+		OrgID:   user.OrgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(user)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		feed.PushWorkspaceSnapshot(ctx, member, user)
+	}()
+
+	var sawApp bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "app_list" {
+				sawApp = true
+			}
+		}
+		if sawApp {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !sawApp {
+		t.Fatal("expected automatic retry to send app_list without another sync")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PushWorkspaceSnapshot did not return after hydration completed")
+	}
+	if appsCalls.Load() != 2 {
+		t.Fatalf("expected Apps provider to run twice, ran %d times", appsCalls.Load())
+	}
+	if projectCalls.Load() != 1 {
+		t.Fatalf("expected successful Projects provider to run once, ran %d times", projectCalls.Load())
+	}
+}
+
+func TestWorkspaceCatalogHydrationRetryStopsWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	liveHub := hub.NewLiveHub()
+	t.Cleanup(liveHub.Close)
+
+	var appsCalls atomic.Int32
+	feed := hub.NewFeedForwarder(liveHub, nil, nil, hub.SnapshotProviders{
+		Apps: func(_ context.Context, _, _ string) (json.RawMessage, error) {
+			appsCalls.Add(1)
+			return nil, errors.New("apps outage")
+		},
+	}, nil)
+
+	user := &auth.User{
+		ID:    crypto.UUIDv7(),
+		OrgID: crypto.UUIDv7(),
+		Email: "alice@example.com",
+		Role:  "member",
+	}
+	sink := hub.NewSocketSink("work", nil)
+	member := &hub.LiveMember{
+		ConnID:  crypto.UUIDv7(),
+		UserID:  user.ID,
+		OrgID:   user.OrgID,
+		Surface: "work",
+		Sink:    sink,
+	}
+	member.SetUser(user)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		feed.PushWorkspaceSnapshot(ctx, member, user)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for appsCalls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if appsCalls.Load() == 0 {
+		t.Fatal("expected Apps provider initial attempt")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("PushWorkspaceSnapshot did not stop after context cancellation")
+	}
+	after := appsCalls.Load()
+	time.Sleep(350 * time.Millisecond)
+	if got := appsCalls.Load(); got != after {
+		t.Fatalf("retry continued after context ended: calls went from %d to %d", after, got)
+	}
+}
+
 type transientMockValidator struct {
 	sessionHash   string
 	user          *auth.User

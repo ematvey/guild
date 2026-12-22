@@ -410,17 +410,19 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if h.feed != nil {
-					// Hydrate workspace catalogs asynchronously on the first sync so
-					// slow external gateway/MCP providers never delay thread_state.
-					if !member.workspaceSynced.Swap(true) {
+					// Hydrate workspace catalogs asynchronously on the first sync, and
+					// retry providers that failed or timed out on a later sync, so slow
+					// external gateway/MCP providers never delay thread_state.
+					if member.beginWorkspaceHydration() {
 						bgWG.Add(1)
 						snapshotUser := liveUser
 						go func() {
 							defer bgWG.Done()
+							defer member.endWorkspaceHydration()
 							h.feed.PushWorkspaceSnapshot(ctx, member, snapshotUser)
 						}()
 					}
-					if err := h.feed.SyncMember(ctx, member, liveUser, req); err != nil {
+					if err := h.feed.syncMember(ctx, member, liveUser, req, false); err != nil {
 						h.logger.Debug("ws sync error", "conn_id", member.ConnID, "chat_id", req.ChatID, "err", err)
 					}
 				}
