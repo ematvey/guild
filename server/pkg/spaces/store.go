@@ -1980,7 +1980,7 @@ func (s *Store) SetDocumentStatus(
 		if pageCount != nil {
 			if _, err := tx.Exec(ctx,
 				`UPDATE space_documents
-				 SET status = $4, status_message = $5, page_count = $6, updated_at = now()
+				 SET status = $4, status_message = $5, page_count = $6
 				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
 				orgID, spaceID, docID, string(status), statusMessage, *pageCount,
 			); err != nil {
@@ -1989,7 +1989,7 @@ func (s *Store) SetDocumentStatus(
 		} else {
 			if _, err := tx.Exec(ctx,
 				`UPDATE space_documents
-				 SET status = $4, status_message = $5, updated_at = now()
+				 SET status = $4, status_message = $5
 				 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
 				orgID, spaceID, docID, string(status), statusMessage,
 			); err != nil {
@@ -2128,8 +2128,7 @@ func (s *Store) ReplaceDocumentChunks(
 			     chunk_count = $4,
 			     page_count = $5,
 			     embedding_model = $6,
-			     embedding_dims = $7,
-			     updated_at = now()
+			     embedding_dims = $7
 			 WHERE org_id = $1::uuid AND space_id = $2::uuid AND id = $3::uuid`,
 			orgID, spaceID, docID, len(chunks), pageCount, embeddingModel, embeddingDims,
 		); err != nil {

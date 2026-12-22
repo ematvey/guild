@@ -488,15 +488,20 @@ export function DocumentViewer({
           ...(snapshot.baseUpdatedAt ? { base_updated_at: snapshot.baseUpdatedAt } : {}),
         },
         { keepalive: true },
-      ).catch(() => {
-        // Best-effort draft flush on navigation or unmount.
-      });
+      ).then(
+        () => undefined,
+        () => undefined,
+      );
+    draftOpSeqRef.current += 1;
     const prevInFlight = draftSavePromiseRef.current;
-    if (prevInFlight) {
-      void prevInFlight.then(() => sendFlush());
-    } else {
-      void sendFlush();
-    }
+    const flushPromise: Promise<void> = (prevInFlight ? prevInFlight.then(sendFlush, sendFlush) : sendFlush()).finally(
+      () => {
+        if (draftSavePromiseRef.current === flushPromise) {
+          draftSavePromiseRef.current = null;
+        }
+      },
+    );
+    draftSavePromiseRef.current = flushPromise;
   }, [clearAutosaveTimer]);
 
   const hydrateEditorBuffer = useCallback(
@@ -1003,6 +1008,9 @@ export function DocumentViewer({
       const sessionSeq = docSessionSeqRef.current;
       const opSeq = draftOpSeqRef.current;
       clearAutosaveTimer();
+      const prevInFlight = draftSavePromiseRef.current;
+      // Keep dirty=true while waiting on an in-flight draft save so navigation/unmount
+      // cleanup can still flush these queued edits if the editor session ends first.
       pendingDraftRef.current = {
         spaceId,
         documentId: doc.id,
@@ -1010,7 +1018,7 @@ export function DocumentViewer({
         markdown: kind === "markdown" ? nextContent : "",
         baseVersionNum: effectiveBaseVersionNum,
         baseUpdatedAt: effectiveBaseUpdatedAt,
-        dirty: false,
+        dirty: Boolean(prevInFlight),
       };
       draftInFlightRef.current = true;
       if (!isStaleDraft && saveStateRef.current !== "publishing") {
@@ -1018,7 +1026,6 @@ export function DocumentViewer({
         setSaveState("saving_draft");
       }
 
-      const prevInFlight = draftSavePromiseRef.current;
       let resolveTracked!: () => void;
       const trackedPromise = new Promise<void>((resolve) => {
         resolveTracked = resolve;
@@ -1163,6 +1170,7 @@ export function DocumentViewer({
       saveStateRef.current = "publishing";
       setSaveState("publishing");
       try {
+        draftOpSeqRef.current += 1;
         if (draftSavePromiseRef.current) {
           await draftSavePromiseRef.current.catch(() => {});
         }

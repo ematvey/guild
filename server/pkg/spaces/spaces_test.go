@@ -4092,3 +4092,89 @@ func TestService_PurgeObjectKeysSanitizesLogValues(t *testing.T) {
 		}
 	}
 }
+
+func TestSpaces_ReindexStatusUpdatesPreserveDraftBaseline(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Reindex Baseline Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	doc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Runbook",
+		Content: "Initial published body",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+	if doc.CurrentVersionID == nil {
+		t.Fatal("expected current_version_id to be set")
+	}
+
+	initialUpdatedAt := doc.UpdatedAt
+	draft, err := svc.SaveDocumentDraft(ctx, aliceViewer, sp.ID, doc.ID, spaces.SaveDraftInput{
+		Title:          "Runbook",
+		Content:        "Unpublished draft edits",
+		BaseVersionNum: doc.CurrentVersionNum,
+		BaseUpdatedAt:  initialUpdatedAt,
+	})
+	if err != nil {
+		t.Fatalf("SaveDocumentDraft: %v", err)
+	}
+	if draft.BaseUpdatedAt != initialUpdatedAt {
+		t.Fatalf("draft.BaseUpdatedAt = %q, want %q", draft.BaseUpdatedAt, initialUpdatedAt)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+
+	// Operational status transitions and reindexing must not advance space_documents.updated_at.
+	if err := store.SetDocumentStatus(ctx, orgID, sp.ID, doc.ID, spaces.StatusEmbedding, "", nil, nil, *doc.CurrentVersionID); err != nil {
+		t.Fatalf("SetDocumentStatus: %v", err)
+	}
+	if err := store.ReplaceDocumentChunks(ctx, orgID, sp.ID, doc.ID, *doc.CurrentVersionID, doc.SHA256, []spaces.ChunkDraft{
+		{Content: "Initial published body", TokenCount: 3},
+	}, 1, "", 0); err != nil {
+		t.Fatalf("ReplaceDocumentChunks: %v", err)
+	}
+
+	afterReindex, err := svc.GetDocumentDetail(ctx, aliceViewer, sp.ID, doc.ID)
+	if err != nil {
+		t.Fatalf("GetDocumentDetail: %v", err)
+	}
+	if afterReindex.Document.UpdatedAt != initialUpdatedAt {
+		t.Fatalf("document.UpdatedAt changed on reindex: got %q, want %q", afterReindex.Document.UpdatedAt, initialUpdatedAt)
+	}
+
+	// Publishing the draft against the saved baseline must still succeed without false conflict.
+	vNum := draft.BaseVersionNum
+	baseUpdatedAt := draft.BaseUpdatedAt
+	published, err := svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, doc.ID, spaces.SaveMarkdownInput{
+		Content:            draft.Content,
+		Coalesce:           true,
+		ExpectedVersionNum: &vNum,
+		ExpectedUpdatedAt:  &baseUpdatedAt,
+	})
+	if err != nil {
+		t.Fatalf("SaveMarkdownContent after reindex: %v", err)
+	}
+	if published.UpdatedAt == initialUpdatedAt {
+		t.Fatalf("expected coalesced publish to advance UpdatedAt beyond %q", initialUpdatedAt)
+	}
+}
