@@ -3478,15 +3478,15 @@ func (s *Store) searchLikeFallback(
 	return hits, nil
 }
 
-func searchVectorQuery(scopePred string, dims int) string {
+func searchVectorQuery(scopePred string, dims int, useHNSWIndex bool) string {
 	// Match the partial expression HNSW index created by EnsureVectorIndex:
 	//   ON space_chunks USING hnsw ((embedding::vector(D)) vector_cosine_ops)
 	//   WHERE embedding IS NOT NULL AND embedding_dims = D
-	// Using a literal validated integer for dims and casting both sides to vector(D)
-	// lets PostgreSQL prove the partial-index predicate and match the expression key
-	// under both custom and generic plans.
+	// Only emit the index-matching cast when pgvector 0.8+ iterative scanning is enabled;
+	// on older pgvector versions without iterative_scan, keep the uncast exact scan so
+	// post-filtering (org/access/space/document scope) cannot drop matching results.
 	distExpr := "c.embedding <=> $4::vector"
-	if dims >= 1 && dims <= maxHNSWVectorDims {
+	if useHNSWIndex && dims >= 1 && dims <= maxHNSWVectorDims {
 		distExpr = fmt.Sprintf("(c.embedding::vector(%d)) <=> $4::vector(%d)", dims, dims)
 	}
 	return fmt.Sprintf(`WITH RECURSIVE scope_folders AS (
@@ -3546,14 +3546,14 @@ func (s *Store) searchVector(
 	dims := len(queryEmbedding)
 	model := strings.TrimSpace(embeddingModel)
 	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
-	sqlQuery := searchVectorQuery(scopePred, dims)
+	useIterative := dims >= 1 && dims <= maxHNSWVectorDims && s.supportsHNSWIterativeScan(ctx)
+	sqlQuery := searchVectorQuery(scopePred, dims, useIterative)
 	args := []any{
 		orgID, isAdmin, userID, vecLit,
 		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs), model,
 	}
 
 	var hits []SearchHit
-	useIterative := dims >= 1 && dims <= maxHNSWVectorDims && s.supportsHNSWIterativeScan(ctx)
 	if useIterative {
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {

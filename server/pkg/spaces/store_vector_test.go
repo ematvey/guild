@@ -13,7 +13,7 @@ import (
 func TestSearchVectorQueryMatchesPartialHNSWIndex(t *testing.T) {
 	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
 
-	q := searchVectorQuery(scopePred, 1024)
+	q := searchVectorQuery(scopePred, 1024, true)
 	if !strings.Contains(q, "AND c.embedding_dims = 1024") {
 		t.Fatalf("expected literal embedding_dims = 1024 in searchVectorQuery:\n%s", q)
 	}
@@ -24,8 +24,14 @@ func TestSearchVectorQueryMatchesPartialHNSWIndex(t *testing.T) {
 		t.Fatalf("expected embedding_model check in searchVectorQuery:\n%s", q)
 	}
 
+	// Without iterative_scan (pgvector < 0.8), keep uncast exact scan so filtered searches never underfill.
+	qNoIter := searchVectorQuery(scopePred, 1024, false)
+	if !strings.Contains(qNoIter, "c.embedding <=> $4::vector") || strings.Contains(qNoIter, "::vector(1024)") {
+		t.Fatalf("expected uncast exact scan when useHNSWIndex=false:\n%s", qNoIter)
+	}
+
 	// Dimensions > 2000 fall back to uncast vector comparison (pgvector HNSW limit).
-	qLarge := searchVectorQuery(scopePred, 3072)
+	qLarge := searchVectorQuery(scopePred, 3072, true)
 	if !strings.Contains(qLarge, "AND c.embedding_dims = 3072") {
 		t.Fatalf("expected literal embedding_dims = 3072 in large searchVectorQuery:\n%s", qLarge)
 	}
@@ -159,7 +165,7 @@ func TestSearchVectorUsesHNSWIndexAndHandlesMixedDims(t *testing.T) {
 		}
 	}
 	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
-	explainSQL := "EXPLAIN (FORMAT TEXT) " + searchVectorQuery(scopePred, 4)
+	explainSQL := "EXPLAIN (FORMAT TEXT) " + searchVectorQuery(scopePred, 4, true)
 	rows, err := tx.Query(ctx, explainSQL,
 		orgID, true, userID, FormatVectorLiteral([]float32{1, 0, 0, 0}),
 		uuidSliceArg(nil), uuidSliceArg(nil), uuidSliceArg(nil), 5, false, uuidSliceArg(nil), "bge-test",
