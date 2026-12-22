@@ -324,10 +324,14 @@ function ThreadView(props: ThreadProps) {
   const expandSidebar = useCallback(() => sidebarState.setCollapsed(false), [sidebarState.setCollapsed]);
   const onCloseCreateProject = useCallback((next: boolean) => setCreateProjectOpen(next), []);
 
+  const searchOpenRef = useRef(route.searchOpen === true);
+  searchOpenRef.current = route.searchOpen === true;
+
   // Global hotkeys (desktop client + browser): Cmd/Ctrl+B toggles the
-  // sidebar; Cmd/Ctrl+N opens a new thread on the desktop client, while
-  // browsers hear only Ctrl+Alt+N — Chrome and friends reserve plain
-  // Ctrl+N at the browser level and never deliver it to the page.
+  // sidebar; Cmd/Ctrl+K toggles global search; Cmd/Ctrl+N opens a new thread
+  // on the desktop client, while browsers hear only Ctrl+Alt+N — Chrome and
+  // friends reserve plain Ctrl+N at the browser level and never deliver it to
+  // the page.
   useEffect(() => {
     if (isMobile && !OVERLAY_TITLE_BAR) return;
     const onKey = (e: KeyboardEvent) => {
@@ -336,6 +340,10 @@ function ThreadView(props: ThreadProps) {
         e.preventDefault();
         if (isMobile) setOpen((value) => !value);
         else if (!inSettingsMode) sidebarState.toggleCollapsed();
+      } else if (e.code === "KeyK" && !e.altKey) {
+        e.preventDefault();
+        if (isMobile) setOpen(false);
+        pushRoute({ searchOpen: !searchOpenRef.current });
       } else if (e.code === "KeyN" && (HAS_SHELL ? true : e.altKey)) {
         e.preventDefault();
         newChatRef.current();
@@ -343,7 +351,7 @@ function ThreadView(props: ThreadProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isMobile, inSettingsMode, sidebarState.toggleCollapsed]);
+  }, [isMobile, inSettingsMode, pushRoute, sidebarState.toggleCollapsed]);
 
   const openCreationChat = useCallback((request: string) => {
     chatBridgeRef.current?.openCreationChat(request);

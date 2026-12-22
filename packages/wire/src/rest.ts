@@ -1258,3 +1258,26 @@ export interface ThreadSearchResponse {
   hits: ThreadSearchHit[];
   truncated: boolean;
 }
+
+/** One domain kind returned by federated `GET /api/v1/search`. */
+export type GlobalSearchKind = "chat" | "project" | "space" | "space_doc" | "app" | "routine" | "skill" | "connection";
+
+/** One normalized hit returned by `GET /api/v1/search`. */
+export interface GlobalSearchHit {
+  kind: GlobalSearchKind;
+  id: string;
+  title: string;
+  snippet?: string;
+  subtitle?: string;
+  ts?: string;
+  score: number;
+  meta?: Record<string, unknown>;
+}
+
+/** `GET /api/v1/search` response. */
+export interface GlobalSearchResponse {
+  query: string;
+  hits: GlobalSearchHit[];
+  counts: Partial<Record<GlobalSearchKind, number>>;
+  truncated: boolean;
+}
