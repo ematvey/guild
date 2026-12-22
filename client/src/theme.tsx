@@ -2,7 +2,6 @@
 export { ThemeProvider, useTheme, applyTheme, resolvedDark, type Theme } from "@guild/ui/theme";
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { HAS_SHELL } from "./lib/session";
 
 export const workPalettes = ["Black & White", "Slate", "Jade", "Ember", "Ocean", "Iris", "Rose"] as const;
 export const workFonts = ["Inter", "System", "Serif", "Mono"] as const;
@@ -59,18 +58,6 @@ function readWorkAppearance(): WorkAppearance {
   }
 }
 
-/** Tell the desktop shell the effective UI scale so it can keep the native
- *  window controls aligned with the scaled top row. */
-function syncWindowChromeScale() {
-  if (!HAS_SHELL || typeof getComputedStyle !== "function") return;
-  const raw = getComputedStyle(document.documentElement).getPropertyValue("--ui-scale").trim();
-  const scale = Number.parseFloat(raw);
-  if (!Number.isFinite(scale)) return;
-  void import("@tauri-apps/api/core")
-    .then(({ invoke }) => invoke("set_window_chrome_scale", { scale }))
-    .catch(() => {});
-}
-
 export function WorkAppearanceProvider({ children }: { children: ReactNode }) {
   const [appearance, update] = useState(readWorkAppearance);
   useEffect(() => {
@@ -81,11 +68,7 @@ export function WorkAppearanceProvider({ children }: { children: ReactNode }) {
     try {
       localStorage.setItem(appearanceKey, JSON.stringify({ ...appearance, version: appearanceVersion }));
     } catch {}
-    syncWindowChromeScale();
-    const narrow = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 640px)") : null;
-    narrow?.addEventListener("change", syncWindowChromeScale);
     return () => {
-      narrow?.removeEventListener("change", syncWindowChromeScale);
       delete root.dataset.workPalette;
       delete root.dataset.workFont;
       delete root.dataset.workTextSize;

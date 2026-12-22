@@ -878,6 +878,19 @@ func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testin
 	}
 }
 
+func TestAssembleSystemPromptIncludesCommunicationGuidance(t *testing.T) {
+	got := AssembleSystemPrompt("base", PromptSections{
+		CommunicationGuidance: DefaultCommunicationGuidance,
+		SpacesCatalog:         "## Spaces",
+	})
+	if !strings.Contains(got, "Never disclose internal or technical implementation details") {
+		t.Fatalf("CommunicationGuidance missing from assembled prompt: %s", got)
+	}
+	if strings.Index(got, "## Response style") > strings.Index(got, "## Spaces") {
+		t.Fatalf("expected CommunicationGuidance before SpacesCatalog: %s", got)
+	}
+}
+
 func TestBuildColdHydrationMessagesPreservesCleanUserTextWithSpaceRefs(t *testing.T) {
 	events := []ThreadEvent{
 		{

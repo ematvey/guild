@@ -1,5 +1,5 @@
 // Notion/Confluence-inspired document workspace view:
-//   - Single whisper-quiet top bar (h-12): sidebar toggle / mobile back,
+//   - Single whisper-quiet top bar aligned with the window chrome: sidebar toggle / mobile back,
 //     breadcrumbs, quiet autosave status, Share pill (Space surface only),
 //     clickable RAG status pill, and clean ••• overflow menu.
 //   - Direct click-to-edit Markdown via lazy-loaded TipTap RichMarkdownEditor
@@ -88,6 +88,7 @@ import { ApiError } from "../../lib/api/request";
 import { formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
 import { AccessIcon } from "./access-pill";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { RagDetailsDrawer, type RagDrawerTab, VersionHistoryDrawer } from "./DocumentDrawers";
 import type { TocHeading, WikiDocItem } from "./editor/RichMarkdownEditor";
 import {
@@ -1565,7 +1566,12 @@ export function DocumentViewer({
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {onBack && (
-          <div className="flex h-12 shrink-0 items-center border-b border-border/70 px-3 md:hidden">
+          <div
+            {...(!isProject ? titleBarDragDeep : {})}
+            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${
+              isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+            }`}
+          >
             <button
               type="button"
               onClick={onBack}
@@ -1588,7 +1594,12 @@ export function DocumentViewer({
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {onBack && (
-          <div className="flex h-12 shrink-0 items-center border-b border-border/70 px-3 md:hidden">
+          <div
+            {...(!isProject ? titleBarDragDeep : {})}
+            className={`flex shrink-0 items-center border-b border-border/70 px-3 md:hidden ${
+              isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+            }`}
+          >
             <button
               type="button"
               onClick={onBack}
@@ -1663,7 +1674,7 @@ export function DocumentViewer({
         RAG &amp; Chunks
       </DropdownMenuItem>
       {showShare && onOpenShare && (
-        <DropdownMenuItem onSelect={onOpenShare} className="text-sm sm:hidden">
+        <DropdownMenuItem onSelect={onOpenShare} className="text-sm">
           <AccessIcon label={shareLabel} className="size-3.5" />
           Share &amp; settings
         </DropdownMenuItem>
@@ -1751,13 +1762,16 @@ export function DocumentViewer({
         }}
       />
 
-      {/* Single Whisper-Quiet Top Bar (h-12) */}
+      {/* Single Whisper-Quiet Top Bar (aligned with window chrome & draggable on desktop) */}
       <header
+        {...(!isProject ? titleBarDragDeep : {})}
         onContextMenu={(e) => {
           e.preventDefault();
           setHeaderContextPoint({ x: e.clientX, y: e.clientY });
         }}
-        className="flex h-12 shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4"
+        className={`flex shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-border/70 bg-background px-3 sm:px-4 ${
+          isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+        }`}
       >
         {/* Left: Mobile back / Desktop sidebar toggle + Breadcrumbs */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
@@ -1987,25 +2001,6 @@ export function DocumentViewer({
                 </button>
               )}
             </div>
-          )}
-
-          {/* Share Button (hidden on Project surface and on narrow mobile in Edit mode) */}
-          {showShare && onOpenShare && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onOpenShare}
-              title={`${shareLabel} — Manage sharing & settings`}
-              className={`h-7 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground ${
-                isEditMode ? "hidden sm:inline-flex" : ""
-              }`}
-            >
-              <AccessIcon label={shareLabel} className="size-3.5" />
-              <FadeText fadeWidth={12} className="hidden max-w-28 xl:block">
-                {shareLabel}
-              </FadeText>
-            </Button>
           )}
 
           {/* RAG Status Pill — shown only while indexing or on failure (hidden when ready) */}

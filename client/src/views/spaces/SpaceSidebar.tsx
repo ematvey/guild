@@ -1,5 +1,5 @@
 // Minimal, borderless Notion/Guild-native workspace sidebar for Spaces:
-//   - Unified h-12 top bar aligned with DocumentViewer: [←] Title   🔍  ⋯  «
+//   - Unified top bar aligned with the window chrome and DocumentViewer: [←] Title   🔍  ⋯  «
 //   - Collapsible hairline search strip (toggled via 🔍, never clutters default view)
 //   - Quiet header ghost icons (+, ↑, 📁+, ↕) matching Guild's rail.
 //   - Full drag-and-drop for BOTH folders and documents: reorder before/after
@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
+import { TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
   Dialog,
   DialogContent,
@@ -1136,8 +1137,9 @@ export function SpaceSidebar({
       style={{ ["--sidebar-w" as string]: `${sidebarWidth}px` }}
       className={`${asideClass} md:w-[var(--sidebar-w)]`}
     >
-      {/* Unified h-12 Header Bar (pixel-aligned with DocumentViewer) */}
+      {/* Unified Top Bar (pixel-aligned with main rail & DocumentViewer; draggable on desktop) */}
       <div
+        {...(!isProject ? titleBarDragDeep : {})}
         onDragOver={handleRootDragOver}
         onDrop={handleRootDrop}
         onContextMenu={
@@ -1148,9 +1150,9 @@ export function SpaceSidebar({
               }
             : undefined
         }
-        className={`flex h-12 shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 transition-colors ${
-          dropIndicator?.targetType === "root" ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : ""
-        }`}
+        className={`flex shrink-0 items-center justify-between gap-1 border-b border-border/70 px-2 transition-colors ${
+          isProject ? "h-11" : TOP_ROW
+        } ${dropIndicator?.targetType === "root" ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : ""}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
           {!isProject && onBack && (

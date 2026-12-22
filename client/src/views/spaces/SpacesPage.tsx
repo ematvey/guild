@@ -65,6 +65,7 @@ import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Textarea } from "@guild/ui/components/textarea";
 import { PageHeader } from "../../components/page-header";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import {
   createSpace,
   createSpaceFolder,
@@ -94,7 +95,7 @@ import {
 import { count, formatBytes } from "../../lib/format";
 import { relativeTime } from "../../lib/relative-time";
 import { useDebounced } from "../../lib/use-debounced";
-import { AccessIcon, AccessSummaryPill, resolveAccessSummary } from "./access-pill";
+import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { DocumentViewer } from "./DocumentViewer";
 import { classifyDocument, fileExtBadgeLabel, isReadmeDocument, stripSnippetHtml } from "./file-helpers";
 import { ProgressiveMarkdown } from "./ProgressiveMarkdown";
@@ -788,18 +789,26 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
         <PageHeader
           variant="work"
           title="Spaces"
-          description="Write pages, organize documents, and search shared knowledge with citations."
           actions={
             canCreate ? (
-              <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-                <Plus className="size-4" />
-                New space
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="New space"
+                title="New space"
+                onClick={() => setCreateOpen(true)}
+              >
+                <Plus />
               </Button>
             ) : undefined
           }
         />
 
-        <div className="work-page-content space-y-6 pb-14 pt-2">
+        <div className="work-page-content space-y-6 pb-14">
+          <p className="text-sm text-muted-foreground">
+            Write pages, organize documents, and search shared knowledge with citations.
+          </p>
           {/* Prominent Global Hybrid Search Bar (Cmd/Ctrl+K) */}
           <div className="space-y-3">
             <form
@@ -1860,8 +1869,13 @@ export function SpaceWorkspace({
           />
         ) : (
           <div className="flex min-h-0 flex-1 flex-col">
-            {/* Whisper-quiet Folder Top Bar (always gives access to expand collapsed sidebar & Share) */}
-            <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4">
+            {/* Whisper-quiet Folder Top Bar (aligned with the window's top row and draggable on desktop) */}
+            <header
+              {...(!isProject ? titleBarDragDeep : {})}
+              className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 ${
+                isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+              }`}
+            >
               <div className="flex min-w-0 items-center gap-1.5">
                 {sidebarCollapsed && (
                   <Button
@@ -1906,21 +1920,6 @@ export function SpaceWorkspace({
                   ))}
                 </nav>
               </div>
-
-              {!isProject && (
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShareOpen(true)}
-                    className="h-7 gap-1.5 px-2 text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    <AccessIcon label={accessLabel} className="size-3.5" />
-                    <span>{accessLabel}</span>
-                  </Button>
-                </div>
-              )}
             </header>
 
             {/* Folder Overview / Auto-Displayed README */}

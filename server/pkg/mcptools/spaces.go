@@ -1003,7 +1003,7 @@ func (h *Handler) BuildSpacesPromptSection(
 		}
 	}
 
-	b.WriteString("\nCitation rule:\nWhen using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).")
+	b.WriteString("\nCitation & presentation rules:\n- When using information from a Space or Project workspace document, cite it inline using a Markdown link in the exact format [Document Title](/spaces/<space_id>/doc/<document_id>?chunk=<chunk_index>&page=<page_number>) (omit page if 0).\n- Refer to Spaces, Project workspaces, and documents by their display names in user-facing replies — never expose raw UUIDs, internal field names (such as `agent_writable` or `auto_search`), or tool names to the user (keep IDs strictly inside tool calls and Markdown citation links).")
 	return b.String()
 }
 

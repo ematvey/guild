@@ -20,7 +20,7 @@ import { HAS_SHELL } from "../lib/session";
 import { UserBadge } from "../components/user-badge";
 import { ServerMenuItems } from "./server-menu";
 import { CloseSidebarButton, CollapseButton } from "./sidebar/chrome";
-import { TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
 import type { ChatRoute } from "./thread/route";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -40,7 +40,7 @@ export function WorkSidebarHeader({
   return (
     <div
       {...titleBarDragDeep}
-      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
+      className={`flex shrink-0 items-center gap-1 px-1.5 ${TOP_ROW} ${TRAFFIC_LIGHTS_INSET} ${!onClose ? CAPTION_BUTTONS_INSET : ""} ${showDivider ? "border-b border-border/60" : "border-b border-transparent"}`}
     >
       <CollapseButton onCollapse={onToggle} expanded={expanded} />
       {onToggle && (

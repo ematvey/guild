@@ -21,6 +21,7 @@ import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { Spinner } from "@guild/ui/components/spinner";
 import { ensureProjectSpace } from "../../lib/api/projects";
 import { useMachines } from "../../lib/machines-store";
+import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../../lib/titlebar";
 import { ChatListItem } from "../sidebar/rows";
 import { SpaceWorkspace, type SpaceWorkspaceNavigateTarget } from "../spaces/SpacesPage";
 import type { SpacesRoute } from "../spaces/spaces-route";
@@ -200,7 +201,10 @@ export function ProjectWorkspaceView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* Unified full-width Project top bar shared identically across Chats & Workspace */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border px-3 sm:px-4">
+      <div
+        {...titleBarDragDeep}
+        className={`flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 border-b border-border px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+      >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {onBackToProjects && (
             <Button
