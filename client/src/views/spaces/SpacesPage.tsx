@@ -2753,7 +2753,11 @@ export function SpaceWorkspace({
               ) : (
                 <>
                   <DropdownMenuItem
-                    onSelect={() => void downloadSpaceOriginal(overviewContext.doc.id, overviewContext.doc.filename)}
+                    onSelect={() =>
+                      void downloadSpaceOriginal(overviewContext.doc.id, overviewContext.doc.filename, {
+                        includeDeleted: Boolean(isSpaceTrashed || overviewContext.doc.deleted_at),
+                      })
+                    }
                     className="text-sm"
                   >
                     <Download className="size-3.5" />

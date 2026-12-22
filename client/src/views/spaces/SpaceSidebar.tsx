@@ -915,7 +915,14 @@ export function SpaceSidebar({
         )
       ) : (
         <>
-          <DropdownMenuItem onSelect={() => void downloadSpaceOriginal(doc.id, doc.filename)} className="text-sm">
+          <DropdownMenuItem
+            onSelect={() =>
+              void downloadSpaceOriginal(doc.id, doc.filename, {
+                includeDeleted: Boolean(space.deleted_at || doc.deleted_at),
+              })
+            }
+            className="text-sm"
+          >
             <Download className="size-3.5" />
             Download
           </DropdownMenuItem>
