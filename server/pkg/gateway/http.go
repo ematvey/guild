@@ -198,9 +198,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/gateway/integrations/{slug}/connections/reorder", s.withAdmin(s.handleReorderSharedConnections))
 	s.mux.HandleFunc("POST /api/v1/gateway/integrations/{slug}/probe", s.withAdmin(s.handleProbeIntegration))
 	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/access-test", s.withAdmin(s.handleAccessTest))
+	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/usage", s.withAdmin(s.handleIntegrationUsage))
+	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/adoption", s.withAdmin(s.handleIntegrationAdoption))
 	s.mux.HandleFunc("GET /api/v1/gateway/integrations/{slug}/audit", s.withAdmin(s.handleIntegrationAudit))
 	s.mux.HandleFunc("GET /api/v1/gateway/teams/{team}/onboarding", s.withAdmin(s.handleGetTeamOnboarding))
 	s.mux.HandleFunc("PUT /api/v1/gateway/teams/{team}/onboarding", s.withAdmin(s.handleSetTeamOnboarding))
+	s.mux.HandleFunc("GET /api/v1/gateway/usage-summary", s.withAdmin(s.handleUsageSummary))
+	s.mux.HandleFunc("GET /api/v1/gateway/compliance", s.withAdmin(s.handleOrgCompliance))
 	s.mux.HandleFunc("GET /api/v1/gateway/audit", s.withAdmin(s.handleAudit))
 	s.mux.HandleFunc("GET /api/v1/gateway/access-matrix", s.withAdmin(s.handleAccessMatrix))
 
@@ -1384,6 +1388,46 @@ func (s *Server) handleAccessMatrix(w http.ResponseWriter, r *http.Request, c *C
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"members": entries})
+}
+
+func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	res, err := s.store.GetUsageSummary(r.Context(), c.OrgID, days)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIntegrationUsage(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	res, err := s.store.GetIntegrationUsage(r.Context(), c.OrgID, r.PathValue("slug"), days)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleIntegrationAdoption(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	activeDays, _ := strconv.Atoi(r.URL.Query().Get("active_days"))
+	res, err := s.store.GetIntegrationAdoption(r.Context(), c.OrgID, r.PathValue("slug"), activeDays)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleOrgCompliance(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
+	activeDays, _ := strconv.Atoi(r.URL.Query().Get("active_days"))
+	res, err := s.store.GetOrgCompliance(r.Context(), c.OrgID, activeDays)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // --- Admin Hosted LLM Gateway handlers ---
