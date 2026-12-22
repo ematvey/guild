@@ -163,7 +163,7 @@ export function FolderBrowser({
           </button>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-md border border-border">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
         {state.entries === null && !state.error && <SkeletonRows />}
         {state.error && (
           <div className="p-3 text-muted-foreground">

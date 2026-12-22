@@ -592,7 +592,7 @@ export function AppsPage({
     ];
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
           <PageHeader
             variant="work"
             title="Apps"
@@ -722,7 +722,7 @@ export function AppsPage({
     },
   ];
   return (
-    <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <section className="min-h-0 flex-1 overflow-y-auto overscroll-none">
       <div className="work-page-content py-6 sm:py-10">
         <PageHeader title="Apps" description="Browse apps published to this workspace." />
         <DataTable

@@ -143,10 +143,12 @@ html {
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11", "calt";
+  overscroll-behavior: none;
 }
 
 body {
   font-weight: 400;
+  overscroll-behavior: none;
 }
 
 /* Markdown **bold** renders <strong>/<b>; keep bold clearly distinct from
@@ -234,12 +236,12 @@ b {
   }
 }
 
-/* Floating scrollbars: native bars are hidden and take no space; the
-   scroll tracker (client scroll-activity.ts) renders a
-   .floating-scrollbar-thumb over each scrolling container's right edge
-   while it is being scrolled. */
+/* Floating scrollbars and no overscroll bounce: native bars are hidden and
+   take no space, and overscroll bounce/chaining is disabled across every
+   scrolling container. */
 * {
   scrollbar-width: none;
+  overscroll-behavior: none;
 }
 
 ::-webkit-scrollbar {

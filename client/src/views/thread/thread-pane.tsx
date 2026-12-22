@@ -427,7 +427,7 @@ export function ThreadPane({
         <div
           ref={scroll.pane}
           data-scrollable
-          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable]"
+          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable]"
           onScroll={scroll.onScroll}
         >
           <div

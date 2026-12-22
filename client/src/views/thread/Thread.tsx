@@ -490,7 +490,7 @@ function ThreadView(props: ThreadProps) {
     </RoutePage>
   ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
     <RoutePage title="Scheduled tasks" onOpenDrawer={openDrawerFromContent}>
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <div>
           <AgentRoutinesPage
             agentId={route.agents.agentId}

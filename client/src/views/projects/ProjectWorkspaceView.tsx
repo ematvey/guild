@@ -341,7 +341,7 @@ export function ProjectWorkspaceView({
 
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
-        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
           <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
             {projectChats.length > 0 && (
               <div className="mb-4 flex items-center gap-2 border-b border-border/60 pb-2">

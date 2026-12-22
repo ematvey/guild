@@ -66,7 +66,7 @@ export function QuestionCard({
           });
         }}
       >
-        <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-contain px-4 pb-3 sm:px-5">
+        <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-none px-4 pb-3 sm:px-5">
           {question.questions.map(({ question: prompt, choices, multiple }, index) => {
             const safeChoices = Array.isArray(choices) ? choices : [];
             return (

@@ -379,7 +379,7 @@ export function SkillsPanel({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-scrollable>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none" data-scrollable>
         {header}
         {workToolbar}
         <div className="work-page-content pb-8 pt-3">

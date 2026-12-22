@@ -972,7 +972,7 @@ export function GlobalSearchPalette({
           id={listboxId}
           role="listbox"
           aria-label="Search results"
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none px-2 py-2"
         >
           {sections.map((section, sectionIdx) => (
             <div key={section.id} role="group" aria-label={section.label} className={sectionIdx > 0 ? "mt-2" : ""}>
@@ -1074,7 +1074,7 @@ export function GlobalSearchPalette({
             aria-label="Result preview"
             className="hidden w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
           >
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
                 <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>

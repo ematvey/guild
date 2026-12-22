@@ -550,7 +550,7 @@ export function SkillDetail({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background" data-scrollable>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none bg-background" data-scrollable>
         <DetailHeader
           slug={detail.slug}
           management={management}

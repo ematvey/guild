@@ -186,7 +186,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       <div
         ref={syncSidebarScroll}
         onScroll={(event) => setSidebarScrolled(event.currentTarget.scrollTop > 0)}
-        className="work-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
+        className="work-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none"
       >
         {sidebarMode === "settings" ? (
           <SettingsPanel

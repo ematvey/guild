@@ -924,7 +924,7 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <PageHeader
           variant="work"
           title="Spaces"

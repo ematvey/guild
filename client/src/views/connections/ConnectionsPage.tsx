@@ -437,7 +437,7 @@ function ConnectionDetailsDialog({
 
             <div
               data-scrollable
-              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
+              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-none px-1 py-1"
             >
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-sm">
                 <div>
@@ -938,7 +938,7 @@ function AddCustomIntegrationDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-1">
+        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-none px-1 py-1">
           {!authorizing ? (
             <>
               <div className="space-y-1.5">
@@ -1195,7 +1195,7 @@ function ReconnectSignInDialog({
             Sign in in your browser, then paste the one-time code shown on the page.
           </DialogDescription>
         </DialogHeader>
-        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 py-1">
+        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-none px-1 py-1">
           {target && (
             <Button
               type="button"
@@ -1304,7 +1304,7 @@ function CustomIntegrationDetailsDialog({
             </DialogHeader>
             <div
               data-scrollable
-              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
+              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-none px-1 py-1"
             >
               {probe && !probe.ok && probe.error && (
                 <p
@@ -1518,7 +1518,7 @@ export function ConnectionsPage({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <PageHeader
           variant="work"
           title="Connections"

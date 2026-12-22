@@ -2635,7 +2635,7 @@ export function DocumentViewer({
             {activeHighlightChunk && !isEditMode && (
               <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />
             )}
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
               <div className="mx-auto flex w-full max-w-6xl justify-center gap-10 px-4 py-8 sm:px-10 sm:py-12">
                 {/* Primary Reading / Editing Column */}
                 <div ref={editorSurfaceRef} className="min-w-0 w-full max-w-3xl flex-1">
@@ -2744,12 +2744,6 @@ export function DocumentViewer({
           </div>
         ) : kind === "pdf" ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            {/* Canvas title for opaque PDF */}
-            <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-              <FadeText as="h1" className="guild-inline-title text-2xl">
-                {doc.title}
-              </FadeText>
-            </div>
             {/* Subtle citation highlight chip when jumping to a chunk on PDF */}
             {activeHighlightChunk && (
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-amber-500/10 px-4 py-1.5 text-sm text-amber-800 dark:text-amber-300">
@@ -2797,11 +2791,6 @@ export function DocumentViewer({
           </div>
         ) : kind === "tabular" ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-6">
-              <FadeText as="h1" className="guild-inline-title text-2xl">
-                {doc.title}
-              </FadeText>
-            </div>
             <SheetTableViewer
               filename={activeMeta?.filename ?? doc.filename}
               sizeBytes={activeVersion?.size_bytes ?? doc.size_bytes}
@@ -2824,11 +2813,6 @@ export function DocumentViewer({
           </div>
         ) : kind === "image" ? (
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="shrink-0 border-b border-border/50 bg-background px-4 py-2.5 sm:px-8">
-              <FadeText as="h1" className="guild-inline-title text-2xl">
-                {doc.title}
-              </FadeText>
-            </div>
             {/* Discreet Original Strip + Zoom */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/15 px-4 py-2 sm:px-8">
               <FadeText className="flex-1 text-sm text-muted-foreground">
@@ -2914,7 +2898,6 @@ export function DocumentViewer({
             {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
             <div data-scrollable className="min-h-0 flex-1 overflow-auto px-4 py-6 sm:px-8 sm:py-8">
               <div className="mx-auto min-w-0 max-w-4xl space-y-4">
-                <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
                 <div className="overflow-hidden rounded-xl border border-border bg-card">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/25 px-4 py-2">
                     <FadeText className="flex-1 font-mono text-sm text-muted-foreground">
@@ -2962,7 +2945,6 @@ export function DocumentViewer({
             {activeHighlightChunk && <CitedChunkChip chunk={activeHighlightChunk} onClear={clearCitation} />}
             <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-10 sm:py-10">
               <div className="mx-auto min-w-0 max-w-3xl space-y-6">
-                <h1 className="guild-inline-title text-2xl">{doc.title}</h1>
                 {/* Discreet Original File Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-2.5 text-sm text-muted-foreground">
                   <FadeText className="flex-1">

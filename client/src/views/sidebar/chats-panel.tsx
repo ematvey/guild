@@ -332,7 +332,7 @@ export const ChatsPanel = memo(function ChatsPanel({
         ].sort(byRecentActivity)
       : [];
     return (
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <PageHeader
           variant="work"
           inlineActions

@@ -376,7 +376,7 @@ export function OrgSpacesSection({
       : 0;
 
   return (
-    <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-scrollable>
+    <section className="min-h-0 flex-1 overflow-y-auto overscroll-none" data-scrollable>
       <div className="work-page-content space-y-8 py-6 sm:py-10">
         <PageHeader
           title="Spaces"
