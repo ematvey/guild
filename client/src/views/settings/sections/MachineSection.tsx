@@ -8,7 +8,7 @@
 //! machine: its row goes, its session is revoked and its socket closes.
 
 import { useState } from "react";
-import { Cpu, Plus } from "lucide-react";
+import { Cpu, Plus } from "@phosphor-icons/react";
 import { SkeletonForm } from "@guild/ui/components/skeleton";
 import { Button } from "@guild/ui/components/button";
 import {

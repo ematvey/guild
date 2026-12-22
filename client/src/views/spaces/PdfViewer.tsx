@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
-import { AlertCircle, Maximize2, Minus, Plus } from "lucide-react";
+import { WarningCircle, ArrowsOutSimple, Minus, Plus } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
@@ -227,7 +227,7 @@ function PdfPageRow({
           role="alert"
           className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-background/95 p-4 text-center"
         >
-          <AlertCircle className="size-4 text-destructive" aria-hidden="true" />
+          <WarningCircle className="size-4 text-destructive" aria-hidden="true" />
           <p className="text-sm font-medium text-foreground">Unable to render page {pageNumber}</p>
           <p className="max-w-xs text-sm text-muted-foreground">{pageError}</p>
         </div>
@@ -695,7 +695,7 @@ export function PdfViewer({
           </div>
 
           {highlightedPages.length > 1 ? (
-            <div className="ml-1 inline-flex flex-wrap items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
+            <div className="ml-1 inline-flex flex-wrap items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-300">
               <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
               <span className="hidden sm:inline">Highlighted:</span>
               {highlightedPages.map((p) => (
@@ -703,10 +703,8 @@ export function PdfViewer({
                   key={p}
                   type="button"
                   onClick={() => jumpToPage(p)}
-                  className={`rounded-full px-1.5 py-0.2 tabular-nums transition-colors ${
-                    p === currentPage
-                      ? "bg-amber-500/30 font-semibold text-amber-950 dark:text-amber-100"
-                      : "hover:bg-amber-500/20"
+                  className={`rounded px-1 tabular-nums transition-colors ${
+                    p === currentPage ? "font-semibold underline underline-offset-2" : "hover:bg-accent"
                   }`}
                 >
                   p. {p}
@@ -715,7 +713,7 @@ export function PdfViewer({
             </div>
           ) : highlightedPages.length === 1 ? (
             highlightsByPage.has(currentPage) ? (
-              <span className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
+              <span className="ml-1 inline-flex items-center gap-1.5 text-sm font-medium text-amber-700 dark:text-amber-300">
                 <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                 Highlighted excerpt
               </span>
@@ -723,7 +721,7 @@ export function PdfViewer({
               <button
                 type="button"
                 onClick={() => jumpToPage(highlightedPages[0])}
-                className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                className="ml-1 inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-sm font-medium text-amber-700 transition-colors hover:bg-accent dark:text-amber-300"
               >
                 <span className="size-1.5 rounded-full bg-amber-500" aria-hidden="true" />
                 Highlight on p. {highlightedPages[0]}
@@ -771,7 +769,7 @@ export function PdfViewer({
             onClick={toggleFitWidth}
             title="Fit page width (up to 100%)"
           >
-            <Maximize2 className="size-3" />
+            <ArrowsOutSimple className="size-3" />
             Fit
           </Button>
         </div>
@@ -806,7 +804,7 @@ export function PdfViewer({
             </div>
           ) : error ? (
             <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-2 py-16 text-center">
-              <AlertCircle className="size-5 text-destructive" />
+              <WarningCircle className="size-5 text-destructive" />
               <p className="text-sm font-medium text-foreground">Unable to display PDF</p>
               <p className="text-sm text-muted-foreground">{error}</p>
             </div>

@@ -7,21 +7,21 @@ import { FadeText } from "@guild/ui/components/fade-text";
 import type { Editor } from "@tiptap/core";
 import {
   CheckSquare,
-  Code2,
+  CodeSimple,
   FileText,
-  Heading1,
-  Heading2,
-  Heading3,
-  ImagePlus,
-  List,
-  ListOrdered,
-  type LucideIcon,
+  TextHOne,
+  TextHTwo,
+  TextHThree,
+  Images,
+  ListBullets,
+  ListNumbers,
+  type Icon as PhosphorIcon,
   Minus,
-  Pilcrow,
+  Paragraph,
   Plus,
-  Quote,
-  Table2,
-} from "lucide-react";
+  Quotes,
+  Table as TableIcon,
+} from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface BlockGutterMenuProps {
@@ -44,7 +44,7 @@ interface InsertItem {
   section: "basic" | "media";
   label: string;
   description: string;
-  icon: LucideIcon;
+  icon: PhosphorIcon;
   run: (
     editor: Editor,
     target: HoveredBlock,
@@ -73,7 +73,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Text",
     description: "Plain paragraph",
-    icon: Pilcrow,
+    icon: Paragraph,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setParagraph().run();
     },
@@ -83,7 +83,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Heading 1",
     description: "Big section heading",
-    icon: Heading1,
+    icon: TextHOne,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHeading({ level: 1 }).run();
     },
@@ -93,7 +93,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Heading 2",
     description: "Medium section heading",
-    icon: Heading2,
+    icon: TextHTwo,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHeading({ level: 2 }).run();
     },
@@ -103,7 +103,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Heading 3",
     description: "Small subsection heading",
-    icon: Heading3,
+    icon: TextHThree,
     run: (ed, target) => {
       focusTargetBlock(ed, target).setHeading({ level: 3 }).run();
     },
@@ -113,7 +113,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Bulleted list",
     description: "Simple bullet list",
-    icon: List,
+    icon: ListBullets,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleBulletList().run();
     },
@@ -123,7 +123,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Numbered list",
     description: "Sequential numbered list",
-    icon: ListOrdered,
+    icon: ListNumbers,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleOrderedList().run();
     },
@@ -143,7 +143,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "basic",
     label: "Quote / Callout",
     description: "Highlighted note or quote",
-    icon: Quote,
+    icon: Quotes,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleBlockquote().run();
     },
@@ -163,7 +163,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "media",
     label: "Table",
     description: "3×3 table with header row",
-    icon: Table2,
+    icon: TableIcon,
     run: (ed, target) => {
       focusTargetBlock(ed, target).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
     },
@@ -173,7 +173,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "media",
     label: "Image",
     description: "Upload image to space",
-    icon: ImagePlus,
+    icon: Images,
     run: (ed, target, triggerImageUpload) => {
       if (target.isEmptyParagraph) {
         const pos = target.blockPos + 1;
@@ -195,7 +195,7 @@ const INSERT_ITEMS: InsertItem[] = [
     section: "media",
     label: "Code block",
     description: "Syntax-highlighted code",
-    icon: Code2,
+    icon: CodeSimple,
     run: (ed, target) => {
       focusTargetBlock(ed, target).toggleCodeBlock().run();
     },

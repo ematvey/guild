@@ -2,18 +2,18 @@
 // the expanded body per persisted widget kind.
 import { useState } from "react";
 import {
-  Download,
+  DownloadSimple,
   Eye,
-  FileCode2,
-  FileDiff,
-  FileDown,
+  FileCode,
+  FileDashed,
+  FileArrowDown,
   FileText,
   Globe,
-  Loader2,
-  Search,
-  SquareTerminal,
+  SpinnerGap,
+  MagnifyingGlass,
+  TerminalWindow,
   Wrench,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import Markdown from "react-markdown";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import { Frame } from "../frame";
@@ -37,49 +37,41 @@ import {
 import { useMachines } from "../../lib/machines-store";
 import { FadeText } from "@guild/ui/components/fade-text";
 
-/// Status pill on tool frames and page cards.
+/// Status indicator on tool frames and page cards.
 export function StatusPill({ status }: { status: "running" | "done" | "error" }) {
   const cls = {
-    running: "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-    done: "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-    error: "border-destructive/40 bg-destructive/10 text-destructive",
+    running: "text-amber-600 dark:text-amber-400",
+    done: "text-emerald-600 dark:text-emerald-400",
+    error: "text-destructive",
   }[status];
-  return (
-    <span className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>{status}</span>
-  );
+  return <span className={`shrink-0 text-sm font-medium ${cls}`}>{status}</span>;
 }
 
 export function statusPillCls(ok: boolean): string {
-  return ok
-    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-    : "border-destructive/40 bg-destructive/10 text-destructive";
+  return ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive";
 }
 
 export function TruncatedBadge() {
-  return (
-    <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-px text-sm uppercase tracking-wide text-amber-600 dark:text-amber-400">
-      truncated
-    </span>
-  );
+  return <span className="text-sm font-medium text-amber-600 dark:text-amber-400">truncated</span>;
 }
 
 function ToolKindIcon({ kind }: { kind: string }) {
   const cls = "size-3 shrink-0 text-muted-foreground";
   switch (kind) {
     case "search":
-      return <Search className={cls} />;
+      return <MagnifyingGlass className={cls} />;
     case "fetch":
       return <Globe className={cls} />;
     case "terminal":
-      return <SquareTerminal className={cls} />;
+      return <TerminalWindow className={cls} />;
     case "codemode":
-      return <FileCode2 className={cls} />;
+      return <FileCode className={cls} />;
     case "read":
       return <FileText className={cls} />;
     case "artifact":
-      return <FileDown className={cls} />;
+      return <FileArrowDown className={cls} />;
     case "diff":
-      return <FileDiff className={cls} />;
+      return <FileDashed className={cls} />;
     default:
       return <Wrench className={cls} />;
   }
@@ -110,7 +102,7 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
   };
   return (
     <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-secondary px-2 py-1">
-      <FileDown className="size-3.5 shrink-0 text-muted-foreground" />
+      <FileArrowDown className="size-3.5 shrink-0 text-muted-foreground" />
       <FadeText className="max-w-56 font-medium" title={card.filename}>
         {card.filename}
       </FadeText>
@@ -141,7 +133,7 @@ function ArtifactDownloadCard({ card }: { card: ArtifactCard }) {
         disabled={state === "busy"}
         onClick={() => void download()}
       >
-        {state === "busy" ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
+        {state === "busy" ? <SpinnerGap className="size-3 animate-spin" /> : <DownloadSimple className="size-3" />}
         {state === "failed" ? "Retry" : "Download"}
       </button>
     </div>
@@ -158,10 +150,10 @@ function CodemodeCallList({ calls }: { calls: CodemodeCallRow[] }) {
       {calls.map((c) => {
         const cls =
           c.status === "ok"
-            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            ? "text-emerald-600 dark:text-emerald-400"
             : c.status === "error"
-              ? "border-destructive/40 bg-destructive/10 text-destructive"
-              : "border-border bg-muted text-muted-foreground";
+              ? "text-destructive"
+              : "text-muted-foreground";
         return (
           <div
             key={c.id}
@@ -180,9 +172,7 @@ function CodemodeCallList({ calls }: { calls: CodemodeCallRow[] }) {
                     {codemodeDuration(c.durationMs)}
                   </span>
                 )}
-                <span className={`rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>
-                  {c.status}
-                </span>
+                <span className={`text-sm font-medium ${cls}`}>{c.status}</span>
               </span>
             </div>
             {c.error && (
@@ -308,13 +298,9 @@ function ToolBody({ t }: { t: ToolBlock }) {
               </FadeText>
             ) : null;
           })()}
-          {/* pills only for failures: HTTP errors surface, 2xx stays quiet */}
+          {/* status text only for failures: HTTP errors surface, 2xx stays quiet */}
           {m?.status_code != null && m.status_code >= 400 && (
-            <span
-              className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${statusPillCls(false)}`}
-            >
-              {m.status_code}
-            </span>
+            <span className={`shrink-0 text-sm font-medium ${statusPillCls(false)}`}>{m.status_code}</span>
           )}
           {m?.truncated && <TruncatedBadge />}
         </div>
@@ -348,11 +334,7 @@ function ToolBody({ t }: { t: ToolBlock }) {
         )}
         {/* failures only: a clean exit stays quiet */}
         {m?.exit_code != null && m.exit_code !== 0 && (
-          <span
-            className={`inline-block rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${statusPillCls(false)}`}
-          >
-            exit {m.exit_code}
-          </span>
+          <span className={`inline-block text-sm font-medium ${statusPillCls(false)}`}>exit {m.exit_code}</span>
         )}
       </div>
     );
@@ -459,7 +441,7 @@ export function ToolFrame({ t }: { t: ToolBlock }) {
         <>
           <span className={`mr-3 font-medium text-foreground/80 ${pulse}`}>{toolLabel(t)}</span>
           {machineName !== undefined && (
-            <span className={`mr-3 shrink-0 rounded-full border px-1.5 py-px text-sm ${pulse}`} title={target}>
+            <span className={`mr-3 shrink-0 text-sm text-muted-foreground ${pulse}`} title={target}>
               on {machineName}
             </span>
           )}

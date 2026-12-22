@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Copy, Cpu, KeyRound, Pencil, Plus, ShieldCheck, Trash2, X } from "lucide-react";
+import { Copy, Cpu, Key as KeyIcon, PencilSimple, Plus, ShieldCheck, Trash, X } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -11,7 +11,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -367,7 +366,7 @@ export function LLMGatewaySection() {
       <section className="space-y-4 rounded-lg border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-medium text-sm">
-            <KeyRound className="size-4 text-muted-foreground" /> Upstream Providers
+            <KeyIcon className="size-4 text-muted-foreground" /> Upstream Providers
           </div>
           {editingProvider && (
             <Button type="button" variant="ghost" size="sm" onClick={resetProviderForm}>
@@ -387,10 +386,10 @@ export function LLMGatewaySection() {
                 }`}
               >
                 <div className="space-y-0.5">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 text-sm">
                     <span className="font-mono font-medium text-foreground">{p.provider}</span>
-                    <Badge variant="outline">{p.protocol}</Badge>
-                    <Badge variant={p.has_key ? "secondary" : "outline"}>{p.has_key ? "Key stored" : "No key"}</Badge>
+                    <span className="text-muted-foreground">· {p.protocol}</span>
+                    <span className="text-muted-foreground">· {p.has_key ? "Key stored" : "No key"}</span>
                   </div>
                   <div className="font-mono text-muted-foreground">{p.base_url}</div>
                 </div>
@@ -402,7 +401,7 @@ export function LLMGatewaySection() {
                     aria-label={`Edit provider ${p.provider}`}
                     onClick={() => startEditProvider(p)}
                   >
-                    <Pencil className="size-3.5" />
+                    <PencilSimple className="size-3.5" />
                   </Button>
                   <Button
                     type="button"
@@ -416,7 +415,7 @@ export function LLMGatewaySection() {
                       if (editingProvider === p.provider) resetProviderForm();
                     }}
                   >
-                    <Trash2 className="size-3.5" />
+                    <Trash className="size-3.5" />
                   </Button>
                 </div>
               </div>
@@ -465,7 +464,7 @@ export function LLMGatewaySection() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={savingProvider} onClick={() => void saveProvider()}>
-            {editingProvider ? <Pencil className="size-3.5" /> : <Plus className="size-3.5" />}
+            {editingProvider ? <PencilSimple className="size-3.5" /> : <Plus className="size-3.5" />}
             {editingProvider ? "Update provider" : "Save provider"}
           </Button>
           {editingProvider && (
@@ -510,23 +509,58 @@ export function LLMGatewaySection() {
                       → {r.provider}/{r.upstream_model}
                     </span>
                     {!r.enabled && (
-                      <Badge variant="outline" className="text-muted-foreground">
-                        Disabled
-                      </Badge>
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          ·
+                        </span>
+                        <span className="text-sm text-muted-foreground">Disabled</span>
+                      </>
                     )}
-                    <Badge variant="outline">{r.context_window.toLocaleString()} ctx</Badge>
-                    {r.reasoning && <Badge variant="secondary">Reasoning</Badge>}
-                    {(r.modalities ?? []).map((m) => (
-                      <Badge key={m} variant="outline">
-                        {m}
-                      </Badge>
-                    ))}
+                    <span aria-hidden="true" className="text-muted-foreground">
+                      ·
+                    </span>
+                    <span className="text-sm text-muted-foreground">{r.context_window.toLocaleString()} ctx</span>
+                    {r.reasoning && (
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          ·
+                        </span>
+                        <span className="text-sm text-muted-foreground">Reasoning</span>
+                      </>
+                    )}
+                    {(r.modalities ?? []).length > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          ·
+                        </span>
+                        <span className="text-sm text-muted-foreground">{(r.modalities ?? []).join(", ")}</span>
+                      </>
+                    )}
                     {r.max_output_tokens != null && (
-                      <Badge variant="outline">Max {r.max_output_tokens.toLocaleString()} out</Badge>
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          ·
+                        </span>
+                        <span className="text-sm text-muted-foreground">
+                          Max {r.max_output_tokens.toLocaleString()} out
+                        </span>
+                      </>
                     )}
-                    {r.temperature != null && <Badge variant="outline">Temp {r.temperature}</Badge>}
+                    {r.temperature != null && (
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          ·
+                        </span>
+                        <span className="text-sm text-muted-foreground">Temp {r.temperature}</span>
+                      </>
+                    )}
                     {r.monthly_spend_limit_usd != null && (
-                      <Badge variant="secondary">Cap ${r.monthly_spend_limit_usd}/mo</Badge>
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground">
+                          ·
+                        </span>
+                        <span className="text-sm text-muted-foreground">Cap ${r.monthly_spend_limit_usd}/mo</span>
+                      </>
                     )}
                   </div>
                   <div className="text-muted-foreground">
@@ -547,7 +581,7 @@ export function LLMGatewaySection() {
                     aria-label={`Edit route ${r.model}`}
                     onClick={() => startEditRoute(r)}
                   >
-                    <Pencil className="size-3.5" />
+                    <PencilSimple className="size-3.5" />
                   </Button>
                   <Button
                     type="button"
@@ -561,7 +595,7 @@ export function LLMGatewaySection() {
                       if (editingRouteModel === r.model) resetRouteForm();
                     }}
                   >
-                    <Trash2 className="size-3.5" />
+                    <Trash className="size-3.5" />
                   </Button>
                 </div>
               </div>
@@ -648,7 +682,7 @@ export function LLMGatewaySection() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={savingRoute} onClick={() => void saveRoute()}>
-            {editingRouteModel ? <Pencil className="size-3.5" /> : <Plus className="size-3.5" />}
+            {editingRouteModel ? <PencilSimple className="size-3.5" /> : <Plus className="size-3.5" />}
             {editingRouteModel ? "Update model route" : "Save model route"}
           </Button>
           {editingRouteModel && (
@@ -686,8 +720,8 @@ export function LLMGatewaySection() {
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{k.name}</span>
-                    <Badge variant={k.user_id ? "outline" : "secondary"}>{k.user_id ? "Member" : "Org-wide"}</Badge>
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                    <span className="text-sm text-muted-foreground">· {k.user_id ? "Member" : "Org-wide"}</span>
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                       {k.prefix}…
                     </code>
                   </div>
@@ -697,9 +731,7 @@ export function LLMGatewaySection() {
                   </div>
                 </div>
                 {k.revoked_at ? (
-                  <Badge variant="outline" className="text-muted-foreground">
-                    Revoked
-                  </Badge>
+                  <span className="text-sm text-muted-foreground">Revoked</span>
                 ) : (
                   <Button
                     type="button"

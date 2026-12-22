@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { WarningCircle, SpinnerGap } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@guild/ui/components/card";
 import {
@@ -239,7 +239,7 @@ export function WebLogin({
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
         <div role="status" className="flex items-center gap-2.5 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          <SpinnerGap className="size-4 animate-spin" aria-hidden="true" />
           <span>Redirecting to sign in…</span>
         </div>
       </div>
@@ -267,7 +267,7 @@ export function WebLogin({
               role="alert"
               className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
             >
-              <AlertCircle className="mt-0.5 size-4 shrink-0" />
+              <WarningCircle className="mt-0.5 size-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}

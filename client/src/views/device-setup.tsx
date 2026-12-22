@@ -1,7 +1,7 @@
 // "Set up a device": explains why the desktop app exists, lists installers
 // with the visitor's OS preselected, and issues a pairing code.
 import { useEffect, useState } from "react";
-import { Copy, Download } from "lucide-react";
+import { Copy, DownloadSimple } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -123,7 +123,7 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
                     </p>
                   </div>
                   <Button size="sm" onClick={() => startDownload(r)} disabled={dlBusy === r.id}>
-                    <Download /> {dlBusy === r.id ? "…" : "Download"}
+                    <DownloadSimple /> {dlBusy === r.id ? "…" : "Download"}
                   </Button>
                 </div>
               ))}
@@ -167,7 +167,7 @@ export function DeviceSetupDialog({ open, onOpenChange }: { open: boolean; onOpe
           {os === "mac" && (
             <div className="space-y-3 rounded-lg border border-primary/50 bg-primary/10 p-3 text-sm text-foreground ring-1 ring-primary/20">
               <h2 className="flex items-center gap-1.5 font-semibold text-primary">
-                <Download className="size-4" /> First install on macOS
+                <DownloadSimple className="size-4" /> First install on macOS
               </h2>
               <ol className="list-decimal space-y-2 pl-5 text-muted-foreground">
                 <li>

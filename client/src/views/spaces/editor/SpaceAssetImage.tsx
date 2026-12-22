@@ -7,7 +7,14 @@
 import { FadeText } from "@guild/ui/components/fade-text";
 import Image from "@tiptap/extension-image";
 import { type NodeViewProps, NodeViewWrapper, ReactNodeViewRenderer } from "@tiptap/react";
-import { Captions, Download, ImageOff, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import {
+  ClosedCaptioning,
+  DownloadSimple,
+  ImageBroken,
+  SpinnerGap,
+  ArrowsClockwise,
+  Trash,
+} from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { ContentImage } from "../../genui/image";
@@ -116,7 +123,7 @@ export function AuthedSpaceImage({
       <span
         className={`my-2 inline-flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground ${className ?? ""}`}
       >
-        <ImageOff className="size-3.5 shrink-0" aria-hidden="true" />
+        <ImageBroken className="size-3.5 shrink-0" aria-hidden="true" />
         <FadeText fadeWidth={12}>{alt?.trim() || "Image unavailable"}</FadeText>
       </span>
     );
@@ -227,7 +234,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
               }`}
             >
-              <Captions className="size-3.5" aria-hidden="true" />
+              <ClosedCaptioning className="size-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -255,9 +262,9 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
                 className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
               >
                 {replacing ? (
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                  <SpinnerGap className="size-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <ArrowsClockwise className="size-3.5" aria-hidden="true" />
                 )}
               </button>
             </>
@@ -275,7 +282,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
               }}
               className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <Download className="size-3.5" aria-hidden="true" />
+              <DownloadSimple className="size-3.5" aria-hidden="true" />
             </button>
           )}
 
@@ -291,7 +298,7 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
               }}
               className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             >
-              <Trash2 className="size-3.5" aria-hidden="true" />
+              <Trash className="size-3.5" aria-hidden="true" />
             </button>
           )}
         </div>

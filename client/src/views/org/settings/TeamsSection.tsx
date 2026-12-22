@@ -3,10 +3,9 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Info, Plug, UsersRound } from "lucide-react";
+import { Info, Plug, UsersThree } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { DataTable } from "@guild/ui/components/data-table";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -53,12 +52,15 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
         header: "Team",
         cell: ({ row }) => (
           <div className="flex items-center gap-2.5">
-            <UsersRound className="size-4 shrink-0 text-muted-foreground" />
+            <UsersThree className="size-4 shrink-0 text-muted-foreground" />
             <span className="font-medium">{row.original.name}</span>
             {row.original.scim_managed && (
-              <Badge variant="outline" className="text-sm font-normal">
-                SCIM
-              </Badge>
+              <>
+                <span aria-hidden="true" className="text-muted-foreground">
+                  ·
+                </span>
+                <span className="text-sm text-muted-foreground">SCIM</span>
+              </>
             )}
           </div>
         ),
@@ -97,7 +99,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
           <EmptyState
             title="Team not found"
             hint="This group is no longer present in the directory."
-            icon={UsersRound}
+            icon={UsersThree}
           />
         </div>
       );
@@ -127,7 +129,7 @@ export default function TeamsSection({ detail = null, onDetailChange }: SectionD
         onRowClick={(t) => onDetailChange(rowDetailCodec.format(t.id))}
         empty={
           <EmptyState
-            icon={UsersRound}
+            icon={UsersThree}
             title="No teams yet"
             hint="Teams appear here automatically when synced from SCIM or when members sign in with identity provider group claims."
           />
@@ -258,9 +260,7 @@ function TeamOnboardingCard({ teamName }: { teamName: string }) {
                     </div>
                   </div>
                 </label>
-                <Badge variant="outline" className="shrink-0 text-sm">
-                  {memberAuthMethodSummary(opt.method)}
-                </Badge>
+                <span className="shrink-0 text-sm text-muted-foreground">{memberAuthMethodSummary(opt.method)}</span>
               </li>
             );
           })}
@@ -281,9 +281,12 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
           <span className="flex flex-wrap items-center gap-2">
             <span>{team.name}</span>
             {team.scim_managed && (
-              <Badge variant="outline" className="text-sm font-normal">
-                SCIM
-              </Badge>
+              <>
+                <span aria-hidden="true" className="text-muted-foreground">
+                  ·
+                </span>
+                <span className="text-sm font-normal text-muted-foreground">SCIM</span>
+              </>
             )}
           </span>
         }
@@ -322,16 +325,13 @@ function TeamDetail({ team, onBack }: { team: TeamRow; onBack: () => void }) {
                   size="sm"
                   className="min-w-0 flex-1"
                 />
-                <Badge
-                  variant="outline"
-                  className={
-                    member.role === "admin"
-                      ? "border-transparent bg-primary/10 text-primary"
-                      : "border-transparent bg-accent text-muted-foreground"
-                  }
+                <span
+                  className={`text-sm ${
+                    member.role === "admin" ? "font-medium text-primary" : "text-muted-foreground"
+                  }`}
                 >
                   {member.role}
-                </Badge>
+                </span>
               </li>
             ))}
           </ul>

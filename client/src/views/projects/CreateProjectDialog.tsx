@@ -5,7 +5,7 @@
 // machine's executor socket (read-only ops).
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Cloud, HardDrive, Monitor, X as XIcon } from "lucide-react";
+import { Cloud, HardDrive, Monitor, X as XIcon } from "@phosphor-icons/react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";

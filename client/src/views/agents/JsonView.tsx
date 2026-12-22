@@ -3,7 +3,7 @@
 // plain-text fallback.
 
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { CaretDown, CaretRight } from "@phosphor-icons/react";
 import { cn } from "@guild/ui/lib/utils";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -180,7 +180,7 @@ function JsonNode({
           onClick={() => setOpen((current) => !current)}
           className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
         >
-          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          {open ? <CaretDown className="size-3" /> : <CaretRight className="size-3" />}
         </button>
         <div className="min-w-0">
           {prefix}

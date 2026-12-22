@@ -5,7 +5,7 @@
 // path adapter; the body owns only the interaction.
 
 import { useEffect, useReducer, useRef, useState } from "react";
-import { ChevronRight, CornerDownLeft, Folder, FolderOpen } from "lucide-react";
+import { CaretRight, ArrowElbowDownLeft, Folder, FolderOpen } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
@@ -140,7 +140,7 @@ export function FolderBrowser({
       <div className="flex items-center gap-0.5 overflow-x-auto text-sm">
         {crumbs.map((c, i) => (
           <span key={c.path} className="flex shrink-0 items-center">
-            {i > 0 && <ChevronRight className="size-3 text-muted-foreground/50" />}
+            {i > 0 && <CaretRight className="size-3 text-muted-foreground/50" />}
             <button
               type="button"
               className={`rounded px-1 py-0.5 hover:bg-accent ${
@@ -163,7 +163,7 @@ export function FolderBrowser({
           </button>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-md border border-border">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-none rounded-md border border-border">
         {state.entries === null && !state.error && <SkeletonRows />}
         {state.error && (
           <div className="p-3 text-muted-foreground">
@@ -216,7 +216,7 @@ export function FolderBrowser({
           onClick={() => state.cwd && onConfirm(canonical(state.cwd))}
           title={confirmable ? "Use this folder" : "Navigate to a folder first"}
         >
-          <CornerDownLeft className="size-3.5" />
+          <ArrowElbowDownLeft className="size-3.5" />
           {(() => {
             if (!confirmable) return "Confirm";
             const folder = canonical(state.cwd!);

@@ -8,11 +8,10 @@ import { rowDetailCodec } from "../../settings/section-nav";
 import { quantizeIso, useCachedGet } from "../../settings/use-cached-api";
 import { SETTINGS_PATHS, userUsageSeriesPath } from "../../../lib/api/settings";
 import { Area, AreaChart } from "recharts";
-import { Info, Plug, Users } from "lucide-react";
+import { Info, Plug, Users } from "@phosphor-icons/react";
 import { Avatar, UserIdentity } from "@guild/ui/components/avatar";
 import { ChartContainer, type ChartConfig } from "@guild/ui/components/chart";
 import { DataTable } from "@guild/ui/components/data-table";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Skeleton, SkeletonForm } from "@guild/ui/components/skeleton";
 import { PageHeader } from "../../../components/page-header";
@@ -55,25 +54,28 @@ function UserStatusBadges({ user }: { user: UserRow }) {
   return (
     <>
       {showScim && (
-        <Badge variant="outline" className="text-sm font-normal">
-          SCIM
-        </Badge>
+        <>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="text-sm text-muted-foreground">SCIM</span>
+        </>
       )}
       {showPending && (
-        <Badge
-          variant="outline"
-          className="border-amber-500/30 bg-amber-500/10 text-sm font-normal text-amber-700 dark:text-amber-300"
-        >
-          Pending sign-in
-        </Badge>
+        <>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="text-sm text-amber-700 dark:text-amber-300">Pending sign-in</span>
+        </>
       )}
       {showDeactivated && (
-        <Badge
-          variant="outline"
-          className="border-destructive/30 bg-destructive/10 text-sm font-normal text-destructive"
-        >
-          Deactivated
-        </Badge>
+        <>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="text-sm text-destructive">Deactivated</span>
+        </>
       )}
     </>
   );
@@ -137,16 +139,7 @@ function SpendSparkline({ points }: { points: { bucket: string; cost: number }[]
 
 function RoleBadge({ role }: { role: string }) {
   return (
-    <Badge
-      variant="outline"
-      className={
-        role === "admin"
-          ? "border-transparent bg-primary/10 text-primary"
-          : "border-transparent bg-accent text-muted-foreground"
-      }
-    >
-      {role}
-    </Badge>
+    <span className={`text-sm ${role === "admin" ? "font-medium text-primary" : "text-muted-foreground"}`}>{role}</span>
   );
 }
 
@@ -215,22 +208,10 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
           const visible = teams.slice(0, MAX_INLINE_TEAMS);
           const overflow = teams.slice(MAX_INLINE_TEAMS);
           return (
-            <div className="flex flex-wrap items-center gap-1">
-              {visible.map((team) => (
-                <Badge key={team} variant="secondary" className="text-[11px] font-normal">
-                  {team}
-                </Badge>
-              ))}
-              {overflow.length > 0 && (
-                <Badge
-                  variant="outline"
-                  title={overflow.join(", ")}
-                  className="text-[11px] font-normal text-muted-foreground"
-                >
-                  +{overflow.length}
-                </Badge>
-              )}
-            </div>
+            <span title={overflow.length > 0 ? teams.join(", ") : undefined} className="text-sm text-muted-foreground">
+              {visible.join(", ")}
+              {overflow.length > 0 ? ` +${overflow.length}` : ""}
+            </span>
           );
         },
       },
@@ -244,10 +225,10 @@ export default function UsersSection({ detail = null, onDetailChange }: SectionD
             return <span className="text-muted-foreground">—</span>;
           }
           return (
-            <Badge variant="outline" className="gap-1 text-[11px] font-normal tabular-nums text-muted-foreground">
-              <Plug className="size-3" />
+            <span className="inline-flex items-center gap-1 text-sm tabular-nums text-muted-foreground">
+              <Plug className="size-3.5" />
               {count} personal
-            </Badge>
+            </span>
           );
         },
       },
@@ -428,24 +409,19 @@ function UserDetail({
           </div>
           <div>
             <dt>Status</dt>
-            <dd className="flex flex-wrap items-center gap-1.5">
+            <dd className="flex flex-wrap items-center gap-1.5 text-sm">
               {user.active === false ? (
-                <Badge
-                  variant="outline"
-                  className="border-destructive/30 bg-destructive/10 text-sm font-normal text-destructive"
-                >
-                  Deactivated
-                </Badge>
+                <span className="font-medium text-destructive">Deactivated</span>
               ) : (
                 <span>Active</span>
               )}
               {user.identity_type === "scim" && (
-                <Badge
-                  variant="outline"
-                  className="border-amber-500/30 bg-amber-500/10 text-sm font-normal text-amber-700 dark:text-amber-300"
-                >
-                  Pending sign-in
-                </Badge>
+                <>
+                  <span aria-hidden="true" className="text-muted-foreground">
+                    ·
+                  </span>
+                  <span className="text-amber-700 dark:text-amber-300">Pending sign-in</span>
+                </>
               )}
             </dd>
           </div>
@@ -477,10 +453,10 @@ function UserDetail({
             <dt>Connected personal integrations</dt>
             <dd className="tabular-nums">
               {connectedCount > 0 ? (
-                <Badge variant="outline" className="gap-1 font-normal">
-                  <Plug className="size-3 text-muted-foreground" />
+                <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                  <Plug className="size-3.5 text-muted-foreground" />
                   {connectedCount} personal
-                </Badge>
+                </span>
               ) : (
                 <span className="font-normal text-muted-foreground">None</span>
               )}
@@ -506,23 +482,13 @@ function UserDetail({
       <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
           <h2 className="text-sm font-semibold">Teams</h2>
-          {teams.length > 0 && (
-            <Badge variant="outline" className="tabular-nums text-sm font-normal text-muted-foreground">
-              {teams.length}
-            </Badge>
-          )}
+          {teams.length > 0 && <span className="tabular-nums text-sm text-muted-foreground">{teams.length}</span>}
         </div>
         <div className="px-4 py-4 sm:px-5">
           {teams.length === 0 ? (
             <p className="text-sm text-muted-foreground">No teams synced.</p>
           ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {teams.map((team) => (
-                <Badge key={team} variant="secondary">
-                  {team}
-                </Badge>
-              ))}
-            </div>
+            <p className="text-sm text-foreground">{teams.join(" · ")}</p>
           )}
         </div>
       </section>
@@ -530,9 +496,7 @@ function UserDetail({
       <section className="min-w-0 max-w-3xl rounded-xl border border-border bg-card">
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
           <h2 className="text-sm font-semibold">Identity Provider Roles</h2>
-          <Badge variant="outline" className="tabular-nums text-sm font-normal text-muted-foreground">
-            {oidcRoles.length}
-          </Badge>
+          <span className="tabular-nums text-sm text-muted-foreground">{oidcRoles.length}</span>
         </div>
         <div className="space-y-3 px-4 py-4 sm:px-5">
           {oidcRoles.length === 0 ? (

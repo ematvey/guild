@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Bot, CheckCircle2, RefreshCw, Search, Shield, User, Users, XCircle } from "lucide-react";
+import {
+  WarningCircle,
+  Robot,
+  CheckCircle,
+  ArrowsClockwise,
+  MagnifyingGlass,
+  Shield,
+  User,
+  Users,
+  XCircle,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
@@ -148,7 +157,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
         role="alert"
         className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
       >
-        <AlertCircle className="size-4 shrink-0" />
+        <WarningCircle className="size-4 shrink-0" />
         <span>{dirError}</span>
       </div>
     );
@@ -177,7 +186,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
             onClick={() => void executeTest()}
             disabled={testing || (!activeUserId && mode === "user") || (!activeTeamName && mode === "team")}
           >
-            <RefreshCw className={`size-3.5 ${testing ? "animate-spin" : ""}`} /> Re-evaluate
+            <ArrowsClockwise className={`size-3.5 ${testing ? "animate-spin" : ""}`} /> Re-evaluate
           </Button>
         </div>
 
@@ -214,7 +223,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
           </div>
 
           <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+            <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
             <Input
               value={subjectQuery}
               onChange={(e) => setSubjectQuery(e.target.value)}
@@ -293,15 +302,19 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                     avatarUrl={result.user.avatar_url}
                     size="md"
                   />
-                  <Badge variant={result.user.role === "admin" ? "default" : "outline"}>{result.user.role}</Badge>
+                  <span
+                    className={`text-sm ${result.user.role === "admin" ? "font-medium text-foreground" : "text-muted-foreground"}`}
+                  >
+                    · {result.user.role}
+                  </span>
                 </div>
               )}
               {result.subject_type === "team" && result.team && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-medium text-foreground">{result.team.name}</span>
-                  <Badge variant="outline">
-                    {result.team.member_count} {result.team.member_count === 1 ? "member" : "members"}
-                  </Badge>
+                  <span className="text-sm text-muted-foreground">
+                    · {result.team.member_count} {result.team.member_count === 1 ? "member" : "members"}
+                  </span>
                 </div>
               )}
             </div>
@@ -312,13 +325,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                 {(result.teams ?? []).length === 0 ? (
                   <span className="text-muted-foreground">None</span>
                 ) : (
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {result.teams.map((t) => (
-                      <Badge key={t} variant="secondary">
-                        {t}
-                      </Badge>
-                    ))}
-                  </div>
+                  <div className="mt-1 text-sm text-foreground">{result.teams.join(" · ")}</div>
                 )}
               </div>
 
@@ -327,9 +334,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                   <div className="text-[11px] text-muted-foreground">Onboarding</div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                     {result.onboarding_required ? (
-                      <Badge variant="destructive" className="text-[11px]">
-                        Required
-                      </Badge>
+                      <span className="text-sm font-medium text-destructive">Required</span>
                     ) : (
                       <span className="text-muted-foreground">Optional</span>
                     )}
@@ -378,34 +383,31 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                         <td className="whitespace-nowrap px-3 py-2.5 font-mono text-muted-foreground">#{idx + 1}</td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant={c.kind === "personal" ? "default" : "outline"} className="text-[11px]">
+                            <span className="text-sm text-muted-foreground">
                               {c.kind === "personal" ? "Personal" : "Shared"}
-                            </Badge>
+                            </span>
+                            <span className="text-muted-foreground" aria-hidden="true">
+                              ·
+                            </span>
                             <span className="font-medium text-foreground">{c.label || c.name}</span>
                             {c.kind === "shared" && (
-                              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-muted-foreground">
+                              <code className="rounded bg-muted px-1 py-0.5 font-mono text-sm text-muted-foreground">
                                 {c.name}
                               </code>
                             )}
                             {c.allow_autonomous && (
-                              <Badge variant="outline" className="gap-1 text-[11px]">
-                                <Bot className="size-3" /> Auto
-                              </Badge>
+                              <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+                                <Robot className="size-3.5" /> Auto
+                              </span>
                             )}
                           </div>
                         </td>
                         <td className="px-3 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant="secondary" className="text-[11px]">
-                              {c.ceiling || "No ceiling"}
-                            </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+                            <span>{c.ceiling || "No ceiling"}</span>
                             {c.audience_mode === "teams" ? (
                               c.allowed_teams?.length > 0 ? (
-                                c.allowed_teams.map((t) => (
-                                  <Badge key={t} variant="outline" className="text-[11px]">
-                                    {t}
-                                  </Badge>
-                                ))
+                                <span>· {c.allowed_teams.join(", ")}</span>
                               ) : (
                                 <span className="text-muted-foreground">No teams</span>
                               )
@@ -417,19 +419,17 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-sm">
                             {c.is_winner && (
-                              <Badge className="bg-emerald-600 text-[11px] text-white hover:bg-emerald-600">
+                              <span className="font-medium text-emerald-700 dark:text-emerald-400">
                                 Winner ({c.winning_tool_count})
-                              </Badge>
+                              </span>
                             )}
                             {!c.enabled ? (
-                              <Badge variant="outline" className="text-[11px] text-muted-foreground">
-                                Disabled
-                              </Badge>
+                              <span className="text-muted-foreground">Disabled</span>
                             ) : c.qualified ? (
                               <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
-                                <CheckCircle2 className="size-3.5" /> Qualified
+                                <CheckCircle className="size-3.5" /> Qualified
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-muted-foreground">
@@ -437,9 +437,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                               </span>
                             )}
                             {c.admin_override && (
-                              <Badge variant="outline" className="text-[11px]">
-                                Admin override
-                              </Badge>
+                              <span className="text-sm text-muted-foreground">· Admin override</span>
                             )}
                           </div>
                         </td>
@@ -511,21 +509,19 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span>{tl.name}</span>
                             {tl.always_ask && (
-                              <Badge variant="outline" className="text-[10px]">
-                                always ask
-                              </Badge>
+                              <span className="font-sans text-sm font-normal text-amber-700 dark:text-amber-400">
+                                · always ask
+                              </span>
                             )}
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
-                          <Badge variant="secondary" className="font-mono text-[11px]">
-                            {tl.class}
-                          </Badge>
+                          <span className="font-mono text-sm text-muted-foreground">{tl.class}</span>
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
                           {tl.allowed ? (
                             <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
-                              <CheckCircle2 className="size-3.5" /> Allowed
+                              <CheckCircle className="size-3.5" /> Allowed
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-muted-foreground">
@@ -535,9 +531,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
                           {tl.winning_connection ? (
-                            <Badge variant="outline" className="font-mono text-[11px]">
-                              {tl.winning_connection}
-                            </Badge>
+                            <span className="font-mono text-sm text-foreground">{tl.winning_connection}</span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}

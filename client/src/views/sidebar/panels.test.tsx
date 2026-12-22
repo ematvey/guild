@@ -114,13 +114,14 @@ describe("ProjectHeader", () => {
     const html = renderToStaticMarkup(
       <ProjectHeader {...base} open machine={{ name: "dev-1", online: true }} onNewChat={() => {}} onPin={() => {}} />,
     );
-    expect(html).toContain("lucide-folder-open");
+    expect(html).toContain('data-icon="folder-open"');
     expect(html).not.toContain("dev-1");
     expect(html).not.toContain("bg-emerald-500");
     expect(html.indexOf("New chat in this project")).toBeLessThan(html.indexOf("max-w-0 shrink-0"));
     expect(html).not.toContain('aria-label="Pin"');
     const pinned = renderToStaticMarkup(<ProjectHeader {...base} pinned onPin={() => {}} />);
-    expect(pinned).toContain('aria-label="Unpin"');
+    expect(pinned).not.toContain('aria-label="Unpin"');
+    expect(pinned).not.toContain('aria-label="Pinned"');
   });
 });
 

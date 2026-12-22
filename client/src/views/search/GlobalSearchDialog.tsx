@@ -11,23 +11,23 @@ import {
 } from "react";
 import {
   Archive,
-  CalendarClock,
-  CornerDownLeft,
+  CalendarDot,
+  ArrowElbowDownLeft,
   FileText,
   Folder,
   FolderPlus,
-  Layers,
-  LayoutGrid,
-  Loader2,
-  MessageSquare,
-  MonitorSmartphone,
+  Stack,
+  SquaresFour,
+  SpinnerGap,
+  Chat,
+  Devices,
   Package,
   Plug,
-  Search,
-  Settings,
-  SquarePen,
+  MagnifyingGlass,
+  Gear,
+  NotePencil,
   X,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { Dialog, DialogContent, DialogTitle } from "@guild/ui/components/dialog";
 import { FadeText } from "@guild/ui/components/fade-text";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
@@ -325,7 +325,7 @@ export function GlobalSearchPalette({
         id: "new-chat",
         title: "New chat",
         keywords: "new thread start conversation compose",
-        icon: SquarePen,
+        icon: NotePencil,
         shortcut: newChatShortcut,
         featured: true,
         onSelect: () => closeAnd(onNewChat),
@@ -342,7 +342,7 @@ export function GlobalSearchPalette({
         id: "go-spaces",
         title: "Open Spaces",
         keywords: "knowledge documents rag wiki files spaces",
-        icon: Layers,
+        icon: Stack,
         featured: true,
         onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, spaces: { spaceId: null } }),
       },
@@ -350,7 +350,7 @@ export function GlobalSearchPalette({
         id: "go-settings",
         title: "Open Settings",
         keywords: "preferences account appearance profile api keys settings",
-        icon: Settings,
+        icon: Gear,
         featured: true,
         onSelect: () =>
           onNavigate({
@@ -375,7 +375,7 @@ export function GlobalSearchPalette({
         id: "go-apps",
         title: "Open Apps",
         keywords: "dashboards tools web apps",
-        icon: LayoutGrid,
+        icon: SquaresFour,
         onSelect: () => onNavigate({ ...CHAT_ROOT, searchOpen: false, apps: { appId: null } }),
       },
       {
@@ -397,7 +397,7 @@ export function GlobalSearchPalette({
         id: "go-routines",
         title: "Scheduled tasks",
         keywords: "routines cron schedule automation tasks",
-        icon: CalendarClock,
+        icon: CalendarDot,
         onSelect: () => openRoutine(),
       },
       {
@@ -416,7 +416,7 @@ export function GlobalSearchPalette({
         id: "setup-device",
         title: "Set up a device",
         keywords: "pair machine desktop cli device",
-        icon: MonitorSmartphone,
+        icon: Devices,
         onSelect: () => onNavigate({ searchOpen: false, overlay: { kind: "device" } }),
       },
     ],
@@ -564,7 +564,7 @@ export function GlobalSearchPalette({
       return {
         key: `chat:${chat.id}`,
         section: "chats",
-        icon: chat.type === "routine" ? CalendarClock : MessageSquare,
+        icon: chat.type === "routine" ? CalendarDot : Chat,
         title: displayTitle === "" ? "New thread" : displayTitle,
         untitled: displayTitle === "",
         previewKindLabel: chat.type === "routine" ? "Scheduled task thread" : "Thread",
@@ -664,7 +664,7 @@ export function GlobalSearchPalette({
         reconciledServerChats.push({
           key: `chat:${hit.id}:${seq}`,
           section: "chats",
-          icon: live?.type === "routine" ? CalendarClock : MessageSquare,
+          icon: live?.type === "routine" ? CalendarDot : Chat,
           title: displayTitle === "" ? "New thread" : displayTitle,
           untitled: displayTitle === "",
           preview: previewText,
@@ -737,7 +737,7 @@ export function GlobalSearchPalette({
         spaceHits.map((hit) => ({
           key: `${hit.kind}:${hit.id}`,
           section: "spaces",
-          icon: hit.kind === "space" ? Layers : FileText,
+          icon: hit.kind === "space" ? Stack : FileText,
           title: hit.title,
           subtitle: hit.subtitle,
           preview: hit.preview || hit.snippet || undefined,
@@ -758,7 +758,7 @@ export function GlobalSearchPalette({
           .map((hit) => ({
             key: `app:${hit.id}`,
             section: "apps",
-            icon: LayoutGrid,
+            icon: SquaresFour,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
@@ -779,7 +779,7 @@ export function GlobalSearchPalette({
           .map((hit) => ({
             key: `routine:${hit.id}`,
             section: "tasks",
-            icon: CalendarClock,
+            icon: CalendarDot,
             title: hit.title,
             subtitle: hit.subtitle,
             preview: hit.preview || hit.snippet || undefined,
@@ -925,7 +925,7 @@ export function GlobalSearchPalette({
     <div className="flex max-h-[calc(100dvh-2rem)] flex-col text-sm">
       {/* Top command input */}
       <div className="flex shrink-0 items-center gap-2.5 border-b border-border/70 px-4 py-3">
-        <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <MagnifyingGlass aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <input
           ref={inputRef}
           type="text"
@@ -941,7 +941,9 @@ export function GlobalSearchPalette({
           onKeyDown={handleInputKeyDown}
           className="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none focus:outline-none focus-visible:outline-none"
         />
-        {searching && <Loader2 aria-label="Searching" className="size-4 shrink-0 animate-spin text-muted-foreground" />}
+        {searching && (
+          <SpinnerGap aria-label="Searching" className="size-4 shrink-0 animate-spin text-muted-foreground" />
+        )}
         {query !== "" ? (
           <button
             type="button"
@@ -972,7 +974,7 @@ export function GlobalSearchPalette({
           id={listboxId}
           role="listbox"
           aria-label="Search results"
-          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-none px-2 py-2"
         >
           {sections.map((section, sectionIdx) => (
             <div key={section.id} role="group" aria-label={section.label} className={sectionIdx > 0 ? "mt-2" : ""}>
@@ -1050,7 +1052,7 @@ export function GlobalSearchPalette({
               className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground"
               role="status"
             >
-              <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              <SpinnerGap aria-hidden="true" className="size-4 animate-spin" />
               <span>Searching…</span>
             </div>
           )}
@@ -1074,7 +1076,7 @@ export function GlobalSearchPalette({
             aria-label="Result preview"
             className="hidden w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
           >
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
                 <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>
@@ -1108,7 +1110,7 @@ export function GlobalSearchPalette({
                 onClick={activeItem.onSelect}
                 className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
               >
-                <CornerDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
+                <ArrowElbowDownLeft aria-hidden="true" className="size-3.5 shrink-0" />
                 <span>{activeItem.actionLabel ?? "Open"}</span>
               </button>
             </div>

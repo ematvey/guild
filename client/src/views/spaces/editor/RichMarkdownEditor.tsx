@@ -19,7 +19,7 @@ import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { common, createLowlight } from "lowlight";
-import { Loader2, X } from "lucide-react";
+import { SpinnerGap, X } from "@phosphor-icons/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openExternal } from "../../../lib/open-external";
 import { parseSpaceDocCitation } from "../../markdown";
@@ -742,7 +742,7 @@ export function RichMarkdownEditor({
           role="status"
           className="mb-3 inline-flex items-center gap-2 self-start rounded-md border border-border bg-card px-2.5 py-1 text-sm text-muted-foreground shadow-xs"
         >
-          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          <SpinnerGap className="size-3.5 animate-spin" aria-hidden="true" />
           <span>{uploadingCount === 1 ? "Uploading image…" : `Uploading ${uploadingCount} images…`}</span>
         </div>
       )}

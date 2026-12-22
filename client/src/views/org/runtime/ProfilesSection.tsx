@@ -1,7 +1,17 @@
 import { useCallback, useMemo, useState } from "react";
-import { AlertCircle, ArrowLeft, Bot, ChevronRight, Cpu, GitBranch, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  WarningCircle,
+  ArrowLeft,
+  Robot,
+  CaretRight,
+  Cpu,
+  GitBranch,
+  SpinnerGap,
+  PencilSimple,
+  Plus,
+  Trash,
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
@@ -231,7 +241,7 @@ export function ProfilesSection({
 
       {loaded && profiles.length === 0 && (
         <EmptyState
-          icon={Bot}
+          icon={Robot}
           title="No execution profiles yet"
           hint="Create an execution profile to choose the model route, system prompt, and subagent limits used by Work threads and routines."
           action={
@@ -263,30 +273,17 @@ export function ProfilesSection({
                   <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
                     {profile.slug}
                   </code>
-                  <Badge variant="outline" className="font-mono text-sm">
-                    rev {profile.revision}
-                  </Badge>
+                  <span className="font-mono text-sm text-muted-foreground">rev {profile.revision}</span>
                   {profile.is_default_thread && (
-                    <Badge variant="secondary" className="border-primary/20 bg-primary/10 text-primary">
-                      Default Thread
-                    </Badge>
+                    <span className="text-sm font-medium text-primary">· Default Thread</span>
                   )}
                   {profile.is_default_routine && (
-                    <Badge variant="secondary" className="border-primary/20 bg-primary/10 text-primary">
-                      Default Routine
-                    </Badge>
+                    <span className="text-sm font-medium text-primary">· Default Routine</span>
                   )}
                   {profile.available_in_work ? (
-                    <Badge
-                      variant="outline"
-                      className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                    >
-                      Visible in Work
-                    </Badge>
+                    <span className="text-sm text-emerald-700 dark:text-emerald-400">· Visible in Work</span>
                   ) : (
-                    <Badge variant="outline" className="text-muted-foreground">
-                      Hidden from Work
-                    </Badge>
+                    <span className="text-sm text-muted-foreground">· Hidden from Work</span>
                   )}
                 </div>
 
@@ -314,7 +311,7 @@ export function ProfilesSection({
 
               <div className="flex shrink-0 items-center gap-1.5">
                 <Button type="button" variant="outline" size="sm" onClick={() => setDetail(profile.id)}>
-                  <Pencil className="size-3.5" /> Edit
+                  <PencilSimple className="size-3.5" /> Edit
                 </Button>
                 <Button
                   type="button"
@@ -324,7 +321,7 @@ export function ProfilesSection({
                   className="text-destructive hover:text-destructive"
                   onClick={() => void handleDelete(profile)}
                 >
-                  <Trash2 className="size-3.5" />
+                  <Trash className="size-3.5" />
                 </Button>
               </div>
             </div>
@@ -456,7 +453,7 @@ function ProfileEditor({
             role="alert"
             className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive"
           >
-            <AlertCircle className="mt-0.5 size-4 shrink-0" />
+            <WarningCircle className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
@@ -654,7 +651,7 @@ function ProfileEditor({
         <details className="group min-w-0 rounded-xl border border-border bg-card">
           <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold sm:px-5">
             <span className="flex items-center gap-2">
-              <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
+              <CaretRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" />
               Egress &amp; access control
             </span>
             <span className="text-sm font-normal text-muted-foreground">
@@ -715,14 +712,14 @@ function ProfileEditor({
               className="mr-auto text-destructive hover:text-destructive"
               onClick={onDelete}
             >
-              <Trash2 className="size-3.5" /> Delete profile
+              <Trash className="size-3.5" /> Delete profile
             </Button>
           )}
           <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onBack}>
             Cancel
           </Button>
           <Button type="submit" size="sm" disabled={saving || !draft.slug.trim()}>
-            {saving && <Loader2 className="size-3.5 animate-spin" />}
+            {saving && <SpinnerGap className="size-3.5 animate-spin" />}
             {existing ? "Save profile" : "Create profile"}
           </Button>
         </div>

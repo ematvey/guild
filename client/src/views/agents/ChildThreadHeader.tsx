@@ -1,7 +1,7 @@
 // The child thread header: the way back to the parent chat, the child's
 // session name and its agent. A plain chat renders none of this.
 
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft } from "@phosphor-icons/react";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatTree } from "../../lib/api/chats";
 import { FadeText } from "@guild/ui/components/fade-text";

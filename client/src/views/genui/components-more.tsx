@@ -3,7 +3,7 @@
 // extra charts, follow-up chips and the richer form inputs.
 
 import { useContext, useMemo } from "react";
-import { Check, ChevronRight, Circle, CircleDot, Plus, Trash2, X } from "lucide-react";
+import { Check, CaretRight, Circle, RadioButton, Plus, Trash, X } from "@phosphor-icons/react";
 import { useIsStreaming, useStateField, useTriggerAction, type ComponentRenderer } from "@openuidev/react-lang";
 import {
   PolarAngleAxis,
@@ -64,7 +64,7 @@ export const Accordion: R<"Accordion"> = ({ props, renderNode }) => (
 export const AccordionItem: R<"AccordionItem"> = ({ props, renderNode }) => (
   <details className="group/acc" open={props.open}>
     <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-base font-medium text-foreground [&::-webkit-details-marker]:hidden">
-      <ChevronRight className="size-4 shrink-0 transition-transform group-open/acc:rotate-90" aria-hidden />
+      <CaretRight className="size-4 shrink-0 transition-transform group-open/acc:rotate-90" aria-hidden />
       {props.title}
     </summary>
     <div className="flex flex-col gap-3 px-4 pb-4">{renderNode(props.children)}</div>
@@ -99,7 +99,7 @@ export const Carousel: R<"Carousel"> = ({ props, renderNode }) => (
 
 const STEP_ICON = {
   done: <Check className="size-3.5" aria-hidden />,
-  current: <CircleDot className="size-3.5" aria-hidden />,
+  current: <RadioButton className="size-3.5" aria-hidden />,
   pending: <Circle className="size-3.5" aria-hidden />,
   failed: <X className="size-3.5" aria-hidden />,
 } as const;
@@ -631,7 +631,7 @@ export const EditableTable: R<"EditableTable"> = ({ props }) => {
                       onClick={() => field.setValue(rows.filter((_, i) => i !== r))}
                       className="rounded p-1 text-muted-foreground hover:text-foreground"
                     >
-                      <Trash2 className="size-3" aria-hidden />
+                      <Trash className="size-3" aria-hidden />
                     </button>
                   </td>
                 )}

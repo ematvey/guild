@@ -2,19 +2,18 @@ import { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
-  Bot,
+  Robot,
   Check,
-  ChevronDown,
-  ChevronRight,
+  CaretDown,
+  CaretRight,
   Copy,
   Info,
-  KeyRound,
+  Key,
   Plus,
-  Trash2,
+  Trash,
   UserCheck,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
@@ -48,20 +47,13 @@ export function CapabilityBadge({ label, compact = false }: { label: string; com
   const lower = label.toLowerCase();
   const tone =
     lower.includes("app-less") || lower.includes("dcr")
-      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+      ? "text-emerald-700 dark:text-emerald-400"
       : lower.includes("oauth app") || lower.includes("static")
-        ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+        ? "text-amber-700 dark:text-amber-400"
         : lower.includes("personal") || lower.includes("token")
-          ? "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400"
-          : "border-border bg-muted/70 text-muted-foreground";
-  return (
-    <Badge
-      variant="outline"
-      className={`shrink-0 font-medium ${compact ? "px-1.5 py-0 text-[10px] leading-none" : "text-[11px]"} ${tone}`}
-    >
-      {label}
-    </Badge>
-  );
+          ? "text-sky-700 dark:text-sky-400"
+          : "text-muted-foreground";
+  return <span className={`shrink-0 text-sm font-medium ${compact ? "leading-none" : ""} ${tone}`}>{label}</span>;
 }
 
 const MEMBER_AUTH_METHOD_OPTIONS: readonly {
@@ -306,26 +298,19 @@ function SharedConnectionCard({
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
           {expanded ? (
-            <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+            <CaretDown className="size-4 shrink-0 text-muted-foreground" />
           ) : (
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+            <CaretRight className="size-4 shrink-0 text-muted-foreground" />
           )}
-          <Badge variant="outline" className="shrink-0 font-mono text-[11px]">
-            #{index + 1}
-          </Badge>
+          <span className="shrink-0 font-mono text-sm text-muted-foreground">#{index + 1}</span>
           <FadeText className="text-sm font-medium text-foreground">{conn.label || conn.name}</FadeText>
-          <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+          <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
             {conn.name}
           </code>
-          {!conn.enabled && (
-            <Badge variant="outline" className="text-[11px] text-muted-foreground">
-              Disabled
-            </Badge>
-          )}
-          <Badge variant="secondary" className="text-[11px]">
-            {ceilingDisplayLabel(conn.ceiling)}
-          </Badge>
+          {!conn.enabled && <span className="text-sm text-muted-foreground">· Disabled</span>}
+          <span className="text-sm text-muted-foreground">· {ceilingDisplayLabel(conn.ceiling)}</span>
           <FadeText className="hidden text-sm text-muted-foreground sm:inline">
+            ·{" "}
             {conn.audience_mode === "teams"
               ? allowedTeams.length > 0
                 ? allowedTeams.join(", ")
@@ -333,9 +318,9 @@ function SharedConnectionCard({
               : audienceLabel(conn.audience_mode)}
           </FadeText>
           {conn.allow_autonomous && (
-            <Badge variant="outline" className="gap-1 text-[11px]">
-              <Bot className="size-3" /> Autonomous
-            </Badge>
+            <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
+              <Robot className="size-3.5" /> Autonomous
+            </span>
           )}
         </button>
 
@@ -429,7 +414,7 @@ function SharedConnectionCard({
           <div className="space-y-3 rounded-md border border-border bg-background/60 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                <KeyRound className="size-3.5 text-muted-foreground" /> Shared credentials (write-only)
+                <Key className="size-3.5 text-muted-foreground" /> Shared credentials (write-only)
               </span>
               {conn.secret_keys && conn.secret_keys.length > 0 && (
                 <span className="text-sm text-muted-foreground">
@@ -482,7 +467,7 @@ function SharedConnectionCard({
               onClick={() => void remove()}
               disabled={deleting}
             >
-              <Trash2 className="size-3.5" /> {deleting ? "Deleting…" : "Delete"}
+              <Trash className="size-3.5" /> {deleting ? "Deleting…" : "Delete"}
             </Button>
           </div>
         </div>
@@ -1132,14 +1117,7 @@ export function ConnectionsTab({
                       >
                         <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                           <span>{opt.title}</span>
-                          {legacy && (
-                            <Badge
-                              variant="outline"
-                              className="px-1 py-0 text-[10px] font-normal text-muted-foreground"
-                            >
-                              legacy
-                            </Badge>
-                          )}
+                          {legacy && <span className="text-sm font-normal text-muted-foreground">· legacy</span>}
                         </div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground">{opt.desc}</div>
                       </button>

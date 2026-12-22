@@ -1,17 +1,14 @@
 // The composer's approval-mode selector (per chat, migration 0043). The
 // mode sets the chat's tool-approval DEFAULT; per-tool exceptions from
 // Settings apply only while the chat is on the account default.
-import { Hand, ShieldCheck, TriangleAlert, type LucideIcon } from "lucide-react";
+import { HandPalm, ShieldCheck, Warning, type Icon } from "@phosphor-icons/react";
 import type { ApprovalPolicy, ChatApprovalMode } from "../../lib/api/approvals";
 
-export const APPROVAL_MODES: Record<
-  ChatApprovalMode,
-  { label: string; hint: string; icon: LucideIcon; iconCls?: string }
-> = {
+export const APPROVAL_MODES: Record<ChatApprovalMode, { label: string; hint: string; icon: Icon; iconCls?: string }> = {
   ask: {
     label: "Ask for approval",
     hint: "Ask before any potentially unsafe actions.",
-    icon: Hand,
+    icon: HandPalm,
   },
   approve_for_me: {
     label: "Approve for me",
@@ -21,7 +18,7 @@ export const APPROVAL_MODES: Record<
   full_access: {
     label: "Full access",
     hint: "Unrestricted, except for organization policy overrides.",
-    icon: TriangleAlert,
+    icon: Warning,
     iconCls: "text-orange-500",
   },
 };

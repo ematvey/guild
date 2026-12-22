@@ -4,8 +4,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Copy, KeyRound, Plus } from "lucide-react";
-import { Badge } from "@guild/ui/components/badge";
+import { Copy, Key, Plus } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
@@ -316,7 +315,7 @@ codex --model "${exampleModel}"`,
             {keys.map((k) => (
               <div key={k.id} className="flex items-center justify-between gap-2 py-2.5 text-sm">
                 <div className="flex min-w-0 items-center gap-2">
-                  <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                  <Key className="size-3.5 shrink-0 text-muted-foreground" />
                   <div className="min-w-0">
                     <p className="break-words">{k.name}</p>
                     <p className="text-sm text-muted-foreground">
@@ -326,9 +325,7 @@ codex --model "${exampleModel}"`,
                   </div>
                 </div>
                 {k.revoked_at ? (
-                  <Badge variant="outline" className="shrink-0 text-muted-foreground">
-                    Revoked
-                  </Badge>
+                  <span className="shrink-0 text-sm text-muted-foreground">Revoked</span>
                 ) : (
                   <Button
                     type="button"
@@ -428,11 +425,10 @@ codex --model "${exampleModel}"`,
                     </Button>
                     {showAlias && <span className="text-sm text-muted-foreground">{rt.alias}</span>}
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    {ctxLabel && <Badge variant="outline">{ctxLabel}</Badge>}
-                    {rt.monthly_spend_limit_usd != null && (
-                      <Badge variant="secondary">Cap ${rt.monthly_spend_limit_usd}/mo</Badge>
-                    )}
+                  <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    {ctxLabel && <span>{ctxLabel}</span>}
+                    {ctxLabel && rt.monthly_spend_limit_usd != null && <span aria-hidden="true">·</span>}
+                    {rt.monthly_spend_limit_usd != null && <span>Cap ${rt.monthly_spend_limit_usd}/mo</span>}
                   </div>
                 </div>
               );

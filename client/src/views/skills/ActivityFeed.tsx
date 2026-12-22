@@ -5,7 +5,15 @@
 
 import { useEffect, useState } from "react";
 import { useSkillActivityEvents } from "./skills-store";
-import { Download, EyeOff, GitFork, Pin, RefreshCw, Upload, type LucideIcon } from "lucide-react";
+import {
+  DownloadSimple,
+  EyeSlash,
+  GitFork,
+  PushPin,
+  ArrowsClockwise,
+  UploadSimple,
+  type Icon,
+} from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { skillsActivity, type SkillActivityEvent, type SkillActivityFilter } from "./skills-api";
@@ -36,22 +44,22 @@ export function activityKind(event: SkillActivityEvent): ActivityRowKind | null 
   }
 }
 
-export function activityIcon(event: SkillActivityEvent): LucideIcon | null {
+export function activityIcon(event: SkillActivityEvent): Icon | null {
   switch (activityKind(event)) {
     case "publish":
-      return Upload;
+      return UploadSimple;
     case "update":
-      return RefreshCw;
+      return ArrowsClockwise;
     case "fork":
       return GitFork;
     case "install":
-      return Download;
+      return DownloadSimple;
     case "pin":
-      return Pin;
+      return PushPin;
     case "unpublish":
-      return EyeOff;
+      return EyeSlash;
     case "uninstall":
-      return EyeOff;
+      return EyeSlash;
     default:
       return null;
   }
@@ -112,7 +120,7 @@ export function activityTime(ts: string): string {
 /** One rendered row. */
 export interface ActivityRow {
   event: SkillActivityEvent;
-  icon: LucideIcon;
+  icon: Icon;
   text: string;
   time: string;
 }

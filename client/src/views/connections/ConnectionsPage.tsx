@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
-  ExternalLink,
-  KeyRound,
-  Loader2,
+  WarningCircle,
+  ArrowSquareOut,
+  Key,
+  SpinnerGap,
   Plug,
   Plus,
-  RefreshCw,
+  ArrowsClockwise,
   Shield,
-  Trash2,
-  Unplug,
+  Trash,
+  Plugs,
   Wrench,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -23,7 +23,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import {
   Dialog,
@@ -258,9 +257,12 @@ function ConnectionRow({
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <FadeText className="font-medium text-foreground">{conn.label}</FadeText>
               {sharedConnTag && (
-                <Badge variant="secondary" className="font-normal">
-                  {sharedConnTag}
-                </Badge>
+                <>
+                  <span aria-hidden="true" className="text-muted-foreground">
+                    ·
+                  </span>
+                  <span className="text-sm text-muted-foreground">{sharedConnTag}</span>
+                </>
               )}
               <StatusIndicator conn={conn} />
             </div>
@@ -274,7 +276,7 @@ function ConnectionRow({
                     disabled={busy}
                     onClick={() => setShowManual((v) => !v)}
                   >
-                    <KeyRound className="size-3" />
+                    <Key className="size-3" />
                     {conn.status === "connected" ? "Update token" : "Add token"}
                   </Button>
                 ) : conn.status === "connected" ? null : conn.oauth_configured ? (
@@ -285,7 +287,7 @@ function ConnectionRow({
                     disabled={busy}
                     onClick={() => void startSignIn()}
                   >
-                    <ExternalLink className="size-3" />
+                    <ArrowSquareOut className="size-3" />
                     Connect
                   </Button>
                 ) : (
@@ -299,7 +301,7 @@ function ConnectionRow({
                     disabled={busy}
                     onClick={() => void disconnect()}
                   >
-                    <Unplug className="size-3" /> Disconnect
+                    <Plugs className="size-3" /> Disconnect
                   </Button>
                 )}
               </div>
@@ -318,7 +320,7 @@ function ConnectionRow({
           </p>
           {conn.last_error && (
             <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
+              <WarningCircle className="size-3.5 shrink-0" /> {conn.last_error}
             </p>
           )}
         </div>
@@ -435,7 +437,7 @@ function ConnectionDetailsDialog({
 
             <div
               data-scrollable
-              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
+              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-none px-1 py-1"
             >
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-sm">
                 <div>
@@ -481,7 +483,7 @@ function ConnectionDetailsDialog({
                   role="alert"
                   className="flex min-w-0 items-start gap-1.5 text-sm text-destructive [overflow-wrap:anywhere]"
                 >
-                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{" "}
+                  <WarningCircle className="mt-0.5 size-3.5 shrink-0" />{" "}
                   <span className="min-w-0">{active.last_error}</span>
                 </p>
               )}
@@ -508,7 +510,7 @@ function ConnectionDetailsDialog({
                 ) : error ? (
                   <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
                     <span className="flex items-center gap-1.5">
-                      <AlertCircle className="size-3.5 shrink-0" /> {error}
+                      <WarningCircle className="size-3.5 shrink-0" /> {error}
                     </span>
                     <Button
                       type="button"
@@ -536,14 +538,13 @@ function ConnectionDetailsDialog({
                           <code className="min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere]">
                             {tool.name}
                           </code>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Badge variant="secondary" className="font-normal">
-                              {tool.class}
-                            </Badge>
+                          <div className="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground">
+                            <span>{tool.class}</span>
                             {tool.always_ask && (
-                              <Badge variant="outline" className="font-normal">
-                                Approval required
-                              </Badge>
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-600 dark:text-amber-400">Approval required</span>
+                              </>
                             )}
                           </div>
                         </div>
@@ -723,7 +724,7 @@ function CustomIntegrationRow({
                 disabled={probing || !server.enabled}
                 onClick={() => void runProbe()}
               >
-                {probing ? <Loader2 className="size-3 animate-spin" /> : <Wrench className="size-3" />}
+                {probing ? <SpinnerGap className="size-3 animate-spin" /> : <Wrench className="size-3" />}
                 Test
               </Button>
               {showSignInButton && (
@@ -734,7 +735,11 @@ function CustomIntegrationRow({
                   disabled={startingSignIn}
                   onClick={() => void triggerSignIn()}
                 >
-                  {startingSignIn ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
+                  {startingSignIn ? (
+                    <SpinnerGap className="size-3 animate-spin" />
+                  ) : (
+                    <ArrowSquareOut className="size-3" />
+                  )}
                   {server.oauth ? "Reconnect" : "Sign in"}
                 </Button>
               )}
@@ -745,7 +750,7 @@ function CustomIntegrationRow({
                 className="h-7 px-2 text-sm text-destructive hover:text-destructive"
                 onClick={() => setDeleteOpen(true)}
               >
-                <Trash2 className="size-3" />
+                <Trash className="size-3" />
                 Delete
               </Button>
             </div>
@@ -770,7 +775,7 @@ function CustomIntegrationRow({
           </p>
           {probe && !probe.ok && probe.error && (
             <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" /> {probe.error}
+              <WarningCircle className="size-3.5 shrink-0" /> {probe.error}
             </p>
           )}
         </div>
@@ -937,7 +942,7 @@ function AddCustomIntegrationDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-1 py-1">
+        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-none px-1 py-1">
           {!authorizing ? (
             <>
               <div className="space-y-1.5">
@@ -1047,7 +1052,7 @@ function AddCustomIntegrationDialog({
                               disabled={headerRows.length === 1}
                               onClick={() => setHeaderRows((prev) => prev.filter((_, j) => j !== idx))}
                             >
-                              <Trash2 className="size-3.5" />
+                              <Trash className="size-3.5" />
                             </Button>
                           </div>
                         ))}
@@ -1077,7 +1082,7 @@ function AddCustomIntegrationDialog({
                 size="sm"
                 onClick={() => openExternal(authorizationUrl, { link: true })}
               >
-                <ExternalLink className="size-3.5" /> Open sign-in page
+                <ArrowSquareOut className="size-3.5" /> Open sign-in page
               </Button>
               <div className="space-y-1.5">
                 <label htmlFor="custom-integration-oauth-code" className="text-sm font-medium text-foreground">
@@ -1096,7 +1101,7 @@ function AddCustomIntegrationDialog({
 
           {formError && (
             <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" /> {formError}
+              <WarningCircle className="size-3.5 shrink-0" /> {formError}
             </p>
           )}
         </div>
@@ -1117,7 +1122,7 @@ function AddCustomIntegrationDialog({
                 Back
               </Button>
               <Button type="button" disabled={busy || !completionCode.trim()} onClick={() => void handleSubmit()}>
-                {busy && <Loader2 className="size-3.5 animate-spin" />}
+                {busy && <SpinnerGap className="size-3.5 animate-spin" />}
                 Finish connecting
               </Button>
             </>
@@ -1127,7 +1132,7 @@ function AddCustomIntegrationDialog({
                 Cancel
               </Button>
               <Button type="button" disabled={busy || !url.trim()} onClick={() => void handleSubmit()}>
-                {busy && <Loader2 className="size-3.5 animate-spin" />}
+                {busy && <SpinnerGap className="size-3.5 animate-spin" />}
                 Connect
               </Button>
             </>
@@ -1194,7 +1199,7 @@ function ReconnectSignInDialog({
             Sign in in your browser, then paste the one-time code shown on the page.
           </DialogDescription>
         </DialogHeader>
-        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-1 py-1">
+        <div data-scrollable className="-mx-1 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-none px-1 py-1">
           {target && (
             <Button
               type="button"
@@ -1202,7 +1207,7 @@ function ReconnectSignInDialog({
               size="sm"
               onClick={() => openExternal(target.authorizationUrl, { link: true })}
             >
-              <ExternalLink className="size-3.5" /> Open sign-in page
+              <ArrowSquareOut className="size-3.5" /> Open sign-in page
             </Button>
           )}
           <div className="space-y-1.5">
@@ -1219,7 +1224,7 @@ function ReconnectSignInDialog({
           </div>
           {error && (
             <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" /> {error}
+              <WarningCircle className="size-3.5 shrink-0" /> {error}
             </p>
           )}
         </div>
@@ -1228,7 +1233,7 @@ function ReconnectSignInDialog({
             Cancel
           </Button>
           <Button type="button" disabled={busy || !code.trim()} onClick={() => void finish()}>
-            {busy && <Loader2 className="size-3.5 animate-spin" />}
+            {busy && <SpinnerGap className="size-3.5 animate-spin" />}
             Finish connecting
           </Button>
         </DialogFooter>
@@ -1303,14 +1308,14 @@ function CustomIntegrationDetailsDialog({
             </DialogHeader>
             <div
               data-scrollable
-              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
+              className="-mx-1 min-h-0 min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-none px-1 py-1"
             >
               {probe && !probe.ok && probe.error && (
                 <p
                   role="alert"
                   className="flex min-w-0 items-start gap-1.5 text-sm text-destructive [overflow-wrap:anywhere]"
                 >
-                  <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> <span className="min-w-0">{probe.error}</span>
+                  <WarningCircle className="mt-0.5 size-3.5 shrink-0" /> <span className="min-w-0">{probe.error}</span>
                 </p>
               )}
               <div className="space-y-2">
@@ -1517,7 +1522,7 @@ export function ConnectionsPage({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <PageHeader
           variant="work"
           title="Connections"
@@ -1540,7 +1545,7 @@ export function ConnectionsPage({
                 onClick={() => void refresh()}
                 disabled={refreshing}
               >
-                <RefreshCw className={refreshing ? "animate-spin" : undefined} />
+                <ArrowsClockwise className={refreshing ? "animate-spin" : undefined} />
               </Button>
             </>
           }
@@ -1559,7 +1564,7 @@ export function ConnectionsPage({
               </div>
               {customError && (
                 <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
-                  <AlertCircle className="size-3.5 shrink-0" /> {customError}
+                  <WarningCircle className="size-3.5 shrink-0" /> {customError}
                 </p>
               )}
               <ul className="divide-y divide-border border-y border-border">
@@ -1593,7 +1598,7 @@ export function ConnectionsPage({
 
           {effectiveMissingCount > 0 && (
             <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
-              <AlertCircle className="size-4 shrink-0" />
+              <WarningCircle className="size-4 shrink-0" />
               <span>
                 <strong>{effectiveMissingCount}</strong> required team{" "}
                 {effectiveMissingCount === 1 ? "integration needs" : "integrations need"} your personal account.

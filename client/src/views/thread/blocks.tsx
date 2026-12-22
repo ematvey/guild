@@ -1,7 +1,7 @@
 // System-style transcript blocks: the loading skeleton, the reasoning frame,
 // the compaction card and the hover stamps under messages.
 import { useEffect, useMemo, useState } from "react";
-import { Brain, Check, Copy } from "lucide-react";
+import { Brain, Check, Copy } from "@phosphor-icons/react";
 import Markdown from "react-markdown";
 import { NavigationProgress, Skeleton, SkeletonText } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";

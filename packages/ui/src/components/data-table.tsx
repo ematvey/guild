@@ -9,7 +9,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { ChevronLeft, ChevronRight, SearchX, Search } from "lucide-react";
+import { CaretLeft, CaretRight, MagnifyingGlassMinus, MagnifyingGlass } from "@phosphor-icons/react";
 
 import { cn } from "../lib/utils";
 import { Button } from "./button";
@@ -75,7 +75,7 @@ export function DataTable<T>({
         <div className="flex items-center gap-2 border-b border-border px-3 py-2.5">
           {search !== undefined && (
             <div className="relative w-full max-w-xs">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60" />
+              <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/60" />
               <Input
                 value={globalFilter}
                 onChange={(e) => setGlobalFilter(e.target.value)}
@@ -134,7 +134,7 @@ export function DataTable<T>({
                   <td colSpan={columns.length}>
                     {empty ?? (
                       <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-muted-foreground">
-                        <SearchX className="size-5" />
+                        <MagnifyingGlassMinus className="size-5" />
                         <p className="text-sm">Nothing here</p>
                       </div>
                     )}
@@ -188,7 +188,7 @@ export function DataTable<T>({
               disabled={!table.getCanPreviousPage()}
               onClick={() => table.previousPage()}
             >
-              <ChevronLeft className="size-4" />
+              <CaretLeft className="size-4" />
             </Button>
             <Button
               variant="ghost"
@@ -197,7 +197,7 @@ export function DataTable<T>({
               disabled={!table.getCanNextPage()}
               onClick={() => table.nextPage()}
             >
-              <ChevronRight className="size-4" />
+              <CaretRight className="size-4" />
             </Button>
           </div>
         </div>

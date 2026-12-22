@@ -9,7 +9,7 @@
 // title into a column too narrow to read.
 
 import type { ReactNode } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft } from "@phosphor-icons/react";
 import { CAPTION_BUTTONS_INSET, TOP_ROW, titleBarDragDeep } from "../lib/titlebar";
 import { FadeText } from "@guild/ui/components/fade-text";
 

@@ -3,7 +3,7 @@
 // composer and socket state, so the sidebar and the chat never share state.
 import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
-import { ShieldAlert } from "lucide-react";
+import { ShieldWarning } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { useIsMobile } from "@guild/ui/hooks/use-mobile";
 import { HAS_SHELL, apiUrl } from "../../lib/session";
@@ -380,7 +380,7 @@ function ThreadView(props: ThreadProps) {
       <RoutePage title="Organization settings" onOpenDrawer={openDrawerFromContent}>
         <div className="m-auto flex max-w-md flex-col items-center gap-4 p-6 text-center">
           <div className="flex size-11 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-            <ShieldAlert className="size-5" aria-hidden="true" />
+            <ShieldWarning className="size-5" aria-hidden="true" />
           </div>
           <div className="space-y-1.5">
             <h1 className="text-lg font-semibold">Admin access required</h1>
@@ -490,7 +490,7 @@ function ThreadView(props: ThreadProps) {
     </RoutePage>
   ) : route.agents?.view === "agent" && route.agents.personalRoutines ? (
     <RoutePage title="Scheduled tasks" onOpenDrawer={openDrawerFromContent}>
-      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
         <div>
           <AgentRoutinesPage
             agentId={route.agents.agentId}

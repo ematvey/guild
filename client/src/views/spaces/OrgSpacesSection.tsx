@@ -7,18 +7,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  AlertCircle,
-  Bot,
+  WarningCircle,
+  Robot,
   Check,
-  ExternalLink,
-  Layers,
-  Loader2,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Share2,
-  Trash2,
-} from "lucide-react";
+  ArrowSquareOut,
+  Stack,
+  SpinnerGap,
+  ArrowsClockwise,
+  ArrowCounterClockwise,
+  FloppyDisk,
+  ShareNetwork,
+  Trash,
+} from "@phosphor-icons/react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,7 +29,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -377,7 +376,7 @@ export function OrgSpacesSection({
       : 0;
 
   return (
-    <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-scrollable>
+    <section className="min-h-0 flex-1 overflow-y-auto overscroll-none" data-scrollable>
       <div className="work-page-content space-y-8 py-6 sm:py-10">
         <PageHeader
           title="Spaces"
@@ -386,7 +385,7 @@ export function OrgSpacesSection({
 
         {error && (
           <div className="flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-            <AlertCircle className="size-4 shrink-0" />
+            <WarningCircle className="size-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
@@ -410,9 +409,9 @@ export function OrgSpacesSection({
               onClick={() => void handleReindexAll()}
             >
               {reindexing || settings?.reindex_status === "running" ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <SpinnerGap className="size-3.5 animate-spin" />
               ) : (
-                <RefreshCw className="size-3.5" />
+                <ArrowsClockwise className="size-3.5" />
               )}
               Re-index all spaces
             </Button>
@@ -459,9 +458,7 @@ export function OrgSpacesSection({
                           <SelectItem key={val} value={val} className="text-sm">
                             <span className="flex items-center gap-2">
                               <span>{routeLabel(route)}</span>
-                              <Badge variant="secondary" className="text-sm">
-                                embedding
-                              </Badge>
+                              <span className="text-sm text-muted-foreground">· embedding</span>
                             </span>
                           </SelectItem>
                         );
@@ -519,11 +516,7 @@ export function OrgSpacesSection({
                           <SelectItem key={val} value={val} className="text-sm">
                             <span className="flex items-center gap-2">
                               <span>{routeLabel(route)}</span>
-                              {vision && (
-                                <Badge variant="secondary" className="text-sm">
-                                  vision
-                                </Badge>
-                              )}
+                              {vision && <span className="text-sm text-muted-foreground">· vision</span>}
                             </span>
                           </SelectItem>
                         );
@@ -563,11 +556,7 @@ export function OrgSpacesSection({
                           <SelectItem key={val} value={val} className="text-sm">
                             <span className="flex items-center gap-2">
                               <span>{routeLabel(route)}</span>
-                              {tagged && (
-                                <Badge variant="secondary" className="text-sm">
-                                  rerank
-                                </Badge>
-                              )}
+                              {tagged && <span className="text-sm text-muted-foreground">· rerank</span>}
                             </span>
                           </SelectItem>
                         );
@@ -741,12 +730,12 @@ export function OrgSpacesSection({
                     <span className="flex items-center gap-1.5 font-medium text-foreground">
                       {settings.reindex_status === "running" ? (
                         <>
-                          <Loader2 className="size-3.5 animate-spin text-amber-500" />
+                          <SpinnerGap className="size-3.5 animate-spin text-amber-500" />
                           Re-indexing organization spaces…
                         </>
                       ) : (
                         <>
-                          <AlertCircle className="size-3.5 text-destructive" />
+                          <WarningCircle className="size-3.5 text-destructive" />
                           Last re-index encountered errors
                         </>
                       )}
@@ -769,7 +758,7 @@ export function OrgSpacesSection({
 
               <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
                 <Button type="submit" size="sm" disabled={saving} className="text-sm">
-                  {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                  {saving ? <SpinnerGap className="size-3.5 animate-spin" /> : <FloppyDisk className="size-3.5" />}
                   Save Settings
                 </Button>
               </div>
@@ -790,7 +779,7 @@ export function OrgSpacesSection({
                 aria-pressed={showDeleted}
                 className="h-7 gap-1.5 px-2.5 text-sm"
               >
-                <Trash2 className="size-3.5" />
+                <Trash className="size-3.5" />
                 <span>Show deleted</span>
                 {showDeleted && <Check className="size-3.5" />}
               </Button>
@@ -807,7 +796,7 @@ export function OrgSpacesSection({
           ) : spaces.length === 0 ? (
             <div className="rounded-xl border border-border bg-card py-12">
               <EmptyState
-                icon={Layers}
+                icon={Stack}
                 title="No spaces in this organization"
                 hint="Spaces created by members in Work will appear here for administration."
               />
@@ -846,12 +835,7 @@ export function OrgSpacesSection({
                               {space.name}
                             </FadeText>
                             {isTrashed && (
-                              <Badge
-                                variant="outline"
-                                className="shrink-0 border-destructive/30 bg-destructive/10 text-sm text-destructive"
-                              >
-                                In trash
-                              </Badge>
+                              <span className="shrink-0 text-sm font-medium text-destructive">· In trash</span>
                             )}
                           </div>
                           {space.description && (
@@ -867,15 +851,16 @@ export function OrgSpacesSection({
                           <AccessSummaryPill label={resolveAccessSummary(space)} />
                         </td>
                         <td className="whitespace-nowrap px-4 py-3">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant={space.auto_search === false ? "outline" : "secondary"} className="text-sm">
+                          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                            <span className={space.auto_search === false ? "" : "text-foreground"}>
                               {space.auto_search === false ? "On-demand" : "Auto-search"}
-                            </Badge>
+                            </span>
                             {space.agent_writable && (
-                              <Badge variant="outline" className="gap-1 text-sm text-muted-foreground">
-                                <Bot className="size-3" />
+                              <span className="inline-flex items-center gap-1">
+                                <span aria-hidden="true">·</span>
+                                <Robot className="size-3.5" />
                                 Agent write
-                              </Badge>
+                              </span>
                             )}
                           </div>
                         </td>
@@ -914,7 +899,7 @@ export function OrgSpacesSection({
                                     className="h-7 gap-1 px-2 text-sm"
                                     onClick={() => onOpenSpace(space.id, { showDeleted: true })}
                                   >
-                                    <ExternalLink className="size-3" />
+                                    <ArrowSquareOut className="size-3" />
                                     Open
                                   </Button>
                                 )}
@@ -927,9 +912,9 @@ export function OrgSpacesSection({
                                   onClick={() => void handleRestoreSpace(space)}
                                 >
                                   {restoringThis ? (
-                                    <Loader2 className="size-3 animate-spin" />
+                                    <SpinnerGap className="size-3 animate-spin" />
                                   ) : (
-                                    <RotateCcw className="size-3" />
+                                    <ArrowCounterClockwise className="size-3" />
                                   )}
                                   Restore
                                 </Button>
@@ -940,7 +925,7 @@ export function OrgSpacesSection({
                                   className="h-7 gap-1 px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
                                   onClick={() => setPermanentDeleteTarget(space)}
                                 >
-                                  <Trash2 className="size-3" />
+                                  <Trash className="size-3" />
                                   Delete permanently
                                 </Button>
                               </>
@@ -953,7 +938,7 @@ export function OrgSpacesSection({
                                   className="h-7 gap-1 px-2 text-sm"
                                   onClick={() => setShareTarget(space)}
                                 >
-                                  <Share2 className="size-3" />
+                                  <ShareNetwork className="size-3" />
                                   Sharing
                                 </Button>
                                 {onOpenSpace && (
@@ -964,7 +949,7 @@ export function OrgSpacesSection({
                                     className="h-7 gap-1 px-2 text-sm"
                                     onClick={() => onOpenSpace(space.id)}
                                   >
-                                    <ExternalLink className="size-3" />
+                                    <ArrowSquareOut className="size-3" />
                                     Open
                                   </Button>
                                 )}
@@ -977,7 +962,7 @@ export function OrgSpacesSection({
                                   title="Move to trash"
                                   onClick={() => setDeleteTarget(space)}
                                 >
-                                  <Trash2 className="size-3.5" />
+                                  <Trash className="size-3.5" />
                                 </Button>
                               </>
                             )}
@@ -1030,7 +1015,7 @@ export function OrgSpacesSection({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting && <Loader2 className="size-3.5 animate-spin" />}
+              {deleting && <SpinnerGap className="size-3.5 animate-spin" />}
               Move to trash
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -1059,7 +1044,7 @@ export function OrgSpacesSection({
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {permanentDeleting && <Loader2 className="size-3.5 animate-spin" />}
+              {permanentDeleting && <SpinnerGap className="size-3.5 animate-spin" />}
               Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>

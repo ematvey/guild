@@ -5,25 +5,24 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertCircle,
+  WarningCircle,
   ArrowLeft,
-  Bot,
-  CheckCircle2,
+  Robot,
+  CheckCircle,
   Info,
-  KeyRound,
+  Key,
   Plug,
   Plus,
-  RefreshCw,
-  Search,
+  ArrowsClockwise,
+  MagnifyingGlass,
   ShieldCheck,
-  Trash2,
+  Trash,
   UserCheck,
   Users,
   Wrench,
-} from "lucide-react";
+} from "@phosphor-icons/react";
 import { toast } from "sonner";
 import { UserIdentity } from "@guild/ui/components/avatar";
-import { Badge } from "@guild/ui/components/badge";
 import { Button } from "@guild/ui/components/button";
 import { EmptyState } from "@guild/ui/components/empty-state";
 import { Input } from "@guild/ui/components/input";
@@ -362,7 +361,7 @@ export function IntegrationsSection({
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+          <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -479,7 +478,7 @@ export function IntegrationsSection({
           role="alert"
           className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
         >
-          <AlertCircle className="size-4 shrink-0" />
+          <WarningCircle className="size-4 shrink-0" />
           <span>{error}</span>
         </div>
       );
@@ -679,10 +678,10 @@ function InstalledDetail({
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <EnableSwitch row={row} onChanged={onChanged} />
           <Button variant="outline" size="sm" onClick={() => void runProbe()} disabled={probing}>
-            <RefreshCw className={`size-3.5 ${probing ? "animate-spin" : ""}`} /> Probe tools
+            <ArrowsClockwise className={`size-3.5 ${probing ? "animate-spin" : ""}`} /> Probe tools
           </Button>
           <Button variant="ghost" size="sm" className="text-destructive" onClick={() => void remove()}>
-            <Trash2 className="size-3.5" />
+            <Trash className="size-3.5" />
           </Button>
         </div>
       </div>
@@ -801,7 +800,7 @@ function OverviewTab({
           role="alert"
           className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <WarningCircle className="mt-0.5 size-4 shrink-0" />
           <div>
             <div className="font-medium">Last probe failed</div>
             <div className="mt-0.5 font-mono">{row.last_probe_error}</div>
@@ -876,13 +875,11 @@ function OverviewTab({
             {priorityItems.map((item, idx) => (
               <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-sm">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <Badge variant="outline" className="font-mono text-[11px]">
-                    #{idx + 1}
-                  </Badge>
+                  <span className="font-mono text-sm text-muted-foreground">#{idx + 1}</span>
                   {item.kind === "personal" ? (
                     <UserCheck className="size-3.5 shrink-0 text-primary" />
                   ) : (
-                    <KeyRound className="size-3.5 shrink-0 text-muted-foreground" />
+                    <Key className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <span className="font-medium text-foreground">{item.title}</span>
                   {item.slug && (
@@ -891,22 +888,18 @@ function OverviewTab({
                     </code>
                   )}
                   {item.subtitle && <span className="text-muted-foreground">· {item.subtitle}</span>}
-                  {!item.enabled && (
-                    <Badge variant="outline" className="text-[11px] text-muted-foreground">
-                      Disabled
-                    </Badge>
-                  )}
+                  {!item.enabled && <span className="text-sm text-muted-foreground">· Disabled</span>}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="secondary" className="text-[11px]">
-                    {ceilingDisplayLabel(item.ceiling)}
-                  </Badge>
-                  <span className="font-mono text-[11px] text-muted-foreground">{item.audienceSummary}</span>
+                <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                  <span>{ceilingDisplayLabel(item.ceiling)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono">{item.audienceSummary}</span>
                   {item.allowAutonomous && (
-                    <Badge variant="outline" className="gap-1 text-[11px]">
-                      <Bot className="size-3" /> Autonomous
-                    </Badge>
+                    <span className="inline-flex items-center gap-1">
+                      <span aria-hidden="true">·</span>
+                      <Robot className="size-3.5" /> Autonomous
+                    </span>
                   )}
                 </div>
               </li>
@@ -939,7 +932,7 @@ function OverviewTab({
           onClick={() => void onProbe(probeTarget === "__auto__" ? undefined : probeTarget)}
           disabled={probing}
         >
-          <RefreshCw className={`size-3.5 ${probing ? "animate-spin" : ""}`} />
+          <ArrowsClockwise className={`size-3.5 ${probing ? "animate-spin" : ""}`} />
           {probeTarget === "__auto__" ? "Probe tools" : `Probe ${probeTarget}`}
         </Button>
         <Button type="button" size="sm" variant="outline" onClick={() => onTabChange("access")}>
@@ -1012,7 +1005,7 @@ function ToolsTab({
         hint="Probe the upstream MCP endpoint to discover and curate its tools."
         action={
           <Button size="sm" onClick={() => void onProbe()} disabled={probing}>
-            <RefreshCw className={`size-3.5 ${probing ? "animate-spin" : ""}`} /> Probe tools
+            <ArrowsClockwise className={`size-3.5 ${probing ? "animate-spin" : ""}`} /> Probe tools
           </Button>
         }
       />
@@ -1599,12 +1592,12 @@ function AccessMatrixView() {
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void load()}>
-          <RefreshCw className="size-3.5" /> Refresh
+          <ArrowsClockwise className="size-3.5" /> Refresh
         </Button>
       </div>
 
       <div className="relative max-w-md">
-        <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+        <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
         <Input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -1620,20 +1613,20 @@ function AccessMatrixView() {
           {filtered.map((m) => (
             <li key={m.user_id} className="space-y-2 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                   <UserIdentity name={m.display_name} email={m.email} avatarUrl={m.avatar_url} size="sm" />
-                  <Badge variant={m.role === "admin" ? "default" : "outline"}>{m.role}</Badge>
-                  {m.teams.map((t) => (
-                    <Badge key={t} variant="secondary">
-                      {t}
-                    </Badge>
-                  ))}
+                  <span className={m.role === "admin" ? "font-medium text-foreground" : "text-muted-foreground"}>
+                    · {m.role}
+                  </span>
+                  {m.teams.length > 0 && <span className="text-muted-foreground">· {m.teams.join(", ")}</span>}
                 </div>
                 {m.missing_required.length > 0 ? (
-                  <Badge variant="destructive">Missing required: {m.missing_required.join(", ")}</Badge>
+                  <span className="text-sm font-medium text-destructive">
+                    Missing required: {m.missing_required.join(", ")}
+                  </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-sm text-emerald-700 dark:text-emerald-400">
-                    <CheckCircle2 className="size-3.5" /> Ready
+                    <CheckCircle className="size-3.5" /> Ready
                   </span>
                 )}
               </div>
@@ -1713,16 +1706,12 @@ function AuditLogView({ slug }: { slug: string }) {
               </td>
               <td className="whitespace-nowrap px-3 py-2">
                 {ev.connection_name ? (
-                  <Badge variant="outline" className="font-mono text-[11px]">
-                    {ev.connection_name}
-                  </Badge>
+                  <span className="font-mono text-sm text-foreground">{ev.connection_name}</span>
                 ) : (
                   <span className="text-muted-foreground">—</span>
                 )}
               </td>
-              <td className="px-3 py-2">
-                <Badge variant="outline">{ev.via}</Badge>
-              </td>
+              <td className="px-3 py-2 text-sm text-muted-foreground">{ev.via}</td>
               <td className="px-3 py-2">
                 <span className={ev.outcome === "ok" ? "text-emerald-700 dark:text-emerald-400" : "text-destructive"}>
                   {ev.outcome}

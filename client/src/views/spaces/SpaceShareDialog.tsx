@@ -4,7 +4,17 @@
 // and Space behavior toggles (`auto_search`, `agent_writable`).
 
 import { useEffect, useMemo, useState } from "react";
-import { Bot, Globe, Info, Loader2, Search, Sparkles, Trash2, UserPlus, Users } from "lucide-react";
+import {
+  Robot,
+  Globe,
+  Info,
+  SpinnerGap,
+  MagnifyingGlass,
+  Sparkle,
+  Trash,
+  UserPlus,
+  Users,
+} from "@phosphor-icons/react";
 import { Avatar } from "@guild/ui/components/avatar";
 import { Button } from "@guild/ui/components/button";
 import { FadeText } from "@guild/ui/components/fade-text";
@@ -291,7 +301,7 @@ export function SpaceShareDialog({
 
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+            <SpinnerGap className="size-4 animate-spin" />
             Loading sharing settings…
           </div>
         ) : (
@@ -335,7 +345,7 @@ export function SpaceShareDialog({
               {effectiveCanManage && (
                 <div className="space-y-2">
                   <div className="relative">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <MagnifyingGlass className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                     <Input
                       type="search"
                       value={pickerQuery}
@@ -471,7 +481,7 @@ export function SpaceShareDialog({
                                   disabled={saving}
                                   onClick={() => removeEntry(entry)}
                                 >
-                                  <Trash2 className="size-3.5" />
+                                  <Trash className="size-3.5" />
                                 </Button>
                               </>
                             ) : (
@@ -499,7 +509,7 @@ export function SpaceShareDialog({
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
                 <div className="flex min-w-0 items-start gap-2.5">
                   <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-                    <Sparkles className="size-3.5 text-muted-foreground" />
+                    <Sparkle className="size-3.5 text-muted-foreground" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Include in chat search by default</div>
@@ -522,7 +532,7 @@ export function SpaceShareDialog({
               <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/15 px-3.5 py-3">
                 <div className="flex min-w-0 items-start gap-2.5">
                   <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-                    <Bot className="size-3.5 text-muted-foreground" />
+                    <Robot className="size-3.5 text-muted-foreground" />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-foreground">Allow agents to create &amp; edit pages</div>
@@ -557,7 +567,7 @@ export function SpaceShareDialog({
           </Button>
           {effectiveCanManage && (
             <Button type="button" size="sm" disabled={loading || saving || !isDirty} onClick={() => void handleSave()}>
-              {saving && <Loader2 className="size-3.5 animate-spin" />}
+              {saving && <SpinnerGap className="size-3.5 animate-spin" />}
               Save changes
             </Button>
           )}

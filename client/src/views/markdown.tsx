@@ -4,7 +4,7 @@
 // placeholders instead of loading) and the Generated UI blocks.
 
 import type { ComponentPropsWithoutRef } from "react";
-import { Layers } from "lucide-react";
+import { Stack } from "@phosphor-icons/react";
 import { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -106,9 +106,9 @@ function MarkdownAnchor({ node: _node, href, children, ...rest }: ComponentProps
             });
           }
         }}
-        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-secondary/80 px-1.5 py-0.5 align-baseline text-2xs font-medium text-foreground no-underline transition-colors hover:bg-secondary"
+        className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 align-baseline text-sm font-medium text-foreground/90 underline decoration-border underline-offset-2 transition-colors hover:bg-muted/60 hover:text-foreground"
       >
-        <Layers className="size-2.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span>{children}</span>
       </a>
     );
@@ -193,7 +193,7 @@ export const mdComponents: Components = {
 /// skill editor's preview.
 export const MD_CLASS =
   "text-base [overflow-wrap:anywhere] " +
-  "[&_a:not([data-space-citation])]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-base [&_h1,&_h2,&_h3]:font-semibold [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:pl-7 [&_ul]:pl-7 [&_pre]:my-3 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-base [&_pre_[code]]:bg-transparent [&_pre_[code]]:p-0 [&_ul]:list-disc";
+  "[&_a:not([data-space-citation])]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-base [&_h1,&_h2,&_h3]:pt-1 [&_h1,&_h2,&_h3]:font-semibold [&_hr]:my-4 [&_hr]:border-border [&_li]:ml-0 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_ol]:pl-7 [&_ul]:space-y-1.5 [&_ul]:pl-7 [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:text-base [&_pre_[code]]:bg-transparent [&_pre_[code]]:p-0 [&_ul]:list-disc";
 // Long unbreakable tokens (inline code, URLs) must wrap inside the message
 // column, never widen it into a horizontal page scroll. overflow-wrap
 // inherits, so the one declaration at the top of MD_CLASS covers every
