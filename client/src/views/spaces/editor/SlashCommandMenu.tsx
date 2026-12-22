@@ -64,7 +64,7 @@ export interface SlashCommandMenuProps {
   keyHandlerRef: React.MutableRefObject<((event: KeyboardEvent) => boolean) | null>;
 }
 
-const MENU_WIDTH = 280;
+const MENU_WIDTH = 320;
 const MENU_MAX_HEIGHT = 320;
 
 export function SlashCommandMenu({
@@ -285,12 +285,10 @@ export function SlashCommandMenu({
       style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
       className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
     >
-      <div className="border-b border-border/70 px-2.5 py-1.5 text-sm font-medium text-muted-foreground">
-        Insert block
-      </div>
-      <div ref={listRef} className="max-h-72 overflow-y-auto p-1">
+      <div className="border-b border-border/70 px-3 py-2 text-sm font-medium text-muted-foreground">Insert block</div>
+      <div ref={listRef} className="max-h-72 space-y-0.5 overflow-y-auto p-1.5">
         {filtered.length === 0 ? (
-          <div className="px-2.5 py-3 text-sm text-muted-foreground">No matching commands</div>
+          <div className="px-3 py-3 text-sm text-muted-foreground">No matching commands</div>
         ) : (
           filtered.map((item, idx) => {
             const Icon = item.icon;
@@ -307,23 +305,23 @@ export function SlashCommandMenu({
                   executeItem(item);
                 }}
                 onMouseEnter={() => setSelectedIndex(idx)}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors ${
+                className={`flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left transition-colors ${
                   isSelected ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-muted/60"
                 }`}
               >
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground">
                   <Icon className="size-3.5" aria-hidden="true" />
                 </span>
-                <span className="min-w-0 flex-1">
-                  <FadeText fadeWidth={12} className="text-sm font-medium">
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <FadeText fadeWidth={12} className="block text-sm font-medium leading-snug">
                     {item.title}
                   </FadeText>
-                  <FadeText fadeWidth={12} className="text-sm text-muted-foreground">
+                  <FadeText fadeWidth={12} className="block text-sm leading-snug text-muted-foreground">
                     {item.description}
                   </FadeText>
                 </span>
                 {item.shortcut && (
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm text-muted-foreground">
+                  <span className="ml-1 shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-sm leading-none text-muted-foreground">
                     {item.shortcut}
                   </span>
                 )}

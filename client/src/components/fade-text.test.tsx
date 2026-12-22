@@ -51,4 +51,30 @@ describe("FadeText", () => {
     act(() => FakeResizeObserver.instances.at(-1)?.trigger());
     expect(label.style.maskImage).toBe("");
   });
+
+  it("defaults span rendering to block so overflow clipping and stacked rows work", () => {
+    const { container } = render(<FadeText>Title</FadeText>);
+    const label = container.firstElementChild as HTMLElement;
+    expect(label.tagName).toBe("SPAN");
+    expect(label.className.split(/\s+/)).toContain("block");
+  });
+
+  it("allows callers to override display and preserves table-cell elements", () => {
+    const { container: hiddenContainer } = render(<FadeText className="hidden sm:inline">Note</FadeText>);
+    const hiddenLabel = hiddenContainer.firstElementChild as HTMLElement;
+    expect(hiddenLabel.className.split(/\s+/)).toContain("hidden");
+    expect(hiddenLabel.className.split(/\s+/)).not.toContain("block");
+
+    const { container: tdContainer } = render(
+      <table>
+        <tbody>
+          <tr>
+            <FadeText as="td">Cell</FadeText>
+          </tr>
+        </tbody>
+      </table>,
+    );
+    const td = tdContainer.querySelector("td") as HTMLElement;
+    expect(td.className.split(/\s+/)).not.toContain("block");
+  });
 });

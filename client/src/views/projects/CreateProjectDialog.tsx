@@ -289,10 +289,10 @@ export function CreateProjectDialog({
                         title={m.connected ? "online" : "offline"}
                       />
                       <HardDrive className="size-4 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1">
-                        <FadeText className="block text-sm font-medium">{m.name}</FadeText>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <FadeText className="block text-sm font-medium leading-snug">{m.name}</FadeText>
                         {!m.connected && (
-                          <FadeText className="block text-xs text-muted-foreground">
+                          <FadeText className="block text-sm leading-snug text-muted-foreground">
                             Offline — start Guild on it
                           </FadeText>
                         )}
