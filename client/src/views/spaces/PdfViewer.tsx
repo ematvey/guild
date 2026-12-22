@@ -80,6 +80,7 @@ function PdfPageRow({
   const renderTaskRef = useRef<RenderTask | null>(null);
   const [rendering, setRendering] = useState(false);
   const [hasRendered, setHasRendered] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
 
   const setCanvasRef = useCallback((el: HTMLCanvasElement | null) => {
     if (!el && canvasRef.current) {
@@ -100,6 +101,7 @@ function PdfPageRow({
     if (!isActive) {
       setHasRendered(false);
       setRendering(false);
+      setPageError(null);
       return;
     }
 
@@ -115,6 +117,7 @@ function PdfPageRow({
       }
 
       setRendering(true);
+      setPageError(null);
       try {
         const pdfPage = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
@@ -148,7 +151,7 @@ function PdfPageRow({
         if (cancelled) return;
         const name = err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
         if (name !== "RenderingCancelledException") {
-          // Non-fatal single-page render error; keep slot intact.
+          setPageError(err instanceof Error ? err.message : "Failed to render PDF page.");
         }
       } finally {
         if (!cancelled) setRendering(false);
@@ -217,7 +220,18 @@ function PdfPageRow({
         />
       ))}
 
-      {isActive && rendering && !hasRendered && (
+      {isActive && pageError && (
+        <div
+          role="alert"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-background/95 p-4 text-center"
+        >
+          <AlertCircle className="size-4 text-destructive" aria-hidden="true" />
+          <p className="text-sm font-medium text-foreground">Unable to render page {pageNumber}</p>
+          <p className="max-w-xs text-sm text-muted-foreground">{pageError}</p>
+        </div>
+      )}
+
+      {isActive && rendering && !hasRendered && !pageError && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/80">
           <Loader2 className="size-5 animate-spin text-muted-foreground" />
         </div>
@@ -271,6 +285,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
   const lastScrolledHighlightKeyRef = useRef<string>("");
   const prevInitialPageRef = useRef<number | null | undefined>(initialPage);
   const lastReportedPageRef = useRef<number | null>(null);
+  const suppressHighlightScrollRef = useRef<boolean>(false);
   const syncedUrlPageRef = useRef<number>(initialPage && initialPage >= 1 ? initialPage : 1);
   const currentPageRef = useRef<number>(currentPage);
   currentPageRef.current = currentPage;
@@ -436,11 +451,13 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
         lastReportedPageRef.current = null;
         return;
       }
+      suppressHighlightScrollRef.current = false;
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(clamped, "auto");
     } else if (prevInitialPage && prevInitialPage >= 1) {
       syncedUrlPageRef.current = 1;
       lastReportedPageRef.current = null;
+      suppressHighlightScrollRef.current = false;
       lastScrolledHighlightKeyRef.current = "";
       scrollToPage(1, "auto");
     }
@@ -558,6 +575,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
             window.clearTimeout(reconcileScrollTimerRef.current);
             reconcileScrollTimerRef.current = null;
           }
+          suppressHighlightScrollRef.current = true;
           lastReportedPageRef.current = bestPage;
           syncedUrlPageRef.current = bestPage;
           onPageChange?.(bestPage, { replace: true });
@@ -569,6 +587,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
             reconcileScrollTimerRef.current = null;
             const settledPage = currentPageRef.current;
             if (settledPage !== syncedUrlPageRef.current) {
+              suppressHighlightScrollRef.current = true;
               lastReportedPageRef.current = settledPage;
               syncedUrlPageRef.current = settledPage;
               onPageChange?.(settledPage, { replace: true });
@@ -594,13 +613,14 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
 
   // Smoothly scroll the first active citation highlight into view after its page paints.
   useEffect(() => {
-    if (!highlightTargetPage || targetRenderedSeq === 0) return;
+    if (!highlightTargetPage || targetRenderedSeq === 0 || suppressHighlightScrollRef.current) return;
     const targetHighlights = highlightsByPage.get(highlightTargetPage);
     if (!targetHighlights || targetHighlights.length === 0) return;
     const first = targetHighlights[0];
     const key = `${highlightTargetPage}:${targetHighlights.length}:${first.l}:${first.t}:${first.r}:${first.b}`;
     if (lastScrolledHighlightKeyRef.current === key) return;
     const frame = requestAnimationFrame(() => {
+      if (suppressHighlightScrollRef.current) return;
       const target = firstHighlightRef.current;
       if (!target) return;
       programmaticScrollUntilRef.current = Date.now() + 400;
@@ -614,6 +634,7 @@ export function PdfViewer({ data, initialPage, highlights, filename, className =
     if (numPages === 0) return;
     const clamped = Math.max(1, Math.min(numPages, next));
     const changed = clamped !== currentPage;
+    suppressHighlightScrollRef.current = false;
     if (reconcileScrollTimerRef.current !== null) {
       window.clearTimeout(reconcileScrollTimerRef.current);
       reconcileScrollTimerRef.current = null;
