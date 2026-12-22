@@ -52,6 +52,8 @@ export interface ThreadViewStore {
   navigation(): NavigationState;
   /** A ThreadState for this chat reached the reducer. */
   markSynced(chatId: string): void;
+  /** True when the reducer currently holds an authoritative synced view for chatId. */
+  isChatSynced(chatId: string): boolean;
   /** A first send's created chat: the scratch screen shows its optimistic
    *  view until the navigation to it swaps. */
   seed(chatId: string): void;
@@ -146,6 +148,9 @@ export function createThreadViewStore(
       if (chatId !== nav.displayedChatId || synced) return;
       synced = true;
       publish();
+    },
+    isChatSynced(chatId) {
+      return reducer.view(chatId).synced;
     },
     seed(chatId) {
       seeded = chatId;

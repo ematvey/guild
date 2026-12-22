@@ -370,6 +370,56 @@ describe("startSocket", () => {
     vi.unstubAllGlobals();
   });
 
+  it("accepts thread_state with an unchanged seq when isChatSynced reports the view was evicted", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("localStorage", { getItem: () => "client" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, json: async () => ({ ticket: "ticket" }) })),
+    );
+    const sockets: FakeSocket[] = [];
+    const accepted: number[] = [];
+    let synced = true;
+    const connection = startSocket({
+      onThreadList: () => {},
+      onChatStatus: () => {},
+      onFrame: () => {},
+      onSync: () => {},
+      onThreadState: (state) => accepted.push(state.seq),
+      getOpenChatId: () => "chat-1",
+      isChatSynced: () => synced,
+      socketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].open();
+    const state = {
+      type: "thread_state",
+      chat_id: "chat-1",
+      seq: 9,
+      text: "latest",
+      thinking: "",
+      events: [],
+      generating: false,
+    };
+    sockets[0].onmessage?.({ data: JSON.stringify(state) });
+    // Duplicate while still synced is discarded.
+    sockets[0].onmessage?.({ data: JSON.stringify(state) });
+    expect(accepted).toEqual([9]);
+
+    // After LRU eviction (isChatSynced=false), the same seq on the same socket must be accepted.
+    synced = false;
+    sockets[0].onmessage?.({ data: JSON.stringify(state) });
+    expect(accepted).toEqual([9, 9]);
+
+    connection.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it("reports a dropped read mark instead of claiming it was sent", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("localStorage", { getItem: () => "client" });

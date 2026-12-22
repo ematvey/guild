@@ -123,7 +123,17 @@ export const ChatPanel = memo(function ChatPanel({
   );
   const chatId = route.chatId;
   const overlay = route.overlay;
-  const thread = useThreadStore(chatId);
+  const routeChatIdRef = useRef(chatId);
+  routeChatIdRef.current = chatId;
+  const handleCancelPending = useCallback(
+    (failedChatId: string, fallbackChatId: string | null) => {
+      if (routeChatIdRef.current === failedChatId) {
+        pushRoute({ chatId: fallbackChatId }, { replace: true });
+      }
+    },
+    [pushRoute],
+  );
+  const thread = useThreadStore(chatId, handleCancelPending);
   const {
     view,
     loadingEarlier,

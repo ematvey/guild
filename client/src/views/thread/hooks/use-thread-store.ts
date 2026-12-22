@@ -25,8 +25,13 @@ const STATE_WAIT_MS = 5_000;
 
 type ScrollMemory = { top: number; atBottom: boolean };
 
-export function useThreadStore(chatId: string | null) {
+export function useThreadStore(
+  chatId: string | null,
+  onCancelPending?: (failedChatId: string, fallbackChatId: string | null) => void,
+) {
   const [store] = useState(() => createThreadViewStore(chatId));
+  const onCancelPendingRef = useRef(onCancelPending);
+  onCancelPendingRef.current = onCancelPending;
   const view = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const loadingEarlierRef = useRef(false);
@@ -122,8 +127,12 @@ export function useThreadStore(chatId: string | null) {
     stateTimer.current = null;
     stateTimerTarget.current = null;
     stateRetried.current = null;
+    const nav = store.navigation();
+    const failed = nav.pendingChatId;
+    const fallback = nav.displayedChatId;
     toast.error("Thread did not load");
     dispatchNavRef.current({ type: "cancel" });
+    if (failed !== null) onCancelPendingRef.current?.(failed, fallback);
   };
 
   const saveScroll = (cid: string | null) => {
@@ -200,7 +209,12 @@ export function useThreadStore(chatId: string | null) {
   /** Drops the pending target when its sync fails. The displayed chat stays. */
   const cancelPending = useCallback(
     (cid: string) => {
-      if (store.navigation().pendingChatId === cid) dispatchNavRef.current({ type: "cancel" });
+      const nav = store.navigation();
+      if (nav.pendingChatId === cid) {
+        const fallback = nav.displayedChatId;
+        dispatchNavRef.current({ type: "cancel" });
+        onCancelPendingRef.current?.(cid, fallback);
+      }
     },
     [store],
   );

@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"guild.dev/server/pkg/mcp"
 )
@@ -159,5 +161,67 @@ func TestClassifyDefaultTool(t *testing.T) {
 				t.Errorf("classifyDefaultTool(%q, %v) = %q, want %q", tc.toolName, tc.annotations, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEnsureSharedConnectionTools_SingleFlightAndCooldown(t *testing.T) {
+	store, orgID, userID, _ := setupOAuthTestStore(t)
+	var hits atomic.Int32
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	router := NewMCPRouter(store, nil, mcp.NewClient(mcp.URLPolicy{AllowPrivate: true}), mcp.URLPolicy{AllowPrivate: true})
+	it := &IntegrationRow{
+		OrgID: orgID,
+		Name:  "broken-mcp",
+		URL:   srv.URL,
+	}
+	sc := &SharedConnectionRow{
+		Name:    "primary",
+		Enabled: true,
+	}
+	caller := &CallerIdentity{OrgID: orgID, UserID: userID}
+
+	// Launch 5 concurrent callers: all 5 must share a single outbound probe.
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = router.ensureSharedConnectionTools(context.Background(), it, sc, caller)
+		}()
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected probe request to start")
+	}
+	// Give the other 4 goroutines a moment to attach to the in-flight single-flight call.
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected single-flight to coalesce 5 concurrent probes into 1 HTTP hit, got %d", got)
+	}
+
+	// Follow-up probe within cooldown must return immediately without hitting upstream.
+	if _, err := router.ensureSharedConnectionTools(context.Background(), it, sc, caller); err == nil {
+		t.Fatal("expected cooldown error after failed shared probe")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected failed probe cooldown to prevent second HTTP hit, got %d", got)
 	}
 }
