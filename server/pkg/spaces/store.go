@@ -3574,14 +3574,31 @@ func (s *Store) searchVector(
 		if err != nil {
 			return nil, err
 		}
-		// relaxed_order may emit rows slightly out of exact cosine order; re-sort deterministically
-		// before RRF fusion.
-		sort.SliceStable(hits, func(i, j int) bool {
-			if hits[i].Score != hits[j].Score {
-				return hits[i].Score > hits[j].Score
+		// Iterative HNSW scans are bounded by hnsw.max_scan_tuples (default 20,000) and scan
+		// memory, so highly selective org/space/document/model filters can underfill. Retry
+		// with the exact uncast query (which can use relational B-tree filters) whenever the
+		// ANN pass returns fewer than the requested candidate count.
+		if len(hits) < limit {
+			exactRows, exactErr := tx.Query(ctx, searchVectorQuery(scopePred, dims, false), args...)
+			if exactErr != nil {
+				return nil, exactErr
 			}
-			return hits[i].ChunkID < hits[j].ChunkID
-		})
+			exactHits, scanErr := scanSearchHits(exactRows, "vector")
+			exactRows.Close()
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			hits = exactHits
+		} else {
+			// relaxed_order may emit rows slightly out of exact cosine order; re-sort
+			// deterministically before RRF fusion.
+			sort.SliceStable(hits, func(i, j int) bool {
+				if hits[i].Score != hits[j].Score {
+					return hits[i].Score > hits[j].Score
+				}
+				return hits[i].ChunkID < hits[j].ChunkID
+			})
+		}
 	} else {
 		rows, err := s.pool.Query(ctx, sqlQuery, args...)
 		if err != nil {
