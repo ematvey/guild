@@ -354,6 +354,10 @@ export function RichMarkdownEditor({
 
       const targetSpaceId = spaceIdRef.current;
       const targetDocId = docIdRef.current;
+      const rawInsertOffset =
+        rawSourceModeRef.current && rawTextareaRef.current && typeof rawTextareaRef.current.selectionEnd === "number"
+          ? rawTextareaRef.current.selectionEnd
+          : null;
       setUploadError(null);
       setUploadingCount((c) => c + files.length);
 
@@ -379,15 +383,13 @@ export function RichMarkdownEditor({
 
         if (rawSourceModeRef.current) {
           const snippet = uploadedItems.map((u) => `![${u.alt}](${u.assetUrl})`).join("\n\n");
-          const ta = rawTextareaRef.current;
           const prev = rawMarkdownRef.current;
           let next: string;
-          if (ta && typeof ta.selectionStart === "number" && typeof ta.selectionEnd === "number") {
-            const start = ta.selectionStart;
-            const end = ta.selectionEnd;
-            const prefix = start > 0 && prev[start - 1] !== "\n" ? "\n" : "";
-            const suffix = end < prev.length && prev[end] !== "\n" ? "\n" : "";
-            next = `${prev.slice(0, start)}${prefix}${snippet}${suffix}${prev.slice(end)}`;
+          if (rawInsertOffset !== null) {
+            const insertAt = Math.min(rawInsertOffset, prev.length);
+            const prefix = insertAt > 0 && prev[insertAt - 1] !== "\n" ? "\n" : "";
+            const suffix = insertAt < prev.length && prev[insertAt] !== "\n" ? "\n" : "";
+            next = `${prev.slice(0, insertAt)}${prefix}${snippet}${suffix}${prev.slice(insertAt)}`;
           } else {
             next = prev.trimEnd() ? `${prev.trimEnd()}\n\n${snippet}\n` : `${snippet}\n`;
           }
