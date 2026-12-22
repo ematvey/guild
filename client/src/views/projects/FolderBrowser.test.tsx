@@ -9,7 +9,7 @@ describe("FolderBrowser", () => {
     const listed: string[] = [];
     const { container } = render(
       <FolderBrowser
-        source="d20cff27-53f4-40af-a362-ab713894c8eb"
+        source="11111111-1111-4111-8111-111111111111"
         home={async () => "/home/me"}
         list={async (path) => {
           listed.push(path);
@@ -23,14 +23,14 @@ describe("FolderBrowser", () => {
     const field = container.querySelector("input") as HTMLInputElement;
     expect(field.value).toBe("~");
     expect(container.textContent).toContain("~");
-    expect(container.textContent).not.toContain("d20cff27-53f4-40af-a362-ab713894c8eb");
+    expect(container.textContent).not.toContain("11111111-1111-4111-8111-111111111111");
   });
 
   it("falls back to the root when home is unavailable", async () => {
     const listed: string[] = [];
     render(
       <FolderBrowser
-        source="citadel"
+        source="machine-a"
         home={async () => null}
         list={async (path) => {
           listed.push(path);
