@@ -9,7 +9,7 @@ import { CaretRight, ArrowElbowDownLeft, Folder, FolderOpen } from "@phosphor-ic
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import type { DirEntry } from "../../lib/api/folders";
-import { displayPath, expandError, expandPath, linuxBreadcrumbs, pickerReducer, pickerFor } from "./projects";
+import { displayPath, expandError, expandPath, linuxPathBreadcrumbs, pickerReducer, pickerFor } from "./projects";
 import { FadeText } from "@guild/ui/components/fade-text";
 
 export function FolderBrowser({
@@ -21,7 +21,7 @@ export function FolderBrowser({
   existingFor,
   onConfirm,
 }: {
-  /** The source key for the browse state and the breadcrumb root label. */
+  /** The source key for the browse state. */
   source: string;
   /** The source's home directory (inner Linux path). */
   home: () => Promise<string | null>;
@@ -128,7 +128,7 @@ export function FolderBrowser({
     }
   };
 
-  const crumbs = state.cwd ? linuxBreadcrumbs(source, state.cwd) : [];
+  const crumbs = state.cwd ? linuxPathBreadcrumbs(state.cwd, homeLinux) : [];
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
