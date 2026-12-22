@@ -4178,3 +4178,72 @@ func TestSpaces_ReindexStatusUpdatesPreserveDraftBaseline(t *testing.T) {
 		t.Fatalf("expected coalesced publish to advance UpdatedAt beyond %q", initialUpdatedAt)
 	}
 }
+
+func TestSpaces_ReadDocumentMarkdownHistoricalVersion(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, nil); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+
+	orgID, alice, _, _ := seedLibraryUsers(t, pool)
+	store := spaces.NewStore(pool)
+	objStore := s3.NewMemoryStore()
+	svc := spaces.NewService(store, objStore, spaces.NewConverter("", nil))
+
+	membersPolicy := spaces.CreationPolicyMembers
+	if _, err := store.UpsertOrgSettings(ctx, orgID, spaces.UpdateOrgSettingsInput{
+		CreationPolicy: &membersPolicy,
+	}); err != nil {
+		t.Fatalf("UpsertOrgSettings: %v", err)
+	}
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "History Space", "", spaces.VisibilityOrg)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	docV1, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Changelog",
+		Content: "# Version 1\nOriginal content",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument: %v", err)
+	}
+	v1Num := docV1.CurrentVersionNum
+	docV2, err := svc.SaveMarkdownContent(ctx, aliceViewer, sp.ID, docV1.ID, spaces.SaveMarkdownInput{
+		Content:            "# Version 2\nUpdated content",
+		Note:               "v2 checkpoint",
+		ExpectedVersionNum: &v1Num,
+	})
+	if err != nil {
+		t.Fatalf("SaveMarkdownContent: %v", err)
+	}
+	if docV2.CurrentVersionNum != 2 {
+		t.Fatalf("expected v2, got %d", docV2.CurrentVersionNum)
+	}
+
+	// Reading without version returns latest (v2).
+	latest, err := svc.ReadDocumentMarkdownVersion(ctx, orgID, alice.ID, false, docV1.ID, 0, nil, nil, 200000)
+	if err != nil {
+		t.Fatalf("ReadDocumentMarkdownVersion(latest): %v", err)
+	}
+	if latest.VersionNum != 2 || !strings.Contains(latest.Content, "Version 2") {
+		t.Fatalf("expected v2 content, got v%d %q", latest.VersionNum, latest.Content)
+	}
+
+	// Reading explicit version=1 returns historical v1 content.
+	hist, err := svc.ReadDocumentMarkdownVersion(ctx, orgID, alice.ID, false, docV1.ID, 1, nil, nil, 200000)
+	if err != nil {
+		t.Fatalf("ReadDocumentMarkdownVersion(v1): %v", err)
+	}
+	if hist.VersionNum != 1 || !strings.Contains(hist.Content, "Version 1") || strings.Contains(hist.Content, "Version 2") {
+		t.Fatalf("expected v1 content, got v%d %q", hist.VersionNum, hist.Content)
+	}
+
+	// Missing version returns 404 APIError.
+	var apiErr *spaces.APIError
+	if _, err := svc.ReadDocumentMarkdownVersion(ctx, orgID, alice.ID, false, docV1.ID, 99, nil, nil, 200000); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 APIError for version 99, got %v", err)
+	}
+}

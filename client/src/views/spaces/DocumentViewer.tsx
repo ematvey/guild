@@ -1086,6 +1086,20 @@ export function DocumentViewer({
         }
       } catch (err: unknown) {
         if (sessionSeq !== docSessionSeqRef.current || opSeq !== draftOpSeqRef.current) return;
+        if (
+          titleDraftRef.current !== lastSavedDraftTitleRef.current ||
+          (kind === "markdown" && contentDraftRef.current !== lastSavedDraftContentRef.current)
+        ) {
+          pendingDraftRef.current = {
+            spaceId,
+            documentId: doc.id,
+            title: titleDraftRef.current,
+            markdown: kind === "markdown" ? contentDraftRef.current : "",
+            baseVersionNum: effectiveBaseVersionNum,
+            baseUpdatedAt: effectiveBaseUpdatedAt,
+            dirty: true,
+          };
+        }
         if (!isStaleDraft && saveStateRef.current !== "publishing") {
           saveStateRef.current = "error";
           setSaveState("error");
@@ -1203,7 +1217,9 @@ export function DocumentViewer({
           onUpdated?.();
           return true;
         }
-        pendingDraftRef.current.dirty = false;
+        const hasMidPublishEdits =
+          titleDraftRef.current.trim() !== nextTitle ||
+          (kind === "markdown" && contentDraftRef.current !== nextContent);
         draftOpSeqRef.current += 1;
         staleOmittedMarkdownRef.current = null;
         publishedContentRef.current = kind === "markdown" ? nextContent : publishedContentRef.current;
@@ -1212,10 +1228,25 @@ export function DocumentViewer({
         lastSavedDraftTitleRef.current = updatedDoc.title;
         lastKnownUpdatedAtRef.current = updatedDoc.updated_at;
         draftBaseVersionNumRef.current = updatedDoc.current_version_num;
-        setTitleDraft(updatedDoc.title);
-        titleDraftRef.current = updatedDoc.title;
-        hasUnpublishedDraftRef.current = false;
-        saveStateRef.current = "idle";
+        if (hasMidPublishEdits) {
+          pendingDraftRef.current = {
+            spaceId,
+            documentId: doc.id,
+            title: titleDraftRef.current,
+            markdown: kind === "markdown" ? contentDraftRef.current : "",
+            baseVersionNum: updatedDoc.current_version_num,
+            baseUpdatedAt: updatedDoc.updated_at,
+            dirty: true,
+          };
+          hasUnpublishedDraftRef.current = true;
+          saveStateRef.current = "dirty";
+        } else {
+          pendingDraftRef.current.dirty = false;
+          setTitleDraft(updatedDoc.title);
+          titleDraftRef.current = updatedDoc.title;
+          hasUnpublishedDraftRef.current = false;
+          saveStateRef.current = "idle";
+        }
         setConflictMessage(null);
         setDetail((prev) =>
           prev
@@ -1227,7 +1258,7 @@ export function DocumentViewer({
               }
             : prev,
         );
-        setSaveState("idle");
+        setSaveState(hasMidPublishEdits ? "dirty" : "idle");
         onUpdated?.();
         void fetchDetail();
 

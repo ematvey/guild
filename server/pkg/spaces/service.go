@@ -1653,8 +1653,23 @@ func (s *Service) ReadDocumentMarkdown(
 	startChunk, endChunk *int,
 	maxChars int,
 ) (*DocumentReadResult, error) {
+	return s.ReadDocumentMarkdownVersion(ctx, orgID, userID, isAdmin, docID, 0, startChunk, endChunk, maxChars)
+}
+
+func (s *Service) ReadDocumentMarkdownVersion(
+	ctx context.Context,
+	orgID, userID string,
+	isAdmin bool,
+	docID string,
+	versionNum int,
+	startChunk, endChunk *int,
+	maxChars int,
+) (*DocumentReadResult, error) {
 	if !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid document id")
+	}
+	if versionNum < 0 {
+		return nil, errBadRequest("invalid version")
 	}
 	if maxChars <= 0 {
 		maxChars = DefaultReadMaxChars
@@ -1677,6 +1692,38 @@ func (s *Service) ReadDocumentMarkdown(
 		VersionNum: doc.CurrentVersionNum,
 		ChunkCount: doc.ChunkCount,
 		PageCount:  doc.PageCount,
+	}
+
+	// Historical version mode: serve the requested version's stored Markdown directly
+	// (never falling back to current-version chunks).
+	if versionNum > 0 && versionNum != doc.CurrentVersionNum {
+		ver, verr := s.store.GetVersionByNum(ctx, doc.OrgID, doc.SpaceID, doc.ID, versionNum)
+		if verr != nil {
+			return nil, verr
+		}
+		res.VersionNum = ver.VersionNum
+		res.Filename = ver.Filename
+		var fullMD string
+		if s.objects != nil {
+			key := ver.MarkdownS3Key
+			if key == "" && IsMarkdownFile(ver.Filename, ver.ContentType) {
+				key = ver.OriginalS3Key
+			}
+			if key != "" {
+				raw, merr := s.objects.Get(ctx, key)
+				if merr != nil {
+					if errors.Is(merr, s3.ErrNotFound) {
+						return nil, errNotFound("document markdown not found")
+					}
+					return nil, errInternal("object store read failed")
+				}
+				fullMD = string(raw)
+			}
+		}
+		content, truncated := truncateChars(fullMD, maxChars)
+		res.Content = content
+		res.Truncated = truncated
+		return res, nil
 	}
 
 	// Chunk-range mode when caller requests a specific slice of chunks (including chunk 0).

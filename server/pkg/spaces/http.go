@@ -760,7 +760,16 @@ func (h *Handler) serveDocumentMarkdown(w http.ResponseWriter, r *http.Request, 
 	if maxChars <= 0 {
 		maxChars = 200000
 	}
-	res, err := h.svc.ReadDocumentMarkdown(r.Context(), v.OrgID, v.UserID, v.IsAdmin(), docID, startChunk, endChunk, maxChars)
+	versionNum := 0
+	if rawVer := strings.TrimSpace(r.URL.Query().Get("version")); rawVer != "" {
+		vNum, err := strconv.Atoi(rawVer)
+		if err != nil || vNum <= 0 {
+			writeError(w, errBadRequest("invalid version"))
+			return
+		}
+		versionNum = vNum
+	}
+	res, err := h.svc.ReadDocumentMarkdownVersion(r.Context(), v.OrgID, v.UserID, v.IsAdmin(), docID, versionNum, startChunk, endChunk, maxChars)
 	if err != nil {
 		writeError(w, err)
 		return
