@@ -9,7 +9,7 @@ describe("FolderBrowser", () => {
     const listed: string[] = [];
     const { container } = render(
       <FolderBrowser
-        source="citadel"
+        source="d20cff27-53f4-40af-a362-ab713894c8eb"
         home={async () => "/home/me"}
         list={async (path) => {
           listed.push(path);
@@ -22,6 +22,8 @@ describe("FolderBrowser", () => {
     await waitFor(() => expect(listed).toEqual(["/home/me/"]));
     const field = container.querySelector("input") as HTMLInputElement;
     expect(field.value).toBe("~");
+    expect(container.textContent).toContain("~");
+    expect(container.textContent).not.toContain("d20cff27-53f4-40af-a362-ab713894c8eb");
   });
 
   it("falls back to the root when home is unavailable", async () => {
