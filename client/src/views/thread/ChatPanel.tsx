@@ -448,6 +448,67 @@ export const ChatPanel = memo(function ChatPanel({
     repinKeys: [subagentNodes, compacting, busy, hasMore, phase],
     onNearTop: loadEarlierNearTop,
   });
+
+  // Jump-to-message (`?seq=<n>`): load earlier pages if the matched message
+  // predates the loaded window, scroll it to the center, and briefly highlight.
+  const targetSeq = route.chatId !== null && route.messageSeq != null ? route.messageSeq : null;
+  const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
+  const jumpedTargetRef = useRef<string | null>(null);
+  const jumpLoadAttemptsRef = useRef(0);
+  const highlightTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    jumpLoadAttemptsRef.current = 0;
+    if (targetSeq === null) {
+      jumpedTargetRef.current = null;
+      setHighlightedSeq(null);
+    }
+  }, [route.chatId, targetSeq]);
+  useEffect(() => {
+    if (targetSeq === null || displayedChatId === null || displayedChatId !== route.chatId) return;
+    const key = `${displayedChatId}:${targetSeq}`;
+    if (jumpedTargetRef.current === key) return;
+    const container = pane.current;
+    if (!container) return;
+    const targetEl = container.querySelector<HTMLElement>(`[data-message-seq="${targetSeq}"]`);
+    if (targetEl) {
+      jumpedTargetRef.current = key;
+      scrollRestoreRef.current = null;
+      stick.current = false;
+      setAtBottom(false);
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      targetEl.scrollIntoView?.({ block: "center", behavior: reduced ? "instant" : "smooth" });
+      setHighlightedSeq(targetSeq);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedSeq((prev) => (prev === targetSeq ? null : prev));
+      }, 2600);
+      return;
+    }
+    if (view.oldestSeq > targetSeq && hasMore && !loadingEarlier && jumpLoadAttemptsRef.current < 20) {
+      jumpLoadAttemptsRef.current += 1;
+      void loadEarlier();
+    }
+  }, [
+    targetSeq,
+    displayedChatId,
+    route.chatId,
+    blocks,
+    view.oldestSeq,
+    hasMore,
+    loadingEarlier,
+    loadEarlier,
+    pane,
+    scrollRestoreRef,
+    stick,
+    setAtBottom,
+  ]);
   // A first send on the scratch surface, from the click until the server
   // accepts it: the composer freezes with its text until the route moves to
   // the created thread.
@@ -618,6 +679,8 @@ export const ChatPanel = memo(function ChatPanel({
                 <GenuiHostContext.Provider value={genuiHost}>
                   <ThreadPane
                     blocks={blocks}
+                    highlightedSeq={highlightedSeq}
+                    expandSeq={targetSeq}
                     loading={threadLoading}
                     viewChatId={viewChatId}
                     navigating={navigating}

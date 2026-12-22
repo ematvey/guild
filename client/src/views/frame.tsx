@@ -3,7 +3,7 @@
 // approvals and subagent records all use it, so a record in the thread looks
 // the same whatever it carries.
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { FadeText } from "@guild/ui/components/fade-text";
 
@@ -28,6 +28,7 @@ export function Frame({
   title,
   badge,
   defaultOpen = false,
+  forceOpen = false,
   className,
   children,
 }: {
@@ -37,10 +38,16 @@ export function Frame({
   title: React.ReactNode | ((open: boolean) => React.ReactNode);
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** Opens the frame when flipped to true (e.g. jumping to a matched search
+   *  message folded inside a worked-for run). */
+  forceOpen?: boolean;
   className?: string;
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || forceOpen);
+  useEffect(() => {
+    if (forceOpen) setOpen(true);
+  }, [forceOpen]);
   const onToggle = useContext(FrameToggleContext);
   const titleNode = typeof title === "function" ? title(open) : title;
   return (

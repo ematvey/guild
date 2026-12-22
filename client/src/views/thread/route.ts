@@ -135,6 +135,9 @@ export interface ChatRoute {
   preview?: PreviewRef | null;
   /** The preview pane fills the window (`?preview=…&full=1`). */
   previewFull?: boolean;
+  /** Optional target message sequence (`?seq=<n>`) to scroll into view and
+   *  highlight when opening a thread from search. */
+  messageSeq?: number | null;
 }
 
 /** One file or space document in the thread's preview pane. */
@@ -550,6 +553,8 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
   const route = parseBaseChatRoute(projectsPage || connectionsPage ? "/chats" : pathname, search);
   const query = new URLSearchParams(search);
   const filter = query.get("history");
+  const rawSeq = parsePreviewInt(query.get("seq"));
+  const messageSeq = route.chatId !== null && rawSeq !== undefined && rawSeq >= 1 ? rawSeq : undefined;
   return {
     ...route,
     ...(projectsPage ? { projectsPage: true } : {}),
@@ -558,6 +563,7 @@ export const parseChatRoute = (pathname: string, search = ""): ChatRoute => {
     ...(connRoute.matched && connRoute.invalid ? { invalid: true as const } : {}),
     ...(query.get("search") === "1" ? { searchOpen: true } : {}),
     ...(filter === "chats" || filter === "tasks" ? { historyFilter: filter } : {}),
+    ...(messageSeq !== undefined ? { messageSeq } : {}),
   };
 };
 
@@ -690,6 +696,7 @@ export interface RoutePatch {
   usage?: UsageQuery;
   preview?: PreviewRef | null;
   previewFull?: boolean;
+  messageSeq?: number | null;
 }
 
 /** Leaves any chat, project and overlay: the base a top-level surface
@@ -869,6 +876,16 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
       : (route.connectionDetail ?? null);
   const searchOpen = next.searchOpen ?? (route.searchOpen && Object.keys(next).every((key) => key === "historyFilter"));
   const historyFilter = "historyFilter" in next ? next.historyFilter : route.historyFilter;
+  const messageSeq =
+    chatId === null || ov !== null || onSurface || tab === "settings" || projectsPage || connectionsPage
+      ? null
+      : "messageSeq" in next
+        ? typeof next.messageSeq === "number" && Number.isSafeInteger(next.messageSeq) && next.messageSeq >= 1
+          ? next.messageSeq
+          : null
+        : "chatId" in next && next.chatId !== route.chatId
+          ? null
+          : (route.messageSeq ?? null);
   return {
     chatId,
     projectId,
@@ -878,6 +895,7 @@ export const applyRoutePatch = (route: ChatRoute, next: RoutePatch): ChatRoute =
     ...(connectionDetail ? { connectionDetail } : {}),
     ...(searchOpen ? { searchOpen: true } : {}),
     ...(historyFilter ? { historyFilter } : {}),
+    ...(messageSeq !== null ? { messageSeq } : {}),
     overlay: ov,
     skills: sk,
     agents: ag,

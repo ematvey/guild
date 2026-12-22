@@ -192,18 +192,28 @@ describe("GlobalSearchPalette", () => {
       expect.objectContaining({ limit: 6, signal: expect.any(AbortSignal) }),
     );
 
-    // Every section renders.
-    expect(screen.getByText("Verify nebula rollout steps")).toBeDefined();
+    // Every section renders in compact left rows; hovered/selected hit shows content in right preview pane.
+    const listbox = screen.getByRole("listbox", { name: "Search results" });
+    const preview = screen.getByLabelText("Result preview");
+    expect(within(preview).getByText(/rollout steps/)).toBeDefined();
     expect(within(screen.getByRole("group", { name: "Projects" })).getByText("Nebula Core")).toBeDefined();
-    expect(screen.getByText("Nebula Knowledge")).toBeDefined();
-    expect(screen.getByText("Nebula Runbook")).toBeDefined();
-    expect(screen.getByText("Nebula Metrics")).toBeDefined();
-    expect(screen.getByText("Nebula Daily Digest")).toBeDefined();
-    expect(screen.getByText("nebula-deploy")).toBeDefined();
-    expect(screen.getByText("Grafana (Prod)")).toBeDefined();
+    expect(within(listbox).getByText("Nebula Knowledge")).toBeDefined();
+    expect(within(listbox).getByText("Nebula Runbook")).toBeDefined();
+    expect(within(listbox).getByText("Nebula Metrics")).toBeDefined();
+    expect(within(listbox).getByText("Nebula Daily Digest")).toBeDefined();
+    expect(within(listbox).getByText("nebula-deploy")).toBeDefined();
+    expect(within(listbox).getByText("Grafana (Prod)")).toBeDefined();
+
+    // Hovering a different item updates the right-side preview pane immediately.
+    fireEvent.mouseMove(within(listbox).getByText("Nebula Runbook").closest("button")!);
+    expect(within(preview).getByText("Step-by-step recovery guide")).toBeDefined();
+
+    // Clicking the chat message hit passes its matched seq to onOpenChat so the thread scrolls to it.
+    fireEvent.click(within(listbox).getByText("Deploy checklist").closest("button")!);
+    expect(props.onOpenChat).toHaveBeenCalledWith("c-hit", 5);
 
     // Clicking a project-workspace Space doc routes to /project/<id>/workspace/doc/<docId>.
-    fireEvent.click(screen.getByText("Nebula Runbook").closest("button")!);
+    fireEvent.click(within(listbox).getByText("Nebula Runbook").closest("button")!);
     expect(props.onNavigate).toHaveBeenCalledWith(
       expect.objectContaining({
         searchOpen: false,
@@ -213,7 +223,7 @@ describe("GlobalSearchPalette", () => {
     );
 
     // Clicking a shared Connection routes to connectionDetail with scope.
-    fireEvent.click(screen.getByText("Grafana (Prod)").closest("button")!);
+    fireEvent.click(within(listbox).getByText("Grafana (Prod)").closest("button")!);
     expect(props.onNavigate).toHaveBeenCalledWith(
       expect.objectContaining({
         searchOpen: false,
@@ -223,7 +233,7 @@ describe("GlobalSearchPalette", () => {
     );
 
     // Clicking a Routine routes to personal routines with routineId.
-    fireEvent.click(screen.getByText("Nebula Daily Digest").closest("button")!);
+    fireEvent.click(within(listbox).getByText("Nebula Daily Digest").closest("button")!);
     expect(props.onNavigate).toHaveBeenCalledWith(
       expect.objectContaining({
         searchOpen: false,
@@ -238,7 +248,7 @@ describe("GlobalSearchPalette", () => {
     );
 
     // Clicking a Skill routes to skills catalog detail.
-    fireEvent.click(screen.getByText("nebula-deploy").closest("button")!);
+    fireEvent.click(within(listbox).getByText("nebula-deploy").closest("button")!);
     expect(props.onNavigate).toHaveBeenCalledWith(
       expect.objectContaining({
         searchOpen: false,
@@ -302,17 +312,21 @@ describe("GlobalSearchPalette", () => {
       await Promise.resolve();
     });
 
+    const listbox = screen.getByRole("listbox", { name: "Search results" });
+    const preview = screen.getByLabelText("Result preview");
     expect(searchSpy).toHaveBeenCalledTimes(2);
     expect(screen.queryByText("Stale App")).toBeNull();
-    expect(screen.getByText("Original title")).toBeDefined();
+    expect(within(listbox).getByText("Original title")).toBeDefined();
+    expect(within(preview).getByText("Original title")).toBeDefined();
 
-    // Live rename + archive reflects immediately in search hits.
+    // Live rename + archive reflects immediately in search hits and preview.
     await act(async () => {
       chatsStore.set([]);
       archivedChatsStore.set([makeChat("c-live", "Renamed live title", { archived: true })]);
     });
     expect(screen.queryByText("Original title")).toBeNull();
-    expect(screen.getByText("Renamed live title")).toBeDefined();
+    expect(within(listbox).getByText("Renamed live title")).toBeDefined();
+    expect(within(preview).getByText("Renamed live title")).toBeDefined();
 
     // Remote delete removes hit immediately.
     await act(async () => {
@@ -360,6 +374,8 @@ describe("GlobalSearchPalette", () => {
       "guide",
       expect.objectContaining({ types: ["space", "space_doc"], limit: 20 }),
     );
-    expect(screen.getByText("Engineering Guide")).toBeDefined();
+    expect(
+      within(screen.getByRole("listbox", { name: "Search results" })).getByText("Engineering Guide"),
+    ).toBeDefined();
   });
 });

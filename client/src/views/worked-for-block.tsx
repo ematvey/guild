@@ -214,6 +214,7 @@ export const WorkedForBlock = memo(function WorkedForBlock({
   stopping,
   turnStart,
   truncated = false,
+  forceOpen = false,
   children,
 }: {
   run: RenderBlock[];
@@ -221,6 +222,7 @@ export const WorkedForBlock = memo(function WorkedForBlock({
   stopping: boolean;
   turnStart?: string;
   truncated?: boolean;
+  forceOpen?: boolean;
   children: React.ReactNode;
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
@@ -234,7 +236,7 @@ export const WorkedForBlock = memo(function WorkedForBlock({
   // Outer spacing is owned strictly by the parent flex gap (`gap-3` inside
   // TurnGroup), never by `!important` margins on the frame itself.
   return (
-    <Frame title={<span className={active ? "animate-pulse" : ""}>{label}</span>}>
+    <Frame forceOpen={forceOpen} title={<span className={active ? "animate-pulse" : ""}>{label}</span>}>
       <div className="flex flex-col gap-1">{children}</div>
     </Frame>
   );

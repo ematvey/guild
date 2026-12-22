@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -74,6 +75,7 @@ type GlobalSearchHit struct {
 	ID       string           `json:"id"`
 	Title    string           `json:"title"`
 	Snippet  string           `json:"snippet,omitempty"`
+	Preview  string           `json:"preview,omitempty"`
 	Subtitle string           `json:"subtitle,omitempty"`
 	TS       string           `json:"ts,omitempty"`
 	Score    float64          `json:"score"`
@@ -214,13 +216,13 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if (kinds[SearchKindProject] || kinds[SearchKindSpaceDoc]) && h.deps.Projects != nil {
 		active, err := h.deps.Projects.List(ctx, u.OrgID, u.ID, false)
 		if err != nil {
-			h.deps.Logger.Warn("global search: projects list failed", "err", err)
+			h.warnIfReal(ctx, "global search: projects list failed", err)
 		} else {
 			allProjects = append(allProjects, active...)
 		}
 		archived, err := h.deps.Projects.List(ctx, u.OrgID, u.ID, true)
 		if err != nil {
-			h.deps.Logger.Warn("global search: archived projects list failed", "err", err)
+			h.warnIfReal(ctx, "global search: archived projects list failed", err)
 		} else {
 			allProjects = append(allProjects, archived...)
 		}
@@ -265,7 +267,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			res, err := h.deps.Threads.ThreadSearch(ctx, u.OrgID, u.ID, "", q, threads.SearchOptions{Limit: limit})
 			if err != nil {
-				h.deps.Logger.Warn("global search: threads search failed", "err", err)
+				h.warnIfReal(ctx, "global search: threads search failed", err)
 				return
 			}
 			hits := make([]GlobalSearchHit, 0, len(res.Hits))
@@ -275,8 +277,13 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					title = *hit.ChatTitle
 				}
 				snippet := ""
+				preview := ""
 				if hit.Type != "title" {
 					snippet = hit.Snippet
+					preview = hit.Preview
+					if preview == "" {
+						preview = hit.Snippet
+					}
 				}
 				// Preserve store relevance order with a descending score.
 				score := 3.0 - float64(idx)*0.02
@@ -285,6 +292,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					ID:      hit.ChatID,
 					Title:   title,
 					Snippet: snippet,
+					Preview: preview,
 					TS:      hit.TS,
 					Score:   score,
 					Meta: map[string]any{
@@ -355,7 +363,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 			viewer := spaces.Viewer{OrgID: u.OrgID, UserID: u.ID, Email: u.Email, Role: u.Role}
 			list, err := h.deps.Spaces.ListSpaces(ctx, viewer)
 			if err != nil {
-				h.deps.Logger.Warn("global search: spaces list failed", "err", err)
+				h.warnIfReal(ctx, "global search: spaces list failed", err)
 				return
 			}
 			matched := make([]GlobalSearchHit, 0)
@@ -370,6 +378,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					Title:    sp.Name,
 					Subtitle: sp.AccessSummary,
 					Snippet:  truncateSnippet(sp.Description, 180),
+					Preview:  truncatePreview(sp.Description, 720),
 					TS:       sp.UpdatedAt,
 					Score:    score,
 					Meta: map[string]any{
@@ -391,7 +400,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 			fetchLimit := min(limit+1, spaces.MaxSearchLimit)
 			rawHits, err := h.deps.Spaces.SearchFast(ctx, viewer, q, projectSpaceIDs, fetchLimit)
 			if err != nil {
-				h.deps.Logger.Warn("global search: space documents search failed", "err", err)
+				h.warnIfReal(ctx, "global search: space documents search failed", err)
 				return
 			}
 			truncated := len(rawHits) > limit
@@ -427,12 +436,17 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 				if snippet == "" && sh.Content != "" {
 					snippet = truncateSnippet(sh.Content, 180)
 				}
+				previewSrc := strings.TrimSpace(sh.Content)
+				if previewSrc == "" {
+					previewSrc = snippet
+				}
 				hits = append(hits, GlobalSearchHit{
 					Kind:     SearchKindSpaceDoc,
 					ID:       sh.DocumentID,
 					Title:    sh.Title,
 					Subtitle: subtitle,
 					Snippet:  truncateSnippet(snippet, 220),
+					Preview:  truncatePreview(previewSrc, 760),
 					Score:    sh.Score,
 					Meta:     meta,
 				})
@@ -446,7 +460,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		run(func() {
 			list, err := h.deps.Apps.ListVisible(ctx, apps.Viewer{OrgID: u.OrgID, UserID: u.ID, Role: u.Role})
 			if err != nil {
-				h.deps.Logger.Warn("global search: apps list failed", "err", err)
+				h.warnIfReal(ctx, "global search: apps list failed", err)
 				return
 			}
 			matched := make([]GlobalSearchHit, 0)
@@ -461,6 +475,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					Title:    a.Name,
 					Subtitle: a.OwnerLabel,
 					Snippet:  truncateSnippet(a.Description, 180),
+					Preview:  truncatePreview(a.Description, 720),
 					TS:       a.UpdatedAt,
 					Score:    score,
 					Meta: map[string]any{
@@ -479,7 +494,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		run(func() {
 			list, err := h.deps.Routines.List(ctx, u.OrgID, u.ID)
 			if err != nil {
-				h.deps.Logger.Warn("global search: routines list failed", "err", err)
+				h.warnIfReal(ctx, "global search: routines list failed", err)
 				return
 			}
 			matched := make([]GlobalSearchHit, 0)
@@ -502,6 +517,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					Title:    rt.Name,
 					Subtitle: subtitle,
 					Snippet:  truncateSnippet(firstLine(rt.Prompt), 180),
+					Preview:  truncatePreview(rt.Prompt, 760),
 					TS:       rt.UpdatedAt,
 					Score:    score,
 					Meta: map[string]any{
@@ -523,7 +539,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 		run(func() {
 			list, err := h.deps.Skills.ListItems(ctx, u.OrgID, "skill")
 			if err != nil {
-				h.deps.Logger.Warn("global search: skills list failed", "err", err)
+				h.warnIfReal(ctx, "global search: skills list failed", err)
 				return
 			}
 			matched := make([]GlobalSearchHit, 0)
@@ -542,6 +558,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 					Title:    sk.Slug,
 					Subtitle: version,
 					Snippet:  truncateSnippet(sk.Description, 180),
+					Preview:  truncatePreview(sk.Description, 720),
 					Score:    score,
 					Meta: map[string]any{
 						"slug":          sk.Slug,
@@ -563,7 +580,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 				if caller := callerFromContext(ctx, h.deps.Pool); caller != nil {
 					sum, err := h.deps.Connections(ctx, *caller)
 					if err != nil {
-						h.deps.Logger.Warn("global search: gateway connections failed", "err", err)
+						h.warnIfReal(ctx, "global search: gateway connections failed", err)
 					} else if sum != nil {
 						for _, c := range sum.Connections {
 							title := strings.TrimSpace(c.Label)
@@ -612,6 +629,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 								Title:    title,
 								Subtitle: subtitle,
 								Snippet:  truncateSnippet(c.Description, 180),
+								Preview:  truncatePreview(c.Description, 600),
 								TS:       ts,
 								Score:    score,
 								Meta:     meta,
@@ -623,7 +641,7 @@ func (h *SearchHandler) handleSearch(w http.ResponseWriter, r *http.Request) {
 			if h.deps.MCP != nil {
 				servers, err := h.deps.MCP.List(ctx, u.OrgID, u.ID)
 				if err != nil {
-					h.deps.Logger.Warn("global search: custom mcp list failed", "err", err)
+					h.warnIfReal(ctx, "global search: custom mcp list failed", err)
 				} else {
 					for _, srv := range servers {
 						score := matchScore(q, srv.Name, srv.URL)
@@ -817,6 +835,25 @@ func firstLine(s string) string {
 		return strings.TrimSpace(s[:idx])
 	}
 	return s
+}
+
+func (h *SearchHandler) warnIfReal(ctx context.Context, msg string, err error) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	h.deps.Logger.Warn(msg, "err", err)
+}
+
+func truncatePreview(s string, maxRunes int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	if s == "" || maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
 }
 
 func truncateSnippet(s string, maxRunes int) string {
