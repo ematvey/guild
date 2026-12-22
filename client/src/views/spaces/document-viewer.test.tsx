@@ -662,9 +662,7 @@ describe("DocumentViewer", () => {
       }),
     );
 
-    render(
-      <DocumentViewer spaceId="space-1" docId="doc-1" mode="view" onNavigate={vi.fn()} />,
-    );
+    render(<DocumentViewer spaceId="space-1" docId="doc-1" mode="view" onNavigate={vi.fn()} />);
 
     const header = await screen.findByRole("banner");
     fireEvent.contextMenu(header, { clientX: 100, clientY: 20 });
