@@ -61,79 +61,6 @@ pub const NOTIFICATION_CLICK_EVENT: &str = "desktop-notification-click";
 const TRAY_ID: &str = "guild-tray";
 const DEFAULT_TRAY_TOOLTIP: &str = "Guild";
 
-/// Current Appearance scale for the top row. The macOS shell reads this when
-/// it aligns the native traffic lights with the row.
-static CHROME_SCALE: Mutex<f64> = Mutex::new(1.0);
-
-fn normalize_chrome_scale(scale: f64) -> f64 {
-    if scale.is_finite() {
-        scale.clamp(0.5, 2.0)
-    } else {
-        1.0
-    }
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn position_traffic_lights(ns_window: *mut std::ffi::c_void, scale: f64) {
-    use objc2_app_kit::{NSWindow, NSWindowButton};
-
-    let Some(window) = (unsafe { ns_window.cast::<NSWindow>().as_ref() }) else {
-        return;
-    };
-    let Some(close) = window.standardWindowButton(NSWindowButton::CloseButton) else {
-        return;
-    };
-    let Some(miniaturize) = window.standardWindowButton(NSWindowButton::MiniaturizeButton) else {
-        return;
-    };
-    let zoom = window.standardWindowButton(NSWindowButton::ZoomButton);
-    let Some(button_superview) = close.superview() else {
-        return;
-    };
-    let Some(title_bar_container_view) = button_superview.superview() else {
-        return;
-    };
-
-    // The top row is `h-11` at the current UI scale: 44 px at Medium.
-    let row_height = 44.0 * scale;
-    let close_rect = close.frame();
-    let mut title_bar_rect = title_bar_container_view.frame();
-    title_bar_rect.size.height = row_height;
-    title_bar_rect.origin.y = window.frame().size.height - row_height;
-    title_bar_container_view.setFrame(title_bar_rect);
-
-    let space_between = miniaturize.frame().origin.x - close_rect.origin.x;
-    let mut buttons = vec![close, miniaturize];
-    if let Some(zoom) = zoom {
-        buttons.push(zoom);
-    }
-    for (index, button) in buttons.into_iter().enumerate() {
-        let mut rect = button.frame();
-        // The native controls keep their size; the left inset stays fixed for
-        // the 84 px top-row clearance. Only the vertical center follows the row.
-        rect.origin.x = 12.0 + index as f64 * space_between;
-        rect.origin.y = (row_height - rect.size.height) / 2.0;
-        button.setFrameOrigin(rect.origin);
-    }
-}
-
-fn apply_window_chrome_scale(window: &tauri::WebviewWindow) {
-    #[cfg(target_os = "macos")]
-    {
-        let scale = *CHROME_SCALE.guard();
-        let _ = window.with_webview(move |webview| {
-            let ns_window = webview.ns_window();
-            if !ns_window.is_null() {
-                unsafe { position_traffic_lights(ns_window, scale) };
-            }
-        });
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = window;
-    }
-}
-
 pub struct Engine {
     /// Client→engine write half (std pipe writer; sync writes are fine —
     /// the dispatch loop reads on its own thread).
@@ -460,14 +387,6 @@ pub mod commands {
             let _ = std::fs::remove_file(&marker);
         }
         Ok(())
-    }
-
-    /// Aligns the native macOS traffic lights with the scaled top row.
-    /// Other platforms need no native adjustment and return at once.
-    #[tauri::command]
-    pub fn set_window_chrome_scale(window: tauri::WebviewWindow, scale: f64) {
-        *CHROME_SCALE.guard() = normalize_chrome_scale(scale);
-        apply_window_chrome_scale(&window);
     }
 
     /// Restores the persisted trace toggle at launch: the marker file wins
@@ -940,8 +859,7 @@ pub fn run() {
             commands::clear_desktop_attention,
             commands::desktop_window_focused,
             commands::desktop_notification_permission,
-            commands::request_desktop_notification_permission,
-            commands::set_window_chrome_scale
+            commands::request_desktop_notification_permission
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -968,7 +886,6 @@ pub fn run() {
             // tools and holding presence). Real exit only from the tray.
             // Focusing the window clears any pending taskbar/Dock attention.
             if let Some(win) = app.get_webview_window("main") {
-                apply_window_chrome_scale(&win);
                 let win2 = win.clone();
                 let focus_handle = handle.clone();
                 win.on_window_event(move |event| match event {
@@ -978,11 +895,6 @@ pub fn run() {
                     }
                     tauri::WindowEvent::Focused(true) => {
                         clear_window_attention(&focus_handle);
-                        apply_window_chrome_scale(&win2);
-                    }
-                    tauri::WindowEvent::Resized(_)
-                    | tauri::WindowEvent::ScaleFactorChanged { .. } => {
-                        apply_window_chrome_scale(&win2);
                     }
                     _ => {}
                 });
@@ -1183,15 +1095,6 @@ mod tests {
         ] {
             assert!(!webview_rpc_allowed(method), "{method}");
         }
-    }
-
-    #[test]
-    fn chrome_scale_clamps_to_the_supported_range() {
-        assert_eq!(normalize_chrome_scale(0.7143), 0.7143);
-        assert_eq!(normalize_chrome_scale(1.5714), 1.5714);
-        assert_eq!(normalize_chrome_scale(0.1), 0.5);
-        assert_eq!(normalize_chrome_scale(9.0), 2.0);
-        assert_eq!(normalize_chrome_scale(f64::NAN), 1.0);
     }
 
     #[test]

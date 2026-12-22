@@ -48,10 +48,9 @@ without changing desktop density; the composer stays compact on a mouse.
 - **The phone shifts the text steps.** It adds two pixels to each text step
   and three pixels to each line height, and layout spacing follows that
   effective UI size.
-- **Native window chrome stays aligned.** The first row scales with the rest
-  of the interface. The desktop shell moves the macOS traffic lights to keep
-  them centered in that row, and the Windows caption buttons scale with it.
-  The native traffic lights keep their fixed size and left inset.
+- **Native window chrome does not scale.** The first row beside the macOS
+  traffic lights and the Windows caption buttons keeps the Medium layout and
+  text tokens at every Appearance size.
 
 ## Adding an element
 
