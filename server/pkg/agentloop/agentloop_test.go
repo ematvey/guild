@@ -306,6 +306,7 @@ func TestCompactionAndColdHydration(t *testing.T) {
 		}
 	}
 	req.Mode = CompactManual
+	req.Occupancy.ContextLimit = 20000
 	req.History = []ModelMessage{{Role: "user", Text: strings.Repeat("abc ", 1200)}, {Role: "assistant", Text: strings.Repeat("def ", 1200)}}
 	calls := 0
 	_, err = Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
@@ -334,6 +335,93 @@ func TestCompactionAndColdHydration(t *testing.T) {
 	out, err = Compact(context.Background(), req, nil)
 	if err != nil || out.Compacted || len(out.Messages) != 2 || !ShouldCompact(ContextOccupancy{Tokens: 850, ContextLimit: 1000}, nil) {
 		t.Fatalf("proactive threshold: %+v %v", out, err)
+	}
+}
+
+func TestCompactionFallbackForOversizedHistory(t *testing.T) {
+	const limit = int64(1200)
+	bigSchema := json.RawMessage(`{"type":"object","properties":{"payload":{"type":"string","description":"` + strings.Repeat("schema detail ", 500) + `"}}}`)
+	largeTools := []ToolDef{{Name: "exec", Description: strings.Repeat("tool description ", 400), InputSchema: bigSchema}}
+	cases := []struct {
+		name    string
+		history []ModelMessage
+		system  string
+		tools   []ToolDef
+	}{
+		{
+			name:    "oversized single user turn",
+			history: []ModelMessage{{Role: "user", Text: strings.Repeat("single long request detail ", 4000)}},
+			system:  "stable system prompt",
+			tools:   largeTools,
+		},
+		{
+			name: "oversized assistant message",
+			history: []ModelMessage{
+				{Role: "user", Text: "start"},
+				{Role: "assistant", Text: strings.Repeat("large assistant output ", 5000)},
+				{Role: "user", Text: "continue"},
+			},
+			system: "system " + strings.Repeat("guidance ", 600),
+			tools:  largeTools,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := CompactionRequest{
+				History:      tc.history,
+				Mode:         CompactOverflow,
+				Occupancy:    ContextOccupancy{ContextLimit: limit},
+				SystemPrompt: tc.system,
+				Step:         LLMStepRequest{Model: "compact-model", Tools: tc.tools},
+			}
+			calls, successful := 0, 0
+			out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+				calls++
+				if got := EstimateHistoryTokens(step.Messages) + estimateToolDefsTokens(step.Tools); got > limit {
+					t.Fatalf("fallback request exceeds context window: %d > %d", got, limit)
+				}
+				last := step.Messages[len(step.Messages)-1]
+				if last.Role != "user" || !strings.Contains(last.Text, "compaction engine") {
+					t.Fatalf("compaction instruction must be the final user message: %+v", last)
+				}
+				successful++
+				return LLMStepResult{Text: "## Primary Request and Intent\nRecovered summary", Model: "compact-model"}, nil
+			})
+			if err != nil || !out.Compacted || !strings.Contains(out.Summary, "Recovered summary") {
+				t.Fatalf("compaction did not recover: out=%+v err=%v", out, err)
+			}
+			if calls < 2 || successful != calls {
+				t.Fatalf("expected bounded segmented calls: calls=%d successful=%d", calls, successful)
+			}
+		})
+	}
+}
+
+func TestCompactionFallbackAfterOverflowResponse(t *testing.T) {
+	const limit = int64(4000)
+	req := CompactionRequest{
+		History:      []ModelMessage{{Role: "user", Text: strings.Repeat("moderate request ", 400)}},
+		Mode:         CompactOverflow,
+		Occupancy:    ContextOccupancy{ContextLimit: limit},
+		SystemPrompt: "stable system prompt",
+		Step:         LLMStepRequest{Model: "compact-model"},
+	}
+	calls := 0
+	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		calls++
+		if calls == 1 {
+			return LLMStepResult{Overflow: true}, nil
+		}
+		if got := EstimateHistoryTokens(step.Messages); got > limit {
+			t.Fatalf("fallback request exceeds context window: %d > %d", got, limit)
+		}
+		return LLMStepResult{Text: "## Primary Request and Intent\nOverflow recovered", Model: "compact-model"}, nil
+	})
+	if err != nil || !out.Compacted || !strings.Contains(out.Summary, "Overflow recovered") {
+		t.Fatalf("overflow fallback failed: out=%+v err=%v", out, err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected one exact attempt then one bounded fallback call, got %d", calls)
 	}
 }
 

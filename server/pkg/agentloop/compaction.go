@@ -438,32 +438,423 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 	messages = append(messages, prefix...)
 	messages = append(messages, ModelMessage{Role: "user", Text: instruction})
 	step.Messages = messages
-	response, err := summarize(ctx, step)
-	if err != nil {
-		return CompactionResult{}, err
-	}
+
 	result := CompactionResult{Model: req.Step.Model, TokensBefore: before}
-	if response.Usage != (Usage{}) {
-		result.Usage = append(result.Usage, response.Usage)
+	var summary string
+	var responseModel string
+	exactFits := limit <= 0 || EstimateHistoryTokens(messages)+estimateToolDefsTokens(step.Tools) <= limit
+	if exactFits {
+		response, err := summarize(ctx, step)
+		if err != nil {
+			return CompactionResult{}, err
+		}
+		if response.Usage != (Usage{}) {
+			result.Usage = append(result.Usage, response.Usage)
+		}
+		switch {
+		case response.Interrupted:
+			return result, context.Canceled
+		case response.Overflow:
+			// The request did not fit the model window; retry with bounded
+			// segmented summarization below.
+		case response.Truncated:
+			return result, &PermanentError{ErrTruncatedCompactionSummary}
+		case strings.TrimSpace(response.Text) == "":
+			return result, &PermanentError{ErrEmptyCompactionSummary}
+		default:
+			summary = strings.TrimSpace(response.Text)
+			responseModel = response.Model
+		}
 	}
-	switch {
-	case response.Interrupted:
-		return result, context.Canceled
-	case response.Overflow:
-		return result, &PermanentError{errors.New("compaction request exceeded model context")}
-	case response.Truncated:
-		return result, &PermanentError{ErrTruncatedCompactionSummary}
-	case strings.TrimSpace(response.Text) == "":
-		return result, &PermanentError{ErrEmptyCompactionSummary}
+	if summary == "" {
+		var usage []Usage
+		var err error
+		summary, responseModel, usage, err = summarizeCompactionFallback(ctx, summarize, req, step, instruction, prefix, limit)
+		if err != nil {
+			return result, err
+		}
+		result.Usage = append(result.Usage, usage...)
 	}
-	result.Summary = strings.TrimSpace(response.Text)
-	if response.Model != "" {
-		result.Model = response.Model
+	result.Summary = summary
+	if responseModel != "" {
+		result.Model = responseModel
 	}
 	result.Messages = append(summaryMessages(result.Summary), tail...)
 	result.TokensAfter = EstimateHistoryTokens(result.Messages)
 	result.Compacted = true
 	return result, nil
+}
+
+// compactFallbackPlan holds the bounded request envelope used when the exact
+// request prefix cannot fit the model context window.
+type compactFallbackPlan struct {
+	system        string
+	tools         []ToolDef
+	instruction   string
+	maxOutput     int
+	contentBudget int64
+}
+
+func estimateToolDefsTokens(tools []ToolDef) int64 {
+	var chars int
+	for _, tool := range tools {
+		chars += len(tool.Name) + len(tool.Description) + len(tool.InputSchema) + 32
+	}
+	return int64((chars + 3) / 4)
+}
+
+func compactionOutputReserve(limit int64, maxOutput int) int64 {
+	if limit <= 0 {
+		return 4096
+	}
+	reserve := int64(maxOutput)
+	if reserve <= 0 {
+		reserve = 4096
+	}
+	capReserve := limit / 4
+	if capReserve < 64 && limit >= 128 {
+		capReserve = 64
+	}
+	if reserve > capReserve {
+		reserve = capReserve
+	}
+	if reserve < 0 {
+		reserve = 0
+	}
+	return reserve
+}
+
+func planCompactionFallback(limit int64, systemPrompt string, tools []ToolDef, instruction string, maxOutput int) compactFallbackPlan {
+	if limit <= 0 {
+		limit = 32000
+	}
+	reserve := compactionOutputReserve(limit, maxOutput)
+	instructionTokens := estimateTextTokens(instruction) + 16
+	if instructionTokens+reserve >= limit-32 {
+		reserve = 0
+	}
+	maxInstructionTokens := limit - reserve - 64
+	if maxInstructionTokens < 32 {
+		maxInstructionTokens = 32
+	}
+	if instructionTokens > maxInstructionTokens {
+		bytes := int(maxInstructionTokens*4) - 16
+		if bytes < 32 {
+			bytes = 32
+		}
+		instruction, _ = truncateUTF8Bytes(instruction, bytes)
+		instructionTokens = estimateTextTokens(instruction) + 16
+	}
+	available := limit - reserve - instructionTokens
+	if available < 64 {
+		reserve = 0
+		available = limit - instructionTokens
+	}
+	minContent := int64(64)
+	if available < minContent*2 {
+		minContent = available / 2
+	}
+	if minContent < 16 {
+		minContent = 16
+	}
+	systemText := systemPrompt
+	systemTokens := estimateTextTokens(systemText)
+	if systemText != "" {
+		systemTokens += 16
+	}
+	maxSystemTokens := available - minContent
+	if maxSystemTokens < 0 {
+		maxSystemTokens = 0
+	}
+	if systemTokens > maxSystemTokens {
+		if maxSystemTokens <= 0 {
+			systemText = ""
+			systemTokens = 0
+		} else {
+			bytes := int(maxSystemTokens*4) - 16
+			if bytes < 16 {
+				bytes = 16
+			}
+			systemText, _ = truncateUTF8Bytes(systemText, bytes)
+			systemTokens = estimateTextTokens(systemText) + 16
+		}
+	}
+	remaining := available - systemTokens
+	toolsTokens := estimateToolDefsTokens(tools)
+	if toolsTokens > remaining-minContent {
+		tools = nil
+		toolsTokens = 0
+	}
+	contentBudget := remaining - toolsTokens - 16
+	if contentBudget < 32 {
+		contentBudget = 32
+	}
+	if maxOutput > 0 && int64(maxOutput) > reserve && reserve > 0 {
+		maxOutput = int(reserve)
+	}
+	return compactFallbackPlan{
+		system:        systemText,
+		tools:         tools,
+		instruction:   instruction,
+		maxOutput:     maxOutput,
+		contentBudget: contentBudget,
+	}
+}
+
+func renderCompactionMessage(m ModelMessage) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### %s", strings.ToUpper(m.Role))
+	if m.Name != "" {
+		fmt.Fprintf(&b, " (%s)", m.Name)
+	}
+	if m.ToolCallID != "" {
+		fmt.Fprintf(&b, " [%s]", m.ToolCallID)
+	}
+	b.WriteByte('\n')
+	if m.Thinking != "" {
+		b.WriteString(m.Thinking)
+		b.WriteByte('\n')
+	}
+	if m.Text != "" {
+		b.WriteString(m.Text)
+		b.WriteByte('\n')
+	}
+	for _, part := range m.Parts {
+		if part.Text != "" {
+			b.WriteString(part.Text)
+			b.WriteByte('\n')
+		}
+		if part.Attachment != nil {
+			fmt.Fprintf(&b, "[Attachment: %s (%s)]\n", part.Attachment.Filename, part.Attachment.ContentType)
+			if part.Attachment.TextExcerpt != "" {
+				b.WriteString(part.Attachment.TextExcerpt)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	for _, call := range m.ToolCalls {
+		fmt.Fprintf(&b, "[tool_call %s(%s)]\n", call.Name, call.Arguments)
+	}
+	if m.IsError {
+		b.WriteString("[error]\n")
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
+func splitCompactionText(text string, maxBytes int) []string {
+	if maxBytes < 64 {
+		maxBytes = 64
+	}
+	var chunks []string
+	for len(text) > maxBytes {
+		cut := maxBytes
+		minCut := maxBytes * 4 / 5
+		if idx := strings.LastIndexByte(text[:maxBytes], '\n'); idx >= minCut {
+			cut = idx + 1
+		} else {
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+		}
+		if cut <= 0 {
+			cut = maxBytes
+		}
+		chunks = append(chunks, text[:cut])
+		text = text[cut:]
+	}
+	if len(text) > 0 {
+		chunks = append(chunks, text)
+	}
+	return chunks
+}
+
+func buildCompactionTextChunks(msgs []ModelMessage, contentBudget int64) []string {
+	maxBytes := int(contentBudget * 4)
+	if maxBytes > 32 {
+		maxBytes -= 16
+	}
+	var chunks []string
+	var current strings.Builder
+	flush := func() {
+		if current.Len() > 0 {
+			chunks = append(chunks, current.String())
+			current.Reset()
+		}
+	}
+	for _, msg := range msgs {
+		entry := renderCompactionMessage(msg)
+		if len(entry) > maxBytes {
+			flush()
+			chunks = append(chunks, splitCompactionText(entry, maxBytes)...)
+			continue
+		}
+		if current.Len() > 0 && current.Len()+len(entry) > maxBytes {
+			flush()
+		}
+		current.WriteString(entry)
+	}
+	flush()
+	return chunks
+}
+
+func packCompactionSummaryGroups(summaries []string, maxTokens int64) [][]string {
+	if maxTokens < 32 {
+		maxTokens = 32
+	}
+	perSummaryTokens := maxTokens/2 - 24
+	if perSummaryTokens < 8 {
+		perSummaryTokens = 8
+	}
+	maxBytes := int(perSummaryTokens * 4)
+	clipped := make([]string, len(summaries))
+	for i, summary := range summaries {
+		if len(summary) > maxBytes {
+			text, _ := truncateUTF8Bytes(summary, maxBytes)
+			summary = text + "\n...[clipped]"
+		}
+		clipped[i] = summary
+	}
+	var groups [][]string
+	var current []string
+	var currentTokens int64
+	for _, summary := range clipped {
+		tokens := estimateTextTokens(summary) + 4
+		if len(current) > 0 && currentTokens+tokens > maxTokens {
+			groups = append(groups, current)
+			current = nil
+			currentTokens = 0
+		}
+		current = append(current, summary)
+		currentTokens += tokens
+	}
+	if len(current) > 0 {
+		groups = append(groups, current)
+	}
+	return groups
+}
+
+func renderCompactionMergeGroup(group []string) string {
+	var b strings.Builder
+	for i, summary := range group {
+		fmt.Fprintf(&b, "### Partial checkpoint %d\n%s\n\n", i+1, summary)
+	}
+	return b.String()
+}
+
+func summarizeCompactionFallback(
+	ctx context.Context,
+	summarize ModelStep,
+	req CompactionRequest,
+	step LLMStepRequest,
+	instruction string,
+	prefix []ModelMessage,
+	limit int64,
+) (string, string, []Usage, error) {
+	baseLimit := limit
+	if baseLimit <= 0 {
+		baseLimit = 32000
+	}
+	for attempt := 0; attempt < 4; attempt++ {
+		effectiveLimit := baseLimit
+		for i := 0; i < attempt; i++ {
+			effectiveLimit /= 2
+		}
+		if effectiveLimit < 64 {
+			effectiveLimit = 64
+		}
+		plan := planCompactionFallback(effectiveLimit, req.SystemPrompt, step.Tools, instruction, step.MaxOutputTokens)
+		chunks := buildCompactionTextChunks(prefix, plan.contentBudget)
+		if len(chunks) == 0 {
+			return "", "", nil, &PermanentError{errors.New("empty compaction transcript")}
+		}
+		var usage []Usage
+		var model string
+		doCall := func(content string) (string, bool, error) {
+			callStep := step
+			callStep.Tools = plan.tools
+			callStep.MaxOutputTokens = plan.maxOutput
+			messages := make([]ModelMessage, 0, 3)
+			if plan.system != "" {
+				messages = append(messages, ModelMessage{Role: "system", Text: plan.system})
+			}
+			messages = append(messages, ModelMessage{Role: "user", Text: content})
+			messages = append(messages, ModelMessage{Role: "user", Text: plan.instruction})
+			callStep.Messages = messages
+			response, err := summarize(ctx, callStep)
+			if err != nil {
+				return "", false, err
+			}
+			if response.Usage != (Usage{}) {
+				usage = append(usage, response.Usage)
+			}
+			if response.Model != "" {
+				model = response.Model
+			}
+			switch {
+			case response.Interrupted:
+				return "", false, context.Canceled
+			case response.Overflow:
+				return "", true, nil
+			case response.Truncated:
+				return "", false, &PermanentError{ErrTruncatedCompactionSummary}
+			case strings.TrimSpace(response.Text) == "":
+				return "", false, &PermanentError{ErrEmptyCompactionSummary}
+			}
+			return strings.TrimSpace(response.Text), false, nil
+		}
+		summaries := make([]string, 0, len(chunks))
+		overflowed := false
+		for _, chunk := range chunks {
+			summary, overflow, err := doCall(chunk)
+			if err != nil {
+				return "", "", nil, err
+			}
+			if overflow {
+				overflowed = true
+				break
+			}
+			summaries = append(summaries, summary)
+		}
+		for !overflowed && len(summaries) > 1 {
+			groups := packCompactionSummaryGroups(summaries, plan.contentBudget)
+			if len(groups) >= len(summaries) {
+				// Guarantee progress even on an unusually small window.
+				groups = [][]string{summaries}
+				// Clip aggressively so the merge request itself stays bounded.
+				clipped := make([]string, len(summaries))
+				for i, summary := range summaries {
+					text, _ := truncateUTF8Bytes(summary, max(64, int(plan.contentBudget)*2))
+					clipped[i] = text
+				}
+				groups[0] = clipped
+			}
+			next := make([]string, 0, len(groups))
+			for _, group := range groups {
+				summary, overflow, err := doCall(renderCompactionMergeGroup(group))
+				if err != nil {
+					return "", "", nil, err
+				}
+				if overflow {
+					overflowed = true
+					break
+				}
+				next = append(next, summary)
+			}
+			if overflowed {
+				break
+			}
+			summaries = next
+		}
+		if overflowed {
+			continue
+		}
+		if len(summaries) != 1 {
+			return "", "", nil, &PermanentError{ErrEmptyCompactionSummary}
+		}
+		return summaries[0], model, usage, nil
+	}
+	return "", "", nil, &PermanentError{errors.New("compaction request exceeded model context")}
 }
 
 const compactionInstruction = `You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.
