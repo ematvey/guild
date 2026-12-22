@@ -23,6 +23,7 @@ import (
 const (
 	rrfK               = 60.0
 	searchCandidateCap = 40
+	maxHNSWVectorDims  = 2000
 )
 
 // Store manages Spaces, folders, versioned documents, indexed chunks,
@@ -31,9 +32,10 @@ type Store struct {
 	pool   *pgxpool.Pool
 	logger *slog.Logger
 
-	vectorMu      sync.RWMutex
-	vectorChecked bool
-	hasVector     bool
+	vectorMu         sync.RWMutex
+	vectorChecked    bool
+	hasVector        bool
+	hasIterativeScan bool
 
 	trgmMu      sync.RWMutex
 	trgmChecked bool
@@ -60,6 +62,7 @@ func (s *Store) ResetVectorExtensionCache() {
 	s.vectorMu.Lock()
 	s.vectorChecked = false
 	s.hasVector = false
+	s.hasIterativeScan = false
 	s.vectorMu.Unlock()
 }
 
@@ -100,8 +103,30 @@ func (s *Store) HasTrgmExtension(ctx context.Context) bool {
 	return ok
 }
 
+// pgvectorSupportsIterativeScan reports whether a pgvector extension version string
+// supports hnsw.iterative_scan (introduced in pgvector 0.8.0).
+func pgvectorSupportsIterativeScan(version string) bool {
+	parts := strings.SplitN(strings.TrimSpace(version), ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return false
+	}
+	minorStr := parts[1]
+	if idx := strings.IndexAny(minorStr, "-+"); idx >= 0 {
+		minorStr = minorStr[:idx]
+	}
+	minor, err := strconv.Atoi(minorStr)
+	if err != nil {
+		return false
+	}
+	return major > 0 || (major == 0 && minor >= 8)
+}
+
 // HasVectorExtension reports whether pgvector is installed and space_chunks has an embedding column.
-// The result is cached after the first successful check.
+// The result (along with pgvector 0.8+ iterative_scan support) is cached after the first successful check.
 func (s *Store) HasVectorExtension(ctx context.Context) bool {
 	if s == nil || s.pool == nil {
 		return false
@@ -114,32 +139,46 @@ func (s *Store) HasVectorExtension(ctx context.Context) bool {
 	}
 	s.vectorMu.RUnlock()
 
-	var ok bool
+	var extVersion string
+	var hasCol bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')
-		   AND EXISTS (
-		       SELECT 1 FROM information_schema.columns
-		       WHERE table_schema = current_schema()
-		         AND table_name = 'space_chunks'
-		         AND column_name = 'embedding'
-		   )`).Scan(&ok)
+		SELECT COALESCE((SELECT extversion FROM pg_extension WHERE extname = 'vector' LIMIT 1), ''),
+		       EXISTS (
+		           SELECT 1 FROM information_schema.columns
+		           WHERE table_schema = current_schema()
+		             AND table_name = 'space_chunks'
+		             AND column_name = 'embedding'
+		       )`).Scan(&extVersion, &hasCol)
 	if err != nil {
 		return false
 	}
+	ok := extVersion != "" && hasCol
+	iterative := ok && pgvectorSupportsIterativeScan(extVersion)
 
 	s.vectorMu.Lock()
 	s.vectorChecked = true
 	s.hasVector = ok
+	s.hasIterativeScan = iterative
 	s.vectorMu.Unlock()
 	return ok
 }
 
+func (s *Store) supportsHNSWIterativeScan(ctx context.Context) bool {
+	if !s.HasVectorExtension(ctx) {
+		return false
+	}
+	s.vectorMu.RLock()
+	v := s.hasIterativeScan
+	s.vectorMu.RUnlock()
+	return v
+}
+
 // EnsureVectorIndex safely attempts to create a partial HNSW cosine index on
-// (embedding::vector(dims)) for 1 <= dims <= 2000 when pgvector is installed.
-// Silently skips dims > 2000 or when pgvector is absent.
+// (embedding::vector(dims)) for 1 <= dims <= maxHNSWVectorDims when pgvector is installed.
+// Silently skips dims > maxHNSWVectorDims or when pgvector is absent.
 func (s *Store) EnsureVectorIndex(ctx context.Context, dims int) error {
-	if dims < 1 || dims > 2000 {
-		if dims > 2000 && s.logger != nil {
+	if dims < 1 || dims > maxHNSWVectorDims {
+		if dims > maxHNSWVectorDims && s.logger != nil {
 			s.logger.Debug("skipping HNSW vector index for dimensions > 2000", "dims", dims)
 		}
 		return nil
@@ -943,9 +982,9 @@ func (s *Store) CreateFolder(ctx context.Context, orgID, spaceID string, parentI
 			return errNotFound("no such space")
 		}
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "folder_created",
+			Action:  "folder_created",
 		})
 	})
 	if err != nil {
@@ -1052,9 +1091,9 @@ func (s *Store) UpdateFolder(
 		out = f
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "folder_updated",
+			Action:  "folder_updated",
 		})
 	})
 	if err != nil {
@@ -1547,7 +1586,7 @@ func (s *Store) CreateDocumentVersion(ctx context.Context, in CreateDocumentVers
 		}
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      in.OrgID,
-			SpaceID:  in.SpaceID,
+			SpaceID:    in.SpaceID,
 			DocumentID: doc.ID,
 			Action:     action,
 			Status:     string(doc.Status),
@@ -1903,7 +1942,7 @@ func (s *Store) UpdateDocumentMeta(
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: docID,
 			Action:     "document_updated",
 			Status:     string(d.Status),
@@ -2122,9 +2161,9 @@ func (s *Store) ReorderTreeItem(
 
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
-			OrgID:     orgID,
+			OrgID:   orgID,
 			SpaceID: spaceID,
-			Action:    "tree_reordered",
+			Action:  "tree_reordered",
 		})
 	})
 }
@@ -2335,7 +2374,7 @@ func (s *Store) ReplaceDocumentChunks(
 		_, _ = tx.Exec(ctx, `UPDATE spaces SET updated_at = now() WHERE id = $1::uuid`, spaceID)
 		return notifySpace(ctx, tx, SpaceNotifyEvent{
 			OrgID:      orgID,
-			SpaceID:  spaceID,
+			SpaceID:    spaceID,
 			DocumentID: docID,
 			Action:     "document_ready",
 			Status:     string(StatusReady),
@@ -3439,10 +3478,20 @@ func (s *Store) searchLikeFallback(
 	return hits, nil
 }
 
-func searchVectorQuery(scopePred string) string {
-	return `WITH RECURSIVE scope_folders AS (
+func searchVectorQuery(scopePred string, dims int, useHNSWIndex bool) string {
+	// Match the partial expression HNSW index created by EnsureVectorIndex:
+	//   ON space_chunks USING hnsw ((embedding::vector(D)) vector_cosine_ops)
+	//   WHERE embedding IS NOT NULL AND embedding_dims = D
+	// Only emit the index-matching cast when pgvector 0.8+ iterative scanning is enabled;
+	// on older pgvector versions without iterative_scan, keep the uncast exact scan so
+	// post-filtering (org/access/space/document scope) cannot drop matching results.
+	distExpr := "c.embedding <=> $4::vector"
+	if useHNSWIndex && dims >= 1 && dims <= maxHNSWVectorDims {
+		distExpr = fmt.Sprintf("(c.embedding::vector(%d)) <=> $4::vector(%d)", dims, dims)
+	}
+	return fmt.Sprintf(`WITH RECURSIVE scope_folders AS (
 			SELECT id, ARRAY[id] AS path FROM space_folders
-			WHERE org_id = $1::uuid AND cardinality($7::uuid[]) > 0 AND id = ANY($7::uuid[])
+			WHERE org_id = $1::uuid AND cardinality($6::uuid[]) > 0 AND id = ANY($6::uuid[])
 			UNION ALL
 			SELECT f.id, sf.path || f.id FROM space_folders f
 			JOIN scope_folders sf ON f.parent_id = sf.id
@@ -3464,22 +3513,22 @@ func searchVectorQuery(scopePred string) string {
 			COALESCE(c.bboxes::text, '[]'),
 			c.content,
 			'' AS snippet,
-			(1.0 - (c.embedding <=> $4::vector))::double precision AS score
+			(1.0 - (%s))::double precision AS score
 		 FROM space_chunks c
 		 JOIN space_documents d ON d.id = c.document_id AND d.current_version_id = c.version_id
 		 JOIN spaces s ON s.id = d.space_id
 		 WHERE s.org_id = $1::uuid
 		   AND s.deleted_at IS NULL
 		   AND d.deleted_at IS NULL
-		   AND ` + canViewSQL + `
-		   AND ` + scopePred + `
+		   AND %s
+		   AND %s
 		   AND c.embedding IS NOT NULL
-		   AND c.embedding_dims = $5
-		   AND ($12::text = '' OR c.embedding_model = $12::text)
-		   AND (cardinality($7::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
-		   AND (cardinality($8::uuid[]) = 0 OR d.id = ANY($8::uuid[]))
-		 ORDER BY c.embedding <=> $4::vector ASC
-		 LIMIT $9`
+		   AND c.embedding_dims = %d
+		   AND ($11::text = '' OR c.embedding_model = $11::text)
+		   AND (cardinality($6::uuid[]) = 0 OR d.folder_id IN (SELECT id FROM scope_folders))
+		   AND (cardinality($7::uuid[]) = 0 OR d.id = ANY($7::uuid[]))
+		 ORDER BY %s ASC
+		 LIMIT $8`, distExpr, canViewSQL, scopePred, dims, distExpr)
 }
 
 func (s *Store) searchVector(
@@ -3496,20 +3545,70 @@ func (s *Store) searchVector(
 	vecLit := FormatVectorLiteral(queryEmbedding)
 	dims := len(queryEmbedding)
 	model := strings.TrimSpace(embeddingModel)
-	scopePred := spaceScopePredicate("$6", "$8", "$10", "$11")
-	rows, err := s.pool.Query(ctx,
-		searchVectorQuery(scopePred),
-		orgID, isAdmin, userID, vecLit, dims,
+	scopePred := spaceScopePredicate("$5", "$7", "$9", "$10")
+	useIterative := dims >= 1 && dims <= maxHNSWVectorDims && s.supportsHNSWIterativeScan(ctx)
+	sqlQuery := searchVectorQuery(scopePred, dims, useIterative)
+	args := []any{
+		orgID, isAdmin, userID, vecLit,
 		uuidSliceArg(spaceIDs), uuidSliceArg(folderIDs), uuidSliceArg(documentIDs), limit, autoSearchOnly, uuidSliceArg(includeSpaceIDs), model,
-	)
-	if err != nil {
-		return nil, err
 	}
-	defer rows.Close()
 
-	hits, err := scanSearchHits(rows, "vector")
-	if err != nil {
-		return nil, err
+	var hits []SearchHit
+	if useIterative {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		// Enable pgvector 0.8+ iterative HNSW scanning so filtered queries (org/access/space scope)
+		// continue traversing the graph until LIMIT matching chunks are found.
+		if _, err := tx.Exec(ctx, `SET LOCAL hnsw.iterative_scan = relaxed_order`); err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(ctx, sqlQuery, args...)
+		if err != nil {
+			return nil, err
+		}
+		hits, err = scanSearchHits(rows, "vector")
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		// Iterative HNSW scans are bounded by hnsw.max_scan_tuples (default 20,000) and scan
+		// memory, so highly selective org/space/document/model filters can underfill. Retry
+		// with the exact uncast query (which can use relational B-tree filters) whenever the
+		// ANN pass returns fewer than the requested candidate count.
+		if len(hits) < limit {
+			exactRows, exactErr := tx.Query(ctx, searchVectorQuery(scopePred, dims, false), args...)
+			if exactErr != nil {
+				return nil, exactErr
+			}
+			exactHits, scanErr := scanSearchHits(exactRows, "vector")
+			exactRows.Close()
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			hits = exactHits
+		} else {
+			// relaxed_order may emit rows slightly out of exact cosine order; re-sort
+			// deterministically before RRF fusion.
+			sort.SliceStable(hits, func(i, j int) bool {
+				if hits[i].Score != hits[j].Score {
+					return hits[i].Score > hits[j].Score
+				}
+				return hits[i].ChunkID < hits[j].ChunkID
+			})
+		}
+	} else {
+		rows, err := s.pool.Query(ctx, sqlQuery, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		hits, err = scanSearchHits(rows, "vector")
+		if err != nil {
+			return nil, err
+		}
 	}
 	for i := range hits {
 		hits[i].Snippet = buildExcerpt(hits[i].Content, query, 240)
