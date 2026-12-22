@@ -205,7 +205,7 @@ export function GlobalSearchDialog(props: GlobalSearchDialogProps) {
       <DialogContent
         hideClose
         aria-describedby={undefined}
-        className={`top-[12dvh] max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] translate-y-0 gap-0 overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-2xl max-sm:top-4 ${
+        className={`top-[12dvh] flex max-h-[calc(88dvh-1rem)] w-[calc(100vw-2rem)] translate-y-0 flex-col gap-0 overflow-hidden rounded-2xl border border-border bg-card p-0 shadow-2xl max-sm:top-4 max-sm:max-h-[calc(100dvh-2rem)] ${
           hasPreviewPane ? "max-w-4xl" : "max-w-2xl"
         }`}
       >
@@ -242,7 +242,10 @@ export function GlobalSearchPalette({
   const [searching, setSearching] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const scrollSelectionRef = useRef(false);
   const listboxId = useId();
 
   useEffect(() => {
@@ -873,13 +876,17 @@ export function GlobalSearchPalette({
     });
   }, [flatItems.length]);
 
-  // Reset highlight to the top result whenever query or filter tab changes.
+  // Reset highlight and scroll position whenever query or filter tab changes.
   useEffect(() => {
     setActiveIndex(0);
+    if (listboxRef.current) listboxRef.current.scrollTop = 0;
   }, [normalizedQuery, tab]);
 
-  // Keep the keyboard-selected row visible inside the scroll container.
+  // Keep the keyboard-selected row visible inside the scroll container;
+  // pointer hover never hijacks the scroll position.
   useEffect(() => {
+    if (!scrollSelectionRef.current) return;
+    scrollSelectionRef.current = false;
     optionRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest" });
   }, [activeIndex]);
 
@@ -891,14 +898,20 @@ export function GlobalSearchPalette({
   );
   const activeTimestamp = activeItem?.ts ? formatSearchTimestamp(activeItem.ts) : null;
 
+  useEffect(() => {
+    if (previewScrollRef.current) previewScrollRef.current.scrollTop = 0;
+  }, [activeItem?.key]);
+
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
       if (flatItems.length === 0) return;
       event.preventDefault();
+      scrollSelectionRef.current = true;
       setActiveIndex((prev) => (prev + 1) % flatItems.length);
     } else if (event.key === "ArrowUp") {
       if (flatItems.length === 0) return;
       event.preventDefault();
+      scrollSelectionRef.current = true;
       setActiveIndex((prev) => (prev - 1 + flatItems.length) % flatItems.length);
     } else if (event.key === "Enter" && !isImeEnter(event)) {
       if (!activeItem) return;
@@ -922,7 +935,7 @@ export function GlobalSearchPalette({
   let runningIndex = 0;
 
   return (
-    <div className="flex max-h-[calc(100dvh-2rem)] flex-col text-sm">
+    <div className="flex min-h-0 flex-1 flex-col text-sm">
       {/* Top command input */}
       <div className="flex shrink-0 items-center gap-2.5 border-b border-border/70 px-4 py-3">
         <MagnifyingGlass aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -971,6 +984,7 @@ export function GlobalSearchPalette({
       {/* Body: left results list + right content preview pane */}
       <div className="flex min-h-0 flex-1" style={{ maxHeight: "min(56dvh, 440px)" }}>
         <div
+          ref={listboxRef}
           id={listboxId}
           role="listbox"
           aria-label="Search results"
@@ -1074,9 +1088,9 @@ export function GlobalSearchPalette({
         {showPreviewPane && activeItem && (
           <aside
             aria-label="Result preview"
-            className="hidden w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
+            className="hidden min-h-0 w-[44%] shrink-0 flex-col border-l border-border/70 bg-muted/20 sm:flex"
           >
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5">
+            <div ref={previewScrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none px-4 py-3.5">
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <activeItem.icon aria-hidden="true" className="size-3.5 shrink-0" />
                 <FadeText className="min-w-0 flex-1">{activeItem.previewKindLabel ?? "Result"}</FadeText>

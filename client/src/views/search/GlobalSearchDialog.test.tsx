@@ -378,4 +378,36 @@ describe("GlobalSearchPalette", () => {
       within(screen.getByRole("listbox", { name: "Search results" })).getByText("Engineering Guide"),
     ).toBeDefined();
   });
+
+  it("scrolls keyboard-selected rows into view without hijacking scroll on pointer hover and resets scroll on tab switch", () => {
+    chatsStore.set(Array.from({ length: 10 }, (_, i) => makeChat(`c-${i}`, `Recent chat ${i}`)));
+    renderPalette();
+
+    const input = screen.getByRole("combobox", { name: "Search Guild" });
+    const listbox = screen.getByRole("listbox", { name: "Search results" });
+    const tablist = screen.getByRole("tablist", { name: "Filter search results" });
+    const options = screen.getAllByRole("option");
+
+    const hoverTarget = options[5]!;
+    const hoverScrollSpy = vi.fn();
+    hoverTarget.scrollIntoView = hoverScrollSpy;
+
+    // Hovering updates the active option without scrolling it into view.
+    fireEvent.mouseMove(hoverTarget);
+    expect(hoverTarget.getAttribute("aria-selected")).toBe("true");
+    expect(hoverScrollSpy).not.toHaveBeenCalled();
+
+    // Pressing ArrowDown scrolls the newly keyboard-selected row into view.
+    const nextTarget = options[6]!;
+    const keyScrollSpy = vi.fn();
+    nextTarget.scrollIntoView = keyScrollSpy;
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(nextTarget.getAttribute("aria-selected")).toBe("true");
+    expect(keyScrollSpy).toHaveBeenCalledWith({ block: "nearest" });
+
+    // Switching tabs resets scroll position back to the top.
+    listbox.scrollTop = 64;
+    fireEvent.click(within(tablist).getByRole("tab", { name: "Chats" }));
+    expect(listbox.scrollTop).toBe(0);
+  });
 });
