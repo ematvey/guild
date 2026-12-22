@@ -2724,11 +2724,11 @@ export function SpaceWorkspace({
                       {!currentFolder && !isProject && space.description && (
                         <p className="line-clamp-2 text-foreground/90">{space.description}</p>
                       )}
-                      <p className="truncate">
+                      <FadeText as="p">
                         {count(overviewFolders.length, "folder")} · {count(overviewDocs.length, "item")}
                         {!currentFolder ? ` · ${formatBytes(space.total_size_bytes)}` : ""}
-                      </p>
-                      {!isProject && <p className="truncate">{accessLabel}</p>}
+                      </FadeText>
+                      {!isProject && <FadeText as="p">{accessLabel}</FadeText>}
                     </div>
                     <DropdownMenuSeparator />
                     {!isProject && !isSpaceTrashed && !workspaceFrozen && (

@@ -2010,25 +2010,26 @@ export function DocumentViewer({
     <>
       <div className="space-y-1 px-2 py-1.5 text-sm text-muted-foreground" title={headerMetaTooltip || undefined}>
         {updatedDateLabel && (
-          <p className="truncate">
+          <FadeText as="p">
             Edited {updatedDateLabel}
             {lastAuthorName ? ` · ${lastAuthorName}` : ""}
-          </p>
+          </FadeText>
         )}
-        <p className="truncate">
+        <FadeText as="p">
           v{doc.current_version_num} · {formatBytes(doc.size_bytes)}
           {showShare && accessSummary ? ` · ${accessSummary}` : ""}
-        </p>
+        </FadeText>
         {(isIndexingStatus(doc.status) || doc.status === "failed") && (
-          <p
+          <FadeText
+            as="p"
             className={
               doc.status === "failed"
-                ? "truncate font-medium text-destructive"
-                : "truncate font-medium text-amber-600 dark:text-amber-400"
+                ? "font-medium text-destructive"
+                : "font-medium text-amber-600 dark:text-amber-400"
             }
           >
             {doc.status === "failed" ? doc.status_message || "Indexing failed" : `${statusLabel(doc.status)}…`}
-          </p>
+          </FadeText>
         )}
       </div>
 

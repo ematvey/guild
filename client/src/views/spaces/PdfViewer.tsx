@@ -449,6 +449,15 @@ export function PdfViewer({
     [numPages, refreshActivePages],
   );
 
+  // Position the viewport after a new document's page slots commit. Loading
+  // another PDF replaces pdfDoc without unmounting this viewer, so the old
+  // scrollTop would otherwise point into the middle of the new document.
+  useEffect(() => {
+    if (!pdfDoc || numPages === 0) return;
+    const start = pinnedPageRef.current ?? 1;
+    scrollToPage(start, "auto");
+  }, [pdfDoc, numPages, scrollToPage]);
+
   // Sync when caller updates initialPage or selects a new citation highlight (e.g. URL navigation / Go to chunk).
   useEffect(() => {
     const prevInitialPage = prevInitialPageRef.current;

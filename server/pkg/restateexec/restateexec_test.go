@@ -1261,16 +1261,25 @@ func TestSandboxProfileEgress(t *testing.T) {
 
 type offloadSandboxManager struct {
 	ensured     bool
+	ensureCalls int
+	resumed     bool
 	actorName   string
 	path        string
 	content     string
 	idempotency string
 }
 
-func (s *offloadSandboxManager) Ensure(_ context.Context, _ TurnInput, _ SandboxRef) (SandboxRef, error) {
+func (s *offloadSandboxManager) Ensure(_ context.Context, _ TurnInput, current SandboxRef) (SandboxRef, error) {
 	s.ensured = true
-	s.actorName = "sandbox-actor"
-	return SandboxRef{ActorName: s.actorName, ActorUID: "uid-1"}, nil
+	s.ensureCalls++
+	if s.resumed {
+		return current, nil
+	}
+	if current.ActorName == "" {
+		s.actorName = "sandbox-actor"
+		return SandboxRef{ActorName: s.actorName, ActorUID: "uid-1"}, nil
+	}
+	return current, nil
 }
 
 func (s *offloadSandboxManager) Execute(context.Context, SubmitRequest, SandboxRef, agentloop.ToolCall, string) (agentloop.ToolResult, error) {
@@ -1283,6 +1292,9 @@ func (s *offloadSandboxManager) Delete(context.Context, SandboxRef) error  { ret
 func (s *offloadSandboxManager) WriteWorkspaceFile(_ context.Context, ref SandboxRef, relativePath, content, idempotencyKey string) error {
 	if ref.ActorName == "" {
 		return fmt.Errorf("missing sandbox actor")
+	}
+	if !s.ensured {
+		return fmt.Errorf("sandbox actor is suspended")
 	}
 	s.path = relativePath
 	s.content = content
@@ -1334,6 +1346,24 @@ func TestBoundOutputOffloadsLargeMCPResultToSandboxFile(t *testing.T) {
 	require.Contains(t, exec.Result.Content, "tool output truncated")
 	require.Contains(t, exec.Result.Content, sandbox.path)
 	require.Contains(t, exec.Result.Content, "exec")
+}
+
+func TestBoundOutputResumesExistingSuspendedSandboxBeforeOffload(t *testing.T) {
+	large := strings.Repeat("r", 64*1024+2048)
+	sandbox := &offloadSandboxManager{resumed: true}
+	wf := &TurnWorkflow{deps: Deps{Sandbox: sandbox}}
+	existing := SandboxRef{ActorName: "sandbox-actor", ActorUID: "uid-1"}
+	exec, err := wf.boundOutput(t.Context(), TurnInput{SubmitRequest: SubmitRequest{MessageID: "turn-1", ChatID: "chat-1"}}, 1,
+		agentloop.ToolCall{ID: "call-1", Name: "docs__dump"},
+		SandboxRef{ActorName: existing.ActorName, ActorUID: existing.ActorUID},
+		agentloop.ToolResult{Content: large}, nil)
+	require.NoError(t, err)
+	require.True(t, sandbox.ensured)
+	require.Equal(t, 1, sandbox.ensureCalls)
+	require.Equal(t, existing, exec.Sandbox)
+	require.Equal(t, large, sandbox.content)
+	require.NotEmpty(t, sandbox.idempotency)
+	require.Contains(t, exec.Result.Content, sandbox.path)
 }
 
 func TestNormalizeQuestionsAlwaysEmitsChoicesAndMultiple(t *testing.T) {
