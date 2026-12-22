@@ -2007,13 +2007,18 @@
         "can_edit": { "type": "boolean" },
         "can_delete": { "type": "boolean" },
         "can_manage": { "type": "boolean" },
+        "can_permanently_delete": { "type": "boolean" },
         "auto_search": { "type": "boolean" },
         "agent_writable": { "type": "boolean" },
         "access_summary": { "type": "string" },
         "document_count": { "type": "integer", "minimum": 0 },
+        "deleted_document_count": { "type": "integer", "minimum": 0 },
         "indexing_count": { "type": "integer", "minimum": 0 },
         "failed_count": { "type": "integer", "minimum": 0 },
         "total_size_bytes": { "type": "integer", "minimum": 0 },
+        "deleted_at": { "type": ["string", "null"], "format": "date-time" },
+        "deleted_by": { "type": ["string", "null"] },
+        "deleted_by_name": { "type": "string" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }
@@ -2090,6 +2095,9 @@
         "created_by_name": { "type": "string" },
         "updated_by": { "type": "string" },
         "updated_by_name": { "type": "string" },
+        "deleted_at": { "type": ["string", "null"], "format": "date-time" },
+        "deleted_by": { "type": ["string", "null"] },
+        "deleted_by_name": { "type": "string" },
         "created_at": { "$ref": "#/$defs/DateTime" },
         "updated_at": { "$ref": "#/$defs/DateTime" }
       }

@@ -2798,6 +2798,7 @@ export function DocumentViewer({
 
       <RagDetailsDrawer
         open={ragDrawerOpen}
+        includeDeleted={includeDeletedForRead}
         onOpenChange={(open) => {
           if (!open) {
             setRagDrawerInfoOverride(false);
