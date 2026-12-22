@@ -44,7 +44,7 @@ import (
 
 func TestPGStoreExistingSchema(t *testing.T) {
 	ctx := t.Context()
-	container, err := testcontainers.Run(ctx, "public.ecr.aws/docker/library/postgres:17-alpine",
+	container, err := testcontainers.Run(ctx, "mirror.gcr.io/library/postgres:17-alpine",
 		testcontainers.WithEnv(map[string]string{"POSTGRES_DB": "guild", "POSTGRES_USER": "guild", "POSTGRES_PASSWORD": "fixture"}),
 		testcontainers.WithExposedPorts("5432/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2)))
