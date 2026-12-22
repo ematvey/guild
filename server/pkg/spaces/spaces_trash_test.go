@@ -661,3 +661,341 @@ func TestSpaces_DocumentSoftDeleteRestoreAndPermanentDelete(t *testing.T) {
 
 	waitForS3Purge(t, objStore, []string{docAS3Key})
 }
+
+type recordingIngestDispatcher struct {
+	mu   sync.Mutex
+	jobs []spaces.IngestJob
+}
+
+func (d *recordingIngestDispatcher) DispatchIngest(_ context.Context, job spaces.IngestJob) error {
+	d.mu.Lock()
+	d.jobs = append(d.jobs, job)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *recordingIngestDispatcher) DispatchReindex(_ context.Context, _ spaces.ReindexJob) error {
+	return nil
+}
+
+func (d *recordingIngestDispatcher) reset() {
+	d.mu.Lock()
+	d.jobs = nil
+	d.mu.Unlock()
+}
+
+func (d *recordingIngestDispatcher) snapshot() []spaces.IngestJob {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]spaces.IngestJob, len(d.jobs))
+	copy(out, d.jobs)
+	return out
+}
+
+func TestSpaces_EventSnapshotsForTrashAndRestore(t *testing.T) {
+	ctx, orgID, alice, bob, adminUser, _, _, svc, _, _, _ := setupSpacesTrashServer(t)
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	bobViewer := spaces.Viewer{OrgID: orgID, UserID: bob.ID, Email: bob.Email, Role: bob.Role}
+	adminViewer := spaces.Viewer{OrgID: orgID, UserID: adminUser.ID, Email: adminUser.Email, Role: adminUser.Role}
+
+	// Alice creates a private Space, a folder with a doc, and two root docs.
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Private Trash Space", "Snapshot test", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+	folder, err := svc.CreateFolder(ctx, aliceViewer, sp.ID, nil, "ArchiveFolder")
+	if err != nil {
+		t.Fatalf("CreateFolder: %v", err)
+	}
+	folderDoc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		FolderID: &folder.ID,
+		Title:    "Folder Doc",
+		Content:  "# Folder Doc",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument(folderDoc): %v", err)
+	}
+	doc1, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Root Doc",
+		Content: "# Root Doc",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument(doc1): %v", err)
+	}
+
+	// 1. Soft-delete doc1 -> document_deleted snapshot carries trashed doc + updated space counts.
+	if err := svc.DeleteDocument(ctx, aliceViewer, sp.ID, doc1.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(soft): %v", err)
+	}
+	snap, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, sp.ID, doc1.ID, "document_deleted")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(document_deleted soft): %v", err)
+	}
+	if len(snap.Space) == 0 || len(snap.Document) == 0 {
+		t.Fatalf("expected non-empty space and document on soft document_deleted, got space=%s doc=%s", string(snap.Space), string(snap.Document))
+	}
+	var docSnap spaces.SpaceDocument
+	if err := json.Unmarshal(snap.Document, &docSnap); err != nil {
+		t.Fatalf("unmarshal docSnap: %v", err)
+	}
+	if docSnap.DeletedAt == nil || docSnap.DeletedBy == nil || *docSnap.DeletedBy != alice.ID {
+		t.Fatalf("expected deleted_at/deleted_by on soft-deleted doc snapshot, got %+v", docSnap)
+	}
+	var spSnap spaces.SpaceSummary
+	if err := json.Unmarshal(snap.Space, &spSnap); err != nil {
+		t.Fatalf("unmarshal spSnap: %v", err)
+	}
+	if spSnap.DeletedDocumentCount != 1 || spSnap.DocumentCount != 1 {
+		t.Fatalf("expected counts (active=1, deleted=1), got (%d, %d)", spSnap.DocumentCount, spSnap.DeletedDocumentCount)
+	}
+
+	// 2. DeleteFolder moves folderDoc to Trash -> folder_updated snapshot includes BOTH trashed docs!
+	if err := svc.DeleteFolder(ctx, aliceViewer, sp.ID, folder.ID); err != nil {
+		t.Fatalf("DeleteFolder: %v", err)
+	}
+	folderSnap, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, sp.ID, "", "folder_updated")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(folder_updated): %v", err)
+	}
+	var snapDocs []spaces.SpaceDocument
+	if err := json.Unmarshal(folderSnap.Documents, &snapDocs); err != nil {
+		t.Fatalf("unmarshal folderSnap.Documents: %v", err)
+	}
+	seenTrashed := map[string]bool{}
+	for _, d := range snapDocs {
+		if d.DeletedAt != nil {
+			seenTrashed[d.ID] = true
+		}
+	}
+	if !seenTrashed[doc1.ID] || !seenTrashed[folderDoc.ID] {
+		t.Fatalf("expected folder_updated snapshot documents to preserve existing trashed doc1 and include folder-deleted folderDoc, got %+v", snapDocs)
+	}
+
+	// 3. Restore doc1 -> document_updated snapshot explicitly serializes deleted_at: null, deleted_by: null, deleted_by_name: "".
+	if _, err := svc.RestoreDocument(ctx, aliceViewer, sp.ID, doc1.ID); err != nil {
+		t.Fatalf("RestoreDocument: %v", err)
+	}
+	restoreDocSnap, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, sp.ID, doc1.ID, "document_updated")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(document_updated after restore): %v", err)
+	}
+	var rawDoc map[string]any
+	if err := json.Unmarshal(restoreDocSnap.Document, &rawDoc); err != nil {
+		t.Fatalf("unmarshal rawDoc: %v", err)
+	}
+	if v, ok := rawDoc["deleted_at"]; !ok || v != nil {
+		t.Fatalf("expected explicit \"deleted_at\": null on restored doc snapshot, got present=%v val=%#v", ok, v)
+	}
+	if v, ok := rawDoc["deleted_by"]; !ok || v != nil {
+		t.Fatalf("expected explicit \"deleted_by\": null on restored doc snapshot, got present=%v val=%#v", ok, v)
+	}
+	if v, ok := rawDoc["deleted_by_name"]; !ok || v != "" {
+		t.Fatalf("expected explicit \"deleted_by_name\": \"\" on restored doc snapshot, got present=%v val=%#v", ok, v)
+	}
+
+	// 4. Permanently delete folderDoc -> document_deleted snapshot has empty snap.Document AND space has deleted_document_count: 0!
+	if err := svc.DeleteDocument(ctx, adminViewer, sp.ID, folderDoc.ID, true); err != nil {
+		t.Fatalf("DeleteDocument(permanent): %v", err)
+	}
+	permDocSnap, err := svc.BuildSpaceEventSnapshot(ctx, adminViewer, sp.ID, folderDoc.ID, "document_deleted")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(document_deleted permanent): %v", err)
+	}
+	if len(permDocSnap.Document) != 0 {
+		t.Fatalf("expected nil/empty snap.Document on permanent document_deleted, got %s", string(permDocSnap.Document))
+	}
+	var rawSpace map[string]any
+	if err := json.Unmarshal(permDocSnap.Space, &rawSpace); err != nil {
+		t.Fatalf("unmarshal permDocSnap.Space: %v", err)
+	}
+	if v, ok := rawSpace["deleted_document_count"]; !ok || v != float64(0) {
+		t.Fatalf("expected explicit \"deleted_document_count\": 0 on space snapshot, got present=%v val=%#v", ok, v)
+	}
+
+	// 5. Soft-delete Space -> CanViewSpace(includeDeleted=true) authorizes Alice & admin, denies Bob;
+	// space_deleted snapshot carries trashed SpaceSummary for Alice & admin, empty for Bob.
+	if err := svc.DeleteSpace(ctx, aliceViewer, sp.ID, false); err != nil {
+		t.Fatalf("DeleteSpace(soft): %v", err)
+	}
+	if ok, err := svc.CanViewSpace(ctx, orgID, alice.ID, false, sp.ID); err != nil || ok {
+		t.Fatalf("expected default CanViewSpace=false for trashed space, got (%v, %v)", ok, err)
+	}
+	if ok, err := svc.CanViewSpace(ctx, orgID, alice.ID, false, sp.ID, true); err != nil || !ok {
+		t.Fatalf("expected CanViewSpace(includeDeleted=true)=true for owner Alice, got (%v, %v)", ok, err)
+	}
+	if ok, err := svc.CanViewSpace(ctx, orgID, bob.ID, false, sp.ID, true); err != nil || ok {
+		t.Fatalf("expected CanViewSpace(includeDeleted=true)=false for unauthorized Bob, got (%v, %v)", ok, err)
+	}
+
+	aliceDelSpaceSnap, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, sp.ID, "", "space_deleted")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(space_deleted alice): %v", err)
+	}
+	if len(aliceDelSpaceSnap.Space) == 0 {
+		t.Fatalf("expected trashed SpaceSummary on space_deleted snapshot for authorized owner")
+	}
+	var trashedSpace spaces.SpaceSummary
+	if err := json.Unmarshal(aliceDelSpaceSnap.Space, &trashedSpace); err != nil {
+		t.Fatalf("unmarshal trashedSpace: %v", err)
+	}
+	if trashedSpace.DeletedAt == nil || trashedSpace.DeletedBy == nil || *trashedSpace.DeletedBy != alice.ID {
+		t.Fatalf("expected deleted_at/deleted_by on trashed space snapshot, got %+v", trashedSpace)
+	}
+
+	bobDelSpaceSnap, err := svc.BuildSpaceEventSnapshot(ctx, bobViewer, sp.ID, "", "space_deleted")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(space_deleted bob): %v", err)
+	}
+	if len(bobDelSpaceSnap.Space) != 0 {
+		t.Fatalf("expected empty space snapshot for unauthorized Bob on private space_deleted, got %s", string(bobDelSpaceSnap.Space))
+	}
+
+	// 6. Restore Space -> space_updated snapshot explicitly serializes deleted_at: null, deleted_by: null, deleted_by_name: "".
+	if _, err := svc.RestoreSpace(ctx, aliceViewer, sp.ID); err != nil {
+		t.Fatalf("RestoreSpace: %v", err)
+	}
+	restoreSpaceSnap, err := svc.BuildSpaceEventSnapshot(ctx, aliceViewer, sp.ID, "", "space_updated")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(space_updated after restore): %v", err)
+	}
+	rawSpace = nil
+	if err := json.Unmarshal(restoreSpaceSnap.Space, &rawSpace); err != nil {
+		t.Fatalf("unmarshal restoreSpaceSnap.Space: %v", err)
+	}
+	if v, ok := rawSpace["deleted_at"]; !ok || v != nil {
+		t.Fatalf("expected explicit \"deleted_at\": null on restored space snapshot, got present=%v val=%#v", ok, v)
+	}
+	if v, ok := rawSpace["deleted_by"]; !ok || v != nil {
+		t.Fatalf("expected explicit \"deleted_by\": null on restored space snapshot, got present=%v val=%#v", ok, v)
+	}
+	if v, ok := rawSpace["deleted_by_name"]; !ok || v != "" {
+		t.Fatalf("expected explicit \"deleted_by_name\": \"\" on restored space snapshot, got present=%v val=%#v", ok, v)
+	}
+
+	// 7. Permanently delete Space -> space_deleted snapshot has empty snap.Space.
+	if err := svc.DeleteSpace(ctx, adminViewer, sp.ID, true); err != nil {
+		t.Fatalf("DeleteSpace(permanent): %v", err)
+	}
+	permSpaceSnap, err := svc.BuildSpaceEventSnapshot(ctx, adminViewer, sp.ID, "", "space_deleted")
+	if err != nil {
+		t.Fatalf("BuildSpaceEventSnapshot(space_deleted permanent): %v", err)
+	}
+	if len(permSpaceSnap.Space) != 0 {
+		t.Fatalf("expected empty snap.Space on permanent space_deleted, got %s", string(permSpaceSnap.Space))
+	}
+}
+
+func TestSpaces_RestoreResumesInterruptedIngestion(t *testing.T) {
+	ctx, orgID, alice, _, _, store, _, svc, _, _, _ := setupSpacesTrashServer(t)
+
+	disp := &recordingIngestDispatcher{}
+	svc.WithDispatcher(disp)
+
+	aliceViewer := spaces.Viewer{OrgID: orgID, UserID: alice.ID, Email: alice.Email, Role: alice.Role}
+	sp, err := svc.CreateSpace(ctx, aliceViewer, "Ingest Space", "", spaces.VisibilityPrivate)
+	if err != nil {
+		t.Fatalf("CreateSpace: %v", err)
+	}
+
+	// Upload a plain text file -> stays in StatusPending because recordingIngestDispatcher does not execute it.
+	pendingDoc, err := svc.UploadDocument(ctx, aliceViewer, sp.ID, spaces.UploadDocumentInput{
+		Filename:    "notes.txt",
+		ContentType: "text/plain",
+		Data:        []byte("Pending ingestion body"),
+	})
+	if err != nil {
+		t.Fatalf("UploadDocument(pendingDoc): %v", err)
+	}
+	// Upload a markdown file (has MarkdownS3Key set at upload) and move its status to embedding.
+	embeddingDoc, err := svc.UploadDocument(ctx, aliceViewer, sp.ID, spaces.UploadDocumentInput{
+		Filename:    "guide.md",
+		ContentType: "text/markdown",
+		Data:        []byte("# Guide\n\nEmbedding interrupted body."),
+	})
+	if err != nil {
+		t.Fatalf("UploadDocument(embeddingDoc): %v", err)
+	}
+	if err := store.SetDocumentStatus(ctx, orgID, sp.ID, embeddingDoc.ID, spaces.StatusEmbedding, "", nil, nil, *embeddingDoc.CurrentVersionID); err != nil {
+		t.Fatalf("SetDocumentStatus(embedding): %v", err)
+	}
+	// Upload a third file and move its status to converting, then trash it individually before space trash.
+	indivTrashedDoc, err := svc.UploadDocument(ctx, aliceViewer, sp.ID, spaces.UploadDocumentInput{
+		Filename:    "trashed.txt",
+		ContentType: "text/plain",
+		Data:        []byte("Individually trashed doc"),
+	})
+	if err != nil {
+		t.Fatalf("UploadDocument(indivTrashedDoc): %v", err)
+	}
+	if err := store.SetDocumentStatus(ctx, orgID, sp.ID, indivTrashedDoc.ID, spaces.StatusConverting, "", nil, nil, *indivTrashedDoc.CurrentVersionID); err != nil {
+		t.Fatalf("SetDocumentStatus(converting): %v", err)
+	}
+	// Create a ready inline Markdown doc (must NOT be re-dispatched on restore).
+	readyDoc, err := svc.CreateMarkdownDocument(ctx, aliceViewer, sp.ID, spaces.CreateMarkdownInput{
+		Title:   "Ready Doc",
+		Content: "# Ready\n\nAlready indexed.",
+	})
+	if err != nil {
+		t.Fatalf("CreateMarkdownDocument(readyDoc): %v", err)
+	}
+
+	// 1. Soft-delete and restore pendingDoc -> re-dispatches IngestJob (SkipConvert=false).
+	if err := svc.DeleteDocument(ctx, aliceViewer, sp.ID, pendingDoc.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(pendingDoc): %v", err)
+	}
+	disp.reset()
+	if _, err := svc.RestoreDocument(ctx, aliceViewer, sp.ID, pendingDoc.ID); err != nil {
+		t.Fatalf("RestoreDocument(pendingDoc): %v", err)
+	}
+	jobs := disp.snapshot()
+	if len(jobs) != 1 || jobs[0].DocumentID != pendingDoc.ID || jobs[0].VersionID != *pendingDoc.CurrentVersionID || jobs[0].SkipConvert {
+		t.Fatalf("expected 1 resumed IngestJob (SkipConvert=false) for pendingDoc, got %+v", jobs)
+	}
+
+	// 2. Soft-delete and restore embeddingDoc -> re-dispatches IngestJob (SkipConvert=true since MarkdownS3Key exists).
+	if err := svc.DeleteDocument(ctx, aliceViewer, sp.ID, embeddingDoc.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(embeddingDoc): %v", err)
+	}
+	disp.reset()
+	if _, err := svc.RestoreDocument(ctx, aliceViewer, sp.ID, embeddingDoc.ID); err != nil {
+		t.Fatalf("RestoreDocument(embeddingDoc): %v", err)
+	}
+	jobs = disp.snapshot()
+	if len(jobs) != 1 || jobs[0].DocumentID != embeddingDoc.ID || !jobs[0].SkipConvert {
+		t.Fatalf("expected 1 resumed IngestJob (SkipConvert=true) for embeddingDoc, got %+v", jobs)
+	}
+
+	// 3. Soft-delete and restore readyDoc -> must NOT re-dispatch ingestion.
+	if err := svc.DeleteDocument(ctx, aliceViewer, sp.ID, readyDoc.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(readyDoc): %v", err)
+	}
+	disp.reset()
+	if _, err := svc.RestoreDocument(ctx, aliceViewer, sp.ID, readyDoc.ID); err != nil {
+		t.Fatalf("RestoreDocument(readyDoc): %v", err)
+	}
+	if jobs := disp.snapshot(); len(jobs) != 0 {
+		t.Fatalf("expected 0 dispatched jobs restoring ready doc, got %+v", jobs)
+	}
+
+	// 4. Trash indivTrashedDoc, then soft-delete and restore the whole Space ->
+	// ONLY active interrupted docs (pendingDoc, embeddingDoc) are re-dispatched; readyDoc and indivTrashedDoc are NOT.
+	if err := svc.DeleteDocument(ctx, aliceViewer, sp.ID, indivTrashedDoc.ID, false); err != nil {
+		t.Fatalf("DeleteDocument(indivTrashedDoc): %v", err)
+	}
+	if err := svc.DeleteSpace(ctx, aliceViewer, sp.ID, false); err != nil {
+		t.Fatalf("DeleteSpace(soft): %v", err)
+	}
+	disp.reset()
+	if _, err := svc.RestoreSpace(ctx, aliceViewer, sp.ID); err != nil {
+		t.Fatalf("RestoreSpace: %v", err)
+	}
+	jobs = disp.snapshot()
+	if len(jobs) != 2 {
+		t.Fatalf("expected 2 resumed jobs on RestoreSpace (pendingDoc + embeddingDoc), got %d: %+v", len(jobs), jobs)
+	}
+	gotIDs := map[string]bool{jobs[0].DocumentID: true, jobs[1].DocumentID: true}
+	if !gotIDs[pendingDoc.ID] || !gotIDs[embeddingDoc.ID] || gotIDs[readyDoc.ID] || gotIDs[indivTrashedDoc.ID] {
+		t.Fatalf("unexpected resumed doc IDs on RestoreSpace: %+v", jobs)
+	}
+}

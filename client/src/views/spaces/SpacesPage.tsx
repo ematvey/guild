@@ -120,10 +120,10 @@ import {
 import { SPACES_HOME, type SpaceDocPanel, type SpacesFilter, type SpacesRoute } from "./spaces-route";
 import {
   applySpaceList,
+  mergeSpaceEventDeletedSpaces,
   mergeSpaceEventWorkspace,
   resolveSpaceEventNavigation,
   subscribeSpaceEvents,
-  useSpaceEventVersion,
   useSpaces,
 } from "./spaces-store";
 
@@ -574,7 +574,7 @@ function FolderReadmeSection({
           Loading README…
         </div>
       ) : content && content.trim() !== "" ? (
-        <ProgressiveMarkdown content={content} />
+        <ProgressiveMarkdown content={content} includeDeleted={includeDeleted} />
       ) : (
         <p className="text-sm text-muted-foreground">This README is empty.</p>
       )}
@@ -616,7 +616,6 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const me = useMemberProfile();
   const isAdmin = me?.role === "admin";
   const showDeleted = Boolean(route.showDeleted);
-  const spaceEventVersion = useSpaceEventVersion();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [cardContext, setCardContext] = useState<{ space: SpaceSummary; point: ContextMenuPoint } | null>(null);
@@ -659,7 +658,8 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     };
   }, [ready]);
 
-  // Fetch trashed spaces whenever "Show deleted" is enabled or space events arrive.
+  // Seed trashed spaces once via HTTP when "Show deleted" is enabled; live
+  // updates arrive directly via WebSocket space_event frames below.
   useEffect(() => {
     if (!showDeleted) {
       setDeletedSpaces([]);
@@ -682,7 +682,15 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     return () => {
       dead = true;
     };
-  }, [showDeleted, spaceEventVersion]);
+  }, [showDeleted]);
+
+  // Apply authoritative space_event frames directly to deletedSpaces without HTTP refetches.
+  useEffect(() => {
+    if (!showDeleted) return;
+    return subscribeSpaceEvents((event) => {
+      setDeletedSpaces((prev) => mergeSpaceEventDeletedSpaces(prev, event));
+    });
+  }, [showDeleted]);
 
   // Keep input aligned with URL changes (e.g. browser back/forward) without
   // clobbering trailing spaces while the user is actively typing.
@@ -1609,8 +1617,8 @@ export function SpaceWorkspace({
       if (event.space_id !== spaceId) return;
 
       if (event.kind === "space_deleted") {
-        if (showDeleted) {
-          void fetchWorkspace();
+        if (showDeleted && event.space?.deleted_at) {
+          setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted: true }) : prev));
           return;
         }
         setDetail(null);
@@ -1622,19 +1630,14 @@ export function SpaceWorkspace({
         return;
       }
 
-      if (event.kind === "document_deleted" && showDeleted) {
-        void fetchWorkspace();
-        return;
-      }
+      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted }) : prev));
 
-      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event) : prev));
-
-      const redirect = resolveSpaceEventNavigation(event, { docId, folderId });
+      const redirect = resolveSpaceEventNavigation(event, { docId, folderId }, { showDeleted });
       if (redirect) {
         onNavigate({ spaceId, folderId: redirect.folderId, docId: redirect.docId }, { replace: true });
       }
     });
-  }, [spaceId, isProject, docId, folderId, showDeleted, fetchWorkspace, onBack, onNavigate]);
+  }, [spaceId, isProject, docId, folderId, showDeleted, onBack, onNavigate]);
 
   // In-space RAG search when sidebar filter has >= 2 characters.
   useEffect(() => {

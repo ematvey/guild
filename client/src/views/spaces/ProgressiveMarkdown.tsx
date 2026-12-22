@@ -4,10 +4,13 @@
 // fenced code blocks and reveal ~24 KB slices on demand.
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Components } from "react-markdown";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
+import { ContentImage } from "../genui/image";
 import { CHAT_MD_PLUGINS, chatUrlTransform, MD_CLASS, MD_TABLE_CLASS, mdComponents } from "../markdown";
+import { AuthedSpaceImage } from "./editor/SpaceAssetImage";
+import { parseGuildAssetUrl } from "./editor/space-asset-url";
 import { applyInlineCitationHighlight } from "./file-helpers";
 
 export const PROGRESSIVE_MARKDOWN_THRESHOLD = 28_000;
@@ -118,9 +121,43 @@ export function splitMarkdownSlices(content: string, sliceChars = DEFAULT_MARKDO
   return slices;
 }
 
-const MarkdownSlice = memo(function MarkdownSlice({ source }: { source: string }) {
+const deletedMdComponents: Components = {
+  ...mdComponents,
+  img: ({ node: _node, src, alt }) => {
+    const rawSrc = typeof src === "string" ? src : undefined;
+    if (rawSrc && parseGuildAssetUrl(rawSrc)) {
+      return (
+        <AuthedSpaceImage
+          src={rawSrc}
+          alt={alt}
+          includeDeleted
+          className="my-3 max-w-full rounded-lg border border-border"
+        />
+      );
+    }
+    return (
+      <ContentImage
+        src={rawSrc}
+        alt={alt}
+        className="my-2 max-h-[28rem] max-w-full rounded-lg border border-border object-contain"
+      />
+    );
+  },
+};
+
+const MarkdownSlice = memo(function MarkdownSlice({
+  source,
+  includeDeleted = false,
+}: {
+  source: string;
+  includeDeleted?: boolean;
+}) {
   return (
-    <Markdown remarkPlugins={CHAT_MD_PLUGINS} urlTransform={chatUrlTransform} components={mdComponents}>
+    <Markdown
+      remarkPlugins={CHAT_MD_PLUGINS}
+      urlTransform={chatUrlTransform}
+      components={includeDeleted ? deletedMdComponents : mdComponents}
+    >
       {source}
     </Markdown>
   );
@@ -130,9 +167,15 @@ export interface ProgressiveMarkdownProps {
   content: string;
   className?: string;
   highlightText?: string | null;
+  includeDeleted?: boolean;
 }
 
-export function ProgressiveMarkdown({ content, className, highlightText }: ProgressiveMarkdownProps) {
+export function ProgressiveMarkdown({
+  content,
+  className,
+  highlightText,
+  includeDeleted = false,
+}: ProgressiveMarkdownProps) {
   const slices = useMemo(() => splitMarkdownSlices(content), [content]);
   const [visibleSlices, setVisibleSlices] = useState(1);
   const articleRef = useRef<HTMLElement | null>(null);
@@ -165,7 +208,7 @@ export function ProgressiveMarkdown({ content, className, highlightText }: Progr
   if (slices.length <= 1) {
     return (
       <article ref={articleRef} className={articleClass}>
-        <MarkdownSlice source={content} />
+        <MarkdownSlice source={content} includeDeleted={includeDeleted} />
       </article>
     );
   }
@@ -185,7 +228,7 @@ export function ProgressiveMarkdown({ content, className, highlightText }: Progr
     <div className="min-w-0 space-y-6">
       <article ref={articleRef} className={articleClass}>
         {slices.slice(0, shownCount).map((slice, idx) => (
-          <MarkdownSlice key={`${idx}-${slice.length}`} source={slice} />
+          <MarkdownSlice key={`${idx}-${slice.length}`} source={slice} includeDeleted={includeDeleted} />
         ))}
       </article>
 

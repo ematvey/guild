@@ -20,10 +20,15 @@ export interface SpacesState {
 }
 
 export type SpaceEventKind =
+  | "document_created"
   | "document_updated"
   | "document_deleted"
+  | "folder_created"
   | "folder_updated"
+  | "folder_deleted"
+  | "tree_reordered"
   | "settings_updated"
+  | "space_created"
   | "space_deleted"
   | "space_updated";
 
@@ -117,6 +122,34 @@ function sortSpaceDocuments(docs: SpaceDocument[]): SpaceDocument[] {
   return [...docs].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title));
 }
 
+function isFolderTreeEvent(kind: SpaceEventPayload["kind"]): boolean {
+  return (
+    kind === "folder_created" || kind === "folder_updated" || kind === "folder_deleted" || kind === "tree_reordered"
+  );
+}
+
+/** Merges an incoming SpaceSummary while explicitly normalizing deletion markers so restores never retain stale trash fields. */
+export function normalizeSpaceSummary(prev: SpaceSummary | undefined, incoming: SpaceSummary): SpaceSummary {
+  return {
+    ...(prev ?? ({} as SpaceSummary)),
+    ...incoming,
+    deleted_at: incoming.deleted_at ?? null,
+    deleted_by: incoming.deleted_by ?? null,
+    deleted_by_name: incoming.deleted_by_name ?? "",
+  };
+}
+
+/** Merges an incoming SpaceDocument while explicitly normalizing deletion markers so restores never retain stale trash fields. */
+export function normalizeSpaceDocument(prev: SpaceDocument | undefined, incoming: SpaceDocument): SpaceDocument {
+  return {
+    ...(prev ?? ({} as SpaceDocument)),
+    ...incoming,
+    deleted_at: incoming.deleted_at ?? null,
+    deleted_by: incoming.deleted_by ?? null,
+    deleted_by_name: incoming.deleted_by_name ?? "",
+  };
+}
+
 /** Upserts a version into a document's version list (replacing same id, sorted newest `version_num` first). */
 export function upsertSpaceDocumentVersion(
   versions: SpaceDocumentVersion[],
@@ -174,21 +207,35 @@ export function shouldAdvanceCleanBaselineOnSpaceEvent(
   return true;
 }
 
-/** Applies a `document_updated` or `space_updated` `space_event` onto an open `DocumentDetail` without an HTTP refetch. */
+/** Applies a live `space_event` onto an open `DocumentDetail` without an HTTP refetch. */
 export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: SpaceEventPayload): DocumentDetail {
   const spacePatch = event.space
     ? {
         space_name: event.space.name ?? prev.space_name,
         can_edit: typeof event.space.can_edit === "boolean" ? event.space.can_edit : prev.can_edit,
         can_delete: typeof event.space.can_delete === "boolean" ? event.space.can_delete : prev.can_delete,
+        ...(typeof event.space.can_permanently_delete === "boolean"
+          ? { can_permanently_delete: event.space.can_permanently_delete }
+          : {}),
       }
     : null;
 
-  if (event.kind === "space_updated") {
+  if (event.kind === "space_updated" || event.kind === "space_deleted" || event.kind === "space_created") {
     return spacePatch ? { ...prev, ...spacePatch } : prev;
   }
-  if (event.kind !== "document_updated") {
-    return spacePatch ? { ...prev, ...spacePatch } : prev;
+
+  if (isFolderTreeEvent(event.kind)) {
+    const found = Array.isArray(event.documents)
+      ? (event.documents.find((d) => d.id === prev.document.id) as SpaceDocument | undefined)
+      : undefined;
+    if (!found) {
+      return spacePatch ? { ...prev, ...spacePatch } : prev;
+    }
+    return {
+      ...prev,
+      ...(spacePatch ?? {}),
+      document: normalizeSpaceDocument(prev.document, found),
+    };
   }
 
   const matchesPrevDoc = event.document_id === prev.document.id || event.document?.id === prev.document.id;
@@ -196,9 +243,25 @@ export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: Space
     return spacePatch ? { ...prev, ...spacePatch } : prev;
   }
 
+  if (event.kind === "document_deleted") {
+    const incomingDoc = event.document as SpaceDocument | undefined;
+    if (!incomingDoc) {
+      return spacePatch ? { ...prev, ...spacePatch } : prev;
+    }
+    return {
+      ...prev,
+      ...(spacePatch ?? {}),
+      document: normalizeSpaceDocument(prev.document, incomingDoc),
+    };
+  }
+
+  if (event.kind !== "document_updated" && event.kind !== "document_created") {
+    return spacePatch ? { ...prev, ...spacePatch } : prev;
+  }
+
   const incomingDoc = event.document as SpaceDocument | undefined;
   const nextDoc: SpaceDocument = incomingDoc
-    ? { ...prev.document, ...incomingDoc }
+    ? normalizeSpaceDocument(prev.document, incomingDoc)
     : event.status
       ? { ...prev.document, status: event.status as DocumentStatus }
       : prev.document;
@@ -215,18 +278,29 @@ export function mergeSpaceEventDocumentDetail(prev: DocumentDetail, event: Space
 }
 
 /** Applies an authoritative `space_event` onto an open `SpaceDetail` workspace without an HTTP refetch. */
-export function mergeSpaceEventWorkspace(prev: SpaceDetail, event: SpaceEventPayload): SpaceDetail {
-  const nextSpace = event.space ? { ...prev.space, ...event.space } : prev.space;
+export function mergeSpaceEventWorkspace(
+  prev: SpaceDetail,
+  event: SpaceEventPayload,
+  opts?: { showDeleted?: boolean },
+): SpaceDetail {
+  const showDeleted = Boolean(opts?.showDeleted);
+  const nextSpace = event.space ? normalizeSpaceSummary(prev.space, event.space) : prev.space;
   switch (event.kind) {
+    case "document_created":
     case "document_updated": {
       let nextDocs = prev.documents;
       if (event.document) {
         const incoming = event.document as SpaceDocument;
-        const exists = prev.documents.some((d) => d.id === incoming.id);
-        const updated = exists
-          ? prev.documents.map((d) => (d.id === incoming.id ? { ...d, ...incoming } : d))
-          : [...prev.documents, incoming];
-        nextDocs = sortSpaceDocuments(updated);
+        const existing = prev.documents.find((d) => d.id === incoming.id);
+        const normalized = normalizeSpaceDocument(existing, incoming);
+        if (!showDeleted && normalized.deleted_at) {
+          nextDocs = prev.documents.filter((d) => d.id !== normalized.id);
+        } else {
+          const updated = existing
+            ? prev.documents.map((d) => (d.id === normalized.id ? normalized : d))
+            : [...prev.documents, normalized];
+          nextDocs = sortSpaceDocuments(updated);
+        }
       } else if (event.document_id && event.status) {
         const nextStatus = event.status as DocumentStatus;
         nextDocs = prev.documents.map((d) => (d.id === event.document_id ? { ...d, status: nextStatus } : d));
@@ -234,22 +308,132 @@ export function mergeSpaceEventWorkspace(prev: SpaceDetail, event: SpaceEventPay
       return { ...prev, space: nextSpace, documents: nextDocs };
     }
     case "document_deleted": {
-      const nextDocs = event.document_id ? prev.documents.filter((d) => d.id !== event.document_id) : prev.documents;
+      const incoming = event.document as SpaceDocument | undefined;
+      if (incoming?.deleted_at && showDeleted) {
+        const existing = prev.documents.find((d) => d.id === incoming.id);
+        const normalized = normalizeSpaceDocument(existing, incoming);
+        const updated = existing
+          ? prev.documents.map((d) => (d.id === normalized.id ? normalized : d))
+          : [...prev.documents, normalized];
+        return { ...prev, space: nextSpace, documents: sortSpaceDocuments(updated) };
+      }
+      const targetId = event.document_id ?? incoming?.id;
+      const nextDocs = targetId ? prev.documents.filter((d) => d.id !== targetId) : prev.documents;
       return { ...prev, space: nextSpace, documents: nextDocs };
     }
-    case "folder_updated": {
+    case "folder_created":
+    case "folder_updated":
+    case "folder_deleted":
+    case "tree_reordered": {
       const nextFolders = Array.isArray(event.folders) ? event.folders : prev.folders;
-      const nextDocs = Array.isArray(event.documents)
-        ? sortSpaceDocuments(event.documents as SpaceDocument[])
-        : prev.documents;
+      let nextDocs = prev.documents;
+      if (Array.isArray(event.documents)) {
+        const existingById = new Map<string, SpaceDocument>();
+        for (const d of prev.documents) existingById.set(d.id, d);
+        const normalized = (event.documents as SpaceDocument[]).map((d) =>
+          normalizeSpaceDocument(existingById.get(d.id), d),
+        );
+        nextDocs = sortSpaceDocuments(showDeleted ? normalized : normalized.filter((d) => !d.deleted_at));
+      }
       return { ...prev, space: nextSpace, folders: nextFolders, documents: nextDocs };
     }
-    case "space_updated": {
+    case "space_deleted":
+    case "space_updated":
+    case "space_created": {
       return { ...prev, space: nextSpace };
     }
     default:
       return event.space ? { ...prev, space: nextSpace } : prev;
   }
+}
+
+/**
+ * Applies a live `space_event` onto the Spaces Home `deletedSpaces` list without
+ * issuing any HTTP refetch.
+ */
+export function mergeSpaceEventDeletedSpaces(prev: SpaceSummary[], event: SpaceEventPayload): SpaceSummary[] {
+  const incomingSpace = event.space;
+  const isProjectSpace = incomingSpace ? (incomingSpace as SpaceSummary & { kind?: string }).kind === "project" : false;
+
+  if (event.kind === "space_deleted") {
+    if (incomingSpace?.deleted_at) {
+      if (isProjectSpace) return prev;
+      const idx = prev.findIndex((s) => s.id === incomingSpace.id);
+      const normalized = normalizeSpaceSummary(idx >= 0 ? prev[idx] : undefined, incomingSpace);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = normalized;
+        return next;
+      }
+      return [normalized, ...prev];
+    }
+    if (!event.space_id || !prev.some((s) => s.id === event.space_id)) return prev;
+    return prev.filter((s) => s.id !== event.space_id);
+  }
+
+  if (!incomingSpace) return prev;
+  const idx = prev.findIndex((s) => s.id === incomingSpace.id);
+  const normalized = normalizeSpaceSummary(idx >= 0 ? prev[idx] : undefined, incomingSpace);
+
+  if (!normalized.deleted_at) {
+    if (idx < 0) return prev;
+    return prev.filter((s) => s.id !== normalized.id);
+  }
+
+  if (idx >= 0) {
+    const next = [...prev];
+    next[idx] = normalized;
+    return next;
+  }
+  if (isProjectSpace) return prev;
+  return [normalized, ...prev];
+}
+
+/**
+ * Applies a live `space_event` onto the Control Center Organization Spaces list
+ * without issuing any HTTP refetch.
+ */
+export function mergeSpaceEventOrgSpaces(
+  prev: SpaceSummary[],
+  event: SpaceEventPayload,
+  opts?: { showDeleted?: boolean },
+): SpaceSummary[] {
+  const showDeleted = Boolean(opts?.showDeleted);
+  const incomingSpace = event.space;
+  const isProjectSpace = incomingSpace ? (incomingSpace as SpaceSummary & { kind?: string }).kind === "project" : false;
+
+  if (event.kind === "space_deleted") {
+    if (incomingSpace?.deleted_at && showDeleted) {
+      if (isProjectSpace) return prev;
+      const idx = prev.findIndex((s) => s.id === incomingSpace.id);
+      const normalized = normalizeSpaceSummary(idx >= 0 ? prev[idx] : undefined, incomingSpace);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = normalized;
+        return next;
+      }
+      return [normalized, ...prev];
+    }
+    if (!event.space_id || !prev.some((s) => s.id === event.space_id)) return prev;
+    return prev.filter((s) => s.id !== event.space_id);
+  }
+
+  if (!incomingSpace) return prev;
+  const idx = prev.findIndex((s) => s.id === incomingSpace.id);
+  const normalized = normalizeSpaceSummary(idx >= 0 ? prev[idx] : undefined, incomingSpace);
+
+  if (!showDeleted && normalized.deleted_at) {
+    if (idx < 0) return prev;
+    return prev.filter((s) => s.id !== normalized.id);
+  }
+
+  if (idx >= 0) {
+    const next = [...prev];
+    next[idx] = normalized;
+    return next;
+  }
+  if (isProjectSpace) return prev;
+  return [normalized, ...prev];
 }
 
 /**
@@ -259,17 +443,29 @@ export function mergeSpaceEventWorkspace(prev: SpaceDetail, event: SpaceEventPay
 export function resolveSpaceEventNavigation(
   event: SpaceEventPayload,
   current: { docId?: string | null; folderId?: string | null },
+  opts?: { showDeleted?: boolean },
 ): SpaceEventNavigationRedirect | null {
-  if (event.kind === "document_deleted" && event.document_id && current.docId === event.document_id) {
-    return { folderId: current.folderId ?? null, docId: null };
+  const showDeleted = Boolean(opts?.showDeleted);
+  if (event.kind === "document_deleted") {
+    const targetId = event.document_id ?? event.document?.id;
+    if (targetId && current.docId === targetId) {
+      if (showDeleted && event.document?.deleted_at) {
+        return null;
+      }
+      return { folderId: current.folderId ?? null, docId: null };
+    }
   }
-  if (event.kind === "folder_updated") {
+  if (isFolderTreeEvent(event.kind)) {
     const remainingFolderId =
       current.folderId && (!Array.isArray(event.folders) || event.folders.some((f) => f.id === current.folderId))
         ? current.folderId
         : null;
-    if (current.docId && Array.isArray(event.documents) && !event.documents.some((d) => d.id === current.docId)) {
-      return { folderId: remainingFolderId, docId: null };
+    if (current.docId && Array.isArray(event.documents)) {
+      const matchingDoc = event.documents.find((d) => d.id === current.docId);
+      const visible = Boolean(matchingDoc && (showDeleted || !matchingDoc.deleted_at));
+      if (!visible) {
+        return { folderId: remainingFolderId, docId: null };
+      }
     }
     if (
       !current.docId &&
@@ -354,20 +550,20 @@ export function applySpaceEvent(event: SpaceEventPayload): void {
   } else if (event.space) {
     const incomingSpace = event.space;
     const isProjectSpace = (incomingSpace as SpaceSummary & { kind?: string }).kind === "project";
-    const isTrashed = Boolean(incomingSpace.deleted_at);
     spacesStore.update((prev) => {
-      if (isTrashed) {
-        if (!prev.spaces.some((space) => space.id === incomingSpace.id)) return prev;
-        return { ...prev, spaces: prev.spaces.filter((space) => space.id !== incomingSpace.id) };
-      }
       const idx = prev.spaces.findIndex((space) => space.id === incomingSpace.id);
+      const normalized = normalizeSpaceSummary(idx >= 0 ? prev.spaces[idx] : undefined, incomingSpace);
+      if (normalized.deleted_at) {
+        if (idx < 0) return prev;
+        return { ...prev, spaces: prev.spaces.filter((space) => space.id !== normalized.id) };
+      }
       if (idx >= 0) {
         const nextSpaces = [...prev.spaces];
-        nextSpaces[idx] = { ...prev.spaces[idx], ...incomingSpace };
+        nextSpaces[idx] = normalized;
         return { ...prev, spaces: nextSpaces };
       }
       if (isProjectSpace) return prev;
-      return { ...prev, spaces: [incomingSpace, ...prev.spaces] };
+      return { ...prev, spaces: [normalized, ...prev.spaces] };
     });
   }
 

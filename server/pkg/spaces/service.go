@@ -276,11 +276,12 @@ func (s *Service) GetSummary(ctx context.Context, viewer Viewer, spaceID string,
 }
 
 // CanViewSpace reports whether the viewer may view spaceID (standalone or Project Space).
-func (s *Service) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string) (bool, error) {
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Service) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string, includeDeleted ...bool) (bool, error) {
 	if s == nil || s.store == nil {
 		return false, nil
 	}
-	return s.store.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
+	return s.store.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID, includeDeleted...)
 }
 
 // maxLiveSnapshotMarkdownBytes caps the converted Markdown size embedded inline in a live space_event frame.
@@ -315,8 +316,20 @@ func (s *Service) BuildSpaceEventSnapshot(
 			}
 		}
 	}
-	if spaceID != "" && kind != "space_deleted" && crypto.IsUUID(spaceID) {
-		sp, gerr := s.store.GetVisible(ctx, v.OrgID, spaceID, v.UserID, v.IsAdmin())
+	if spaceID != "" && crypto.IsUUID(spaceID) {
+		if kind == "space_deleted" {
+			// Soft-deleted Spaces still exist in Trash; include the authorized trashed SpaceSummary
+			// so open clients update Trash live. Permanently deleted (or invisible) Spaces leave snap.Space nil.
+			if sp, gerr := s.store.GetVisible(ctx, v.OrgID, spaceID, v.UserID, v.IsAdmin(), true); gerr == nil && sp != nil {
+				if raw, merr := json.Marshal(sp); merr == nil {
+					snap.Space = json.RawMessage(raw)
+				}
+			}
+			return snap, nil
+		}
+
+		incSpaceDel := kind == "document_deleted"
+		sp, gerr := s.store.GetVisible(ctx, v.OrgID, spaceID, v.UserID, v.IsAdmin(), incSpaceDel)
 		if gerr != nil || sp == nil {
 			return snap, nil
 		}
@@ -324,11 +337,23 @@ func (s *Service) BuildSpaceEventSnapshot(
 			snap.Space = json.RawMessage(raw)
 		}
 
+		if kind == "document_deleted" && documentID != "" && crypto.IsUUID(documentID) {
+			// Soft-deleted documents still exist in Trash; include the trashed SpaceDocument so
+			// open clients update Trash live. Permanently deleted documents leave snap.Document nil.
+			if doc, derr := s.store.GetDocument(ctx, v.OrgID, spaceID, documentID, true); derr == nil && doc != nil {
+				if raw, merr := json.Marshal(doc); merr == nil {
+					snap.Document = json.RawMessage(raw)
+				}
+			}
+			return snap, nil
+		}
+
 		isDocEvent := kind == "document_updated" ||
 			kind == "document_created" ||
 			kind == "document_version_created" ||
 			kind == "document_status" ||
-			kind == "document_ready"
+			kind == "document_ready" ||
+			kind == "document_restored"
 		if isDocEvent && documentID != "" && crypto.IsUUID(documentID) {
 			if doc, derr := s.store.GetDocument(ctx, v.OrgID, spaceID, documentID); derr == nil && doc != nil {
 				if raw, merr := json.Marshal(doc); merr == nil {
@@ -366,7 +391,7 @@ func (s *Service) BuildSpaceEventSnapshot(
 					snap.Folders = json.RawMessage(raw)
 				}
 			}
-			if docs, derr := s.store.ListDocuments(ctx, v.OrgID, spaceID, nil, true); derr == nil {
+			if docs, derr := s.store.ListDocuments(ctx, v.OrgID, spaceID, nil, true, true); derr == nil {
 				if raw, merr := json.Marshal(docs); merr == nil {
 					snap.Documents = json.RawMessage(raw)
 				}
@@ -506,12 +531,24 @@ func (s *Service) DeleteSpace(ctx context.Context, viewer Viewer, spaceID string
 	return s.store.SoftDeleteSpace(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
 }
 
-// RestoreSpace restores a soft-deleted standalone Space from Trash (owner or org admin only).
+// RestoreSpace restores a soft-deleted standalone Space from Trash (owner or org admin only)
+// and resumes ingestion for any active documents left in pending/converting/embedding status.
 func (s *Service) RestoreSpace(ctx context.Context, viewer Viewer, spaceID string) (*SpaceSummary, error) {
 	if !crypto.IsUUID(spaceID) {
 		return nil, errBadRequest("invalid space id")
 	}
-	return s.store.RestoreSpace(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
+	sp, err := s.store.RestoreSpace(ctx, viewer.OrgID, spaceID, viewer.UserID, viewer.IsAdmin())
+	if err != nil {
+		return nil, err
+	}
+	if jobs, jerr := s.store.ListInterruptedSpaceDocuments(ctx, viewer.OrgID, spaceID, viewer.UserID); jerr == nil {
+		for _, job := range jobs {
+			s.dispatchIngest(ctx, job)
+		}
+	} else {
+		s.logger.Warn("failed to list interrupted documents after space restore", "space_id", sanitizeLogValue(spaceID), "err", sanitizeLogErr(jerr))
+	}
+	return sp, nil
 }
 
 // --- Folder CRUD ---
@@ -1301,7 +1338,8 @@ func (s *Service) DeleteDocument(ctx context.Context, viewer Viewer, spaceID, do
 	return s.store.SoftDeleteDocument(ctx, viewer.OrgID, spaceID, docID, viewer.UserID)
 }
 
-// RestoreDocument restores a soft-deleted document from Trash inside an editable active Space.
+// RestoreDocument restores a soft-deleted document from Trash inside an editable active Space
+// and resumes ingestion if the document was trashed while still pending, converting, or embedding.
 func (s *Service) RestoreDocument(ctx context.Context, viewer Viewer, spaceID, docID string) (*SpaceDocument, error) {
 	if _, err := s.requireEditableSpace(ctx, viewer, spaceID); err != nil {
 		return nil, err
@@ -1309,7 +1347,37 @@ func (s *Service) RestoreDocument(ctx context.Context, viewer Viewer, spaceID, d
 	if !crypto.IsUUID(docID) {
 		return nil, errBadRequest("invalid document id")
 	}
-	return s.store.RestoreDocument(ctx, viewer.OrgID, spaceID, docID)
+	doc, err := s.store.RestoreDocument(ctx, viewer.OrgID, spaceID, docID)
+	if err != nil {
+		return nil, err
+	}
+	s.resumeInterruptedDocumentIngest(ctx, doc, viewer.UserID)
+	return doc, nil
+}
+
+func (s *Service) resumeInterruptedDocumentIngest(ctx context.Context, doc *SpaceDocument, userID string) {
+	if doc == nil || doc.CurrentVersionID == nil || *doc.CurrentVersionID == "" {
+		return
+	}
+	if doc.Status != StatusPending && doc.Status != StatusConverting && doc.Status != StatusEmbedding {
+		return
+	}
+	ver, err := s.store.GetVersion(ctx, doc.OrgID, doc.SpaceID, doc.ID, *doc.CurrentVersionID)
+	if err != nil || ver == nil {
+		if err != nil {
+			s.logger.Warn("failed to load version to resume interrupted document ingestion", "doc_id", sanitizeLogValue(doc.ID), "err", sanitizeLogErr(err))
+		}
+		return
+	}
+	s.dispatchIngest(ctx, IngestJob{
+		OrgID:       doc.OrgID,
+		SpaceID:     doc.SpaceID,
+		DocumentID:  doc.ID,
+		VersionID:   ver.ID,
+		VersionNum:  ver.VersionNum,
+		UserID:      userID,
+		SkipConvert: ver.MarkdownS3Key != "",
+	})
 }
 
 // --- Document Inspection, Download, Preview Token & Agent Read ---

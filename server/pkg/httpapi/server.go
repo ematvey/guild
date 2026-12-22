@@ -818,7 +818,7 @@ func NewApp(
 				isAdmin = u.Role == "admin"
 			}
 		}
-		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID)
+		return spacesSvc.CanViewSpace(ctx, orgID, userID, isAdmin, spaceID, true)
 	}
 	providers.SpaceEventSnapshot = func(ctx context.Context, orgID, userID, spaceID, documentID, kind string) (hub.SpaceEventSnapshotPayload, error) {
 		if spacesSvc == nil {

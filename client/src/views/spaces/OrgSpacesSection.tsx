@@ -56,7 +56,7 @@ import { useAdminLLMConfig } from "../org/integrations/llm-config-store";
 import { Field } from "../settings/components/field";
 import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
 import { SpaceShareDialog } from "./SpaceShareDialog";
-import { subscribeSpaceEvents, useSpaceEventVersion, useSpaces } from "./spaces-store";
+import { mergeSpaceEventOrgSpaces, subscribeSpaceEvents, useSpaces } from "./spaces-store";
 
 const NONE_ROUTE = "__none__";
 const BYTES_PER_MB = 1024 * 1024;
@@ -101,7 +101,6 @@ export function OrgSpacesSection({
 }) {
   const { providers: llmProviders, routes: llmRoutes } = useAdminLLMConfig();
   const { spaces: liveSpaces, ready: liveSpacesReady } = useSpaces();
-  const spaceEventVersion = useSpaceEventVersion();
 
   const [uncontrolledShowDeleted, setUncontrolledShowDeleted] = useState(false);
   const showDeleted = controlledShowDeleted !== undefined ? controlledShowDeleted : uncontrolledShowDeleted;
@@ -185,23 +184,7 @@ export function OrgSpacesSection({
     void loadAll(true);
   }, [loadAll]);
 
-  // Keep deleted spaces in sync when live space events arrive while Show deleted is active.
-  useEffect(() => {
-    if (!showDeleted || spaceEventVersion === 0) return;
-    let dead = false;
-    listOrgSpaces({ includeDeleted: true })
-      .then((rows) => {
-        if (!dead) setSeededSpaces(rows);
-      })
-      .catch(() => {
-        // Ignore transient refresh failure.
-      });
-    return () => {
-      dead = true;
-    };
-  }, [showDeleted, spaceEventVersion]);
-
-  // Apply authoritative settings_updated frames directly without HTTP refetches.
+  // Apply authoritative space_event frames directly to settings and spaces without HTTP refetches.
   useEffect(() => {
     return subscribeSpaceEvents((event) => {
       if (event.kind === "settings_updated" && event.settings && typeof event.settings === "object") {
@@ -210,9 +193,11 @@ export function OrgSpacesSection({
         if (!formDirtyRef.current) {
           hydrateForm(nextSettings);
         }
+        return;
       }
+      setSeededSpaces((prev) => (prev ? mergeSpaceEventOrgSpaces(prev, event, { showDeleted }) : prev));
     });
-  }, [hydrateForm]);
+  }, [hydrateForm, showDeleted]);
 
   const providerProtocolByName = useMemo(() => {
     const map = new Map<string, string>();

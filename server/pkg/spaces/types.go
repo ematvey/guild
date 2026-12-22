@@ -175,11 +175,11 @@ type Space struct {
 	AccessLevel          string     `json:"access_level,omitempty"` // "owner" | "admin" | "edit" | "read"
 	CanEdit              bool       `json:"can_edit"`
 	CanDelete            bool       `json:"can_delete"`
-	CanPermanentlyDelete bool       `json:"can_permanently_delete,omitempty"`
-	DeletedDocumentCount int        `json:"deleted_document_count,omitempty"`
-	DeletedAt            *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy            *string    `json:"deleted_by,omitempty"`
-	DeletedByName        string     `json:"deleted_by_name,omitempty"`
+	CanPermanentlyDelete bool       `json:"can_permanently_delete"`
+	DeletedDocumentCount int        `json:"deleted_document_count"`
+	DeletedAt            *time.Time `json:"deleted_at"`
+	DeletedBy            *string    `json:"deleted_by"`
+	DeletedByName        string     `json:"deleted_by_name"`
 	CreatedAt            string     `json:"created_at"`
 	UpdatedAt            string     `json:"updated_at"`
 }
@@ -197,7 +197,7 @@ type SpaceSummary struct {
 	AccessLevel          string     `json:"access_level"` // "owner" | "admin" | "edit" | "read"
 	CanEdit              bool       `json:"can_edit"`
 	CanDelete            bool       `json:"can_delete"`
-	CanPermanentlyDelete bool       `json:"can_permanently_delete,omitempty"`
+	CanPermanentlyDelete bool       `json:"can_permanently_delete"`
 	CanManage            bool       `json:"can_manage"`
 	AutoSearch           bool       `json:"auto_search"`
 	AgentWritable        bool       `json:"agent_writable"`
@@ -205,11 +205,11 @@ type SpaceSummary struct {
 	DocumentCount        int        `json:"document_count"`
 	IndexingCount        int        `json:"indexing_count"`
 	FailedCount          int        `json:"failed_count"`
-	DeletedDocumentCount int        `json:"deleted_document_count,omitempty"`
+	DeletedDocumentCount int        `json:"deleted_document_count"`
 	TotalSizeBytes       int64      `json:"total_size_bytes"`
-	DeletedAt            *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy            *string    `json:"deleted_by,omitempty"`
-	DeletedByName        string     `json:"deleted_by_name,omitempty"`
+	DeletedAt            *time.Time `json:"deleted_at"`
+	DeletedBy            *string    `json:"deleted_by"`
+	DeletedByName        string     `json:"deleted_by_name"`
 	CreatedAt            string     `json:"created_at"`
 	UpdatedAt            string     `json:"updated_at"`
 }
@@ -277,9 +277,9 @@ type SpaceDocument struct {
 	CreatedByName     string         `json:"created_by_name,omitempty"`
 	UpdatedBy         string         `json:"updated_by"`
 	UpdatedByName     string         `json:"updated_by_name,omitempty"`
-	DeletedAt         *time.Time     `json:"deleted_at,omitempty"`
-	DeletedBy         *string        `json:"deleted_by,omitempty"`
-	DeletedByName     string         `json:"deleted_by_name,omitempty"`
+	DeletedAt         *time.Time     `json:"deleted_at"`
+	DeletedBy         *string        `json:"deleted_by"`
+	DeletedByName     string         `json:"deleted_by_name"`
 	CreatedAt         string         `json:"created_at"`
 	UpdatedAt         string         `json:"updated_at"`
 }

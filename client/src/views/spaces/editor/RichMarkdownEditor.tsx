@@ -48,6 +48,7 @@ export interface RichMarkdownEditorProps {
   initialMarkdown: string;
   editable: boolean;
   rawSourceMode?: boolean;
+  includeDeleted?: boolean;
   spaceDocs?: WikiDocItem[];
   onChangeMarkdown?: (markdown: string) => void;
   onSaveImmediate?: (markdown: string) => void;
@@ -259,6 +260,7 @@ export function RichMarkdownEditor({
   initialMarkdown,
   editable,
   rawSourceMode = false,
+  includeDeleted = false,
   spaceDocs = [],
   onChangeMarkdown,
   onSaveImmediate,
@@ -395,6 +397,7 @@ export function RichMarkdownEditor({
 
   const editor = useEditor({
     extensions: createSpaceMarkdownExtensions(placeholder, {
+      includeDeleted,
       onReplaceImage: async (file) => {
         const uploaded = await uploadSpaceImageAsset(spaceIdRef.current, file, docIdRef.current);
         return { assetUrl: uploaded.assetUrl, filename: uploaded.filename };

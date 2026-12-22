@@ -321,7 +321,7 @@ export function RagDetailsDrawer({
         ) : tab === "extracted" && !isMarkdown ? (
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             {displayMarkdown.trim() ? (
-              <ProgressiveMarkdown content={displayMarkdown} />
+              <ProgressiveMarkdown content={displayMarkdown} includeDeleted={Boolean(doc.deleted_at)} />
             ) : (
               <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
                 {isIndexingStatus(doc.status)

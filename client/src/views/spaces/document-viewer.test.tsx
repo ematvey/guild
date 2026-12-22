@@ -427,4 +427,51 @@ describe("DocumentViewer", () => {
     });
     expect(onRestored).toHaveBeenCalled();
   });
+
+  it("applies live soft-delete and restore space_event frames directly without HTTP refetches", async () => {
+    const initial = makeDetail({ can_edit: true, can_delete: true });
+    apiMocks.getSpaceDocument.mockResolvedValue(initial);
+    const onNavigate = vi.fn();
+
+    render(<DocumentViewer spaceId="space-1" docId="doc-1" mode="view" showDeleted onNavigate={onNavigate} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Architecture" })).toBeTruthy();
+    });
+    expect(apiMocks.getSpaceDocument).toHaveBeenCalledTimes(1);
+
+    // Live soft-delete frame immediately displays Trash banner without refetching HTTP.
+    act(() => {
+      applySpaceEvent({
+        space_id: "space-1",
+        kind: "document_deleted",
+        document_id: "doc-1",
+        document: makeDoc({
+          deleted_at: "2026-01-06T12:00:00Z",
+          deleted_by: "user-bob",
+          deleted_by_name: "Bob",
+        }),
+      });
+    });
+
+    expect(screen.getByRole("status").textContent).toContain("This page is in trash");
+    expect(apiMocks.getSpaceDocument).toHaveBeenCalledTimes(1);
+
+    // Live restore frame immediately clears Trash banner without refetching HTTP.
+    const restoredDoc = makeDoc({ updated_at: "2026-01-06T12:05:00Z" });
+    delete restoredDoc.deleted_at;
+    delete restoredDoc.deleted_by;
+    delete restoredDoc.deleted_by_name;
+    act(() => {
+      applySpaceEvent({
+        space_id: "space-1",
+        kind: "document_updated",
+        document_id: "doc-1",
+        document: restoredDoc,
+      });
+    });
+
+    expect(screen.queryByText(/This page is in trash/)).toBeNull();
+    expect(apiMocks.getSpaceDocument).toHaveBeenCalledTimes(1);
+  });
 });

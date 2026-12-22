@@ -663,8 +663,24 @@ export function DocumentViewer({
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
         hasUnpublishedDraftRef.current = false;
-        if (showDeleted) {
-          void fetchDetail();
+        if (showDeleted && event.space?.deleted_at) {
+          setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+          if (isEditModeRef.current) {
+            isEditModeRef.current = false;
+            onNavigate(
+              {
+                spaceId,
+                docId,
+                folderId: null,
+                versionId: versionId ?? null,
+                mode: "view",
+                chunk: chunk ?? null,
+                page: page ?? null,
+                panel: panel ?? null,
+              },
+              { replace: true },
+            );
+          }
           return;
         }
         setDetail(null);
@@ -673,19 +689,40 @@ export function DocumentViewer({
       }
 
       if (
-        event.kind === "folder_updated" &&
-        Array.isArray(event.documents) &&
-        !event.documents.some((d) => d.id === docId)
+        (event.kind === "folder_created" ||
+          event.kind === "folder_updated" ||
+          event.kind === "folder_deleted" ||
+          event.kind === "tree_reordered") &&
+        Array.isArray(event.documents)
       ) {
-        clearAutosaveTimer();
-        pendingDraftRef.current.dirty = false;
-        hasUnpublishedDraftRef.current = false;
-        if (showDeleted) {
-          void fetchDetail();
+        const found = event.documents.find((d) => d.id === docId) as SpaceDocument | undefined;
+        if (!found || (!showDeleted && found.deleted_at)) {
+          clearAutosaveTimer();
+          pendingDraftRef.current.dirty = false;
+          hasUnpublishedDraftRef.current = false;
+          setDetail(null);
+          setError("This document was deleted.");
           return;
         }
-        setDetail(null);
-        setError("This document was deleted.");
+        setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+        if (found.deleted_at && isEditModeRef.current) {
+          clearAutosaveTimer();
+          pendingDraftRef.current.dirty = false;
+          isEditModeRef.current = false;
+          onNavigate(
+            {
+              spaceId,
+              docId,
+              folderId: null,
+              versionId: versionId ?? null,
+              mode: "view",
+              chunk: chunk ?? null,
+              page: page ?? null,
+              panel: panel ?? null,
+            },
+            { replace: true },
+          );
+        }
         return;
       }
 
@@ -728,8 +765,24 @@ export function DocumentViewer({
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
         hasUnpublishedDraftRef.current = false;
-        if (showDeleted) {
-          void fetchDetail({ forceHydrate: true });
+        if (showDeleted && event.document?.deleted_at) {
+          setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+          if (isEditModeRef.current) {
+            isEditModeRef.current = false;
+            onNavigate(
+              {
+                spaceId,
+                docId,
+                folderId: null,
+                versionId: versionId ?? null,
+                mode: "view",
+                chunk: chunk ?? null,
+                page: page ?? null,
+                panel: panel ?? null,
+              },
+              { replace: true },
+            );
+          }
           return;
         }
         setDetail(null);
@@ -821,7 +874,7 @@ export function DocumentViewer({
         }
       }
     });
-  }, [spaceId, docId, showDeleted, fetchDetail, clearAutosaveTimer]);
+  }, [spaceId, docId, showDeleted, clearAutosaveTimer, onNavigate, versionId, chunk, page, panel]);
 
   const doc = detail?.document ?? null;
   const isDocTrashed = Boolean(doc?.deleted_at);
@@ -2390,12 +2443,13 @@ export function DocumentViewer({
                   }
                 >
                   <RichMarkdownEditor
-                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${editorResetKey}`}
+                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${includeDeletedForRead ? "deleted" : "active"}-${editorResetKey}`}
                     spaceId={spaceId}
                     docId={doc.id}
                     initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
                     editable={isEditableMarkdown}
                     rawSourceMode={rawSourceMode}
+                    includeDeleted={includeDeletedForRead}
                     spaceDocs={spaceDocs}
                     onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
                     onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
@@ -2696,7 +2750,11 @@ export function DocumentViewer({
               </div>
 
               {displayMarkdown.trim() ? (
-                <ProgressiveMarkdown content={displayMarkdown} highlightText={activeHighlightChunk?.content ?? null} />
+                <ProgressiveMarkdown
+                  content={displayMarkdown}
+                  highlightText={activeHighlightChunk?.content ?? null}
+                  includeDeleted={includeDeletedForRead}
+                />
               ) : (
                 <div className="rounded-xl border border-dashed border-border p-10 text-center">
                   <p className="text-sm text-muted-foreground">

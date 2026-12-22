@@ -402,16 +402,22 @@ func (s *Store) ListAllOrg(ctx context.Context, orgID, adminUserID string, inclu
 	return out, rows.Err()
 }
 
-// CanViewSpace reports whether (userID, isAdmin) within orgID may view an active spaceID (standalone or project Space).
-func (s *Store) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string) (bool, error) {
+// CanViewSpace reports whether (userID, isAdmin) within orgID may view spaceID (standalone or project Space).
+// Soft-deleted Spaces are excluded unless includeDeleted is true.
+func (s *Store) CanViewSpace(ctx context.Context, orgID, userID string, isAdmin bool, spaceID string, includeDeleted ...bool) (bool, error) {
 	if !crypto.IsUUID(orgID) || !crypto.IsUUID(userID) || !crypto.IsUUID(spaceID) {
 		return false, nil
+	}
+	incDel := len(includeDeleted) > 0 && includeDeleted[0]
+	deletedFilter := " AND s.deleted_at IS NULL"
+	if incDel {
+		deletedFilter = ""
 	}
 	var ok bool
 	err := s.pool.QueryRow(ctx,
 		`SELECT EXISTS (
 			SELECT 1 FROM spaces s
-			WHERE s.org_id = $1::uuid AND s.id = $4::uuid AND s.deleted_at IS NULL AND `+canViewSQL+`
+			WHERE s.org_id = $1::uuid AND s.id = $4::uuid`+deletedFilter+` AND `+canViewSQL+`
 		)`,
 		orgID, isAdmin, userID, spaceID,
 	).Scan(&ok)
@@ -2845,6 +2851,41 @@ func (s *Store) UpdateReindexProgress(ctx context.Context, orgID string, status 
 			Status: string(status),
 		})
 	})
+}
+
+// ListInterruptedSpaceDocuments returns IngestJobs for active documents inside spaceID whose
+// ingestion was interrupted in pending, converting, or embedding status (e.g. when the Space was trashed).
+func (s *Store) ListInterruptedSpaceDocuments(ctx context.Context, orgID, spaceID, userID string) ([]IngestJob, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT d.org_id::text, d.space_id::text, d.id::text, d.current_version_id::text, d.current_version_num,
+		        (v.markdown_s3_key <> '') AS has_md
+		 FROM space_documents d
+		 JOIN spaces s ON s.id = d.space_id
+		 JOIN space_document_versions v ON v.id = d.current_version_id
+		 WHERE d.org_id = $1::uuid
+		   AND d.space_id = $2::uuid
+		   AND d.deleted_at IS NULL
+		   AND s.deleted_at IS NULL
+		   AND d.status IN ('pending', 'converting', 'embedding')
+		 ORDER BY d.created_at ASC, d.id ASC`,
+		orgID, spaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IngestJob, 0)
+	for rows.Next() {
+		var job IngestJob
+		var hasMD bool
+		if err := rows.Scan(&job.OrgID, &job.SpaceID, &job.DocumentID, &job.VersionID, &job.VersionNum, &hasMD); err != nil {
+			return nil, err
+		}
+		job.UserID = userID
+		job.SkipConvert = hasMD
+		out = append(out, job)
+	}
+	return out, rows.Err()
 }
 
 // ListOrgDocumentsForReindex returns IngestJobs for every active current document version matching the scope.
