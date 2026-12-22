@@ -16,6 +16,7 @@ const PAGE_LIMIT = 30;
 export interface ChunksInspectorProps {
   spaceId: string;
   docId: string;
+  includeDeleted?: boolean;
   versionKey?: string | number;
   totalHint?: number;
   isIndexing?: boolean;
@@ -152,6 +153,7 @@ function ChunkCard({
 export function ChunksInspector({
   spaceId,
   docId,
+  includeDeleted = false,
   versionKey,
   totalHint = 0,
   isIndexing = false,
@@ -178,7 +180,11 @@ export function ChunksInspector({
       }
       setError(null);
       try {
-        const res = await listSpaceDocumentChunks(spaceId, docId, { offset, limit: PAGE_LIMIT });
+        const res = await listSpaceDocumentChunks(spaceId, docId, {
+          offset,
+          limit: PAGE_LIMIT,
+          ...(includeDeleted ? { includeDeleted: true } : {}),
+        });
         setTotal(res.total);
         onTotalChangeRef.current?.(res.total);
         setChunks((prev) => {
@@ -197,7 +203,7 @@ export function ChunksInspector({
         setLoadingMore(false);
       }
     },
-    [spaceId, docId],
+    [spaceId, docId, includeDeleted],
   );
 
   useEffect(() => {

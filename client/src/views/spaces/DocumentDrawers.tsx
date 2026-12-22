@@ -171,6 +171,7 @@ export interface RagDetailsDrawerProps {
   onTabChange?: (tab: RagDrawerTab) => void;
   spaceId: string;
   detail: DocumentDetail;
+  includeDeleted?: boolean;
   isMarkdown: boolean;
   isPdf: boolean;
   displayMarkdown: string;
@@ -189,6 +190,7 @@ export function RagDetailsDrawer({
   onTabChange,
   spaceId,
   detail,
+  includeDeleted = false,
   isMarkdown,
   isPdf,
   displayMarkdown,
@@ -216,6 +218,7 @@ export function RagDetailsDrawer({
   }, [open, initialTab, isMarkdown, controlledTab]);
 
   const doc = detail.document;
+  const includeDeletedRead = Boolean(includeDeleted || doc.deleted_at);
   const backlinks = detail.backlinks ?? [];
   const chunksVersionKey = `${doc.current_version_num}-${doc.chunk_count}-${doc.status}-${doc.updated_at}`;
   const displayedChunkCount = liveChunkTotal ?? (isIndexingStatus(doc.status) ? 0 : doc.chunk_count);
@@ -302,6 +305,7 @@ export function RagDetailsDrawer({
           <ChunksInspector
             spaceId={spaceId}
             docId={doc.id}
+            includeDeleted={includeDeletedRead}
             versionKey={chunksVersionKey}
             totalHint={isIndexingStatus(doc.status) ? 0 : doc.chunk_count}
             isIndexing={isIndexingStatus(doc.status)}
@@ -320,7 +324,7 @@ export function RagDetailsDrawer({
         ) : tab === "extracted" && !isMarkdown ? (
           <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             {displayMarkdown.trim() ? (
-              <ProgressiveMarkdown content={displayMarkdown} />
+              <ProgressiveMarkdown content={displayMarkdown} includeDeleted={includeDeletedRead} />
             ) : (
               <div className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
                 {isIndexingStatus(doc.status)
@@ -373,7 +377,7 @@ export function RagDetailsDrawer({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Document info</h3>
-                {detail.can_edit && (
+                {detail.can_edit && !doc.deleted_at && (
                   <Button
                     type="button"
                     variant="outline"

@@ -1,9 +1,9 @@
 // The Spaces page URL contract:
-//   /spaces                                   — index (?q=...&filter=...)
-//   /spaces/<spaceId>                         — space root (?q=...)
-//   /spaces/<spaceId>/folder/<folderId>       — folder view (?q=...)
-//   /spaces/<spaceId>/doc/<docId>             — document view (?v=&mode=edit&chunk=&page=&panel=)
-//   /org/spaces                               — Control Center admin view (management: true)
+//   /spaces                                   — index (?q=...&filter=...&deleted=1)
+//   /spaces/<spaceId>                         — space root (?q=...&deleted=1)
+//   /spaces/<spaceId>/folder/<folderId>       — folder view (?q=...&deleted=1)
+//   /spaces/<spaceId>/doc/<docId>             — document view (?v=&mode=edit&chunk=&page=&panel=&deleted=1)
+//   /org/spaces                               — Control Center admin view (?deleted=1, management: true)
 
 export type SpacesFilter = "all" | "editable";
 export type SpaceDocPanel = "history" | "chunks" | "parsed";
@@ -19,6 +19,7 @@ export interface SpacesRoute {
   panel?: SpaceDocPanel | null;
   q?: string;
   filter?: SpacesFilter;
+  showDeleted?: boolean;
   management?: true;
 }
 
@@ -47,9 +48,11 @@ function parsePosInt(raw: string | null): number | null {
 export function parseSpacesRoute(segments: string[], search = "", management = false): SpacesRoute | null {
   const params = new URLSearchParams(search);
   const mgmt: Pick<SpacesRoute, "management"> = management ? { management: true } : {};
+  const showDeleted = params.get("deleted") === "1" ? true : undefined;
+  const deletedField: Pick<SpacesRoute, "showDeleted"> = showDeleted ? { showDeleted: true } : {};
 
   if (management && segments.length === 0) {
-    return { spaceId: null, ...mgmt };
+    return { spaceId: null, ...deletedField, ...mgmt };
   }
 
   const spaceId = segments[0];
@@ -64,6 +67,7 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
       spaceId: null,
       ...(q !== "" ? { q } : {}),
       ...(filter !== undefined ? { filter } : {}),
+      ...deletedField,
       ...mgmt,
     };
   }
@@ -73,6 +77,7 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
     return {
       spaceId,
       ...(q !== "" ? { q } : {}),
+      ...deletedField,
       ...mgmt,
     };
   }
@@ -85,6 +90,7 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
       spaceId,
       folderId,
       ...(q !== "" ? { q } : {}),
+      ...deletedField,
       ...mgmt,
     };
   }
@@ -105,6 +111,7 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
       ...(chunk !== null ? { chunk } : {}),
       ...(page !== null ? { page } : {}),
       ...(panel ? { panel } : {}),
+      ...deletedField,
       ...mgmt,
     };
   }
@@ -114,12 +121,15 @@ export function parseSpacesRoute(segments: string[], search = "", management = f
 
 /** Formats a SpacesRoute into its canonical path (excluding the `/org` prefix added by route.ts). */
 export function spacesRoutePath(route: SpacesRoute): string {
-  if (route.management) return "/spaces";
+  if (route.management) {
+    return route.showDeleted ? "/spaces?deleted=1" : "/spaces";
+  }
 
   if (route.spaceId === null) {
     const params = new URLSearchParams();
     if (route.q) params.set("q", route.q);
     if (route.filter && route.filter !== "all") params.set("filter", route.filter);
+    if (route.showDeleted) params.set("deleted", "1");
     const qs = params.toString();
     return qs ? `/spaces?${qs}` : "/spaces";
   }
@@ -139,6 +149,7 @@ export function spacesRoutePath(route: SpacesRoute): string {
     if (route.panel && VALID_PANELS.includes(route.panel)) {
       params.set("panel", route.panel);
     }
+    if (route.showDeleted) params.set("deleted", "1");
     const qs = params.toString();
     return `${base}/doc/${encodeURIComponent(route.docId)}${qs ? `?${qs}` : ""}`;
   }
@@ -146,12 +157,14 @@ export function spacesRoutePath(route: SpacesRoute): string {
   if (route.folderId) {
     const params = new URLSearchParams();
     if (route.q) params.set("q", route.q);
+    if (route.showDeleted) params.set("deleted", "1");
     const qs = params.toString();
     return `${base}/folder/${encodeURIComponent(route.folderId)}${qs ? `?${qs}` : ""}`;
   }
 
   const params = new URLSearchParams();
   if (route.q) params.set("q", route.q);
+  if (route.showDeleted) params.set("deleted", "1");
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
 }

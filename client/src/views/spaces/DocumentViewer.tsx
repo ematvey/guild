@@ -76,6 +76,7 @@ import {
   listSpaceDocumentChunks,
   reindexSpaceDocument,
   replaceSpaceDocument,
+  restoreSpaceDocument,
   restoreSpaceDocumentVersion,
   saveSpaceDocumentDraft,
   saveSpaceMarkdown,
@@ -87,6 +88,7 @@ import {
 } from "../../lib/api/spaces";
 import { ApiError } from "../../lib/api/request";
 import { formatBytes } from "../../lib/format";
+import { useMemberProfile } from "../../lib/profile-store";
 import { relativeTime } from "../../lib/relative-time";
 import { AccessIcon } from "./access-pill";
 import { extractImageOnlyDropFiles, isImageOnlyDrag } from "./editor/space-asset-url";
@@ -157,12 +159,16 @@ export interface DocumentViewerProps {
   chunk?: number | null;
   page?: number | null;
   panel?: SpaceDocPanel | null;
+  showDeleted?: boolean;
+  isAdmin?: boolean;
+  spaceDeleted?: boolean;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onOpenShare?: () => void;
   onBack?: () => void;
   onNavigate: (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => void;
   onDeleted?: () => void;
+  onRestored?: (doc: SpaceDocument) => void;
   onUpdated?: () => void;
 }
 
@@ -346,16 +352,22 @@ export function DocumentViewer({
   chunk,
   page,
   panel,
+  showDeleted = false,
+  isAdmin,
+  spaceDeleted = false,
   sidebarCollapsed = false,
   onToggleSidebar,
   onOpenShare,
   onBack,
   onNavigate,
   onDeleted,
+  onRestored,
   onUpdated,
 }: DocumentViewerProps) {
+  const me = useMemberProfile();
+  const effectiveIsAdmin = isAdmin !== undefined ? isAdmin : me?.role === "admin";
   const isProject = surface === "project";
-  const showShare = !isProject && Boolean(onOpenShare);
+  const showShare = !isProject && !spaceDeleted && Boolean(onOpenShare);
 
   const [detail, setDetail] = useState<DocumentDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -394,8 +406,9 @@ export function DocumentViewer({
 
   const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [savingCheckpoint, setSavingCheckpoint] = useState(false);
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [permanentDeleteConfirmOpen, setPermanentDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [restoringDoc, setRestoringDoc] = useState(false);
   const [headerContextPoint, setHeaderContextPoint] = useState<ContextMenuPoint | null>(null);
 
   // Markdown editor & autosave state
@@ -567,11 +580,16 @@ export function DocumentViewer({
     [clearAutosaveTimer, spaceId, docId],
   );
 
+  const showDeletedRef = useRef(showDeleted);
+  showDeletedRef.current = showDeleted;
+
   const fetchDetail = useCallback(
     async (opts?: { forceHydrate?: boolean }) => {
       const seq = ++detailFetchSeqRef.current;
       try {
-        const res = await getSpaceDocument(spaceId, docId);
+        const res = showDeletedRef.current
+          ? await getSpaceDocument(spaceId, docId, { includeDeleted: true })
+          : await getSpaceDocument(spaceId, docId);
         if (seq !== detailFetchSeqRef.current) return;
         staleOmittedMarkdownRef.current = null;
         setDetail(res);
@@ -615,6 +633,15 @@ export function DocumentViewer({
     },
     [spaceId, docId, hydrateEditorBuffer],
   );
+
+  // If the user enables Show deleted while on an unloaded/404 document error state, retry loading it
+  // without disturbing an already-loaded active document or in-progress editor buffer.
+  useEffect(() => {
+    if (showDeleted && error && !detail) {
+      setLoading(true);
+      void fetchDetail({ forceHydrate: true });
+    }
+  }, [showDeleted, error, detail, fetchDetail]);
 
   // Reset per-document state on docId/spaceId change, flushing any pending dirty draft first.
   useEffect(() => {
@@ -665,21 +692,66 @@ export function DocumentViewer({
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
         hasUnpublishedDraftRef.current = false;
+        if (showDeleted && event.space?.deleted_at) {
+          setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+          if (isEditModeRef.current) {
+            isEditModeRef.current = false;
+            onNavigate(
+              {
+                spaceId,
+                docId,
+                folderId: null,
+                versionId: versionId ?? null,
+                mode: "view",
+                chunk: chunk ?? null,
+                page: page ?? null,
+                panel: panel ?? null,
+              },
+              { replace: true },
+            );
+          }
+          return;
+        }
         setDetail(null);
         setError("This space was deleted.");
         return;
       }
 
       if (
-        event.kind === "folder_updated" &&
-        Array.isArray(event.documents) &&
-        !event.documents.some((d) => d.id === docId)
+        (event.kind === "folder_created" ||
+          event.kind === "folder_updated" ||
+          event.kind === "folder_deleted" ||
+          event.kind === "tree_reordered") &&
+        Array.isArray(event.documents)
       ) {
-        clearAutosaveTimer();
-        pendingDraftRef.current.dirty = false;
-        hasUnpublishedDraftRef.current = false;
-        setDetail(null);
-        setError("This document was deleted.");
+        const found = event.documents.find((d) => d.id === docId) as SpaceDocument | undefined;
+        if (!found || (!showDeleted && found.deleted_at)) {
+          clearAutosaveTimer();
+          pendingDraftRef.current.dirty = false;
+          hasUnpublishedDraftRef.current = false;
+          setDetail(null);
+          setError("This document was deleted.");
+          return;
+        }
+        setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+        if (found.deleted_at && isEditModeRef.current) {
+          clearAutosaveTimer();
+          pendingDraftRef.current.dirty = false;
+          isEditModeRef.current = false;
+          onNavigate(
+            {
+              spaceId,
+              docId,
+              folderId: null,
+              versionId: versionId ?? null,
+              mode: "view",
+              chunk: chunk ?? null,
+              page: page ?? null,
+              panel: panel ?? null,
+            },
+            { replace: true },
+          );
+        }
         return;
       }
 
@@ -722,6 +794,26 @@ export function DocumentViewer({
         clearAutosaveTimer();
         pendingDraftRef.current.dirty = false;
         hasUnpublishedDraftRef.current = false;
+        if (showDeleted && event.document?.deleted_at) {
+          setDetail((prev) => (prev ? mergeSpaceEventDocumentDetail(prev, event) : prev));
+          if (isEditModeRef.current) {
+            isEditModeRef.current = false;
+            onNavigate(
+              {
+                spaceId,
+                docId,
+                folderId: null,
+                versionId: versionId ?? null,
+                mode: "view",
+                chunk: chunk ?? null,
+                page: page ?? null,
+                panel: panel ?? null,
+              },
+              { replace: true },
+            );
+          }
+          return;
+        }
         setDetail(null);
         setError("This document was deleted.");
         return;
@@ -811,9 +903,14 @@ export function DocumentViewer({
         }
       }
     });
-  }, [spaceId, docId, clearAutosaveTimer]);
+  }, [spaceId, docId, showDeleted, clearAutosaveTimer, onNavigate, versionId, chunk, page, panel]);
 
   const doc = detail?.document ?? null;
+  const isDocTrashed = Boolean(doc?.deleted_at);
+  const isReadOnlyTrashed = isDocTrashed || spaceDeleted;
+  const effectiveCanEdit = Boolean(detail?.can_edit && !isReadOnlyTrashed);
+  const canPermanentlyDelete = effectiveIsAdmin || Boolean(detail?.can_permanently_delete);
+  const includeDeletedForRead = Boolean(showDeleted || isReadOnlyTrashed);
 
   const activeVersion: SpaceDocumentVersion | null = useMemo(() => {
     if (!detail) return null;
@@ -834,7 +931,11 @@ export function DocumentViewer({
   const activeIsDelimited = useMemo(() => (activeMeta ? isDelimitedFile(activeMeta) : false), [activeMeta]);
   const activeFileExt = activeMeta?.file_ext ?? "";
   const versionParam = isHistoricalVersion && activeVersion ? String(activeVersion.version_num) : undefined;
-  const canEnterEditMode = Boolean(kind === "markdown" && detail?.can_edit && !isHistoricalVersion);
+  const docReadOpts = useMemo(
+    () => (includeDeletedForRead ? { versionId: versionParam, includeDeleted: true } : versionParam),
+    [includeDeletedForRead, versionParam],
+  );
+  const canEnterEditMode = Boolean(kind === "markdown" && effectiveCanEdit && !isHistoricalVersion);
   const isEditMode = Boolean(canEnterEditMode && mode === "edit");
   isEditModeRef.current = isEditMode;
   const isEditableMarkdown = Boolean(kind === "markdown" && isEditMode);
@@ -868,7 +969,7 @@ export function DocumentViewer({
       return;
     }
     let dead = false;
-    getSpaceDocumentMarkdown(spaceId, docId, versionParam)
+    getSpaceDocumentMarkdown(spaceId, docId, docReadOpts)
       .then((text) => {
         if (!dead) setVersionMarkdown(text);
       })
@@ -878,7 +979,7 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [doc, isHistoricalVersion, versionParam, spaceId, docId]);
+  }, [doc, isHistoricalVersion, versionParam, docReadOpts, spaceId, docId]);
 
   // Fetch PDF original bytes lazily when viewing PDF.
   useEffect(() => {
@@ -889,7 +990,7 @@ export function DocumentViewer({
     let dead = false;
     setPdfBytes(null);
     setPdfLoading(true);
-    fetchSpaceOriginalBlob(doc.id, versionParam)
+    fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then((res) => res.blob.arrayBuffer())
       .then((buf) => {
         if (!dead) setPdfBytes(buf);
@@ -907,7 +1008,7 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [doc?.id, doc?.current_version_num, kind, versionParam]);
+  }, [doc?.id, doc?.current_version_num, kind, docReadOpts]);
 
   // Fetch Image original blob as object URL.
   useEffect(() => {
@@ -917,7 +1018,7 @@ export function DocumentViewer({
     }
     let dead = false;
     let objectUrl: string | null = null;
-    fetchSpaceOriginalBlob(doc.id, versionParam)
+    fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then(({ blob }) => {
         if (dead) return;
         objectUrl = URL.createObjectURL(blob);
@@ -930,7 +1031,7 @@ export function DocumentViewer({
       dead = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [doc?.id, doc?.current_version_num, kind, versionParam]);
+  }, [doc?.id, doc?.current_version_num, kind, docReadOpts]);
 
   // Fetch raw text for CSV/TSV and Code/Text files.
   const needsRawText = Boolean(doc && (kind === "code" || (kind === "tabular" && activeIsDelimited)));
@@ -940,7 +1041,7 @@ export function DocumentViewer({
       return;
     }
     let dead = false;
-    fetchSpaceOriginalBlob(doc.id, versionParam)
+    fetchSpaceOriginalBlob(doc.id, docReadOpts)
       .then(({ blob }) => blob.text())
       .then((text) => {
         if (!dead) setRawText(text);
@@ -951,7 +1052,7 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [doc?.id, doc?.current_version_num, needsRawText, versionParam]);
+  }, [doc?.id, doc?.current_version_num, needsRawText, docReadOpts]);
 
   const previewCitedChunk = useMemo(() => {
     if (chunk === undefined || chunk === null || !detail) return null;
@@ -964,7 +1065,11 @@ export function DocumentViewer({
       return;
     }
     let dead = false;
-    listSpaceDocumentChunks(spaceId, docId, { offset: chunk, limit: 1 })
+    listSpaceDocumentChunks(spaceId, docId, {
+      offset: chunk,
+      limit: 1,
+      ...(includeDeletedForRead ? { includeDeleted: true } : {}),
+    })
       .then((res) => {
         if (dead) return;
         const match = res.chunks.find((c) => c.chunk_index === chunk) ?? res.chunks[0] ?? null;
@@ -976,7 +1081,7 @@ export function DocumentViewer({
     return () => {
       dead = true;
     };
-  }, [chunk, detail, previewCitedChunk, spaceId, docId]);
+  }, [chunk, detail, previewCitedChunk, spaceId, docId, includeDeletedForRead]);
 
   const citedChunk = previewCitedChunk ?? fetchedCitedChunk;
 
@@ -1506,6 +1611,7 @@ export function DocumentViewer({
         versionId: versionId ?? undefined,
         chunk: chunk ?? undefined,
         page: page ?? undefined,
+        ...(includeDeletedForRead ? { showDeleted: true } : {}),
       });
       url = typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
     }
@@ -1517,20 +1623,82 @@ export function DocumentViewer({
     }
   };
 
-  const handleDelete = async () => {
+  const handleRestoreDoc = async () => {
     if (!doc) return;
+    setRestoringDoc(true);
+    try {
+      const restored = await restoreSpaceDocument(spaceId, doc.id);
+      await fetchDetail({ forceHydrate: true });
+      onRestored?.(restored);
+      onUpdated?.();
+      toast.success("Page restored", { description: doc.title });
+    } catch (err: unknown) {
+      toast.error("Could not restore page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringDoc(false);
+    }
+  };
+
+  const handleMoveToTrash = async () => {
+    if (!doc) return;
+    const deletedDoc = doc;
     setDeleting(true);
     try {
-      await deleteSpaceDocument(spaceId, doc.id);
-      setDeleteConfirmOpen(false);
-      toast.success("Document deleted");
+      await deleteSpaceDocument(spaceId, deletedDoc.id);
+      toast.success("Moved to trash", {
+        description: deletedDoc.title,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            void restoreSpaceDocument(spaceId, deletedDoc.id)
+              .then((restored) => {
+                onRestored?.(restored);
+                onUpdated?.();
+                toast.success("Page restored", { description: deletedDoc.title });
+              })
+              .catch((err: unknown) => {
+                toast.error("Could not restore page", {
+                  description: err instanceof Error ? err.message : String(err),
+                });
+              });
+          },
+        },
+      });
       onDeleted?.();
       onNavigate(
-        doc.folder_id ? { spaceId, folderId: doc.folder_id, docId: null } : { spaceId, folderId: null, docId: null },
+        deletedDoc.folder_id
+          ? { spaceId, folderId: deletedDoc.folder_id, docId: null }
+          : { spaceId, folderId: null, docId: null },
         { replace: true },
       );
     } catch (err: unknown) {
-      toast.error("Could not delete document", {
+      toast.error("Could not move page to trash", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handlePermanentDelete = async () => {
+    if (!doc) return;
+    const deletedDoc = doc;
+    setDeleting(true);
+    try {
+      await deleteSpaceDocument(spaceId, deletedDoc.id, { permanent: true });
+      setPermanentDeleteConfirmOpen(false);
+      toast.success("Permanently deleted", { description: deletedDoc.title });
+      onDeleted?.();
+      onNavigate(
+        deletedDoc.folder_id
+          ? { spaceId, folderId: deletedDoc.folder_id, docId: null }
+          : { spaceId, folderId: null, docId: null },
+        { replace: true },
+      );
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete page", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -1717,7 +1885,7 @@ export function DocumentViewer({
         </>
       ) : (
         <>
-          {detail.can_edit && (
+          {effectiveCanEdit && (
             <DropdownMenuItem
               disabled={replacing}
               onSelect={() => replaceInputRef.current?.click()}
@@ -1728,7 +1896,7 @@ export function DocumentViewer({
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
-            onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)}
+            onSelect={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
             className="text-sm"
           >
             <Download className="size-3.5" />
@@ -1739,7 +1907,7 @@ export function DocumentViewer({
 
       <DropdownMenuSeparator />
 
-      {detail.can_edit && (
+      {effectiveCanEdit && (
         <DropdownMenuItem
           disabled={retrying || isIndexingStatus(doc.status)}
           onSelect={() => void handleRetryIndex()}
@@ -1753,17 +1921,45 @@ export function DocumentViewer({
         <Link2 className="size-3.5" />
         Copy link
       </DropdownMenuItem>
-      {detail.can_delete && (
+      {isDocTrashed ? (
         <>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() => setDeleteConfirmOpen(true)}
-            className="text-sm text-destructive focus:text-destructive"
-          >
-            <Trash2 className="size-3.5" />
-            Delete
-          </DropdownMenuItem>
+          {detail.can_edit && !spaceDeleted && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={restoringDoc} onSelect={() => void handleRestoreDoc()} className="text-sm">
+                <RotateCcw className="size-3.5" />
+                Restore
+              </DropdownMenuItem>
+            </>
+          )}
+          {canPermanentlyDelete && (
+            <>
+              {!(detail.can_edit && !spaceDeleted) && <DropdownMenuSeparator />}
+              <DropdownMenuItem
+                onSelect={() => setPermanentDeleteConfirmOpen(true)}
+                className="text-sm text-destructive focus:text-destructive"
+              >
+                <Trash2 className="size-3.5" />
+                Delete permanently
+              </DropdownMenuItem>
+            </>
+          )}
         </>
+      ) : (
+        !spaceDeleted &&
+        detail.can_delete && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={deleting}
+              onSelect={() => void handleMoveToTrash()}
+              className="text-sm text-destructive focus:text-destructive"
+            >
+              <Trash2 className="size-3.5" />
+              Move to trash
+            </DropdownMenuItem>
+          </>
+        )
       )}
     </>
   );
@@ -1993,9 +2189,7 @@ export function DocumentViewer({
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={() =>
-                  void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
-                }
+                onClick={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
                 title="Download original file"
                 aria-label="Download original file"
                 className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
@@ -2003,7 +2197,7 @@ export function DocumentViewer({
                 <Download className="size-3.5" />
                 <span className="hidden sm:inline">Download</span>
               </button>
-              {detail.can_edit && !isHistoricalVersion && (
+              {effectiveCanEdit && !isHistoricalVersion && (
                 <button
                   type="button"
                   disabled={replacing}
@@ -2056,6 +2250,51 @@ export function DocumentViewer({
           </PointerContextMenu>
         </div>
       </header>
+
+      {/* Trash Banner (read-only view for soft-deleted page) */}
+      {isDocTrashed && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Trash2 className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+            <span className="min-w-0">
+              This page is in trash
+              {doc.deleted_at ? ` · Deleted ${relativeTime(doc.deleted_at)}` : ""}
+              {doc.deleted_by_name ? ` by ${doc.deleted_by_name}` : ""}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {detail.can_edit && !spaceDeleted && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={restoringDoc}
+                onClick={() => void handleRestoreDoc()}
+                className="h-7 gap-1.5 px-2.5 text-sm"
+              >
+                {restoringDoc ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
+                Restore
+              </Button>
+            )}
+            {canPermanentlyDelete && (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={deleting}
+                onClick={() => setPermanentDeleteConfirmOpen(true)}
+                className="h-7 gap-1.5 px-2.5 text-sm"
+              >
+                <Trash2 className="size-3.5" />
+                Delete permanently
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Stale Draft / Publish Conflict Banner (Edit mode) */}
       {isEditMode && (saveState === "conflict" || conflictMessage) && (
@@ -2160,7 +2399,7 @@ export function DocumentViewer({
             >
               Back to latest
             </Button>
-            {detail.can_edit && (
+            {effectiveCanEdit && (
               <Button
                 type="button"
                 variant="outline"
@@ -2276,12 +2515,13 @@ export function DocumentViewer({
                   }
                 >
                   <RichMarkdownEditor
-                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${editorResetKey}`}
+                    key={`${doc.id}-${versionParam ?? "latest"}-${isEditMode ? "edit" : "view"}-${includeDeletedForRead ? "deleted" : "active"}-${editorResetKey}`}
                     spaceId={spaceId}
                     docId={doc.id}
                     initialMarkdown={isEditMode ? markdownSeed : displayMarkdown}
                     editable={isEditableMarkdown}
                     rawSourceMode={rawSourceMode}
+                    includeDeleted={includeDeletedForRead}
                     spaceDocs={spaceDocs}
                     onChangeMarkdown={isEditableMarkdown ? handleEditorChange : undefined}
                     onSaveImmediate={isEditableMarkdown ? handleEditorSaveImmediate : undefined}
@@ -2409,9 +2649,9 @@ export function DocumentViewer({
             rawText={rawText}
             extractedMarkdown={displayMarkdown}
             isIndexing={isIndexingStatus(doc.status)}
-            canEdit={detail.can_edit}
+            canEdit={effectiveCanEdit}
             replacing={replacing}
-            onDownload={() => void downloadSpaceOriginal(doc.id, activeMeta?.filename ?? doc.filename, versionParam)}
+            onDownload={() => void downloadSpaceOriginal(doc.id, activeMeta?.filename ?? doc.filename, docReadOpts)}
             onReplace={() => replaceInputRef.current?.click()}
           />
         </div>
@@ -2462,14 +2702,12 @@ export function DocumentViewer({
                 variant="ghost"
                 size="sm"
                 className="h-7 gap-1 px-2 text-sm"
-                onClick={() =>
-                  void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
-                }
+                onClick={() => void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)}
               >
                 <Download className="size-3.5" />
                 Download
               </Button>
-              {detail.can_edit && (
+              {effectiveCanEdit && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -2538,7 +2776,7 @@ export function DocumentViewer({
                       size="sm"
                       className="h-7 gap-1 px-2 text-sm"
                       onClick={() =>
-                        void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                        void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                       }
                     >
                       <Download className="size-3.5" />
@@ -2569,14 +2807,14 @@ export function DocumentViewer({
                   <button
                     type="button"
                     onClick={() =>
-                      void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, versionParam)
+                      void downloadSpaceOriginal(doc.id, activeVersion?.filename ?? doc.filename, docReadOpts)
                     }
                     className="inline-flex items-center gap-1 font-medium text-foreground transition-colors hover:underline"
                   >
                     <Download className="size-3" />
                     Download
                   </button>
-                  {detail.can_edit && (
+                  {effectiveCanEdit && (
                     <>
                       <span aria-hidden="true">·</span>
                       <button
@@ -2594,7 +2832,11 @@ export function DocumentViewer({
               </div>
 
               {displayMarkdown.trim() ? (
-                <ProgressiveMarkdown content={displayMarkdown} highlightText={activeHighlightChunk?.content ?? null} />
+                <ProgressiveMarkdown
+                  content={displayMarkdown}
+                  highlightText={activeHighlightChunk?.content ?? null}
+                  includeDeleted={includeDeletedForRead}
+                />
               ) : (
                 <div className="rounded-xl border border-dashed border-border p-10 text-center">
                   <p className="text-sm text-muted-foreground">
@@ -2619,7 +2861,7 @@ export function DocumentViewer({
         currentVersionId={doc.current_version_id}
         activeVersionId={activeVersion?.id ?? null}
         versions={detail.versions}
-        canEdit={detail.can_edit}
+        canEdit={effectiveCanEdit}
         restoringId={restoringId}
         onPreviewVersion={(ver, isCurrent) => {
           onNavigate(
@@ -2638,6 +2880,7 @@ export function DocumentViewer({
 
       <RagDetailsDrawer
         open={ragDrawerOpen}
+        includeDeleted={includeDeletedForRead}
         onOpenChange={(open) => {
           if (!open) {
             setRagDrawerInfoOverride(false);
@@ -2685,13 +2928,13 @@ export function DocumentViewer({
         onSubmit={handleSaveCheckpoint}
       />
 
-      {/* Delete Confirmation Dialog */}
-      <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
+      {/* Permanent Delete Confirmation Dialog (Admin-only) */}
+      <AlertDialog open={permanentDeleteConfirmOpen} onOpenChange={setPermanentDeleteConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete “{doc.title}”?</AlertDialogTitle>
+            <AlertDialogTitle>Permanently delete “{doc.title}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes the document, all of its versions, and its search index entries.
+              This permanently erases this page, all of its versions, and its search index entries and cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -2700,12 +2943,12 @@ export function DocumentViewer({
               disabled={deleting}
               onClick={(e) => {
                 e.preventDefault();
-                void handleDelete();
+                void handlePermanentDelete();
               }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deleting && <Loader2 className="size-3.5 animate-spin" />}
-              Delete
+              Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

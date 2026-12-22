@@ -2,19 +2,21 @@
 
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { SpaceSummary } from "@guild/wire/rest";
 import type {
   DocumentDetail,
   SpaceDetail,
   SpaceDocument,
   SpaceDocumentVersion,
   SpaceFolder,
+  SpaceSummary,
 } from "../../lib/api/spaces";
 import { resetSessionState } from "../../lib/session-reset";
 import {
   applySpaceEvent,
   applySpaceList,
+  mergeSpaceEventDeletedSpaces,
   mergeSpaceEventDocumentDetail,
+  mergeSpaceEventOrgSpaces,
   mergeSpaceEventWorkspace,
   resolveHydratedDraftBaseline,
   resolveSpaceEventNavigation,
@@ -141,32 +143,46 @@ describe("spaces-store", () => {
     });
   });
 
-  it("starts unready with canCreate false and updates when applySpaceList is called", () => {
+  it("starts unready with canCreate false and reconciles active and deleted spaces on applySpaceList", () => {
     const { result } = renderHook(() => useSpaces());
-    expect(result.current).toEqual({ spaces: [], ready: false, canCreate: false });
+    expect(result.current).toEqual({ spaces: [], deletedSpaces: [], ready: false, canCreate: false });
 
     const spaceA = makeSpace({ id: "space-a", name: "Alpha" });
     const spaceB = makeSpace({ id: "space-b", name: "Beta" });
+    const spaceTrash = makeSpace({
+      id: "space-trash",
+      name: "Old",
+      deleted_at: "2026-01-03T09:00:00Z",
+      deleted_by: "user-1",
+      deleted_by_name: "Alice",
+    });
 
     act(() => {
-      applySpaceList([spaceA, spaceB], true);
+      applySpaceList([spaceA, spaceB], true, [spaceTrash]);
     });
 
     expect(result.current.ready).toBe(true);
     expect(result.current.canCreate).toBe(true);
-    expect(result.current.spaces).toEqual([spaceA, spaceB]);
+    expect(result.current.spaces).toEqual([
+      { ...spaceA, deleted_at: null, deleted_by: null, deleted_by_name: "" },
+      { ...spaceB, deleted_at: null, deleted_by: null, deleted_by_name: "" },
+    ]);
+    expect(result.current.deletedSpaces).toEqual([spaceTrash]);
 
-    // Omitting canCreate preserves previous permission.
+    // Omitting canCreate and deletedSpaces preserves prior values.
     act(() => {
       applySpaceList([spaceA]);
     });
     expect(result.current.canCreate).toBe(true);
+    expect(result.current.deletedSpaces).toEqual([spaceTrash]);
 
-    // Explicit false updates permission.
+    // Reconnect snapshot reconciles restored/purged deleted spaces cleanly.
     act(() => {
-      applySpaceList([spaceA], false);
+      applySpaceList([spaceA, { ...spaceTrash, deleted_at: null, deleted_by: null, deleted_by_name: "" }], false, []);
     });
     expect(result.current.canCreate).toBe(false);
+    expect(result.current.deletedSpaces).toEqual([]);
+    expect(result.current.spaces.map((s) => s.id)).toEqual(["space-a", "space-trash"]);
 
     // HTTP fallback setter updates permission independently.
     act(() => {
@@ -243,7 +259,9 @@ describe("spaces-store", () => {
       });
     });
 
-    expect(result.current.spaces).toEqual([updatedSpace]);
+    expect(result.current.spaces).toEqual([
+      { ...updatedSpace, deleted_at: null, deleted_by: null, deleted_by_name: "" },
+    ]);
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({
       space_id: "space-a",
@@ -287,7 +305,7 @@ describe("spaces-store", () => {
       resetSessionState();
     });
 
-    expect(listHook.current).toEqual({ spaces: [], ready: false, canCreate: false });
+    expect(listHook.current).toEqual({ spaces: [], deletedSpaces: [], ready: false, canCreate: false });
     expect(verHook.current).toBe(0);
   });
 
@@ -732,5 +750,213 @@ describe("spaces-store", () => {
 
     // Non-Markdown files never carry inline editable Markdown -> safe to advance.
     expect(shouldAdvanceCleanBaselineOnSpaceEvent(newerPdfDoc, undefined, 1)).toBe(true);
+  });
+
+  it("handles trash-aware soft-delete, permanent-delete, folder-tree, and restore frames without HTTP refetches", () => {
+    const activeDoc = makeDocument({ id: "doc-1", title: "Active Doc", folder_id: "folder-1" });
+    const trashedDoc = makeDocument({
+      id: "doc-2",
+      title: "Trashed Doc",
+      folder_id: null,
+      deleted_at: "2026-01-05T10:00:00Z",
+      deleted_by: "user-bob",
+      deleted_by_name: "Bob",
+    });
+    const workspace: SpaceDetail = {
+      space: makeSpace({ id: "space-1", document_count: 1, deleted_document_count: 1 }),
+      folders: [makeFolder({ id: "folder-1", name: "Runbooks" })],
+      documents: [activeDoc, trashedDoc],
+    };
+
+    // 1. Soft-delete document_deleted: keeps trashed doc when showDeleted=true, removes when showDeleted=false.
+    const softDeletedDoc1 = makeDocument({
+      ...activeDoc,
+      deleted_at: "2026-01-06T12:00:00Z",
+      deleted_by: "user-alice",
+      deleted_by_name: "Alice",
+    });
+    const softDeleteEvent: SpaceEventPayload = {
+      space_id: "space-1",
+      kind: "document_deleted",
+      document_id: "doc-1",
+      document: softDeletedDoc1,
+      space: makeSpace({ id: "space-1", document_count: 0, deleted_document_count: 2 }),
+    };
+
+    const wsShowDeleted = mergeSpaceEventWorkspace(workspace, softDeleteEvent, { showDeleted: true });
+    expect(wsShowDeleted.documents.map((d) => ({ id: d.id, deleted_at: d.deleted_at }))).toEqual([
+      { id: "doc-1", deleted_at: "2026-01-06T12:00:00Z" },
+      { id: "doc-2", deleted_at: "2026-01-05T10:00:00Z" },
+    ]);
+    expect(
+      resolveSpaceEventNavigation(softDeleteEvent, { docId: "doc-1", folderId: "folder-1" }, { showDeleted: true }),
+    ).toBeNull();
+
+    const wsHideDeleted = mergeSpaceEventWorkspace(workspace, softDeleteEvent, { showDeleted: false });
+    expect(wsHideDeleted.documents.map((d) => d.id)).toEqual(["doc-2"]);
+    expect(
+      resolveSpaceEventNavigation(softDeleteEvent, { docId: "doc-1", folderId: "folder-1" }, { showDeleted: false }),
+    ).toEqual({ folderId: "folder-1", docId: null });
+
+    // 2. Permanent delete document_deleted (!event.document): removes even when showDeleted=true and redirects.
+    const permDeleteEvent: SpaceEventPayload = {
+      space_id: "space-1",
+      kind: "document_deleted",
+      document_id: "doc-1",
+    };
+    const wsAfterPerm = mergeSpaceEventWorkspace(wsShowDeleted, permDeleteEvent, { showDeleted: true });
+    expect(wsAfterPerm.documents.map((d) => d.id)).toEqual(["doc-2"]);
+    expect(
+      resolveSpaceEventNavigation(permDeleteEvent, { docId: "doc-1", folderId: null }, { showDeleted: true }),
+    ).toEqual({ folderId: null, docId: null });
+
+    // 3. Folder events include both active and trashed documents: preserve trashed when showDeleted=true, filter when false.
+    const folderDeletedEvent: SpaceEventPayload = {
+      space_id: "space-1",
+      kind: "folder_deleted",
+      folders: [],
+      documents: [softDeletedDoc1, trashedDoc, makeDocument({ id: "doc-3", title: "Root Active" })],
+    };
+    const wsFolderShow = mergeSpaceEventWorkspace(workspace, folderDeletedEvent, { showDeleted: true });
+    expect(wsFolderShow.documents.map((d) => d.id)).toEqual(["doc-1", "doc-3", "doc-2"]);
+    expect(
+      resolveSpaceEventNavigation(folderDeletedEvent, { docId: "doc-1", folderId: "folder-1" }, { showDeleted: true }),
+    ).toBeNull();
+
+    const wsFolderHide = mergeSpaceEventWorkspace(workspace, folderDeletedEvent, { showDeleted: false });
+    expect(wsFolderHide.documents.map((d) => d.id)).toEqual(["doc-3"]);
+    expect(
+      resolveSpaceEventNavigation(folderDeletedEvent, { docId: "doc-1", folderId: "folder-1" }, { showDeleted: false }),
+    ).toEqual({ folderId: null, docId: null });
+
+    // 4. Restore explicitly clears stale deleted_at / deleted_by / deleted_by_name even if omitted on payload.
+    const restoredDocPayload = makeDocument({ id: "doc-2", title: "Trashed Doc" });
+    delete restoredDocPayload.deleted_at;
+    delete restoredDocPayload.deleted_by;
+    delete restoredDocPayload.deleted_by_name;
+
+    const wsRestoredDoc = mergeSpaceEventWorkspace(
+      wsShowDeleted,
+      {
+        space_id: "space-1",
+        kind: "document_updated",
+        document_id: "doc-2",
+        document: restoredDocPayload,
+      },
+      { showDeleted: true },
+    );
+    const restoredDocInWs = wsRestoredDoc.documents.find((d) => d.id === "doc-2");
+    expect(restoredDocInWs?.deleted_at).toBeNull();
+    expect(restoredDocInWs?.deleted_by).toBeNull();
+    expect(restoredDocInWs?.deleted_by_name).toBe("");
+
+    // Same for DocumentDetail restore & soft-delete:
+    const openDetail = makeDocumentDetail({ document: trashedDoc });
+    const detailAfterRestore = mergeSpaceEventDocumentDetail(openDetail, {
+      space_id: "space-1",
+      kind: "document_updated",
+      document_id: "doc-2",
+      document: restoredDocPayload,
+    });
+    expect(detailAfterRestore.document.deleted_at).toBeNull();
+    expect(detailAfterRestore.document.deleted_by).toBeNull();
+    expect(detailAfterRestore.document.deleted_by_name).toBe("");
+
+    const detailAfterSoftDelete = mergeSpaceEventDocumentDetail(
+      makeDocumentDetail({ document: activeDoc }),
+      softDeleteEvent,
+    );
+    expect(detailAfterSoftDelete.document.deleted_at).toBe("2026-01-06T12:00:00Z");
+    expect(detailAfterSoftDelete.document.deleted_by_name).toBe("Alice");
+
+    // 5. Space soft-delete & restore in workspace, Spaces Home deleted list, and Control Center org list.
+    const trashedSpace = makeSpace({
+      id: "space-1",
+      deleted_at: "2026-01-07T09:00:00Z",
+      deleted_by: "user-alice",
+      deleted_by_name: "Alice",
+    });
+    const wsTrashedSpace = mergeSpaceEventWorkspace(
+      workspace,
+      { space_id: "space-1", kind: "space_deleted", space: trashedSpace },
+      { showDeleted: true },
+    );
+    expect(wsTrashedSpace.space.deleted_at).toBe("2026-01-07T09:00:00Z");
+
+    const restoredSpacePayload = makeSpace({ id: "space-1", name: "Engineering Docs" });
+    delete restoredSpacePayload.deleted_at;
+    delete restoredSpacePayload.deleted_by;
+    delete restoredSpacePayload.deleted_by_name;
+    const wsRestoredSpace = mergeSpaceEventWorkspace(
+      wsTrashedSpace,
+      { space_id: "space-1", kind: "space_updated", space: restoredSpacePayload },
+      { showDeleted: true },
+    );
+    expect(wsRestoredSpace.space.deleted_at).toBeNull();
+    expect(wsRestoredSpace.space.deleted_by).toBeNull();
+    expect(wsRestoredSpace.space.deleted_by_name).toBe("");
+
+    // Spaces Home deletedSpaces list:
+    let deletedList = mergeSpaceEventDeletedSpaces([], {
+      space_id: "space-1",
+      kind: "space_deleted",
+      space: trashedSpace,
+    });
+    expect(deletedList.map((s) => s.id)).toEqual(["space-1"]);
+    // Document count update in place while trashed:
+    deletedList = mergeSpaceEventDeletedSpaces(deletedList, {
+      space_id: "space-1",
+      kind: "document_deleted",
+      space: { ...trashedSpace, deleted_document_count: 5 },
+    });
+    expect(deletedList[0]?.deleted_document_count).toBe(5);
+    // Restore removes from deletedSpaces:
+    deletedList = mergeSpaceEventDeletedSpaces(deletedList, {
+      space_id: "space-1",
+      kind: "space_updated",
+      space: restoredSpacePayload,
+    });
+    expect(deletedList).toEqual([]);
+    // Permanent delete removes from deletedSpaces:
+    deletedList = mergeSpaceEventDeletedSpaces([trashedSpace], {
+      space_id: "space-1",
+      kind: "space_deleted",
+    });
+    expect(deletedList).toEqual([]);
+
+    // Control Center orgSpaces list:
+    let orgList = mergeSpaceEventOrgSpaces(
+      [makeSpace({ id: "space-1" })],
+      {
+        space_id: "space-1",
+        kind: "space_deleted",
+        space: trashedSpace,
+      },
+      { showDeleted: true },
+    );
+    expect(orgList[0]?.deleted_at).toBe("2026-01-07T09:00:00Z");
+
+    orgList = mergeSpaceEventOrgSpaces(
+      orgList,
+      {
+        space_id: "space-1",
+        kind: "space_updated",
+        space: restoredSpacePayload,
+      },
+      { showDeleted: true },
+    );
+    expect(orgList[0]?.deleted_at).toBeNull();
+    expect(orgList[0]?.deleted_by).toBeNull();
+    expect(orgList[0]?.deleted_by_name).toBe("");
+
+    orgList = mergeSpaceEventOrgSpaces(
+      orgList,
+      {
+        space_id: "space-1",
+        kind: "space_deleted",
+      },
+      { showDeleted: true },
+    );
+    expect(orgList).toEqual([]);
   });
 });

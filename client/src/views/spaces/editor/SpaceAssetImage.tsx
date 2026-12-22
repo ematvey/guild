@@ -20,12 +20,19 @@ export interface AuthedSpaceImageProps {
   src: string;
   alt?: string;
   className?: string;
+  includeDeleted?: boolean;
   onResolvedUrl?: (url: string | null) => void;
 }
 
 /** Renders a space image asset (`guild-asset://` or `/api/v1/spaces/.../assets/...`)
  *  via authenticated fetch, or renders safe direct image URLs directly. */
-export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedSpaceImageProps) {
+export function AuthedSpaceImage({
+  src,
+  alt,
+  className,
+  includeDeleted = false,
+  onResolvedUrl,
+}: AuthedSpaceImageProps) {
   const trimmedSrc = src.trim();
   const parsed = parseGuildAssetUrl(trimmedSrc);
   const isRemote = !parsed && REMOTE_IMAGE_SCHEME_RE.test(trimmedSrc);
@@ -61,7 +68,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     setBlobUrl(null);
     onResolvedRef.current?.(null);
 
-    void fetchSpaceAssetBlobUrl(spaceId, assetId)
+    void fetchSpaceAssetBlobUrl(spaceId, assetId, includeDeleted ? { includeDeleted: true } : undefined)
       .then((url) => {
         if (cancelled) return;
         setBlobUrl(url);
@@ -78,7 +85,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
     return () => {
       cancelled = true;
     };
-  }, [spaceId, assetId, isDirectLocal, isRemote, remotePolicy, trimmedSrc]);
+  }, [spaceId, assetId, includeDeleted, isDirectLocal, isRemote, remotePolicy, trimmedSrc]);
 
   if (isRemote) {
     return (
@@ -128,6 +135,7 @@ export function AuthedSpaceImage({ src, alt, className, onResolvedUrl }: AuthedS
 }
 
 export interface SpaceImageExtensionOptions {
+  includeDeleted?: boolean;
   onReplaceImage?: (file: File) => Promise<{ assetUrl: string; filename: string }>;
 }
 
@@ -135,7 +143,9 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
   const src = typeof node.attrs.src === "string" ? node.attrs.src : "";
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
   const isEditable = editor.isEditable;
-  const onReplaceImage = (extension.options as SpaceImageExtensionOptions | undefined)?.onReplaceImage;
+  const options = extension.options as SpaceImageExtensionOptions | undefined;
+  const onReplaceImage = options?.onReplaceImage;
+  const includeDeleted = Boolean(options?.includeDeleted);
 
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [editingCaption, setEditingCaption] = useState(false);
@@ -186,7 +196,13 @@ function SpaceImageNodeView({ node, selected, editor, updateAttributes, deleteNo
           selected ? "ring-2 ring-ring ring-offset-2 ring-offset-background" : ""
         }`}
       >
-        <AuthedSpaceImage src={src} alt={alt} className="my-0" onResolvedUrl={setResolvedUrl} />
+        <AuthedSpaceImage
+          src={src}
+          alt={alt}
+          className="my-0"
+          includeDeleted={includeDeleted}
+          onResolvedUrl={setResolvedUrl}
+        />
 
         {/* Notion-style hover / selected action pill */}
         <div
@@ -326,6 +342,7 @@ export const SpaceImageExtension = Image.extend<SpaceImageExtensionOptions>({
   addOptions() {
     return {
       ...this.parent?.(),
+      includeDeleted: false,
       onReplaceImage: undefined,
     };
   },

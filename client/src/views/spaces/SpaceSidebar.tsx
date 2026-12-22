@@ -37,6 +37,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Share2,
   Trash2,
@@ -85,7 +86,8 @@ type SidebarContextMenu =
   | { kind: "space"; point: ContextMenuPoint }
   | { kind: "tree"; point: ContextMenuPoint }
   | { kind: "folder"; folder: SpaceFolder; point: ContextMenuPoint }
-  | { kind: "document"; doc: SpaceDocument; point: ContextMenuPoint };
+  | { kind: "document"; doc: SpaceDocument; point: ContextMenuPoint }
+  | { kind: "deleted-document"; doc: SpaceDocument; point: ContextMenuPoint };
 type DropPosition = "before" | "inside" | "after";
 type DropIndicator =
   | { targetType: "root" }
@@ -412,6 +414,13 @@ export interface SpaceSidebarProps {
   }) => void;
   onDeleteDocument?: (doc: SpaceDocument) => void;
   onReplaceDocument?: (doc: SpaceDocument) => void;
+  showDeleted?: boolean;
+  onToggleShowDeleted?: () => void;
+  isAdmin?: boolean;
+  onRestoreDocument?: (doc: SpaceDocument) => void;
+  onPermanentDeleteDocument?: (doc: SpaceDocument) => void;
+  onRestoreSpace?: () => void;
+  onPermanentDeleteSpace?: () => void;
 }
 
 export function SpaceSidebar({
@@ -453,13 +462,24 @@ export function SpaceSidebar({
   onReorderItem,
   onDeleteDocument,
   onReplaceDocument,
+  showDeleted = false,
+  onToggleShowDeleted,
+  isAdmin = false,
+  onRestoreDocument,
+  onPermanentDeleteDocument,
+  onRestoreSpace,
+  onPermanentDeleteSpace,
 }: SpaceSidebarProps) {
   const isProject = surface === "project";
   const sidebarTitle = displayTitle?.trim() || space.name;
+  const isSpaceTrashed = Boolean(space.deleted_at);
+  const canEdit = Boolean(space.can_edit && !isSpaceTrashed);
+  const canPermanentlyDelete = isAdmin || Boolean(space.can_permanently_delete);
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadStoredSidebarWidth);
   const [resizing, setResizing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [deletedSectionOpen, setDeletedSectionOpen] = useState(true);
   const [moveTarget, setMoveTarget] = useState<MoveTarget | null>(null);
   const [contextMenu, setContextMenu] = useState<SidebarContextMenu | null>(null);
   const [draggingItem, setDraggingItem] = useState<DragItem | null>(null);
@@ -518,6 +538,15 @@ export function SpaceSidebar({
   };
 
   const needle = filterText.trim().toLowerCase();
+  const activeDocuments = useMemo(() => documents.filter((d) => !d.deleted_at), [documents]);
+  const deletedDocuments = useMemo(
+    () =>
+      documents
+        .filter((d) => Boolean(d.deleted_at))
+        .filter((d) => !needle || `${d.title} ${d.filename}`.toLowerCase().includes(needle))
+        .sort((a, b) => (b.deleted_at ?? "").localeCompare(a.deleted_at ?? "") || a.title.localeCompare(b.title)),
+    [documents, needle],
+  );
   const activeFolderId =
     selectedFolderId ?? (selectedDocId ? (documents.find((d) => d.id === selectedDocId)?.folder_id ?? null) : null);
 
@@ -558,7 +587,7 @@ export function SpaceSidebar({
   };
 
   const handleDragStart = (e: DragEvent, item: DragItem, label: string) => {
-    if (!space.can_edit) return;
+    if (!canEdit) return;
     e.stopPropagation();
     draggingRef.current = item;
     setDraggingItem(item);
@@ -622,7 +651,7 @@ export function SpaceSidebar({
   };
 
   const handleFolderDragOver = (e: DragEvent, folder: SpaceFolder) => {
-    if (!space.can_edit || !isInternalDrag(e)) return;
+    if (!canEdit || !isInternalDrag(e)) return;
     const item = draggingRef.current;
     if (item?.kind === "folder" && isDescendantFolder(item.id, folder.id)) return;
 
@@ -656,7 +685,7 @@ export function SpaceSidebar({
   };
 
   const handleFolderDrop = (e: DragEvent, folder: SpaceFolder) => {
-    if (!space.can_edit || !isInternalDrag(e)) return;
+    if (!canEdit || !isInternalDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -677,7 +706,7 @@ export function SpaceSidebar({
   };
 
   const handleDocDragOver = (e: DragEvent, doc: SpaceDocument) => {
-    if (!space.can_edit || !isInternalDrag(e)) return;
+    if (!canEdit || !isInternalDrag(e)) return;
     const item = draggingRef.current;
     if (item?.kind === "document" && item.id === doc.id) return;
     if (item?.kind === "folder" && isDescendantFolder(item.id, doc.folder_id ?? null)) return;
@@ -694,7 +723,7 @@ export function SpaceSidebar({
   };
 
   const handleDocDrop = (e: DragEvent, doc: SpaceDocument) => {
-    if (!space.can_edit || !isInternalDrag(e)) return;
+    if (!canEdit || !isInternalDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -714,7 +743,7 @@ export function SpaceSidebar({
   };
 
   const handleRootDragOver = (e: DragEvent) => {
-    if (!space.can_edit || !isInternalDrag(e)) return;
+    if (!canEdit || !isInternalDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
@@ -723,7 +752,7 @@ export function SpaceSidebar({
   };
 
   const handleRootDrop = (e: DragEvent) => {
-    if (!space.can_edit || !isInternalDrag(e)) return;
+    if (!canEdit || !isInternalDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const item = parseDraggedItem(e);
@@ -733,10 +762,20 @@ export function SpaceSidebar({
   };
 
   const anyFolderExpanded = folders.some((f) => Boolean(expandedFolders[f.id]));
-  const showShareItem = !isProject && Boolean(onOpenShare);
-  const showEditSpaceItem = !isProject && space.can_edit && Boolean(onOpenEditSpace);
-  const showDeleteSpaceItem = !isProject && space.can_delete && Boolean(onOpenDeleteSpace);
-  const hasHeaderMenu = showShareItem || showEditSpaceItem || space.can_edit || showDeleteSpaceItem;
+  const showShareItem = !isProject && !isSpaceTrashed && Boolean(onOpenShare);
+  const showEditSpaceItem = !isProject && canEdit && Boolean(onOpenEditSpace);
+  const showDeleteSpaceItem = !isProject && !isSpaceTrashed && space.can_delete && Boolean(onOpenDeleteSpace);
+  const showRestoreSpaceItem = !isProject && isSpaceTrashed && Boolean(space.can_manage && onRestoreSpace);
+  const showPermanentDeleteSpaceItem =
+    !isProject && isSpaceTrashed && canPermanentlyDelete && Boolean(onPermanentDeleteSpace);
+  const hasHeaderMenu =
+    showShareItem ||
+    showEditSpaceItem ||
+    canEdit ||
+    Boolean(onToggleShowDeleted) ||
+    showDeleteSpaceItem ||
+    showRestoreSpaceItem ||
+    showPermanentDeleteSpaceItem;
 
   const renderSpaceMenuItems = () => (
     <>
@@ -752,7 +791,7 @@ export function SpaceSidebar({
           Rename &amp; description
         </DropdownMenuItem>
       )}
-      {space.can_edit && (
+      {canEdit && (
         <>
           {(showShareItem || showEditSpaceItem) && <DropdownMenuSeparator />}
           <DropdownMenuItem onSelect={() => onOpenNewFolder(activeFolderId)} className="text-sm">
@@ -769,12 +808,43 @@ export function SpaceSidebar({
           </DropdownMenuItem>
         </>
       )}
+      {onToggleShowDeleted && (
+        <>
+          {(showShareItem || showEditSpaceItem || canEdit) && <DropdownMenuSeparator />}
+          <DropdownMenuItem onSelect={onToggleShowDeleted} className="text-sm">
+            <Trash2 className="size-3.5" />
+            <span>Show deleted</span>
+            {showDeleted && <Check className="ml-auto size-3.5" />}
+          </DropdownMenuItem>
+        </>
+      )}
+      {showRestoreSpaceItem && onRestoreSpace && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={onRestoreSpace} className="text-sm">
+            <RotateCcw className="size-3.5" />
+            Restore space
+          </DropdownMenuItem>
+        </>
+      )}
+      {showPermanentDeleteSpaceItem && onPermanentDeleteSpace && (
+        <>
+          {!showRestoreSpaceItem && <DropdownMenuSeparator />}
+          <DropdownMenuItem
+            onSelect={onPermanentDeleteSpace}
+            className="text-sm text-destructive focus:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+            Delete permanently
+          </DropdownMenuItem>
+        </>
+      )}
       {showDeleteSpaceItem && onOpenDeleteSpace && (
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={onOpenDeleteSpace} className="text-sm text-destructive focus:text-destructive">
             <Trash2 className="size-3.5" />
-            Delete space
+            Move to trash
           </DropdownMenuItem>
         </>
       )}
@@ -834,7 +904,7 @@ export function SpaceSidebar({
   const renderDocMenuItems = (doc: SpaceDocument) => (
     <>
       {classifyDocument(doc) === "markdown" ? (
-        space.can_edit && (
+        canEdit && (
           <DropdownMenuItem
             onSelect={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null, mode: "edit" })}
             className="text-sm"
@@ -845,11 +915,18 @@ export function SpaceSidebar({
         )
       ) : (
         <>
-          <DropdownMenuItem onSelect={() => void downloadSpaceOriginal(doc.id, doc.filename)} className="text-sm">
+          <DropdownMenuItem
+            onSelect={() =>
+              void downloadSpaceOriginal(doc.id, doc.filename, {
+                includeDeleted: Boolean(space.deleted_at || doc.deleted_at),
+              })
+            }
+            className="text-sm"
+          >
             <Download className="size-3.5" />
             Download
           </DropdownMenuItem>
-          {space.can_edit && onReplaceDocument && (
+          {canEdit && onReplaceDocument && (
             <DropdownMenuItem onSelect={() => onReplaceDocument(doc)} className="text-sm">
               <Upload className="size-3.5" />
               Replace file
@@ -857,7 +934,7 @@ export function SpaceSidebar({
           )}
         </>
       )}
-      {space.can_edit && folders.length > 0 && (
+      {canEdit && folders.length > 0 && (
         <DropdownMenuItem
           onSelect={() =>
             setMoveTarget({
@@ -873,7 +950,7 @@ export function SpaceSidebar({
           Move to…
         </DropdownMenuItem>
       )}
-      {space.can_edit && onDeleteDocument && (
+      {canEdit && onDeleteDocument && (
         <>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -881,16 +958,50 @@ export function SpaceSidebar({
             className="text-sm text-destructive focus:text-destructive"
           >
             <Trash2 className="size-3.5" />
-            Delete
+            Move to trash
           </DropdownMenuItem>
         </>
       )}
     </>
   );
 
+  const renderDeletedDocMenuItems = (doc: SpaceDocument) => {
+    const canRestoreDoc = Boolean(space.can_edit && !isSpaceTrashed && onRestoreDocument);
+    const canPermDeleteDoc = Boolean(canPermanentlyDelete && onPermanentDeleteDocument);
+    return (
+      <>
+        <DropdownMenuItem
+          onSelect={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null, showDeleted: true })}
+          className="text-sm"
+        >
+          <DocTypeIcon doc={doc} className="size-3.5" />
+          Open
+        </DropdownMenuItem>
+        {canRestoreDoc && onRestoreDocument && (
+          <DropdownMenuItem onSelect={() => onRestoreDocument(doc)} className="text-sm">
+            <RotateCcw className="size-3.5" />
+            Restore
+          </DropdownMenuItem>
+        )}
+        {canPermDeleteDoc && onPermanentDeleteDocument && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => onPermanentDeleteDocument(doc)}
+              className="text-sm text-destructive focus:text-destructive"
+            >
+              <Trash2 className="size-3.5" />
+              Delete permanently
+            </DropdownMenuItem>
+          </>
+        )}
+      </>
+    );
+  };
+
   const renderTree = (parentId: string | null, depth = 0) => {
     const subFolders = childrenFolders(parentId);
-    const docs = childrenDocs(parentId);
+    const docs = childrenDocs(parentId).filter((d) => !d.deleted_at);
 
     return (
       <div className={depth > 0 ? "ml-3 space-y-0.5 border-l border-border/50 pl-1.5" : "space-y-0.5"}>
@@ -902,7 +1013,8 @@ export function SpaceSidebar({
             dropIndicator?.targetType === "folder" && dropIndicator.targetId === folder.id
               ? dropIndicator.position
               : null;
-          const directCount = childrenFolders(folder.id).length + childrenDocs(folder.id).length;
+          const directCount =
+            childrenFolders(folder.id).length + childrenDocs(folder.id).filter((d) => !d.deleted_at).length;
 
           return (
             <div key={folder.id} className="relative">
@@ -914,13 +1026,13 @@ export function SpaceSidebar({
               )}
 
               <div
-                draggable={space.can_edit}
+                draggable={canEdit}
                 onDragStart={(e) => handleDragStart(e, { kind: "folder", id: folder.id }, folder.name)}
                 onDragEnd={handleDragEnd}
                 onDragOver={(e) => handleFolderDragOver(e, folder)}
                 onDrop={(e) => handleFolderDrop(e, folder)}
                 onContextMenu={
-                  space.can_edit
+                  canEdit
                     ? (e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -967,7 +1079,7 @@ export function SpaceSidebar({
                 {!isExpanded && directCount > 0 && (
                   <span
                     className={`shrink-0 px-1 text-sm tabular-nums text-muted-foreground/70 transition-opacity ${
-                      space.can_edit
+                      canEdit
                         ? "md:group-hover:opacity-0 md:group-focus-within:opacity-0 md:group-has-[[data-state=open]]:opacity-0"
                         : ""
                     }`}
@@ -976,7 +1088,7 @@ export function SpaceSidebar({
                   </span>
                 )}
 
-                {space.can_edit && (
+                {canEdit && (
                   <div className="flex shrink-0 items-center gap-0.5 transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:px-0.5 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -1057,7 +1169,7 @@ export function SpaceSidebar({
 
               <div
                 onContextMenu={
-                  space.can_edit || classifyDocument(doc) !== "markdown"
+                  canEdit || classifyDocument(doc) !== "markdown"
                     ? (e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1075,7 +1187,7 @@ export function SpaceSidebar({
               >
                 <button
                   type="button"
-                  draggable={space.can_edit}
+                  draggable={canEdit}
                   onDragStart={(e) => handleDragStart(e, { kind: "document", id: doc.id }, doc.title)}
                   onDragEnd={handleDragEnd}
                   onClick={() => onNavigate({ spaceId: space.id, docId: doc.id, folderId: null })}
@@ -1088,7 +1200,7 @@ export function SpaceSidebar({
                   <DocStatusDot status={doc.status} />
                 </button>
 
-                {(space.can_edit || classifyDocument(doc) !== "markdown") && (
+                {(canEdit || classifyDocument(doc) !== "markdown") && (
                   <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -1293,7 +1405,7 @@ export function SpaceSidebar({
           if (e.target === e.currentTarget) handleRootDrop(e);
         }}
         onContextMenu={
-          space.can_edit
+          canEdit
             ? (e) => {
                 e.preventDefault();
                 setContextMenu({ kind: "tree", point: { x: e.clientX, y: e.clientY } });
@@ -1305,7 +1417,7 @@ export function SpaceSidebar({
         <div className="mb-1 flex items-center justify-between gap-1 px-1.5">
           <span className="text-sm font-medium text-muted-foreground/75">Pages</span>
           <div className="flex items-center gap-0.5">
-            {space.can_edit && (
+            {canEdit && (
               <>
                 <button
                   type="button"
@@ -1367,7 +1479,7 @@ export function SpaceSidebar({
           </div>
         </div>
 
-        {folders.length === 0 && documents.length === 0 ? (
+        {folders.length === 0 && activeDocuments.length === 0 ? (
           <div className="px-3 py-8 text-center text-sm text-muted-foreground">
             {isProject
               ? "Empty workspace. Drop files here or use + above to add a page."
@@ -1375,6 +1487,88 @@ export function SpaceSidebar({
           </div>
         ) : (
           renderTree(null)
+        )}
+
+        {/* Deleted Documents Section (shown when Show deleted is toggled on) */}
+        {showDeleted && (
+          <section aria-label="Deleted pages" className="mt-4 border-t border-border/70 pt-3">
+            <button
+              type="button"
+              onClick={() => setDeletedSectionOpen((open) => !open)}
+              aria-expanded={deletedSectionOpen}
+              className="mb-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 py-1 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {deletedSectionOpen ? (
+                  <ChevronDown className="size-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="size-3.5 shrink-0" />
+                )}
+                <Trash2 className="size-3.5 shrink-0" />
+                <FadeText>Deleted</FadeText>
+              </span>
+              <span className="shrink-0 tabular-nums text-sm text-muted-foreground/75">{deletedDocuments.length}</span>
+            </button>
+
+            {deletedSectionOpen &&
+              (deletedDocuments.length === 0 ? (
+                <p className="px-2 py-2 text-sm text-muted-foreground/75">No deleted pages.</p>
+              ) : (
+                <div className="space-y-0.5">
+                  {deletedDocuments.map((doc) => {
+                    const isSelected = selectedDocId === doc.id;
+                    return (
+                      <div
+                        key={doc.id}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setContextMenu({ kind: "deleted-document", doc, point: { x: e.clientX, y: e.clientY } });
+                        }}
+                        className={`group relative flex items-center gap-0.5 rounded-md pr-1 transition-colors ${
+                          isSelected
+                            ? "bg-sidebar-accent font-medium text-foreground"
+                            : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onNavigate({ spaceId: space.id, docId: doc.id, folderId: null, showDeleted: true })
+                          }
+                          className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-6 pr-1 text-left text-sm"
+                        >
+                          <Trash2 className="size-3.5 shrink-0 text-muted-foreground/80" />
+                          <FadeText
+                            className="flex-1 text-sm line-through decoration-muted-foreground/45"
+                            fadeWidth={12}
+                          >
+                            {doc.title}
+                          </FadeText>
+                        </button>
+
+                        <div className="flex shrink-0 items-center transition-opacity md:pointer-events-none md:absolute md:right-1 md:top-1/2 md:-translate-y-1/2 md:rounded-md md:bg-sidebar-accent/95 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100 md:has-[[data-state=open]]:pointer-events-auto md:has-[[data-state=open]]:opacity-100">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label={`Deleted actions for ${doc.title}`}
+                                className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-8"
+                              >
+                                <MoreHorizontal className="size-3.5" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-48">
+                              {renderDeletedDocMenuItems(doc)}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+          </section>
         )}
 
         {/* In-Space Semantic/Keyword Passages */}
@@ -1440,6 +1634,8 @@ export function SpaceSidebar({
           renderFolderMenuItems(contextMenu.folder, true)
         ) : contextMenu?.kind === "document" ? (
           renderDocMenuItems(contextMenu.doc)
+        ) : contextMenu?.kind === "deleted-document" ? (
+          renderDeletedDocMenuItems(contextMenu.doc)
         ) : contextMenu?.kind === "tree" ? (
           <>
             <DropdownMenuItem onSelect={() => onCreateInstantPage(activeFolderId)} className="text-sm">

@@ -1,10 +1,25 @@
 // REST client for Guild Spaces: CRUD, folders, uploads, inline Markdown,
 // versioning, hybrid RAG search, access grants, and organization admin settings.
 
-import type { AccessEntry, AccessList, AccessPerson, AccessTeam, SpaceRef, SpaceSummary } from "@guild/wire/rest";
+import type {
+  AccessEntry,
+  AccessList,
+  AccessPerson,
+  AccessTeam,
+  SpaceRef,
+  SpaceSummary as WireSpaceSummary,
+} from "@guild/wire/rest";
 import { request, requestResponse } from "./request";
 
-export type { SpaceRef, SpaceSummary };
+export type { SpaceRef };
+
+export interface SpaceSummary extends WireSpaceSummary {
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_by_name?: string;
+  can_permanently_delete?: boolean;
+  deleted_document_count?: number;
+}
 
 export type SpaceKind = "standalone" | "project";
 export type SpaceVisibility = "private" | "org";
@@ -31,6 +46,9 @@ export interface SpaceFolder {
   created_by: string;
   created_at: string;
   updated_at: string;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_by_name?: string;
 }
 
 export interface SpaceDocument {
@@ -60,6 +78,9 @@ export interface SpaceDocument {
   updated_by_name?: string;
   created_at: string;
   updated_at: string;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
+  deleted_by_name?: string;
 }
 
 export interface SpaceDocumentVersion {
@@ -140,6 +161,7 @@ export interface DocumentDetail {
   space_name: string;
   can_edit: boolean;
   can_delete: boolean;
+  can_permanently_delete?: boolean;
   versions: SpaceDocumentVersion[];
   markdown_content: string;
   chunks_preview: SpaceChunk[];
@@ -218,8 +240,9 @@ const enc = encodeURIComponent;
 
 // --- Spaces CRUD ---
 
-export async function listSpaces(): Promise<SpaceSummary[]> {
-  const res = await request<{ spaces?: SpaceSummary[] }>("GET", "/api/v1/spaces");
+export async function listSpaces(opts?: { includeDeleted?: boolean }): Promise<SpaceSummary[]> {
+  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
+  const res = await request<{ spaces?: SpaceSummary[] }>("GET", `/api/v1/spaces${qs}`);
   return res.spaces ?? [];
 }
 
@@ -237,8 +260,19 @@ export function createSpace(body: {
   return request<SpaceSummary>("POST", "/api/v1/spaces", body);
 }
 
-export async function getSpace(id: string): Promise<SpaceDetail> {
-  const res = await request<SpaceDetail>("GET", `/api/v1/spaces/${enc(id)}`);
+export async function getSpace(id: string, opts?: { includeDeleted?: boolean }): Promise<SpaceDetail> {
+  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
+  const res = await request<SpaceDetail>("GET", `/api/v1/spaces/${enc(id)}${qs}`);
+  return {
+    space: res.space,
+    folders: res.folders ?? [],
+    documents: res.documents ?? [],
+  };
+}
+
+export async function getProjectSpace(projectId: string, opts?: { includeDeleted?: boolean }): Promise<SpaceDetail> {
+  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
+  const res = await request<SpaceDetail>("GET", `/api/v1/projects/${enc(projectId)}/space${qs}`);
   return {
     space: res.space,
     folders: res.folders ?? [],
@@ -260,8 +294,13 @@ export function updateSpace(
   return request<SpaceSummary>("PATCH", `/api/v1/spaces/${enc(id)}`, body);
 }
 
-export function deleteSpace(id: string): Promise<{ deleted: boolean }> {
-  return request<{ deleted: boolean }>("DELETE", `/api/v1/spaces/${enc(id)}`);
+export function deleteSpace(id: string, opts?: { permanent?: boolean }): Promise<{ deleted: boolean }> {
+  const qs = opts?.permanent ? "?permanent=true" : "";
+  return request<{ deleted: boolean }>("DELETE", `/api/v1/spaces/${enc(id)}${qs}`);
+}
+
+export function restoreSpace(spaceId: string): Promise<SpaceSummary> {
+  return request<SpaceSummary>("POST", `/api/v1/spaces/${enc(spaceId)}/restore`);
 }
 
 // --- Folders CRUD ---
@@ -332,8 +371,13 @@ export function reorderSpaceTreeItem(
   return request<{ reordered: boolean }>("POST", `/api/v1/spaces/${enc(spaceId)}/reorder`, body);
 }
 
-export async function getSpaceDocument(spaceId: string, docId: string): Promise<DocumentDetail> {
-  const res = await request<DocumentDetail>("GET", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}`);
+export async function getSpaceDocument(
+  spaceId: string,
+  docId: string,
+  opts?: { includeDeleted?: boolean },
+): Promise<DocumentDetail> {
+  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
+  const res = await request<DocumentDetail>("GET", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}${qs}`);
   return {
     ...res,
     versions: res.versions ?? [],
@@ -342,8 +386,12 @@ export async function getSpaceDocument(spaceId: string, docId: string): Promise<
   };
 }
 
-export async function getSpaceDocumentByID(docId: string): Promise<DocumentDetail> {
-  const res = await request<DocumentDetail>("GET", `/api/v1/spaces/documents/${enc(docId)}`);
+export async function getSpaceDocumentByID(
+  docId: string,
+  opts?: { includeDeleted?: boolean },
+): Promise<DocumentDetail> {
+  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
+  const res = await request<DocumentDetail>("GET", `/api/v1/spaces/documents/${enc(docId)}${qs}`);
   return {
     ...res,
     versions: res.versions ?? [],
@@ -454,30 +502,69 @@ export function reindexSpaceDocument(spaceId: string, docId: string): Promise<{ 
   return request<{ queued: boolean }>("POST", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}/reindex`);
 }
 
-export function deleteSpaceDocument(spaceId: string, docId: string): Promise<{ deleted: boolean }> {
-  return request<{ deleted: boolean }>("DELETE", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}`);
+export function deleteSpaceDocument(
+  spaceId: string,
+  docId: string,
+  opts?: { permanent?: boolean },
+): Promise<{ deleted: boolean }> {
+  const qs = opts?.permanent ? "?permanent=true" : "";
+  return request<{ deleted: boolean }>("DELETE", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}${qs}`);
 }
 
-export async function getSpaceDocumentMarkdown(spaceId: string, docId: string, versionId?: string): Promise<string> {
-  const qs = versionId ? `?version=${enc(versionId)}` : "";
-  const res = await requestResponse("GET", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}/markdown${qs}`);
+export function restoreSpaceDocument(spaceId: string, docId: string): Promise<SpaceDocument> {
+  return request<SpaceDocument>("POST", `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}/restore`);
+}
+
+function normalizeDocReadOpts(versionIdOrOpts?: string | { versionId?: string; includeDeleted?: boolean }): {
+  versionId?: string;
+  includeDeleted?: boolean;
+} {
+  if (typeof versionIdOrOpts === "string") {
+    return { versionId: versionIdOrOpts };
+  }
+  return versionIdOrOpts ?? {};
+}
+
+export async function getSpaceDocumentMarkdown(
+  spaceId: string,
+  docId: string,
+  versionIdOrOpts?: string | { versionId?: string; includeDeleted?: boolean },
+): Promise<string> {
+  const opts = normalizeDocReadOpts(versionIdOrOpts);
+  const params = new URLSearchParams();
+  if (opts.versionId) params.set("version", opts.versionId);
+  if (opts.includeDeleted) params.set("include_deleted", "true");
+  const qs = params.toString();
+  const res = await requestResponse(
+    "GET",
+    `/api/v1/spaces/${enc(spaceId)}/documents/${enc(docId)}/markdown${qs ? `?${qs}` : ""}`,
+  );
   return res.text();
 }
 
-export async function getSpaceDocumentMarkdownByID(docId: string, versionId?: string): Promise<string> {
-  const qs = versionId ? `?version=${enc(versionId)}` : "";
-  const res = await requestResponse("GET", `/api/v1/spaces/documents/${enc(docId)}/markdown${qs}`);
+export async function getSpaceDocumentMarkdownByID(
+  docId: string,
+  versionIdOrOpts?: string | { versionId?: string; includeDeleted?: boolean },
+): Promise<string> {
+  const opts = normalizeDocReadOpts(versionIdOrOpts);
+  const params = new URLSearchParams();
+  if (opts.versionId) params.set("version", opts.versionId);
+  if (opts.includeDeleted) params.set("include_deleted", "true");
+  const qs = params.toString();
+  const res = await requestResponse("GET", `/api/v1/spaces/documents/${enc(docId)}/markdown${qs ? `?${qs}` : ""}`);
   return res.text();
 }
 
 export async function listSpaceDocumentChunks(
   spaceId: string,
   docId: string,
-  opts?: { offset?: number; limit?: number },
+  opts?: { offset?: number; limit?: number; versionId?: string; includeDeleted?: boolean },
 ): Promise<ChunksPageResponse> {
   const params = new URLSearchParams();
   if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.versionId) params.set("version", opts.versionId);
+  if (opts?.includeDeleted) params.set("include_deleted", "true");
   const qs = params.toString();
   const res = await request<ChunksPageResponse>(
     "GET",
@@ -493,11 +580,13 @@ export async function listSpaceDocumentChunks(
 
 export async function listSpaceDocumentChunksByID(
   docId: string,
-  opts?: { offset?: number; limit?: number },
+  opts?: { offset?: number; limit?: number; versionId?: string; includeDeleted?: boolean },
 ): Promise<ChunksPageResponse> {
   const params = new URLSearchParams();
   if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.versionId) params.set("version", opts.versionId);
+  if (opts?.includeDeleted) params.set("include_deleted", "true");
   const qs = params.toString();
   const res = await request<ChunksPageResponse>(
     "GET",
@@ -527,11 +616,13 @@ function parseFilenameFromDisposition(header: string | null): string {
 
 export async function fetchSpaceOriginalBlob(
   docId: string,
-  versionId?: string,
+  versionIdOrOpts?: string | { versionId?: string; includeDeleted?: boolean },
 ): Promise<{ blob: Blob; filename: string; contentType: string }> {
+  const opts = normalizeDocReadOpts(versionIdOrOpts);
   const params = new URLSearchParams();
   params.set("inline", "1");
-  if (versionId) params.set("version", versionId);
+  if (opts.versionId) params.set("version", opts.versionId);
+  if (opts.includeDeleted) params.set("include_deleted", "true");
   const res = await requestResponse("GET", `/api/v1/spaces/documents/${enc(docId)}/original?${params.toString()}`);
   const blob = await res.blob();
   const filename = parseFilenameFromDisposition(res.headers.get("content-disposition"));
@@ -539,8 +630,12 @@ export async function fetchSpaceOriginalBlob(
   return { blob, filename, contentType };
 }
 
-export async function downloadSpaceOriginal(docId: string, filename: string, versionId?: string): Promise<void> {
-  const { blob, filename: serverFilename } = await fetchSpaceOriginalBlob(docId, versionId);
+export async function downloadSpaceOriginal(
+  docId: string,
+  filename: string,
+  versionIdOrOpts?: string | { versionId?: string; includeDeleted?: boolean },
+): Promise<void> {
+  const { blob, filename: serverFilename } = await fetchSpaceOriginalBlob(docId, versionIdOrOpts);
   const url = URL.createObjectURL(blob);
   try {
     const a = document.createElement("a");
@@ -602,8 +697,9 @@ export async function listSpaceAccessTeams(): Promise<AccessTeam[]> {
 
 // --- Organization Admin ---
 
-export async function listOrgSpaces(): Promise<SpaceSummary[]> {
-  const res = await request<{ spaces?: SpaceSummary[] }>("GET", "/api/v1/org/spaces");
+export async function listOrgSpaces(opts?: { includeDeleted?: boolean }): Promise<SpaceSummary[]> {
+  const qs = opts?.includeDeleted ? "?include_deleted=true" : "";
+  const res = await request<{ spaces?: SpaceSummary[] }>("GET", `/api/v1/org/spaces${qs}`);
   return res.spaces ?? [];
 }
 

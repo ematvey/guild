@@ -66,25 +66,36 @@ export function clearSpaceAssetCache(): void {
 registerSessionReset(clearSpaceAssetCache);
 
 /** Fetches a space image asset with Guild auth and returns a cached blob object URL. */
-export function fetchSpaceAssetBlobUrl(spaceId: string, assetId: string): Promise<string> {
-  const key = `${spaceId}/${assetId}`;
-  const cached = blobUrlCache.get(key);
+export function fetchSpaceAssetBlobUrl(
+  spaceId: string,
+  assetId: string,
+  opts?: { includeDeleted?: boolean },
+): Promise<string> {
+  const includeDeleted = Boolean(opts?.includeDeleted);
+  const activeKey = `${spaceId}/${assetId}`;
+  const requestKey = includeDeleted ? `${activeKey}?include_deleted=true` : activeKey;
+
+  const cached = blobUrlCache.get(activeKey) ?? (includeDeleted ? blobUrlCache.get(requestKey) : undefined);
   if (cached) return Promise.resolve(cached);
 
-  const pending = inFlightRequests.get(key);
+  const pending = inFlightRequests.get(requestKey);
   if (pending) return pending;
 
+  const path = includeDeleted
+    ? `/api/v1/spaces/${spaceId}/assets/${assetId}?include_deleted=true`
+    : `/api/v1/spaces/${spaceId}/assets/${assetId}`;
+
   const promise = (async () => {
-    const res = await requestResponse("GET", `/api/v1/spaces/${spaceId}/assets/${assetId}`);
+    const res = await requestResponse("GET", path);
     const blob = await res.blob();
     const objectUrl = URL.createObjectURL(blob);
-    blobUrlCache.set(key, objectUrl);
+    blobUrlCache.set(requestKey, objectUrl);
     return objectUrl;
   })().finally(() => {
-    inFlightRequests.delete(key);
+    inFlightRequests.delete(requestKey);
   });
 
-  inFlightRequests.set(key, promise);
+  inFlightRequests.set(requestKey, promise);
   return promise;
 }
 

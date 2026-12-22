@@ -98,7 +98,7 @@ export interface SocketHandlers {
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
   /** The Spaces visible to the member: on connect and on every Space change. */
-  onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean) => void;
+  onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean, deletedSpaces?: SpaceSummary[]) => void;
   /** An incremental Space mutation notice. */
   onSpaceEvent?: (event: Omit<Extract<ServerFrame, { type: "space_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
@@ -253,7 +253,7 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       handlers.onAppList?.(message.apps);
       return;
     case "space_list":
-      handlers.onSpaceList?.(message.spaces, message.can_create);
+      handlers.onSpaceList?.(message.spaces, message.can_create, message.deleted_spaces);
       return;
     case "space_event": {
       const { type: _type, ...event } = message;

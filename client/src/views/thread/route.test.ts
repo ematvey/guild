@@ -171,6 +171,67 @@ describe("project workspace routing", () => {
     expect(
       canonicalRoute(malformed, { role: "member", hasEngine: false, pathname: "/project/p-1/workspace/unknown/extra" }),
     ).toEqual({});
+
+    // ?deleted=1 round-trips across project workspace root, folder, and document routes.
+    const rootDeleted = parseChatRoute("/project/p-1/workspace", "?deleted=1");
+    expect(rootDeleted.projectWorkspace).toEqual({ showDeleted: true });
+    expect(
+      chatRoutePath(
+        null,
+        "p-1",
+        null,
+        null,
+        "chats",
+        null,
+        null,
+        false,
+        null,
+        rootDeleted.usage,
+        null,
+        null,
+        rootDeleted.projectWorkspace ?? null,
+      ),
+    ).toBe("/project/p-1/workspace?deleted=1");
+
+    const folderDeleted = parseChatRoute("/project/p-1/workspace/folder/f-2", "?deleted=1");
+    expect(folderDeleted.projectWorkspace).toEqual({ folderId: "f-2", showDeleted: true });
+    expect(
+      chatRoutePath(
+        null,
+        "p-1",
+        null,
+        null,
+        "chats",
+        null,
+        null,
+        false,
+        null,
+        folderDeleted.usage,
+        null,
+        null,
+        folderDeleted.projectWorkspace ?? null,
+      ),
+    ).toBe("/project/p-1/workspace/folder/f-2?deleted=1");
+
+    const docDeleted = parseChatRoute("/project/p-1/workspace/doc/d-3", "?panel=history&deleted=1");
+    expect(docDeleted.projectWorkspace).toEqual({ docId: "d-3", panel: "history", showDeleted: true });
+    expect(
+      chatRoutePath(
+        null,
+        "p-1",
+        null,
+        null,
+        "chats",
+        null,
+        null,
+        false,
+        null,
+        docDeleted.usage,
+        null,
+        null,
+        docDeleted.projectWorkspace ?? null,
+      ),
+    ).toBe("/project/p-1/workspace/doc/d-3?panel=history&deleted=1");
   });
 
   it("clears projectWorkspace when leaving the project or opening a chat/new chat", () => {

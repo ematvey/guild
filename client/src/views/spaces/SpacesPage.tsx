@@ -13,8 +13,8 @@ import { toast } from "sonner";
 import {
   AlertCircle,
   ArrowLeft,
-  Layers,
   Bot,
+  Check,
   ChevronRight,
   ChevronsRight,
   Download,
@@ -23,9 +23,12 @@ import {
   FolderInput,
   FolderPlus,
   FolderUp,
+  Layers,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Share2,
   Sparkles,
@@ -56,8 +59,11 @@ import {
 } from "@guild/ui/components/dialog";
 import {
   type ContextMenuPoint,
+  DropdownMenu,
+  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuTrigger,
   PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -80,6 +86,8 @@ import {
   listSpaces,
   reorderSpaceTreeItem,
   replaceSpaceDocument,
+  restoreSpace,
+  restoreSpaceDocument,
   searchSpaces,
   updateSpace,
   updateSpaceDocument,
@@ -93,6 +101,7 @@ import {
   type SpaceSummary,
 } from "../../lib/api/spaces";
 import { count, formatBytes } from "../../lib/format";
+import { useMemberProfile } from "../../lib/profile-store";
 import { relativeTime } from "../../lib/relative-time";
 import { useDebounced } from "../../lib/use-debounced";
 import { AccessSummaryPill, resolveAccessSummary } from "./access-pill";
@@ -120,7 +129,7 @@ import {
 type Navigate = (next: SpacesRoute, opts?: { replace?: boolean }) => void;
 
 export interface SpaceWorkspaceNavigateTarget {
-  spaceId?: string;
+  spaceId?: string | null;
   folderId?: string | null;
   docId?: string | null;
   versionId?: string | null;
@@ -128,6 +137,7 @@ export interface SpaceWorkspaceNavigateTarget {
   chunk?: number | null;
   page?: number | null;
   panel?: SpaceDocPanel | null;
+  showDeleted?: boolean;
 }
 
 export interface SpaceWorkspaceProps {
@@ -139,6 +149,7 @@ export interface SpaceWorkspaceProps {
   chunk?: number | null;
   page?: number | null;
   panel?: SpaceDocPanel | null;
+  showDeleted?: boolean;
   /** "space" (default, standalone Spaces surface) or "project" (embedded inside a Project). */
   surface?: "space" | "project";
   /** Display title override when embedded inside a Project. */
@@ -503,11 +514,13 @@ function FolderReadmeSection({
   spaceId,
   readmeDoc,
   canEdit,
+  includeDeleted = false,
   onOpenDoc,
 }: {
   spaceId: string;
   readmeDoc: SpaceDocument;
   canEdit: boolean;
+  includeDeleted?: boolean;
   onOpenDoc: (docId: string) => void;
 }) {
   const [content, setContent] = useState<string | null>(null);
@@ -516,7 +529,7 @@ function FolderReadmeSection({
   useEffect(() => {
     let dead = false;
     setLoading(true);
-    getSpaceDocumentMarkdown(spaceId, readmeDoc.id)
+    getSpaceDocumentMarkdown(spaceId, readmeDoc.id, includeDeleted ? { includeDeleted: true } : undefined)
       .then((text) => {
         if (!dead) setContent(text);
       })
@@ -529,7 +542,7 @@ function FolderReadmeSection({
     return () => {
       dead = true;
     };
-  }, [spaceId, readmeDoc.id, readmeDoc.updated_at]);
+  }, [spaceId, readmeDoc.id, readmeDoc.updated_at, includeDeleted]);
 
   return (
     <section className="rounded-2xl border border-border/80 bg-card/40 px-6 py-6 sm:px-8 sm:py-7">
@@ -560,7 +573,7 @@ function FolderReadmeSection({
           Loading README…
         </div>
       ) : content && content.trim() !== "" ? (
-        <ProgressiveMarkdown content={content} />
+        <ProgressiveMarkdown content={content} includeDeleted={includeDeleted} />
       ) : (
         <p className="text-sm text-muted-foreground">This README is empty.</p>
       )}
@@ -598,7 +611,10 @@ function HighlightedSnippet({ text, query }: { text: string; query: string }) {
 // --- Index View (/spaces) ---
 
 function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Navigate }) {
-  const { spaces, ready, canCreate } = useSpaces();
+  const { spaces, deletedSpaces, ready, canCreate } = useSpaces();
+  const me = useMemberProfile();
+  const isAdmin = me?.role === "admin";
+  const showDeleted = Boolean(route.showDeleted);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [cardContext, setCardContext] = useState<{ space: SpaceSummary; point: ContextMenuPoint } | null>(null);
@@ -606,6 +622,9 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const [editingSpace, setEditingSpace] = useState<SpaceSummary | null>(null);
   const [deletingSpace, setDeletingSpace] = useState<SpaceSummary | null>(null);
   const [deletingSpaceBusy, setDeletingSpaceBusy] = useState(false);
+  const [permanentDeleteSpace, setPermanentDeleteSpace] = useState<SpaceSummary | null>(null);
+  const [permanentDeleteBusy, setPermanentDeleteBusy] = useState(false);
+  const [restoringSpaceId, setRestoringSpaceId] = useState<string | null>(null);
   const [queryInput, setQueryInput] = useState(route.q ?? "");
   const debouncedQuery = useDebounced(queryInput.trim(), 280);
   const [searchResult, setSearchResult] = useState<SpaceSearchResponse | null>(null);
@@ -614,14 +633,22 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeFilter: "all" | "editable" = route.filter === "editable" ? "editable" : "all";
+  const activeSpaces = useMemo(() => spaces.filter((s) => !s.deleted_at), [spaces]);
 
-  // Seed list and creation policy once via HTTP if the WebSocket hasn't pushed space_list yet.
+  // Seed active + trashed lists and creation policy once via HTTP if the WebSocket hasn't pushed space_list yet.
+  // Once connected (and on every reconnect), authoritative `space_list` and `space_event` frames reconcile both lists.
   useEffect(() => {
     if (ready) return;
     let dead = false;
-    Promise.all([listSpaces(), getSpacePolicy().catch(() => null)])
+    Promise.all([listSpaces({ includeDeleted: true }), getSpacePolicy().catch(() => null)])
       .then(([rows, policy]) => {
-        if (!dead) applySpaceList(rows, policy?.can_create);
+        if (!dead) {
+          applySpaceList(
+            rows.filter((s) => !s.deleted_at),
+            policy?.can_create,
+            rows.filter((s) => Boolean(s.deleted_at)),
+          );
+        }
       })
       .catch(() => {
         // WS will deliver when connected.
@@ -681,18 +708,29 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   }, [debouncedQuery, runSearch]);
 
   const updateUrlQuery = useCallback(
-    (q: string, filter: SpacesFilter) => {
+    (q: string, filter: SpacesFilter, nextShowDeleted: boolean = showDeleted) => {
       onNavigate(
         {
           spaceId: null,
           ...(q.trim() ? { q: q.trim() } : {}),
           ...(filter !== "all" ? { filter } : {}),
+          ...(nextShowDeleted ? { showDeleted: true } : {}),
         },
         { replace: true },
       );
     },
-    [onNavigate],
+    [onNavigate, showDeleted],
   );
+
+  const toggleShowDeleted = useCallback(() => {
+    const next = !showDeleted;
+    onNavigate({
+      spaceId: null,
+      ...(queryInput.trim() ? { q: queryInput.trim() } : {}),
+      ...(activeFilter !== "all" ? { filter: activeFilter } : {}),
+      ...(next ? { showDeleted: true } : {}),
+    });
+  }, [onNavigate, showDeleted, queryInput, activeFilter]);
 
   // Sync settled query to URL without fighting keystrokes.
   useEffect(() => {
@@ -706,24 +744,35 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
   const showEditFilter = useMemo(() => {
     let hasEditable = false;
     let hasReadOnly = false;
-    for (const space of spaces) {
+    for (const space of activeSpaces) {
       if (space.can_edit) hasEditable = true;
       else hasReadOnly = true;
       if (hasEditable && hasReadOnly) return true;
     }
     return false;
-  }, [spaces]);
+  }, [activeSpaces]);
 
   const filteredSpaces = useMemo(() => {
     const q = queryInput.trim().toLowerCase();
-    return spaces.filter((space) => {
+    return activeSpaces.filter((space) => {
       if (activeFilter === "editable" && !space.can_edit) return false;
       if (q && !`${space.name} ${space.description} ${space.owner_label}`.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [spaces, activeFilter, queryInput]);
+  }, [activeSpaces, activeFilter, queryInput]);
+
+  const filteredDeletedSpaces = useMemo(() => {
+    const q = queryInput.trim().toLowerCase();
+    return deletedSpaces.filter((space) => {
+      if (activeFilter === "editable" && !space.can_edit) return false;
+      if (q && !`${space.name} ${space.description} ${space.owner_label}`.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [deletedSpaces, activeFilter, queryInput]);
 
   const handleCreate = async (values: {
     name: string;
@@ -752,8 +801,12 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
 
   const refreshSpaceList = async () => {
     try {
-      const rows = await listSpaces();
-      applySpaceList(rows);
+      const rows = await listSpaces({ includeDeleted: true });
+      applySpaceList(
+        rows.filter((s) => !s.deleted_at),
+        undefined,
+        rows.filter((s) => Boolean(s.deleted_at)),
+      );
     } catch {
       // Socket updates will keep list in sync.
     }
@@ -766,22 +819,64 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
     toast.success("Space updated");
   };
 
+  const handleRestoreIndexSpace = async (space: SpaceSummary) => {
+    setRestoringSpaceId(space.id);
+    try {
+      await restoreSpace(space.id);
+      await refreshSpaceList();
+      toast.success("Space restored", { description: space.name });
+    } catch (err: unknown) {
+      toast.error("Could not restore space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringSpaceId(null);
+    }
+  };
+
   const handleDeleteIndexSpace = async () => {
     if (!deletingSpace) return;
+    const target = deletingSpace;
     setDeletingSpaceBusy(true);
     try {
-      await deleteSpace(deletingSpace.id);
+      await deleteSpace(target.id);
       setDeletingSpace(null);
       await refreshSpaceList();
-      toast.success("Space deleted");
+      toast.success("Moved to trash", {
+        description: target.name,
+        action: {
+          label: "Undo",
+          onClick: () => void handleRestoreIndexSpace(target),
+        },
+      });
     } catch (err: unknown) {
-      toast.error("Could not delete space", {
+      toast.error("Could not move space to trash", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setDeletingSpaceBusy(false);
     }
   };
+
+  const handlePermanentDeleteIndexSpace = async () => {
+    if (!permanentDeleteSpace) return;
+    const target = permanentDeleteSpace;
+    setPermanentDeleteBusy(true);
+    try {
+      await deleteSpace(target.id, { permanent: true });
+      setPermanentDeleteSpace(null);
+      await refreshSpaceList();
+      toast.success("Space permanently deleted", { description: target.name });
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPermanentDeleteBusy(false);
+    }
+  };
+
+  const canPermanentlyDeleteSpace = (space: SpaceSummary) => isAdmin || Boolean(space.can_permanently_delete);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -790,18 +885,41 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
           variant="work"
           title="Spaces"
           actions={
-            canCreate ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="New space"
-                title="New space"
-                onClick={() => setCreateOpen(true)}
-              >
-                <Plus />
-              </Button>
-            ) : undefined
+            <div className="flex items-center gap-1">
+              {canCreate && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="New space"
+                  title="New space"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  <Plus />
+                </Button>
+              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Spaces options"
+                    title="Spaces options"
+                    className="text-muted-foreground hover:text-foreground"
+                  >
+                    <MoreHorizontal />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem onSelect={toggleShowDeleted} className="text-sm">
+                    <Trash2 className="size-3.5" />
+                    <span>Show deleted</span>
+                    {showDeleted && <Check className="ml-auto size-3.5" />}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           }
         />
 
@@ -979,26 +1097,28 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               {/* Spacious Space Cards */}
               {!ready ? (
                 <SkeletonRows rows={4} />
-              ) : spaces.length === 0 ? (
-                <div className="py-12">
-                  <EmptyState
-                    icon={Layers}
-                    title="No spaces yet"
-                    hint={
-                      canCreate
-                        ? "Create a space to write pages and upload PDFs, Office docs, and spreadsheets your team and agents can search."
-                        : "No spaces available yet. Ask an organization admin to create or share a space."
-                    }
-                    action={
-                      canCreate ? (
-                        <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
-                          <Plus className="size-4" />
-                          New space
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                </div>
+              ) : activeSpaces.length === 0 ? (
+                !showDeleted || filteredDeletedSpaces.length === 0 ? (
+                  <div className="py-12">
+                    <EmptyState
+                      icon={Layers}
+                      title="No spaces yet"
+                      hint={
+                        canCreate
+                          ? "Create a space to write pages and upload PDFs, Office docs, and spreadsheets your team and agents can search."
+                          : "No spaces available yet. Ask an organization admin to create or share a space."
+                      }
+                      action={
+                        canCreate ? (
+                          <Button type="button" size="sm" onClick={() => setCreateOpen(true)} className="text-sm">
+                            <Plus className="size-4" />
+                            New space
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  </div>
+                ) : null
               ) : filteredSpaces.length === 0 ? (
                 <div className="py-10">
                   <EmptyState
@@ -1095,44 +1215,195 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
                   })}
                 </div>
               )}
+
+              {/* Deleted Spaces Section (shown when Show deleted is toggled on) */}
+              {showDeleted && (
+                <section aria-label="Deleted spaces" className="space-y-3 border-t border-border/70 pt-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                      <Trash2 className="size-3.5" />
+                      <span>Deleted spaces</span>
+                    </h2>
+                    <span className="text-sm text-muted-foreground">
+                      {!ready ? "Loading…" : count(filteredDeletedSpaces.length, "space", "spaces")}
+                    </span>
+                  </div>
+
+                  {!ready && filteredDeletedSpaces.length === 0 ? (
+                    <SkeletonRows rows={2} />
+                  ) : filteredDeletedSpaces.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-border/80 bg-muted/15 px-4 py-6 text-center text-sm text-muted-foreground">
+                      No deleted spaces.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      {filteredDeletedSpaces.map((space) => {
+                        const allowPermDelete = canPermanentlyDeleteSpace(space);
+                        const restoringThis = restoringSpaceId === space.id;
+                        return (
+                          <div
+                            key={space.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => onNavigate({ spaceId: space.id, showDeleted: true })}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                onNavigate({ spaceId: space.id, showDeleted: true });
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              setCardContext({ space, point: { x: e.clientX, y: e.clientY } });
+                            }}
+                            className="group flex min-w-0 cursor-pointer flex-col justify-between gap-4 rounded-xl border border-dashed border-border/90 bg-muted/20 p-5 text-left transition-all hover:border-foreground/25 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <div className="min-w-0 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2.5">
+                                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-background/70 text-muted-foreground">
+                                    <Trash2 className="size-4" />
+                                  </span>
+                                  <FadeText
+                                    as="h3"
+                                    className="text-base font-semibold tracking-tight text-foreground/85"
+                                  >
+                                    {space.name}
+                                  </FadeText>
+                                </div>
+                                <span className="inline-flex shrink-0 items-center rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-sm font-medium text-destructive">
+                                  In trash
+                                </span>
+                              </div>
+
+                              {space.description ? (
+                                <p className="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
+                                  {space.description}
+                                </p>
+                              ) : (
+                                <p className="text-sm text-muted-foreground/50">No description</p>
+                              )}
+
+                              <p className="text-sm text-muted-foreground">
+                                Deleted {space.deleted_at ? relativeTime(space.deleted_at) : "recently"}
+                                {space.deleted_by_name ? ` by ${space.deleted_by_name}` : ""}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                              <span className="text-sm text-muted-foreground">
+                                {count(space.document_count, "doc")}
+                              </span>
+                              <div
+                                className="flex items-center gap-1.5"
+                                onClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => e.stopPropagation()}
+                              >
+                                {space.can_manage && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={restoringThis}
+                                    onClick={() => void handleRestoreIndexSpace(space)}
+                                    className="h-7 gap-1 px-2.5 text-sm"
+                                  >
+                                    {restoringThis ? (
+                                      <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                      <RotateCcw className="size-3.5" />
+                                    )}
+                                    Restore
+                                  </Button>
+                                )}
+                                {allowPermDelete && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setPermanentDeleteSpace(space)}
+                                    className="h-7 gap-1 px-2 text-sm text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                    Delete permanently
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
             </>
           )}
         </div>
       </div>
 
       <PointerContextMenu point={cardContext?.point ?? null} onClose={() => setCardContext(null)} className="min-w-52">
-        {cardContext && (
-          <>
-            <DropdownMenuItem onSelect={() => onNavigate({ spaceId: cardContext.space.id })} className="text-sm">
-              <Layers className="size-3.5" />
-              Open space
-            </DropdownMenuItem>
-            {(cardContext.space.can_manage || cardContext.space.can_edit) && (
-              <DropdownMenuItem onSelect={() => setSharingSpace(cardContext.space)} className="text-sm">
-                <Share2 className="size-3.5" />
-                Share &amp; settings
+        {cardContext &&
+          (cardContext.space.deleted_at ? (
+            <>
+              <DropdownMenuItem
+                onSelect={() => onNavigate({ spaceId: cardContext.space.id, showDeleted: true })}
+                className="text-sm"
+              >
+                <Layers className="size-3.5" />
+                Open space
               </DropdownMenuItem>
-            )}
-            {cardContext.space.can_edit && (
-              <DropdownMenuItem onSelect={() => setEditingSpace(cardContext.space)} className="text-sm">
-                <Pencil className="size-3.5" />
-                Rename &amp; description
-              </DropdownMenuItem>
-            )}
-            {cardContext.space.can_delete && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => setDeletingSpace(cardContext.space)}
-                  className="text-sm text-destructive focus:text-destructive"
-                >
-                  <Trash2 className="size-3.5" />
-                  Delete space
+              {cardContext.space.can_manage && (
+                <DropdownMenuItem onSelect={() => void handleRestoreIndexSpace(cardContext.space)} className="text-sm">
+                  <RotateCcw className="size-3.5" />
+                  Restore
                 </DropdownMenuItem>
-              </>
-            )}
-          </>
-        )}
+              )}
+              {canPermanentlyDeleteSpace(cardContext.space) && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => setPermanentDeleteSpace(cardContext.space)}
+                    className="text-sm text-destructive focus:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Delete permanently
+                  </DropdownMenuItem>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <DropdownMenuItem onSelect={() => onNavigate({ spaceId: cardContext.space.id })} className="text-sm">
+                <Layers className="size-3.5" />
+                Open space
+              </DropdownMenuItem>
+              {(cardContext.space.can_manage || cardContext.space.can_edit) && (
+                <DropdownMenuItem onSelect={() => setSharingSpace(cardContext.space)} className="text-sm">
+                  <Share2 className="size-3.5" />
+                  Share &amp; settings
+                </DropdownMenuItem>
+              )}
+              {cardContext.space.can_edit && (
+                <DropdownMenuItem onSelect={() => setEditingSpace(cardContext.space)} className="text-sm">
+                  <Pencil className="size-3.5" />
+                  Rename &amp; description
+                </DropdownMenuItem>
+              )}
+              {cardContext.space.can_delete && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => setDeletingSpace(cardContext.space)}
+                    className="text-sm text-destructive focus:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Move to trash
+                  </DropdownMenuItem>
+                </>
+              )}
+            </>
+          ))}
       </PointerContextMenu>
 
       {canCreate && <SpaceFormDialog open={createOpen} onOpenChange={setCreateOpen} onSubmit={handleCreate} />}
@@ -1163,9 +1434,10 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
       <AlertDialog open={deletingSpace !== null} onOpenChange={(open) => !open && setDeletingSpace(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete space “{deletingSpace?.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>Move “{deletingSpace?.name}” to trash?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently removes the space, all folders, documents, version history, and search index.
+              This space will be hidden from members and search. You can restore it anytime from Show deleted. Only
+              organization admins can permanently delete it.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1176,7 +1448,32 @@ function SpacesIndex({ route, onNavigate }: { route: SpacesRoute; onNavigate: Na
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deletingSpaceBusy && <Loader2 className="size-4 animate-spin" />}
-              Delete space
+              Move to trash
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={permanentDeleteSpace !== null} onOpenChange={(open) => !open && setPermanentDeleteSpace(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Permanently delete space?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently erases all pages, files, versions, and search indexes and cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={permanentDeleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={permanentDeleteBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                void handlePermanentDeleteIndexSpace();
+              }}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {permanentDeleteBusy && <Loader2 className="size-4 animate-spin" />}
+              Delete permanently
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1196,11 +1493,14 @@ export function SpaceWorkspace({
   chunk,
   page,
   panel,
+  showDeleted = false,
   surface = "space",
   projectTitle,
   onBack,
   onNavigate,
 }: SpaceWorkspaceProps) {
+  const me = useMemberProfile();
+  const isAdmin = me?.role === "admin";
   const isProject = surface === "project";
 
   const [detail, setDetail] = useState<SpaceDetail | null>(null);
@@ -1219,6 +1519,11 @@ export function SpaceWorkspace({
   const [editSpaceOpen, setEditSpaceOpen] = useState(false);
   const [deleteSpaceOpen, setDeleteSpaceOpen] = useState(false);
   const [deletingSpace, setDeletingSpace] = useState(false);
+  const [permanentDeleteSpaceOpen, setPermanentDeleteSpaceOpen] = useState(false);
+  const [permanentDeletingSpace, setPermanentDeletingSpace] = useState(false);
+  const [restoringSpace, setRestoringSpace] = useState(false);
+  const [permanentDeleteDocTarget, setPermanentDeleteDocTarget] = useState<SpaceDocument | null>(null);
+  const [permanentDeletingDoc, setPermanentDeletingDoc] = useState(false);
   const [creatingPage, setCreatingPage] = useState(false);
   const [newFolderParentId, setNewFolderParentId] = useState<string | null | undefined>(undefined);
   const [renamingFolder, setRenamingFolder] = useState<SpaceFolder | null>(null);
@@ -1251,7 +1556,7 @@ export function SpaceWorkspace({
 
   const fetchWorkspace = useCallback(async () => {
     try {
-      const res = await getSpace(spaceId);
+      const res = showDeleted ? await getSpace(spaceId, { includeDeleted: true }) : await getSpace(spaceId);
       setDetail(res);
       setError(null);
     } catch (err: unknown) {
@@ -1259,15 +1564,19 @@ export function SpaceWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [spaceId, isProject]);
+  }, [spaceId, isProject, showDeleted]);
 
+  const prevSpaceIdRef = useRef<string | null>(null);
   useEffect(() => {
-    setLoading(true);
-    setDetail(null);
-    setFilterText("");
-    setInSpaceHits(null);
+    if (prevSpaceIdRef.current !== spaceId) {
+      prevSpaceIdRef.current = spaceId;
+      setLoading(true);
+      setDetail(null);
+      setFilterText("");
+      setInSpaceHits(null);
+    }
     void fetchWorkspace();
-  }, [fetchWorkspace]);
+  }, [spaceId, fetchWorkspace]);
 
   // Apply authoritative WebSocket space_event frames directly without HTTP refetches.
   useEffect(() => {
@@ -1275,23 +1584,27 @@ export function SpaceWorkspace({
       if (event.space_id !== spaceId) return;
 
       if (event.kind === "space_deleted") {
+        if (showDeleted && event.space?.deleted_at) {
+          setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted: true }) : prev));
+          return;
+        }
         setDetail(null);
         setError(isProject ? "This workspace was deleted." : "This space was deleted.");
         if (!isProject) {
           if (onBack) onBack();
-          else onNavigate({ spaceId: undefined, folderId: null, docId: null }, { replace: true });
+          else onNavigate({ spaceId: null, folderId: null, docId: null }, { replace: true });
         }
         return;
       }
 
-      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event) : prev));
+      setDetail((prev) => (prev ? mergeSpaceEventWorkspace(prev, event, { showDeleted }) : prev));
 
-      const redirect = resolveSpaceEventNavigation(event, { docId, folderId });
+      const redirect = resolveSpaceEventNavigation(event, { docId, folderId }, { showDeleted });
       if (redirect) {
         onNavigate({ spaceId, folderId: redirect.folderId, docId: redirect.docId }, { replace: true });
       }
     });
-  }, [spaceId, isProject, docId, folderId, onBack, onNavigate]);
+  }, [spaceId, isProject, docId, folderId, showDeleted, onBack, onNavigate]);
 
   // In-space RAG search when sidebar filter has >= 2 characters.
   useEffect(() => {
@@ -1320,6 +1633,11 @@ export function SpaceWorkspace({
   const folders = detail?.folders ?? [];
   const documents = detail?.documents ?? [];
   const space = detail?.space ?? null;
+  const isSpaceTrashed = Boolean(space?.deleted_at);
+  const canEditActive = Boolean(space?.can_edit && !isSpaceTrashed);
+  const canPermanentlyDeleteSpace = Boolean(space && (isAdmin || space.can_permanently_delete));
+
+  const activeDocuments = useMemo(() => documents.filter((d) => !d.deleted_at), [documents]);
 
   const folderById = useMemo(() => {
     const map = new Map<string, SpaceFolder>();
@@ -1381,11 +1699,11 @@ export function SpaceWorkspace({
     for (const f of folders) {
       if (f.name.toLowerCase().includes(needle)) markAncestors(f.id);
     }
-    for (const d of documents) {
+    for (const d of activeDocuments) {
       if (`${d.title} ${d.filename}`.toLowerCase().includes(needle)) markAncestors(d.folder_id);
     }
     return set;
-  }, [needle, folders, documents, folderById]);
+  }, [needle, folders, activeDocuments, folderById]);
 
   const childrenFolders = useCallback(
     (parentId: string | null) =>
@@ -1398,21 +1716,21 @@ export function SpaceWorkspace({
 
   const childrenDocs = useCallback(
     (targetFolderId: string | null) =>
-      documents
+      activeDocuments
         .filter((d) => (d.folder_id ?? null) === targetFolderId)
         .filter((d) => !needle || `${d.title} ${d.filename}`.toLowerCase().includes(needle))
         .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.title.localeCompare(b.title)),
-    [documents, needle],
+    [activeDocuments, needle],
   );
 
   const spaceWikiDocs = useMemo(
-    () => documents.map((d) => ({ id: d.id, title: d.title, filename: d.filename, is_markdown: d.is_markdown })),
-    [documents],
+    () => activeDocuments.map((d) => ({ id: d.id, title: d.title, filename: d.filename, is_markdown: d.is_markdown })),
+    [activeDocuments],
   );
 
   // Upload batch helper
   const uploadItems = async (items: DroppedFileItem[], targetFolderId: string | null) => {
-    if (!space?.can_edit || items.length === 0) return;
+    if (!canEditActive || items.length === 0) return;
     setUploadProgress({ done: 0, total: items.length, current: items[0].file.name });
     let succeeded = 0;
     let lastDocId: string | null = null;
@@ -1446,27 +1764,27 @@ export function SpaceWorkspace({
 
   // External OS file/folder drag-and-drop (strictly ignores internal tree doc drag!)
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
-    if (!space?.can_edit || !isExternalFileDrag(e)) return;
+    if (!canEditActive || !isExternalFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current++;
     setIsDraggingFiles(true);
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!space?.can_edit || !isExternalFileDrag(e)) return;
+    if (!canEditActive || !isExternalFileDrag(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
   };
 
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (!space?.can_edit || !isExternalFileDrag(e)) return;
+    if (!canEditActive || !isExternalFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) setIsDraggingFiles(false);
   };
 
   const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
-    if (!space?.can_edit || !isExternalFileDrag(e)) return;
+    if (!canEditActive || !isExternalFileDrag(e)) return;
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDraggingFiles(false);
@@ -1478,7 +1796,7 @@ export function SpaceWorkspace({
 
   // Notion-style instant Markdown page creation (no blocking modal!)
   const handleCreateInstantPage = async (targetFolderId: string | null) => {
-    if (!space?.can_edit || creatingPage) return;
+    if (!canEditActive || creatingPage) return;
     setCreatingPage(true);
     try {
       const created = await createSpaceMarkdown(spaceId, {
@@ -1569,6 +1887,18 @@ export function SpaceWorkspace({
     }
   };
 
+  const handleRestoreDocument = async (doc: SpaceDocument) => {
+    try {
+      await restoreSpaceDocument(spaceId, doc.id);
+      await fetchWorkspace();
+      toast.success("Page restored", { description: doc.title });
+    } catch (err: unknown) {
+      toast.error("Could not restore page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const handleDeleteDocument = async (doc: SpaceDocument) => {
     try {
       await deleteSpaceDocument(spaceId, doc.id);
@@ -1579,12 +1909,77 @@ export function SpaceWorkspace({
         );
       }
       await fetchWorkspace();
-      toast.success(`Deleted "${doc.title}"`);
+      toast.success("Moved to trash", {
+        description: doc.title,
+        action: {
+          label: "Undo",
+          onClick: () => void handleRestoreDocument(doc),
+        },
+      });
     } catch (err: unknown) {
-      toast.error("Could not delete document", {
+      toast.error("Could not move page to trash", {
         description: err instanceof Error ? err.message : String(err),
       });
     }
+  };
+
+  const handlePermanentDeleteDocument = async () => {
+    if (!permanentDeleteDocTarget) return;
+    const target = permanentDeleteDocTarget;
+    setPermanentDeletingDoc(true);
+    try {
+      await deleteSpaceDocument(spaceId, target.id, { permanent: true });
+      setPermanentDeleteDocTarget(null);
+      if (docId === target.id) {
+        onNavigate(
+          target.folder_id
+            ? { spaceId, folderId: target.folder_id, docId: null }
+            : { spaceId, folderId: null, docId: null },
+          { replace: true },
+        );
+      }
+      await fetchWorkspace();
+      toast.success("Permanently deleted", { description: target.title });
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete page", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPermanentDeletingDoc(false);
+    }
+  };
+
+  const handleToggleShowDeleted = () => {
+    const nextShowDeleted = !showDeleted;
+    if (!nextShowDeleted && isSpaceTrashed) {
+      onNavigate({
+        spaceId: null,
+        folderId: null,
+        docId: null,
+        showDeleted: false,
+      });
+      return;
+    }
+    if (!nextShowDeleted && activeDoc?.deleted_at) {
+      onNavigate({
+        spaceId,
+        folderId: activeDoc.folder_id ?? null,
+        docId: null,
+        showDeleted: false,
+      });
+      return;
+    }
+    onNavigate({
+      spaceId,
+      folderId: folderId ?? null,
+      docId: docId ?? null,
+      versionId: versionId ?? null,
+      mode,
+      chunk: chunk ?? null,
+      page: page ?? null,
+      panel: panel ?? null,
+      showDeleted: nextShowDeleted,
+    });
   };
 
   const handleSetAllFoldersExpanded = (expanded: boolean) => {
@@ -1640,18 +2035,53 @@ export function SpaceWorkspace({
     try {
       await deleteSpace(spaceId);
       setDeleteSpaceOpen(false);
-      toast.success("Space deleted");
+      toast.success("Moved to trash", { description: space?.name });
       if (onBack) {
         onBack();
       } else {
-        onNavigate({ spaceId: undefined, folderId: null, docId: null }, { replace: true });
+        onNavigate({ spaceId: null, folderId: null, docId: null }, { replace: true });
       }
     } catch (err: unknown) {
-      toast.error("Could not delete space", {
+      toast.error("Could not move space to trash", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setDeletingSpace(false);
+    }
+  };
+
+  const handleRestoreSpace = async () => {
+    setRestoringSpace(true);
+    try {
+      await restoreSpace(spaceId);
+      await fetchWorkspace();
+      toast.success("Space restored", { description: space?.name });
+    } catch (err: unknown) {
+      toast.error("Could not restore space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringSpace(false);
+    }
+  };
+
+  const handlePermanentDeleteSpace = async () => {
+    setPermanentDeletingSpace(true);
+    try {
+      await deleteSpace(spaceId, { permanent: true });
+      setPermanentDeleteSpaceOpen(false);
+      toast.success("Space permanently deleted", { description: space?.name });
+      if (onBack) {
+        onBack();
+      } else {
+        onNavigate({ spaceId: null, folderId: null, docId: null }, { replace: true });
+      }
+    } catch (err: unknown) {
+      toast.error("Could not permanently delete space", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setPermanentDeletingSpace(false);
     }
   };
 
@@ -1734,7 +2164,7 @@ export function SpaceWorkspace({
 
   return (
     <div
-      className="relative flex h-full min-h-0 flex-1 overflow-hidden bg-background"
+      className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -1744,275 +2174,268 @@ export function SpaceWorkspace({
       }}
       onDrop={(e) => void handleDrop(e)}
     >
-      {/* Hidden file & folder upload inputs */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []).map((file) => ({ file }));
-          e.target.value = "";
-          if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
-        }}
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []).map((file) => ({
-            file,
-            relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || undefined,
-          }));
-          e.target.value = "";
-          if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
-        }}
-      />
-
-      <input
-        ref={replaceDocInputRef}
-        type="file"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f) void handleReplaceSidebarDocument(f);
-        }}
-      />
-
-      {/* Full-workspace External File Drag & Drop Overlay */}
-      {isDraggingFiles && space.can_edit && (
-        <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/85 p-6 backdrop-blur-xs">
-          <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-card px-10 py-8 text-center shadow-md">
-            <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-              <Upload className="size-6" />
-            </div>
-            <div className="text-base font-semibold text-foreground">Drop files or folders to upload</div>
-            <p className="text-sm text-muted-foreground">
-              {currentFolder
-                ? `Uploading into “${currentFolder.name}”. Folder structure will be preserved.`
-                : `Uploading into “${effectiveTitle}”. Folder structure will be preserved.`}
-            </p>
+      {/* Trashed Space Banner */}
+      {isSpaceTrashed && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/25 bg-destructive/5 px-4 py-2 text-sm text-foreground"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Trash2 className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+            <span className="min-w-0">
+              This space is in trash
+              {space.deleted_at ? ` · Deleted ${relativeTime(space.deleted_at)}` : ""}
+              {space.deleted_by_name ? ` by ${space.deleted_by_name}` : ""}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {space.can_manage && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={restoringSpace}
+                onClick={() => void handleRestoreSpace()}
+                className="h-7 gap-1.5 px-2.5 text-sm"
+              >
+                {restoringSpace ? <Loader2 className="size-3.5 animate-spin" /> : <RotateCcw className="size-3.5" />}
+                Restore space
+              </Button>
+            )}
+            {canPermanentlyDeleteSpace && (
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={permanentDeletingSpace}
+                onClick={() => setPermanentDeleteSpaceOpen(true)}
+                className="h-7 gap-1.5 px-2.5 text-sm"
+              >
+                <Trash2 className="size-3.5" />
+                Delete permanently
+              </Button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Resizable Collapsible Notion/Confluence Sidebar */}
-      <SpaceSidebar
-        space={space}
-        displayTitle={effectiveTitle}
-        surface={surface}
-        folders={folders}
-        documents={documents}
-        selectedFolderId={folderId}
-        selectedDocId={docId}
-        hasOpenDoc={hasOpenDoc}
-        collapsed={sidebarCollapsed}
-        onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
-        expandedFolders={expandedFolders}
-        onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
-        onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
-        onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
-        filterText={filterText}
-        onFilterTextChange={setFilterText}
-        debouncedFilter={debouncedFilter}
-        inSpaceHits={inSpaceHits}
-        inSpaceSearching={inSpaceSearching}
-        childrenFolders={childrenFolders}
-        childrenDocs={childrenDocs}
-        uploadProgress={uploadProgress}
-        creatingPage={creatingPage}
-        onBack={!isProject ? onBack : undefined}
-        onNavigate={onNavigate}
-        onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
-        onOpenEditSpace={!isProject ? () => setEditSpaceOpen(true) : undefined}
-        onOpenDeleteSpace={!isProject ? () => setDeleteSpaceOpen(true) : undefined}
-        onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
-        onTriggerUploadFiles={triggerUploadFiles}
-        onTriggerUploadFolder={triggerUploadFolder}
-        onOpenNewFolder={(pid) => setNewFolderParentId(pid)}
-        onRenameFolder={(f) => setRenamingFolder(f)}
-        onDeleteFolder={(f) => setDeletingFolder(f)}
-        onMoveDocument={(targetDocId, targetFolderId) => void handleMoveDocument(targetDocId, targetFolderId)}
-        onReorderItem={(payload) => void handleReorderTreeItem(payload)}
-        onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
-        onReplaceDocument={triggerReplaceDocument}
-      />
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Hidden file & folder upload inputs */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []).map((file) => ({ file }));
+            e.target.value = "";
+            if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
+          }}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []).map((file) => ({
+              file,
+              relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || undefined,
+            }));
+            e.target.value = "";
+            if (files.length > 0) void uploadItems(files, uploadTargetFolderRef.current ?? activeFolderId);
+          }}
+        />
 
-      {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
-      <main
-        className={
-          hasOpenDoc
-            ? "flex min-h-0 min-w-0 flex-1 flex-col bg-background"
-            : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
-        }
-      >
-        {docId ? (
-          <DocumentViewer
-            spaceId={spaceId}
-            spaceName={effectiveTitle}
-            surface={surface}
-            accessSummary={accessLabel}
-            docId={docId}
-            folderPath={buildFolderPath(activeDoc?.folder_id ?? null)}
-            spaceDocs={spaceWikiDocs}
-            versionId={versionId}
-            mode={mode}
-            chunk={chunk}
-            page={page}
-            panel={panel}
-            sidebarCollapsed={sidebarCollapsed}
-            onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
-            onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
-            onBack={() => onNavigate({ spaceId, folderId: folderId ?? null, docId: null })}
-            onNavigate={onNavigate}
-            onDeleted={() => void fetchWorkspace()}
-            onUpdated={() => void fetchWorkspace()}
-          />
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            {/* Whisper-quiet Folder Top Bar (aligned with the window's top row and draggable on desktop) */}
-            <header
-              {...(!isProject ? titleBarDragDeep : {})}
-              className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 ${
-                isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
-              }`}
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                {sidebarCollapsed && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setSidebarCollapsed(false)}
-                    title={isProject ? "Show workspace tree" : "Show space tree"}
-                    aria-label={isProject ? "Show workspace tree" : "Show space tree"}
-                    className="size-7 text-muted-foreground hover:text-foreground"
-                  >
-                    <ChevronsRight className="size-4" />
-                  </Button>
-                )}
-                <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate({ spaceId, folderId: null, docId: null })}
-                    className={`min-w-0 max-w-44 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${
-                      overviewBreadcrumbs.length === 0 ? "font-medium text-foreground" : ""
-                    }`}
-                  >
-                    <FadeText fadeWidth={14}>{effectiveTitle}</FadeText>
-                  </button>
-                  {overviewBreadcrumbs.map((b, idx) => (
-                    <span key={b.id} className="inline-flex min-w-0 items-center gap-1">
-                      <ChevronRight className="size-3 shrink-0 opacity-60" />
-                      {idx === overviewBreadcrumbs.length - 1 ? (
-                        <FadeText fadeWidth={14} className="max-w-44 font-medium text-foreground">
-                          {b.name}
-                        </FadeText>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate({ spaceId, folderId: b.id, docId: null })}
-                          className="min-w-0 max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          <FadeText fadeWidth={14}>{b.name}</FadeText>
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </nav>
+        <input
+          ref={replaceDocInputRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void handleReplaceSidebarDocument(f);
+          }}
+        />
+
+        {/* Full-workspace External File Drag & Drop Overlay */}
+        {isDraggingFiles && canEditActive && (
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/85 p-6 backdrop-blur-xs">
+            <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-card px-10 py-8 text-center shadow-md">
+              <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <Upload className="size-6" />
               </div>
-            </header>
+              <div className="text-base font-semibold text-foreground">Drop files or folders to upload</div>
+              <p className="text-sm text-muted-foreground">
+                {currentFolder
+                  ? `Uploading into “${currentFolder.name}”. Folder structure will be preserved.`
+                  : `Uploading into “${effectiveTitle}”. Folder structure will be preserved.`}
+              </p>
+            </div>
+          </div>
+        )}
 
-            {/* Folder Overview / Auto-Displayed README */}
-            <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 sm:py-10">
-              <div className="mx-auto max-w-4xl space-y-8">
-                {/* Calm Folder Title & Quick Actions */}
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="min-w-0 space-y-1">
-                    <FadeText as="h1" className="text-2xl font-semibold tracking-tight text-foreground">
-                      {currentFolder ? currentFolder.name : effectiveTitle}
-                    </FadeText>
-                    {!currentFolder && !isProject && space.description && (
-                      <p className="max-w-2xl text-sm text-muted-foreground">{space.description}</p>
-                    )}
-                    <p className="text-sm text-muted-foreground">
-                      {count(overviewFolders.length, "folder")} · {count(overviewDocs.length, "item")}
-                      {!currentFolder && ` · ${formatBytes(space.total_size_bytes)}`}
-                    </p>
-                  </div>
+        {/* Resizable Collapsible Notion/Confluence Sidebar */}
+        <SpaceSidebar
+          space={space}
+          displayTitle={effectiveTitle}
+          surface={surface}
+          folders={folders}
+          documents={documents}
+          selectedFolderId={folderId}
+          selectedDocId={docId}
+          hasOpenDoc={hasOpenDoc}
+          collapsed={sidebarCollapsed}
+          onToggleCollapsed={() => setSidebarCollapsed((c) => !c)}
+          expandedFolders={expandedFolders}
+          onToggleFolderExpanded={(fid) => setExpandedFolders((prev) => ({ ...prev, [fid]: !prev[fid] }))}
+          onEnsureFolderExpanded={(fid) => setExpandedFolders((prev) => (prev[fid] ? prev : { ...prev, [fid]: true }))}
+          onSetAllFoldersExpanded={handleSetAllFoldersExpanded}
+          filterText={filterText}
+          onFilterTextChange={setFilterText}
+          debouncedFilter={debouncedFilter}
+          inSpaceHits={inSpaceHits}
+          inSpaceSearching={inSpaceSearching}
+          childrenFolders={childrenFolders}
+          childrenDocs={childrenDocs}
+          uploadProgress={uploadProgress}
+          creatingPage={creatingPage}
+          onBack={!isProject ? onBack : undefined}
+          onNavigate={onNavigate}
+          onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
+          onOpenEditSpace={!isProject ? () => setEditSpaceOpen(true) : undefined}
+          onOpenDeleteSpace={!isProject ? () => setDeleteSpaceOpen(true) : undefined}
+          onCreateInstantPage={(fid) => void handleCreateInstantPage(fid)}
+          onTriggerUploadFiles={triggerUploadFiles}
+          onTriggerUploadFolder={triggerUploadFolder}
+          onOpenNewFolder={(pid) => setNewFolderParentId(pid)}
+          onRenameFolder={(f) => setRenamingFolder(f)}
+          onDeleteFolder={(f) => setDeletingFolder(f)}
+          onMoveDocument={(targetDocId, targetFolderId) => void handleMoveDocument(targetDocId, targetFolderId)}
+          onReorderItem={(payload) => void handleReorderTreeItem(payload)}
+          onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+          onReplaceDocument={triggerReplaceDocument}
+          showDeleted={showDeleted}
+          onToggleShowDeleted={handleToggleShowDeleted}
+          isAdmin={isAdmin}
+          onRestoreDocument={(doc) => void handleRestoreDocument(doc)}
+          onPermanentDeleteDocument={(doc) => setPermanentDeleteDocTarget(doc)}
+          onRestoreSpace={!isProject ? () => void handleRestoreSpace() : undefined}
+          onPermanentDeleteSpace={!isProject ? () => setPermanentDeleteSpaceOpen(true) : undefined}
+        />
 
-                  {space.can_edit && (
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={creatingPage}
-                        className="text-sm"
-                        onClick={() => void handleCreateInstantPage(folderId ?? null)}
-                      >
-                        {creatingPage ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <FilePlus2 className="size-3.5" />
-                        )}
-                        New page
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="text-sm"
-                        onClick={() => triggerUploadFiles(folderId ?? null)}
-                      >
-                        <Upload className="size-3.5" />
-                        Upload
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="text-sm text-muted-foreground hover:text-foreground"
-                        onClick={() => setNewFolderParentId(folderId ?? null)}
-                      >
-                        <FolderPlus className="size-3.5" />
-                        New folder
-                      </Button>
-                    </div>
+        {/* Main Canvas (full-width detail on mobile when doc is open; hidden on mobile when browsing tree) */}
+        <main
+          className={
+            hasOpenDoc
+              ? "flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+              : "hidden min-h-0 min-w-0 flex-col bg-background md:flex md:flex-1"
+          }
+        >
+          {docId ? (
+            <DocumentViewer
+              spaceId={spaceId}
+              spaceName={effectiveTitle}
+              surface={surface}
+              accessSummary={accessLabel}
+              docId={docId}
+              folderPath={buildFolderPath(activeDoc?.folder_id ?? null)}
+              spaceDocs={spaceWikiDocs}
+              versionId={versionId}
+              mode={mode}
+              chunk={chunk}
+              page={page}
+              panel={panel}
+              showDeleted={showDeleted}
+              isAdmin={isAdmin}
+              spaceDeleted={isSpaceTrashed}
+              sidebarCollapsed={sidebarCollapsed}
+              onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+              onOpenShare={!isProject ? () => setShareOpen(true) : undefined}
+              onBack={() => onNavigate({ spaceId, folderId: folderId ?? null, docId: null })}
+              onNavigate={onNavigate}
+              onDeleted={() => void fetchWorkspace()}
+              onRestored={() => void fetchWorkspace()}
+              onUpdated={() => void fetchWorkspace()}
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Whisper-quiet Folder Top Bar (aligned with the window's top row and draggable on desktop) */}
+              <header
+                {...(!isProject ? titleBarDragDeep : {})}
+                className={`flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 ${
+                  isProject ? "h-11" : `${TOP_ROW} ${CAPTION_BUTTONS_INSET}`
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {sidebarCollapsed && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => setSidebarCollapsed(false)}
+                      title={isProject ? "Show workspace tree" : "Show space tree"}
+                      aria-label={isProject ? "Show workspace tree" : "Show space tree"}
+                      className="size-7 text-muted-foreground hover:text-foreground"
+                    >
+                      <ChevronsRight className="size-4" />
+                    </Button>
                   )}
+                  <nav
+                    aria-label="Breadcrumb"
+                    className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onNavigate({ spaceId, folderId: null, docId: null })}
+                      className={`min-w-0 max-w-44 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground ${
+                        overviewBreadcrumbs.length === 0 ? "font-medium text-foreground" : ""
+                      }`}
+                    >
+                      <FadeText fadeWidth={14}>{effectiveTitle}</FadeText>
+                    </button>
+                    {overviewBreadcrumbs.map((b, idx) => (
+                      <span key={b.id} className="inline-flex min-w-0 items-center gap-1">
+                        <ChevronRight className="size-3 shrink-0 opacity-60" />
+                        {idx === overviewBreadcrumbs.length - 1 ? (
+                          <FadeText fadeWidth={14} className="max-w-44 font-medium text-foreground">
+                            {b.name}
+                          </FadeText>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate({ spaceId, folderId: b.id, docId: null })}
+                            className="min-w-0 max-w-36 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            <FadeText fadeWidth={14}>{b.name}</FadeText>
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </nav>
                 </div>
+              </header>
 
-                {/* Auto-Displayed README.md / index.md */}
-                {readmeDoc && (
-                  <FolderReadmeSection
-                    spaceId={spaceId}
-                    readmeDoc={readmeDoc}
-                    canEdit={space.can_edit}
-                    onOpenDoc={(id) => onNavigate({ spaceId, docId: id, folderId: null })}
-                  />
-                )}
-
-                {/* Empty Folder / Drop-to-Upload Card */}
-                {overviewFolders.length === 0 && overviewDocs.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/15 px-6 py-16 text-center">
-                    <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
-                      <Upload className="size-5" />
+              {/* Folder Overview / Auto-Displayed README */}
+              <div data-scrollable className="min-h-0 flex-1 overflow-y-auto px-6 py-8 sm:px-10 sm:py-10">
+                <div className="mx-auto max-w-4xl space-y-8">
+                  {/* Calm Folder Title & Quick Actions */}
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0 space-y-1">
+                      <FadeText as="h1" className="text-2xl font-semibold tracking-tight text-foreground">
+                        {currentFolder ? currentFolder.name : effectiveTitle}
+                      </FadeText>
+                      {!currentFolder && !isProject && space.description && (
+                        <p className="max-w-2xl text-sm text-muted-foreground">{space.description}</p>
+                      )}
+                      <p className="text-sm text-muted-foreground">
+                        {count(overviewFolders.length, "folder")} · {count(overviewDocs.length, "item")}
+                        {!currentFolder && ` · ${formatBytes(space.total_size_bytes)}`}
+                      </p>
                     </div>
-                    <h2 className="text-base font-semibold text-foreground">
-                      {currentFolder
-                        ? "This folder is empty"
-                        : isProject
-                          ? "Start building your project workspace"
-                          : "Start building your space"}
-                    </h2>
-                    <p className="mt-1 max-w-md text-sm text-muted-foreground">
-                      Write rich Markdown pages or drop PDFs, Word documents, spreadsheets, slides, and images here.
-                      Everything is automatically indexed for search.
-                    </p>
-                    {space.can_edit && (
-                      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+
+                    {canEditActive && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
                         <Button
                           type="button"
                           size="sm"
@@ -2020,7 +2443,11 @@ export function SpaceWorkspace({
                           className="text-sm"
                           onClick={() => void handleCreateInstantPage(folderId ?? null)}
                         >
-                          <FilePlus2 className="size-3.5" />
+                          {creatingPage ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <FilePlus2 className="size-3.5" />
+                          )}
                           New page
                         </Button>
                         <Button
@@ -2031,381 +2458,514 @@ export function SpaceWorkspace({
                           onClick={() => triggerUploadFiles(folderId ?? null)}
                         >
                           <Upload className="size-3.5" />
-                          Upload files
+                          Upload
                         </Button>
                         <Button
                           type="button"
-                          variant="outline"
+                          variant="ghost"
                           size="sm"
-                          className="text-sm"
-                          onClick={() => triggerUploadFolder(folderId ?? null)}
+                          className="text-sm text-muted-foreground hover:text-foreground"
+                          onClick={() => setNewFolderParentId(folderId ?? null)}
                         >
-                          <FolderUp className="size-3.5" />
-                          Upload folder
+                          <FolderPlus className="size-3.5" />
+                          New folder
                         </Button>
                       </div>
                     )}
                   </div>
-                ) : (
-                  <div className="space-y-6">
-                    {/* Contained Subfolders */}
-                    {overviewFolders.length > 0 && (
-                      <section className="space-y-2.5">
-                        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Folders</h2>
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                          {overviewFolders.map((folder) => (
-                            <button
-                              key={folder.id}
-                              type="button"
-                              onClick={() => {
-                                setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
-                                onNavigate({ spaceId, folderId: folder.id, docId: null });
-                              }}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                setOverviewContext({ kind: "folder", folder, point: { x: e.clientX, y: e.clientY } });
-                              }}
-                              className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
-                            >
-                              <Folder className="size-4 shrink-0 text-muted-foreground" />
-                              <FadeText className="flex-1 text-sm font-medium text-foreground">{folder.name}</FadeText>
-                            </button>
-                          ))}
-                        </div>
-                      </section>
-                    )}
 
-                    {/* Contained Pages & Files */}
-                    {overviewDocs.length > 0 && (
-                      <section className="space-y-2.5">
-                        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-                          Pages &amp; files
-                        </h2>
-                        <div className="divide-y divide-border/80 overflow-hidden rounded-xl border border-border bg-card">
-                          {overviewDocs.map((doc) => (
-                            <button
-                              key={doc.id}
-                              type="button"
-                              onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null })}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                setOverviewContext({ kind: "document", doc, point: { x: e.clientX, y: e.clientY } });
-                              }}
-                              className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent/40"
-                            >
-                              <div className="flex min-w-0 flex-1 items-center gap-3">
-                                <DocTypeIcon doc={doc} className="size-4" />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-2">
-                                    <FadeText className="text-sm font-medium text-foreground">{doc.title}</FadeText>
-                                    {!doc.is_markdown && (
-                                      <Badge
-                                        variant="outline"
-                                        className="shrink-0 text-sm uppercase text-muted-foreground"
-                                      >
-                                        {fileExtBadgeLabel(doc)}
-                                      </Badge>
-                                    )}
-                                  </div>
-                                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-                                    <span>v{doc.current_version_num}</span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>{formatBytes(doc.size_bytes)}</span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>{relativeTime(doc.updated_at)}</span>
+                  {/* Auto-Displayed README.md / index.md */}
+                  {readmeDoc && (
+                    <FolderReadmeSection
+                      spaceId={spaceId}
+                      readmeDoc={readmeDoc}
+                      canEdit={canEditActive}
+                      includeDeleted={isSpaceTrashed}
+                      onOpenDoc={(id) => onNavigate({ spaceId, docId: id, folderId: null })}
+                    />
+                  )}
+
+                  {/* Empty Folder / Drop-to-Upload Card */}
+                  {overviewFolders.length === 0 && overviewDocs.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-muted/15 px-6 py-16 text-center">
+                      <div className="mb-3 flex size-11 items-center justify-center rounded-xl border border-border bg-background text-muted-foreground">
+                        <Upload className="size-5" />
+                      </div>
+                      <h2 className="text-base font-semibold text-foreground">
+                        {currentFolder
+                          ? "This folder is empty"
+                          : isProject
+                            ? "Start building your project workspace"
+                            : "Start building your space"}
+                      </h2>
+                      <p className="mt-1 max-w-md text-sm text-muted-foreground">
+                        Write rich Markdown pages or drop PDFs, Word documents, spreadsheets, slides, and images here.
+                        Everything is automatically indexed for search.
+                      </p>
+                      {canEditActive && (
+                        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={creatingPage}
+                            className="text-sm"
+                            onClick={() => void handleCreateInstantPage(folderId ?? null)}
+                          >
+                            <FilePlus2 className="size-3.5" />
+                            New page
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="text-sm"
+                            onClick={() => triggerUploadFiles(folderId ?? null)}
+                          >
+                            <Upload className="size-3.5" />
+                            Upload files
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="text-sm"
+                            onClick={() => triggerUploadFolder(folderId ?? null)}
+                          >
+                            <FolderUp className="size-3.5" />
+                            Upload folder
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-6">
+                      {/* Contained Subfolders */}
+                      {overviewFolders.length > 0 && (
+                        <section className="space-y-2.5">
+                          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                            Folders
+                          </h2>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                            {overviewFolders.map((folder) => (
+                              <button
+                                key={folder.id}
+                                type="button"
+                                onClick={() => {
+                                  setExpandedFolders((prev) => ({ ...prev, [folder.id]: true }));
+                                  onNavigate({ spaceId, folderId: folder.id, docId: null });
+                                }}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  setOverviewContext({ kind: "folder", folder, point: { x: e.clientX, y: e.clientY } });
+                                }}
+                                className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40"
+                              >
+                                <Folder className="size-4 shrink-0 text-muted-foreground" />
+                                <FadeText className="flex-1 text-sm font-medium text-foreground">
+                                  {folder.name}
+                                </FadeText>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {/* Contained Pages & Files */}
+                      {overviewDocs.length > 0 && (
+                        <section className="space-y-2.5">
+                          <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                            Pages &amp; files
+                          </h2>
+                          <div className="divide-y divide-border/80 overflow-hidden rounded-xl border border-border bg-card">
+                            {overviewDocs.map((doc) => (
+                              <button
+                                key={doc.id}
+                                type="button"
+                                onClick={() => onNavigate({ spaceId, docId: doc.id, folderId: null })}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  setOverviewContext({ kind: "document", doc, point: { x: e.clientX, y: e.clientY } });
+                                }}
+                                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent/40"
+                              >
+                                <div className="flex min-w-0 flex-1 items-center gap-3">
+                                  <DocTypeIcon doc={doc} className="size-4" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2">
+                                      <FadeText className="text-sm font-medium text-foreground">{doc.title}</FadeText>
+                                      {!doc.is_markdown && (
+                                        <Badge
+                                          variant="outline"
+                                          className="shrink-0 text-sm uppercase text-muted-foreground"
+                                        >
+                                          {fileExtBadgeLabel(doc)}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+                                      <span>v{doc.current_version_num}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{formatBytes(doc.size_bytes)}</span>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{relativeTime(doc.updated_at)}</span>
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <DocStatusDot status={doc.status} />
-                                <span className="hidden text-sm text-muted-foreground sm:inline">
-                                  {doc.status === "ready"
-                                    ? count(doc.chunk_count, "chunk")
-                                    : doc.status === "failed"
-                                      ? "Failed"
-                                      : "Indexing…"}
-                                </span>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </section>
-                    )}
-                  </div>
-                )}
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <DocStatusDot status={doc.status} />
+                                  <span className="hidden text-sm text-muted-foreground sm:inline">
+                                    {doc.status === "ready"
+                                      ? count(doc.chunk_count, "chunk")
+                                      : doc.status === "failed"
+                                        ? "Failed"
+                                        : "Indexing…"}
+                                  </span>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
-        )}
-      </main>
+          )}
+        </main>
 
-      {/* Folder Overview Right-Click Context Menu */}
-      <PointerContextMenu
-        point={overviewContext?.point ?? null}
-        onClose={() => setOverviewContext(null)}
-        className="w-48"
-      >
-        {overviewContext?.kind === "folder" ? (
-          <>
-            <DropdownMenuItem
-              onSelect={() => {
-                setExpandedFolders((prev) => ({ ...prev, [overviewContext.folder.id]: true }));
-                onNavigate({ spaceId, folderId: overviewContext.folder.id, docId: null });
-              }}
-              className="text-sm"
-            >
-              <Folder className="size-3.5" />
-              Open folder
-            </DropdownMenuItem>
-            {space.can_edit && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => void handleCreateInstantPage(overviewContext.folder.id)}
-                  className="text-sm"
-                >
-                  <FilePlus2 className="size-3.5" />
-                  New page
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => triggerUploadFiles(overviewContext.folder.id)} className="text-sm">
-                  <Upload className="size-3.5" />
-                  Upload files
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setNewFolderParentId(overviewContext.folder.id)} className="text-sm">
-                  <FolderPlus className="size-3.5" />
-                  New subfolder
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => setRenamingFolder(overviewContext.folder)} className="text-sm">
-                  <Pencil className="size-3.5" />
-                  Rename
-                </DropdownMenuItem>
-                {(folders.length > 1 || Boolean(overviewContext.folder.parent_id)) && (
+        {/* Folder Overview Right-Click Context Menu */}
+        <PointerContextMenu
+          point={overviewContext?.point ?? null}
+          onClose={() => setOverviewContext(null)}
+          className="w-48"
+        >
+          {overviewContext?.kind === "folder" ? (
+            <>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setExpandedFolders((prev) => ({ ...prev, [overviewContext.folder.id]: true }));
+                  onNavigate({ spaceId, folderId: overviewContext.folder.id, docId: null });
+                }}
+                className="text-sm"
+              >
+                <Folder className="size-3.5" />
+                Open folder
+              </DropdownMenuItem>
+              {canEditActive && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => void handleCreateInstantPage(overviewContext.folder.id)}
+                    className="text-sm"
+                  >
+                    <FilePlus2 className="size-3.5" />
+                    New page
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => triggerUploadFiles(overviewContext.folder.id)} className="text-sm">
+                    <Upload className="size-3.5" />
+                    Upload files
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => setNewFolderParentId(overviewContext.folder.id)}
+                    className="text-sm"
+                  >
+                    <FolderPlus className="size-3.5" />
+                    New subfolder
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setRenamingFolder(overviewContext.folder)} className="text-sm">
+                    <Pencil className="size-3.5" />
+                    Rename
+                  </DropdownMenuItem>
+                  {(folders.length > 1 || Boolean(overviewContext.folder.parent_id)) && (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setOverviewMoveTarget({
+                          kind: "folder",
+                          id: overviewContext.folder.id,
+                          label: overviewContext.folder.name,
+                          currentParentId: overviewContext.folder.parent_id ?? null,
+                        })
+                      }
+                      className="text-sm"
+                    >
+                      <FolderInput className="size-3.5" />
+                      Move to…
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => setDeletingFolder(overviewContext.folder)}
+                    className="text-sm text-destructive focus:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Delete folder
+                  </DropdownMenuItem>
+                </>
+              )}
+            </>
+          ) : overviewContext?.kind === "document" ? (
+            <>
+              <DropdownMenuItem
+                onSelect={() => onNavigate({ spaceId, docId: overviewContext.doc.id, folderId: null })}
+                className="text-sm"
+              >
+                <DocTypeIcon doc={overviewContext.doc} className="size-3.5" />
+                Open
+              </DropdownMenuItem>
+              {classifyDocument(overviewContext.doc) === "markdown" ? (
+                canEditActive && (
                   <DropdownMenuItem
                     onSelect={() =>
-                      setOverviewMoveTarget({
-                        kind: "folder",
-                        id: overviewContext.folder.id,
-                        label: overviewContext.folder.name,
-                        currentParentId: overviewContext.folder.parent_id ?? null,
+                      onNavigate({ spaceId, docId: overviewContext.doc.id, folderId: null, mode: "edit" })
+                    }
+                    className="text-sm"
+                  >
+                    <Pencil className="size-3.5" />
+                    Edit
+                  </DropdownMenuItem>
+                )
+              ) : (
+                <>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void downloadSpaceOriginal(overviewContext.doc.id, overviewContext.doc.filename, {
+                        includeDeleted: Boolean(isSpaceTrashed || overviewContext.doc.deleted_at),
                       })
                     }
                     className="text-sm"
                   >
-                    <FolderInput className="size-3.5" />
-                    Move to…
+                    <Download className="size-3.5" />
+                    Download
                   </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
+                  {canEditActive && (
+                    <DropdownMenuItem onSelect={() => triggerReplaceDocument(overviewContext.doc)} className="text-sm">
+                      <Upload className="size-3.5" />
+                      Replace file
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+              {canEditActive && folders.length > 0 && (
                 <DropdownMenuItem
-                  onSelect={() => setDeletingFolder(overviewContext.folder)}
-                  className="text-sm text-destructive focus:text-destructive"
+                  onSelect={() =>
+                    setOverviewMoveTarget({
+                      kind: "document",
+                      id: overviewContext.doc.id,
+                      label: overviewContext.doc.title,
+                      currentParentId: overviewContext.doc.folder_id ?? null,
+                    })
+                  }
+                  className="text-sm"
                 >
-                  <Trash2 className="size-3.5" />
-                  Delete folder
+                  <FolderInput className="size-3.5" />
+                  Move to…
                 </DropdownMenuItem>
-              </>
-            )}
-          </>
-        ) : overviewContext?.kind === "document" ? (
+              )}
+              {canEditActive && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => void handleDeleteDocument(overviewContext.doc)}
+                    className="text-sm text-destructive focus:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Move to trash
+                  </DropdownMenuItem>
+                </>
+              )}
+            </>
+          ) : null}
+        </PointerContextMenu>
+
+        <MoveToFolderDialog
+          target={overviewMoveTarget}
+          spaceName={effectiveTitle}
+          folders={folders}
+          isDescendantFolder={(ancestorId, candidateId) => {
+            if (!candidateId) return false;
+            if (ancestorId === candidateId) return true;
+            let cur: string | null = candidateId;
+            const seen = new Set<string>();
+            while (cur && !seen.has(cur)) {
+              if (cur === ancestorId) return true;
+              seen.add(cur);
+              cur = folderById.get(cur)?.parent_id ?? null;
+            }
+            return false;
+          }}
+          onClose={() => setOverviewMoveTarget(null)}
+          onMove={(destParentId) => {
+            if (!overviewMoveTarget) return;
+            const siblings =
+              overviewMoveTarget.kind === "folder"
+                ? childrenFolders(destParentId)
+                    .map((f) => f.id)
+                    .filter((id) => id !== overviewMoveTarget.id)
+                : childrenDocs(destParentId)
+                    .map((d) => d.id)
+                    .filter((id) => id !== overviewMoveTarget.id);
+            void handleReorderTreeItem({
+              kind: overviewMoveTarget.kind,
+              id: overviewMoveTarget.id,
+              targetParentId: destParentId,
+              orderedIds: [...siblings, overviewMoveTarget.id],
+            });
+          }}
+        />
+
+        {/* Modals */}
+        {!isProject && (
           <>
-            <DropdownMenuItem
-              onSelect={() => onNavigate({ spaceId, docId: overviewContext.doc.id, folderId: null })}
-              className="text-sm"
-            >
-              <DocTypeIcon doc={overviewContext.doc} className="size-3.5" />
-              Open
-            </DropdownMenuItem>
-            {classifyDocument(overviewContext.doc) === "markdown" ? (
-              space.can_edit && (
-                <DropdownMenuItem
-                  onSelect={() => onNavigate({ spaceId, docId: overviewContext.doc.id, folderId: null, mode: "edit" })}
-                  className="text-sm"
-                >
-                  <Pencil className="size-3.5" />
-                  Edit
-                </DropdownMenuItem>
-              )
-            ) : (
-              <>
-                <DropdownMenuItem
-                  onSelect={() => void downloadSpaceOriginal(overviewContext.doc.id, overviewContext.doc.filename)}
-                  className="text-sm"
-                >
-                  <Download className="size-3.5" />
-                  Download
-                </DropdownMenuItem>
-                {space.can_edit && (
-                  <DropdownMenuItem onSelect={() => triggerReplaceDocument(overviewContext.doc)} className="text-sm">
-                    <Upload className="size-3.5" />
-                    Replace file
-                  </DropdownMenuItem>
-                )}
-              </>
-            )}
-            {space.can_edit && folders.length > 0 && (
-              <DropdownMenuItem
-                onSelect={() =>
-                  setOverviewMoveTarget({
-                    kind: "document",
-                    id: overviewContext.doc.id,
-                    label: overviewContext.doc.title,
-                    currentParentId: overviewContext.doc.folder_id ?? null,
-                  })
-                }
-                className="text-sm"
-              >
-                <FolderInput className="size-3.5" />
-                Move to…
-              </DropdownMenuItem>
-            )}
-            {space.can_edit && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => void handleDeleteDocument(overviewContext.doc)}
-                  className="text-sm text-destructive focus:text-destructive"
-                >
-                  <Trash2 className="size-3.5" />
-                  Delete
-                </DropdownMenuItem>
-              </>
-            )}
-          </>
-        ) : null}
-      </PointerContextMenu>
+            <SpaceShareDialog
+              open={shareOpen}
+              onOpenChange={setShareOpen}
+              spaceId={spaceId}
+              spaceName={space.name}
+              canManage={space.can_manage}
+              autoSearch={space.auto_search ?? true}
+              agentWritable={space.agent_writable ?? false}
+              accessSummary={accessLabel}
+              onSaved={() => void fetchWorkspace()}
+            />
 
-      <MoveToFolderDialog
-        target={overviewMoveTarget}
-        spaceName={effectiveTitle}
-        folders={folders}
-        isDescendantFolder={(ancestorId, candidateId) => {
-          if (!candidateId) return false;
-          if (ancestorId === candidateId) return true;
-          let cur: string | null = candidateId;
-          const seen = new Set<string>();
-          while (cur && !seen.has(cur)) {
-            if (cur === ancestorId) return true;
-            seen.add(cur);
-            cur = folderById.get(cur)?.parent_id ?? null;
-          }
-          return false;
-        }}
-        onClose={() => setOverviewMoveTarget(null)}
-        onMove={(destParentId) => {
-          if (!overviewMoveTarget) return;
-          const siblings =
-            overviewMoveTarget.kind === "folder"
-              ? childrenFolders(destParentId)
-                  .map((f) => f.id)
-                  .filter((id) => id !== overviewMoveTarget.id)
-              : childrenDocs(destParentId)
-                  .map((d) => d.id)
-                  .filter((id) => id !== overviewMoveTarget.id);
-          void handleReorderTreeItem({
-            kind: overviewMoveTarget.kind,
-            id: overviewMoveTarget.id,
-            targetParentId: destParentId,
-            orderedIds: [...siblings, overviewMoveTarget.id],
-          });
-        }}
-      />
-
-      {/* Modals */}
-      {!isProject && (
-        <>
-          <SpaceShareDialog
-            open={shareOpen}
-            onOpenChange={setShareOpen}
-            spaceId={spaceId}
-            spaceName={space.name}
-            canManage={space.can_manage}
-            autoSearch={space.auto_search ?? true}
-            agentWritable={space.agent_writable ?? false}
-            accessSummary={accessLabel}
-            onSaved={() => void fetchWorkspace()}
-          />
-
-          <SpaceFormDialog
-            open={editSpaceOpen}
-            onOpenChange={setEditSpaceOpen}
-            initial={{
-              name: space.name,
-              description: space.description,
-            }}
-            onSubmit={handleUpdateSpace}
-          />
-
-          <AlertDialog open={deleteSpaceOpen} onOpenChange={setDeleteSpaceOpen}>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete space “{space.name}”?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  This permanently removes the space, all folders, documents, versions, and search index entries.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel disabled={deletingSpace}>Cancel</AlertDialogCancel>
-                <AlertDialogAction
-                  disabled={deletingSpace}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    void handleDeleteSpace();
-                  }}
-                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                >
-                  {deletingSpace && <Loader2 className="size-3.5 animate-spin" />}
-                  Delete space
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </>
-      )}
-
-      <FolderDialog
-        open={newFolderParentId !== undefined}
-        onOpenChange={(open) => {
-          if (!open) setNewFolderParentId(undefined);
-        }}
-        title="New folder"
-        submitLabel="Create folder"
-        onSubmit={handleCreateFolder}
-      />
-
-      <FolderDialog
-        open={renamingFolder !== null}
-        onOpenChange={(open) => {
-          if (!open) setRenamingFolder(null);
-        }}
-        title="Rename folder"
-        initialName={renamingFolder?.name ?? ""}
-        submitLabel="Rename"
-        onSubmit={handleRenameFolder}
-      />
-
-      <AlertDialog open={deletingFolder !== null} onOpenChange={(open) => !open && setDeletingFolder(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete folder “{deletingFolder?.name}”?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This deletes the folder and any subfolders or documents inside it.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                void handleDeleteFolder();
+            <SpaceFormDialog
+              open={editSpaceOpen}
+              onOpenChange={setEditSpaceOpen}
+              initial={{
+                name: space.name,
+                description: space.description,
               }}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              Delete folder
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              onSubmit={handleUpdateSpace}
+            />
+
+            <AlertDialog open={deleteSpaceOpen} onOpenChange={setDeleteSpaceOpen}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Move “{space.name}” to trash?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This space will be hidden from members and search. You can restore it anytime from Show deleted.
+                    Only organization admins can permanently delete it.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={deletingSpace}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    disabled={deletingSpace}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handleDeleteSpace();
+                    }}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  >
+                    {deletingSpace && <Loader2 className="size-3.5 animate-spin" />}
+                    Move to trash
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog open={permanentDeleteSpaceOpen} onOpenChange={setPermanentDeleteSpaceOpen}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Permanently delete space?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This permanently erases all pages, files, versions, and search indexes and cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={permanentDeletingSpace}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    disabled={permanentDeletingSpace}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void handlePermanentDeleteSpace();
+                    }}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  >
+                    {permanentDeletingSpace && <Loader2 className="size-3.5 animate-spin" />}
+                    Delete permanently
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </>
+        )}
+
+        <AlertDialog
+          open={permanentDeleteDocTarget !== null}
+          onOpenChange={(open) => !open && setPermanentDeleteDocTarget(null)}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Permanently delete “{permanentDeleteDocTarget?.title}”?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently erases this page, all of its versions, and its search index entries and cannot be
+                undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={permanentDeletingDoc}>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={permanentDeletingDoc}
+                onClick={(e) => {
+                  e.preventDefault();
+                  void handlePermanentDeleteDocument();
+                }}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                {permanentDeletingDoc && <Loader2 className="size-3.5 animate-spin" />}
+                Delete permanently
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <FolderDialog
+          open={newFolderParentId !== undefined}
+          onOpenChange={(open) => {
+            if (!open) setNewFolderParentId(undefined);
+          }}
+          title="New folder"
+          submitLabel="Create folder"
+          onSubmit={handleCreateFolder}
+        />
+
+        <FolderDialog
+          open={renamingFolder !== null}
+          onOpenChange={(open) => {
+            if (!open) setRenamingFolder(null);
+          }}
+          title="Rename folder"
+          initialName={renamingFolder?.name ?? ""}
+          submitLabel="Rename"
+          onSubmit={handleRenameFolder}
+        />
+
+        <AlertDialog open={deletingFolder !== null} onOpenChange={(open) => !open && setDeletingFolder(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete folder “{deletingFolder?.name}”?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This deletes the folder and any subfolders or documents inside it.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  void handleDeleteFolder();
+                }}
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                Delete folder
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
     </div>
   );
 }
@@ -2415,9 +2975,10 @@ export function SpaceWorkspace({
 export function SpacesPage({ route, onNavigate }: { route: SpacesRoute; onNavigate: Navigate }) {
   const handleWorkspaceNavigate = useCallback(
     (next: SpaceWorkspaceNavigateTarget, opts?: { replace?: boolean }) => {
-      const targetSpaceId = next.spaceId ?? route.spaceId;
+      const targetSpaceId = next.spaceId !== undefined ? next.spaceId : route.spaceId;
+      const nextShowDeleted = next.showDeleted !== undefined ? next.showDeleted : Boolean(route.showDeleted);
       if (!targetSpaceId) {
-        onNavigate(SPACES_HOME, opts);
+        onNavigate(nextShowDeleted ? { spaceId: null, showDeleted: true } : SPACES_HOME, opts);
         return;
       }
       const nextRoute: SpacesRoute = {
@@ -2429,10 +2990,11 @@ export function SpacesPage({ route, onNavigate }: { route: SpacesRoute; onNaviga
         ...(next.chunk !== undefined && next.chunk !== null ? { chunk: next.chunk } : {}),
         ...(next.page !== undefined && next.page !== null ? { page: next.page } : {}),
         ...(next.panel ? { panel: next.panel } : {}),
+        ...(nextShowDeleted ? { showDeleted: true } : {}),
       };
       onNavigate(nextRoute, opts);
     },
-    [onNavigate, route.spaceId],
+    [onNavigate, route.spaceId, route.showDeleted],
   );
 
   if (route.spaceId === null) {
@@ -2449,8 +3011,9 @@ export function SpacesPage({ route, onNavigate }: { route: SpacesRoute; onNaviga
       chunk={route.chunk}
       page={route.page}
       panel={route.panel}
+      showDeleted={Boolean(route.showDeleted)}
       surface="space"
-      onBack={() => onNavigate(SPACES_HOME)}
+      onBack={() => onNavigate(route.showDeleted ? { spaceId: null, showDeleted: true } : SPACES_HOME)}
       onNavigate={handleWorkspaceNavigate}
     />
   );
