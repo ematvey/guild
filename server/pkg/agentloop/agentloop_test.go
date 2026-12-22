@@ -425,6 +425,108 @@ func TestCompactionFallbackAfterOverflowResponse(t *testing.T) {
 	}
 }
 
+func TestCompactionFallbackReSummarizesOversizedCheckpoint(t *testing.T) {
+	const limit = int64(1200)
+	req := CompactionRequest{
+		History:      []ModelMessage{{Role: "user", Text: "ORIGINAL_MARKER " + strings.Repeat("history detail ", 1000)}},
+		Mode:         CompactOverflow,
+		Occupancy:    ContextOccupancy{ContextLimit: limit},
+		SystemPrompt: "stable system prompt",
+		Step:         LLMStepRequest{Model: "compact-model"},
+	}
+	oversized := "## Primary Request and Intent\n" + strings.Repeat("checkpoint detail ", 300) +
+		"\n## Critical Context\nCRITICAL_TAIL_MARKER"
+	reduceCalls := 0
+	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		if got := EstimateHistoryTokens(step.Messages) + estimateToolDefsTokens(step.Tools); got > limit {
+			t.Fatalf("fallback request exceeds context window: %d > %d", got, limit)
+		}
+		content := step.Messages[len(step.Messages)-2].Text
+		if strings.Contains(content, "[clipped]") {
+			t.Fatalf("oversized checkpoint was clipped: %s", content)
+		}
+		switch {
+		case strings.Contains(content, "ORIGINAL_MARKER"):
+			return LLMStepResult{Text: oversized, Model: "compact-model"}, nil
+		case strings.Contains(content, "CRITICAL_TAIL_MARKER"):
+			reduceCalls++
+			return LLMStepResult{Text: "## Critical Context\nCRITICAL_TAIL_MARKER", Model: "compact-model"}, nil
+		default:
+			return LLMStepResult{Text: "## Primary Request and Intent\nshort checkpoint", Model: "compact-model"}, nil
+		}
+	})
+	if err != nil || !out.Compacted {
+		t.Fatalf("compaction failed: out=%+v err=%v", out, err)
+	}
+	if !strings.Contains(out.Summary, "CRITICAL_TAIL_MARKER") {
+		t.Fatalf("oversized checkpoint lost its trailing sections: %q", out.Summary)
+	}
+	if reduceCalls == 0 {
+		t.Fatal("expected bounded re-summarization of the oversized checkpoint")
+	}
+}
+
+func TestCompactionFallbackAccumulatesUsageAcrossAttempts(t *testing.T) {
+	const limit = int64(1200)
+	req := CompactionRequest{
+		History:      []ModelMessage{{Role: "user", Text: strings.Repeat("usage history ", 2000)}},
+		Mode:         CompactOverflow,
+		Occupancy:    ContextOccupancy{ContextLimit: limit},
+		SystemPrompt: "stable system prompt",
+		Step:         LLMStepRequest{Model: "compact-model"},
+	}
+	calls := 0
+	sawOverflow := false
+	var wantTokens int64
+	out, err := Compact(context.Background(), req, func(_ context.Context, step LLMStepRequest) (LLMStepResult, error) {
+		calls++
+		if got := EstimateHistoryTokens(step.Messages) + estimateToolDefsTokens(step.Tools); got > limit {
+			t.Fatalf("fallback request exceeds context window: %d > %d", got, limit)
+		}
+		tokens := int64(3)
+		if calls == 2 {
+			sawOverflow = true
+			tokens = 7
+			wantTokens += tokens
+			return LLMStepResult{Overflow: true, Usage: Usage{InputTokens: tokens}}, nil
+		}
+		wantTokens += tokens
+		return LLMStepResult{Text: "## Primary Request and Intent\nsummary", Model: "compact-model", Usage: Usage{InputTokens: tokens}}, nil
+	})
+	if err != nil || !out.Compacted {
+		t.Fatalf("compaction failed: out=%+v err=%v", out, err)
+	}
+	if !sawOverflow {
+		t.Fatal("test did not trigger a fallback retry")
+	}
+	if len(out.Usage) != calls {
+		t.Fatalf("usage was dropped across attempts: got %d entries for %d calls", len(out.Usage), calls)
+	}
+	var gotTokens int64
+	for _, usage := range out.Usage {
+		gotTokens += usage.InputTokens
+	}
+	if gotTokens != wantTokens {
+		t.Fatalf("usage tokens: got %d want %d", gotTokens, wantTokens)
+	}
+}
+
+func TestCompactionFallbackPlannerReservesTranscriptBudget(t *testing.T) {
+	const limit = int64(1200)
+	system := "system " + strings.Repeat("guidance ", 2000)
+	tools := []ToolDef{{Name: "exec", Description: strings.Repeat("tool description ", 500)}}
+	plan := planCompactionFallback(limit, system, tools, compactionInstruction, 0)
+	if plan.contentBudget < limit/8 {
+		t.Fatalf("planner left too little transcript budget: %d tokens for limit %d", plan.contentBudget, limit)
+	}
+	if plan.system == system || plan.system == "" {
+		t.Fatalf("expected oversized system prompt to be truncated, got %d bytes", len(plan.system))
+	}
+	if plan.contentBudget*4 <= 512 {
+		t.Fatalf("transcript chunks are too small: %d bytes", plan.contentBudget*4)
+	}
+}
+
 func TestDeferredMCPPolicyAndValidation(t *testing.T) {
 	var calls atomic.Int32
 	schema := json.RawMessage(`{"type":"object","properties":{"key":{"$ref":"#/$defs/key"}},"required":["key"],"additionalProperties":false,"$defs":{"key":{"type":"string","minLength":2}}}`)

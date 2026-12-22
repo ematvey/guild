@@ -470,10 +470,10 @@ func Compact(ctx context.Context, req CompactionRequest, summarize ModelStep) (C
 		var usage []Usage
 		var err error
 		summary, responseModel, usage, err = summarizeCompactionFallback(ctx, summarize, req, step, instruction, prefix, limit)
+		result.Usage = append(result.Usage, usage...)
 		if err != nil {
 			return result, err
 		}
-		result.Usage = append(result.Usage, usage...)
 	}
 	result.Summary = summary
 	if responseModel != "" {
@@ -550,12 +550,15 @@ func planCompactionFallback(limit int64, systemPrompt string, tools []ToolDef, i
 		reserve = 0
 		available = limit - instructionTokens
 	}
-	minContent := int64(64)
-	if available < minContent*2 {
-		minContent = available / 2
-	}
+	// Reserve half of the available window for transcript content so a large
+	// system prompt is truncated instead of shrinking transcript chunks to a
+	// fixed minimum.
+	minContent := available / 2
 	if minContent < 16 {
 		minContent = 16
+	}
+	if minContent > available {
+		minContent = available
 	}
 	systemText := systemPrompt
 	systemTokens := estimateTextTokens(systemText)
@@ -589,8 +592,17 @@ func planCompactionFallback(limit int64, systemPrompt string, tools []ToolDef, i
 	if contentBudget < 32 {
 		contentBudget = 32
 	}
-	if maxOutput > 0 && int64(maxOutput) > reserve && reserve > 0 {
-		maxOutput = int(reserve)
+	if maxOutput > 0 {
+		maxOut := int(contentBudget / 2)
+		if maxOut < 32 {
+			maxOut = 32
+		}
+		if maxOutput > maxOut {
+			maxOutput = maxOut
+		}
+		if reserve > 0 && int64(maxOutput) > reserve {
+			maxOutput = int(reserve)
+		}
 	}
 	return compactFallbackPlan{
 		system:        systemText,
@@ -698,40 +710,123 @@ func buildCompactionTextChunks(msgs []ModelMessage, contentBudget int64) []strin
 	return chunks
 }
 
-func packCompactionSummaryGroups(summaries []string, maxTokens int64) [][]string {
-	if maxTokens < 32 {
-		maxTokens = 32
+func compactionMergeGroupTokens(group []string) int64 {
+	return estimateTextTokens(renderCompactionMergeGroup(group))
+}
+
+func compactionSummaryTargetTokens(groupBudget int64) int64 {
+	target := groupBudget/2 - 16
+	if target < 16 {
+		target = 16
 	}
-	perSummaryTokens := maxTokens/2 - 24
-	if perSummaryTokens < 8 {
-		perSummaryTokens = 8
+	return target
+}
+
+func shrinkCompactionSummary(
+	summary string,
+	groupBudget int64,
+	doCall func(string) (string, bool, error),
+	depth int,
+) ([]string, bool, error) {
+	target := compactionSummaryTargetTokens(groupBudget)
+	if estimateTextTokens(summary) <= target {
+		return []string{summary}, false, nil
 	}
-	maxBytes := int(perSummaryTokens * 4)
-	clipped := make([]string, len(summaries))
-	for i, summary := range summaries {
-		if len(summary) > maxBytes {
-			text, _ := truncateUTF8Bytes(summary, maxBytes)
-			summary = text + "\n...[clipped]"
+	if depth >= 4 {
+		return nil, false, &PermanentError{errors.New("compaction checkpoint exceeded bounded summarization budget")}
+	}
+	maxBytes := int(target*4) - 16
+	if maxBytes < 64 {
+		maxBytes = 64
+	}
+	pieces := splitCompactionText(summary, maxBytes)
+	out := make([]string, 0, len(pieces))
+	for _, piece := range pieces {
+		reduced, overflow, err := doCall(renderCompactionMergeGroup([]string{piece}))
+		if err != nil || overflow {
+			return nil, overflow, err
 		}
-		clipped[i] = summary
+		sub, overflow, err := shrinkCompactionSummary(reduced, groupBudget, doCall, depth+1)
+		if err != nil || overflow {
+			return nil, overflow, err
+		}
+		out = append(out, sub...)
 	}
+	return out, false, nil
+}
+
+func normalizeCompactionSummaries(
+	summaries []string,
+	groupBudget int64,
+	doCall func(string) (string, bool, error),
+) ([]string, bool, error) {
+	out := make([]string, 0, len(summaries))
+	for _, summary := range summaries {
+		sub, overflow, err := shrinkCompactionSummary(summary, groupBudget, doCall, 0)
+		if err != nil || overflow {
+			return nil, overflow, err
+		}
+		out = append(out, sub...)
+	}
+	return out, false, nil
+}
+
+func packCompactionMergeGroups(summaries []string, groupBudget int64) [][]string {
 	var groups [][]string
 	var current []string
-	var currentTokens int64
-	for _, summary := range clipped {
-		tokens := estimateTextTokens(summary) + 4
-		if len(current) > 0 && currentTokens+tokens > maxTokens {
+	for _, summary := range summaries {
+		candidate := make([]string, 0, len(current)+1)
+		candidate = append(candidate, current...)
+		candidate = append(candidate, summary)
+		if len(current) > 0 && compactionMergeGroupTokens(candidate) > groupBudget {
 			groups = append(groups, current)
-			current = nil
-			currentTokens = 0
+			current = []string{summary}
+			continue
 		}
-		current = append(current, summary)
-		currentTokens += tokens
+		current = candidate
 	}
 	if len(current) > 0 {
 		groups = append(groups, current)
 	}
 	return groups
+}
+
+func mergeCompactionSummaries(
+	summaries []string,
+	contentBudget int64,
+	doCall func(string) (string, bool, error),
+) (string, bool, error) {
+	groupBudget := contentBudget - 16
+	if groupBudget < 32 {
+		groupBudget = 32
+	}
+	summaries, overflow, err := normalizeCompactionSummaries(summaries, groupBudget, doCall)
+	if err != nil || overflow {
+		return "", overflow, err
+	}
+	for len(summaries) > 1 {
+		groups := packCompactionMergeGroups(summaries, groupBudget)
+		next := make([]string, 0, len(groups))
+		for _, group := range groups {
+			summary, overflow, err := doCall(renderCompactionMergeGroup(group))
+			if err != nil || overflow {
+				return "", overflow, err
+			}
+			next = append(next, summary)
+		}
+		next, overflow, err = normalizeCompactionSummaries(next, groupBudget, doCall)
+		if err != nil || overflow {
+			return "", overflow, err
+		}
+		if len(next) >= len(summaries) {
+			return "", false, &PermanentError{errors.New("compaction merge made no progress")}
+		}
+		summaries = next
+	}
+	if len(summaries) != 1 {
+		return "", false, &PermanentError{ErrEmptyCompactionSummary}
+	}
+	return summaries[0], false, nil
 }
 
 func renderCompactionMergeGroup(group []string) string {
@@ -755,6 +850,7 @@ func summarizeCompactionFallback(
 	if baseLimit <= 0 {
 		baseLimit = 32000
 	}
+	var allUsage []Usage
 	for attempt := 0; attempt < 4; attempt++ {
 		effectiveLimit := baseLimit
 		for i := 0; i < attempt; i++ {
@@ -766,9 +862,8 @@ func summarizeCompactionFallback(
 		plan := planCompactionFallback(effectiveLimit, req.SystemPrompt, step.Tools, instruction, step.MaxOutputTokens)
 		chunks := buildCompactionTextChunks(prefix, plan.contentBudget)
 		if len(chunks) == 0 {
-			return "", "", nil, &PermanentError{errors.New("empty compaction transcript")}
+			return "", "", allUsage, &PermanentError{errors.New("empty compaction transcript")}
 		}
-		var usage []Usage
 		var model string
 		doCall := func(content string) (string, bool, error) {
 			callStep := step
@@ -786,7 +881,7 @@ func summarizeCompactionFallback(
 				return "", false, err
 			}
 			if response.Usage != (Usage{}) {
-				usage = append(usage, response.Usage)
+				allUsage = append(allUsage, response.Usage)
 			}
 			if response.Model != "" {
 				model = response.Model
@@ -808,7 +903,7 @@ func summarizeCompactionFallback(
 		for _, chunk := range chunks {
 			summary, overflow, err := doCall(chunk)
 			if err != nil {
-				return "", "", nil, err
+				return "", "", allUsage, err
 			}
 			if overflow {
 				overflowed = true
@@ -816,45 +911,19 @@ func summarizeCompactionFallback(
 			}
 			summaries = append(summaries, summary)
 		}
-		for !overflowed && len(summaries) > 1 {
-			groups := packCompactionSummaryGroups(summaries, plan.contentBudget)
-			if len(groups) >= len(summaries) {
-				// Guarantee progress even on an unusually small window.
-				groups = [][]string{summaries}
-				// Clip aggressively so the merge request itself stays bounded.
-				clipped := make([]string, len(summaries))
-				for i, summary := range summaries {
-					text, _ := truncateUTF8Bytes(summary, max(64, int(plan.contentBudget)*2))
-					clipped[i] = text
-				}
-				groups[0] = clipped
-			}
-			next := make([]string, 0, len(groups))
-			for _, group := range groups {
-				summary, overflow, err := doCall(renderCompactionMergeGroup(group))
-				if err != nil {
-					return "", "", nil, err
-				}
-				if overflow {
-					overflowed = true
-					break
-				}
-				next = append(next, summary)
-			}
-			if overflowed {
-				break
-			}
-			summaries = next
-		}
 		if overflowed {
 			continue
 		}
-		if len(summaries) != 1 {
-			return "", "", nil, &PermanentError{ErrEmptyCompactionSummary}
+		summary, overflow, err := mergeCompactionSummaries(summaries, plan.contentBudget, doCall)
+		if err != nil {
+			return "", "", allUsage, err
 		}
-		return summaries[0], model, usage, nil
+		if overflow {
+			continue
+		}
+		return summary, model, allUsage, nil
 	}
-	return "", "", nil, &PermanentError{errors.New("compaction request exceeded model context")}
+	return "", "", allUsage, &PermanentError{errors.New("compaction request exceeded model context")}
 }
 
 const compactionInstruction = `You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.

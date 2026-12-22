@@ -53,8 +53,9 @@ exposes Run state and events through HTTP and SSE.
   system prompt, tool schemas, and shadowed messages, then appends the
   compaction instruction as the final user message so the provider prefix
   cache is reused. When that request cannot fit the context window, compaction
-  segments the prefix into bounded summarization calls and merges the partial
-  checkpoints. Successful
+  segments the prefix into bounded summarization calls, merges the partial
+  checkpoints, and reduces oversized checkpoints with bounded summarization
+  instead of clipping them. Successful
   compaction records a durable anchor in `thread_events` and updates the
   active model context.
 
