@@ -46,7 +46,6 @@ type testStore struct {
 	reads    map[string]int
 	commands map[string]threads.TurnCommand
 	results  map[string]TurnResult
-	hookURL  string
 }
 
 func newTestStore() *testStore {
@@ -57,21 +56,6 @@ func (s *testStore) Hydrate(_ context.Context, chat string) ([]agentloop.ModelMe
 	defer s.mu.Unlock()
 	s.reads[chat]++
 	return agentloop.BuildColdHydrationMessages(s.history[chat])
-}
-func (s *testStore) Hooks(_ context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
-	var hook agentloop.LifecycleHook
-	switch {
-	case in.MessageID == "retention":
-		hook = agentloop.LifecycleHook{Event: agentloop.HookEventAfterTurn, MCPURL: s.hookURL, ToolName: "retain"}
-	case in.MessageID == "recall-failure":
-		failOpen := false
-		hook = agentloop.LifecycleHook{Event: agentloop.HookEventBeforeTurn, MCPURL: s.hookURL, ToolName: "recall", FailOpen: &failOpen}
-	case in.ChatID == "0194e1c0-0000-7000-8000-000000000001":
-		hook = agentloop.LifecycleHook{Event: agentloop.HookEventSessionEnd, MCPURL: s.hookURL, ToolName: "session_end"}
-	default:
-		return agentloop.HooksConfig{}, nil
-	}
-	return agentloop.HooksConfig{Hooks: []agentloop.LifecycleHook{hook}}, nil
 }
 
 func (s *testStore) Settings(_ context.Context, in SubmitRequest) (TurnSettings, error) {
@@ -249,42 +233,6 @@ func TestMaxStepsDefault(t *testing.T) {
 
 func TestAlwaysReplay(t *testing.T) {
 	store := newTestStore()
-	var retentionAttempts atomic.Int32
-	var sessionEndCalls atomic.Int32
-	hookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			ID     json.RawMessage
-			Method string
-			Params struct{ Name string }
-		}
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		var result any
-		switch req.Method {
-		case "initialize":
-			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-			return
-		case "tools/call":
-			var failed bool
-			switch req.Params.Name {
-			case "session_end":
-				sessionEndCalls.Add(1)
-			case "recall":
-				failed = true
-			default:
-				failed = retentionAttempts.Add(1) == 1
-			}
-			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: "fixture"}}, "isError": failed}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
-	}))
-	t.Cleanup(hookServer.Close)
-	store.hookURL = hookServer.URL
 	natsBus, _ := bustest.Start(t)
 	stops := NewStopRegistry()
 	stopSub, err := SubscribeTurnStops(natsBus, stops)
@@ -500,7 +448,7 @@ func TestAlwaysReplay(t *testing.T) {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(func() { close(finishGateway); gateway.Close() })
-	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, StopPublisher: NewNATSStopPublisher(natsBus), Live: NewNATSLivePublisher(natsBus), Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore, Hooks: agentloop.NewHookRunner(nil, nil)},
+	env := restatetest.StartWithOptions(t, NewRestateServer(Deps{Store: store, Stops: stops, StopPublisher: NewNATSStopPublisher(natsBus), Live: NewNATSLivePublisher(natsBus), Prompt: testPromptSections{}, LLM: agentloop.NewLLMClient(gateway.URL), GuildTools: testGuildTools{}, Sandbox: sandbox, Subagents: testChildren{}, Routines: routineStore},
 		Config{MaxSteps: 8, StopGrace: 350 * time.Millisecond, InteractionTimeout: 3 * time.Second, SandboxIdleTimeout: 200 * time.Millisecond}).WithLogger(slog.NewTextHandler(io.Discard, nil), true),
 		restatetest.WithRestateImage("docker.restate.dev/restatedev/restate:1.8.1"),
 		restatetest.WithRestateEnv(map[string]string{"RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT": "0m"}), restatetest.DisableRestateLogs)
@@ -513,11 +461,7 @@ func TestAlwaysReplay(t *testing.T) {
 	}
 	waitTurn := func(t *testing.T, id string) TurnResult {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		result, err := ingress.WorkflowHandle[TurnResult](env.Ingress(), turnService, id).Attach(ctx)
-		require.NoError(t, err)
-		return result
+		return attachWorkflowEventually[TurnResult](t, env.Ingress(), turnService, id, 10*time.Second)
 	}
 	waitEntered := func(t *testing.T, id string) {
 		t.Helper()
@@ -581,29 +525,6 @@ func TestAlwaysReplay(t *testing.T) {
 		require.True(t, slices.ContainsFunc(state.Messages, func(m agentloop.ModelMessage) bool {
 			return m.Role == "user" && strings.Contains(m.Text, "upstream gateway 502")
 		}), "failed async child delivery must include error diagnostic")
-	})
-	t.Run("message survives failed recall", func(t *testing.T) {
-		_, err := client.Submit(t.Context(), "recall", SubmitRequest{MessageID: "recall-failure", Text: "keep this prompt", AttachmentIDs: []string{"example-attachment"}})
-		require.NoError(t, err)
-		require.Equal(t, "failed", waitTurn(t, "recall-failure").Status)
-		store.mu.Lock()
-		events := slices.Clone(store.history["recall"])
-		store.mu.Unlock()
-		require.Len(t, events, 1)
-		require.JSONEq(t, `{"type":"user_message","content":"keep this prompt","attachments":[{"id":"example-attachment"}]}`, string(events[0].Event))
-	})
-	t.Run("retention retries after settlement", func(t *testing.T) {
-		submit(t, "retention-chat", "retention", "", false)
-		require.Equal(t, "completed", waitTurn(t, "retention").Status)
-		require.Eventually(t, func() bool { return retentionAttempts.Load() == 2 }, 10*time.Second, 20*time.Millisecond)
-	})
-	t.Run("session end dispatches on_session_end hook once", func(t *testing.T) {
-		adapter := TurnRuntimeAdapter{Ingress: client}
-		const sessionEndChat = "0194e1c0-0000-7000-8000-000000000001"
-		adapter.EndSession(t.Context(), "org-1", "user-1", sessionEndChat, "thread_archived")
-		require.Eventually(t, func() bool { return sessionEndCalls.Load() == 1 }, 5*time.Second, 20*time.Millisecond)
-		adapter.EndSession(t.Context(), "org-1", "user-1", sessionEndChat, "thread_deleted")
-		require.Never(t, func() bool { return sessionEndCalls.Load() > 1 }, 300*time.Millisecond, 20*time.Millisecond)
 	})
 	t.Run("child execution deadlines", func(t *testing.T) {
 		for _, id := range []string{"deadline-sync", "deadline-async"} {
@@ -886,8 +807,7 @@ func TestAlwaysReplay(t *testing.T) {
 		require.GreaterOrEqual(t, steps, 4)
 		cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "compact-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: "manual"})
 		require.NoError(t, err)
-		result, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, cmd.ID).Attach(t.Context())
-		require.NoError(t, err)
+		result := attachWorkflowEventually[threads.CompactionResult](t, env.Ingress(), compactService, cmd.ID, 10*time.Second)
 		require.True(t, result.OK)
 		require.True(t, result.Compacted)
 	})
@@ -1632,8 +1552,7 @@ func TestRestateHardeningBehaviors(t *testing.T) {
 	cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "empty-compact-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: "empty-compact"})
 	require.NoError(t, err)
 	require.Equal(t, "empty-compact", cmd.ID)
-	compRes, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, "empty-compact").Attach(t.Context())
-	require.NoError(t, err)
+	compRes := attachWorkflowEventually[threads.CompactionResult](t, env.Ingress(), compactService, "empty-compact", 10*time.Second)
 	require.True(t, compRes.OK)
 	require.Equal(t, "noop", compRes.Status)
 	require.False(t, compRes.Compacted)
@@ -2073,8 +1992,7 @@ func TestUnifiedTracingPropagationAndSubagentTree(t *testing.T) {
 	cmd, err := ingress.Object[SubmitRequest, threads.TurnCommand](env.Ingress(), chatService, "trace-chat", "StartCompaction").Request(t.Context(), SubmitRequest{MessageID: compactID})
 	require.NoError(t, err)
 	require.Equal(t, compactID, cmd.ID)
-	compRes, err := ingress.WorkflowHandle[threads.CompactionResult](env.Ingress(), compactService, compactID).Attach(t.Context())
-	require.NoError(t, err)
+	compRes := attachWorkflowEventually[threads.CompactionResult](t, env.Ingress(), compactService, compactID, 10*time.Second)
 	require.True(t, compRes.Compacted)
 
 	compactSpanID := eventID(compactID, "compact-llm")
@@ -2123,6 +2041,29 @@ func TestBuildRoutineGuidanceAndPromptAssembly(t *testing.T) {
 	require.Contains(t, fallback, "Delivery mode: new_chat")
 	require.Contains(t, fallback, "Thursday, 2026-12-17 05:00 UTC")
 	require.NotContains(t, fallback, "Invalid/Zone")
+}
+
+func TestApplyHistoryGuidanceRespectsPolicy(t *testing.T) {
+	// Enabled by default when history tools are permitted.
+	var enabled agentloop.PromptSections
+	applyHistoryGuidance(&enabled, agentloop.ToolPolicy{})
+	require.Equal(t, agentloop.DefaultHistoryGuidance, enabled.HistoryGuidance)
+
+	// Omitted (and cleared) when DisableHistoryTools is set directly or inherited.
+	disabled := agentloop.PromptSections{HistoryGuidance: "stale"}
+	applyHistoryGuidance(&disabled, agentloop.ToolPolicy{DisableHistoryTools: true})
+	require.Empty(t, disabled.HistoryGuidance)
+
+	inheritedDisabled := agentloop.PromptSections{}
+	applyHistoryGuidance(&inheritedDisabled, agentloop.ToolPolicy{
+		Inherited: []agentloop.ToolPolicy{{DisableHistoryTools: true}},
+	})
+	require.Empty(t, inheritedDisabled.HistoryGuidance)
+
+	// Omitted when tool policy mode is none.
+	var noneMode agentloop.PromptSections
+	applyHistoryGuidance(&noneMode, agentloop.ToolPolicy{Mode: "none"})
+	require.Empty(t, noneMode.HistoryGuidance)
 }
 
 type spyPushNotifier struct {
@@ -2270,4 +2211,28 @@ func TestRoutineRunWorkflowPreambleAndSilentPushGate(t *testing.T) {
 	require.Equal(t, "delivery-chat-1", push.calls[0].Turn.ChatID)
 	require.Equal(t, "Service latency is elevated", push.calls[0].Result.Text)
 	push.mu.Unlock()
+}
+
+// attachWorkflowEventually attaches to an asynchronously dispatched Restate workflow,
+// retrying transient 404 / InvocationNotFoundError responses until the workflow record
+// becomes visible on the ingress router.
+func attachWorkflowEventually[T any](t *testing.T, client *ingress.Client, service, id string, timeout time.Duration) T {
+	t.Helper()
+	var res T
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		out, err := ingress.WorkflowHandle[T](client, service, id).Attach(ctx)
+		if err != nil {
+			var notFound *ingress.InvocationNotFoundError
+			var ierr ingress.Error
+			if errors.As(err, &notFound) || (errors.As(err, &ierr) && ierr.Code() == 404) {
+				return false
+			}
+			require.NoError(t, err)
+		}
+		res = out
+		return true
+	}, timeout, 25*time.Millisecond)
+	return res
 }

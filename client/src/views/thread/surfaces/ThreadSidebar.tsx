@@ -10,10 +10,11 @@ import { useAgentList } from "../../agents/agents-store";
 import { useMemberConnections } from "../../connections/connections-store";
 import { useWorkspaceIdentity } from "../../../lib/workspace-store";
 import { Sidebar, type useSidebar } from "../../sidebar/sidebar";
+import { OrgSettingsPanel, SettingsPanel } from "../../sidebar/settings-panel";
 import { SidebarMenu, WorkNavigation, WorkSidebarHeader, type RailTab } from "../../sidebar-rail";
 import type { PickedProject } from "../../projects/projects";
 import { SidebarSurface } from "./sidebar-surface";
-import { CHAT_ROOT, type ChatRoute, type RoutePatch } from "../route";
+import { CHAT_ROOT, isOrgRoute, isPersonalSettingsRoute, type ChatRoute, type RoutePatch } from "../route";
 
 export type SidebarState = ReturnType<typeof useSidebar>;
 
@@ -33,6 +34,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat,
   onNewChatInProject,
   onOpenProject,
+  onOpenProjectWorkspace,
   onBackToProjects,
   onHistoryFilter,
   onOpenChat,
@@ -40,6 +42,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewProject,
   onTabChange,
   onOpenSettings,
+  onOpenOrgSettings,
+  onBackToApp,
   onOpenConnections,
   email,
   displayName,
@@ -64,6 +68,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewChat: () => void;
   onNewChatInProject: (project: PickedProject) => void;
   onOpenProject: (projectId: string) => void;
+  onOpenProjectWorkspace?: (projectId: string) => void;
   onBackToProjects: () => void;
   onHistoryFilter: (historyFilter: ChatRoute["historyFilter"] | null) => void;
   onOpenChat: (chatId: string) => void;
@@ -71,6 +76,8 @@ export const ThreadSidebar = memo(function ThreadSidebar({
   onNewProject: () => void;
   onTabChange: (tab: RailTab) => void;
   onOpenSettings: (section: string) => void;
+  onOpenOrgSettings?: () => void;
+  onBackToApp: () => void;
   onOpenConnections: () => void;
   email: string;
   displayName?: string | null;
@@ -118,7 +125,13 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       },
     });
   };
-  const railTab: RailTab = route.skills ? "skills" : route.apps ? "apps" : route.tab;
+  const railTab: RailTab = route.skills
+    ? "skills"
+    : route.apps
+      ? "apps"
+      : route.spaces && !route.spaces.management
+        ? "spaces"
+        : route.tab;
   const workNavigation = (
     <WorkNavigation
       active={
@@ -152,10 +165,21 @@ export const ThreadSidebar = memo(function ThreadSidebar({
       onNewChatInProject={onNewChatInProject}
       onNewProject={onNewProject}
       onOpenProject={onOpenProject}
+      onOpenProjectWorkspace={onOpenProjectWorkspace}
       onBackToProjects={onBackToProjects}
       onOpenChatDeleted={onOpenChatDeleted}
     />
   );
+
+  const sidebarMode: "main" | "settings" | "org" =
+    isOrgRoute(route) && role === "admin" ? "org" : isPersonalSettingsRoute(route) ? "settings" : "main";
+
+  const handleBackToApp = () => {
+    closeMobile();
+    onBackToApp();
+  };
+
+  const closeDrawer = isMobile ? () => onMobileOpenChange(false) : undefined;
 
   const sidebarBody = (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -164,8 +188,33 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         onScroll={(event) => setSidebarScrolled(event.currentTarget.scrollTop > 0)}
         className="work-sidebar-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
       >
-        {workNavigation}
-        {renderSidebar("history")}
+        {sidebarMode === "settings" ? (
+          <SettingsPanel
+            activeSection={route.settingsSection}
+            onSelectSection={(section) => {
+              closeMobile();
+              onOpenSettings(section);
+            }}
+            onBackToApp={handleBackToApp}
+            onClose={closeDrawer}
+          />
+        ) : sidebarMode === "org" ? (
+          <OrgSettingsPanel
+            route={route}
+            workspaceName={workspace?.name}
+            onNavigate={(patch) => {
+              closeMobile();
+              pushRoute(patch);
+            }}
+            onBackToApp={handleBackToApp}
+            onClose={closeDrawer}
+          />
+        ) : (
+          <>
+            {workNavigation}
+            {renderSidebar("history")}
+          </>
+        )}
       </div>
       {sidebarScrolled && (
         <Button
@@ -192,16 +241,19 @@ export const ThreadSidebar = memo(function ThreadSidebar({
 
   const menu = (
     <SidebarMenu
-      onOpenSettings={onOpenSettings}
+      onOpenSettings={(section) => {
+        closeMobile();
+        onOpenSettings(section);
+      }}
       onSetupDevice={() => {
         closeMobile();
         pushRoute({ overlay: { kind: "device" } });
       }}
-      onOpenControl={
-        role === "admin"
+      onOpenOrgSettings={
+        onOpenOrgSettings
           ? () => {
               closeMobile();
-              pushRoute({ ...CHAT_ROOT, tab: "settings", settingsSection: "users" });
+              onOpenOrgSettings();
             }
           : undefined
       }
@@ -229,14 +281,16 @@ export const ThreadSidebar = memo(function ThreadSidebar({
             hideClose
           >
             <SheetTitle className="sr-only">Guild sidebar</SheetTitle>
-            <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+            {sidebarMode === "main" && (
+              <WorkSidebarHeader onClose={() => onMobileOpenChange(false)} showDivider={sidebarScrolled} />
+            )}
             {sidebarBody}
             {menu}
           </SheetContent>
         </Sheet>
       ) : (
         <Sidebar
-          collapsed={sidebar.collapsed}
+          collapsed={sidebarMode !== "main" ? false : sidebar.collapsed}
           width={sidebar.width}
           resizing={sidebar.resizing}
           startDrag={sidebar.startDrag}
@@ -252,7 +306,7 @@ export const ThreadSidebar = memo(function ThreadSidebar({
         }}
       >
         <DialogContent className="max-w-xl" aria-describedby={undefined}>
-          <DialogTitle className="text-base">Search</DialogTitle>
+          <DialogTitle className="text-sm">Search</DialogTitle>
           {renderSidebar("search")}
         </DialogContent>
       </Dialog>

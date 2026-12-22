@@ -30,6 +30,7 @@ import (
 	"guild.dev/server/pkg/runtime"
 	"guild.dev/server/pkg/scim"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -484,10 +485,13 @@ type threadHistoryAdapter struct {
 	store *threads.Store
 }
 
-func (a *threadHistoryAdapter) ReadHistory(ctx context.Context, orgID, userID, chatID string, beforeSeq *int64, limit int) (*mcptools.HistoryPage, error) {
+func (a *threadHistoryAdapter) ReadHistory(ctx context.Context, orgID, userID, chatID string, opts mcptools.HistoryReadOptions) (*mcptools.HistoryPage, error) {
 	res, err := a.store.ThreadHistory(ctx, orgID, userID, chatID, threads.HistoryOptions{
-		BeforeSeq: beforeSeq,
-		Limit:     limit,
+		BeforeSeq: opts.BeforeSeq,
+		AfterSeq:  opts.AfterSeq,
+		AroundSeq: opts.AroundSeq,
+		Role:      opts.Role,
+		Limit:     opts.Limit,
 	})
 	if err != nil {
 		return nil, err
@@ -511,14 +515,21 @@ func (a *threadHistoryAdapter) ReadHistory(ctx context.Context, orgID, userID, c
 		})
 	}
 	return &mcptools.HistoryPage{
-		Events:  events,
-		HasMore: res.NextBeforeSeq != nil,
+		Events:        events,
+		HasMore:       res.NextBeforeSeq != nil || res.NextAfterSeq != nil,
+		NextBeforeSeq: res.NextBeforeSeq,
+		NextAfterSeq:  res.NextAfterSeq,
 	}, nil
 }
 
-func (a *threadHistoryAdapter) SearchHistory(ctx context.Context, orgID, userID, chatID, query string, limit int) ([]mcptools.HistoryEvent, error) {
+func (a *threadHistoryAdapter) SearchHistory(ctx context.Context, orgID, userID, chatID, query string, opts mcptools.HistorySearchOptions) ([]mcptools.HistoryEvent, error) {
 	res, err := a.store.ThreadSearch(ctx, orgID, userID, chatID, query, threads.SearchOptions{
-		Limit: limit,
+		Limit:         opts.Limit,
+		ProjectID:     opts.ProjectID,
+		After:         opts.After,
+		Before:        opts.Before,
+		TargetChatID:  opts.TargetChatID,
+		ExcludeChatID: opts.ExcludeChatID,
 	})
 	if err != nil {
 		return nil, err
@@ -547,6 +558,46 @@ func (a *threadHistoryAdapter) SearchHistory(ctx context.Context, orgID, userID,
 		})
 	}
 	return events, nil
+}
+
+func (a *threadHistoryAdapter) ListRecentThreads(ctx context.Context, orgID, userID string, opts mcptools.RecentThreadsOptions) (*mcptools.RecentThreadsPage, error) {
+	res, err := a.store.RecentThreads(ctx, orgID, userID, threads.RecentThreadsOptions{
+		ProjectID:       opts.ProjectID,
+		After:           opts.After,
+		Before:          opts.Before,
+		IncludeArchived: opts.IncludeArchived,
+		ExcludeChatID:   opts.ExcludeChatID,
+		Limit:           opts.Limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]mcptools.RecentThreadSummary, 0, len(res.Threads))
+	for _, t := range res.Threads {
+		item := mcptools.RecentThreadSummary{
+			ChatID:               t.ChatID,
+			Archived:             t.Archived,
+			CreatedAt:            t.CreatedAt,
+			LastActivityAt:       t.LastActivityAt,
+			MessageCount:         t.MessageCount,
+			FirstUserPreview:     t.FirstUserPreview,
+			LastAssistantPreview: t.LastAssistantPreview,
+		}
+		if t.Title != nil {
+			item.Title = *t.Title
+		}
+		if t.ProjectID != nil {
+			item.ProjectID = *t.ProjectID
+		}
+		if t.ProjectName != nil {
+			item.ProjectName = *t.ProjectName
+		}
+		items = append(items, item)
+	}
+	return &mcptools.RecentThreadsPage{
+		Threads:   items,
+		Truncated: res.Truncated,
+	}, nil
 }
 
 // agentThreadsAdapter bridges threads.Store and the turn runtime into analytics Agent Thread routes.
@@ -992,6 +1043,7 @@ func buildSnapshotProviders(
 	projectsStore *projects.Store,
 	machinesStore *machines.Store,
 	appsSvc *apps.Service,
+	spacesSvc *spaces.Service,
 	skillsStore *skills.Store,
 	routinesStore *routines.Store,
 	analyticsStore *analytics.Store,
@@ -1292,6 +1344,31 @@ func buildSnapshotProviders(
 				return nil, err
 			}
 			return json.Marshal(rows)
+		},
+		Spaces: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
+			if spacesSvc == nil {
+				return json.RawMessage("[]"), nil
+			}
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			return spacesSvc.ListVisibleJSON(ctx, orgID, userID, isAdmin)
+		},
+		CanCreateSpace: func(ctx context.Context, orgID, userID string) (bool, error) {
+			if spacesSvc == nil {
+				return false, nil
+			}
+			isAdmin := false
+			if authStore != nil {
+				if u, err := authStore.GetUser(ctx, userID); err == nil && u != nil {
+					isAdmin = u.Role == "admin"
+				}
+			}
+			canCreate, _, err := spacesSvc.CanCreateSpace(ctx, orgID, isAdmin)
+			return canCreate, err
 		},
 		Agents: func(ctx context.Context, orgID, userID string) (json.RawMessage, error) {
 			if analyticsStore == nil {
@@ -2165,4 +2242,89 @@ func effectiveAdminAuthProviders(ctx context.Context, authStore *auth.Store, cfg
 		},
 	}
 	return append(dbProviders, envProvider), nil
+}
+
+// gatewayEmbedderAdapter bridges gateway.Client embedding, reranking, text completion,
+// and vision-caption calls into spaces.
+type gatewayEmbedderAdapter struct {
+	client    *gateway.Client
+	authStore *auth.Store
+	pool      *pgxpool.Pool
+}
+
+var (
+	_ spaces.Embedder      = (*gatewayEmbedderAdapter)(nil)
+	_ spaces.Reranker      = (*gatewayEmbedderAdapter)(nil)
+	_ spaces.TextCompleter = (*gatewayEmbedderAdapter)(nil)
+)
+
+func (a *gatewayEmbedderAdapter) callerFor(ctx context.Context, orgID, userID string) gateway.CallerIdentity {
+	caller := gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}
+	if a.authStore != nil && userID != "" {
+		if u, err := a.authStore.GetUser(ctx, userID); err == nil && u != nil {
+			caller.Email = u.Email
+			caller.Role = u.Role
+			caller.Roles = u.OIDCRoles
+		}
+	}
+	if a.pool != nil && orgID != "" && userID != "" {
+		caller.Teams = memberTeamsFromDB(ctx, a.pool, orgID, userID)
+	}
+	return caller
+}
+
+func (a *gatewayEmbedderAdapter) Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error) {
+	if a == nil || a.client == nil {
+		return nil, errors.New("guild-gateway client is not configured")
+	}
+	resp, err := a.client.Embed(ctx, a.callerFor(ctx, orgID, userID), gateway.EmbedRequest{
+		Model:      model,
+		Input:      inputs,
+		Dimensions: dimensions,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Embeddings, nil
+}
+
+func (a *gatewayEmbedderAdapter) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]spaces.RerankResult, error) {
+	if a == nil || a.client == nil {
+		return nil, errors.New("guild-gateway client is not configured")
+	}
+	results, err := a.client.Rerank(ctx, a.callerFor(ctx, orgID, userID), gateway.RerankRequest{
+		Model:     model,
+		Query:     query,
+		Documents: documents,
+		TopN:      topN,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]spaces.RerankResult, len(results))
+	for i, r := range results {
+		out[i] = spaces.RerankResult{
+			Index:          r.Index,
+			RelevanceScore: r.RelevanceScore,
+		}
+	}
+	return out, nil
+}
+
+func (a *gatewayEmbedderAdapter) CompleteText(ctx context.Context, orgID, userID, model, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if a == nil || a.client == nil {
+		return "", errors.New("guild-gateway client is not configured")
+	}
+	return a.client.CompleteText(ctx, a.callerFor(ctx, orgID, userID), model, systemPrompt, userPrompt, maxTokens)
+}
+
+func (a *gatewayEmbedderAdapter) CaptionImage(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error) {
+	if a == nil || a.client == nil {
+		return "", errors.New("guild-gateway client is not configured")
+	}
+	return a.client.CaptionImage(ctx, a.callerFor(ctx, orgID, userID), route, contentType, data)
 }

@@ -2,10 +2,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,9 +27,11 @@ import (
 	"guild.dev/server/pkg/bus"
 	"guild.dev/server/pkg/config"
 	"guild.dev/server/pkg/db"
+	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/machines"
 	"guild.dev/server/pkg/restateexec"
 	"guild.dev/server/pkg/s3"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/substrate"
 	"guild.dev/server/pkg/telemetry"
 )
@@ -103,7 +108,7 @@ func run(ctx context.Context) error {
 	llm := agentloop.NewLLMClient(gatewayURL)
 	callbacks := restateexec.WorkerCallbacks{URL: serverURL, InternalKey: internalKey}
 	deps := restateexec.Deps{Store: store, Routines: store, Subagents: store, Stops: stops, StopPublisher: restateexec.NewNATSStopPublisher(natsBus), LLM: llm,
-		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), Hooks: agentloop.NewHookRunner(nil, slog.Default()), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
+		Prompt: callbacks, MCP: callbacks.WithPersonalMCP(agentloop.NewMCPBridge(gatewayURL, nil, 0)), GatewayKey: gatewayKey, ApprovalJudgeModel: os.Getenv("GUILD_APPROVAL_JUDGE_MODEL"),
 		Machine: restateexec.MachineCallbacks{WorkerCallbacks: callbacks}, GuildTools: callbacks, Push: callbacks,
 		Live: restateexec.NewNATSLivePublisher(natsBus)}
 	otlpEndpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
@@ -129,26 +134,40 @@ func run(ctx context.Context) error {
 	if url, model := strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL_URL")), strings.TrimSpace(os.Getenv("GUILD_TITLE_MODEL")); url != "" && model != "" {
 		deps.TitleModel = &config.TitleModelConfig{URL: url, Model: model}
 	}
-	if os.Getenv("GUILD_ALLOW_SHELL_TOOLS") == "1" {
-		deps.AllowMachineShell = true
-		if path := os.Getenv("GUILD_EXEC_POLICY_RULES"); path != "" {
-			deps.MachineExecPolicy, err = machines.LoadExecPolicy(path, slog.Default())
-		} else {
-			var specs []machines.PrefixRuleSpec
-			specs, _, err = machines.ParseRulesFile(assets.ExecPolicyBaseRules)
-			if err == nil {
-				deps.MachineExecPolicy = machines.NewExecPolicyFromSpecs(specs)
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("load paired Machine shell policy: %w", err)
+	if path := os.Getenv("GUILD_EXEC_POLICY_RULES"); path != "" {
+		deps.MachineExecPolicy, err = machines.LoadExecPolicy(path, slog.Default())
+	} else {
+		var specs []machines.PrefixRuleSpec
+		specs, _, err = machines.ParseRulesFile(assets.ExecPolicyBaseRules)
+		if err == nil {
+			deps.MachineExecPolicy = machines.NewExecPolicyFromSpecs(specs)
 		}
 	}
+	if err != nil {
+		return fmt.Errorf("load paired Machine shell policy: %w", err)
+	}
+	var objects s3.Store
 	if objectURL := baseURL("GUILD_S3_URL"); objectURL != "" {
-		objects := s3.NewClient(objectURL, os.Getenv("GUILD_S3_BUCKET"), os.Getenv("GUILD_S3_ACCESS_KEY_ID"), os.Getenv("GUILD_S3_SECRET_ACCESS_KEY"))
+		objects = s3.NewClient(objectURL, os.Getenv("GUILD_S3_BUCKET"), os.Getenv("GUILD_S3_ACCESS_KEY_ID"), os.Getenv("GUILD_S3_SECRET_ACCESS_KEY"))
 		store.Objects = objects
 		deps.HydrateAttachment = store.HydrateAttachment
 	}
+	spacesStore := spaces.NewStore(pool)
+	gwClient := gateway.NewClient(gatewayURL, gatewayKey, "")
+	var visionCaptioner spaces.VisionCaptioner
+	if gwClient != nil {
+		visionCaptioner = newGatewayVisionCaptioner(gatewayURL, gatewayKey)
+	}
+	spacesConv := spaces.NewConverter(os.Getenv("GUILD_DOCLING_URL"), visionCaptioner)
+	spacesSvc := spaces.NewService(spacesStore, objects, spacesConv).WithLogger(slog.Default())
+	if gwClient != nil {
+		gwAdapter := gatewayEmbedder{client: gwClient}
+		spacesSvc = spacesSvc.
+			WithEmbedder(gwAdapter).
+			WithReranker(gwAdapter).
+			WithTextCompleter(gwAdapter)
+	}
+	deps.Spaces = spacesSvc
 	if image := baseURL("GUILD_SANDBOX_IMAGE"); image != "" {
 		space := os.Getenv("GUILD_SUBSTRATE_ATESPACE")
 		if space == "" {
@@ -686,3 +705,160 @@ func env(key, fallback string) string {
 	return fallback
 }
 func baseURL(key string) string { return strings.TrimRight(env(key, ""), "/") }
+
+type gatewayEmbedder struct {
+	client *gateway.Client
+}
+
+var (
+	_ spaces.Embedder      = gatewayEmbedder{}
+	_ spaces.Reranker      = gatewayEmbedder{}
+	_ spaces.TextCompleter = gatewayEmbedder{}
+)
+
+func (e gatewayEmbedder) Embed(ctx context.Context, orgID, userID, model string, inputs []string, dimensions int) ([][]float32, error) {
+	if e.client == nil {
+		return nil, errors.New("gateway client is not configured")
+	}
+	resp, err := e.client.Embed(ctx, gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}, gateway.EmbedRequest{
+		Model:      model,
+		Input:      inputs,
+		Dimensions: dimensions,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Embeddings, nil
+}
+
+func (e gatewayEmbedder) Rerank(ctx context.Context, orgID, userID, model, query string, documents []string, topN int) ([]spaces.RerankResult, error) {
+	if e.client == nil {
+		return nil, errors.New("gateway client is not configured")
+	}
+	results, err := e.client.Rerank(ctx, gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}, gateway.RerankRequest{
+		Model:     model,
+		Query:     query,
+		Documents: documents,
+		TopN:      topN,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]spaces.RerankResult, len(results))
+	for i, r := range results {
+		out[i] = spaces.RerankResult{
+			Index:          r.Index,
+			RelevanceScore: r.RelevanceScore,
+		}
+	}
+	return out, nil
+}
+
+func (e gatewayEmbedder) CompleteText(ctx context.Context, orgID, userID, model, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	if e.client == nil {
+		return "", errors.New("gateway client is not configured")
+	}
+	return e.client.CompleteText(ctx, gateway.CallerIdentity{
+		OrgID:  orgID,
+		UserID: userID,
+		Role:   "member",
+	}, model, systemPrompt, userPrompt, maxTokens)
+}
+
+func newGatewayVisionCaptioner(gatewayURL, gatewayKey string) spaces.VisionCaptioner {
+	endpoint := strings.TrimRight(strings.TrimSpace(gatewayURL), "/") + "/v1/chat/completions"
+	client := &http.Client{Timeout: 2 * time.Minute}
+	return func(ctx context.Context, orgID, userID, route, contentType string, data []byte) (string, error) {
+		if strings.TrimSpace(route) == "" {
+			return "", errors.New("vision model route is empty")
+		}
+		if contentType == "" {
+			contentType = "image/png"
+		}
+		dataURI := fmt.Sprintf("data:%s;base64,%s", contentType, base64.StdEncoding.EncodeToString(data))
+		payload := map[string]any{
+			"model": strings.TrimSpace(route),
+			"messages": []map[string]any{
+				{
+					"role": "user",
+					"content": []map[string]any{
+						{
+							"type": "text",
+							"text": "Describe this image in clear, detailed Markdown for search indexing. Include visible text, labels, tables, diagrams, and key visual details.",
+						},
+						{
+							"type":      "image_url",
+							"image_url": map[string]string{"url": dataURI},
+						},
+					},
+				},
+			},
+			"max_tokens": 1200,
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		gateway.StampCallerHeaders(req.Header, gatewayKey, gateway.CallerIdentity{
+			OrgID:  orgID,
+			UserID: userID,
+			Role:   "member",
+		})
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("vision gateway HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Content json.RawMessage `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return "", fmt.Errorf("decode vision response: %w", err)
+		}
+		if len(parsed.Choices) == 0 {
+			return "", errors.New("vision model returned no choices")
+		}
+		var text string
+		if err := json.Unmarshal(parsed.Choices[0].Message.Content, &text); err == nil {
+			return strings.TrimSpace(text), nil
+		}
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(parsed.Choices[0].Message.Content, &parts); err == nil {
+			var out []string
+			for _, p := range parts {
+				if strings.TrimSpace(p.Text) != "" {
+					out = append(out, strings.TrimSpace(p.Text))
+				}
+			}
+			return strings.Join(out, "\n\n"), nil
+		}
+		return "", errors.New("vision model returned unsupported content format")
+	}
+}

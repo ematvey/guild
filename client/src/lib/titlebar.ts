@@ -31,12 +31,12 @@ export const TRAFFIC_LIGHTS_INSET = OVERLAY_TITLE_BAR ? "pl-[84px]!" : "";
 
 /** The first row of every column — the rail's logo, a list header, the thread
  *  header. One height, so the three columns and the caption buttons share a
- *  baseline. */
-export const TOP_ROW = "h-11";
+ *  baseline. The height and its controls follow the Appearance size. */
+export const TOP_ROW = "h-11 text-sm";
 
 /** Right padding of a first row that reaches the window's right edge: the box
  *  the Windows caption buttons occupy, so no control sits under them. */
-export const CAPTION_BUTTONS_INSET = CUSTOM_TITLE_BAR ? "pr-[138px]!" : "";
+export const CAPTION_BUTTONS_INSET = CUSTOM_TITLE_BAR ? "pr-[calc(138px*var(--ui-scale))]!" : "";
 
 /** Spread onto a column or a full-page surface so its top band moves the
  *  window. Children keep their own clicks. */

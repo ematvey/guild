@@ -1,0 +1,118 @@
+{{- if .Values.docling.enabled }}
+{{- $port := .Values.docling.port | default 5001 }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: guild-docling
+spec:
+  selector:
+    app: guild-docling
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: {{ $port }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guild-docling
+spec:
+  replicas: {{ .Values.docling.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: guild-docling
+  template:
+    metadata:
+      labels:
+        app: guild-docling
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: docling
+          image: {{ .Values.docling.image | default "ghcr.io/docling-project/docling-serve-cpu:latest" | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            # docling-serve writes runtime state and parser scratch files under its working directory.
+            readOnlyRootFilesystem: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          {{- with .Values.docling.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            - name: UVICORN_PORT
+              value: {{ $port | quote }}
+            - name: HF_HOME
+              value: "/tmp/hf"
+            - name: TORCH_HOME
+              value: "/tmp/torch"
+            - name: EASYOCR_MODULE_PATH
+              value: "/tmp/easyocr"
+            - name: RAPIDOCR_HOME
+              value: "/tmp/rapidocr"
+            - name: XDG_CACHE_HOME
+              value: "/tmp/cache"
+            {{- with .Values.docling.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ $port }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: guild-docling
+spec:
+  podSelector:
+    matchLabels:
+      app: guild-docling
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [guild, guild-worker]
+      ports:
+        - {port: {{ $port }}, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    {{- with .Values.docling.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

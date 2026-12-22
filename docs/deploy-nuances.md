@@ -59,12 +59,6 @@ Substrate. Its projected identity and service CA are read from
 See the [Helm install guide](../deploy/kubernetes/README.md) for the operator,
 storage, retention, and network settings.
 
-Memory recall and retention use generic MCP lifecycle hooks configured on a
-Profile or inherited from the organization (`on_session_start`, `before_turn`,
-`after_turn`, `on_subagent_complete`, `on_session_end`). Guild invokes each hook
-directly as an MCP tool call with verified Org, Profile, and Member principal
-headers. Any compatible MCP endpoint works; Guild has no memory-vendor code.
-
 Set `GUILD_TITLE_MODEL_URL` and `GUILD_TITLE_MODEL` (Helm `titleModel.url` and
 `titleModel.model`) to name new Threads through an OpenAI-compatible
 chat-completions endpoint and model name; leave them unset to derive titles from
@@ -162,11 +156,10 @@ image to production. A `204` from `/api/v1/updates/latest.json` means the
 desktop release is missing or incompatible. Roll back the deployment.
 
 `Dockerfile.server` compiles the static Go server binary (`guild-server`) and
-embeds the Work SPA (`client/dist`) and Control Center SPA
-(`controlcenter/dist`). The server serves Work at `/` and Control Center at
-`/control`. For local builds, run `npm run build --workspace client`,
-`npm run build:control`, and `(cd server && go build ./cmd/guild-server)`. The
-Tauri build embeds the `client` output.
+embeds the unified Guild web SPA (`client/dist`). The server serves the SPA at
+`/`. For local builds, run `npm run build --workspace client` and
+`(cd server && go build ./cmd/guild-server)`. The Tauri build embeds the
+`client` output.
 
 Set `version` to the product version for a stable release or to the intended
 preview version for a develop installation. Set `image` to an immutable image
@@ -228,15 +221,14 @@ Publish the sandbox image to the WorkerPool's registry and set
 
 ## 2. The big gotcha: the frontend dist is baked into the server IMAGE
 
-The Go server (`server/`, `Dockerfile.server`) builds both SPAs in the `webui`
-stage and serves them from `/app/client/dist` (`GUILD_WEB_DIST`) and
-`/app/controlcenter/dist` (`GUILD_CONTROL_DIST`) inside the image
-(`server/pkg/web/`):
+The Go server (`server/`, `Dockerfile.server`) builds the unified SPA in the
+`webui` stage and serves it from `/app/client/dist` (`GUILD_WEB_DIST`) inside
+the image (`server/pkg/web/`):
 
-- **A local `vite build` (or any edit under `client/` or `controlcenter/`) does
-  NOT change what the cluster serves.** The running pod serves whatever was
-  baked into its image. Editing files, rebuilding locally, or restarting the
-  pod does not ship frontend changes.
+- **A local `vite build` (or any edit under `client/`) does NOT change what the
+  cluster serves.** The running pod serves whatever was baked into its image.
+  Editing files, rebuilding locally, or restarting the pod does not ship
+  frontend changes.
 - If the image has no dist directory, HTML routes return 503 while `/api/v1/*`
   continues to work.
 
@@ -245,8 +237,8 @@ stage and serves them from `/app/client/dist` (`GUILD_WEB_DIST`) and
 Use the [version-stamped server build and Helm rollout](#1-build-and-deploy-the-server)
 for frontend and backend changes.
 
-- Changing anything under `client/`, `controlcenter/`, or
-  `packages/{ui,wire}` invalidates the `webui` stage.
+- Changing anything under `client/` or `packages/{ui,wire}` invalidates the
+  `webui` stage.
 - Changing anything under `server/` invalidates the `gobuild` stage only.
 - For long builds run them detached (see §7).
 
@@ -264,9 +256,9 @@ Compare the served asset hash with the bundle in the new image.
 
 | Stage | Base | Does |
 | --- | --- | --- |
-| `webui` | `node:22-alpine` | `npm ci` + `npm run build --workspace client && npm run build:control` (uses `packages/{ui,wire}`, `client/`, `controlcenter/`) |
+| `webui` | `node:22-alpine` | `npm ci` + `npm run build --workspace client` (uses `packages/{ui,wire}`, `client/`) |
 | `gobuild` | `golang:1.27-alpine` | `go mod download` + static `CGO_ENABLED=0` Go build of `./cmd/guild-server` with embedded SQL migrations and `-X main.Version`/`-X main.Commit` ldflags |
-| runtime | `gcr.io/distroless/static-debian12:nonroot` | `/app/guild-server`, `/app/assets/exec_policy_base.rules`, `/app/client/dist`, `/app/controlcenter/dist` running as `nonroot:nonroot` on port `8080` |
+| runtime | `gcr.io/distroless/static-debian12:nonroot` | `/app/guild-server`, `/app/assets/exec_policy_base.rules`, `/app/client/dist` running as `nonroot:nonroot` on port `8080` |
 
 Notes:
 
@@ -286,7 +278,7 @@ Notes:
   Restate hosted execution, and an optional Substrate `WorkerPool`. The
   [Helm guide](../deploy/kubernetes/README.md) describes its values.
 - Substrate runs isolated Actors for hosted Turns. Guild Gateway owns model and
-  MCP routing. Memory runs through configured MCP lifecycle hooks.
+  MCP routing.
 - Registry bundles and attachments live in the installation's S3 bucket.
 
 ---
@@ -299,7 +291,7 @@ Notes:
   access immediately.
 - Configure hosted model providers, routes, spend limits, quotas, and
   Integrations in Guild Gateway. Control Center manages workspace settings,
-  default Thread and Routine Profiles, lifecycle hooks, Skills, Apps,
+  default Thread and Routine Profiles, Skills, Apps,
   registry reviews, Usage, and Activity.
 - Desktop pairing: generate a pairing code in the web app (Settings → Connect
   desktop app); the desktop client pairs against the public host.

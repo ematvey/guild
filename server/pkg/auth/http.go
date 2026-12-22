@@ -26,7 +26,7 @@ const (
 
 var (
 	reNonceHex  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	reReturnTo  = regexp.MustCompile(`^(?:/control|/oauth/mcp/start)(?:[/?]|$)`)
+	reReturnTo  = regexp.MustCompile(`^(?:/org|/settings|/control|/oauth/mcp/start)(?:[/?]|$)`)
 )
 
 type oidcStateClaims struct {

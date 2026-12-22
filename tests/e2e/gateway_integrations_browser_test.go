@@ -147,7 +147,7 @@ func startE2EMockGitLabMCP(
 							"name":        "delete_project",
 							"description": "Delete a GitLab project",
 							"inputSchema": map[string]any{"type": "object"},
-							"annotations": map[string]any{"destructiveHint": true},
+							"annotations": map[string]any{"guildClass": "admin"},
 						},
 					},
 				},
@@ -357,7 +357,6 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	cfg.GatewayInternalKey = internalKey
 	cfg.MCPAllowPrivate = true
 	cfg.WebDistDir = filepath.Join(repoRoot, "client", "dist")
-	cfg.ControlDistDir = filepath.Join(repoRoot, "controlcenter", "dist")
 
 	appOpts := append(subEnv.AppOptions(),
 		httpapi.WithNotifyHub(notifyHub),
@@ -507,15 +506,15 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 	// -------------------------------------------------------------------------
 	t.Run("01_ControlCenterIntegrationsAndTeamOnboarding", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-integrations", baseURL, oidcSrv, &httpMu, &badResponses)
-		s.signInOIDC(aliceProfile, "/control/", onboardAll)
+		s.signInOIDC(aliceProfile, "/org/profiles", onboardAll)
 
 		// 1a. Verify Configuration -> Integrations and Models & LLM appear in the sidebar.
 		s.resetAudit()
-		s.open("/control/")
+		s.open("/org/profiles")
 		navText := s.waitForText("Configuration", 8*time.Second)
 		for _, want := range []string{"Configuration", "Integrations", "Models & LLM"} {
 			if !strings.Contains(navText, want) {
-				t.Fatalf("Control Center sidebar missing %q:\n%s", want, navText)
+				t.Fatalf("Organization settings sidebar missing %q:\n%s", want, navText)
 			}
 		}
 		s.assertClean("cc sidebar configuration links")
@@ -523,7 +522,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		// 1b. Click Integrations -> verify two-pane layout loads (Installed / Catalog + Governance links).
 		s.resetAudit()
 		clicked := s.evalString(`(() => {
-			const el = [...document.querySelectorAll('nav a, aside a')].find(a => (a.textContent || '').trim() === 'Integrations');
+			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(a => (a.textContent || '').trim() === 'Integrations');
 			if (!el) return 'missing';
 			el.click();
 			return 'clicked';
@@ -531,7 +530,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		if clicked != "clicked" {
 			t.Fatalf("failed to click Integrations sidebar link: %s", clicked)
 		}
-		s.waitForURLContains("/control/settings/integrations", 8*time.Second)
+		s.waitForURLContains("/org/integrations", 8*time.Second)
 		intBody := s.waitForText("GitLab MCP", 8*time.Second)
 		for _, want := range []string{"Installed (1)", "Catalog (", "Governance", "Member access matrix", "Tool audit log"} {
 			if !strings.Contains(intBody, want) {
@@ -553,7 +552,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		if clickedCatalog != "clicked" {
 			t.Fatalf("failed to click Catalog toggle: %s", clickedCatalog)
 		}
-		s.waitForURLContains("/control/settings/integrations/catalog", 8*time.Second)
+		s.waitForURLContains("/org/integrations/catalog", 8*time.Second)
 		filledSearch := s.evalString(`(() => {
 			const input = [...document.querySelectorAll('aside input')].find(i => /search/i.test(i.placeholder || ''));
 			if (!input) return 'missing';
@@ -576,13 +575,13 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		if clickedLinear != "clicked" {
 			t.Fatalf("failed to click Linear in catalog: %s", clickedLinear)
 		}
-		s.waitForURLContains("/control/settings/integrations/catalog/linear", 8*time.Second)
+		s.waitForURLContains("/org/integrations/catalog/linear", 8*time.Second)
 		landingText := s.waitForText("Install integration", 8*time.Second)
 		if !strings.Contains(landingText, "Automatic OAuth 2.1 (Dynamic Client Registration)") {
 			t.Fatalf("Linear catalog landing missing DCR authentication description:\n%s", landingText)
 		}
 		s.ab("find", "role", "button", "click", "--name", "Install integration")
-		s.waitForURLContains("/control/settings/integrations/new/linear", 8*time.Second)
+		s.waitForURLContains("/org/integrations/new/linear", 8*time.Second)
 		dcrFormText := s.waitForText("Install Linear", 8*time.Second)
 		if !strings.Contains(dcrFormText, "Automatic OAuth 2.1 discovery & Dynamic Client Registration") {
 			t.Fatalf("Linear DCR install form missing clean DCR note:\n%s", dcrFormText)
@@ -594,7 +593,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 
 		// 1d. Open `gitlab` Overview tab: verify priority-ordered connectors and tool count.
 		s.resetAudit()
-		s.open("/control/settings/integrations/gitlab/overview")
+		s.open("/org/integrations/gitlab/overview")
 		ovText := s.waitForText("Connection priority order", 8*time.Second)
 		for _, want := range []string{
 			"GitLab MCP",
@@ -621,7 +620,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		// Member Auth toggle + 3-way method selector + Teams required checklist + collapsed Advanced URL override.
 		s.resetAudit()
 		s.ab("find", "role", "tab", "click", "--name", "Connections")
-		s.waitForURLContains("/control/settings/integrations/gitlab/connections", 8*time.Second)
+		s.waitForURLContains("/org/integrations/gitlab/connections", 8*time.Second)
 		connText := s.waitForText("Shared connections (priority order", 8*time.Second)
 		for _, want := range []string{
 			"Extended Write",
@@ -698,7 +697,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		// - Team `engineering`: team evaluation renders cleanly
 		s.resetAudit()
 		s.ab("find", "role", "tab", "click", "--name", "Access")
-		s.waitForURLContains("/control/settings/integrations/gitlab/access", 8*time.Second)
+		s.waitForURLContains("/org/integrations/gitlab/access", 8*time.Second)
 		s.waitForText("Interactive Access Tester", 8*time.Second)
 
 		// Filter user selector to Alice and verify evaluation.
@@ -762,7 +761,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		// 1g. Tools tab & Audit tab.
 		s.resetAudit()
 		s.ab("find", "role", "tab", "click", "--name", "Tools (3)")
-		s.waitForURLContains("/control/settings/integrations/gitlab/tools", 8*time.Second)
+		s.waitForURLContains("/org/integrations/gitlab/tools", 8*time.Second)
 		toolsText := s.waitForText("Save tool curation", 8*time.Second)
 		for _, want := range []string{"list_projects", "create_issue", "delete_project"} {
 			if !strings.Contains(toolsText, want) {
@@ -771,7 +770,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		}
 
 		s.ab("find", "role", "tab", "click", "--name", "Audit")
-		s.waitForURLContains("/control/settings/integrations/gitlab/audit", 8*time.Second)
+		s.waitForURLContains("/org/integrations/gitlab/audit", 8*time.Second)
 		auditText := s.waitForText("shared:basic", 8*time.Second)
 		for _, want := range []string{"Connection", "shared:basic", "shared:extended", "gitlab/list_projects", "gitlab/create_issue"} {
 			if !strings.Contains(auditText, want) {
@@ -783,7 +782,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		// 1h. Organization -> Teams -> engineering: verify Required personal integrations (onboarding) panel lists gitlab.
 		s.resetAudit()
 		clickedTeams := s.evalString(`(() => {
-			const el = [...document.querySelectorAll('nav a, aside a')].find(a => (a.textContent || '').trim() === 'Teams');
+			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(a => (a.textContent || '').trim() === 'Teams');
 			if (!el) return 'missing';
 			el.click();
 			return 'clicked';
@@ -791,7 +790,7 @@ func TestBrowserControlCenterIntegrationsAndWorkConnections(t *testing.T) {
 		if clickedTeams != "clicked" {
 			t.Fatalf("failed to click Teams sidebar link: %s", clickedTeams)
 		}
-		s.waitForURLContains("/control/settings/teams", 8*time.Second)
+		s.waitForURLContains("/org/teams", 8*time.Second)
 		s.waitForText("engineering", 8*time.Second)
 		clickedEng := s.evalString(`(() => {
 			const row = [...document.querySelectorAll('tbody tr')].find(tr => (tr.textContent || '').includes('engineering'));

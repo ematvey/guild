@@ -28,38 +28,75 @@ var _ mcptools.RoutineService = (*routines.Store)(nil)
 type fakeHistoryReader struct {
 	mu               sync.Mutex
 	events           []mcptools.HistoryEvent
+	recent           []mcptools.RecentThreadSummary
 	lastSearchChatID string
+	lastSearchOpts   mcptools.HistorySearchOptions
+	lastReadOpts     mcptools.HistoryReadOptions
+	lastRecentOpts   mcptools.RecentThreadsOptions
 }
 
-func (f *fakeHistoryReader) ReadHistory(_ context.Context, _, _, _ string, beforeSeq *int64, limit int) (*mcptools.HistoryPage, error) {
+func (f *fakeHistoryReader) ReadHistory(_ context.Context, _, _, _ string, opts mcptools.HistoryReadOptions) (*mcptools.HistoryPage, error) {
+	f.mu.Lock()
+	f.lastReadOpts = opts
+	f.mu.Unlock()
 	var out []mcptools.HistoryEvent
 	for _, ev := range f.events {
-		if beforeSeq != nil && ev.Seq >= *beforeSeq {
+		if opts.BeforeSeq != nil && ev.Seq >= *opts.BeforeSeq {
+			continue
+		}
+		if opts.AfterSeq != nil && ev.Seq <= *opts.AfterSeq {
+			continue
+		}
+		if opts.Role != "" && ev.Role != opts.Role {
 			continue
 		}
 		out = append(out, ev)
-		if len(out) >= limit {
+		if len(out) >= opts.Limit {
 			break
 		}
 	}
 	return &mcptools.HistoryPage{Events: out, HasMore: false}, nil
 }
 
-func (f *fakeHistoryReader) SearchHistory(_ context.Context, _, _, chatID, query string, limit int) ([]mcptools.HistoryEvent, error) {
+func (f *fakeHistoryReader) SearchHistory(_ context.Context, _, _, chatID, query string, opts mcptools.HistorySearchOptions) ([]mcptools.HistoryEvent, error) {
 	f.mu.Lock()
 	f.lastSearchChatID = chatID
+	f.lastSearchOpts = opts
 	f.mu.Unlock()
 	q := strings.ToLower(query)
 	var out []mcptools.HistoryEvent
 	for _, ev := range f.events {
 		if strings.Contains(strings.ToLower(ev.Text), q) {
 			out = append(out, ev)
-			if len(out) >= limit {
+			if len(out) >= opts.Limit {
 				break
 			}
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeHistoryReader) ListRecentThreads(_ context.Context, _, _ string, opts mcptools.RecentThreadsOptions) (*mcptools.RecentThreadsPage, error) {
+	f.mu.Lock()
+	f.lastRecentOpts = opts
+	f.mu.Unlock()
+	out := make([]mcptools.RecentThreadSummary, 0, len(f.recent))
+	for _, t := range f.recent {
+		if opts.ExcludeChatID != "" && t.ChatID == opts.ExcludeChatID {
+			continue
+		}
+		if !opts.IncludeArchived && t.Archived {
+			continue
+		}
+		if opts.ProjectID != "" && t.ProjectID != opts.ProjectID {
+			continue
+		}
+		out = append(out, t)
+		if opts.Limit > 0 && len(out) >= opts.Limit {
+			break
+		}
+	}
+	return &mcptools.RecentThreadsPage{Threads: out, Truncated: false}, nil
 }
 
 type mockAppToolInvoker struct {
@@ -1217,8 +1254,8 @@ func TestMCPToolsHistoryAndAppsPolicyFlags(t *testing.T) {
 	// 1. history=1, apps=0 -> history tools exposed, app tools hidden AND blocked on call.
 	epNoApps := srv.URL + "/api/v1/internal/guild-tools?apps=0"
 	names := listNames(epNoApps)
-	if !names["thread_history"] || !names["thread_search"] {
-		t.Fatalf("expected history tools when apps=0, got %+v", names)
+	if !names["thread_history"] || !names["thread_search"] || !names["recent_threads"] {
+		t.Fatalf("expected all history tools when apps=0, got %+v", names)
 	}
 	if names["app_list"] || names["app_publish"] || names["app_call_function"] {
 		t.Fatalf("expected app tools hidden when apps=0, got %+v", names)
@@ -1230,24 +1267,139 @@ func TestMCPToolsHistoryAndAppsPolicyFlags(t *testing.T) {
 	// 2. history=0, apps=1 -> app tools exposed, history tools hidden AND blocked on call.
 	epNoHistory := srv.URL + "/api/v1/internal/guild-tools?history=0"
 	names = listNames(epNoHistory)
-	if names["thread_history"] || names["thread_search"] {
-		t.Fatalf("expected history tools hidden when history=0, got %+v", names)
+	if names["thread_history"] || names["thread_search"] || names["recent_threads"] {
+		t.Fatalf("expected all history tools hidden when history=0, got %+v", names)
 	}
 	if !names["app_list"] || !names["app_publish"] {
 		t.Fatalf("expected app tools exposed when history=0, got %+v", names)
 	}
-	if _, err := client.CallTool(ctx, epNoHistory, hdr, "thread_history", map[string]any{}); err == nil {
-		t.Fatal("expected thread_history call to be rejected when history=0")
+	for _, toolName := range []string{"thread_history", "thread_search", "recent_threads"} {
+		if _, err := client.CallTool(ctx, epNoHistory, hdr, toolName, map[string]any{"query": "hello"}); err == nil {
+			t.Fatalf("expected %s call to be rejected when history=0", toolName)
+		}
 	}
 
 	// 3. ActorIdentity server-side DisableAppTools/DisableHistoryTools enforced even without query params!
 	disableApps = true
 	epPlain := srv.URL + "/api/v1/internal/guild-tools"
 	names = listNames(epPlain)
-	if names["app_publish"] || !names["thread_history"] {
+	if names["app_publish"] || !names["thread_history"] || !names["recent_threads"] {
 		t.Fatalf("expected ActorIdentity.DisableAppTools to hide app tools and keep history tools, got %+v", names)
 	}
 	if _, err := client.CallTool(ctx, epPlain, hdr, "app_publish", map[string]any{"name": "x", "html": "<p>x</p>"}); err == nil {
 		t.Fatal("expected app_publish rejected when ActorIdentity.DisableAppTools=true")
+	}
+	disableApps = false
+	disableHistory = true
+	names = listNames(epPlain)
+	if names["thread_history"] || names["thread_search"] || names["recent_threads"] {
+		t.Fatalf("expected ActorIdentity.DisableHistoryTools to hide all history tools, got %+v", names)
+	}
+	for _, toolName := range []string{"thread_history", "thread_search", "recent_threads"} {
+		if _, err := client.CallTool(ctx, epPlain, hdr, toolName, map[string]any{"query": "hello"}); err == nil {
+			t.Fatalf("expected %s rejected when ActorIdentity.DisableHistoryTools=true", toolName)
+		}
+	}
+}
+
+func TestMCPToolsRecentThreadsAndHistoryFilters(t *testing.T) {
+	ctx := context.Background()
+	orgID := crypto.UUIDv7()
+	userID := crypto.UUIDv7()
+	activeChatID := crypto.UUIDv7()
+	pastChatID := crypto.UUIDv7()
+	projectID := crypto.UUIDv7()
+
+	history := &fakeHistoryReader{
+		events: []mcptools.HistoryEvent{
+			{ChatID: pastChatID, ChatTitle: "Release notes", Seq: 10, Kind: "user_message", Role: "user", Text: "Deploy PROJ-263", CreatedAt: "2026-04-01T10:00:00Z"},
+			{ChatID: pastChatID, ChatTitle: "Release notes", Seq: 11, Kind: "assistant_message", Role: "assistant", Text: "Done deploying", CreatedAt: "2026-04-01T10:01:00Z"},
+		},
+		recent: []mcptools.RecentThreadSummary{
+			{ChatID: activeChatID, Title: "Current chat", CreatedAt: "2026-04-02T10:00:00Z", LastActivityAt: "2026-04-02T10:05:00Z", MessageCount: 1},
+			{ChatID: pastChatID, Title: "Release notes", ProjectID: projectID, ProjectName: "Core", CreatedAt: "2026-04-01T10:00:00Z", LastActivityAt: "2026-04-01T10:01:00Z", MessageCount: 2, FirstUserPreview: "Deploy PROJ-263", LastAssistantPreview: "Done deploying"},
+		},
+	}
+	handler := mcptools.NewHandler(mcptools.Deps{
+		Resolver: mcptools.ActorResolverFunc(func(_ *http.Request) (*mcptools.ActorIdentity, error) {
+			return &mcptools.ActorIdentity{
+				OrgID:  orgID,
+				UserID: userID,
+				ChatID: activeChatID,
+				Role:   "member",
+				Email:  "alice@example.com",
+			}, nil
+		}),
+		History: history,
+	})
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	client := mcp.NewClient(mcp.URLPolicy{AllowPrivate: true})
+	endpoint := srv.URL + "/api/v1/internal/guild-tools"
+	hdr := map[string]string{"Authorization": "Bearer actor"}
+
+	// recent_threads defaults to excluding the active thread.
+	recentRes, err := client.CallTool(ctx, endpoint, hdr, "recent_threads", map[string]any{
+		"project_id": projectID,
+		"after":      "2026-03-01T00:00:00Z",
+		"before":     "2026-05-01T00:00:00Z",
+		"limit":      5,
+	})
+	if err != nil || recentRes.IsError {
+		t.Fatalf("recent_threads failed: res=%+v err=%v", recentRes, err)
+	}
+	var recentOut mcptools.RecentThreadsPage
+	if err := json.Unmarshal([]byte(recentRes.Content), &recentOut); err != nil {
+		t.Fatalf("unmarshal recent_threads: %v", err)
+	}
+	if len(recentOut.Threads) != 1 || recentOut.Threads[0].ChatID != pastChatID {
+		t.Fatalf("expected only pastChatID %s, got %+v", pastChatID, recentOut.Threads)
+	}
+	if history.lastRecentOpts.ExcludeChatID != activeChatID || history.lastRecentOpts.ProjectID != projectID || history.lastRecentOpts.After == nil || history.lastRecentOpts.Before == nil {
+		t.Fatalf("recent_threads options not forwarded properly: %+v", history.lastRecentOpts)
+	}
+
+	// thread_search forwards after, before, project_id, target_chat_id, limit.
+	searchRes, err := client.CallTool(ctx, endpoint, hdr, "thread_search", map[string]any{
+		"query":          "PROJ-263",
+		"project_id":     projectID,
+		"target_chat_id": pastChatID,
+		"after":          "2026-03-01T00:00:00Z",
+		"before":         "2026-05-01T00:00:00Z",
+		"limit":          7,
+	})
+	if err != nil || searchRes.IsError {
+		t.Fatalf("thread_search failed: res=%+v err=%v", searchRes, err)
+	}
+	if history.lastSearchOpts.ProjectID != projectID || history.lastSearchOpts.TargetChatID != pastChatID || history.lastSearchOpts.Limit != 7 || history.lastSearchOpts.After == nil || history.lastSearchOpts.Before == nil {
+		t.Fatalf("thread_search options not forwarded properly: %+v", history.lastSearchOpts)
+	}
+
+	// thread_history forwards around_seq, after_seq, role.
+	histRes, err := client.CallTool(ctx, endpoint, hdr, "thread_history", map[string]any{
+		"chat_id":    pastChatID,
+		"around_seq": 10,
+		"role":       "user",
+		"limit":      12,
+	})
+	if err != nil || histRes.IsError {
+		t.Fatalf("thread_history failed: res=%+v err=%v", histRes, err)
+	}
+	if history.lastReadOpts.AroundSeq == nil || *history.lastReadOpts.AroundSeq != 10 || history.lastReadOpts.Role != "user" || history.lastReadOpts.Limit != 12 {
+		t.Fatalf("thread_history options not forwarded properly: %+v", history.lastReadOpts)
+	}
+
+	histAfter, err := client.CallTool(ctx, endpoint, hdr, "thread_history", map[string]any{
+		"chat_id":   pastChatID,
+		"after_seq": 10,
+	})
+	if err != nil || histAfter.IsError {
+		t.Fatalf("thread_history after_seq failed: res=%+v err=%v", histAfter, err)
+	}
+	if history.lastReadOpts.AfterSeq == nil || *history.lastReadOpts.AfterSeq != 10 {
+		t.Fatalf("thread_history after_seq not forwarded: %+v", history.lastReadOpts)
 	}
 }

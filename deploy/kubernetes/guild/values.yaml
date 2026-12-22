@@ -17,7 +17,7 @@ titleModel: {}
 hostedFilesOrigin: ""
 telemetry:
   collector: ""
-  captureContent: false
+  captureContent: true
 # Direct Agent Substrate integration (ate-api-server SPIFFE mTLS, atenet-router gRPC, ate-idp-server ES256 JWKS).
 substrate:
   enabled: false
@@ -106,4 +106,20 @@ gateway:
   oidcJwksUrl: ""
   allowPrivateMcp: true
   allowedHosts: ""
+  extraEgress: []
+# Optional self-hosted Docling document conversion service for Library ingestion.
+docling:
+  enabled: false
+  image: ghcr.io/docling-project/docling-serve-cpu:latest
+  replicas: 1
+  port: 5001
+  externalUrl: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  extraEnv: []
   extraEgress: []

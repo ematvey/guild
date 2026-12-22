@@ -77,6 +77,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     setPrompt,
     pendingRef,
     setPending,
+    getSpaceRefs,
     autoGrow,
     outgoingRef,
     pendingDraftsRef,
@@ -331,6 +332,7 @@ export function useOutgoing(deps: OutgoingDeps) {
             body.skillsIndex,
             body.instructions,
             body.kagentAgentUid,
+            body.spaceRefs,
           );
         },
       });
@@ -362,6 +364,7 @@ export function useOutgoing(deps: OutgoingDeps) {
     const fromComposer = message === undefined;
     const text = fromComposer ? promptRef.current.trim() : message.trim();
     const attachments = fromComposer ? pendingRef.current : [];
+    const spaceRefs = fromComposer ? getSpaceRefs() : [];
     if (!text && attachments.length === 0) return;
     if (!fromComposer && busy && mode === "normal") mode = "queue";
     if (fromComposer && text.toLowerCase() === "/compact") {
@@ -436,6 +439,7 @@ export function useOutgoing(deps: OutgoingDeps) {
         HAS_ENGINE ? machineId() : "",
       ),
       sendMode: busy ? (mode === "stop_and_send" ? "stop_and_send" : "queue") : undefined,
+      ...(spaceRefs.length > 0 ? { spaceRefs } : {}),
       attachments,
     });
     outgoingRef.current.set(command.id, command);

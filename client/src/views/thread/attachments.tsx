@@ -11,6 +11,7 @@ import {
 } from "../../lib/api/chats";
 import { usePreview } from "./preview/PreviewContext";
 import type { MessageAttachmentMeta } from "../../lib/thread-events";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export function modalityOf(contentType: string): string {
   if (contentType.startsWith("image/")) return "image";
@@ -125,7 +126,7 @@ export function AttachmentFileChip({
   const body = (
     <>
       <AttachmentFileIcon att={att} />
-      <span className="max-w-56 truncate">{att.filename}</span>
+      <FadeText className="max-w-56 ">{att.filename}</FadeText>
       <span className="shrink-0 text-muted-foreground">{formatBytes(att.size_bytes)}</span>
       {onRemove && (
         <button

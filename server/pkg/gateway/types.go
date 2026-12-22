@@ -63,7 +63,7 @@ type SharedConnectionRow struct {
 	Priority        int              `json:"priority"`
 	Enabled         bool             `json:"enabled"`
 	URLOverride     string           `json:"url_override,omitempty"`
-	Ceiling         string           `json:"ceiling"`       // "read" | "write" | "admin"
+	Ceiling         string           `json:"ceiling"`       // "" (no ceiling) | "read" | "write" | "admin"
 	AudienceMode    string           `json:"audience_mode"` // "org" | "teams" | "admins"
 	AllowedTeams    []string         `json:"allowed_teams"` // Guild Team names when AudienceMode == "teams"
 	AllowAutonomous bool             `json:"allow_autonomous"`
@@ -83,7 +83,7 @@ type MemberAuthConfig struct {
 	Enabled       bool              `json:"enabled"`
 	Method        string            `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
 	URLOverride   string            `json:"url_override,omitempty"`
-	Ceiling       string            `json:"ceiling"`       // "read" | "write" | "admin"
+	Ceiling       string            `json:"ceiling"`       // "" (no ceiling) | "read" | "write" | "admin"
 	AudienceMode  string            `json:"audience_mode"` // "org" | "teams" | "admins"
 	AllowedTeams  []string          `json:"allowed_teams"` // Guild Team names when AudienceMode == "teams"
 	OAuthConfig   OAuthClientConfig `json:"oauth_config"`

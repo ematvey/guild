@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/threads"
 )
@@ -34,8 +33,6 @@ const (
 	DefaultSubagentTimeoutSeconds = 300
 	// DefaultMaxSubagentTimeoutSeconds is the maximum allowed child subagent execution timeout.
 	DefaultMaxSubagentTimeoutSeconds = 900
-	// DefaultHooksKVKey is the org_kv key storing org-level default MCP lifecycle hooks JSON.
-	DefaultHooksKVKey = "default_hooks_config"
 )
 
 // APIError is a structured HTTP error for runtime control-plane and headless run routes.
@@ -117,6 +114,7 @@ type MCPPolicy struct {
 	IncludeGuildHistoryTools *bool    `json:"include_guild_history_tools,omitempty"`
 	IncludeMachineTools      *bool    `json:"include_machine_tools,omitempty"`
 	IncludeAppTools          *bool    `json:"include_app_tools,omitempty"`
+	IncludeSpaceTools        *bool    `json:"include_space_tools,omitempty"`
 }
 
 // ValidateMCPPolicy verifies that MCPPolicy.Mode is a recognized policy mode.
@@ -259,62 +257,64 @@ func (p SubagentPolicy) Normalized() SubagentPolicy {
 
 // ProfileRow maps directly to the PostgreSQL profiles table (migration 0164).
 type ProfileRow struct {
-	ID               string                 `json:"id"`
-	OrgID            string                 `json:"org_id"`
-	Slug             string                 `json:"slug"`
-	Label            string                 `json:"label"`
-	Description      string                 `json:"description"`
-	HarnessID        string                 `json:"harness_id"`
-	ModelRoute       string                 `json:"model_route"`
-	SystemPrompt     string                 `json:"system_prompt"`
-	MCPPolicy        MCPPolicy              `json:"mcp_policy"`
-	EgressProfile    EgressProfileConfig    `json:"egress_profile"`
-	HooksConfig      *agentloop.HooksConfig `json:"hooks_config,omitempty"`
-	SubagentPolicy   SubagentPolicy         `json:"subagent_policy"`
-	AllowedTeams     []string               `json:"allowed_teams"`
-	AvailableInWork  bool                   `json:"available_in_work"`
-	IsDefaultThread  bool                   `json:"is_default_thread"`
-	IsDefaultRoutine bool                   `json:"is_default_routine"`
-	Revision         int                    `json:"revision"`
-	CreatedAt        time.Time              `json:"created_at"`
-	UpdatedAt        time.Time              `json:"updated_at"`
+	ID                string              `json:"id"`
+	OrgID             string              `json:"org_id"`
+	Slug              string              `json:"slug"`
+	Label             string              `json:"label"`
+	Description       string              `json:"description"`
+	HarnessID         string              `json:"harness_id"`
+	ModelRoute        string              `json:"model_route"`
+	SystemPrompt      string              `json:"system_prompt"`
+	MCPPolicy         MCPPolicy           `json:"mcp_policy"`
+	EgressProfile     EgressProfileConfig `json:"egress_profile"`
+	SubagentPolicy    SubagentPolicy      `json:"subagent_policy"`
+	AllowedTeams      []string            `json:"allowed_teams"`
+	DefaultSpaceIDs   []string            `json:"default_space_ids,omitempty"`
+	AvailableInWork   bool                `json:"available_in_work"`
+	IsDefaultThread   bool                `json:"is_default_thread"`
+	IsDefaultRoutine  bool                `json:"is_default_routine"`
+	Revision          int                 `json:"revision"`
+	CreatedAt         time.Time           `json:"created_at"`
+	UpdatedAt         time.Time           `json:"updated_at"`
 }
 
 // MemberProfileView is the redacted member-facing projection of ProfileRow
-// returned by GET /api/v1/profiles. It omits internal policy and credential-bearing
-// fields such as hooks_config, system_prompt, mcp_policy, egress_profile, and subagent_policy.
+// returned by GET /api/v1/profiles. It omits internal policy fields such as
+// system_prompt, mcp_policy, egress_profile, and subagent_policy.
 type MemberProfileView struct {
-	ID               string    `json:"id"`
-	OrgID            string    `json:"org_id"`
-	Slug             string    `json:"slug"`
-	Label            string    `json:"label"`
-	Description      string    `json:"description"`
-	HarnessID        string    `json:"harness_id"`
-	ModelRoute       string    `json:"model_route"`
-	AvailableInWork  bool      `json:"available_in_work"`
-	IsDefaultThread  bool      `json:"is_default_thread"`
-	IsDefaultRoutine bool      `json:"is_default_routine"`
-	Revision         int       `json:"revision"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID                string    `json:"id"`
+	OrgID             string    `json:"org_id"`
+	Slug              string    `json:"slug"`
+	Label             string    `json:"label"`
+	Description       string    `json:"description"`
+	HarnessID         string    `json:"harness_id"`
+	ModelRoute        string    `json:"model_route"`
+	DefaultSpaceIDs   []string  `json:"default_space_ids,omitempty"`
+	AvailableInWork   bool      `json:"available_in_work"`
+	IsDefaultThread   bool      `json:"is_default_thread"`
+	IsDefaultRoutine  bool      `json:"is_default_routine"`
+	Revision          int       `json:"revision"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // MemberView returns the safe member-facing projection of a ProfileRow.
 func (p ProfileRow) MemberView() MemberProfileView {
 	return MemberProfileView{
-		ID:               p.ID,
-		OrgID:            p.OrgID,
-		Slug:             p.Slug,
-		Label:            p.Label,
-		Description:      p.Description,
-		HarnessID:        p.HarnessID,
-		ModelRoute:       p.ModelRoute,
-		AvailableInWork:  p.AvailableInWork,
-		IsDefaultThread:  p.IsDefaultThread,
-		IsDefaultRoutine: p.IsDefaultRoutine,
-		Revision:         p.Revision,
-		CreatedAt:        p.CreatedAt,
-		UpdatedAt:        p.UpdatedAt,
+		ID:                p.ID,
+		OrgID:             p.OrgID,
+		Slug:              p.Slug,
+		Label:             p.Label,
+		Description:       p.Description,
+		HarnessID:         p.HarnessID,
+		ModelRoute:        p.ModelRoute,
+		DefaultSpaceIDs:   p.DefaultSpaceIDs,
+		AvailableInWork:   p.AvailableInWork,
+		IsDefaultThread:   p.IsDefaultThread,
+		IsDefaultRoutine:  p.IsDefaultRoutine,
+		Revision:          p.Revision,
+		CreatedAt:         p.CreatedAt,
+		UpdatedAt:         p.UpdatedAt,
 	}
 }
 
@@ -387,7 +387,7 @@ type DispatchApprovalRow struct {
 	ConsumedAt      *time.Time `json:"consumed_at,omitempty"`
 }
 
-// PrincipalInfo carries the Guild-verified caller identity stamped onto Actor bindings and MCP hooks.
+// PrincipalInfo carries the Guild-verified caller identity stamped onto Actor bindings.
 type PrincipalInfo struct {
 	OrgID         string
 	UserID        string
@@ -422,25 +422,25 @@ type ChatBinding struct {
 
 // RuntimeTurnInput describes a new Turn command accepted into turn_commands.
 type RuntimeTurnInput struct {
-	CommandID      string
-	OrgID          string
-	UserID         string
-	ChatID         string
-	Kind           string // "user_message" | "subagent_result" | "compaction" | "headless_run"
-	ProfileID      *string
-	SubagentRunID  *string
-	UserText       string
-	AttachmentIDs  []string
-	ProjectID      *string
-	Unattended     bool
-	StopAndSend    bool
-	SendMode       string
-	Request        any
-	Principal      *PrincipalInfo
-	Metadata       map[string]string
-	PrincipalKind  string
-	PrincipalRole  string
-	PrincipalEmail string
+	CommandID           string
+	OrgID               string
+	UserID              string
+	ChatID              string
+	Kind                string // "user_message" | "subagent_result" | "compaction" | "headless_run"
+	ProfileID           *string
+	SubagentRunID       *string
+	UserText            string
+	AttachmentIDs       []string
+	ProjectID           *string
+	Unattended          bool
+	StopAndSend         bool
+	SendMode            string
+	Request             any
+	Principal           *PrincipalInfo
+	Metadata            map[string]string
+	PrincipalKind       string
+	PrincipalRole       string
+	PrincipalEmail      string
 	OIDCRoles           []string
 	SuppressQueueNotify bool
 }
@@ -456,20 +456,6 @@ type UsageCheckpoint struct {
 	Model           string `json:"model,omitempty"`
 	Known           bool   `json:"known,omitempty"`
 	UsageSeq        uint64 `json:"usage_seq,omitempty"`
-}
-
-// PendingMemoryRecord durably tracks a completed turn's after_turn retain payload inside
-// turn_commands.payload.pending_memory (indexed by turn_commands_pending_memory) until
-// retain hooks succeed, ensuring crashes or transient hook outages never drop memory retention.
-type PendingMemoryRecord struct {
-	CommandID   string              `json:"command_id,omitempty"`
-	DocumentID  string              `json:"document_id"`
-	Event       agentloop.HookEvent `json:"event"`
-	ProfileID   string              `json:"profile_id,omitempty"`
-	ProfileSlug string              `json:"profile_slug,omitempty"`
-	Input       agentloop.HookInput `json:"input"`
-	Attempts    int                 `json:"attempts,omitempty"`
-	LastError   string              `json:"last_error,omitempty"`
 }
 
 // AdmittedTurn represents one claimed running Turn command from turn_commands.
@@ -499,8 +485,6 @@ type AdmittedTurn struct {
 	PrincipalRole  string
 	PrincipalEmail string
 	OIDCRoles      []string
-	HooksAdmitted  bool
-	MemoryContext  string
 	TurnNum        int
 	Usage          *UsageCheckpoint
 }

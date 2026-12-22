@@ -20,8 +20,8 @@ only what the repo cannot tell you.
   image build and rollout, and the frontend-embedding model. Read before shipping
   anything. `deploy/kubernetes/README.md` is the chart procedure.
 - **`docs/clients.md`** — building, signing, and releasing desktop clients.
-- **`docs/PRD.md`** and **`docs/SRS.md`** — what the product is and the
-  system contracts that satisfy it.
+- **`docs/PRD.md`**, **`docs/SRS.md`**, and **`docs/work-ui.md`** — what the
+  product is, the system contracts that satisfy it, and the Guild UI principles.
 
 ## Conventions
 
@@ -113,6 +113,12 @@ only what the repo cannot tell you.
   and its release registry for development. Deploy or release to prod only
   when the user explicitly requests it. A production deployment also requires
   the matching published stable desktop release and exact source commit.
+- **Single-line overflow fades at the trailing edge — never ellipsis.**
+  Fixed-width labels, sidebar rows, breadcrumbs, titles, and menu items fade
+  out smoothly at the trailing edge via `FadeText` (`@guild/ui/components/fade-text`)
+  when they overflow (`docs/work-ui.md`). Do not use CSS `truncate` /
+  `text-overflow: ellipsis` for UI labels; let longer content wrap where space
+  permits and preserve full text for assistive technology and tooltips.
 - **Type sizes come from the theme scale.** `packages/ui/src/theme.css`
   declares the only steps (`text-3xs` … `text-2xl`). Views use those names;
   no raw `text-[Npx]`/`text-[Nrem]` sizes. Resize text by editing the token.
@@ -167,6 +173,5 @@ only what the repo cannot tell you.
 - **Restate owns durable hosted execution.** The Guild worker runs hosted
   Turns, provisions Substrate sandbox Actors on demand, and calls Guild
   Gateway directly for model and MCP routing.
-  Paired-Machine shell calls (`project_exec`) require
-  `GUILD_ALLOW_SHELL_TOOLS=1`, pass the static policy in
-  `server/assets/exec_policy_base.rules`, and claim an exact approval.
+  Paired-Machine shell calls (`project_exec`) pass the static policy in
+  `server/assets/exec_policy_base.rules` and claim an exact approval.

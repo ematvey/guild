@@ -876,28 +876,32 @@ export interface MessageAudio {
   format: string;
 }
 
-/** One project: a named folder bound to a machine. */
+/** One project: a named workspace optionally bound to a paired machine folder and/or a Space. */
 export interface Project {
   pinned_at?: string;
   pin_rank?: number;
   id: string;
   name: string;
-  /** Windows path; UNC (`\\wsl.localhost\…`) for a WSL distro folder. */
+  /** Windows path; UNC (`\\wsl.localhost\…`) for a WSL distro folder. Empty string for cloud-only projects. */
   folder: string;
   machine_id: string;
   /** Always serialized. null when unset. */
   machine_label: string | null;
+  /** Linked Space for this Project, when one is attached. Omitted or null when unset. */
+  space_id?: string | null;
   /** RFC 3339 timestamp. */
   created_at: string;
 }
 
-/** Creates a project: a named folder bound to a machine. `name` is optional:
- *  an absent or null label defaults to the folder's basename. */
+/** Creates a project: a cloud-only project (with `name`) or a named folder bound
+ *  to a machine (`folder` + `machine_id`, optional `name`). */
 export interface CreateProjectRequest {
   /** Omitted or null when unset. */
   name?: string | null;
-  folder: string;
-  machine_id: string;
+  /** Optional machine folder path. Omitted for cloud-only projects. */
+  folder?: string;
+  /** Optional paired machine id. Omitted for cloud-only projects. */
+  machine_id?: string;
 }
 
 /** A registry bundle manifest, shared by the hub and the machines. */
@@ -1139,4 +1143,118 @@ export interface ChatCompletionRequest {
   agents_md?: string;
   /** `queue` (default) or `stop_and_send`. */
   send_mode?: string;
+  /** Spaces or documents referenced in this turn via @mention. Omitted when empty. */
+  space_refs?: SpaceRef[];
+}
+
+/** One Space visible to the caller, with document counts, indexing state, and effective permissions. */
+export interface SpaceSummary {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  owner_label: string;
+  name: string;
+  description: string;
+  kind?: "standalone" | "project";
+  visibility: "private" | "org";
+  access_level: "owner" | "admin" | "edit" | "read";
+  can_edit: boolean;
+  can_delete: boolean;
+  can_manage?: boolean;
+  auto_search?: boolean;
+  agent_writable?: boolean;
+  access_summary?: string;
+  document_count: number;
+  indexing_count: number;
+  failed_count: number;
+  total_size_bytes: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One hierarchical folder inside a Space. */
+export interface SpaceFolder {
+  id: string;
+  org_id: string;
+  space_id: string;
+  parent_id: string | null;
+  name: string;
+  sort_order: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One versioned document inside a Space. */
+export interface SpaceDocument {
+  id: string;
+  org_id: string;
+  space_id: string;
+  folder_id: string | null;
+  title: string;
+  filename: string;
+  content_type: string;
+  file_ext: string;
+  is_markdown: boolean;
+  current_version_id: string | null;
+  current_version_num: number;
+  size_bytes: number;
+  sha256: string;
+  status: "pending" | "converting" | "embedding" | "ready" | "failed";
+  status_message: string;
+  chunk_count: number;
+  page_count: number;
+  embedding_model: string;
+  embedding_dims: number;
+  sort_order: number;
+  created_by: string;
+  created_by_name?: string;
+  updated_by: string;
+  updated_by_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One immutable version of a SpaceDocument. */
+export interface SpaceDocumentVersion {
+  id: string;
+  org_id: string;
+  space_id: string;
+  document_id: string;
+  version_num: number;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  original_s3_key: string;
+  markdown_s3_key: string;
+  note: string;
+  created_by: string;
+  created_by_name?: string;
+  created_at: string;
+}
+
+/** One Space or SpaceDocument pinned to a Turn via @mention. */
+export interface SpaceRef {
+  kind: "space" | "document";
+  id: string;
+  label?: string;
+}
+
+/** One full-text or title hit returned by `GET /api/v1/threads/search`. */
+export interface ThreadSearchHit {
+  chat_id: string;
+  chat_title: string | null;
+  seq: number;
+  type: "user_message" | "assistant_message" | "title";
+  ts: string;
+  snippet: string;
+  archived: boolean;
+  project_id: string | null;
+}
+
+/** `GET /api/v1/threads/search` response. */
+export interface ThreadSearchResponse {
+  hits: ThreadSearchHit[];
+  truncated: boolean;
 }

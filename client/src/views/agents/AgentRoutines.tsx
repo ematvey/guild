@@ -16,10 +16,12 @@ import {
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@guild/ui/components/select";
 import { EmptyState } from "@guild/ui/components/empty-state";
@@ -53,6 +55,7 @@ import {
 } from "./agents-store";
 import type { AgentsRoute } from "./agents-route";
 import { ErrorState, LoadingRows, RunStatusBadge, ToneBadge } from "./agent-ui";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -323,6 +326,7 @@ function AgentRoutines({
       canManage={canManage}
       onNavigate={onNavigate}
       onNewRoutine={onNewRoutine}
+      onEditRoutine={onEditRoutine}
     />
   );
 }
@@ -333,16 +337,19 @@ function RoutineList({
   canManage,
   onNavigate,
   onNewRoutine,
+  onEditRoutine,
 }: {
   agentId: string;
   source: RoutinesSource;
   canManage: boolean;
   onNavigate: (route: AgentsRoute) => void;
   onNewRoutine: () => Promise<void>;
+  onEditRoutine: (routine: AgentRoutine) => Promise<void>;
 }) {
   const { rows: routines, error: loadError, retry } = source;
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [rowContext, setRowContext] = useState<{ routine: AgentRoutine; point: ContextMenuPoint } | null>(null);
 
   const start = async () => {
     setStarting(true);
@@ -356,28 +363,25 @@ function RoutineList({
     }
   };
 
-  const work = import.meta.env.MODE !== "control";
   const create = canManage && (
     <Button
-      variant={work ? "ghost" : "default"}
-      size={work ? "icon" : "sm"}
+      variant="ghost"
+      size="icon"
       aria-label="New scheduled task"
-      title={work ? "New scheduled task" : undefined}
+      title="New scheduled task"
       onClick={() => void start()}
       disabled={starting}
     >
       {starting ? <Loader2 className="animate-spin" /> : <Plus />}
-      {!work && "New scheduled task"}
     </Button>
   );
 
   return (
     <>
-      {work && <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />}
-      <div className={work ? "work-page-content space-y-4 pb-8" : "space-y-4"}>
+      <PageHeader variant="work" title="Scheduled tasks" actions={create || undefined} />
+      <div className="work-page-content space-y-4 pb-8">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-muted-foreground">Create or change scheduled tasks in chat.</p>
-          {!work && create}
         </div>
         {error !== null && <ErrorState title="Could not open a chat for this scheduled task" message={error} />}
         {loadError !== null && (
@@ -412,12 +416,16 @@ function RoutineList({
                       routineId: routine.id,
                     })
                   }
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setRowContext({ routine, point: { x: event.clientX, y: event.clientY } });
+                  }}
                   className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left outline-none transition-colors last:border-b-0 hover:bg-accent/50"
                 >
                   <Clock className="size-4 shrink-0 text-muted-foreground" />
                   <span className="min-w-0 flex-1">
                     <span className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-sm font-medium">{routine.name}</span>
+                      <FadeText className="text-sm font-medium">{routine.name}</FadeText>
                       {autoPaused ? (
                         <ToneBadge tone="danger">Auto-paused</ToneBadge>
                       ) : !routine.enabled ? (
@@ -425,22 +433,22 @@ function RoutineList({
                       ) : null}
                       {routine.kind === "once" && <ToneBadge tone="info">Reminder</ToneBadge>}
                     </span>
-                    <span
-                      className="mt-0.5 block truncate text-xs text-muted-foreground"
+                    <FadeText
+                      className="mt-0.5 block text-sm text-muted-foreground"
                       title={routine.schedule ?? undefined}
                     >
                       {scheduleLabel(routine)}
                       {routine.enabled && routine.next_run_at ? ` · next ${nextRunLabel(routine.next_run_at)}` : ""}
-                    </span>
+                    </FadeText>
                     {lastRunPreview && (
-                      <span
-                        className={`mt-0.5 block truncate text-xs ${
+                      <FadeText
+                        className={`mt-0.5 block text-sm ${
                           routine.last_run?.status === "failed" ? "text-destructive" : "text-muted-foreground/80"
                         }`}
                         title={lastRunPreview}
                       >
                         {lastRunPreview}
-                      </span>
+                      </FadeText>
                     )}
                   </span>
                   {routine.last_run && routine.last_run.status !== "succeeded" && (
@@ -452,6 +460,29 @@ function RoutineList({
           </div>
         )}
       </div>
+      <PointerContextMenu point={rowContext?.point ?? null} onClose={() => setRowContext(null)}>
+        {rowContext && (
+          <>
+            <DropdownMenuItem
+              onSelect={() =>
+                onNavigate({
+                  view: "agent",
+                  agentId,
+                  tab: "routines",
+                  routineId: rowContext.routine.id,
+                })
+              }
+            >
+              <Clock /> Open task
+            </DropdownMenuItem>
+            {canManage && (
+              <DropdownMenuItem onSelect={() => void onEditRoutine(rowContext.routine)}>
+                <Pencil /> Edit in chat
+              </DropdownMenuItem>
+            )}
+          </>
+        )}
+      </PointerContextMenu>
     </>
   );
 }
@@ -486,6 +517,7 @@ function RoutineDetail({
   const [editing, setEditing] = useState(false);
   const [changingSchedule, setChangingSchedule] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [openingDelivery, setOpeningDelivery] = useState(false);
   const [deliveryMessage, setDeliveryMessage] = useState<string | null>(null);
@@ -604,20 +636,17 @@ function RoutineDetail({
     }
   };
 
-  const work = import.meta.env.MODE !== "control";
   const destinations = {
     label: "Scheduled tasks",
     onClick: () => onNavigate({ view: "agent", agentId, tab: "routines" }),
   } as const;
-  const header = (
-    <PageHeader variant={work ? "work" : "bar"} title={routine?.name ?? destinations.label} back={destinations} />
-  );
+  const header = <PageHeader variant="work" title={routine?.name ?? destinations.label} back={destinations} />;
 
   if (error !== null || routine === null) {
     return (
       <>
         {header}
-        <div className={work ? "work-page-content pt-3" : "pt-3"}>
+        <div className="work-page-content pt-3">
           {error !== null ? (
             <ErrorState message={error} onRetry={loadError !== null ? retry : undefined} />
           ) : (
@@ -673,11 +702,40 @@ function RoutineDetail({
   }
 
   const autoPaused = isAutoPaused(routine);
+  const routineActionMenuItems = (
+    <>
+      <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
+        <Pencil /> Edit in chat
+      </DropdownMenuItem>
+      {routine.kind === "cron" && (
+        <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
+          {routine.enabled ? <Pause /> : <Play />}
+          {routine.enabled ? "Pause schedule" : "Resume schedule"}
+        </DropdownMenuItem>
+      )}
+      {memberOwned && (
+        <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirmDelete(true)}>
+          <Trash2 /> Delete
+        </DropdownMenuItem>
+      )}
+    </>
+  );
 
   return (
     <>
-      {header}
-      <div className={work ? "work-page-content space-y-6 pb-8 pt-3" : "space-y-6 py-3"}>
+      <div
+        onContextMenu={
+          canManage
+            ? (event) => {
+                event.preventDefault();
+                setContextPoint({ x: event.clientX, y: event.clientY });
+              }
+            : undefined
+        }
+      >
+        {header}
+      </div>
+      <div className="work-page-content space-y-6 pb-8 pt-3">
         {autoPaused && (
           <div
             role="alert"
@@ -687,7 +745,7 @@ function RoutineDetail({
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div>
                 <p className="font-medium">Paused automatically after consecutive failed runs</p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-sm text-muted-foreground">
                   {routine.consecutive_failures
                     ? `${routine.consecutive_failures} consecutive scheduled runs failed.`
                     : "Review the latest failure below before resuming."}
@@ -703,7 +761,17 @@ function RoutineDetail({
           </div>
         )}
 
-        <div className="flex flex-wrap items-start justify-between gap-4">
+        <div
+          onContextMenu={
+            canManage
+              ? (event) => {
+                  event.preventDefault();
+                  setContextPoint({ x: event.clientX, y: event.clientY });
+                }
+              : undefined
+          }
+          className="flex flex-wrap items-start justify-between gap-4"
+        >
           <dl className="flex flex-wrap gap-x-8 gap-y-3">
             <div>
               <dt className="text-muted-foreground">Schedule</dt>
@@ -744,26 +812,11 @@ function RoutineDetail({
                     <Ellipsis />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={() => void edit()} disabled={editing}>
-                    <Pencil /> Edit in chat
-                  </DropdownMenuItem>
-                  {routine.kind === "cron" && (
-                    <DropdownMenuItem onSelect={() => void toggleSchedule()} disabled={changingSchedule}>
-                      {routine.enabled ? <Pause /> : <Play />}
-                      {routine.enabled ? "Pause schedule" : "Resume schedule"}
-                    </DropdownMenuItem>
-                  )}
-                  {memberOwned && (
-                    <DropdownMenuItem
-                      className="text-destructive focus:text-destructive"
-                      onSelect={() => setConfirmDelete(true)}
-                    >
-                      <Trash2 /> Delete
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
+                <DropdownMenuContent align="end">{routineActionMenuItems}</DropdownMenuContent>
               </DropdownMenu>
+              <PointerContextMenu point={contextPoint} onClose={() => setContextPoint(null)}>
+                {routineActionMenuItems}
+              </PointerContextMenu>
             </div>
           )}
         </div>
@@ -828,11 +881,7 @@ function RoutineDetail({
                       type="button"
                       className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring"
                       onClick={() =>
-                        onNavigate(
-                          work
-                            ? { view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id }
-                            : { view: "run", runId: run.id },
-                        )
+                        onNavigate({ view: "agent", agentId, tab: "routines", routineId, routineRunId: run.id })
                       }
                     >
                       <span className="min-w-0 flex-1">
@@ -840,14 +889,14 @@ function RoutineDetail({
                           {formatDate(date)}
                         </time>
                         {runPreview && (
-                          <span
-                            className={`mt-0.5 block truncate text-xs ${
+                          <FadeText
+                            className={`mt-0.5 block text-sm ${
                               run.status === "failed" ? "text-destructive" : "text-muted-foreground"
                             }`}
                             title={runPreview}
                           >
                             {runPreview}
-                          </span>
+                          </FadeText>
                         )}
                       </span>
                       {run.status !== "succeeded" && <RunStatusBadge status={run.status} />}

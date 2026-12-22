@@ -14,6 +14,7 @@ func (h *MCPHandler) RestateProject(ctx context.Context, org, user, chat, turn s
 	  FROM turn_commands tc
 	  JOIN chats c ON c.id=tc.chat_id AND c.org_id=tc.org_id AND c.user_id=tc.user_id
 	  JOIN projects p ON p.org_id=c.org_id AND p.user_id=c.user_id
+	    AND p.machine_id <> '' AND p.folder <> ''
 	    AND tc.payload->'machine_binding'=jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder)
 	  JOIN machines m ON m.machine_id=p.machine_id AND m.org_id=p.org_id AND m.user_id=p.user_id
 	  WHERE tc.id=$4 AND c.id=$3 AND c.org_id=$1 AND c.user_id=$2 AND tc.status='running'
@@ -27,7 +28,7 @@ func (h *MCPHandler) RestateToolDefinitions(allow, deny []string) []map[string]a
 	for _, write := range []bool{false, true} {
 		for _, def := range h.filterToolDefinitions(write, allow, deny) {
 			name, _ := def["name"].(string)
-			if name == "project_exec" && (!h.allowShellTools || h.policy == nil) {
+			if name == "project_exec" && h.policy == nil {
 				continue
 			}
 			tools = append(tools, def)

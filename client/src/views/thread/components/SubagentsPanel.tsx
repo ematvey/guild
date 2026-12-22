@@ -183,7 +183,7 @@ export function SubagentsPanel({
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          className="flex w-full items-center justify-between gap-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+          className="flex w-full items-center justify-between gap-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
         >
           <span className="flex min-w-0 items-center gap-2">
             {expanded ? (
@@ -198,7 +198,7 @@ export function SubagentsPanel({
             </span>
           </span>
           {activeCount > 0 && (
-            <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-primary">
+            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-primary">
               <span className="size-1.5 rounded-full bg-primary animate-pulse" aria-hidden="true" />
               Active
             </span>
@@ -217,7 +217,7 @@ export function SubagentsPanel({
               return (
                 <div
                   key={sub.id}
-                  className="rounded-lg border border-border/80 bg-card/80 px-3 py-2 text-xs shadow-2xs"
+                  className="rounded-lg border border-border/80 bg-card/80 px-3 py-2 text-sm shadow-2xs"
                 >
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span
@@ -226,13 +226,13 @@ export function SubagentsPanel({
                       aria-label={`Status: ${friendlyStatus}`}
                     />
                     <span className="font-medium text-foreground">{sub.role || "subagent"}</span>
-                    <Badge variant="outline" className="h-4 px-1.5 font-mono text-2xs">
+                    <Badge variant="outline" className="h-4 px-1.5 font-mono text-sm">
                       {sub.mode || "sync"}
                     </Badge>
                     {sub.status === "spawning" || sub.status === "waiting_approval" ? (
                       <Badge
                         variant={sub.status === "waiting_approval" ? "secondary" : "outline"}
-                        className={`h-4 px-1.5 text-2xs ${
+                        className={`h-4 px-1.5 text-sm ${
                           sub.status === "waiting_approval"
                             ? "border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
                             : ""
@@ -241,9 +241,9 @@ export function SubagentsPanel({
                         {friendlyStatus}
                       </Badge>
                     ) : (
-                      <span className="text-2xs text-muted-foreground">{friendlyStatus}</span>
+                      <span className="text-sm text-muted-foreground">{friendlyStatus}</span>
                     )}
-                    {sub.depth > 1 && <span className="text-2xs text-muted-foreground">depth {sub.depth}</span>}
+                    {sub.depth > 1 && <span className="text-sm text-muted-foreground">depth {sub.depth}</span>}
 
                     <div className="ml-auto flex shrink-0 items-center gap-1">
                       {transcriptHref && sub.childChatId && (
@@ -262,7 +262,7 @@ export function SubagentsPanel({
                             event.preventDefault();
                             onOpenChat(sub.childChatId!);
                           }}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >
                           Open transcript
                           <ExternalLink className="size-3" aria-hidden="true" />
@@ -274,7 +274,7 @@ export function SubagentsPanel({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-6 px-2 text-2xs"
+                            className="h-6 px-2 text-sm"
                             onClick={() => {
                               setSteerTargetId(isSteeringThis ? null : sub.id);
                               setSteerDraft("");
@@ -287,7 +287,7 @@ export function SubagentsPanel({
                             variant="ghost"
                             size="sm"
                             disabled={cancellingId === sub.id}
-                            className="h-6 px-2 text-2xs text-destructive hover:text-destructive"
+                            className="h-6 px-2 text-sm text-destructive hover:text-destructive"
                             onClick={() => void handleCancel(sub)}
                           >
                             {cancellingId === sub.id ? (
@@ -328,14 +328,14 @@ export function SubagentsPanel({
                         value={steerDraft}
                         disabled={steeringId === sub.id}
                         placeholder={`Send guidance to ${sub.role || "subagent"}…`}
-                        className="h-7 flex-1 text-xs"
+                        className="h-7 flex-1 text-sm"
                         onChange={(e) => setSteerDraft(e.currentTarget.value)}
                       />
                       <Button
                         type="submit"
                         size="sm"
                         disabled={steeringId === sub.id || !steerDraft.trim()}
-                        className="h-7 px-2.5 text-xs"
+                        className="h-7 px-2.5 text-sm"
                       >
                         {steeringId === sub.id ? (
                           <Loader2 className="size-3 animate-spin" />

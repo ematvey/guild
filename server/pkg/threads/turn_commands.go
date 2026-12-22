@@ -209,6 +209,8 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			          WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
 			            AND p.org_id = tc.org_id
 			            AND p.user_id = tc.user_id
+			            AND p.machine_id <> ''
+			            AND p.folder <> ''
 			            AND p.archived_at IS NULL),
 			         '{}'::jsonb
 			       )
@@ -228,7 +230,7 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 			           COALESCE(tc.payload->>'user_message', ''),
 			           tc.payload,
 			           (SELECT jsonb_build_object('id', p.id::text, 'name', p.name, 'folder', p.folder, 'machine', m.label)
-			            FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id
+			            FROM projects p LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 			            WHERE p.id = COALESCE(NULLIF(tc.payload->>'project_id', '')::uuid, c.project_id)
 			              AND p.org_id = tc.org_id AND p.user_id = tc.user_id AND p.archived_at IS NULL)`,
 			chatID,
@@ -265,7 +267,7 @@ func (s *Store) AdmitNextKagent(ctx context.Context, chatID string) (*KagentComm
 				       COALESCE((SELECT MAX(seq) FROM thread_events WHERE chat_id = c.id), 0)
 				     ) + 1
 				 FROM projects p
-				 LEFT JOIN machines m ON m.machine_id = p.machine_id
+				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 				 WHERE c.id = $1 AND p.id = $2::uuid
 				   AND p.org_id = c.org_id AND p.user_id = c.user_id AND p.archived_at IS NULL`,
 				chatID, cmd.MachineBinding.ProjectID,

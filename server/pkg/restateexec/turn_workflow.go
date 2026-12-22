@@ -84,12 +84,16 @@ func (w *TurnWorkflow) GetStatus(ctx restate.WorkflowSharedContext) (TurnStatus,
 	return restate.Get[TurnStatus](ctx, "status")
 }
 
-func userEvent(id, text string, ids []string) Event {
+func userEvent(id, text string, ids []string, spaceRefs ...SpaceRef) Event {
 	refs := make([]agentloop.AttachmentRef, 0, len(ids))
 	for _, id := range ids {
 		refs = append(refs, agentloop.AttachmentRef{ID: id})
 	}
-	return Event{ID: id, Type: "user_message", Payload: map[string]any{"type": "user_message", "content": text, "attachments": refs}}
+	payload := map[string]any{"type": "user_message", "content": text, "attachments": refs}
+	if len(spaceRefs) > 0 {
+		payload["space_refs"] = spaceRefs
+	}
+	return Event{ID: id, Type: "user_message", Payload: payload}
 }
 func userMessage(text string, ids []string) agentloop.ModelMessage {
 	msg := agentloop.ModelMessage{Role: "user", Text: text}
@@ -199,7 +203,7 @@ func (w *TurnWorkflow) Run(ctx restate.WorkflowContext, in TurnInput) (TurnResul
 		if in.Kind == "subagent_result" {
 			err = w.deps.events(ctx, in.ChatID, "persist-subagent-result", systemEvent(in.MessageID, in.Text))
 		} else {
-			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs))
+			err = w.deps.events(ctx, in.ChatID, "persist-user-message", userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.SpaceRefs...))
 		}
 		if err == nil {
 			var msg agentloop.ModelMessage
@@ -352,71 +356,9 @@ func (w *TurnWorkflow) RunPostTurnHooks(ctx restate.WorkflowSharedContext, post 
 	}, restate.WithName("post-turn-hooks"), restate.WithMaxRetryAttempts(1))
 }
 
-func hookInput(in TurnInput, profileSlug, subagentRole string) agentloop.HookInput {
-	principal := agentloop.HookPrincipal{UserID: in.UserID, PrincipalKind: "human"}
-	if p := in.Principal; p != nil {
-		kind := p.PrincipalKind
-		if kind == "" {
-			kind = "human"
-		}
-		principal = agentloop.HookPrincipal{UserID: p.UserID, PrincipalKind: kind, Email: p.Email,
-			Role: p.Role, Teams: p.Teams, CanonicalID: p.CanonicalID, Roles: p.OIDCRoles}
-	}
-	if profileSlug == "" {
-		profileSlug = in.ProfileSlug
-	}
-	if subagentRole == "" {
-		subagentRole = in.SubagentRole
-	}
-	return agentloop.HookInput{OrgID: in.OrgID, ThreadID: in.ChatID, TurnID: in.MessageID,
-		ProfileSlug: profileSlug, SubagentRunID: in.SubagentID, Role: subagentRole,
-		UserText: in.Text, Principal: principal}
-}
-
 func (w *TurnWorkflow) loop(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, result *TurnResult, children *[]childInvocation) (bool, error) {
 	if w.deps.LLM == nil {
 		return false, badRequest("model gateway is unavailable", 503)
-	}
-	if w.deps.Hooks != nil {
-		type recallOutcome struct {
-			Text string
-			Ran  bool
-		}
-		recall, err := restate.Run(ctx, func(rc restate.RunContext) (recallOutcome, error) {
-			events := []agentloop.HookEvent{"before_turn"}
-			if in.StartSession {
-				events = []agentloop.HookEvent{"on_session_start", "before_turn"}
-			}
-			hooks, err := w.deps.loadHooks(rc, in.SubmitRequest)
-			if err != nil {
-				return recallOutcome{}, err
-			}
-			hasHooks := false
-			for _, ev := range events {
-				if len(hooks.HooksForEvent(ev)) > 0 {
-					hasHooks = true
-					break
-				}
-			}
-			if !hasHooks {
-				return recallOutcome{}, nil
-			}
-			if w.deps.Live != nil {
-				_ = w.deps.Live.Publish(rc, agentloop.LiveChunk{
-					ChatID: in.ChatID, TurnID: in.MessageID, Step: 0,
-					Kind: agentloop.LivePhase, Phase: "recalling_memory",
-				})
-			}
-			text, err := w.deps.Hooks.RunRecallHooks(rc, &hooks, hookInput(in, settings.ProfileSlug, settings.SubagentRole), events...)
-			return recallOutcome{Text: text, Ran: true}, err
-		}, restate.WithName("recall-hooks"), restate.WithMaxRetryAttempts(1))
-		if err != nil {
-			return false, err
-		}
-		settings.Sections.RecalledMemory = recall.Text
-		if recall.Ran {
-			w.phase(ctx, in, "working")
-		}
 	}
 	var catalog agentloop.ToolCatalog
 	if w.deps.MCP != nil {
@@ -580,6 +522,21 @@ func buildRoutineGuidance(in SubmitRequest, startedAt time.Time) string {
 	return b.String()
 }
 
+func applyHistoryGuidance(sections *agentloop.PromptSections, policy agentloop.ToolPolicy) {
+	if policy.HistoryToolsDisabled() {
+		sections.HistoryGuidance = ""
+		return
+	}
+	if sections.HistoryGuidance != "" {
+		return
+	}
+	if policy.Allows("guild-tools", "recent_threads") ||
+		policy.Allows("guild-tools", "thread_search") ||
+		policy.Allows("guild-tools", "thread_history") {
+		sections.HistoryGuidance = agentloop.DefaultHistoryGuidance
+	}
+}
+
 func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
 	sections := settings.Sections
 	sections.DeferredTools = catalog.DeferredCatalogPrompt()
@@ -588,6 +545,10 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	}
 	if in.Kind == "routine" {
 		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
+	}
+	applyHistoryGuidance(&sections, settings.Policy)
+	if settings.Policy.SpaceToolsDisabled() {
+		sections.SpacesCatalog = ""
 	}
 	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
 	if prompt != "" {
@@ -747,13 +708,6 @@ func waitInteraction[T any](ctx restate.WorkflowContext, future restate.Future, 
 		return zero, badRequest("interaction timed out", 408)
 	}
 	return result()
-}
-
-func (d Deps) loadHooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
-	if store, ok := d.Store.(HookStore); ok {
-		return store.Hooks(ctx, in)
-	}
-	return agentloop.HooksConfig{}, nil
 }
 
 func (d Deps) llm(in SubmitRequest) *agentloop.LLMClient {

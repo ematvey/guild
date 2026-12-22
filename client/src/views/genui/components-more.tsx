@@ -34,6 +34,7 @@ import {
 import { highlightJs } from "../js-highlight";
 import { GenuiAnswerContext, GenuiInertContext, answeredBy } from "./actions";
 import { ContentImage } from "./image";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type R<N extends GenuiComponentName> = ComponentRenderer<GenuiProps<N>>;
 
@@ -156,7 +157,9 @@ export const ImageGallery: R<"ImageGallery"> = ({ props }) => (
           className="aspect-square w-full rounded-lg border border-border object-cover"
         />
         {img.props.caption && (
-          <figcaption className="truncate text-base text-muted-foreground">{img.props.caption}</figcaption>
+          <FadeText as="figcaption" className="text-base text-muted-foreground">
+            {img.props.caption}
+          </FadeText>
         )}
       </figure>
     ))}
@@ -178,7 +181,9 @@ export const Entity: R<"Entity"> = ({ props }) => (
     )}
     <div className="min-w-0 flex-1">
       <div className="flex items-baseline justify-between gap-3">
-        <p className="truncate text-base font-medium text-foreground">{props.title}</p>
+        <FadeText as="p" className="text-base font-medium text-foreground">
+          {props.title}
+        </FadeText>
         {props.meta && <span className="shrink-0 text-base text-muted-foreground">{props.meta}</span>}
       </div>
       {props.description && <p className="text-base text-muted-foreground">{props.description}</p>}
@@ -203,7 +208,7 @@ export const CodeBlock: R<"CodeBlock"> = ({ props }) => {
     <div className="overflow-hidden rounded-lg border border-border">
       {(props.title || props.language) && (
         <div className="flex justify-between gap-2 border-b border-border bg-muted/50 px-3 py-1.5 text-base text-muted-foreground">
-          <span className="truncate">{props.title}</span>
+          <FadeText>{props.title}</FadeText>
           <span className="font-mono">{props.language}</span>
         </div>
       )}

@@ -18,6 +18,8 @@ import (
 //   - POST /v1/chat/completions  (OpenAI Chat Completions, streaming & non-streaming)
 //   - POST /v1/responses         (OpenAI Responses, streaming & non-streaming)
 //   - POST /v1/messages          (Anthropic Messages, streaming & non-streaming)
+//   - POST /v1/embeddings        (OpenAI Embeddings)
+//   - POST /v1/rerank            (OpenAI-compatible / Cohere / Jina / TEI Rerank)
 //
 // It resolves encrypted provider keys inside guild-gateway, translates between OpenAI Chat
 // Completions and Anthropic Messages when caller and upstream protocols differ, enforces
@@ -325,6 +327,124 @@ func (p *LLMProxy) HandleProxy(w http.ResponseWriter, r *http.Request, caller *C
 		}
 	}
 	p.recordUsage(r.Context(), caller, route, requestedRunID, usage)
+}
+
+// HandleEmbeddings proxies OpenAI-compatible POST /v1/embeddings requests through
+// the configured upstream provider, enforcing monthly spend limits and recording usage.
+func (p *LLMProxy) HandleEmbeddings(w http.ResponseWriter, r *http.Request, caller *CallerIdentity) {
+	p.handleOpenAIJSONProxy(w, r, caller, "/embeddings")
+}
+
+// HandleRerank proxies POST /v1/rerank requests through the configured upstream
+// provider, enforcing monthly spend limits and recording usage when reported.
+func (p *LLMProxy) HandleRerank(w http.ResponseWriter, r *http.Request, caller *CallerIdentity) {
+	p.handleOpenAIJSONProxy(w, r, caller, "/rerank")
+}
+
+func (p *LLMProxy) handleOpenAIJSONProxy(w http.ResponseWriter, r *http.Request, caller *CallerIdentity, endpointPath string) {
+	requestedRunID := strings.TrimSpace(r.Header.Get("X-Guild-Run-Id"))
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "failed to read request body")
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "invalid JSON request body")
+		return
+	}
+	requestedModel, _ := payload["model"].(string)
+	if requestedModel == "" {
+		writeJSONError(w, http.StatusBadRequest, "bad_request", "model is required")
+		return
+	}
+	route, err := p.store.CachedFindModelRoute(r.Context(), caller.OrgID, requestedModel)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal", "failed to resolve model route")
+		return
+	}
+	if route == nil {
+		writeJSONError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is not configured or enabled", requestedModel))
+		return
+	}
+
+	if route.MonthlySpendLimitUSD != nil && *route.MonthlySpendLimitUSD > 0 {
+		spent, serr := p.store.MonthlySpendUSD(r.Context(), caller.OrgID, route.Model)
+		if serr == nil && spent >= *route.MonthlySpendLimitUSD {
+			modelLabel := route.Alias
+			if modelLabel == "" {
+				modelLabel = route.Model
+			}
+			writeJSONError(w, http.StatusTooManyRequests, "spend_limit_exceeded",
+				fmt.Sprintf("monthly spend limit ($%.2f) reached for model %q", *route.MonthlySpendLimitUSD, modelLabel))
+			return
+		}
+	}
+
+	proto, baseURL, apiKey, err := p.store.CachedResolveProvider(r.Context(), caller.OrgID, route.Provider)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "provider_not_found", fmt.Sprintf("provider %q is not configured", route.Provider))
+		return
+	}
+	if proto == "" {
+		proto = "openai"
+	}
+	if proto == "anthropic" {
+		writeJSONError(w, http.StatusBadRequest, "unsupported_protocol", fmt.Sprintf("provider %q uses anthropic protocol and does not support %s", route.Provider, endpointPath))
+		return
+	}
+
+	upstreamModel := requestedModel
+	if route.UpstreamModel != "" {
+		upstreamModel = route.UpstreamModel
+	}
+	if upstreamModel != requestedModel {
+		payload["model"] = upstreamModel
+		bodyBytes, err = json.Marshal(payload)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "internal", "failed to encode request body")
+			return
+		}
+	}
+
+	upstreamURL := normalizeProviderBaseURL(baseURL) + endpointPath
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upstreamURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "upstream_error", err.Error())
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	for _, header := range []string{"Traceparent", "Tracestate"} {
+		if value := r.Header.Get(header); value != "" {
+			upReq.Header.Set(header, value)
+		}
+	}
+	if apiKey != "" {
+		upReq.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	upResp, err := p.httpClient.Do(upReq)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "upstream_error", fmt.Sprintf("upstream model request failed: %v", err))
+		return
+	}
+	defer upResp.Body.Close()
+
+	respBytes, err := io.ReadAll(io.LimitReader(upResp.Body, 32<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "upstream_error", "failed reading upstream response")
+		return
+	}
+	if ct := upResp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.WriteHeader(upResp.StatusCode)
+	_, _ = w.Write(respBytes)
+
+	if upResp.StatusCode >= 200 && upResp.StatusCode < 300 {
+		usage := extractUsageFromJSON(respBytes)
+		p.recordUsage(r.Context(), caller, route, requestedRunID, usage)
+	}
 }
 
 func isUsageOnlyOpenAIChunk(raw []byte) bool {

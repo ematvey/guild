@@ -48,6 +48,8 @@
     "TriggerSpec": { "$ref": "#/$defs/TriggerSpec" },
     "Chat": { "$ref": "#/$defs/Chat" },
     "ChatRoutine": { "$ref": "#/$defs/ChatRoutine" },
+    "ThreadSearchHit": { "$ref": "#/$defs/ThreadSearchHit" },
+    "ThreadSearchResponse": { "$ref": "#/$defs/ThreadSearchResponse" },
     "ThreadEventRow": { "$ref": "#/$defs/ThreadEventRow" },
     "SubagentNode": { "$ref": "#/$defs/SubagentNode" },
     "EventRow": { "$ref": "#/$defs/EventRow" },
@@ -72,6 +74,11 @@
     "SkillCatalogItem": { "$ref": "#/$defs/SkillCatalogItem" },
     "SkillInstall": { "$ref": "#/$defs/SkillInstall" },
     "App": { "$ref": "#/$defs/App" },
+    "SpaceSummary": { "$ref": "#/$defs/SpaceSummary" },
+    "SpaceFolder": { "$ref": "#/$defs/SpaceFolder" },
+    "SpaceDocument": { "$ref": "#/$defs/SpaceDocument" },
+    "SpaceDocumentVersion": { "$ref": "#/$defs/SpaceDocumentVersion" },
+    "SpaceRef": { "$ref": "#/$defs/SpaceRef" },
     "AccessEntry": { "$ref": "#/$defs/AccessEntry" },
     "AccessList": { "$ref": "#/$defs/AccessList" },
     "AccessPerson": { "$ref": "#/$defs/AccessPerson" },
@@ -579,7 +586,7 @@
     },
 
     "Project": {
-      "description": "One project: a named folder bound to a machine.",
+      "description": "One project: a named workspace optionally bound to a paired machine folder and/or a Space.",
       "type": "object",
       "required": ["id", "name", "folder", "machine_id", "machine_label", "created_at"],
       "additionalProperties": false,
@@ -590,28 +597,39 @@
         "name": { "type": "string" },
         "folder": {
           "type": "string",
-          "description": "Windows path; UNC (`\\\\wsl.localhost\\…`) for a WSL distro folder."
+          "description": "Windows path; UNC (`\\\\wsl.localhost\\…`) for a WSL distro folder. Empty string for cloud-only projects."
         },
         "machine_id": { "type": "string" },
         "machine_label": {
           "description": "Always serialized. null when unset.",
           "type": ["string", "null"]
         },
+        "space_id": {
+          "description": "Linked Space for this Project, when one is attached. Omitted or null when unset.",
+          "type": ["string", "null"],
+          "format": "uuid"
+        },
         "created_at": { "$ref": "#/$defs/DateTime" }
       }
     },
     "CreateProjectRequest": {
-      "description": "Creates a project: a named folder bound to a machine. Request-only: the server reads it and never writes it, so presence follows the reader. An absent `name` and a null `name` both mean the same thing.",
+      "description": "Creates a project: a cloud-only project (with `name`) or a named folder bound to a machine (`folder` + `machine_id`, optional `name`). Request-only: the server reads it and never writes it, so presence follows the reader. An absent `name` and a null `name` both mean the same thing.",
       "type": "object",
-      "required": ["folder", "machine_id"],
+      "required": [],
       "additionalProperties": false,
       "properties": {
         "name": {
-          "description": "Omitted or null when unset; defaults to the folder's basename.",
+          "description": "Omitted or null when unset; defaults to the folder's basename when `folder` is provided.",
           "type": ["string", "null"]
         },
-        "folder": { "type": "string" },
-        "machine_id": { "type": "string" }
+        "folder": {
+          "type": "string",
+          "description": "Optional machine folder path. Omitted for cloud-only projects."
+        },
+        "machine_id": {
+          "type": "string",
+          "description": "Optional paired machine id. Omitted for cloud-only projects."
+        }
       }
     },
 
@@ -1420,7 +1438,7 @@
         "account_label": { "type": "string" },
         "last_error": { "type": "string" },
         "connected_at": { "oneOf": [{ "$ref": "#/$defs/DateTime" }, { "type": "null" }] },
-        "ceiling": { "type": "string" },
+        "ceiling": { "type": "string", "description": "Tool ceiling: read, write, admin, or an empty string for no ceiling." },
         "tool_count": { "type": "integer", "minimum": 0 },
         "connection_name": { "type": "string" },
         "connection_label": { "type": "string" },
@@ -1946,7 +1964,209 @@
         "send_mode": {
           "type": "string",
           "description": "`queue` (default) or `stop_and_send`. Omitted when unset."
+        },
+        "space_refs": {
+          "description": "Spaces or documents referenced in this turn via @mention. Omitted when empty.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/SpaceRef" }
         }
+      }
+    },
+    "SpaceSummary": {
+      "description": "One Space visible to the caller, with document counts, indexing state, and effective permissions.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "owner_user_id",
+        "owner_label",
+        "name",
+        "description",
+        "visibility",
+        "access_level",
+        "can_edit",
+        "can_delete",
+        "document_count",
+        "indexing_count",
+        "failed_count",
+        "total_size_bytes",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "owner_user_id": { "$ref": "#/$defs/Uuid" },
+        "owner_label": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "kind": { "enum": ["standalone", "project"] },
+        "visibility": { "enum": ["private", "org"] },
+        "access_level": { "enum": ["owner", "admin", "edit", "read"] },
+        "can_edit": { "type": "boolean" },
+        "can_delete": { "type": "boolean" },
+        "can_manage": { "type": "boolean" },
+        "auto_search": { "type": "boolean" },
+        "agent_writable": { "type": "boolean" },
+        "access_summary": { "type": "string" },
+        "document_count": { "type": "integer", "minimum": 0 },
+        "indexing_count": { "type": "integer", "minimum": 0 },
+        "failed_count": { "type": "integer", "minimum": 0 },
+        "total_size_bytes": { "type": "integer", "minimum": 0 },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "SpaceFolder": {
+      "description": "One hierarchical folder inside a Space.",
+      "type": "object",
+      "required": ["id", "org_id", "space_id", "parent_id", "name", "sort_order", "created_by", "created_at", "updated_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "parent_id": { "type": ["string", "null"] },
+        "name": { "type": "string" },
+        "sort_order": { "type": "integer" },
+        "created_by": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "SpaceDocument": {
+      "description": "One versioned document inside a Space.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "space_id",
+        "folder_id",
+        "title",
+        "filename",
+        "content_type",
+        "file_ext",
+        "is_markdown",
+        "current_version_id",
+        "current_version_num",
+        "size_bytes",
+        "sha256",
+        "status",
+        "status_message",
+        "chunk_count",
+        "page_count",
+        "embedding_model",
+        "embedding_dims",
+        "sort_order",
+        "created_by",
+        "updated_by",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "folder_id": { "type": ["string", "null"] },
+        "title": { "type": "string" },
+        "filename": { "type": "string" },
+        "content_type": { "type": "string" },
+        "file_ext": { "type": "string" },
+        "is_markdown": { "type": "boolean" },
+        "current_version_id": { "type": ["string", "null"] },
+        "current_version_num": { "type": "integer" },
+        "size_bytes": { "type": "integer" },
+        "sha256": { "type": "string" },
+        "status": { "enum": ["pending", "converting", "embedding", "ready", "failed"] },
+        "status_message": { "type": "string" },
+        "chunk_count": { "type": "integer" },
+        "page_count": { "type": "integer" },
+        "embedding_model": { "type": "string" },
+        "embedding_dims": { "type": "integer" },
+        "sort_order": { "type": "integer" },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string" },
+        "updated_by": { "type": "string" },
+        "updated_by_name": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" },
+        "updated_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "SpaceDocumentVersion": {
+      "description": "One immutable version of a SpaceDocument.",
+      "type": "object",
+      "required": [
+        "id",
+        "org_id",
+        "space_id",
+        "document_id",
+        "version_num",
+        "filename",
+        "content_type",
+        "size_bytes",
+        "sha256",
+        "original_s3_key",
+        "markdown_s3_key",
+        "note",
+        "created_by",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/Uuid" },
+        "org_id": { "$ref": "#/$defs/Uuid" },
+        "space_id": { "$ref": "#/$defs/Uuid" },
+        "document_id": { "$ref": "#/$defs/Uuid" },
+        "version_num": { "type": "integer" },
+        "filename": { "type": "string" },
+        "content_type": { "type": "string" },
+        "size_bytes": { "type": "integer" },
+        "sha256": { "type": "string" },
+        "original_s3_key": { "type": "string" },
+        "markdown_s3_key": { "type": "string" },
+        "note": { "type": "string" },
+        "created_by": { "type": "string" },
+        "created_by_name": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
+    "SpaceRef": {
+      "description": "One Space or SpaceDocument pinned to a Turn via @mention.",
+      "type": "object",
+      "required": ["kind", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["space", "document"] },
+        "id": { "$ref": "#/$defs/Uuid" },
+        "label": { "type": "string", "description": "Optional display label for the referenced Space or Document." }
+      }
+    },
+    "ThreadSearchHit": {
+      "description": "One full-text or title hit returned by `GET /api/v1/threads/search`.",
+      "type": "object",
+      "required": ["chat_id", "chat_title", "seq", "type", "ts", "snippet", "archived", "project_id"],
+      "additionalProperties": false,
+      "properties": {
+        "chat_id": { "$ref": "#/$defs/Uuid" },
+        "chat_title": { "type": ["string", "null"] },
+        "seq": { "type": "integer", "minimum": 0 },
+        "type": { "enum": ["user_message", "assistant_message", "title"] },
+        "ts": { "$ref": "#/$defs/DateTime" },
+        "snippet": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "project_id": { "anyOf": [{ "$ref": "#/$defs/Uuid" }, { "type": "null" }] }
+      }
+    },
+    "ThreadSearchResponse": {
+      "description": "`GET /api/v1/threads/search` response.",
+      "type": "object",
+      "required": ["hits", "truncated"],
+      "additionalProperties": false,
+      "properties": {
+        "hits": { "type": "array", "items": { "$ref": "#/$defs/ThreadSearchHit" } },
+        "truncated": { "type": "boolean" }
       }
     }
   }

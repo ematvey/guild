@@ -1,5 +1,6 @@
 import {
-  ArrowUpRight,
+  Layers,
+  Building2,
   CalendarClock,
   ArrowLeft,
   ArrowRight,
@@ -21,8 +22,9 @@ import { ServerMenuItems } from "./server-menu";
 import { CloseSidebarButton, CollapseButton } from "./sidebar/chrome";
 import { TOP_ROW, TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../lib/titlebar";
 import type { ChatRoute } from "./thread/route";
+import { FadeText } from "@guild/ui/components/fade-text";
 
-export type RailTab = ChatRoute["tab"] | "skills" | "apps";
+export type RailTab = ChatRoute["tab"] | "skills" | "apps" | "spaces";
 
 export function WorkSidebarHeader({
   onToggle,
@@ -96,6 +98,7 @@ export function WorkNavigation({
     { label: "New", icon: SquarePen, open: onNewChat },
     { label: "Search", icon: Search, open: onSearch },
     { id: "projects", label: "Projects", icon: Folder, open: onProjects },
+    { id: "spaces", label: "Spaces", icon: Layers, open: () => onTabChange("spaces") },
     { id: "apps", label: "Apps", icon: LayoutGrid, open: () => onTabChange("apps") },
     {
       id: "connections",
@@ -114,18 +117,18 @@ export function WorkNavigation({
           key={label}
           variant="ghost"
           size="sm"
-          className="guild-sidebar-current group h-8 w-full justify-start px-2 text-base font-normal pointer-coarse:h-10"
+          className="guild-sidebar-current group h-8 w-full justify-start px-2 text-sm font-normal pointer-coarse:h-10"
           aria-current={id === active ? "page" : undefined}
           aria-haspopup={label === "Search" ? "dialog" : undefined}
           onClick={open}
           disabled={!open}
         >
           <Icon aria-hidden="true" />
-          <span className="truncate">{label}</span>
+          <FadeText>{label}</FadeText>
           {badge !== undefined && (
             <span
               aria-label={`${badge} required integrations not connected`}
-              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-2xs font-semibold leading-none text-amber-950"
+              className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-sm font-semibold leading-none text-amber-950"
             >
               {badge}
             </span>
@@ -144,7 +147,7 @@ export function WorkNavigation({
 export function SidebarMenu({
   onOpenSettings,
   onSetupDevice,
-  onOpenControl,
+  onOpenOrgSettings,
   onOpenHelp,
   email,
   displayName,
@@ -155,7 +158,7 @@ export function SidebarMenu({
 }: {
   onOpenSettings: (section: string) => void;
   onSetupDevice: () => void;
-  onOpenControl?: () => void;
+  onOpenOrgSettings?: () => void;
   onOpenHelp: () => void;
   email: string;
   displayName?: string | null;
@@ -177,34 +180,34 @@ export function SidebarMenu({
             workspaceName && (
               <>
                 <div className="min-w-0 px-2 py-1.5">
-                  <div className="text-base text-muted-foreground">Workspace</div>
-                  <div className="truncate text-base font-medium" title={workspaceName}>
+                  <div className="text-sm text-muted-foreground">Workspace</div>
+                  <FadeText as="div" className="text-sm font-medium" title={workspaceName}>
                     {workspaceName}
-                  </div>
+                  </FadeText>
                 </div>
                 <DropdownMenuSeparator />
               </>
             )
           )}
-          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("account")}>
+          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("account")}>
             <Settings />
             Settings
           </DropdownMenuItem>
-          <DropdownMenuItem className="text-base" onSelect={() => onOpenSettings("machine")}>
+          <DropdownMenuItem className="text-sm" onSelect={() => onOpenSettings("machine")}>
             <MonitorSmartphone />
             Devices
           </DropdownMenuItem>
-          {onOpenControl && (
-            <DropdownMenuItem className="text-base" onSelect={onOpenControl}>
-              <ArrowUpRight />
-              Control Center
+          {onOpenOrgSettings && (
+            <DropdownMenuItem className="text-sm" onSelect={onOpenOrgSettings}>
+              <Building2 />
+              Organization settings
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem className="text-base" onClick={onOpenHelp}>
+          <DropdownMenuItem className="text-sm" onClick={onOpenHelp}>
             Help
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem className="text-base text-destructive focus:text-destructive" onClick={onSignOut}>
+          <DropdownMenuItem className="text-sm text-destructive focus:text-destructive" onClick={onSignOut}>
             Sign out
           </DropdownMenuItem>
         </UserBadge>

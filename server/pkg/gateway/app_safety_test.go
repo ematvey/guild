@@ -136,3 +136,28 @@ func TestAppToolDispatchEnforcesFinalResolutionReadOnlyAndNoAlwaysAsk(t *testing
 		t.Fatalf("expected 0 additional upstream calls when tool became always_ask, got %d", upstreamCalls.Load())
 	}
 }
+
+func TestClassifyDefaultTool(t *testing.T) {
+	tests := []struct {
+		name        string
+		toolName    string
+		annotations map[string]any
+		want        string
+	}{
+		{name: "readOnlyHint classifies read", toolName: "delete_item", annotations: map[string]any{"readOnlyHint": true}, want: "read"},
+		{name: "destructiveHint classifies write over read verb", toolName: "get_balance", annotations: map[string]any{"destructiveHint": true}, want: "write"},
+		{name: "guildClass admin overrides destructiveHint", toolName: "get_balance", annotations: map[string]any{"guildClass": "admin", "destructiveHint": true}, want: "admin"},
+		{name: "guildClass read overrides destructiveHint", toolName: "delete_item", annotations: map[string]any{"guildClass": "read", "destructiveHint": true}, want: "read"},
+		{name: "guildClass write overrides read verb", toolName: "get_issue", annotations: map[string]any{"guildClass": "write"}, want: "write"},
+		{name: "read verb prefix classifies read", toolName: "list_items", want: "read"},
+		{name: "unannotated write name defaults write", toolName: "delete_item", want: "write"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyDefaultTool(tc.toolName, tc.annotations)
+			if got != tc.want {
+				t.Errorf("classifyDefaultTool(%q, %v) = %q, want %q", tc.toolName, tc.annotations, got, tc.want)
+			}
+		})
+	}
+}

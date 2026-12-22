@@ -8,11 +8,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"guild.dev/server/pkg/access"
 	"guild.dev/server/pkg/apps"
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/skills"
+	"guild.dev/server/pkg/spaces"
 )
 
 const (
@@ -32,6 +34,10 @@ type ActorIdentity struct {
 	Label               string
 	DisableHistoryTools bool
 	DisableAppTools     bool
+	DisableSpaceTools   bool
+	ProjectID           string
+	ProjectSpaceID      string
+	SpaceRefs           []SpaceRefPrompt
 	ToolAllowlist       []string
 	ToolDenylist        []string
 }
@@ -62,14 +68,66 @@ type HistoryEvent struct {
 
 // HistoryPage is one paginated slice of durable Thread events.
 type HistoryPage struct {
-	Events  []HistoryEvent `json:"events"`
-	HasMore bool           `json:"has_more"`
+	Events        []HistoryEvent `json:"events"`
+	HasMore       bool           `json:"has_more"`
+	NextBeforeSeq *int64         `json:"next_before_seq,omitempty"`
+	NextAfterSeq  *int64         `json:"next_after_seq,omitempty"`
 }
 
-// HistoryReader is the narrow Thread history boundary implemented by internal/threads.
+// HistoryReadOptions filters and paginates ReadHistory calls.
+type HistoryReadOptions struct {
+	BeforeSeq *int64
+	AfterSeq  *int64
+	AroundSeq *int64
+	Role      string
+	Limit     int
+}
+
+// HistorySearchOptions filters and bounds SearchHistory calls.
+type HistorySearchOptions struct {
+	ProjectID     string
+	After         *time.Time
+	Before        *time.Time
+	TargetChatID  string
+	ExcludeChatID string
+	Limit         int
+}
+
+// RecentThreadsOptions filters and bounds ListRecentThreads calls.
+type RecentThreadsOptions struct {
+	ProjectID       string
+	After           *time.Time
+	Before          *time.Time
+	IncludeArchived bool
+	ExcludeChatID   string
+	Limit           int
+}
+
+// RecentThreadSummary is one Thread overview returned by recent_threads.
+type RecentThreadSummary struct {
+	ChatID               string `json:"chat_id"`
+	Title                string `json:"title,omitempty"`
+	ProjectID            string `json:"project_id,omitempty"`
+	ProjectName          string `json:"project_name,omitempty"`
+	Archived             bool   `json:"archived"`
+	CreatedAt            string `json:"created_at"`
+	LastActivityAt       string `json:"last_activity_at"`
+	MessageCount         int    `json:"message_count"`
+	FirstUserPreview     string `json:"first_user_preview,omitempty"`
+	LastAssistantPreview string `json:"last_assistant_preview,omitempty"`
+}
+
+// RecentThreadsPage is the bounded output of ListRecentThreads.
+type RecentThreadsPage struct {
+	Threads   []RecentThreadSummary `json:"threads"`
+	Truncated bool                  `json:"truncated"`
+}
+
+// HistoryReader is the narrow Thread history boundary implemented by threads.Store.
 type HistoryReader interface {
-	ReadHistory(ctx context.Context, orgID, userID, chatID string, beforeSeq *int64, limit int) (*HistoryPage, error)
-	SearchHistory(ctx context.Context, orgID, userID, chatID, query string, limit int) ([]HistoryEvent, error)
+	ReadHistory(ctx context.Context, orgID, userID, chatID string, opts HistoryReadOptions) (*HistoryPage, error)
+	SearchHistory(ctx context.Context, orgID, userID, chatID, query string, opts HistorySearchOptions) ([]HistoryEvent, error)
+	ListRecentThreads(ctx context.Context, orgID, userID string, opts RecentThreadsOptions) (*RecentThreadsPage, error)
 }
 
 // AppApprovalVerifier verifies and claims a Thread approval decision authorizing
@@ -86,6 +144,7 @@ type Deps struct {
 	AppApprovals AppApprovalVerifier
 	Skills       *skills.Service
 	Routines     RoutineService
+	Spaces       *spaces.Service
 }
 
 // Handler serves MCP JSON-RPC 2.0 on POST /api/v1/internal/guild-tools.
@@ -107,6 +166,12 @@ func (h *Handler) WithAppApprovals(v AppApprovalVerifier) *Handler {
 // WithRoutines attaches a Member-owned RoutineService to the Handler and returns h.
 func (h *Handler) WithRoutines(svc RoutineService) *Handler {
 	h.deps.Routines = svc
+	return h
+}
+
+// WithSpaces attaches a Spaces Service to the Handler and returns h.
+func (h *Handler) WithSpaces(svc *spaces.Service) *Handler {
+	h.deps.Spaces = svc
 	return h
 }
 
@@ -169,6 +234,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	includeHistory := parseBoolQueryDefault(r.URL.Query().Get("history"), true) && !actor.DisableHistoryTools
 	includeApps := parseBoolQueryDefault(r.URL.Query().Get("apps"), true) && !actor.DisableAppTools
+	includeSpaces := parseBoolQueryDefault(r.URL.Query().Get("spaces"), true) && !actor.DisableSpaceTools
 
 	switch req.Method {
 	case "initialize":
@@ -185,7 +251,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		writeRPCResult(w, req.ID, map[string]any{})
 	case "tools/list":
-		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, actor.ToolAllowlist, actor.ToolDenylist)})
+		writeRPCResult(w, req.ID, map[string]any{"tools": h.toolDefinitions(includeHistory, includeApps, includeSpaces, actor.ToolAllowlist, actor.ToolDenylist)})
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
@@ -201,7 +267,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeRPCError(w, req.ID, -32602, "missing tool name")
 			return
 		}
-		if (!includeHistory && isHistoryTool(params.Name)) || (!includeApps && isAppTool(params.Name)) {
+		if (!includeHistory && isHistoryTool(params.Name)) ||
+			(!includeApps && isAppTool(params.Name)) ||
+			(!includeSpaces && isSpaceTool(params.Name)) {
 			writeRPCError(w, req.ID, -32602, fmt.Sprintf("tool %q is disabled by profile policy", params.Name))
 			return
 		}
@@ -237,37 +305,59 @@ func parseBoolQueryDefault(raw string, def bool) bool {
 }
 
 func isHistoryTool(name string) bool {
-	return name == "thread_history" || name == "thread_search"
+	return name == "thread_history" || name == "thread_search" || name == "recent_threads"
 }
 
 func isAppTool(name string) bool {
 	return strings.HasPrefix(name, "app_")
 }
 
-func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, denylist []string) []toolDefinition {
+func (h *Handler) toolDefinitions(includeHistory, includeApps, includeSpaces bool, allowlist, denylist []string) []toolDefinition {
 	all := []toolDefinition{
 		{
 			Name:        "thread_history",
-			Description: "Read paginated durable events from the active Thread (or another Thread visible to the Member).",
+			Description: "Read paginated durable messages from the active Thread (or another Thread owned by the Member). Supports backward (before_seq), forward (after_seq), or centered (around_seq) navigation around a search hit.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"chat_id":    map[string]any{"type": "string", "description": "Thread UUID; defaults to the active Thread."},
-					"before_seq": map[string]any{"type": "integer", "description": "Return events strictly before this sequence number."},
-					"limit":      map[string]any{"type": "integer", "description": "Maximum events to return (1-200, default 50)."},
+					"before_seq": map[string]any{"type": "integer", "description": "Return messages strictly before this sequence number (newest first)."},
+					"after_seq":  map[string]any{"type": "integer", "description": "Return messages strictly after this sequence number (chronological order)."},
+					"around_seq": map[string]any{"type": "integer", "description": "Return messages before and after this sequence number (chronological order). Cannot be combined with before_seq or after_seq."},
+					"role":       map[string]any{"type": "string", "enum": []string{"user", "assistant"}, "description": "Optional role filter ('user' or 'assistant')."},
+					"limit":      map[string]any{"type": "integer", "description": "Maximum messages to return (1-100, default 40)."},
 				},
 			},
 		},
 		{
 			Name:        "thread_search",
-			Description: "Search durable messages across all non-deleted Threads owned by the active Member by keyword, returning matching snippets with each hit's source chat_id and chat_title (which can be passed to thread_history to read full surrounding messages).",
+			Description: "Search durable messages and titles across all non-deleted Threads owned by the active Member using full-text search, returning ranked snippets with each hit's source chat_id and chat_title (which can be passed to thread_history with around_seq to read full surrounding messages).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"query"},
 				"properties": map[string]any{
-					"query":   map[string]any{"type": "string", "description": "Text to search for across the Member's Thread history."},
-					"chat_id": map[string]any{"type": "string", "description": "Optional anchor Thread UUID (defaults to the active Thread) used to verify owner scope while searching across all Threads owned by the Member."},
-					"limit":   map[string]any{"type": "integer", "description": "Maximum matches to return (1-100, default 20)."},
+					"query":          map[string]any{"type": "string", "description": "Full-text search query (supports phrases, OR, negation, exact identifiers, English/Russian stems) across the Member's Thread history."},
+					"chat_id":        map[string]any{"type": "string", "description": "Optional anchor Thread UUID (defaults to the active Thread) used to verify owner scope while searching across all Threads owned by the Member."},
+					"target_chat_id": map[string]any{"type": "string", "description": "Optional Thread UUID to restrict search results to one specific Thread."},
+					"project_id":     map[string]any{"type": "string", "description": "Optional Project UUID to restrict search results to Threads in that Project."},
+					"after":          map[string]any{"type": "string", "description": "Optional RFC 3339 lower bound timestamp (inclusive)."},
+					"before":         map[string]any{"type": "string", "description": "Optional RFC 3339 upper bound timestamp (inclusive)."},
+					"limit":          map[string]any{"type": "integer", "description": "Maximum matches to return (1-30, default 15)."},
+				},
+			},
+		},
+		{
+			Name:        "recent_threads",
+			Description: "List the Member's most recently active non-deleted Threads with titles, timestamps, message counts, and short opening/latest previews. Use this to orient on recent past conversations before reading a specific Thread with thread_history.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"limit":            map[string]any{"type": "integer", "description": "Maximum Threads to return (1-30, default 10)."},
+					"project_id":       map[string]any{"type": "string", "description": "Optional Project UUID filter."},
+					"after":            map[string]any{"type": "string", "description": "Optional RFC 3339 lower bound on last_activity_at (inclusive)."},
+					"before":           map[string]any{"type": "string", "description": "Optional RFC 3339 upper bound on last_activity_at (inclusive)."},
+					"include_archived": map[string]any{"type": "boolean", "description": "Include archived Threads (default false)."},
+					"exclude_current":  map[string]any{"type": "boolean", "description": "Exclude the active Thread when bound (default true)."},
 				},
 			},
 		},
@@ -390,12 +480,18 @@ func (h *Handler) toolDefinitions(includeHistory, includeApps bool, allowlist, d
 	if h.deps.Routines != nil {
 		all = append(all, routineToolDefinitions()...)
 	}
+	if h.deps.Spaces != nil {
+		all = append(all, spaceToolDefinitions()...)
+	}
 	defs := make([]toolDefinition, 0, len(all))
 	for _, d := range all {
 		if !includeHistory && isHistoryTool(d.Name) {
 			continue
 		}
 		if !includeApps && isAppTool(d.Name) {
+			continue
+		}
+		if !includeSpaces && isSpaceTool(d.Name) {
 			continue
 		}
 		if !mcp.ToolPermitted(allowlist, denylist, "guild-tools", d.Name) {
@@ -412,6 +508,8 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callThreadHistory(ctx, actor, args), nil
 	case "thread_search":
 		return h.callThreadSearch(ctx, actor, args), nil
+	case "recent_threads":
+		return h.callRecentThreads(ctx, actor, args), nil
 	case "app_list":
 		return h.callAppList(ctx, actor), nil
 	case "app_get":
@@ -438,6 +536,18 @@ func (h *Handler) dispatchTool(ctx context.Context, actor *ActorIdentity, name s
 		return h.callUpdateRoutine(ctx, actor, args), nil
 	case "delete_routine":
 		return h.callDeleteRoutine(ctx, actor, args), nil
+	case "spaces_list":
+		return h.callSpaceList(ctx, actor), nil
+	case "spaces_search":
+		return h.callSpaceSearch(ctx, actor, args), nil
+	case "space_list_documents":
+		return h.callSpaceListDocuments(ctx, actor, args), nil
+	case "space_read_document":
+		return h.callSpaceReadDocument(ctx, actor, args), nil
+	case "space_create_document":
+		return h.callSpaceCreateDocument(ctx, actor, args), nil
+	case "space_update_document":
+		return h.callSpaceUpdateDocument(ctx, actor, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
 	}
@@ -454,18 +564,26 @@ func (h *Handler) callThreadHistory(ctx context.Context, actor *ActorIdentity, a
 	if chatID == "" {
 		return toolError("chat_id is required when no active Thread is bound")
 	}
-	var beforeSeq *int64
-	if v, ok := int64Arg(args, "before_seq"); ok {
-		beforeSeq = &v
+	opts := HistoryReadOptions{
+		Role:  strings.TrimSpace(strArg(args, "role")),
+		Limit: 40,
 	}
-	limit := 50
+	if v, ok := int64Arg(args, "before_seq"); ok {
+		opts.BeforeSeq = &v
+	}
+	if v, ok := int64Arg(args, "after_seq"); ok {
+		opts.AfterSeq = &v
+	}
+	if v, ok := int64Arg(args, "around_seq"); ok {
+		opts.AroundSeq = &v
+	}
 	if v, ok := int64Arg(args, "limit"); ok && v > 0 {
-		limit = int(v)
-		if limit > 200 {
-			limit = 200
+		opts.Limit = int(v)
+		if opts.Limit > 100 {
+			opts.Limit = 100
 		}
 	}
-	page, err := h.deps.History.ReadHistory(ctx, actor.OrgID, actor.UserID, chatID, beforeSeq, limit)
+	page, err := h.deps.History.ReadHistory(ctx, actor.OrgID, actor.UserID, chatID, opts)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -484,14 +602,32 @@ func (h *Handler) callThreadSearch(ctx context.Context, actor *ActorIdentity, ar
 	if chatID == "" {
 		chatID = actor.ChatID
 	}
-	limit := 20
+	opts := HistorySearchOptions{
+		ProjectID:    strings.TrimSpace(strArg(args, "project_id")),
+		TargetChatID: strings.TrimSpace(strArg(args, "target_chat_id")),
+		Limit:        15,
+	}
 	if v, ok := int64Arg(args, "limit"); ok && v > 0 {
-		limit = int(v)
-		if limit > 100 {
-			limit = 100
+		opts.Limit = int(v)
+		if opts.Limit > 30 {
+			opts.Limit = 30
 		}
 	}
-	events, err := h.deps.History.SearchHistory(ctx, actor.OrgID, actor.UserID, chatID, query, limit)
+	if raw := strings.TrimSpace(strArg(args, "after")); raw != "" {
+		t, err := parseOptionalRFC3339(raw)
+		if err != nil {
+			return toolError("invalid after timestamp; expected RFC3339")
+		}
+		opts.After = &t
+	}
+	if raw := strings.TrimSpace(strArg(args, "before")); raw != "" {
+		t, err := parseOptionalRFC3339(raw)
+		if err != nil {
+			return toolError("invalid before timestamp; expected RFC3339")
+		}
+		opts.Before = &t
+	}
+	events, err := h.deps.History.SearchHistory(ctx, actor.OrgID, actor.UserID, chatID, query, opts)
 	if err != nil {
 		return toolError(err.Error())
 	}
@@ -499,6 +635,64 @@ func (h *Handler) callThreadSearch(ctx context.Context, actor *ActorIdentity, ar
 		events = []HistoryEvent{}
 	}
 	return toolJSON(map[string]any{"events": events})
+}
+
+func (h *Handler) callRecentThreads(ctx context.Context, actor *ActorIdentity, args map[string]any) map[string]any {
+	if h.deps.History == nil {
+		return toolError("thread history reader is not configured")
+	}
+	opts := RecentThreadsOptions{
+		ProjectID: strings.TrimSpace(strArg(args, "project_id")),
+		Limit:     10,
+	}
+	if v, ok := int64Arg(args, "limit"); ok && v > 0 {
+		opts.Limit = int(v)
+		if opts.Limit > 30 {
+			opts.Limit = 30
+		}
+	}
+	if v, ok := args["include_archived"].(bool); ok {
+		opts.IncludeArchived = v
+	}
+	excludeCurrent := true
+	if v, ok := args["exclude_current"].(bool); ok {
+		excludeCurrent = v
+	}
+	if excludeCurrent && actor.ChatID != "" {
+		opts.ExcludeChatID = actor.ChatID
+	}
+	if raw := strings.TrimSpace(strArg(args, "after")); raw != "" {
+		t, err := parseOptionalRFC3339(raw)
+		if err != nil {
+			return toolError("invalid after timestamp; expected RFC3339")
+		}
+		opts.After = &t
+	}
+	if raw := strings.TrimSpace(strArg(args, "before")); raw != "" {
+		t, err := parseOptionalRFC3339(raw)
+		if err != nil {
+			return toolError("invalid before timestamp; expected RFC3339")
+		}
+		opts.Before = &t
+	}
+	page, err := h.deps.History.ListRecentThreads(ctx, actor.OrgID, actor.UserID, opts)
+	if err != nil {
+		return toolError(err.Error())
+	}
+	if page == nil {
+		page = &RecentThreadsPage{Threads: []RecentThreadSummary{}}
+	}
+	if page.Threads == nil {
+		page.Threads = []RecentThreadSummary{}
+	}
+	return toolJSON(page)
+}
+
+func parseOptionalRFC3339(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, raw)
 }
 
 func (h *Handler) callAppList(ctx context.Context, actor *ActorIdentity) map[string]any {

@@ -36,17 +36,28 @@ import {
   type DesktopNotificationEvent,
 } from "../../../lib/desktop-notifications";
 import {
+  applyActivityConversation,
+  applyActivityList,
+  applyActivityListUnavailable,
+  applyActivityRun,
   applyAgentList,
   applyAgentRoutines,
   applyAgentRun,
   applyAgentThreads,
   applyRoutineList,
+  registerSocketResync,
   resetAgentSlices,
 } from "../../agents/agents-store";
+import { activityListQuery, type AgentsRoute } from "../../agents/agents-route";
 import { applyOrgEvent, applySkillCatalog } from "../../skills/skills-store";
 import { applyAppList } from "../../apps/apps-store";
+import { applySpaceEvent, applySpaceList } from "../../spaces/spaces-store";
 import { applyMemberConnections } from "../../connections/connections-store";
 import { applyWorkProfiles } from "../work-profiles-store";
+import { applyAdminProfiles } from "../../org/runtime/profiles-store";
+import { applyAdminIntegrations } from "../../org/integrations/integrations-store";
+import { applyAdminLLMConfig } from "../../org/integrations/llm-config-store";
+import { applyAdminIdentity } from "../../org/settings/identity-store";
 
 /** The send path the socket settles: the outgoing queue and the user
  *  message ids the server has echoed. */
@@ -66,12 +77,28 @@ export interface MemberSocketDeps {
   /** Workspace/account scope attached to native desktop notifications so a
    *  click after switching workspaces never opens a foreign chat id. */
   notificationScope?: string;
+  /** Current Activity route (if viewing Org Activity) for live sync subscriptions. */
+  agentsRoute?: AgentsRoute | null;
+  /** Current member role for Activity list queries. */
+  role?: string;
 }
 
 /** Writes the chat-list stores from socket frames; the open view's thread
  *  store and send path come in as `deps`. */
 export function useMemberSocket(deps: MemberSocketDeps) {
-  const { signOut, thread, outgoing, recoverMissingChatRef, notificationScope } = deps;
+  const {
+    signOut,
+    thread,
+    outgoing,
+    recoverMissingChatRef,
+    notificationScope,
+    agentsRoute = null,
+    role = "member",
+  } = deps;
+  const agentsRouteRef = useRef<AgentsRoute | null>(agentsRoute);
+  agentsRouteRef.current = agentsRoute;
+  const roleRef = useRef<string>(role);
+  roleRef.current = role;
   const { store, retireSendPending, openChatIdRef, onThreadStateApplied, applyChatTree, cancelPending } = thread;
   const { outgoingRef, observedUserIdsRef, settleOutgoing } = outgoing;
   const socketRef = useRef<ReturnType<typeof startSocket> | null>(null);
@@ -244,16 +271,30 @@ export function useMemberSocket(deps: MemberSocketDeps) {
         applyWindowTitle(identity.name);
       },
       onMachineList: applyMachineList,
-      onMemberProfile: applyMemberProfile,
+      onMemberProfile: (user) => {
+        if (roleRef.current !== user.role) applyActivityList(null);
+        roleRef.current = user.role;
+        applyMemberProfile(user);
+      },
       onAgentList: applyAgentList,
       onAgentRun: applyAgentRun,
+      onActivityList: applyActivityList,
+      onActivityListUnavailable: applyActivityListUnavailable,
+      onActivityConversation: applyActivityConversation,
+      onActivityRun: applyActivityRun,
       onAgentThreads: applyAgentThreads,
       onAgentRoutines: applyAgentRoutines,
       onRoutineList: applyRoutineList,
       onSkillCatalog: (items, installs) => applySkillCatalog({ items, installs }),
       onAppList: applyAppList,
+      onSpaceList: (spaces, canCreate) => applySpaceList(spaces, canCreate),
+      onSpaceEvent: applySpaceEvent,
       onMemberConnections: applyMemberConnections,
       onProfiles: applyWorkProfiles,
+      onAdminProfiles: applyAdminProfiles,
+      onAdminIntegrations: applyAdminIntegrations,
+      onAdminLLMConfig: applyAdminLLMConfig,
+      onAdminIdentity: applyAdminIdentity,
       onOrgEvent: applyOrgEvent,
       onChatTree: (tree) => live().applyChatTree(tree),
       onArchivedThreadList: (next) => archivedChatsStore.set(next),
@@ -367,8 +408,17 @@ export function useMemberSocket(deps: MemberSocketDeps) {
       onDisplaced: () => toast.error("This chat connection was replaced"),
       onAuthRequired: () => live().signOut(),
       getOpenChatId: () => openChatIdRef.current,
+      getOpenActivityList: () => activityListQuery(agentsRouteRef.current, roleRef.current),
+      getOpenActivityChatId: () => (agentsRouteRef.current?.view === "chat" ? agentsRouteRef.current.chatId : null),
+      getOpenRunId: () =>
+        agentsRouteRef.current?.view === "run"
+          ? agentsRouteRef.current.runId
+          : agentsRouteRef.current?.view === "trace"
+            ? agentsRouteRef.current.traceId
+            : null,
     });
     socketRef.current = connection;
+    registerSocketResync(connection.resync);
     const tracker = desktopNotificationsRef.current;
     return () => {
       if (socketRef.current === connection) socketRef.current = null;
@@ -403,6 +453,11 @@ export function useMemberSocket(deps: MemberSocketDeps) {
     };
     // The handler reads refs and `latest`; it is registered once.
   }, []);
+
+  // Re-subscribe Activity views on route/role transitions without touching the open chat.
+  useEffect(() => {
+    if (agentsRoute !== null) socketRef.current?.resync();
+  }, [agentsRoute, role]);
 
   return { socketRef, syncingChatsRef };
 }

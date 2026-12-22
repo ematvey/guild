@@ -131,7 +131,7 @@ spec:
             tcpSocket:
               port: restate
           env:
-            {{- range $key := list "GUILD_DATABASE_URL" "GUILD_S3_URL" "GUILD_S3_BUCKET" "GUILD_S3_ACCESS_KEY_ID" "GUILD_S3_SECRET_ACCESS_KEY" "GUILD_INTERNAL_KEY" "GUILD_ALLOW_SHELL_TOOLS" "GUILD_EXEC_POLICY_RULES" "GUILD_APPROVAL_JUDGE_MODEL" "GUILD_RESTATE_COLD_STATE_TTL" "GUILD_SANDBOX_IDLE_TIMEOUT" "OTEL_EXPORTER_OTLP_ENDPOINT" "GUILD_OTLP_TRACE_USER_EMAIL" }}
+            {{- range $key := list "GUILD_DATABASE_URL" "GUILD_S3_URL" "GUILD_S3_BUCKET" "GUILD_S3_ACCESS_KEY_ID" "GUILD_S3_SECRET_ACCESS_KEY" "GUILD_INTERNAL_KEY" "GUILD_EXEC_POLICY_RULES" "GUILD_APPROVAL_JUDGE_MODEL" "GUILD_RESTATE_COLD_STATE_TTL" "GUILD_SANDBOX_IDLE_TIMEOUT" "OTEL_EXPORTER_OTLP_ENDPOINT" "GUILD_OTLP_TRACE_USER_EMAIL" }}
             - name: {{ $key }}
               valueFrom:
                 secretKeyRef:
@@ -165,6 +165,10 @@ spec:
               value: {{ printf "http://guild.%s.svc.cluster.local:8080" .Release.Namespace | quote }}
             - name: GUILD_NATS_URL
               value: {{- if .Values.nats.externalUrl }} {{ .Values.nats.externalUrl | quote }}{{- else }} {{ printf "nats://guild-nats.%s.svc.cluster.local:4222" .Release.Namespace | quote }}{{- end }}
+            {{- if or .Values.docling.enabled .Values.docling.externalUrl }}
+            - name: GUILD_DOCLING_URL
+              value: {{- if .Values.docling.externalUrl }} {{ .Values.docling.externalUrl | quote }}{{- else }} {{ printf "http://guild-docling.%s.svc.cluster.local:%v" .Release.Namespace (.Values.docling.port | default 5001) | quote }}{{- end }}
+            {{- end }}
             - name: GUILD_WORKER_BIND
               value: {{ printf ":%v" $worker.port | quote }}
             - name: GUILD_WORKER_INTERNAL_ADDR
@@ -174,7 +178,7 @@ spec:
               value: {{ printf "http://%s:4318/v1/traces" . | quote }}
             {{- end }}
             - name: GUILD_TRACE_PAYLOADS
-              value: {{ ternary "1" "0" .Values.telemetry.captureContent | quote }}
+              value: {{ ternary "1" "0" (ne .Values.telemetry.captureContent false) | quote }}
             {{- if .Values.substrate.enabled }}
             - name: GUILD_SANDBOX_IMAGE
               value: {{ .Values.substrate.sandboxImage | quote }}
@@ -263,6 +267,14 @@ spec:
               app: {{ $app }}
       ports:
         - {port: {{ $port }}, protocol: TCP}
+    {{- end }}
+    {{- if .Values.docling.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: guild-docling
+      ports:
+        - {port: {{ .Values.docling.port | default 5001 }}, protocol: TCP}
     {{- end }}
     {{- if .Values.substrate.enabled }}
     {{- $ateNS := .Values.substrate.namespace | default "ate-system" }}

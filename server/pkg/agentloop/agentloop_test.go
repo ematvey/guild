@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"guild.dev/server/pkg/gateway"
 	"guild.dev/server/pkg/mcp"
@@ -412,80 +411,16 @@ func TestDeferredMCPPolicyAndValidation(t *testing.T) {
 	}
 }
 
-func TestPromptAndFailClosedHookPastRecallBudget(t *testing.T) {
-	sections := PromptSections{SkillsCatalog: "skills", OpenUIGuidance: "openui", MachineInstructions: "machine", RecalledMemory: "memory"}
-	if got := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", sections); got != "before\n\nskills\n\nopenui\n\nmachine\n\nmemory\n\nafter" {
+func TestAssembleSystemPrompt(t *testing.T) {
+	sections := PromptSections{SkillsCatalog: "skills", OpenUIGuidance: "openui", MachineInstructions: "machine", DeferredTools: "deferred"}
+	if got := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", sections); got != "before\n\nskills\n\nopenui\n\nmachine\n\ndeferred\n\nafter" {
 		t.Fatal(got)
 	}
-	if got := AssembleSystemPrompt("before", sections); !strings.HasSuffix(got, "\n\nmemory") {
+	if got := AssembleSystemPrompt("before", sections); !strings.HasSuffix(got, "\n\ndeferred") {
 		t.Fatal(got)
 	}
 	if got := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n \n\nafter", PromptSections{}); got != "before\n\nafter" {
 		t.Fatal(got)
-	}
-	var count atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			ID     json.RawMessage
-			Method string
-			Params struct {
-				Name      string
-				Arguments map[string]any
-			}
-		}
-		_ = json.NewDecoder(r.Body).Decode(&request)
-		var result any
-		switch request.Method {
-		case "initialize":
-			result = map[string]any{"protocolVersion": mcp.ProtocolVersion}
-		case "notifications/initialized":
-			w.WriteHeader(202)
-			return
-		case "tools/call":
-			count.Add(1)
-			if r.Header.Get("X-Verified-Principal") != "human|org|alice" {
-				t.Error("forged principal header accepted")
-			}
-			if request.Params.Name == "slow" {
-				<-r.Context().Done()
-				return
-			}
-			if request.Params.Name == "recall" && request.Params.Arguments["query"] != "{{turn.status}}" {
-				t.Error("template recursively substituted user input")
-			}
-			failed := request.Params.Name == "deny"
-			content := strings.Repeat("é", 10000)
-			if failed {
-				content = "denied"
-			}
-			result = map[string]any{"content": []mcp.ContentBlock{{Type: "text", Text: content}}, "isError": failed}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
-	}))
-	defer srv.Close()
-	runner := NewHookRunner(nil, nil)
-	input := HookInput{OrgID: "org", Principal: HookPrincipal{UserID: "alice"}, UserText: "{{turn.status}}", Status: "working"}
-	closed := false
-	cfg := HooksConfig{Hooks: []LifecycleHook{
-		{Event: HookEventSessionStart, ToolName: "recall", MCPURL: srv.URL, Headers: map[string]string{"x-verified-principal": "forged"},
-			ArgumentsTemplate: map[string]any{"query": "{{turn.user_text}}"}},
-		{Event: HookEventBeforeTurn, ToolName: "recall", MCPURL: srv.URL},
-		{Event: HookEventBeforeTurn, ToolName: "recall", MCPURL: srv.URL},
-	}}
-	recall, err := runner.RunRecallHooks(context.Background(), &cfg, input, HookEventSessionStart, HookEventBeforeTurn)
-	if err != nil || len(recall) > 32<<10 || len(recall) < 31<<10 || !utf8.ValidString(recall) || count.Load() != 3 {
-		t.Fatalf("recall size %d, calls %d, error %v", len(recall), count.Load(), err)
-	}
-	cfg.Hooks = append(cfg.Hooks, LifecycleHook{Event: HookEventBeforeTurn, ToolName: "deny", MCPURL: srv.URL, FailOpen: &closed})
-	_, err = runner.RunRecallHooks(context.Background(), &cfg, input, HookEventSessionStart, HookEventBeforeTurn)
-	if err == nil || !strings.Contains(err.Error(), "denied") || count.Load() != 7 {
-		t.Fatalf("post-budget gate: %v", err)
-	}
-	cfg.Hooks = []LifecycleHook{{Event: HookEventBeforeTurn, ToolName: "slow", MCPURL: srv.URL, TimeoutMs: 15, FailOpen: &closed}}
-	_, err = runner.RunRecallHooks(context.Background(), &cfg, input, HookEventBeforeTurn)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("hook timeout: %v", err)
 	}
 }
 
@@ -886,6 +821,81 @@ func TestAssembleSystemPromptIncludesRoutineGuidance(t *testing.T) {
 	withToken := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", PromptSections{RoutineGuidance: guidance})
 	if withToken != "before\n\n"+guidance+"\n\nafter" {
 		t.Fatalf("unexpected token assembly: %s", withToken)
+	}
+}
+
+func TestAssembleSystemPromptIncludesHistoryGuidanceAndDisableHistoryTools(t *testing.T) {
+	got := AssembleSystemPrompt("base", PromptSections{HistoryGuidance: DefaultHistoryGuidance})
+	for _, want := range []string{"recent_threads", "thread_search", "thread_history"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("HistoryGuidance missing %q: %s", want, got)
+		}
+	}
+	policy := ToolPolicy{DisableHistoryTools: true}
+	for _, tool := range []string{"recent_threads", "thread_search", "thread_history"} {
+		if policy.Allows("guild-tools", tool) {
+			t.Fatalf("DisableHistoryTools must block guild-tools/%s", tool)
+		}
+	}
+	if !policy.Allows("guild-tools", "skill_search") {
+		t.Fatal("DisableHistoryTools must not block non-history guild-tools")
+	}
+}
+
+func TestAssembleSystemPromptIncludesSpacesCatalogAndDisableSpaceTools(t *testing.T) {
+	catalog := "## Spaces & Project Workspace (RAG)\nAccessible spaces:\n- **Engineering Docs** (`space-1`, 4 documents)"
+	got := AssembleSystemPrompt("base", PromptSections{SpacesCatalog: catalog})
+	if !strings.Contains(got, catalog) {
+		t.Fatalf("SpacesCatalog missing from assembled prompt: %s", got)
+	}
+	withToken := AssembleSystemPrompt("before\n\n{{GUILD_INSTRUCTIONS}}\n\nafter", PromptSections{
+		SkillsCatalog: "skills",
+		SpacesCatalog: catalog,
+	})
+	if withToken != "before\n\nskills\n\n"+catalog+"\n\nafter" {
+		t.Fatalf("unexpected token assembly: %s", withToken)
+	}
+
+	policy := ToolPolicy{DisableSpaceTools: true}
+	if !policy.SpaceToolsDisabled() {
+		t.Fatal("expected SpaceToolsDisabled() to be true")
+	}
+	for _, tool := range []string{"spaces_list", "spaces_search", "space_list_documents", "space_read_document", "space_create_document", "space_update_document"} {
+		if policy.Allows("guild-tools", tool) {
+			t.Fatalf("DisableSpaceTools must block guild-tools/%s", tool)
+		}
+	}
+	if !policy.Allows("guild-tools", "skill_search") {
+		t.Fatal("DisableSpaceTools must not block non-space guild-tools")
+	}
+
+	inherited := ToolPolicy{Inherited: []ToolPolicy{{DisableSpaceTools: true}}}
+	if !inherited.SpaceToolsDisabled() {
+		t.Fatal("expected inherited SpaceToolsDisabled() to be true")
+	}
+	if inherited.Allows("guild-tools", "spaces_search") {
+		t.Fatal("inherited DisableSpaceTools must block guild-tools/spaces_search")
+	}
+}
+
+func TestBuildColdHydrationMessagesPreservesCleanUserTextWithSpaceRefs(t *testing.T) {
+	events := []ThreadEvent{
+		{
+			Seq: 1,
+			Event: json.RawMessage(`{
+				"type": "user_message",
+				"content": "Summarize the onboarding guide",
+				"attachments": [],
+				"space_refs": [{"kind": "space", "id": "01950000-0000-7000-8000-000000000001", "label": "Handbook"}]
+			}`),
+		},
+	}
+	msgs, err := BuildColdHydrationMessages(events)
+	if err != nil {
+		t.Fatalf("BuildColdHydrationMessages: %v", err)
+	}
+	if len(msgs) != 1 || msgs[0].Role != "user" || msgs[0].Text != "Summarize the onboarding guide" {
+		t.Fatalf("unexpected hydrated messages: %+v", msgs)
 	}
 }
 

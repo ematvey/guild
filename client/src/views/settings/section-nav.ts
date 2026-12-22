@@ -60,6 +60,14 @@ const SECTION_DETAILS = {
 export type SettingsSectionId = keyof typeof SECTION_DETAILS;
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "account";
+export const DEFAULT_ORG_SECTION: SettingsSectionId = "profiles";
+
+export const LEGACY_PROFILE_SECTIONS: ReadonlySet<string> = new Set([
+  "harnesses",
+  "managed-assistant",
+  "guild-agents",
+  "kagent-registry",
+]);
 
 export function isSettingsSection(id: string): id is SettingsSectionId {
   return Object.hasOwn(SECTION_DETAILS, id);
@@ -103,11 +111,13 @@ export function canonicalSettings(
   if (section === null || !isSettingsSection(section) || !sectionAllowed(section, role)) {
     return { section: DEFAULT_SETTINGS_SECTION, detail: null };
   }
-  if (section === "harnesses") return { section: "profiles", detail: null };
+  if (LEGACY_PROFILE_SECTIONS.has(section)) return { section: "profiles", detail: null };
   const codec = SECTION_DETAILS[section] as DetailCodec<unknown> | null;
   return { section, detail: codec === null ? null : codec.format(codec.parse(detail)) };
 }
 
-export function isControlSection(id: string | null): boolean {
+export function isOrgSection(id: string | null): boolean {
   return id !== null && isSettingsSection(id) && isAdminSection(id);
 }
+
+export const isControlSection = isOrgSection;

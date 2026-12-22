@@ -3,9 +3,9 @@ import { parseServerFrame } from "@guild/wire/parse";
 import type { AdminProfileRow } from "@guild/wire/rest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProfilesSection } from "../../../controlcenter/src/runtime/ProfilesSection";
-import { ControlSettings } from "../../../controlcenter/src/ControlSettings";
-import { applyAdminProfiles, resetAdminProfiles } from "../../../controlcenter/src/runtime/profiles-store";
+import { ProfilesSection } from "./org/runtime/ProfilesSection";
+import { ControlSettings } from "./org/OrgSettings";
+import { applyAdminProfiles, resetAdminProfiles } from "./org/runtime/profiles-store";
 import { routeMessage } from "../lib/socket-client";
 import { routePath } from "./thread/hooks/use-thread-route";
 import { applyRoutePatch, canonicalRoute, parseChatRoute } from "./thread/route";
@@ -21,7 +21,6 @@ const sampleAdminProfile = (overrides: Partial<AdminProfileRow> = {}): AdminProf
   system_prompt: "",
   mcp_policy: { mode: "all_allowed" },
   egress_profile: {},
-  hooks_config: null,
   subagent_policy: { enabled: true },
   allowed_teams: [],
   available_in_work: true,
@@ -90,7 +89,7 @@ describe("Control Center Profile configuration", () => {
     const pathname = "/control/settings/harnesses/new";
     const route = parseChatRoute(pathname);
     const patch = canonicalRoute(route, { pathname, hasEngine: false, role: "admin" });
-    expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/control/settings/profiles");
+    expect(routePath(applyRoutePatch(route, patch ?? {}))).toBe("/org/profiles");
 
     applyAdminProfiles([sampleAdminProfile()]);
     const { container } = render(<ControlSettings route={route} pushRoute={vi.fn()} />);
@@ -107,6 +106,7 @@ describe("Control Center Profile configuration", () => {
     render(<ProfilesSection detail="new" onDetailChange={onDetailChange} />);
 
     expect(screen.queryByText(/harness|sandbox image/i)).toBeNull();
+    expect(screen.queryByText(/lifecycle hooks/i)).toBeNull();
     fireEvent.change(screen.getByPlaceholderText("e.g. Default Assistant"), { target: { value: "Research" } });
     fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
 

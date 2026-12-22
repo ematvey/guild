@@ -91,6 +91,15 @@ func (s *browserE2ESession) ab(args ...string) string {
 	return string(out)
 }
 
+func (s *browserE2ESession) maybeScreenshot(name string) {
+	dir := strings.TrimSpace(os.Getenv("GUILD_E2E_SCREENSHOT_DIR"))
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	_ = s.ab("screenshot", filepath.Join(dir, name+".png"))
+}
+
 func (s *browserE2ESession) resetAudit() {
 	s.httpMu.Lock()
 	*s.badResponses = nil
@@ -223,19 +232,30 @@ func (s *browserE2ESession) signInOIDC(profile testutil.MockOIDCProfile, startRo
 	s.t.Helper()
 	s.oidcSrv.SetProfile(profile)
 	s.open(startRoute)
-	s.waitForText("Continue with SSO", 8*time.Second)
 
-	// Verify login screen is IdP-agnostic (never mentions Keycloak).
-	loginText := s.bodyText()
-	if strings.Contains(strings.ToLower(loginText), "keycloak") {
-		s.t.Fatalf("[%s] login screen must be IdP-agnostic, found 'keycloak' in: %s", s.name, loginText)
+	// Wait until either auto-redirect lands on /authorize or the login button renders.
+	deadline := time.Now().Add(8 * time.Second)
+	var authURL string
+	for time.Now().Before(deadline) {
+		u := s.url()
+		if parsed, err := url.Parse(u); err == nil && parsed.Query().Get("state") != "" {
+			authURL = u
+			break
+		}
+		text := s.bodyText()
+		if strings.Contains(text, "Continue with SSO") {
+			if strings.Contains(strings.ToLower(text), "keycloak") {
+				s.t.Fatalf("[%s] login screen must be IdP-agnostic, found 'keycloak' in: %s", s.name, text)
+			}
+			s.ab("find", "role", "button", "click", "--name", "Continue with SSO")
+			s.ab("wait", "--load", "networkidle")
+			time.Sleep(600 * time.Millisecond)
+			authURL = s.url()
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 
-	s.ab("find", "role", "button", "click", "--name", "Continue with SSO")
-	s.ab("wait", "--load", "networkidle")
-	time.Sleep(600 * time.Millisecond)
-
-	authURL := s.url()
 	parsed, err := url.Parse(authURL)
 	if err != nil || parsed.Query().Get("state") == "" {
 		s.t.Fatalf("[%s] missing state in OIDC redirect URL %q (body=%s)", s.name, authURL, s.bodyText())
@@ -416,7 +436,6 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	cfg.MCPGatewayURL = mcpUpstream.URL
 	cfg.MCPAllowPrivate = true
 	cfg.WebDistDir = filepath.Join(repoRoot, "client", "dist")
-	cfg.ControlDistDir = filepath.Join(repoRoot, "controlcenter", "dist")
 
 	subEnv.StartRestate(t, cfg, pool, ln, http.HandlerFunc(browserModel), restateexec.Config{})
 	appOpts := append(subEnv.AppOptions(),
@@ -525,13 +544,14 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			mem.assertClean("member work " + route)
 		}
 
-		// Member must see Admin access required on every Control Center route without HTTP >= 400.
-		for _, route := range []string{"/control/", "/control/agents", "/control/skills", "/control/settings/workspace"} {
+		// Member must never see Organization settings on any /org/* or legacy /control/* route without HTTP >= 400.
+		for _, route := range []string{"/org/", "/control/", "/control/agents", "/control/skills", "/control/settings/workspace"} {
 			mem.resetAudit()
 			mem.open(route)
-			text := mem.waitForText("Admin access required", 8*time.Second)
-			if strings.Contains(text, "Guild Control Center navigation") || strings.Contains(text, "Shared prompt") {
-				t.Errorf("member route %s leaked Control Center navigation", route)
+			time.Sleep(400 * time.Millisecond)
+			text := mem.bodyText()
+			if strings.Contains(text, "Organization settings") || strings.Contains(text, "Shared prompt") {
+				t.Errorf("member route %s leaked Organization settings UI", route)
 			}
 			mem.assertClean("member denied " + route)
 		}
@@ -542,8 +562,8 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		mem.waitForText("Bob Member", 8*time.Second)
 		mem.ab("find", "role", "button", "click", "--name", "Bob Member")
 		time.Sleep(300 * time.Millisecond)
-		mem.ab("find", "text", "Sign out", "click")
-		mem.waitForText("Continue with SSO", 8*time.Second)
+		mem.ab("find", "role", "menuitem", "click", "--name", "Sign out")
+		mem.waitForText("You signed out", 8*time.Second)
 		if strings.Contains(strings.ToLower(mem.bodyText()), "keycloak") {
 			t.Errorf("login screen after sign-out mentioned keycloak")
 		}
@@ -860,58 +880,54 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-agents", baseURL, oidcSrv, &httpMu, &badResponses)
 		s.signInOIDC(adminProfile, "/control/agents", onboardAll)
 
-		// Legacy /control/agents redirects cleanly to v0.9 Runtime Profiles
-		// (/control/settings/profiles), with no legacy "Conversations & routines" nav item.
+		// Legacy /control/agents redirects cleanly to Runtime Profiles
+		// (/org/profiles), with no legacy "Conversations & routines" nav item.
 		s.resetAudit()
 		s.open("/control/agents")
-		s.waitForURLContains("/control/settings/profiles", 8*time.Second)
+		s.waitForURLContains("/org/profiles", 8*time.Second)
 		text := s.waitForText("Guild Assistant", 8*time.Second)
 		if strings.Contains(text, "Conversations & routines") {
-			t.Errorf("legacy 'Conversations & routines' nav item must not appear in Control Center")
+			t.Errorf("legacy 'Conversations & routines' nav item must not appear in Organization settings")
 		}
 		s.assertClean("cc legacy agents redirect to profiles")
 
 		// Inspect activity feed (showing both historical and decoupled hosted kagent conversations),
 		// run detail (including decoupled kagent run with agent_id=NULL), and conversation snapshot.
 		s.resetAudit()
-		s.open("/control/activity")
+		s.open("/org/activity")
 		s.waitForText("Activity", 8*time.Second)
 		s.waitForText("Hosted Kagent Review", 8*time.Second)
 		s.waitForText("guild-managed", 8*time.Second)
-		s.open("/control/runs/" + runID)
+		s.open("/org/runs/" + runID)
 		s.waitForText("Q4 Revenue Analysis", 8*time.Second)
 		s.waitForText("Answer turn 1", 8*time.Second)
-		s.open("/control/runs/" + hostedRunID)
+		s.open("/org/runs/" + hostedRunID)
 		s.waitForText("Hosted Kagent Review", 8*time.Second)
-		s.open("/control/sessions/" + fx.ChatID)
+		s.open("/org/sessions/" + fx.ChatID)
 		if s.bodyText() == "" {
-			t.Errorf("blank session detail on /control/sessions/%s", fx.ChatID)
+			t.Errorf("blank session detail on /org/sessions/%s", fx.ChatID)
 		}
-		s.open("/control/sessions/" + hostedChatID)
+		s.open("/org/sessions/" + hostedChatID)
 		s.waitForText("Hosted Kagent Review", 8*time.Second)
 		s.assertClean("cc activity, run & session")
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 6: Control Center Runtime — Profiles CRUD (MCP Hooks + Subagent Policy)
+	// Suite 6: Organization Settings Runtime — Profiles CRUD (Subagent Policy)
 	// -------------------------------------------------------------------------
 	t.Run("06_ControlCenterRuntimeProfiles", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-runtime", baseURL, oidcSrv, &httpMu, &badResponses)
-		s.signInOIDC(adminProfile, "/control/settings/profiles", onboardAll)
+		s.signInOIDC(adminProfile, "/org/profiles", onboardAll)
 
-		// 6b. Profiles directory + create new Profile with swappable MCP lifecycle hook & subagent policy.
+		// 6b. Profiles directory + create new Profile with custom subagent policy.
 		s.resetAudit()
-		s.open("/control/settings/profiles")
+		s.open("/org/profiles")
 		s.waitForText("Guild Assistant", 8*time.Second)
 		s.ab("find", "role", "button", "click", "--name", "New profile")
-		s.waitForURLContains("/control/settings/profiles/new", 8*time.Second)
+		s.waitForURLContains("/org/profiles/new", 8*time.Second)
 		s.waitForText("New execution profile", 8*time.Second)
 
-		// Add one swappable MCP lifecycle hook row before filling inputs.
-		s.ab("find", "role", "button", "click", "--name", "Add hook")
-		s.waitForText("Hook #1", 8*time.Second)
-
-		fillProfile := s.evalString(fmt.Sprintf(`(() => {
+		fillProfile := s.evalString(`(() => {
 			const setVal = (el, val) => {
 				const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
 				const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
@@ -925,40 +941,35 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 			const promptTa = document.querySelector('textarea[placeholder*="Instructions applied"]');
 			const maxConcurrentIn = document.querySelector('input[type="number"][max="32"]');
 			const timeoutIn = document.querySelector('input[type="number"][max="900"]');
-			const hookUrlIn = document.querySelector('input[placeholder*="memory-mcp.internal"]');
-			const hookToolIn = document.querySelector('input[placeholder*="recall_context"]');
-			if (!labelIn || !slugIn || !promptTa || !maxConcurrentIn || !timeoutIn || !hookUrlIn || !hookToolIn) {
+			if (!labelIn || !slugIn || !promptTa || !maxConcurrentIn || !timeoutIn) {
 				return 'missing-fields';
 			}
 			setVal(labelIn, 'Research Analyst');
 			setVal(slugIn, 'research-analyst');
-			if (descIn) setVal(descIn, 'Execution profile with MCP hooks and custom subagent limits');
+			if (descIn) setVal(descIn, 'Execution profile with custom subagent limits');
 			setVal(promptTa, 'You are Acme E2E Assistant. Be concise and accurate.');
 			setVal(maxConcurrentIn, '6');
 			setVal(timeoutIn, '240');
-			setVal(hookUrlIn, %q);
-			setVal(hookToolIn, 'echo_note');
 			return 'filled';
-		})()`, mcpUpstream.URL))
+		})()`)
 		if fillProfile != "filled" {
 			t.Fatalf("failed to fill new profile form: %s", fillProfile)
 		}
 		time.Sleep(250 * time.Millisecond)
 		s.ab("find", "role", "button", "click", "--name", "Create profile")
 		listBody := s.waitForText("Research Analyst", 10*time.Second)
-		if !strings.Contains(listBody, "research-analyst") || !strings.Contains(listBody, "1 MCP hook") || !strings.Contains(listBody, "max 6") {
+		if !strings.Contains(listBody, "research-analyst") || !strings.Contains(listBody, "max 6") {
 			t.Fatalf("created profile missing expected summary badges: %s", listBody)
 		}
-		s.assertClean("cc create profile with mcp hook and subagent policy")
+		s.assertClean("cc create profile with subagent policy")
 
-		// 6c. Deep-link edit (/control/settings/profiles/research-analyst), update prompt, reload & verify persistence.
+		// 6c. Deep-link edit (/org/profiles/research-analyst), update prompt, reload & verify persistence.
 		s.resetAudit()
-		s.open("/control/settings/profiles/research-analyst")
+		s.open("/org/profiles/research-analyst")
 		s.waitForText("Save profile", 8*time.Second)
 		initialPrompt := s.evalString(`document.querySelector('textarea[placeholder*="Instructions applied"]')?.value || ''`)
-		initialHookTool := s.evalString(`document.querySelector('input[placeholder*="recall_context"]')?.value || ''`)
-		if !strings.Contains(initialPrompt, "Acme E2E Assistant") || initialHookTool != "echo_note" {
-			t.Fatalf("reloaded profile editor missing persisted values: prompt=%q hookTool=%q", initialPrompt, initialHookTool)
+		if !strings.Contains(initialPrompt, "Acme E2E Assistant") {
+			t.Fatalf("reloaded profile editor missing persisted values: prompt=%q", initialPrompt)
 		}
 		s.evalString(`(() => {
 			const ta = document.querySelector('textarea[placeholder*="Instructions applied"]');
@@ -974,7 +985,7 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.assertClean("cc edit profile save")
 
 		s.resetAudit()
-		s.open("/control/settings/profiles/research-analyst")
+		s.open("/org/profiles/research-analyst")
 		s.waitForText("Save profile", 8*time.Second)
 		updatedPrompt := s.evalString(`document.querySelector('textarea[placeholder*="Instructions applied"]')?.value || ''`)
 		if !strings.Contains(updatedPrompt, "Acme E2E Assistant v2") {
@@ -984,15 +995,15 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 7: Control Center Workspace, Legacy Redirects, Users, Teams, Usage, Skills & Apps
+	// Suite 7: Organization Settings Workspace, Legacy Redirects, Users, Teams, Usage, Skills & Apps
 	// -------------------------------------------------------------------------
 	t.Run("07_ControlCenterWorkspacePromptUsersTeamsUsage", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-cc-settings", baseURL, oidcSrv, &httpMu, &badResponses)
-		s.signInOIDC(adminProfile, "/control/settings/workspace", onboardAll)
+		s.signInOIDC(adminProfile, "/org/workspace", onboardAll)
 
 		// 7a. Workspace branding save + reload persistence.
 		s.resetAudit()
-		s.open("/control/settings/workspace")
+		s.open("/org/workspace")
 		s.waitForText("Workspace", 8*time.Second)
 		wsFill := s.evalString(`(() => {
 			const inputs = [...document.querySelectorAll('input')];
@@ -1017,47 +1028,51 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.assertClean("cc save workspace name")
 
 		s.resetAudit()
-		s.open("/control/settings/workspace")
+		s.open("/org/workspace")
 		s.waitForText("Acme E2E Workspace", 8*time.Second)
+		s.maybeScreenshot("04_org_workspace")
 		s.assertClean("cc reload workspace name")
 
 		// 7b. Legacy bookmarks (/control/settings/managed-assistant and /control/settings/guild-agents)
-		// redirect cleanly to v0.9 Runtime Profiles without errors.
+		// redirect cleanly to Runtime Profiles without errors.
 		for _, legacyRoute := range []string{"/control/settings/managed-assistant", "/control/settings/guild-agents"} {
 			s.resetAudit()
 			s.open(legacyRoute)
-			s.waitForURLContains("/control/settings/profiles", 8*time.Second)
+			s.waitForURLContains("/org/profiles", 8*time.Second)
 			s.waitForText("Guild Assistant", 8*time.Second)
 			s.assertClean("cc legacy redirect " + legacyRoute)
 		}
 
-		// 7c. Users, Teams, Usage, Skills & Apps views in Control Center.
+		// 7c. Users, Teams, Usage, Skills & Apps views in Organization settings.
 		s.resetAudit()
-		s.open("/control/settings/users")
+		s.open("/org/users")
 		s.waitForText("Alice Example", 8*time.Second)
-		s.open("/control/settings/users/" + fx.AliceUserID)
+		s.maybeScreenshot("05_org_users")
+		s.open("/org/users/" + fx.AliceUserID)
 		s.waitForText("alice@example.com", 8*time.Second)
-		s.open("/control/settings/teams")
+		s.open("/org/teams")
 		s.waitForText("Platform", 8*time.Second)
-		s.open("/control/settings/teams/" + teamID)
+		s.open("/org/teams/" + teamID)
 		s.waitForText("Alice Example", 8*time.Second)
-		s.open("/control/settings/usage")
+		s.open("/org/usage")
 		s.waitForText("Usage", 8*time.Second)
-		s.open("/control/skills")
+		s.maybeScreenshot("06_org_usage")
+		s.open("/org/skills")
 		s.waitForText("demo-skill", 8*time.Second)
-		s.open("/control/apps")
+		s.maybeScreenshot("07_org_skills")
+		s.open("/org/apps")
 		s.waitForText("Sales Dashboard", 8*time.Second)
 		s.assertClean("cc users, teams, usage, skills, apps")
 	})
 
 	// -------------------------------------------------------------------------
-	// Suite 8: URL Routing Contract — SPA Navigation, Back/Forward & Deep-Link Reload
+	// Suite 8: URL Routing Contract — SPA Navigation, Sidebar Modes, Back/Forward & Deep-Link Reload
 	// -------------------------------------------------------------------------
 	t.Run("08_UrlRoutingDeepLinkAndHistoryNavigation", func(t *testing.T) {
 		s := newBrowserE2ESession(t, ctx, "e2e-routing", baseURL, oidcSrv, &httpMu, &badResponses)
 		s.signInOIDC(adminProfile, "/chats", onboardAll)
 
-		// Work SPA navigation + history back/forward.
+		// Main app SPA navigation + history back/forward.
 		s.resetAudit()
 		s.open("/chats")
 		s.waitForURLContains("/chats", 5*time.Second)
@@ -1078,36 +1093,80 @@ func TestFullAppBrowserSmoke(t *testing.T) {
 		s.waitForURLContains("/skills", 8*time.Second)
 		s.assertClean("work url history back/forward")
 
-		// Control Center SPA navigation + history back/forward across Profiles, Activity & Workspace.
+		// Settings sidebar mode (no modal dialog) + Back to app.
 		s.resetAudit()
-		s.open("/control/agents")
-		s.waitForURLContains("/control/settings/profiles", 5*time.Second)
+		s.ab("find", "role", "button", "click", "--name", "Alice Example")
+		time.Sleep(250 * time.Millisecond)
+		s.maybeScreenshot("01_user_dropdown")
+		s.ab("find", "role", "menuitem", "click", "--name", "Settings")
+		s.waitForURLContains("/settings/account", 8*time.Second)
+		s.waitForText("Back to app", 8*time.Second)
+		s.maybeScreenshot("02_settings_account")
+		if hasDialog := s.evalString(`String(Boolean(document.querySelector('[role="dialog"]')))`); hasDialog == "true" {
+			t.Fatalf("Settings must open as sidebar mode, not a modal dialog")
+		}
+		if hasTopBar := s.evalString(`String(Boolean(document.querySelector('button[aria-label="Toggle sidebar"], button[aria-label="Go back"], button[aria-label="Go forward"]')))`); hasTopBar == "true" {
+			t.Fatalf("Settings page must not render top sidebar-toggle / back / forward bar")
+		}
+		s.evalString(`(() => {
+			const el = [...document.querySelectorAll('nav button, aside button')].find(x => (x.textContent || '').trim() === 'Appearance');
+			if (el) el.click();
+		})()`)
+		s.waitForURLContains("/settings/appearance", 8*time.Second)
+		s.maybeScreenshot("02b_settings_appearance")
+		s.evalString(`(() => {
+			const el = [...document.querySelectorAll('aside button')].find(x => (x.textContent || '').trim() === 'Back to app');
+			if (el) el.click();
+		})()`)
+		s.waitForURLContains("/chats", 8*time.Second)
+		s.assertClean("settings sidebar mode and back to app")
+
+		// Organization settings sidebar mode via dropdown + history back/forward across Profiles, Activity & Workspace.
+		s.resetAudit()
+		s.ab("find", "role", "button", "click", "--name", "Alice Example")
+		time.Sleep(250 * time.Millisecond)
+		s.ab("find", "role", "menuitem", "click", "--name", "Organization settings")
+		s.waitForURLContains("/org/profiles", 8*time.Second)
+		s.waitForText("Back to app", 8*time.Second)
+		if hasTopBar := s.evalString(`String(Boolean(document.querySelector('button[aria-label="Toggle sidebar"], button[aria-label="Go back"], button[aria-label="Go forward"]')))`); hasTopBar == "true" {
+			t.Fatalf("Organization settings page must not render top sidebar-toggle / back / forward bar")
+		}
+		s.maybeScreenshot("03_org_profiles")
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Activity');
 			if (el) el.click();
 		})()`)
-		s.waitForURLContains("/control/activity", 8*time.Second)
+		s.waitForURLContains("/org/activity", 8*time.Second)
+		s.maybeScreenshot("08_org_activity")
+		s.evalString(`(() => {
+			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Identity & Provisioning');
+			if (el) el.click();
+		})()`)
+		s.waitForURLContains("/org/identity", 8*time.Second)
+		s.maybeScreenshot("09_org_identity")
+		s.ab("back")
+		s.waitForURLContains("/org/activity", 8*time.Second)
 		s.evalString(`(() => {
 			const el = [...document.querySelectorAll('nav a, nav button, aside a, aside button')].find(x => (x.textContent || '').trim() === 'Workspace');
 			if (el) el.click();
 		})()`)
-		s.waitForURLContains("/control/settings/workspace", 8*time.Second)
+		s.waitForURLContains("/org/workspace", 8*time.Second)
 		s.ab("back")
-		s.waitForURLContains("/control/activity", 8*time.Second)
+		s.waitForURLContains("/org/activity", 8*time.Second)
 		s.ab("back")
-		s.waitForURLContains("/control/settings/profiles", 8*time.Second)
+		s.waitForURLContains("/org/profiles", 8*time.Second)
 		s.ab("forward")
-		s.waitForURLContains("/control/activity", 8*time.Second)
+		s.waitForURLContains("/org/activity", 8*time.Second)
 		s.ab("forward")
-		s.waitForURLContains("/control/settings/workspace", 8*time.Second)
-		s.assertClean("cc url history back/forward")
+		s.waitForURLContains("/org/workspace", 8*time.Second)
+		s.assertClean("org settings url history back/forward")
 
 		// Direct deep-link reload checks for Runtime Profiles.
-		for _, deepLink := range []string{"/control/settings/profiles", "/control/settings/profiles/new"} {
+		for _, deepLink := range []string{"/org/profiles", "/org/profiles/new"} {
 			s.resetAudit()
 			s.open(deepLink)
 			s.waitForURLContains(deepLink, 8*time.Second)
-			s.assertClean("cc deep link " + deepLink)
+			s.assertClean("org deep link " + deepLink)
 		}
 	})
 

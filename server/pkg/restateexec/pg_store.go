@@ -169,48 +169,6 @@ func (s *PGStore) profile(ctx context.Context, in SubmitRequest) (*runtime.Profi
 	return s.Runtime.GetDefaultThreadProfile(ctx, in.OrgID)
 }
 
-func (s *PGStore) Hooks(ctx context.Context, in SubmitRequest) (agentloop.HooksConfig, error) {
-	var config agentloop.HooksConfig
-	profile, err := s.profile(ctx, in)
-	if err != nil {
-		return config, err
-	}
-	if profile != nil && profile.HooksConfig != nil {
-		return *profile.HooksConfig, nil
-	}
-	raw, found, err := org.NewStore(s.Pool, nil).GetKV(ctx, in.OrgID, runtime.DefaultHooksKVKey)
-	if err != nil {
-		return config, err
-	}
-	if found {
-		var inherited agentloop.HooksConfig
-		if json.Unmarshal([]byte(raw), &inherited) == nil {
-			return inherited, nil
-		}
-	}
-	return config, nil
-}
-
-func (s *PGStore) HookContext(ctx context.Context, in SubmitRequest) (HookContext, error) {
-	out := HookContext{Principal: in.Principal, ProfileSlug: in.ProfileSlug, SubagentRole: in.SubagentRole}
-	if out.Principal == nil && crypto.IsUUID(in.OrgID) && crypto.IsUUID(in.UserID) {
-		resolved, err := s.Runtime.ResolvePrincipal(ctx, in.OrgID, in.UserID)
-		if err != nil {
-			return out, err
-		}
-		out.Principal = resolved
-	}
-	if out.ProfileSlug == "" {
-		if profile, err := s.profile(ctx, in); err == nil && profile != nil {
-			out.ProfileSlug = profile.Slug
-		}
-	}
-	if out.SubagentRole == "" && crypto.IsUUID(in.SubagentID) {
-		_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(role,'') FROM subagent_runs WHERE id=$1`, in.SubagentID).Scan(&out.SubagentRole)
-	}
-	return out, nil
-}
-
 func (s *PGStore) Settings(ctx context.Context, in SubmitRequest) (TurnSettings, error) {
 	profile, err := s.profile(ctx, in)
 	if err != nil {
@@ -467,7 +425,7 @@ func setRunningTx(ctx context.Context, tx pgx.Tx, in SubmitRequest, invocation s
    payload=(tc.payload-'machine_binding') || jsonb_build_object('restate_start_seq', COALESCE((SELECT max(seq) FROM thread_events WHERE chat_id=$1), 0)) || COALESCE(
     (SELECT jsonb_build_object('machine_binding',jsonb_build_object('project_id',p.id::text,'machine_id',p.machine_id,'folder_path',p.folder))
     FROM projects p JOIN chats c2 ON c2.id=tc.chat_id
-    WHERE p.id=COALESCE(NULLIF(tc.payload->>'project_id','')::uuid,c2.project_id) AND p.org_id=tc.org_id AND p.user_id=tc.user_id AND p.archived_at IS NULL),'{}'::jsonb)
+    WHERE p.id=COALESCE(NULLIF(tc.payload->>'project_id','')::uuid,c2.project_id) AND p.org_id=tc.org_id AND p.user_id=tc.user_id AND p.archived_at IS NULL AND p.machine_id <> '' AND p.folder <> ''),'{}'::jsonb)
    FROM chats c
    WHERE tc.chat_id=$1 AND tc.id=$2 AND tc.status='pending'
      AND c.id=tc.chat_id AND c.deleted_at IS NULL AND c.archived_at IS NULL`, in.ChatID, in.MessageID, invocation)
@@ -498,7 +456,7 @@ func setRunningTx(ctx context.Context, tx pgx.Tx, in SubmitRequest, invocation s
 		if in.Kind == "subagent_result" {
 			ev = systemEvent(in.MessageID, in.Text)
 		} else {
-			ev = userEvent(in.MessageID, in.Text, in.AttachmentIDs)
+			ev = userEvent(in.MessageID, in.Text, in.AttachmentIDs, in.SpaceRefs...)
 		}
 		if err := appendEvents(ctx, tx, in.ChatID, []Event{ev}); err != nil {
 			return err
@@ -962,6 +920,7 @@ func profileToolPolicy(policy runtime.MCPPolicy, in SubmitRequest) agentloop.Too
 		DisableMachineTools:   policy.IncludeMachineTools != nil && !*policy.IncludeMachineTools,
 		DisableAppTools:       policy.IncludeAppTools != nil && !*policy.IncludeAppTools,
 		DisableHistoryTools:   policy.IncludeGuildHistoryTools != nil && !*policy.IncludeGuildHistoryTools,
+		DisableSpaceTools:     policy.IncludeSpaceTools != nil && !*policy.IncludeSpaceTools,
 	}
 	if in.ParentToolPolicy != nil {
 		out.Inherited = append(out.Inherited, *in.ParentToolPolicy)
@@ -1076,7 +1035,7 @@ func (s *PGStore) ReserveChild(ctx context.Context, parent TurnInput, call agent
 		ApprovalChatID: parent.ApprovalChatID, SubagentApprovalMode: parent.SubagentApprovalMode,
 		ParentToolPolicy: parent.ParentToolPolicy, ChildToolPolicy: parent.ChildToolPolicy, SubagentLimits: parent.SubagentLimits,
 		TimeoutSeconds: resumeTimeout,
-		RootTraceID: RootTraceID(parent.SubmitRequest), ParentSpanID: parent.ParentSpanID}
+		RootTraceID:    RootTraceID(parent.SubmitRequest), ParentSpanID: parent.ParentSpanID}
 	childPolicy := parent.ChildToolPolicy
 	if args.ToolAllowlist != nil {
 		requested := agentloop.ToolPolicy{ToolAllowlist: slices.DeleteFunc(slices.Clone(args.ToolAllowlist), func(pattern string) bool {

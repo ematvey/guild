@@ -61,7 +61,7 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 			err := tx.QueryRow(ctx,
 				`SELECT p.machine_id, m.label
 				 FROM projects p
-				 LEFT JOIN machines m ON m.machine_id = p.machine_id
+				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 				 WHERE p.id = $1 AND p.org_id = $2 AND p.user_id = $3 AND p.archived_at IS NULL`,
 				*projectID, orgID, userID,
 			).Scan(&mid, &lbl)
@@ -71,8 +71,10 @@ func (s *Store) CreateChat(ctx context.Context, orgID, userID string, title *str
 			if err != nil {
 				return err
 			}
-			machineID = &mid
-			machineLabel = lbl
+			if mid != "" {
+				machineID = &mid
+				machineLabel = lbl
+			}
 		}
 
 		if _, err := tx.Exec(ctx,
@@ -182,7 +184,7 @@ func (s *Store) loadChatRow(ctx context.Context, orgID, viewerUserID, chatID str
 		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
 		WHERE c.id = $1 AND c.org_id = $2 %s
 	`, chatBlockedSQL, extraClause)
 
@@ -241,7 +243,7 @@ func (s *Store) ListChats(ctx context.Context, orgID, userID string, archived bo
 		       %s
 		FROM chats c
 		LEFT JOIN projects p ON p.id = c.project_id
-		LEFT JOIN machines pm ON pm.machine_id = p.machine_id
+		LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
 		WHERE c.org_id = $1 AND c.user_id = $2
 		  AND c.deleted_at IS NULL
 		  AND c.internal = FALSE
@@ -715,7 +717,7 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 			var label *string
 			err := tx.QueryRow(ctx,
 				`SELECT p.machine_id, m.label FROM projects p
-				 LEFT JOIN machines m ON m.machine_id = p.machine_id
+				 LEFT JOIN machines m ON m.machine_id = p.machine_id AND p.machine_id <> ''
 				 WHERE p.id = $1 AND p.org_id = $2 AND p.user_id = $3 AND p.archived_at IS NULL`,
 				*projectID, orgID, user.ID,
 			).Scan(&machineID, &label)
@@ -725,10 +727,16 @@ func (s *Store) SetProject(ctx context.Context, orgID, chatID string, user *auth
 			if err != nil {
 				return err
 			}
+			var chatMachineID *string
+			var chatMachineLabel *string
+			if machineID != "" {
+				chatMachineID = &machineID
+				chatMachineLabel = label
+			}
 			if _, err := tx.Exec(ctx,
 				`UPDATE chats SET project_id = $3, machine_id = $4, machine_label = $5
 				 WHERE id = $1 AND org_id = $2`,
-				chatID, orgID, *projectID, machineID, label,
+				chatID, orgID, *projectID, chatMachineID, chatMachineLabel,
 			); err != nil {
 				return err
 			}
@@ -1075,11 +1083,17 @@ func AppendEventWithTurnTx(ctx context.Context, tx pgx.Tx, chatID, eventID, even
 	if eventType == "approval_request" {
 		payload = bindMachineApprovalTargetTx(ctx, tx, chatID, payload)
 	}
+	var searchText *string
+	if eventType == "user_message" || eventType == "assistant_message" {
+		if txt := strings.TrimSpace(ThreadEventText(eventType, payload)); txt != "" {
+			searchText = &txt
+		}
+	}
 	tag, err := tx.Exec(ctx,
-		`INSERT INTO thread_events (id, chat_id, type, payload)
-		 VALUES ($1, $2, $3, $4::jsonb)
+		`INSERT INTO thread_events (id, chat_id, type, payload, search_tsv)
+		 VALUES ($1, $2, $3, $4::jsonb, guild_fts_tsv($5))
 		 ON CONFLICT (id) DO NOTHING`,
-		eventID, chatID, eventType, string(payload),
+		eventID, chatID, eventType, string(payload), searchText,
 	)
 	if err != nil {
 		return nil, false, err
@@ -1330,7 +1344,7 @@ func (s *Store) CaptureThreadState(
 		`SELECT c.user_id::text, c.generating, c.state_seq, c.project_id::text, p.name, pm.label
 		 FROM chats c
 		 LEFT JOIN projects p ON p.id = c.project_id
-		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id
+		 LEFT JOIN machines pm ON pm.machine_id = p.machine_id AND p.machine_id <> ''
 		 WHERE c.id = $1 AND c.org_id = $2`,
 		chatID, orgID,
 	).Scan(&ownerID, &generating, &stateSeq, &projectID, &projectName, &projectMachineLabel)

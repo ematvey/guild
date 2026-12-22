@@ -8,6 +8,7 @@ import { postApproval } from "../../lib/api/approvals";
 import { useTransient } from "../../lib/use-transient";
 import type { ApprovalBlock } from "../../lib/thread-reducer";
 import { toolDisplayName } from "./tool-text";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /// Status pill on approval cards (mirrors the tool-frame pill palette).
 function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | "expired" }) {
@@ -18,7 +19,7 @@ function ApprovalPill({ status }: { status: "pending" | "approved" | "denied" | 
     expired: "border-border bg-muted text-muted-foreground",
   }[status];
   return (
-    <span className={`shrink-0 rounded-full border px-1.5 py-px text-xs uppercase tracking-wide ${cls}`}>{status}</span>
+    <span className={`shrink-0 rounded-full border px-1.5 py-px text-sm uppercase tracking-wide ${cls}`}>{status}</span>
   );
 }
 
@@ -98,7 +99,7 @@ export function ApprovalCard({ a, chatId }: { a: ApprovalBlock; chatId: string |
       badge={
         <>
           {a.reason && settled && status !== "expired" && (
-            <span className="hidden max-w-40 truncate text-muted-foreground sm:inline">{a.reason}</span>
+            <FadeText className="hidden max-w-40 text-muted-foreground sm:inline">{a.reason}</FadeText>
           )}
           <ApprovalPill
             status={

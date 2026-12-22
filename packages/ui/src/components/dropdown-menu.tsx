@@ -46,6 +46,39 @@ function DropdownMenuSeparator({ className, ...props }: React.ComponentProps<typ
   return <DropdownMenuPrimitive.Separator className={cn("-mx-1 my-1 h-px bg-border", className)} {...props} />;
 }
 
+export interface ContextMenuPoint {
+  x: number;
+  y: number;
+}
+
+/** Right-click context menu anchored at the exact pointer coordinates using Radix DropdownMenu. */
+function PointerContextMenu({
+  point,
+  onClose,
+  children,
+  className,
+}: {
+  point: ContextMenuPoint | null;
+  onClose: () => void;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <DropdownMenu open={point !== null} onOpenChange={(open) => !open && onClose()}>
+      <DropdownMenuTrigger asChild>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none fixed z-0 size-px opacity-0"
+          style={point ? { left: point.x, top: point.y } : { left: -9999, top: -9999 }}
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="bottom" sideOffset={2} className={className}>
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -54,4 +87,5 @@ export {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuGroup,
+  PointerContextMenu,
 };

@@ -12,6 +12,7 @@ import (
 	"guild.dev/server/pkg/mcp"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -43,6 +44,8 @@ func (c Config) defaults() Config {
 	return c
 }
 
+type SpaceRef = threads.SpaceRef
+
 type SubmitRequest struct {
 	MessageID            string                 `json:"message_id"`
 	OrgID                string                 `json:"org_id"`
@@ -51,6 +54,7 @@ type SubmitRequest struct {
 	Text                 string                 `json:"text"`
 	Metadata             map[string]string      `json:"metadata,omitempty"`
 	AttachmentIDs        []string               `json:"attachment_ids,omitempty"`
+	SpaceRefs            []SpaceRef             `json:"space_refs,omitempty"`
 	Mode                 string                 `json:"mode,omitempty"`
 	ProfileID            *string                `json:"profile_id,omitempty"`
 	ProfileSlug          string                 `json:"profile_slug,omitempty"`
@@ -96,10 +100,9 @@ type TurnInput struct {
 	Number        int                         `json:"number"`
 	Step          int                         `json:"step,omitempty"`
 	SubmitRequest
-	Messages     []agentloop.ModelMessage   `json:"messages"`
-	Occupancy    agentloop.ContextOccupancy `json:"occupancy"`
-	Sandbox      SandboxRef                 `json:"sandbox"`
-	StartSession bool                       `json:"start_session"`
+	Messages  []agentloop.ModelMessage   `json:"messages"`
+	Occupancy agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox   SandboxRef                 `json:"sandbox"`
 }
 
 type SandboxRef struct {
@@ -128,7 +131,6 @@ type ChatState struct {
 	Seen               []string                   `json:"seen"`
 	Sandbox            SandboxRef                 `json:"sandbox"`
 	ActivitySeq        string                     `json:"activity_seq"`
-	SessionEnded       bool                       `json:"session_ended,omitempty"`
 	HistoryStale       bool                       `json:"history_stale,omitempty"`
 	Deleted            bool                       `json:"deleted,omitempty"`
 }
@@ -155,14 +157,14 @@ type DrainResult struct {
 }
 
 type TurnResult struct {
-	Compaction *threads.CompactionResult  `json:"compaction,omitempty"`
-	TurnID     string                     `json:"turn_id"`
-	Status     string                     `json:"status"`
-	Text       string                     `json:"text"`
-	Error      string                     `json:"error"`
-	Messages   []agentloop.ModelMessage   `json:"messages"`
-	Occupancy  agentloop.ContextOccupancy `json:"occupancy"`
-	Sandbox    SandboxRef                 `json:"sandbox"`
+	Compaction      *threads.CompactionResult  `json:"compaction,omitempty"`
+	TurnID          string                     `json:"turn_id"`
+	Status          string                     `json:"status"`
+	Text            string                     `json:"text"`
+	Error           string                     `json:"error"`
+	Messages        []agentloop.ModelMessage   `json:"messages"`
+	Occupancy       agentloop.ContextOccupancy `json:"occupancy"`
+	Sandbox         SandboxRef                 `json:"sandbox"`
 	Usage           agentloop.Usage            `json:"usage"`
 	StartedAt       time.Time                  `json:"started_at,omitempty"`
 	ApprovalsOK     int                        `json:"approvals_ok,omitempty"`
@@ -281,20 +283,6 @@ type AttachmentMetadataStore interface {
 
 type ToolArtifactStore interface {
 	SpillToolOutput(context.Context, SubmitRequest, agentloop.ToolCall, string, string) (agentloop.AttachmentRef, error)
-}
-
-type HookStore interface {
-	Hooks(context.Context, SubmitRequest) (agentloop.HooksConfig, error)
-}
-
-type HookContext struct {
-	Principal    *runtime.PrincipalInfo
-	ProfileSlug  string
-	SubagentRole string
-}
-
-type HookContextStore interface {
-	HookContext(context.Context, SubmitRequest) (HookContext, error)
 }
 
 type SubagentFailureStore interface {
@@ -432,6 +420,7 @@ func computeModelCostUSD(settings TurnSettings, usage agentloop.Usage) float64 {
 	return (float64(usage.InputTokens)/1_000_000.0)*settings.PricePerMTokInUSD +
 		(float64(usage.OutputTokens)/1_000_000.0)*settings.PricePerMTokOutUSD
 }
+
 type PushNotifier interface {
 	OnTurnEnded(context.Context, SubmitRequest, TurnResult)
 }
@@ -448,17 +437,16 @@ type Deps struct {
 	Store              Store
 	Routines           RoutineStore
 	Subagents          SubagentStore
+	Spaces             *spaces.Service
 	Sandbox            SandboxManager
 	Machine            MachineBridge
 	MachineExecPolicy  *machines.ExecPolicy
-	AllowMachineShell  bool
 	GuildTools         GuildToolExecutor
 	Live               LivePublisher
 	Stops              *StopRegistry
 	StopPublisher      StopPublisher
 	LLM                *agentloop.LLMClient
 	MCP                *agentloop.MCPBridge
-	Hooks              *agentloop.HookRunner
 	GatewayKey         string
 	ApprovalJudgeModel string
 	TitleModel         *config.TitleModelConfig

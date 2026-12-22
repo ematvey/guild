@@ -74,7 +74,6 @@ func runFullEndToEndWiring(t *testing.T, upgraded0715 bool) {
 	cfg := newTestConfig(connStr, "http://127.0.0.1:8080", oidcSrv)
 	cfg.MCPGatewayURL = mcpUpstream.URL
 	cfg.MCPAllowPrivate = true
-	cfg.AllowShellTools = true
 
 	pushSink := &noopPushSender{}
 
@@ -1476,12 +1475,12 @@ func TestUsageTokenWireFieldsTreeProjectionsAndReconnectResync(t *testing.T) {
 	wantWork := []string{
 		"workspace_identity",
 		"thread_list", "archived_thread_list", "project_list", "machine_list",
-		"agent_list", "app_list", "skill_catalog", "routine_list",
+		"agent_list", "app_list", "space_list", "skill_catalog", "routine_list",
 		"thread_state", "chat_tree", "subagent_tree", "context_usage",
 	}
 	wantCtrl := []string{
 		"workspace_identity",
-		"agent_list", "app_list", "skill_catalog", "routine_list",
+		"agent_list", "app_list", "space_list", "skill_catalog", "routine_list",
 		"activity_list",
 	}
 	waitForCondition(t, 5*time.Second, "work and control sockets resynced after NATS reconnect", func() bool {

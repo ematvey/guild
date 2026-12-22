@@ -226,17 +226,17 @@
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/settings/TeamsSection.tsx",
+      "where": "client/src/views/org/settings/TeamsSection.tsx",
       "concept": "team",
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/settings/UsageSection.tsx",
+      "where": "client/src/views/org/settings/UsageSection.tsx",
       "concept": "usage-event",
       "role": "ui"
     },
     {
-      "where": "controlcenter/src/settings/UsersSection.tsx",
+      "where": "client/src/views/org/settings/UsersSection.tsx",
       "concept": "user",
       "role": "ui"
     },

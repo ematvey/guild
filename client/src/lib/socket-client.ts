@@ -11,6 +11,7 @@ import type {
   AgentThread,
   ChatTree,
   EventRow,
+  SpaceSummary,
   MemberConnection,
   HarnessRow,
   SkillCatalogItem,
@@ -96,6 +97,10 @@ export interface SocketHandlers {
   onSkillCatalog?: (items: SkillCatalogItem[], installs: SkillInstall[]) => void;
   /** The Apps the member sees: on connect and on every App change. */
   onAppList?: (apps: App[]) => void;
+  /** The Spaces visible to the member: on connect and on every Space change. */
+  onSpaceList?: (spaces: SpaceSummary[], canCreate?: boolean) => void;
+  /** An incremental Space mutation notice. */
+  onSpaceEvent?: (event: Omit<Extract<ServerFrame, { type: "space_event" }>, "type">) => void;
   /** The member's personal OAuth and org-managed integration connections. */
   onMemberConnections?: (requiredMissingCount: number, connections: MemberConnection[]) => void;
   /** The member's authorized Execution Profiles available in Work. */
@@ -122,7 +127,7 @@ export interface SocketHandlers {
 
 /** Optional server frames this client applies: one changed chat-list row
  *  instead of the whole list. */
-export const SOCKET_FEATURES = import.meta.env.MODE === "control" ? "" : `chat_row,${HOSTED_MODEL_FEATURE}`;
+export const SOCKET_FEATURES = `chat_row,${HOSTED_MODEL_FEATURE}`;
 
 /** Converts the current HTTP origin into the WebSocket origin. */
 
@@ -247,6 +252,14 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
     case "app_list":
       handlers.onAppList?.(message.apps);
       return;
+    case "space_list":
+      handlers.onSpaceList?.(message.spaces, message.can_create);
+      return;
+    case "space_event": {
+      const { type: _type, ...event } = message;
+      handlers.onSpaceEvent?.(event);
+      return;
+    }
     case "member_connections":
       handlers.onMemberConnections?.(message.required_missing_count, message.connections);
       return;

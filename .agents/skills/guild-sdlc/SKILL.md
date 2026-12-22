@@ -60,11 +60,12 @@ gh pr create --base develop --head <task-branch> --title "<title>" --body "<body
 
 The PR body states the change, its verification, and any unsupported edge.
 
-## 4. Wait for checks and review
+## 4. Wait for checks and merge
 
-Wait for all required checks and the Codex review comment. Read every finding.
-Fix real issues on the task branch, push, and wait again. Do not merge while a
-required check is pending or failing.
+Wait for all required checks. Codex review is required only on release
+promotion PRs (`release/X.Y.Z` to `master`, see `guild-release`), not on
+regular PRs to `develop`. Do not merge while a required check is pending or
+failing.
 
 Merge through the PR only:
 

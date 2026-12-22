@@ -323,7 +323,7 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 		return toolError("paired Machine is unavailable"), nil, nil
 	}
 	if machine && call.Name == "project_exec" {
-		if !w.deps.AllowMachineShell || w.deps.MachineExecPolicy == nil {
+		if w.deps.MachineExecPolicy == nil {
 			return toolError("paired Machine shell execution is disabled"), nil, nil
 		}
 		var args struct{ Command string }

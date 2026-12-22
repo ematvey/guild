@@ -39,20 +39,25 @@ export interface ChatBridge {
   focusComposer: () => void;
   /** Writes the creation prompt into the scratch draft and opens a new chat. */
   openCreationChat: (request: string) => void;
+  /** Requests a fresh WebSocket sync (used by Org Activity conversation views). */
+  resync: () => void;
 }
 
 export interface ChatPanelProps {
   email: string;
+  role: string;
   onSignOut: () => void;
   route: ChatRoute;
   pushRoute: PushRoute;
   /** A non-chat route page in the main column, or null for the chat surface. */
   routePage: ReactNode | null;
+  hasTopHeader?: boolean;
   sidebarCollapsed: boolean;
   isMobile: boolean;
   openDrawerFromContent?: () => void;
   onOpenSettingsSection: (section: string) => void;
   onOpenChat: (chatId: string) => void;
+  onOpenSpaceDoc?: (spaceId: string, docId: string, chunk?: number | null, page?: number | null) => void;
   onNewChat: () => void;
   onExpandSidebar: () => void;
   onCloseCreateProject: (open: boolean) => void;
@@ -64,15 +69,18 @@ export interface ChatPanelProps {
 
 export const ChatPanel = memo(function ChatPanel({
   email,
+  role,
   onSignOut,
   route,
   pushRoute,
   routePage,
+  hasTopHeader = true,
   sidebarCollapsed,
   isMobile,
   openDrawerFromContent,
   onOpenSettingsSection,
   onOpenChat,
+  onOpenSpaceDoc,
   onNewChat,
   onExpandSidebar,
   onCloseCreateProject,
@@ -229,6 +237,8 @@ export const ChatPanel = memo(function ChatPanel({
     outgoing: { outgoingRef, observedUserIdsRef: composer.observedUserIdsRef, settleOutgoing: outgoing.settleOutgoing },
     recoverMissingChatRef,
     notificationScope: `${apiUrl("")}\n${email}`,
+    agentsRoute: route.agents,
+    role,
   });
   // A thread open that outlives the first wait asks the socket for one more
   // sync (see use-thread-store's state wait).
@@ -415,10 +425,13 @@ export const ChatPanel = memo(function ChatPanel({
   }, [viewChatId, deleteChat, pushRoute]);
   const boundProject = projects?.find((project) => project.id === currentProject?.id);
   const projectChat = currentProject && openRow?.project_id === currentProject.id ? openRow : undefined;
-  const projectMachineId = projectChat?.machine_id ?? boundProject?.machine_id;
-  const machineLabel = projectChat?.machine_label ?? currentProject?.machine_label;
+  const isCloudOnlyProject = boundProject !== undefined && !boundProject.machine_id;
+  const projectMachineId = isCloudOnlyProject
+    ? undefined
+    : (projectChat?.machine_id ?? (boundProject?.machine_id || undefined));
+  const machineLabel = isCloudOnlyProject ? null : (projectChat?.machine_label ?? currentProject?.machine_label);
   const machine = remoteMachine({ machineId: projectMachineId, rowLabel: machineLabel, machines, localMachineId });
-  const projectMachineLabel = machine?.label ?? machineLabel;
+  const projectMachineLabel = isCloudOnlyProject ? null : (machine?.label ?? machineLabel);
 
   const loadEarlierNearTop = useCallback(() => {
     void loadEarlier();
@@ -470,6 +483,7 @@ export const ChatPanel = memo(function ChatPanel({
       composer.setPrompt(prompt);
       onNewChat();
     },
+    resync: () => socketRef.current?.resync(),
   };
 
   const composerVisible = routePage === null && route.tab === "chats" && !route.previewFull;
@@ -500,7 +514,7 @@ export const ChatPanel = memo(function ChatPanel({
     <>
       <div
         {...titleBarDrag}
-        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${!isMobile && !sidebarCollapsed ? "-mt-11" : ""}`}
+        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${hasTopHeader && !isMobile && !sidebarCollapsed ? "-mt-11" : ""}`}
         onDragOver={(e) => {
           if (![...e.dataTransfer.types].includes("Files")) return;
           e.preventDefault();
@@ -670,6 +684,7 @@ export const ChatPanel = memo(function ChatPanel({
                 onClose={closePreviewTab}
                 onCloseAll={closePreview}
                 onToggleFull={togglePreviewFull}
+                onOpenSpaceDoc={onOpenSpaceDoc}
               />
             )}
           </div>

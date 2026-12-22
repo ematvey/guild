@@ -23,13 +23,14 @@ describe("skills route: files and catalog query", () => {
   it("round-trips the file a detail or editor shows", () => {
     for (const path of [
       "/skills/code-review/files/scripts/run.sh",
-      "/control/skills/code-review/edit/files/docs/a%20b.md",
-      "/control/skills/new/files/notes.md",
+      "/org/skills/code-review/edit/files/docs/a%20b.md",
+      "/org/skills/new/files/notes.md",
       "/skills/code-review",
-      "/control/skills/code-review/edit",
+      "/org/skills/code-review/edit",
     ]) {
       expect(roundTrip(path)).toBe(path);
     }
+    expect(roundTrip("/control/skills/code-review/edit")).toBe("/org/skills/code-review/edit");
     expect(parseSkillsRoute(["code-review", "files", "scripts", "run.sh"])).toEqual({
       view: "catalog",
       slug: "code-review",
@@ -71,7 +72,7 @@ describe("skills route: files and catalog query", () => {
   });
 
   it("tabs carry no query or file", () => {
-    expect(roundTrip("/skills/activity?q=x")).toBe("/control/skills/activity");
+    expect(roundTrip("/skills/activity?q=x")).toBe("/org/skills/activity");
     expect(roundTrip("/skills/machine")).toBe("/skills/machine");
   });
 });

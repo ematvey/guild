@@ -59,6 +59,7 @@ import {
 } from "./connections-api";
 import type { ConnectionDetailRef } from "../thread/route";
 import { applyMemberConnections, useMemberConnections } from "./connections-store";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type MemberConnectionWithPolicy = MemberConnection & { allow_member_auth?: boolean };
 
@@ -135,7 +136,7 @@ function IntegrationIcon({ conn }: { conn: MemberConnection }) {
   }
   const initial = (conn.label || conn.integration || "?").slice(0, 1).toUpperCase();
   return (
-    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-xs font-semibold text-muted-foreground">
+    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-sm font-semibold text-muted-foreground">
       {initial}
     </span>
   );
@@ -159,7 +160,7 @@ function StatusIndicator({ conn }: { conn: MemberConnectionWithPolicy }) {
                 : { dot: "bg-muted-foreground/40", text: "Not connected", tone: "text-muted-foreground" };
 
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${cfg.tone}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1.5 text-sm ${cfg.tone}`}>
       <span className={`size-1.5 rounded-full ${cfg.dot}`} aria-hidden="true" />
       <span>{cfg.text}</span>
     </span>
@@ -243,7 +244,7 @@ function ConnectionRow({
       : null;
 
   const trailingMetaParts = [
-    conn.ceiling,
+    conn.ceiling || "No ceiling",
     conn.account_label ? conn.account_label : null,
     personalCapable && conn.required && conn.required_teams?.length ? `for ${conn.required_teams.join(", ")}` : null,
   ].filter(Boolean);
@@ -255,7 +256,7 @@ function ConnectionRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-medium text-foreground">{conn.label}</span>
+              <FadeText className="font-medium text-foreground">{conn.label}</FadeText>
               {sharedConnTag && (
                 <Badge variant="secondary" className="font-normal">
                   {sharedConnTag}
@@ -269,7 +270,7 @@ function ConnectionRow({
                   <Button
                     size="sm"
                     variant={conn.status === "connected" ? "outline" : "default"}
-                    className="h-7 px-2.5 text-xs"
+                    className="h-7 px-2.5 text-sm"
                     disabled={busy}
                     onClick={() => setShowManual((v) => !v)}
                   >
@@ -280,7 +281,7 @@ function ConnectionRow({
                   <Button
                     size="sm"
                     variant="default"
-                    className="h-7 px-2.5 text-xs"
+                    className="h-7 px-2.5 text-sm"
                     disabled={busy}
                     onClick={() => void startSignIn()}
                   >
@@ -288,13 +289,13 @@ function ConnectionRow({
                     Connect
                   </Button>
                 ) : (
-                  <span className="text-xs text-muted-foreground">Waiting for admin setup</span>
+                  <span className="text-sm text-muted-foreground">Waiting for admin setup</span>
                 )}
                 {conn.status === "connected" && (
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                    className="h-7 px-2 text-sm text-destructive hover:text-destructive"
                     disabled={busy}
                     onClick={() => void disconnect()}
                   >
@@ -305,7 +306,7 @@ function ConnectionRow({
             )}
           </div>
           {conn.description && <p className="text-sm text-muted-foreground">{conn.description}</p>}
-          <p className="text-xs text-muted-foreground/80">
+          <p className="text-sm text-muted-foreground/80">
             <button
               type="button"
               className="cursor-pointer underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
@@ -316,7 +317,7 @@ function ConnectionRow({
             {trailingMetaParts.length > 0 && ` · ${trailingMetaParts.join(" · ")}`}
           </p>
           {conn.last_error && (
-            <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+            <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
               <AlertCircle className="size-3.5 shrink-0" /> {conn.last_error}
             </p>
           )}
@@ -436,27 +437,29 @@ function ConnectionDetailsDialog({
               data-scrollable
               className="-mx-1 min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain px-1 py-1"
             >
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-xs">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-border bg-muted/30 px-3 py-2.5 text-sm">
                 <div>
                   <dt className="text-muted-foreground">Authentication</dt>
                   <dd className="font-medium text-foreground">{authMethodLabel(active)}</dd>
                 </div>
                 <div>
                   <dt className="text-muted-foreground">Access level</dt>
-                  <dd className="font-medium text-foreground capitalize">{active.ceiling}</dd>
+                  <dd className="font-medium text-foreground capitalize">{active.ceiling || "No ceiling"}</dd>
                 </div>
                 {!isPersonalCapable(active) && (active.connection_label || active.connection_name) && (
                   <div className="col-span-2">
                     <dt className="text-muted-foreground">Connection</dt>
-                    <dd className="truncate font-medium text-foreground">
+                    <FadeText as="dd" className="font-medium text-foreground">
                       {active.connection_label || active.connection_name}
-                    </dd>
+                    </FadeText>
                   </div>
                 )}
                 {active.account_label && (
                   <div className="col-span-2">
                     <dt className="text-muted-foreground">Account</dt>
-                    <dd className="truncate font-medium text-foreground">{active.account_label}</dd>
+                    <FadeText as="dd" className="font-medium text-foreground">
+                      {active.account_label}
+                    </FadeText>
                   </div>
                 )}
                 {connectedAtLabel && (
@@ -476,7 +479,7 @@ function ConnectionDetailsDialog({
               {active.last_error && (
                 <p
                   role="alert"
-                  className="flex min-w-0 items-start gap-1.5 text-xs text-destructive [overflow-wrap:anywhere]"
+                  className="flex min-w-0 items-start gap-1.5 text-sm text-destructive [overflow-wrap:anywhere]"
                 >
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0" />{" "}
                   <span className="min-w-0">{active.last_error}</span>
@@ -485,7 +488,7 @@ function ConnectionDetailsDialog({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                     Tools ({detail ? tools.length : active.tool_count})
                   </h3>
                 </div>
@@ -496,14 +499,14 @@ function ConnectionDetailsDialog({
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Filter tools…"
                     aria-label="Filter tools"
-                    className="h-8 text-xs"
+                    className="h-8 text-sm"
                   />
                 )}
 
                 {loading ? (
                   <SkeletonRows rows={4} />
                 ) : error ? (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
                     <span className="flex items-center gap-1.5">
                       <AlertCircle className="size-3.5 shrink-0" /> {error}
                     </span>
@@ -511,14 +514,14 @@ function ConnectionDetailsDialog({
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="h-6 px-2 text-xs"
+                      className="h-6 px-2 text-sm"
                       onClick={() => void loadDetail(active.integration, scope)}
                     >
                       Retry
                     </Button>
                   </div>
                 ) : filteredTools.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                  <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-sm text-muted-foreground">
                     {tools.length > 0
                       ? "No tools match your filter."
                       : isPersonalCapable(active) && active.status !== "connected"
@@ -530,7 +533,7 @@ function ConnectionDetailsDialog({
                     {filteredTools.map((tool) => (
                       <li key={tool.name} className="min-w-0 space-y-1 px-3 py-2">
                         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                          <code className="min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+                          <code className="min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere]">
                             {tool.name}
                           </code>
                           <div className="flex shrink-0 items-center gap-1.5">
@@ -545,7 +548,7 @@ function ConnectionDetailsDialog({
                           </div>
                         </div>
                         {tool.description && (
-                          <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                          <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                             {tool.description}
                           </p>
                         )}
@@ -564,7 +567,7 @@ function ConnectionDetailsDialog({
             {loading ? (
               <SkeletonRows rows={4} />
             ) : (
-              <p className="py-2 text-xs text-muted-foreground">{error ?? "Connection not found."}</p>
+              <p className="py-2 text-sm text-muted-foreground">{error ?? "Connection not found."}</p>
             )}
           </>
         )}
@@ -585,7 +588,7 @@ function CustomServerStatus({ server, probe }: { server: PersonalMcpServer; prob
         : { dot: "bg-emerald-500/75", text: "Enabled", tone: "text-muted-foreground" };
 
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${cfg.tone}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1.5 text-sm ${cfg.tone}`}>
       <span className={`size-1.5 rounded-full ${cfg.dot}`} aria-hidden="true" />
       <span>{cfg.text}</span>
     </span>
@@ -697,11 +700,11 @@ function CustomIntegrationRow({
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="truncate font-medium text-foreground">{server.name}</span>
+              <FadeText className="font-medium text-foreground">{server.name}</FadeText>
               <CustomServerStatus server={server} probe={probe} />
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <label className="mr-1 inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+              <label className="mr-1 inline-flex cursor-pointer items-center gap-1.5 text-sm text-muted-foreground">
                 <input
                   type="checkbox"
                   role="switch"
@@ -716,7 +719,7 @@ function CustomIntegrationRow({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 px-2.5 text-xs"
+                className="h-7 px-2.5 text-sm"
                 disabled={probing || !server.enabled}
                 onClick={() => void runProbe()}
               >
@@ -727,7 +730,7 @@ function CustomIntegrationRow({
                 <Button
                   size="sm"
                   variant={looksLikeAuthError(probe?.error) ? "default" : "outline"}
-                  className="h-7 px-2.5 text-xs"
+                  className="h-7 px-2.5 text-sm"
                   disabled={startingSignIn}
                   onClick={() => void triggerSignIn()}
                 >
@@ -739,7 +742,7 @@ function CustomIntegrationRow({
                 size="sm"
                 variant="ghost"
                 aria-label={`Delete ${server.name}`}
-                className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                className="h-7 px-2 text-sm text-destructive hover:text-destructive"
                 onClick={() => setDeleteOpen(true)}
               >
                 <Trash2 className="size-3" />
@@ -747,10 +750,10 @@ function CustomIntegrationRow({
               </Button>
             </div>
           </div>
-          <p className="truncate font-mono text-xs text-muted-foreground" title={server.url}>
+          <FadeText as="p" className="font-mono text-sm text-muted-foreground" title={server.url}>
             {server.url}
-          </p>
-          <p className="text-xs text-muted-foreground/80">
+          </FadeText>
+          <p className="text-sm text-muted-foreground/80">
             {customAuthSummary(server)}
             {toolCount !== undefined && probe && (
               <>
@@ -766,7 +769,7 @@ function CustomIntegrationRow({
             )}
           </p>
           {probe && !probe.ok && probe.error && (
-            <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+            <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
               <AlertCircle className="size-3.5 shrink-0" /> {probe.error}
             </p>
           )}
@@ -938,7 +941,7 @@ function AddCustomIntegrationDialog({
           {!authorizing ? (
             <>
               <div className="space-y-1.5">
-                <label htmlFor="custom-integration-url" className="text-xs font-medium text-foreground">
+                <label htmlFor="custom-integration-url" className="text-sm font-medium text-foreground">
                   Integration URL
                 </label>
                 <Input
@@ -954,7 +957,7 @@ function AddCustomIntegrationDialog({
                 />
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
                 <input
                   type="checkbox"
                   checked={manual}
@@ -970,13 +973,13 @@ function AddCustomIntegrationDialog({
               {manual && (
                 <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
                   {authPromptNote && (
-                    <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+                    <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
                       {authPromptNote}
                     </p>
                   )}
 
                   <div className="space-y-1.5">
-                    <label htmlFor="custom-integration-token" className="text-xs font-medium text-foreground">
+                    <label htmlFor="custom-integration-token" className="text-sm font-medium text-foreground">
                       API key or token <span className="font-normal text-muted-foreground">(optional)</span>
                     </label>
                     <Input
@@ -990,7 +993,7 @@ function AddCustomIntegrationDialog({
                   </div>
 
                   <div className="space-y-1.5">
-                    <label htmlFor="custom-integration-name" className="text-xs font-medium text-foreground">
+                    <label htmlFor="custom-integration-name" className="text-sm font-medium text-foreground">
                       Name <span className="font-normal text-muted-foreground">(optional)</span>
                     </label>
                     <Input
@@ -1005,7 +1008,7 @@ function AddCustomIntegrationDialog({
                   <div className="space-y-2">
                     <button
                       type="button"
-                      className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                      className="text-sm font-medium text-muted-foreground hover:text-foreground"
                       onClick={() => setShowHeaders((v) => !v)}
                     >
                       {showHeaders ? "Hide custom headers" : "+ Add custom headers"}
@@ -1064,7 +1067,7 @@ function AddCustomIntegrationDialog({
             </>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
                 <Shield className="size-4 shrink-0 text-primary" />
                 <span>A sign-in window was opened in your browser.</span>
               </div>
@@ -1077,7 +1080,7 @@ function AddCustomIntegrationDialog({
                 <ExternalLink className="size-3.5" /> Open sign-in page
               </Button>
               <div className="space-y-1.5">
-                <label htmlFor="custom-integration-oauth-code" className="text-xs font-medium text-foreground">
+                <label htmlFor="custom-integration-oauth-code" className="text-sm font-medium text-foreground">
                   One-time code
                 </label>
                 <Input
@@ -1092,7 +1095,7 @@ function AddCustomIntegrationDialog({
           )}
 
           {formError && (
-            <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+            <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
               <AlertCircle className="size-3.5 shrink-0" /> {formError}
             </p>
           )}
@@ -1203,7 +1206,7 @@ function ReconnectSignInDialog({
             </Button>
           )}
           <div className="space-y-1.5">
-            <label htmlFor="reconnect-integration-code" className="text-xs font-medium text-foreground">
+            <label htmlFor="reconnect-integration-code" className="text-sm font-medium text-foreground">
               One-time code
             </label>
             <Input
@@ -1215,7 +1218,7 @@ function ReconnectSignInDialog({
             />
           </div>
           {error && (
-            <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
+            <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
               <AlertCircle className="size-3.5 shrink-0" /> {error}
             </p>
           )}
@@ -1292,7 +1295,11 @@ function CustomIntegrationDetailsDialog({
                 <DialogTitle>{server.name}</DialogTitle>
                 <CustomServerStatus server={server} probe={probe} />
               </div>
-              <DialogDescription className="truncate font-mono text-xs">{server.url}</DialogDescription>
+              <DialogDescription className="font-mono text-sm">
+                <FadeText as="span" className="block">
+                  {server.url}
+                </FadeText>
+              </DialogDescription>
             </DialogHeader>
             <div
               data-scrollable
@@ -1301,13 +1308,13 @@ function CustomIntegrationDetailsDialog({
               {probe && !probe.ok && probe.error && (
                 <p
                   role="alert"
-                  className="flex min-w-0 items-start gap-1.5 text-xs text-destructive [overflow-wrap:anywhere]"
+                  className="flex min-w-0 items-start gap-1.5 text-sm text-destructive [overflow-wrap:anywhere]"
                 >
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> <span className="min-w-0">{probe.error}</span>
                 </p>
               )}
               <div className="space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                   Tools ({tools.length})
                 </h3>
                 {tools.length > 8 && (
@@ -1316,24 +1323,24 @@ function CustomIntegrationDetailsDialog({
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Filter tools…"
                     aria-label="Filter tools"
-                    className="h-8 text-xs"
+                    className="h-8 text-sm"
                   />
                 )}
                 {probing ? (
                   <SkeletonRows rows={4} />
                 ) : filteredTools.length === 0 ? (
-                  <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                  <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-sm text-muted-foreground">
                     {tools.length > 0 ? "No tools match your filter." : "No tools discovered."}
                   </p>
                 ) : (
                   <ul className="min-w-0 divide-y divide-border rounded-md border border-border">
                     {filteredTools.map((tool) => (
                       <li key={tool.call_name || tool.name} className="min-w-0 space-y-1 px-3 py-2">
-                        <code className="block min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+                        <code className="block min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere]">
                           {tool.name}
                         </code>
                         {tool.description && (
-                          <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                          <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                             {tool.description}
                           </p>
                         )}
@@ -1352,7 +1359,7 @@ function CustomIntegrationDetailsDialog({
             {!loaded ? (
               <SkeletonRows rows={3} />
             ) : (
-              <p className="py-2 text-xs text-muted-foreground">Integration not found.</p>
+              <p className="py-2 text-sm text-muted-foreground">Integration not found.</p>
             )}
           </>
         )}
@@ -1540,74 +1547,21 @@ export function ConnectionsPage({
         />
 
         <div className="work-page-content space-y-8 pb-10 pt-2">
-          {effectiveMissingCount > 0 && (
-            <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-              <AlertCircle className="size-4 shrink-0" />
-              <span>
-                <strong>{effectiveMissingCount}</strong> required team{" "}
-                {effectiveMissingCount === 1 ? "integration needs" : "integrations need"} your personal account.
-              </span>
-            </div>
-          )}
-
-          {!loaded && connections.length === 0 ? (
-            <SkeletonRows rows={4} />
-          ) : connections.length === 0 && customServers.length === 0 && customLoaded ? (
-            <EmptyState
-              icon={Plug}
-              title="No connections yet"
-              hint="Integrations configured for your organization appear here, or use + above to add a custom one."
-            />
-          ) : (
-            groups.map(({ label, items }) => (
-              <section key={label} className="space-y-2">
-                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</h2>
-                <ul className="divide-y divide-border border-y border-border">
-                  {items.map((conn) => (
-                    <ConnectionRow
-                      key={`${conn.integration}:${conn.connection_source ?? (isPersonalCapable(conn) ? "personal" : "shared")}`}
-                      conn={conn}
-                      onChanged={refresh}
-                      onInspect={(target) => {
-                        if (!isPersonalCapable(target)) {
-                          const targetScope = target.connection_name
-                            ? `shared:${target.connection_name}`
-                            : target.connection_source?.startsWith("shared:")
-                              ? target.connection_source
-                              : "shared";
-                          selectDetail({ kind: "integration", id: target.integration, scope: targetScope });
-                          return;
-                        }
-                        selectDetail({ kind: "integration", id: target.integration });
-                      }}
-                    />
-                  ))}
-                </ul>
-              </section>
-            ))
-          )}
-
-          <section aria-label="Custom integrations" className="space-y-2">
-            <div className="space-y-0.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Custom integrations
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                Personal integrations you add by URL, visible only to you.
-              </p>
-            </div>
-
-            {!customLoaded ? (
-              <SkeletonRows rows={2} />
-            ) : customError ? (
-              <p role="alert" className="flex items-center gap-1.5 text-xs text-destructive">
-                <AlertCircle className="size-3.5 shrink-0" /> {customError}
-              </p>
-            ) : customServers.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
-                No custom integrations yet. Use + above to connect one by URL.
-              </p>
-            ) : (
+          {customServers.length > 0 && (
+            <section aria-label="Custom integrations" className="space-y-2">
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                  Custom integrations
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Personal integrations you add by URL, visible only to you.
+                </p>
+              </div>
+              {customError && (
+                <p role="alert" className="flex items-center gap-1.5 text-sm text-destructive">
+                  <AlertCircle className="size-3.5 shrink-0" /> {customError}
+                </p>
+              )}
               <ul className="divide-y divide-border border-y border-border">
                 {customServers.map((server) => (
                   <CustomIntegrationRow
@@ -1634,8 +1588,55 @@ export function ConnectionsPage({
                   />
                 ))}
               </ul>
-            )}
-          </section>
+            </section>
+          )}
+
+          {effectiveMissingCount > 0 && (
+            <div className="flex items-center gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+              <AlertCircle className="size-4 shrink-0" />
+              <span>
+                <strong>{effectiveMissingCount}</strong> required team{" "}
+                {effectiveMissingCount === 1 ? "integration needs" : "integrations need"} your personal account.
+              </span>
+            </div>
+          )}
+
+          {!loaded && connections.length === 0 ? (
+            <SkeletonRows rows={4} />
+          ) : connections.length === 0 && customServers.length === 0 && customLoaded ? (
+            <EmptyState
+              icon={Plug}
+              title="No connections yet"
+              hint="Integrations configured for your organization appear here, or use + above to add a custom one."
+            />
+          ) : (
+            groups.map(({ label, items }) => (
+              <section key={label} className="space-y-2">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{label}</h2>
+                <ul className="divide-y divide-border border-y border-border">
+                  {items.map((conn) => (
+                    <ConnectionRow
+                      key={`${conn.integration}:${conn.connection_source ?? (isPersonalCapable(conn) ? "personal" : "shared")}`}
+                      conn={conn}
+                      onChanged={refresh}
+                      onInspect={(target) => {
+                        if (!isPersonalCapable(target)) {
+                          const targetScope = target.connection_name
+                            ? `shared:${target.connection_name}`
+                            : target.connection_source?.startsWith("shared:")
+                              ? target.connection_source
+                              : "shared";
+                          selectDetail({ kind: "integration", id: target.integration, scope: targetScope });
+                          return;
+                        }
+                        selectDetail({ kind: "integration", id: target.integration });
+                      }}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))
+          )}
         </div>
       </div>
 

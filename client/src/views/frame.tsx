@@ -5,6 +5,7 @@
 
 import { createContext, useContext, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /// Notified when the user opens or closes a frame. The transcript pane uses
 /// it to stop following the bottom: a frame grows under the reader, so a pin
@@ -13,10 +14,11 @@ export const FrameToggleContext = createContext<(() => void) | null>(null);
 
 /// The row that every transcript chrome block shares: tools, reasoning,
 /// subagent records, compaction, live phase, and worked-for groups. Fixed
-/// 28px minimum height (`min-h-7 py-1 text-sm leading-5`) guarantees 0px
-/// shift when one chrome row replaces another (e.g. LivePhaseRow → WorkedForBlock).
+/// 28px minimum height (`min-h-7 py-1 text-sm leading-tight`) guarantees 0px
+/// shift at the middle text size; larger text sizes grow the row instead of
+/// clipping it. This keeps LivePhaseRow → WorkedForBlock replacement stable.
 export const FRAME_ROW_CLASS =
-  "flex min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-5 outline-none transition-colors hover:text-foreground";
+  "flex min-h-7 w-full items-center gap-2 py-1 text-left text-sm leading-tight outline-none transition-colors hover:text-foreground";
 
 /// The body below an opened row: smaller, grayer, indented under the label.
 export const FRAME_BODY_CLASS = "mb-2 pl-[22px] text-sm text-muted-foreground";
@@ -51,7 +53,7 @@ export function Frame({
         className={FRAME_ROW_CLASS}
       >
         {icon}
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{titleNode}</span>
+        <FadeText className="min-w-0 flex-1 text-muted-foreground">{titleNode}</FadeText>
         {badge}
         {open ? (
           <ChevronUp className="size-3 shrink-0 text-muted-foreground/60" />

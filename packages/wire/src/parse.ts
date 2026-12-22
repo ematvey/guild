@@ -46,6 +46,8 @@ const SERVER_TAG_NAMES = [
   "routine_list",
   "skill_catalog",
   "app_list",
+  "space_list",
+  "space_event",
   "member_connections",
   "profiles",
   "admin_profiles",

@@ -160,7 +160,7 @@ func ClassAllowed(toolClass, ceiling string, isAdmin bool) bool {
 	if isAdmin {
 		return true
 	}
-	return classRank(toolClass) <= classRank(ceiling)
+	return ceilingAllows(toolClass, ceiling)
 }
 
 // ListIntegrations lists all Integration instances for an Org, including named shared connections
@@ -172,7 +172,7 @@ func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]Integrati
 		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
 		       last_probed_at, updated_at,
 		       member_auth_enabled, member_auth_method, member_url_override,
-		       member_ceiling, member_audience_mode, COALESCE(member_allowed_teams, '{}'),
+		       COALESCE(member_ceiling, ''), member_audience_mode, COALESCE(member_allowed_teams, '{}'),
 		       COALESCE(required_teams, '{}')
 		FROM integrations
 		WHERE org_id = $1::uuid
@@ -200,7 +200,7 @@ func (s *Store) ListIntegrations(ctx context.Context, orgID string) ([]Integrati
 	// Load named shared connections ordered by priority DESC, name ASC.
 	connRows, err := s.pool.Query(ctx, `
 		SELECT integration_name, name, label, priority, enabled, url_override,
-		       ceiling, audience_mode, COALESCE(allowed_teams, '{}'), allow_autonomous,
+		       COALESCE(ceiling, ''), audience_mode, COALESCE(allowed_teams, '{}'), allow_autonomous,
 		       tool_overrides, config,
 		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
 		       updated_at
@@ -300,7 +300,7 @@ func (s *Store) GetIntegration(ctx context.Context, orgID, name string) (*Integr
 		       tool_curation, discovered_tools, last_probe_status, last_probe_error,
 		       last_probed_at, updated_at,
 		       member_auth_enabled, member_auth_method, member_url_override,
-		       member_ceiling, member_audience_mode, COALESCE(member_allowed_teams, '{}'),
+		       COALESCE(member_ceiling, ''), member_audience_mode, COALESCE(member_allowed_teams, '{}'),
 		       COALESCE(required_teams, '{}')
 		FROM integrations
 		WHERE org_id = $1::uuid AND name = $2
@@ -315,7 +315,7 @@ func (s *Store) GetIntegration(ctx context.Context, orgID, name string) (*Integr
 
 	connRows, err := s.pool.Query(ctx, `
 		SELECT name, label, priority, enabled, url_override,
-		       ceiling, audience_mode, COALESCE(allowed_teams, '{}'), allow_autonomous,
+		       COALESCE(ceiling, ''), audience_mode, COALESCE(allowed_teams, '{}'), allow_autonomous,
 		       tool_overrides, config,
 		       discovered_tools, last_probe_status, last_probe_error, last_probed_at,
 		       updated_at
@@ -533,7 +533,7 @@ type MemberAuthInput struct {
 	Enabled       bool               `json:"enabled"`
 	Method        string             `json:"method"` // "oauth_dcr" | "oauth_static" | "personal_token"
 	URLOverride   string             `json:"url_override"`
-	Ceiling       string             `json:"ceiling"`       // "read" | "write" | "admin"
+	Ceiling       string             `json:"ceiling"`       // "" (no ceiling) | "read" | "write" | "admin"
 	AudienceMode  string             `json:"audience_mode"` // "org" | "teams" | "admins"
 	AllowedTeams  []string           `json:"allowed_teams"`
 	OAuthConfig   *OAuthClientConfig `json:"oauth_config,omitempty"`
@@ -550,7 +550,7 @@ type UpsertSharedConnectionInput struct {
 	Priority        *int              `json:"priority"`
 	Enabled         *bool             `json:"enabled"`
 	URLOverride     string            `json:"url_override"`
-	Ceiling         string            `json:"ceiling"`       // "read" | "write" | "admin"
+	Ceiling         string            `json:"ceiling"`       // "" (no ceiling) | "read" | "write" | "admin"
 	AudienceMode    string            `json:"audience_mode"` // "org" | "teams" | "admins"
 	AllowedTeams    []string          `json:"allowed_teams"`
 	AllowAutonomous bool              `json:"allow_autonomous"`
@@ -633,10 +633,7 @@ func upsertSharedConnectionTx(
 		enabled = *in.Enabled
 	}
 	ceiling := in.Ceiling
-	if ceiling == "" {
-		ceiling = "read"
-	}
-	if ceiling != "read" && ceiling != "write" && ceiling != "admin" {
+	if ceiling != "" && ceiling != "read" && ceiling != "write" && ceiling != "admin" {
 		return fmt.Errorf("invalid ceiling %q", ceiling)
 	}
 	audMode := in.AudienceMode
@@ -670,7 +667,7 @@ func upsertSharedConnectionTx(
 			org_id, integration_name, name, label, priority, enabled, url_override,
 			ceiling, audience_mode, allowed_teams, allow_autonomous, tool_overrides, config, updated_at
 		)
-		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, now())
+		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12::jsonb, $13::jsonb, now())
 		ON CONFLICT (org_id, integration_name, name) DO UPDATE SET
 			label = EXCLUDED.label,
 			priority = EXCLUDED.priority,
@@ -732,7 +729,7 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 		maMethod = caps.SupportedMemberAuthModes[0]
 	}
 	maURLOverride := ""
-	maCeiling := "write"
+	maCeiling := ""
 	maAudMode := "org"
 	maAllowedTeams := []string{}
 	maRequiredTeams := []string{}
@@ -816,7 +813,7 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 			$1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb,
 			$9::jsonb, $10::jsonb,
 			$11, $12, $13,
-			$14, $15, $16, $17,
+			NULLIF($14, ''), $15, $16, $17,
 			now()
 		)
 		ON CONFLICT (org_id, name) DO UPDATE SET
@@ -871,7 +868,7 @@ func (s *Store) UpsertIntegration(ctx context.Context, in UpsertIntegrationInput
 					Label:        "Default",
 					Priority:     &prio,
 					Enabled:      &en,
-					Ceiling:      "read",
+					Ceiling:      "",
 					AudienceMode: "admins",
 					AllowedTeams: []string{},
 				}); err != nil {
@@ -1923,12 +1920,6 @@ func evaluatePersonalConnectionView(
 		return evaluatedMemberConn{}, false
 	}
 	effCeil := mCeil
-	if mAdminOvr {
-		effCeil = "admin"
-	}
-	if effCeil == "" {
-		effCeil = "write"
-	}
 
 	var actualMC *MemberConnectionRow
 	if row, ok := conns[it.Name]; ok && row.Status != "disconnected" {
@@ -2009,12 +2000,6 @@ func evaluateSharedConnectionViews(
 			continue
 		}
 		effCeil := scCeil
-		if sAdminOvr {
-			effCeil = "admin"
-		}
-		if effCeil == "" {
-			effCeil = "read"
-		}
 		connSource := "shared:" + sc.Name
 		scCopy := *sc
 		win := WinningConnection{

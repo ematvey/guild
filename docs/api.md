@@ -12,18 +12,21 @@ API key (`/api/v1/api-keys`, `/api/v1/admin/api-keys`).
 | Guild (Work web & desktop) | `/api/v1` | `POST /api/v1/ws/ticket` and `GET /api/v1/ws` |
 | Guild Control Center | `/api/v1/control` | `POST /api/v1/control/ws/ticket` and `GET /api/v1/control/ws` |
 
-Guild serves chat, projects, machine use and pairing, approvals, member app use,
-skill installation, personal MCP connections, and personal routines. Control
-Center serves Harness, Profile, and Integration configuration, organization
-settings, registry reviews, skill publishing, usage, and activity. Identity and the catalog operations used
+Guild serves chat, projects (each with its cloud Space workspace and optional
+paired-machine folder), standalone spaces, machine use and pairing, approvals,
+member app use, skill installation, personal MCP connections, and personal
+routines. Control Center serves Harness, Profile, and Integration
+configuration, organization and Space settings (`space_creation_policy`,
+embedding/rerank/OCR routes, quotas), registry reviews, skill publishing,
+usage, and activity. Identity and the catalog operations used
 by both clients have an address in each contract. Each route applies the
 permissions of the same signed-in member. The Guild client sends
 `X-Guild-Client-Surface: guild` on member requests to select its contract.
 Control Center routes are registered under `/api/v1/control`.
 
 A socket ticket is valid on its issuing contract. Work receives chat, project,
-machine, routine, app, and skill state. Control Center receives management
-state and selected Activity views. The `WorkClientFrame`, `WorkServerFrame`,
+space, machine, routine, app, and skill state. Control Center receives management
+state (including Space metadata and ingestion updates) and selected Activity views. The `WorkClientFrame`, `WorkServerFrame`,
 `ControlClientFrame`, and `ControlServerFrame` definitions in
 [the socket schema](../protocol/socket.schema.json) specify the frames each
 contract accepts and sends.
@@ -54,13 +57,28 @@ the Harness and model route. Per-Turn Agent overrides are refused; configure the
 organization's default Thread Profile in Control Center. For retries, send the
 same `user_message_id` and request body.
 
-## Agent memory
+## Thread search
 
-Hosted memory recall and retention run through Profile-configured or
-org-inherited MCP lifecycle hooks (`on_session_start`, `before_turn`,
-`after_turn`, `on_subagent_complete`, `on_session_end`). Configure any
-compatible MCP endpoint in Control Center. Guild invokes the hook with the
-verified Org, Profile, and Member principal headers.
+`GET /api/v1/threads/search` searches the authenticated Member's non-deleted,
+non-internal Threads and message text with indexed PostgreSQL full-text search
+(English and Russian stemming plus exact-identifier tokenization) and Thread
+title matching:
+
+```bash
+curl "http://localhost:8080/api/v1/threads/search?q=PROJ-263&limit=15" \
+  -H "authorization: Bearer $TOKEN"
+```
+
+Optional query parameters: `limit` (default 15, max 30), `project_id` (UUID),
+`after` (RFC 3339), and `before` (RFC 3339). Responses return
+`{"hits": [...], "truncated": bool}` where each hit carries `chat_id`,
+`chat_title`, `seq`, `type`, `ts`, `snippet`, `archived`, and `project_id`.
+
+## Conversation recall
+
+Hosted conversation recall is pull-only via `guild-tools` (`recent_threads`,
+`thread_search`, and `thread_history` supporting `before_seq`, `after_seq`,
+`around_seq`, and `role`) when enabled on the Profile.
 
 ## Routines
 
@@ -105,6 +123,43 @@ and issues a session.
 `POST /api/v1/threads/{id}/attachments?filename=…` (raw body) uploads. List and
 org-scoped download go through `/api/v1/attachments/{id}`. Bytes live in
 S3-compatible object storage.
+
+## Spaces and Project workspaces
+
+Standalone Spaces (`kind = 'standalone'`, UI `/spaces/...`) and per-Project
+cloud workspaces (`kind = 'project'`, UI `/project/<id>/workspace/...`) share
+the Spaces API, durable Restate ingestion, and hybrid RAG engine (`pgvector` +
+FTS + `pg_trgm` + optional reranking):
+
+```bash
+# List and create standalone Spaces (subject to org space_creation_policy):
+curl http://localhost:8080/api/v1/spaces -H "authorization: Bearer $TOKEN"
+curl -X POST http://localhost:8080/api/v1/spaces \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"Engineering Handbook","description":"Shared technical docs"}'
+
+# Manage a standalone Space's Access list (org read, team/user read or edit):
+curl -X PUT http://localhost:8080/api/v1/access/space/$SPACE_ID \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"entries":[{"subject":"org","level":"read"}]}'
+
+# Resolve or provision a Project's 1:1 cloud Space workspace (projects.space_id):
+curl -X POST http://localhost:8080/api/v1/projects/$PROJECT_ID/space \
+  -H "authorization: Bearer $TOKEN"
+```
+
+Spaces store folders, immutable versioned files in S3, collaborative Markdown
+pages with per-author unpublished drafts in PostgreSQL and named checkpoints,
+inline `guild-asset://` images, and regular
+`/spaces/<space_id>/doc/<document_id>` wiki-links with automatic backlinks. Standalone Spaces default to `auto_search = true` and
+`agent_writable = false`; Project Spaces set `auto_search = false` globally
+(included automatically on Turns bound to that Project) and default to
+`agent_writable = true`. Hosted Agents access permitted Spaces through
+`/api/v1/internal/guild-tools` (`spaces_list`, `spaces_search` scoped optionally by `space_id`, `space_ids`, or `document_ids`,
+`space_list_documents`, `space_read_document`, `space_create_document`,
+`space_update_document`), and live metadata, access, and ingestion updates push over Core NATS
+(`guild.notify.guild_spaces`) as `space_list` and `space_event` member-socket
+frames.
 
 ## Skills and Registry
 

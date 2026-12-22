@@ -26,11 +26,13 @@ import { EmptyState } from "@guild/ui/components/empty-state";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import {
+  type ContextMenuPoint,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  PointerContextMenu,
 } from "@guild/ui/components/dropdown-menu";
 import type { App, TeamAppSimulation } from "@guild/wire/rest";
 import { useMemberProfile } from "../../lib/profile-store";
@@ -39,9 +41,11 @@ import { relativeTime } from "../../lib/relative-time";
 import { useApps } from "./apps-store";
 import { APPS_HOME, type AppsRoute } from "./apps-route";
 import { deleteApp, getAppDetail, type AppDetail } from "./apps-api";
+import { groupUnavailableFunctions, unavailableGroupMessage } from "./unavailable";
 import { AppFrame } from "./AppFrame";
 import { AccessPanel } from "../access/AccessPanel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@guild/ui/components/dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type Navigate = (next: AppsRoute, options?: { replace?: boolean }) => void;
 
@@ -71,20 +75,20 @@ function AccessStatusBadge({
 }) {
   if (!status || status === "ready") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-2xs font-medium text-emerald-700 dark:text-emerald-400">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-sm font-medium text-emerald-700 dark:text-emerald-400">
         <CheckCircle2 className="size-3" /> Ready
       </span>
     );
   }
   if (status === "needs_connection") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-800 dark:text-amber-300">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-sm font-medium text-amber-800 dark:text-amber-300">
         <Plug className="size-3" /> Connect {missingConnections?.join(", ") || "account"}
       </span>
     );
   }
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-sm font-medium text-muted-foreground">
       <AlertCircle className="size-3" /> Unavailable
     </span>
   );
@@ -96,12 +100,12 @@ function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
   }
   return (
     <div className="space-y-3">
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         Preview of which teams can use this App based on current access settings and required personal connections.
       </p>
       <div className="divide-y divide-border rounded-lg border border-border bg-card">
         {teams.map((t) => (
-          <div key={t.team_id} className="space-y-1.5 px-3.5 py-2.5 text-xs">
+          <div key={t.team_id} className="space-y-1.5 px-3.5 py-2.5 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-sm text-foreground">{t.team_name}</span>
@@ -145,12 +149,23 @@ function TeamAccessSimulationPanel({ teams }: { teams: TeamAppSimulation[] }) {
   );
 }
 
-function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onClick: () => void }) {
+function AppRow({
+  app,
+  selected,
+  onClick,
+  onContextMenu,
+}: {
+  app: App;
+  selected: boolean;
+  onClick: () => void;
+  onContextMenu?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+}) {
   return (
     <li>
       <button
         type="button"
         onClick={onClick}
+        onContextMenu={onContextMenu}
         aria-current={selected ? "page" : undefined}
         className={`flex w-full items-start gap-3 rounded-md px-2.5 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
           selected ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"
@@ -158,7 +173,7 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
       >
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-medium">{app.name}</span>
+            <FadeText className="text-sm font-medium">{app.name}</FadeText>
             {app.visibility === "org" && <Globe aria-label="Shared with the org" className="size-3 shrink-0" />}
             {appHasLiveTools(app) && (
               <Badge variant="outline" className="gap-1 text-muted-foreground">
@@ -170,19 +185,17 @@ function AppRow({ app, selected, onClick }: { app: App; selected: boolean; onCli
             )}
           </span>
           {stripMarkdown(app.description) !== "" && (
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              {stripMarkdown(app.description)}
-            </span>
+            <FadeText className="mt-0.5 block text-sm text-muted-foreground">{stripMarkdown(app.description)}</FadeText>
           )}
-          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
             <span className="flex min-w-0 items-center gap-1.5">
               <Avatar
                 src={app.owner_avatar_url}
                 name={app.owner_label}
                 alt={app.owner_label}
-                className="size-5 text-3xs"
+                className="size-5 text-sm"
               />
-              <span className="truncate">{app.owner_label}</span>
+              <FadeText>{app.owner_label}</FadeText>
             </span>
             <span aria-hidden="true">·</span>
             <span>v{app.version}</span>
@@ -242,6 +255,7 @@ function AppHeader({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [contextPoint, setContextPoint] = useState<ContextMenuPoint | null>(null);
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
@@ -253,14 +267,14 @@ function AppHeader({
       setBusy(false);
     }
   };
-  const unavailable = (detail?.functions ?? []).filter((fn) => !fn.available && !fn.needs_connection);
+  const unavailable = groupUnavailableFunctions(detail?.functions ?? []);
   const missingConnections = detail?.missing_connections ?? app.missing_connections ?? [];
-  const work = import.meta.env.MODE !== "control";
+  const work = true;
   const metadata = (
-    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
-        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-3xs" />
-        <span className="truncate font-medium text-foreground">{app.owner_label}</span>
+        <Avatar src={app.owner_avatar_url} name={app.owner_label} alt={app.owner_label} className="size-5 text-sm" />
+        <FadeText className="font-medium text-foreground">{app.owner_label}</FadeText>
       </span>
       {app.agent_name !== null && <span>with {app.agent_name}</span>}
       <span aria-hidden="true">·</span>
@@ -279,64 +293,86 @@ function AppHeader({
     </span>
   );
   const hasActions = canShare || canDelete || canSimulateTeams || (onOpenChat !== null && app.chat_id !== null);
+  const menuItems = (
+    <>
+      {work && (
+        <>
+          <div className="px-2 py-1.5">{metadata}</div>
+          {hasActions && <DropdownMenuSeparator />}
+        </>
+      )}
+      {onOpenChat !== null && app.chat_id !== null && (
+        <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
+          <MessageSquare className="size-4" /> Open the chat that built it
+        </DropdownMenuItem>
+      )}
+      {canSimulateTeams && (
+        <DropdownMenuItem onSelect={() => onOpenTeamSim()}>
+          <ShieldCheck className="size-4" /> Team access simulation
+        </DropdownMenuItem>
+      )}
+      {canShare && (
+        <DropdownMenuItem onSelect={() => onEditAccess()}>
+          <Users className="size-4" /> Sharing
+        </DropdownMenuItem>
+      )}
+      {canDelete && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="text-destructive focus:text-destructive"
+            onSelect={() => {
+              if (!window.confirm(`Delete ${app.name}? Everyone it is shared with loses it.`)) return;
+              void act(async () => {
+                await deleteApp(app.id);
+                onDeleted();
+              });
+            }}
+          >
+            <Trash2 className="size-4" /> Delete
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  );
   const actions = (work || hasActions) && (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant={work ? "ghost" : "outline"}
-          size={work ? "icon" : "sm"}
-          className={work ? "size-8 text-muted-foreground" : undefined}
-          aria-label={work ? "App options" : undefined}
-          title={work ? "App options" : undefined}
-          disabled={busy}
-        >
-          {work ? <ChevronDown aria-hidden="true" /> : "Manage"}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align={work ? "start" : "end"} className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}>
-        {work && (
-          <>
-            <div className="px-2 py-1.5">{metadata}</div>
-            {hasActions && <DropdownMenuSeparator />}
-          </>
-        )}
-        {onOpenChat !== null && app.chat_id !== null && (
-          <DropdownMenuItem onSelect={() => onOpenChat(app.chat_id!)}>
-            <MessageSquare className="size-4" /> Open the chat that built it
-          </DropdownMenuItem>
-        )}
-        {canSimulateTeams && (
-          <DropdownMenuItem onSelect={() => onOpenTeamSim()}>
-            <ShieldCheck className="size-4" /> Team access simulation
-          </DropdownMenuItem>
-        )}
-        {canShare && (
-          <DropdownMenuItem onSelect={() => onEditAccess()}>
-            <Users className="size-4" /> Sharing
-          </DropdownMenuItem>
-        )}
-        {canDelete && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onSelect={() => {
-                if (!window.confirm(`Delete ${app.name}? Everyone it is shared with loses it.`)) return;
-                void act(async () => {
-                  await deleteApp(app.id);
-                  onDeleted();
-                });
-              }}
-            >
-              <Trash2 className="size-4" /> Delete
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant={work ? "ghost" : "outline"}
+            size={work ? "icon" : "sm"}
+            className={work ? "size-8 text-muted-foreground" : undefined}
+            aria-label={work ? "App options" : undefined}
+            title={work ? "App options" : undefined}
+            disabled={busy}
+          >
+            {work ? <ChevronDown aria-hidden="true" /> : "Manage"}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align={work ? "start" : "end"} className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}>
+          {menuItems}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <PointerContextMenu
+        point={contextPoint}
+        onClose={() => setContextPoint(null)}
+        className={work ? "w-80 max-w-[calc(100vw-2rem)]" : "w-56"}
+      >
+        {menuItems}
+      </PointerContextMenu>
+    </>
   );
   return (
     <div
+      onContextMenu={
+        work || hasActions
+          ? (event) => {
+              event.preventDefault();
+              setContextPoint({ x: event.clientX, y: event.clientY });
+            }
+          : undefined
+      }
       className={`shrink-0 border-b border-border bg-background ${work ? "" : `px-4 py-3 ${CAPTION_BUTTONS_INSET}`}`}
     >
       {work ? (
@@ -359,14 +395,14 @@ function AppHeader({
       )}
       {error !== null && (
         <div className={work ? "px-3 pb-2" : undefined}>
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2 text-sm text-destructive">
             {error}
           </p>
         </div>
       )}
       {missingConnections.length > 0 && (
         <div className={work ? "px-3 pb-2" : undefined}>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
             <span>
               Connect your personal account for <strong>{missingConnections.join(", ")}</strong> to load live data in
               this app.
@@ -380,11 +416,25 @@ function AppHeader({
         </div>
       )}
       {unavailable.length > 0 && (
-        <div className={work ? "px-3 pb-2" : undefined}>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Some data is not available to you:{" "}
-            {unavailable.map((fn) => `${fn.name} (${fn.reason ?? "no access"})`).join(", ")}.
-          </p>
+        <div className={`min-w-0 space-y-0.5 text-sm text-muted-foreground ${work ? "px-3 pb-2" : ""}`}>
+          <p className="mt-2 font-medium text-foreground">Some data is unavailable</p>
+          {unavailable.map((group) => (
+            <p key={group.key}>{unavailableGroupMessage(group)}</p>
+          ))}
+          <details className="group">
+            <summary className="cursor-pointer list-none text-sm text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-ring">
+              Show details ({unavailable.reduce((sum, group) => sum + group.functions.length, 0)})
+            </summary>
+            <ul className="mt-1 space-y-1">
+              {unavailable.map((group) => (
+                <li key={group.key}>
+                  <span className="font-medium text-foreground">{group.label}</span>
+                  {": "}
+                  {group.functions.join(", ")}
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       )}
     </div>
@@ -498,6 +548,7 @@ export function AppsPage({
 }) {
   const apps = useApps();
   const [query, setQuery] = useState("");
+  const [rowContext, setRowContext] = useState<{ app: App; point: ContextMenuPoint } | null>(null);
   const profile = useMemberProfile();
   const me = profile === null ? null : { id: profile.id, role: profile.role };
   const open = route.appId === null ? null : ((apps ?? []).find((app) => app.id === route.appId) ?? null);
@@ -583,10 +634,19 @@ export function AppsPage({
                 .filter(({ items }) => items.length > 0)
                 .map(({ label, items }) => (
                   <section key={label} className="space-y-2">
-                    <h2 className="text-base font-semibold">{label}</h2>
+                    <h2 className="text-sm font-semibold">{label}</h2>
                     <ul className="divide-y divide-border border-y border-border">
                       {items.map((app) => (
-                        <AppRow key={app.id} app={app} selected={false} onClick={() => navigate({ appId: app.id })} />
+                        <AppRow
+                          key={app.id}
+                          app={app}
+                          selected={false}
+                          onClick={() => navigate({ appId: app.id })}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            setRowContext({ app, point: { x: event.clientX, y: event.clientY } });
+                          }}
+                        />
                       ))}
                     </ul>
                   </section>
@@ -594,6 +654,20 @@ export function AppsPage({
             )}
           </div>
         </div>
+        <PointerContextMenu point={rowContext?.point ?? null} onClose={() => setRowContext(null)} className="w-56">
+          {rowContext && (
+            <>
+              <DropdownMenuItem onSelect={() => navigate({ appId: rowContext.app.id })}>
+                <LayoutGrid className="size-4" /> Open app
+              </DropdownMenuItem>
+              {onOpenChat !== null && rowContext.app.chat_id !== null && (
+                <DropdownMenuItem onSelect={() => onOpenChat(rowContext.app.chat_id!)}>
+                  <MessageSquare className="size-4" /> Open the chat that built it
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
+        </PointerContextMenu>
       </div>
     );
   }
@@ -615,7 +689,7 @@ export function AppsPage({
             )}
           </span>
           {row.original.description && (
-            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+            <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">
               {stripMarkdown(row.original.description)}
             </p>
           )}
@@ -632,9 +706,9 @@ export function AppsPage({
             src={row.original.owner_avatar_url}
             name={row.original.owner_label}
             alt={row.original.owner_label}
-            className="size-5 text-3xs"
+            className="size-5 text-sm"
           />
-          <span className="truncate">{row.original.owner_label}</span>
+          <FadeText>{row.original.owner_label}</FadeText>
         </span>
       ),
     },
@@ -650,16 +724,18 @@ export function AppsPage({
     },
   ];
   return (
-    <section className="console-content min-h-0 overflow-y-auto">
-      <PageHeader title="Apps" description="Browse apps published to this workspace." />
-      <DataTable
-        columns={columns}
-        data={apps}
-        search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
-        searchPlaceholder="Search apps"
-        onRowClick={(app) => navigate({ appId: app.id })}
-        empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
-      />
+    <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="work-page-content py-6 sm:py-10">
+        <PageHeader title="Apps" description="Browse apps published to this workspace." />
+        <DataTable
+          columns={columns}
+          data={apps}
+          search={(app) => `${app.name} ${app.description ?? ""} ${app.owner_label}`}
+          searchPlaceholder="Search apps"
+          onRowClick={(app) => navigate({ appId: app.id })}
+          empty={<EmptyState icon={LayoutGrid} title={apps?.length ? "No matching apps" : "No apps published"} />}
+        />
+      </div>
     </section>
   );
 }

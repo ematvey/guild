@@ -1,13 +1,15 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ChevronRight, Plus, Search } from "lucide-react";
+import { Archive, ChevronRight, Cloud, Folder, Layers, Loader2, MessageSquare, Plus, Search } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@guild/ui/components/select";
 import { PageHeader } from "../../components/page-header";
 import { Input } from "@guild/ui/components/input";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
-import type { ChatSummary } from "../../lib/api/chats";
+import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
+import { searchThreads, type ChatSummary, type ThreadSearchHit } from "../../lib/api/chats";
 import type { Project } from "../../lib/api/projects";
 import type { MachineInfo } from "../../lib/api/machines";
+import { relativeTime } from "../../lib/relative-time";
 import {
   byRecentActivity,
   PROJECT_PAGE_INITIAL,
@@ -28,6 +30,22 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@guild/ui/components/alert-dialog";
+import { FadeText } from "@guild/ui/components/fade-text";
+
+const SEARCH_DEBOUNCE_MS = 200;
+
+function formatSearchTimestamp(iso: string): { label: string; full: string } | null {
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  const date = new Date(parsed);
+  const full = date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const ageMs = Math.max(0, Date.now() - parsed);
+  const label =
+    ageMs < 7 * 24 * 60 * 60 * 1000
+      ? relativeTime(iso)
+      : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return { label, full };
+}
 
 function ChatSection({
   label,
@@ -55,10 +73,10 @@ function ChatSection({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-base font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-sm font-medium text-muted-foreground hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
         >
           <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${open ? "rotate-90" : ""}`} />
-          <span className="truncate whitespace-nowrap">{label}</span>
+          <FadeText className="whitespace-nowrap">{label}</FadeText>
         </button>
         {action}
       </div>
@@ -79,6 +97,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onNewChatInProject,
   onNewProject,
   onOpenProject,
+  onOpenProjectWorkspace,
   onBackToProjects,
   onRenameProject,
   onArchiveProject,
@@ -106,6 +125,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   onNewChatInProject?: (project: PickedProject) => void;
   onNewProject?: () => void;
   onOpenProject?: (id: string) => void;
+  onOpenProjectWorkspace?: (id: string) => void;
   onBackToProjects?: () => void;
   onRenameProject?: (id: string, name: string) => void;
   onArchiveProject?: (id: string) => void;
@@ -125,6 +145,8 @@ export const ChatsPanel = memo(function ChatsPanel({
   onDeleteChat?: (id: string) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [serverHits, setServerHits] = useState<ThreadSearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
   const [sections, setSections] = useState({ pinned: true, recent: true, archived: false });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -165,6 +187,34 @@ export const ChatsPanel = memo(function ChatsPanel({
     const frame = requestAnimationFrame(() => activeProjectHeader.current?.scrollIntoView?.({ block: "nearest" }));
     return () => cancelAnimationFrame(frame);
   }, [projectId, chatId, activeSection, hasProject, archivedProject, activeProject?.pinned_at]);
+
+  const trimmedSearch = search.trim();
+  useEffect(() => {
+    if (mode !== "search" || trimmedSearch.length < 2) {
+      setServerHits([]);
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = setTimeout(() => {
+      searchThreads(trimmedSearch, { signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setServerHits(res.hits);
+          setSearching(false);
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          setServerHits([]);
+          setSearching(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mode, trimmedSearch]);
 
   const toggleSection = (section: keyof typeof sections) =>
     setSections((current) => ({ ...current, [section]: !current[section] }));
@@ -228,7 +278,7 @@ export const ChatsPanel = memo(function ChatsPanel({
     const open = !!expanded[project.id];
     const activeIndex = open && projectId === project.id ? history.findIndex((chat) => chat.id === chatId) : -1;
     const limit = Math.max(limits[project.id] ?? PROJECT_PAGE_INITIAL, activeIndex + 1);
-    const machine = machines?.find((item) => item.machine_id === project.machine_id);
+    const machine = project.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
     return (
       <div key={project.id}>
         <div ref={projectId === project.id ? activeProjectHeader : undefined}>
@@ -236,7 +286,11 @@ export const ChatsPanel = memo(function ChatsPanel({
             name={project.name}
             folder={project.folder}
             createdAt={project.created_at}
-            machine={{ name: machine?.name ?? project.machine_label, online: machine?.connected }}
+            machine={
+              project.machine_id
+                ? { name: machine?.name ?? project.machine_label, online: machine?.connected }
+                : undefined
+            }
             status={{
               generating: chats.some((chat) => !!chat.generating),
               working: chats.some((chat) => !!chat.working),
@@ -255,6 +309,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             pinned={!!project.pinned_at}
             onPin={!archived && onPinProject ? () => onPinProject(project.id, !project.pinned_at) : undefined}
             onNewChat={!archived && onNewChatInProject ? () => onNewChatInProject(project) : undefined}
+            onOpenWorkspace={onOpenProjectWorkspace ? () => onOpenProjectWorkspace(project.id) : undefined}
           />
         </div>
         {open && mode !== "projects" && (
@@ -262,13 +317,13 @@ export const ChatsPanel = memo(function ChatsPanel({
             {loadingChats && <SkeletonRows rows={2} className="[&>div]:h-8 [&>div]:px-2" />}
             {history.slice(0, limit).map((chat) => renderChat(chat, { restricted: archived }))}
             {!loadingChats && history.length === 0 && (
-              <p className="px-2 py-1 text-base text-muted-foreground">No chats yet.</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">No chats yet.</p>
             )}
             {history.length > limit && (
               <button
                 type="button"
                 onClick={() => setLimits((current) => ({ ...current, [project.id]: limit + PROJECT_PAGE_STEP }))}
-                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-base text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
               >
                 Show more
               </button>
@@ -315,17 +370,27 @@ export const ChatsPanel = memo(function ChatsPanel({
     finishDrag();
   };
   const archivedThreads = archivedChats?.filter((chat) => !chat.project_id || !archivedProjectIds.has(chat.project_id));
-  const query = search.trim().toLocaleLowerCase();
+  const query = trimmedSearch.toLocaleLowerCase();
+  const liveChatsById = new Map<string, ChatSummary>();
+  for (const chat of [
+    ...grouping.visible,
+    ...Object.values(grouping.chatsByProject).flat(),
+    ...(archivedChats ?? []),
+  ]) {
+    if (!liveChatsById.has(chat.id)) liveChatsById.set(chat.id, chat);
+  }
+  const archivedLoaded = Array.isArray(archivedChats);
   const matches =
     query === ""
       ? []
-      : [...grouping.visible, ...Object.values(grouping.chatsByProject).flat(), ...(archivedChats ?? [])]
+      : [...liveChatsById.values()]
           .filter((chat) => (chat.title ?? "").toLocaleLowerCase().includes(query))
           .sort(byRecentActivity);
   if (mode === "projects") {
     const project = activeProject ?? archivedProject;
-    const machine = machines?.find((item) => item.machine_id === project?.machine_id);
-    const machineName = machine?.name ?? project?.machine_label;
+    const machine = project?.machine_id ? machines?.find((item) => item.machine_id === project.machine_id) : undefined;
+    const machineName = project?.machine_id ? (machine?.name ?? project.machine_label) : null;
+    const isCloudProject = Boolean(project && !project.machine_id && !project.folder);
     const projectChats = project
       ? [
           ...(grouping.chatsByProject[project.id] ?? []),
@@ -369,22 +434,60 @@ export const ChatsPanel = memo(function ChatsPanel({
           {projectId ? (
             <>
               {project && (
-                <p className="mb-4 flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
-                  {machineName && (
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                      {machines && (
-                        <span
-                          role="img"
-                          aria-label={machine?.connected ? "Online" : "Offline"}
-                          title={machine?.connected ? "Online" : "Offline"}
-                          className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
-                        />
-                      )}
-                      {machineName}
-                    </span>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
+                    {isCloudProject ? (
+                      <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                        <Cloud className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>Cloud project</span>
+                      </span>
+                    ) : (
+                      <>
+                        {machineName && (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                            {machines && (
+                              <span
+                                role="img"
+                                aria-label={machine?.connected ? "Online" : "Offline"}
+                                title={machine?.connected ? "Online" : "Offline"}
+                                className={`size-2 shrink-0 rounded-full ${machine?.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                              />
+                            )}
+                            {machineName}
+                          </span>
+                        )}
+                        {project.folder && <span className="break-all">{project.folder}</span>}
+                      </>
+                    )}
+                  </p>
+                  {onOpenProjectWorkspace && (
+                    <div
+                      role="tablist"
+                      aria-label="Project view"
+                      className="inline-flex items-center rounded-lg bg-secondary/70 p-0.5 text-xs"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected="true"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-background px-2.5 py-1 font-medium text-foreground shadow-xs"
+                      >
+                        <MessageSquare className="size-3.5" aria-hidden="true" />
+                        <span>Chats</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        onClick={() => onOpenProjectWorkspace(project.id)}
+                        className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <Layers className="size-3.5" aria-hidden="true" />
+                        <span>Workspace</span>
+                      </button>
+                    </div>
                   )}
-                  <span className="break-all">{project.folder}</span>
-                </p>
+                </div>
               )}
               {projects === null || loadingChats ? (
                 <SkeletonRows rows={3} />
@@ -410,6 +513,28 @@ export const ChatsPanel = memo(function ChatsPanel({
     );
   }
   if (mode === "search") {
+    const reconciledHits = serverHits.flatMap((hit) => {
+      const live = liveChatsById.get(hit.chat_id);
+      if (live) {
+        return [
+          {
+            ...hit,
+            chat_title: live.title ?? null,
+            archived: Boolean(live.archived),
+            project_id: live.project_id ?? null,
+          },
+        ];
+      }
+      // Once the socket-backed chat stores are loaded, any hit whose chat is
+      // missing from both active and archived stores was deleted remotely.
+      if (!loadingChats && (!hit.archived || archivedLoaded)) {
+        return [];
+      }
+      return [hit];
+    });
+    const serverChatIds = new Set(reconciledHits.map((hit) => hit.chat_id));
+    const localOnlyMatches = matches.filter((chat) => !serverChatIds.has(chat.id));
+    const hasResults = localOnlyMatches.length > 0 || reconciledHits.length > 0;
     return (
       <>
         <div className="relative">
@@ -419,19 +544,63 @@ export const ChatsPanel = memo(function ChatsPanel({
           />
           <Input
             type="search"
-            aria-label="Search chats by title"
-            placeholder="Search chats by title"
+            aria-label="Search chats and messages"
+            placeholder="Search chats and messages"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="pl-9 text-base md:text-base"
+            className="pl-9 text-sm md:text-sm"
           />
         </div>
         <section aria-label="Chat search results" className="max-h-[55dvh] space-y-0.5 overflow-y-auto">
           {loadingChats && <SkeletonRows rows={3} />}
-          {!loadingChats && query !== "" && matches.length === 0 && (
-            <p className="px-2 py-2 text-base text-muted-foreground">No matching chats.</p>
+          {localOnlyMatches.map((chat) => renderChat(chat, { restricted: true }))}
+          {reconciledHits.map((hit) => {
+            const displayTitle = stripMarkdown(hit.chat_title ?? "");
+            const isActive = hit.chat_id === chatId;
+            const timestamp = formatSearchTimestamp(hit.ts);
+            return (
+              <button
+                key={`${hit.chat_id}:${hit.seq}`}
+                type="button"
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => onOpenChat(hit.chat_id)}
+                className={`flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors focus-visible:bg-sidebar-accent ${
+                  isActive
+                    ? "guild-sidebar-selected bg-sidebar-accent text-sidebar-foreground"
+                    : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                }`}
+              >
+                <span className="flex w-full min-w-0 items-center gap-1.5 text-sm">
+                  <FadeText className={`min-w-0 flex-1 ${displayTitle === "" ? "text-muted-foreground" : ""}`}>
+                    {displayTitle === "" ? "New thread" : displayTitle}
+                  </FadeText>
+                  {hit.project_id && (
+                    <Folder aria-label="Project chat" className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  {hit.archived && (
+                    <Archive aria-label="Archived chat" className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </span>
+                {hit.type !== "title" && hit.snippet && (
+                  <span className="line-clamp-2 w-full text-sm text-muted-foreground">{hit.snippet}</span>
+                )}
+                {timestamp && (
+                  <time dateTime={hit.ts} title={timestamp.full} className="text-sm text-muted-foreground">
+                    {timestamp.label}
+                  </time>
+                )}
+              </button>
+            );
+          })}
+          {searching && (
+            <p className="flex items-center gap-1.5 px-2 py-1.5 text-sm text-muted-foreground" role="status">
+              <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+              <span>Searching messages…</span>
+            </p>
           )}
-          {matches.map((chat) => renderChat(chat, { restricted: true }))}
+          {!loadingChats && !searching && query !== "" && !hasResults && (
+            <p className="px-2 py-2 text-sm text-muted-foreground">No matching chats or messages.</p>
+          )}
         </section>
       </>
     );
@@ -442,7 +611,7 @@ export const ChatsPanel = memo(function ChatsPanel({
   const activeHistoryIndex = chatId === null ? -1 : history.findIndex((chat) => chat.id === chatId);
   const recentLimit = Math.max(limits.recent ?? RECENT_PAGE_INITIAL, activeHistoryIndex + 1);
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col text-base">
+    <div className="flex min-h-0 w-full flex-1 flex-col text-sm">
       <div className="pl-1.5 pr-0.5">
         <ChatSection
           label="Pinned"
@@ -504,13 +673,13 @@ export const ChatsPanel = memo(function ChatsPanel({
                   className="size-8 shrink-0 justify-center border-0 bg-transparent p-0 shadow-none hover:bg-sidebar-accent"
                 />
                 <SelectContent>
-                  <SelectItem value="all" className="text-base">
+                  <SelectItem value="all" className="text-sm">
                     Chats and tasks
                   </SelectItem>
-                  <SelectItem value="chats" className="text-base">
+                  <SelectItem value="chats" className="text-sm">
                     Chats
                   </SelectItem>
-                  <SelectItem value="tasks" className="text-base">
+                  <SelectItem value="tasks" className="text-sm">
                     Tasks
                   </SelectItem>
                 </SelectContent>
@@ -524,7 +693,7 @@ export const ChatsPanel = memo(function ChatsPanel({
             <button
               type="button"
               onClick={() => setLimits((current) => ({ ...current, recent: recentLimit + RECENT_PAGE_STEP }))}
-              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-base text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+              className="ml-1.5 mt-1 rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
             >
               Show more
             </button>
@@ -535,17 +704,17 @@ export const ChatsPanel = memo(function ChatsPanel({
         </ChatSection>
         <ChatSection label="Archived" open={sections.archived} onToggle={() => toggleSection("archived")}>
           {!archivedProjects?.length && !archivedThreads?.length && (
-            <p className="px-2 py-1.5 text-base text-muted-foreground">Nothing archived yet.</p>
+            <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing archived yet.</p>
           )}
           {!!archivedProjects?.length && (
             <div role="group" aria-label="Archived projects" className="space-y-0.5">
-              <p className="px-2 py-1 text-base text-muted-foreground">Projects</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">Projects</p>
               {archivedProjects.map((project) => renderProject(project, true))}
             </div>
           )}
           {!!archivedThreads?.length && (
             <div role="group" aria-label="Archived chats" className="space-y-0.5">
-              <p className="px-2 py-1 text-base text-muted-foreground">Chats</p>
+              <p className="px-2 py-1 text-sm text-muted-foreground">Chats</p>
               {archivedThreads.map((chat) => renderChat(chat, { restricted: true }))}
             </div>
           )}

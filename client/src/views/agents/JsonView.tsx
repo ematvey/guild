@@ -43,7 +43,7 @@ export function JsonView({
     return (
       <pre
         className={cn(
-          "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-2xs leading-5 text-foreground",
+          "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-sm leading-snug text-foreground",
           maxHeight,
           className,
         )}
@@ -55,12 +55,12 @@ export function JsonView({
   if (value.length > MAX_RENDER_CHARS) {
     return (
       <div className={cn("space-y-2", className)}>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {value.length.toLocaleString()} characters. The JSON tree is off for large payloads.
         </p>
         <pre
           className={cn(
-            "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-2xs leading-5",
+            "overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/30 p-3 font-mono text-sm leading-snug",
             maxHeight,
           )}
         >
@@ -80,25 +80,25 @@ export function JsonView({
     <div className={cn("overflow-hidden rounded-md bg-muted/30", className)}>
       {expandable && (
         <div className="flex items-center gap-1 border-b border-border/40 px-2 py-1">
-          <span className="mr-auto text-2xs uppercase tracking-wide text-muted-foreground">JSON</span>
+          <span className="mr-auto text-sm uppercase tracking-wide text-muted-foreground">JSON</span>
           <button
             type="button"
             onClick={() => apply("all")}
-            className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="rounded px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             Expand all
           </button>
-          <span className="text-2xs text-border">·</span>
+          <span className="text-sm text-border">·</span>
           <button
             type="button"
             onClick={() => apply("none")}
-            className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="rounded px-1.5 py-0.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             Collapse all
           </button>
         </div>
       )}
-      <div className={cn("overflow-auto p-3 font-mono text-2xs leading-5 text-foreground", maxHeight)}>
+      <div className={cn("overflow-auto p-3 font-mono text-sm leading-snug text-foreground", maxHeight)}>
         <JsonNode value={parsed} depth={0} name={null} arrayIndex={false} isLast mode={mode} revision={revision} />
       </div>
     </div>

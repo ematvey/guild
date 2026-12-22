@@ -28,6 +28,7 @@ Group index:
 | 13 | Security invariants | SRS-48 … SRS-51 |
 | 14 | Error handling + testing | SRS-52 … SRS-55 |
 | 15 | Realtime UI | SRS-56 |
+| 16 | Spaces and Project workspaces | SRS-57 |
 
 ---
 
@@ -42,8 +43,7 @@ the member socket. Restate executes the hosted agent loop on `guild-worker`
 approvals, and native subagents. `guild-worker` provisions isolated Substrate
 sandbox Actors (`guild-sandboxd`) on demand over `SandboxService` gRPC for
 sandbox file and shell calls, and routes model and MCP traffic through Guild
-Gateway. Configured MCP lifecycle hooks supply external context and retention at
-Turn and session boundaries.
+Gateway.
 
 **SRS-2 — Frontends carry no agent semantics.**
 A frontend (desktop webview, browser tab, engine stdio client) sends
@@ -82,7 +82,7 @@ the desktop backend (`client/crates/app-server/`), which executes scoped
 Project tools (`project_status`, `project_read`, `project_write`,
 `project_edit`, `project_exec`) confined to the bound Project root and returns
 the result over the same socket. A paired Machine is reachable only through a
-Project binding owned by the Thread's Member.
+Project with a paired-Machine binding owned by the Thread's Member.
 
 - Every write, edit, and shell command claims a single-use exact-call approval
   receipt captured at Turn admission (`server/pkg/machines/approvals.go`).
@@ -110,9 +110,12 @@ Machines.
 ## 3. Binding model
 
 **SRS-10 — Machine binding is project-derived.**
-A Thread's executor Machine derives only from its bound Project: the Project
-names the Machine and folder, and the folder is the working directory. There
-is no machine-bound-without-project state.
+A Thread's executor Machine derives only from its bound Project when that
+Project has an attached paired Machine (`machine_id`, `folder`): the folder is
+the local working directory, and one live paired-Machine binding exists per
+`(Machine, folder)`. Every Project owns a cloud Space (`projects.space_id`)
+usable without a paired Machine; there is no machine-bound-without-project
+state.
 
 **SRS-11 — No direct chat→machine binding paths.**
 No create-time `machine_id` on Thread create, no per-Thread machine
@@ -228,7 +231,8 @@ no HTTP heartbeat endpoint.
 A (re)connect is a stateless client: the server pushes initial workspace
 frames (`thread_list`, `archived_thread_list`, `project_list`, `machine_list`,
 `routine_list`, `workspace_identity`, `member_profile`, `member_connections`,
-`agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`; admin
+`agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`,
+`space_list`; admin
 sockets also receive `admin_profiles`, `admin_integrations`,
 `admin_llm_config`, `admin_identity`), the client declares its open Thread with `sync`,
 and the server answers `sync_begin → chat_tree → subagent_tree → context_usage → thread_state → sync_done`,
@@ -240,7 +244,8 @@ the last applied view.
 **SRS-25 — Log-then-broadcast.**
 A command (send, approval, project change) is written to the durable
 PostgreSQL log first; after commit, the writer publishes a notification on Core
-NATS (`guild.notify.<channel>`, such as `guild.notify.guild_thread_committed`),
+NATS (`guild.notify.<channel>`, such as `guild.notify.guild_thread_committed`
+and `guild.notify.guild_spaces`),
 and every `guild-server` replica's hub feed (`server/pkg/hub/feed.go`)
 re-captures and broadcasts authorized frames to every socket of the Member.
 PostgreSQL is the source of truth; Core NATS and the socket are fan-out only.
@@ -260,7 +265,12 @@ Live tables (defined by embedded, checksummed migrations in
   `chat_reads`, `attachments`, `turn_commands`, `tool_artifacts`, `agent_runs`,
   `agent_notices`, `harnesses`, `profiles`, `actor_bindings`, `subagent_runs`,
   `dispatch_approvals`, `agent_threads`.
-- Projects and Machines: `projects`, `machines` (SRS-19).
+- Projects and Machines: `projects` (with `space_id` referencing its owned
+  Project Space, plus optional `machine_id` and `folder`), `machines` (SRS-19).
+- Spaces: `spaces` (`kind = 'standalone' | 'project'`), `space_access`,
+  `space_folders`, `space_documents`, `space_document_versions`,
+  `space_document_drafts`, `space_chunks` (`pgvector` + FTS + `pg_trgm`),
+  `space_assets`, `space_doc_links`, `org_space_settings`.
 - Routines: `agent_routines`, `routine_occurrences`.
 - Apps, Skills, and Registry: `apps`, `app_versions`, `app_grants`,
   `registry_items`, `registry_versions`, `skill_installs`, `skill_read_events`.
@@ -286,13 +296,15 @@ authoritative for provider spend and quotas.
 **SRS-28 — Object storage holds the bytes.**
 S3-compatible object storage (such as RustFS via `server/pkg/s3/`) stores
 registry Skill bundles (`registry/{org}/{kind}/{slug}/{version}/{sha256}.tar.gz`),
-Thread attachments, and tool artifacts. Clients never hold object-store
+immutable Space document originals, published versions, and inline
+`guild-asset://` images, Thread attachments, and tool artifacts. Clients never hold object-store
 credentials; downloads go through member-authenticated HTTP endpoints or
 Actor-authenticated hosted-file routes.
 
 **SRS-29 — Active execution durability.**
-Restate journals `ChatSession`, `TurnWorkflow`, `CompactWorkflow`, and
-`RoutineScheduler` steps so invocations resume after worker restarts without
+Restate journals `ChatSession`, `TurnWorkflow`, `CompactWorkflow`,
+`RoutineScheduler`, and durable Space document ingestion workflows so
+invocations resume after worker restarts without
 duplicating completed steps. Sandbox `Exec` idempotency records live on the
 Actor `/data/.idem/` volume so retries return completed results and fail closed
 on indeterminate outcomes. Guild persists durable `turn_commands`,
@@ -326,7 +338,7 @@ Server → client:
 | `sync_begin` / `sync_done` | State-sync bracket for one Thread or Activity view. |
 | `thread_state`, `thread_events`, `live_frame`, `context_usage` | Authoritative Thread view, durable incremental rows, streaming Turn deltas, and active Session context occupancy. |
 | `thread_list`, `archived_thread_list`, `chat_row`, `chat_status`, `chat_tree`, `subagent_tree` | Sidebar lists, incremental row updates, generation status, and Thread hierarchy. |
-| `project_list`, `machine_list`, `machine_status`, `routine_list`, `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`, `workspace_identity`, `member_profile`, `member_connections`, `org_event` | Workspace, catalog, and operational state pushed live on change. |
+| `project_list`, `machine_list`, `machine_status`, `routine_list`, `agent_list`, `profiles`, `harnesses`, `skill_catalog`, `app_list`, `space_list`, `space_event`, `workspace_identity`, `member_profile`, `member_connections`, `org_event` | Workspace, catalog, Space, and operational state pushed live on change. |
 | `admin_profiles`, `admin_integrations`, `admin_llm_config`, `admin_identity` | Control Center admin state pushed live on change. |
 | `activity_list`, `activity_list_unavailable`, `activity_conversation`, `activity_run`, `activity_run_unavailable` | Authorized Activity views in Control Center and Work. |
 | `tool_dispatch`, `tool_cancel`, `machine_request` | Paired-Machine tool dispatch, cancellation, and Skill sync commands. |
@@ -367,7 +379,8 @@ and the package handlers:
   `/api/v1/admin/approval-policy-prompt`, read-only Identity-Provider-synced
   `/api/v1/admin/{users,teams,teams/{id}/members}`.
 - Profiles: `GET /api/v1/profiles` (Work Profile picker filtered by role).
-- Threads and Turns: `POST|GET /api/v1/threads`, `GET|PATCH|DELETE /api/v1/threads/{id}`,
+- Threads and Turns: `POST|GET /api/v1/threads`, `GET /api/v1/threads/search`,
+  `GET|PATCH|DELETE /api/v1/threads/{id}`,
   `POST /api/v1/threads/{id}/turns`, `GET /api/v1/threads/{id}/events`,
   `/threads/{id}/{context,project,approval,read,agent,compact,stop,steer,subagents,archive,unarchive}`,
   `/threads/{id}/pending/{messageId}` (`DELETE` remove, `POST .../stop-and-send`),
@@ -391,7 +404,14 @@ and the package handlers:
 - Skills and Registry: `/api/v1/skills*` (`installs`, `sync-payload`, `teams`,
   `activity`, `pin`, `gate`, `unpublish`, `read_stats`), `/api/v1/registry/{kind}*`.
 - Personal MCP: `/api/v1/mcp/{servers*,probe,oauth/start,oauth/callback,oauth/complete}`.
-- Machines and Projects: `/api/v1/machines*`, `/api/v1/projects*`.
+- Spaces and Access: `/api/v1/spaces*` (standalone Spaces, folders, versioned
+  documents, per-author drafts, named checkpoints, `guild-asset://` assets,
+  `/spaces/<space_id>/doc/<document_id>` links/backlinks, hybrid search, chunk
+  inspection, re-index),
+  `/api/v1/access/space/{id}` (Space Access list), and Control Center
+  `space_creation_policy`, embedding/rerank/OCR settings, and quotas.
+- Machines and Projects: `/api/v1/machines*`, `/api/v1/projects*` (including
+  `/api/v1/projects/{id}/space` for each Project's owned Space workspace).
 - Attachments and artifacts: `/api/v1/attachments*`, `/api/v1/tool_artifacts/{id}`.
 - Usage, Activity, and Events: `/api/v1/usage*`, `/api/v1/activity/conversations*`,
   `GET /api/v1/events`.
@@ -399,7 +419,8 @@ and the package handlers:
 - Gateway: `/api/v1/gateway/*` (admin integrations, catalog, access test, audit,
   LLM providers and routes), `/api/v1/connections*` (member connections),
   `GET /api/v1/models`; public Guild Gateway paths `/mcp`, `/mcp/{slug}`,
-  `/oauth/mcp/callback`, `/v1/{models,chat/completions,responses,messages}`
+  `/oauth/mcp/callback`,
+  `/v1/{models,chat/completions,responses,messages,embeddings,rerank}`
   (with `/openai/v1/*` and `/anthropic/v1/messages` aliases).
 - Telemetry proxy: `POST /faro/collect`.
 - Internal Actor capability routes (behind Substrate Actor JWT verification):
@@ -488,12 +509,14 @@ reads record directly in PostgreSQL `skill_read_events` for `read_stats`.
 **SRS-42 — Agent instructions.**
 A Profile's `system_prompt` supplies base hosted instructions and carries the
 `{{GUILD_INSTRUCTIONS}}` placeholder. Guild supplies per-Turn dynamic
-instructions (`turn_instructions`) containing Generated UI guidance, Skills
-discovery and matched `SKILL.md` content, paired-Machine Project `AGENTS.md`
-(for a Project-bound Thread), and recalled context from configured or inherited
-MCP lifecycle hooks. Profiles are stateless and hold no workspace, `AGENTS.md`,
-or `MEMORY.md`; lifecycle hooks are generic Streamable HTTP MCP `tools/call`
-endpoints with no built-in memory backend.
+instructions containing Generated UI guidance, static pull-only conversation
+history guidance (when the Profile enables Guild history tools `recent_threads`,
+`thread_search`, and `thread_history`), Skills discovery and matched `SKILL.md`
+content, paired-Machine Project `AGENTS.md` (when the bound Project has an
+attached paired Machine), Project Space scope (`projects.space_id`) alongside
+permitted standalone Spaces with `auto_search = true`,
+sandbox workspace guidance, and routine delivery guidance. Profiles are
+stateless and hold no workspace, `AGENTS.md`, or `MEMORY.md`.
 
 ## 12. MCP and tool governance
 
@@ -540,7 +563,7 @@ audit entries in PostgreSQL (`events`) and fan out over Core NATS
 Every store query scopes to the caller's `org_id` (and `user_id` where
 Member-owned), and every HTTP handler resolves the caller through the
 session/API-key middleware first (`server/pkg/auth/`); a foreign Thread,
-Project, Machine, App, Routine, or attachment returns 404/403, never a data
+Project, Machine, Space, App, Routine, or attachment returns 404/403, never a data
 leak.
 
 **SRS-49 — One policy surface.**
@@ -552,8 +575,8 @@ are forbidden.
 **SRS-50 — Filesystem boundaries.**
 The webview's only filesystem surface is the `fs.*` bridge allowlist (SRS-15);
 paired-Machine tool execution is confined to the bound Project root with
-symlink escape checks; shell execution (`project_exec`) requires
-`GUILD_ALLOW_SHELL_TOOLS=1`, passes the static rules parsed at server startup
+symlink escape checks; shell execution (`project_exec`) passes the static
+rules parsed at server startup
 from `server/assets/exec_policy_base.rules`
 (`server/pkg/machines/execpolicy.go`), and claims an exact-call approval.
 
@@ -602,7 +625,36 @@ Any state a user sees change in Work or Control Center is pushed as a
 (`guild.notify.*`, `guild.live.*`, `guild.machine.*`). This covers messages
 (`thread_state`, `thread_events`), Turn progress, Run status, context
 occupancy, compaction availability, the Thread list, Machine presence,
-Routines, Apps, Skills, and the Thread subtree (`subagent_tree`). A client
+Routines, Apps, Spaces (`space_list`, `space_event`), Skills, and the Thread subtree (`subagent_tree`). A client
 never polls an HTTP endpoint for state the socket carries; a reconnect
 re-syncs the open view. A change in a child Thread is pushed to every
 ancestor Thread that displays it.
+
+## 16. Spaces and Project workspaces
+
+**SRS-57 — Two surfaces, one shared Space engine.**
+Standalone Spaces (`/spaces/...`, `kind = 'standalone'`) and per-Project cloud
+workspaces (`/project/<id>/workspace/...`, `kind = 'project'`) run on one
+Space storage, authoring, ingestion, and hybrid RAG engine:
+
+- Standalone Space creation follows Org `space_creation_policy` (`admins`
+  default, configurable to `members`); visibility and editing follow Access
+  lists (`/api/v1/access/space/{id}`: `org` read, `team`/`user` read or edit);
+  defaults are `auto_search = true` and `agent_writable = false`.
+- Every Project owns a 1:1 Space (`projects.space_id`, accessed at
+  `/api/v1/projects/{id}/space`), provisioned automatically on Project creation
+  (or on first access if absent), with `auto_search = false` globally (never
+  leaking into unrelated Threads) while Project-bound Turns automatically
+  include `project.space_id` in search and tools, and `agent_writable = true`
+  by default.
+- Collaborative Markdown pages autosave per-author unpublished drafts in
+  PostgreSQL until published, support named checkpoints, inline
+  `guild-asset://` images, and regular `/spaces/<space_id>/doc/<document_id>`
+  wiki-links with automatic backlinks.
+- Durable Restate ingestion runs PDFium/Docling + OCR and contextual
+  parent-child chunking, indexes PostgreSQL (`pgvector` + FTS + `pg_trgm`) via
+  Gateway `/v1/embeddings`, and supports optional second-stage reranking.
+- Agents access permitted Spaces through `/api/v1/internal/guild-tools` via
+  `spaces_list`, `spaces_search`, `space_list_documents`,
+  `space_read_document`, and double-gated `space_create_document` and
+  `space_update_document` (`agent_writable = true` and Member `edit` access).

@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, File, Folder } from "lucide-react";
 import type { FileTreeNode } from "./skill-files";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export interface FileTreeProps {
   nodes: FileTreeNode[];
@@ -41,7 +42,7 @@ export function FileTree({ nodes, selected, onSelect }: FileTreeProps) {
               <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
             )}
             <Folder className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{node.name}/</span>
+            <FadeText>{node.name}/</FadeText>
           </button>
           {collapsed.has(node.path) ? null : render(node.children, depth + 1)}
         </div>
@@ -56,7 +57,7 @@ export function FileTree({ nodes, selected, onSelect }: FileTreeProps) {
           }`}
         >
           <File className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">{node.name}</span>
+          <FadeText>{node.name}</FadeText>
         </button>
       ),
     );

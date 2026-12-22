@@ -9,6 +9,7 @@ import { Download, EyeOff, GitFork, Pin, RefreshCw, Upload, type LucideIcon } fr
 import { Button } from "@guild/ui/components/button";
 import { SkeletonRows } from "@guild/ui/components/skeleton";
 import { skillsActivity, type SkillActivityEvent, type SkillActivityFilter } from "./skills-api";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Which row shape an event kind renders as; null for kinds the feed
  *  does not show. */
@@ -201,7 +202,9 @@ export function ActivityFeed() {
         >
           <row.icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="min-w-0 flex-1">
-            <p className="truncate">{row.text}</p>
+            <FadeText as="p" className="">
+              {row.text}
+            </FadeText>
             <p className="text-muted-foreground">{row.time}</p>
           </div>
         </div>

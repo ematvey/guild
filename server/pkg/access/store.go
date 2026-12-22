@@ -13,12 +13,13 @@ import (
 	"guild.dev/server/pkg/db"
 )
 
-// Kind identifies the shareable resource type ("app" or "agent").
+// Kind identifies the shareable resource type ("app", "agent", or "space").
 type Kind string
 
 const (
 	KindApp   Kind = "app"
 	KindAgent Kind = "agent"
+	KindSpace Kind = "space"
 )
 
 // Level is the granted permission level ("read" or "edit").
@@ -83,7 +84,9 @@ func (e *APIError) ErrorCode() string { return e.Code }
 func errBadRequest(msg string) *APIError { return &APIError{http.StatusBadRequest, "bad_request", msg} }
 func errForbidden(msg string) *APIError  { return &APIError{http.StatusForbidden, "forbidden", msg} }
 func errNotFound(msg string) *APIError   { return &APIError{http.StatusNotFound, "not_found", msg} }
-func errInternal(msg string) *APIError   { return &APIError{http.StatusInternalServerError, "internal", msg} }
+func errInternal(msg string) *APIError {
+	return &APIError{http.StatusInternalServerError, "internal", msg}
+}
 
 type itemTable struct {
 	table         string
@@ -95,17 +98,20 @@ type itemTable struct {
 var itemTables = map[Kind]itemTable{
 	KindAgent: {table: "agents", grants: "agent_access", grantsColumn: "agent_id", notifyChannel: "guild_agents"},
 	KindApp:   {table: "apps", grants: "app_access", grantsColumn: "app_id", notifyChannel: "guild_apps"},
+	KindSpace: {table: "spaces", grants: "space_access", grantsColumn: "space_id", notifyChannel: "guild_spaces"},
 }
 
-// ParseKind validates "app" or "agent".
+// ParseKind validates "app", "agent", or "space".
 func ParseKind(raw string) (Kind, error) {
 	switch Kind(raw) {
 	case KindApp:
 		return KindApp, nil
 	case KindAgent:
 		return KindAgent, nil
+	case KindSpace:
+		return KindSpace, nil
 	default:
-		return "", errBadRequest("kind must be agent or app")
+		return "", errBadRequest("kind must be agent, app, or space")
 	}
 }
 
@@ -150,7 +156,7 @@ func ValidateInputs(inputs []Input) error {
 	return nil
 }
 
-// Store manages sharing grants in app_access and agent_access.
+// Store manages sharing grants in app_access, agent_access, and space_access.
 type Store struct {
 	pool *pgxpool.Pool
 }
@@ -164,28 +170,50 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (Level, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return "", errBadRequest("kind must be agent or app")
+		return "", errBadRequest("kind must be agent, app, or space")
 	}
-	var visibility, ownerID string
+	var visibility, ownerID, spaceKind string
 	var levels []string
-	err := s.pool.QueryRow(ctx,
-		fmt.Sprintf(`SELECT a.visibility, a.owner_user_id::text,
-		                    COALESCE((SELECT array_agg(g.level) FROM %s g
-		                      WHERE g.%s = a.id AND (
-		                        g.user_id = $3
-		                        OR (g.team_id IS NOT NULL AND EXISTS (
-		                          SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3
-		                        ))
-		                      )), '{}') AS levels
-		             FROM %s a WHERE a.org_id = $1 AND a.id = $2`,
-			meta.grants, meta.grantsColumn, meta.table),
-		orgID, itemID, userID,
-	).Scan(&visibility, &ownerID, &levels)
+	var err error
+	if kind == KindSpace {
+		err = s.pool.QueryRow(ctx,
+			`SELECT a.visibility, a.owner_user_id::text, a.kind,
+			        COALESCE((SELECT array_agg(g.level) FROM space_access g
+			          WHERE g.space_id = a.id AND (
+			            g.user_id = $3
+			            OR (g.team_id IS NOT NULL AND EXISTS (
+			              SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3
+			            ))
+			          )), '{}') AS levels
+			 FROM spaces a WHERE a.org_id = $1 AND a.id = $2`,
+			orgID, itemID, userID,
+		).Scan(&visibility, &ownerID, &spaceKind, &levels)
+	} else {
+		err = s.pool.QueryRow(ctx,
+			fmt.Sprintf(`SELECT a.visibility, a.owner_user_id::text,
+			                    COALESCE((SELECT array_agg(g.level) FROM %s g
+			                      WHERE g.%s = a.id AND (
+			                        g.user_id = $3
+			                        OR (g.team_id IS NOT NULL AND EXISTS (
+			                          SELECT 1 FROM team_members tm WHERE tm.team_id = g.team_id AND tm.user_id = $3
+			                        ))
+			                      )), '{}') AS levels
+			             FROM %s a WHERE a.org_id = $1 AND a.id = $2`,
+				meta.grants, meta.grantsColumn, meta.table),
+			orgID, itemID, userID,
+		).Scan(&visibility, &ownerID, &levels)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	if kind == KindSpace && spaceKind == "project" {
+		if ownerID == userID {
+			return LevelEdit, nil
+		}
+		return "", nil
 	}
 	if isAdmin || ownerID == userID {
 		return LevelEdit, nil
@@ -205,22 +233,70 @@ func (s *Store) Level(ctx context.Context, orgID string, kind Kind, itemID, user
 	return "", nil
 }
 
+// CanManage reports whether the caller may edit sharing grants on (kind, itemID).
+// Standalone Spaces restrict sharing management to the space owner and organization admins;
+// Project Spaces cannot be independently shared; apps and agents allow any edit-level collaborator.
+func (s *Store) CanManage(ctx context.Context, orgID string, kind Kind, itemID, userID string, isAdmin bool) (bool, error) {
+	if _, ok := itemTables[kind]; !ok {
+		return false, errBadRequest("kind must be agent, app, or space")
+	}
+	if kind == KindSpace {
+		var ownerID, spaceKind string
+		err := s.pool.QueryRow(ctx,
+			`SELECT owner_user_id::text, kind FROM spaces WHERE org_id = $1 AND id = $2`,
+			orgID, itemID,
+		).Scan(&ownerID, &spaceKind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if spaceKind == "project" {
+			return false, errForbidden("project workspace spaces are private to their project and cannot be shared")
+		}
+		return isAdmin || ownerID == userID, nil
+	}
+	lv, err := s.Level(ctx, orgID, kind, itemID, userID, isAdmin)
+	if err != nil {
+		return false, err
+	}
+	return lv == LevelEdit, nil
+}
+
 // Entries lists the current access entries for (kind, itemID).
 func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID string) ([]Entry, error) {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return nil, errBadRequest("kind must be agent or app")
+		return nil, errBadRequest("kind must be agent, app, or space")
 	}
 	var visibility string
-	err := s.pool.QueryRow(ctx,
-		fmt.Sprintf("SELECT visibility FROM %s WHERE org_id = $1 AND id = $2", meta.table),
-		orgID, itemID,
-	).Scan(&visibility)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errNotFound(fmt.Sprintf("no such %s", kind))
-	}
-	if err != nil {
-		return nil, err
+	if kind == KindSpace {
+		var spaceKind string
+		err := s.pool.QueryRow(ctx,
+			`SELECT visibility, kind FROM spaces WHERE org_id = $1 AND id = $2`,
+			orgID, itemID,
+		).Scan(&visibility, &spaceKind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errNotFound(fmt.Sprintf("no such %s", kind))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if spaceKind == "project" {
+			return nil, errForbidden("project workspace spaces are private to their project and cannot be shared")
+		}
+	} else {
+		err := s.pool.QueryRow(ctx,
+			fmt.Sprintf("SELECT visibility FROM %s WHERE org_id = $1 AND id = $2", meta.table),
+			orgID, itemID,
+		).Scan(&visibility)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errNotFound(fmt.Sprintf("no such %s", kind))
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	out := make([]Entry, 0)
@@ -291,7 +367,7 @@ func (s *Store) Entries(ctx context.Context, orgID string, kind Kind, itemID str
 func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID string, entries []Input) error {
 	meta, ok := itemTables[kind]
 	if !ok {
-		return errBadRequest("kind must be agent or app")
+		return errBadRequest("kind must be agent, app, or space")
 	}
 	if err := ValidateInputs(entries); err != nil {
 		return err
@@ -344,6 +420,22 @@ func (s *Store) Replace(ctx context.Context, orgID string, kind Kind, itemID str
 	}
 
 	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if kind == KindSpace {
+			var spaceKind string
+			err := tx.QueryRow(ctx,
+				`SELECT kind FROM spaces WHERE org_id = $1 AND id = $2 FOR UPDATE`,
+				orgID, itemID,
+			).Scan(&spaceKind)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound(fmt.Sprintf("no such %s", kind))
+			}
+			if err != nil {
+				return err
+			}
+			if spaceKind == "project" {
+				return errForbidden("project workspace spaces are private to their project and cannot be shared")
+			}
+		}
 		tag, err := tx.Exec(ctx,
 			fmt.Sprintf("UPDATE %s SET visibility = $3, updated_at = now() WHERE org_id = $1 AND id = $2", meta.table),
 			orgID, itemID, visibility,

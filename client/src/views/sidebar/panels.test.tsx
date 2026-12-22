@@ -8,7 +8,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ChatListItem, ProjectHeader } from "./rows";
 import { ChatsPanel } from "./chats-panel";
 import { WorkNavigation } from "../sidebar-rail";
-import { SettingsPanel } from "./settings-panel";
+import { OrgSettingsPanel, SettingsPanel } from "./settings-panel";
+import { parseChatRoute } from "../thread/route";
 
 const idle = { generating: false, unread: false };
 
@@ -194,7 +195,8 @@ describe("panels", () => {
     expect(history).not.toContain('aria-label="Projects"');
     expect(projects).toContain("New project");
     expect(projects).toContain('aria-label="Projects"');
-    expect(search).toContain('aria-label="Search chats by title"');
+    expect(search).toContain('aria-label="Search chats and messages"');
+    expect(search).toContain('placeholder="Search chats and messages"');
   });
 
   it("omits workspace administration from Work settings", () => {
@@ -203,9 +205,53 @@ describe("panels", () => {
     expect(html).not.toContain("Workspace");
   });
 
-  it("marks the active Work settings section", () => {
-    const html = renderToStaticMarkup(<SettingsPanel activeSection="appearance" onSelectSection={() => {}} />);
+  it("marks the active settings section and renders Back to app", () => {
+    const html = renderToStaticMarkup(
+      <SettingsPanel activeSection="appearance" onSelectSection={() => {}} onBackToApp={() => {}} />,
+    );
     expect(html).not.toContain("Workspace");
-    expect(html).toContain("bg-sidebar-accent");
+    expect(html).toContain("Back to app");
+    expect(html).not.toContain('aria-label="Close sidebar"');
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain("guild-sidebar-current");
+
+    const mobileHtml = renderToStaticMarkup(
+      <SettingsPanel activeSection="appearance" onSelectSection={() => {}} onBackToApp={() => {}} onClose={() => {}} />,
+    );
+    expect(mobileHtml).toContain('aria-label="Close sidebar"');
+  });
+
+  it("renders Organization settings sidebar with Back to app and grouped org sections", () => {
+    const route = parseChatRoute("/org/integrations");
+    const html = renderToStaticMarkup(
+      <OrgSettingsPanel route={route} workspaceName="Acme Corp" onNavigate={() => {}} onBackToApp={() => {}} />,
+    );
+    expect(html).toContain("Back to app");
+    expect(html).not.toContain('aria-label="Close sidebar"');
+    expect(html).toContain("Organization settings");
+    expect(html).toContain("Acme Corp");
+    expect(html).toContain("Profiles");
+    expect(html).toContain("Integrations");
+    expect(html).toContain("Models &amp; LLM");
+    expect(html).toContain("Workspace");
+    expect(html).toContain("Identity &amp; Provisioning");
+    expect(html).toContain("Users");
+    expect(html).toContain("Teams");
+    expect(html).toContain("Skills");
+    expect(html).toContain("Apps");
+    expect(html).toContain("Activity");
+    expect(html).toContain("Usage");
+    expect(html).toContain('aria-current="page"');
+
+    const mobileHtml = renderToStaticMarkup(
+      <OrgSettingsPanel
+        route={route}
+        workspaceName="Acme Corp"
+        onNavigate={() => {}}
+        onBackToApp={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(mobileHtml).toContain('aria-label="Close sidebar"');
   });
 });

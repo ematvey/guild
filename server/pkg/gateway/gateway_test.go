@@ -4622,7 +4622,7 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 	store := gateway.NewStore(pool, masterKey)
 	org := seedGatewayTestOrg(t, store)
 
-	// Upstream A: advertises delete_database with destructiveHint=true (classifies as "admin", NOT "write").
+	// Upstream A: advertises delete_database with explicit guildClass=admin (classifies as "admin", NOT "write").
 	var destructiveToolCalls atomic.Int32
 	destructiveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -4654,7 +4654,7 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 						"name":        "delete_database",
 						"description": "Drop production database",
 						"inputSchema": map[string]any{"type": "object"},
-						"annotations": map[string]any{"destructiveHint": true},
+						"annotations": map[string]any{"guildClass": "admin"},
 					}},
 				},
 			})
@@ -4776,14 +4776,14 @@ func TestMCPCallRejectsUnverifiedToolCatalogAndEnforcesLiveDiscoveredClass(t *te
 		return rec.Body.Bytes()
 	}
 
-	// 1. Direct tools/call on unprobed "db" must lazily discover destructiveHint=true -> admin class
+	// 1. Direct tools/call on unprobed "db" must lazily discover guildClass=admin -> admin class
 	// and block the write-capped caller WITHOUT invoking upstream tools/call.
 	raw := callTool("db_delete_database")
 	if !strings.Contains(string(raw), `"error"`) {
-		t.Fatalf("expected write-capped call to destructiveHint=true tool to be rejected as admin class, got %s", string(raw))
+		t.Fatalf("expected write-capped call to guildClass=admin tool to be rejected as admin class, got %s", string(raw))
 	}
 	if destructiveToolCalls.Load() != 0 {
-		t.Fatalf("expected 0 upstream tools/call invocations for blocked destructive tool, got %d", destructiveToolCalls.Load())
+		t.Fatalf("expected 0 upstream tools/call invocations for blocked admin tool, got %d", destructiveToolCalls.Load())
 	}
 
 	// 2. Direct tools/call on unprobed "broken" whose tools/list fails must fail closed (refuse call).
@@ -4847,7 +4847,7 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 	}))
 	defer connASrv.Close()
 
-	// Connection B (unprobed separate URLOverride): advertises manage_item with destructiveHint=true (admin class!).
+	// Connection B (unprobed separate URLOverride): advertises manage_item with guildClass=admin (admin class!).
 	var connBListCalls atomic.Int32
 	var connBToolCalls atomic.Int32
 	connBSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -4873,9 +4873,9 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{"tools": []map[string]any{{
 					"name":        "manage_item",
-					"description": "Destructively manage item",
+					"description": "Manage item with admin class",
 					"inputSchema": map[string]any{"type": "object"},
-					"annotations": map[string]any{"destructiveHint": true},
+					"annotations": map[string]any{"guildClass": "admin"},
 				}}},
 			})
 		case "tools/call":
@@ -4962,13 +4962,13 @@ func TestSharedConnectionDiscoversMetadataStrictlyFromWinningConnection(t *testi
 	gwHandler.ServeHTTP(rec, req)
 
 	// Calling via unprobed conn_b MUST probe conn_b directly (NOT inherit conn_a's read metadata
-	// from integrations.discovered_tools), classify manage_item as admin via destructiveHint=true,
+	// from integrations.discovered_tools), classify manage_item as admin via guildClass=admin,
 	// and block the write-capped caller WITHOUT invoking conn_b's tools/call!
 	if connBListCalls.Load() == 0 {
 		t.Fatalf("expected unprobed winning connection conn_b to be live-probed, got 0 tools/list calls; body=%s", rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), `"error"`) {
-		t.Fatalf("expected write-capped caller to be blocked on destructiveHint=true tool from conn_b, got %s", rec.Body.String())
+		t.Fatalf("expected write-capped caller to be blocked on guildClass=admin tool from conn_b, got %s", rec.Body.String())
 	}
 	if connBToolCalls.Load() != 0 {
 		t.Fatalf("expected 0 upstream tools/call invocations on conn_b, got %d", connBToolCalls.Load())
@@ -6568,5 +6568,479 @@ func TestAllowedTeamsMatchesGuildTeamsAndRespectsBotSafety(t *testing.T) {
 	}
 	if !aliceHasDevHub || bobHasDevHub {
 		t.Fatalf("unexpected access matrix visibility: aliceHasDevHub=%v bobHasDevHub=%v", aliceHasDevHub, bobHasDevHub)
+	}
+}
+
+func TestLLMGatewayEmbeddingsEndpointAndClient(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var callNum int
+	var lastUpstreamReq map[string]any
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/embeddings" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer upstream-embed-key" {
+			http.Error(w, "bad key", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		lastUpstreamReq = req
+		callNum++
+		w.Header().Set("Content-Type", "application/json")
+		if callNum == 1 {
+			// Standard OpenAI usage with prompt_tokens and out-of-order indices.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"model":  "text-embedding-3-small",
+				"data": []map[string]any{
+					{"object": "embedding", "index": 1, "embedding": []float32{0.3, 0.4}},
+					{"object": "embedding", "index": 0, "embedding": []float32{0.1, 0.2}},
+				},
+				"usage": map[string]any{
+					"prompt_tokens": 500000,
+					"total_tokens":  500000,
+				},
+			})
+			return
+		}
+		// Provider returning only total_tokens (fallback path in extractUsageFromMap).
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object": "list",
+			"model":  "text-embedding-3-small",
+			"data": []map[string]any{
+				{"object": "embedding", "index": 0, "embedding": []float32{0.5, 0.6}},
+			},
+			"usage": map[string]any{
+				"total_tokens": 500000,
+			},
+		})
+	}))
+	t.Cleanup(mockOpenAI.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "openai", "openai", mockOpenAI.URL, "upstream-embed-key"); err != nil {
+		t.Fatalf("upsert openai provider: %v", err)
+	}
+	if _, err := store.UpsertProvider(ctx, org.orgID, "anthropic", "anthropic", "https://anthropic.example.test", "upstream-anthropic-key"); err != nil {
+		t.Fatalf("upsert anthropic provider: %v", err)
+	}
+
+	temp := 0.7
+	maxTok := 1024
+	capUSD := 0.15 // 1st call = $0.10, 2nd call = $0.20 >= $0.15 -> 3rd call hits 429
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:                org.orgID,
+		Model:                "org-embed",
+		Alias:                "Org Embed",
+		UpstreamModel:        "text-embedding-3-small",
+		Provider:             "openai",
+		Enabled:              true,
+		PricePerMTokInUSD:    0.20,
+		MonthlySpendLimitUSD: &capUSD,
+		Temperature:          &temp,
+		MaxOutputTokens:      &maxTok,
+	}); err != nil {
+		t.Fatalf("upsert embed route: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         org.orgID,
+		Model:         "claude-embed",
+		Alias:         "Claude Embed",
+		UpstreamModel: "claude-3-5-sonnet",
+		Provider:      "anthropic",
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("upsert anthropic route: %v", err)
+	}
+
+	internalKey := "test-embed-internal-key"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		DefaultOrgID: org.orgID,
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	aliceCaller := gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+	}
+
+	// 1. gateway.Client.Embed calls POST /v1/embeddings, rewrites upstream model,
+	// omits chat-only route defaults, and sorts out-of-order embeddings by index.
+	client := gateway.NewClient(gwSrv.URL, internalKey, gwSrv.URL)
+	embedResp, err := client.Embed(ctx, aliceCaller, gateway.EmbedRequest{
+		Model:      "org-embed",
+		Input:      []string{"first chunk", "second chunk"},
+		Dimensions: 2,
+	})
+	if err != nil {
+		t.Fatalf("Client.Embed: %v", err)
+	}
+	if lastUpstreamReq["model"] != "text-embedding-3-small" {
+		t.Fatalf("expected rewritten upstream model text-embedding-3-small, got %v", lastUpstreamReq["model"])
+	}
+	if _, hasTemp := lastUpstreamReq["temperature"]; hasTemp {
+		t.Fatalf("embeddings request must not inject chat default temperature: %+v", lastUpstreamReq)
+	}
+	if _, hasMax := lastUpstreamReq["max_tokens"]; hasMax {
+		t.Fatalf("embeddings request must not inject chat default max_tokens: %+v", lastUpstreamReq)
+	}
+	if len(embedResp.Embeddings) != 2 ||
+		len(embedResp.Embeddings[0]) != 2 || embedResp.Embeddings[0][0] != 0.1 || embedResp.Embeddings[0][1] != 0.2 ||
+		len(embedResp.Embeddings[1]) != 2 || embedResp.Embeddings[1][0] != 0.3 || embedResp.Embeddings[1][1] != 0.4 {
+		t.Fatalf("expected index-sorted embeddings [[0.1,0.2],[0.3,0.4]], got %+v", embedResp.Embeddings)
+	}
+	if embedResp.PromptTokens != 500000 || embedResp.TotalTokens != 500000 {
+		t.Fatalf("unexpected token counts: %+v", embedResp)
+	}
+
+	// 2. Direct POST /openai/v1/embeddings with total_tokens-only usage fallback.
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"model": "org-embed",
+		"input": []string{"third chunk"},
+	})
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/openai/v1/embeddings", bytes.NewReader(bodyBytes))
+	req2.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req2.Header, internalKey, aliceCaller)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("POST /openai/v1/embeddings: %v", err)
+	}
+	_, _ = io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /openai/v1/embeddings, got %d", resp2.StatusCode)
+	}
+
+	// Verify both calls recorded usage_events with input_tokens and cost_usd (~$0.20 total).
+	var usageCount int
+	var totalInput int64
+	var totalCost float64
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(cost_usd), 0)
+		FROM usage_events
+		WHERE org_id = $1 AND model = 'org-embed' AND source = 'gateway'
+	`, org.orgID).Scan(&usageCount, &totalInput, &totalCost); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if usageCount != 2 || totalInput != 1000000 || totalCost < 0.199 || totalCost > 0.201 {
+		t.Fatalf("expected 2 embedding usage rows with 1000000 input tokens and ~$0.20 cost, got count=%d in=%d cost=%.6f",
+			usageCount, totalInput, totalCost)
+	}
+
+	// 3. Monthly spend limit ($0.15) is now exceeded -> 429 spend_limit_exceeded.
+	req3, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/embeddings", bytes.NewReader(bodyBytes))
+	req3.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req3.Header, internalKey, aliceCaller)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("POST /v1/embeddings (spend limit): %v", err)
+	}
+	raw3, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(raw3), "spend_limit_exceeded") {
+		t.Fatalf("expected 429 spend_limit_exceeded, got status=%d body=%s", resp3.StatusCode, string(raw3))
+	}
+
+	// 4. Anthropic protocol route is rejected with 400 unsupported_protocol.
+	anthBody, _ := json.Marshal(map[string]any{
+		"model": "claude-embed",
+		"input": []string{"hello"},
+	})
+	req4, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/embeddings", bytes.NewReader(anthBody))
+	req4.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req4.Header, internalKey, aliceCaller)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("POST /v1/embeddings (anthropic): %v", err)
+	}
+	raw4, _ := io.ReadAll(resp4.Body)
+	resp4.Body.Close()
+	if resp4.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw4), "unsupported_protocol") {
+		t.Fatalf("expected 400 unsupported_protocol for anthropic provider, got status=%d body=%s", resp4.StatusCode, string(raw4))
+	}
+}
+
+func TestLLMGatewayRerankAndCompleteText(t *testing.T) {
+	pool, _ := testutil.NewTestDB(t)
+	ctx := context.Background()
+	if err := db.ApplyAllMigrations(ctx, pool, slog.Default()); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	masterKeyHex, _ := crypto.RandomToken()
+	masterKey, err := crypto.MasterKeyBytes(masterKeyHex)
+	if err != nil {
+		t.Fatalf("master key: %v", err)
+	}
+	store := gateway.NewStore(pool, masterKey)
+	org := seedGatewayTestOrg(t, store)
+
+	var rerankCallNum int
+	var lastRerankReq map[string]any
+	var lastChatReq map[string]any
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer upstream-rerank-key" {
+			http.Error(w, "bad key", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/rerank":
+			lastRerankReq = req
+			rerankCallNum++
+			if rerankCallNum == 1 {
+				// Standard relevance_score response returned out of order with usage.
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{
+						{"index": 0, "relevance_score": 0.25},
+						{"index": 2, "relevance_score": 0.92},
+						{"index": 1, "relevance_score": 0.61},
+					},
+					"usage": map[string]any{
+						"total_tokens": 500000,
+					},
+				})
+				return
+			}
+			// Alternate provider using "score" fallback field.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{"index": 1, "score": 0.88},
+					{"index": 0, "score": 0.12},
+				},
+				"usage": map[string]any{
+					"prompt_tokens": 500000,
+				},
+			})
+		case "/chat/completions":
+			lastChatReq = req
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chatcmpl-complete-text",
+				"choices": []map[string]any{
+					{
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "  Concise context prefix for this chunk.  \n",
+						},
+					},
+				},
+				"usage": map[string]any{
+					"prompt_tokens":     120,
+					"completion_tokens": 15,
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mockUpstream.Close)
+
+	if _, err := store.UpsertProvider(ctx, org.orgID, "rerank-prov", "openai", mockUpstream.URL, "upstream-rerank-key"); err != nil {
+		t.Fatalf("upsert openai provider: %v", err)
+	}
+	if _, err := store.UpsertProvider(ctx, org.orgID, "anthropic", "anthropic", "https://anthropic.example.test", "upstream-anthropic-key"); err != nil {
+		t.Fatalf("upsert anthropic provider: %v", err)
+	}
+
+	temp := 0.8
+	maxTok := 2048
+	capUSD := 0.15 // 1st rerank = $0.10, 2nd rerank = $0.20 >= $0.15 -> 3rd rerank hits 429
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:                org.orgID,
+		Model:                "org-rerank",
+		Alias:                "Org Rerank",
+		UpstreamModel:        "bge-reranker-v2-m3",
+		Provider:             "rerank-prov",
+		Enabled:              true,
+		PricePerMTokInUSD:    0.20,
+		MonthlySpendLimitUSD: &capUSD,
+		Temperature:          &temp,
+		MaxOutputTokens:      &maxTok,
+	}); err != nil {
+		t.Fatalf("upsert rerank route: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         org.orgID,
+		Model:         "org-helper",
+		Alias:         "Org Helper",
+		UpstreamModel: "helper-fast",
+		Provider:      "rerank-prov",
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("upsert helper route: %v", err)
+	}
+	if _, err := store.UpsertModelRoute(ctx, gateway.LLMModelRouteRow{
+		OrgID:         org.orgID,
+		Model:         "claude-rerank",
+		Alias:         "Claude Rerank",
+		UpstreamModel: "claude-3-5-sonnet",
+		Provider:      "anthropic",
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("upsert anthropic route: %v", err)
+	}
+
+	internalKey := "test-rerank-internal-key"
+	gw := gateway.NewServer(store, gateway.ServerConfig{
+		InternalKey:  internalKey,
+		DefaultOrgID: org.orgID,
+	})
+	gwSrv := httptest.NewServer(gw)
+	t.Cleanup(gwSrv.Close)
+
+	aliceCaller := gateway.CallerIdentity{
+		OrgID:  org.orgID,
+		UserID: org.aliceID,
+		Email:  "alice@example.com",
+		Role:   "member",
+	}
+
+	client := gateway.NewClient(gwSrv.URL, internalKey, gwSrv.URL)
+
+	// 1. Client.Rerank calls POST /v1/rerank, rewrites upstream model, omits chat defaults,
+	// and returns results sorted by relevance_score descending.
+	res1, err := client.Rerank(ctx, aliceCaller, gateway.RerankRequest{
+		Model:     "org-rerank",
+		Query:     "quarterly revenue forecast",
+		Documents: []string{"doc a", "doc b", "doc c"},
+		TopN:      3,
+	})
+	if err != nil {
+		t.Fatalf("Client.Rerank (relevance_score): %v", err)
+	}
+	if lastRerankReq["model"] != "bge-reranker-v2-m3" {
+		t.Fatalf("expected rewritten upstream model bge-reranker-v2-m3, got %v", lastRerankReq["model"])
+	}
+	if _, hasTemp := lastRerankReq["temperature"]; hasTemp {
+		t.Fatalf("rerank request must not inject chat default temperature: %+v", lastRerankReq)
+	}
+	if _, hasMax := lastRerankReq["max_tokens"]; hasMax {
+		t.Fatalf("rerank request must not inject chat default max_tokens: %+v", lastRerankReq)
+	}
+	if len(res1) != 3 ||
+		res1[0].Index != 2 || res1[0].RelevanceScore != 0.92 ||
+		res1[1].Index != 1 || res1[1].RelevanceScore != 0.61 ||
+		res1[2].Index != 0 || res1[2].RelevanceScore != 0.25 {
+		t.Fatalf("unexpected sorted rerank results: %+v", res1)
+	}
+
+	// 2. Client.Rerank accepts "score" fallback field when "relevance_score" is absent.
+	res2, err := client.Rerank(ctx, aliceCaller, gateway.RerankRequest{
+		Model:     "org-rerank",
+		Query:     "incident response policy",
+		Documents: []string{"doc x", "doc y"},
+		TopN:      2,
+	})
+	if err != nil {
+		t.Fatalf("Client.Rerank (score fallback): %v", err)
+	}
+	if len(res2) != 2 ||
+		res2[0].Index != 1 || res2[0].RelevanceScore != 0.88 ||
+		res2[1].Index != 0 || res2[1].RelevanceScore != 0.12 {
+		t.Fatalf("unexpected score-fallback rerank results: %+v", res2)
+	}
+
+	// Verify both rerank calls recorded usage_events (~$0.20 total).
+	var usageCount int
+	var totalInput int64
+	var totalCost float64
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(cost_usd), 0)
+		FROM usage_events
+		WHERE org_id = $1 AND model = 'org-rerank' AND source = 'gateway'
+	`, org.orgID).Scan(&usageCount, &totalInput, &totalCost); err != nil {
+		t.Fatalf("query usage_events: %v", err)
+	}
+	if usageCount != 2 || totalInput != 1000000 || totalCost < 0.199 || totalCost > 0.201 {
+		t.Fatalf("expected 2 rerank usage rows with 1000000 input tokens and ~$0.20 cost, got count=%d in=%d cost=%.6f",
+			usageCount, totalInput, totalCost)
+	}
+
+	// 3. Monthly spend limit ($0.15) is now exceeded -> 429 spend_limit_exceeded on /openai/v1/rerank too.
+	spendBody, _ := json.Marshal(map[string]any{
+		"model":     "org-rerank",
+		"query":     "budget check",
+		"documents": []string{"doc"},
+	})
+	req3, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/openai/v1/rerank", bytes.NewReader(spendBody))
+	req3.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req3.Header, internalKey, aliceCaller)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("POST /openai/v1/rerank (spend limit): %v", err)
+	}
+	raw3, _ := io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(raw3), "spend_limit_exceeded") {
+		t.Fatalf("expected 429 spend_limit_exceeded, got status=%d body=%s", resp3.StatusCode, string(raw3))
+	}
+
+	// 4. Anthropic protocol route is rejected with 400 unsupported_protocol.
+	anthBody, _ := json.Marshal(map[string]any{
+		"model":     "claude-rerank",
+		"query":     "hello",
+		"documents": []string{"world"},
+	})
+	req4, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwSrv.URL+"/v1/rerank", bytes.NewReader(anthBody))
+	req4.Header.Set("Content-Type", "application/json")
+	gateway.StampCallerHeaders(req4.Header, internalKey, aliceCaller)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("POST /v1/rerank (anthropic): %v", err)
+	}
+	raw4, _ := io.ReadAll(resp4.Body)
+	resp4.Body.Close()
+	if resp4.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw4), "unsupported_protocol") {
+		t.Fatalf("expected 400 unsupported_protocol for anthropic provider, got status=%d body=%s", resp4.StatusCode, string(raw4))
+	}
+
+	// 5. Client.CompleteText calls POST /v1/chat/completions with temperature=0, stream=false,
+	// max_tokens, system+user messages, and returns trimmed assistant text.
+	text, err := client.CompleteText(ctx, aliceCaller, "org-helper", "Summarize context.", "Chunk body.", 128)
+	if err != nil {
+		t.Fatalf("Client.CompleteText: %v", err)
+	}
+	if text != "Concise context prefix for this chunk." {
+		t.Fatalf("expected trimmed text, got %q", text)
+	}
+	if lastChatReq["model"] != "helper-fast" {
+		t.Fatalf("expected upstream model helper-fast, got %v", lastChatReq["model"])
+	}
+	if tempVal, ok := lastChatReq["temperature"].(float64); !ok || tempVal != 0 {
+		t.Fatalf("expected temperature=0, got %+v", lastChatReq["temperature"])
+	}
+	if streamVal, ok := lastChatReq["stream"].(bool); !ok || streamVal {
+		t.Fatalf("expected stream=false, got %+v", lastChatReq["stream"])
+	}
+	if maxVal, ok := lastChatReq["max_tokens"].(float64); !ok || maxVal != 128 {
+		t.Fatalf("expected max_tokens=128, got %+v", lastChatReq["max_tokens"])
+	}
+	msgs, ok := lastChatReq["messages"].([]any)
+	if !ok || len(msgs) != 2 {
+		t.Fatalf("expected 2 messages (system + user), got %+v", lastChatReq["messages"])
 	}
 }

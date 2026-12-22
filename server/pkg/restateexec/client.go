@@ -12,6 +12,7 @@ import (
 	"guild.dev/server/pkg/crypto"
 	"guild.dev/server/pkg/routines"
 	"guild.dev/server/pkg/runtime"
+	"guild.dev/server/pkg/spaces"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -60,6 +61,21 @@ func (c *IngressClient) TurnResult(ctx context.Context, turn string) (TurnResult
 	return ingress.WorkflowHandle[TurnResult](c.client, turnService, turn).Attach(ctx)
 }
 
+func (c *IngressClient) DispatchIngest(ctx context.Context, job spaces.IngestJob) error {
+	// Always use a fresh workflow key per dispatch so manual re-indexes and
+	// retries of the same document version never collide with Restate's
+	// workflow completion retention window.
+	key := crypto.UUIDv7()
+	_, err := ingress.WorkflowSend[spaces.IngestJob](c.client, ServiceSpaceIngest, key, "Run").Send(ctx, job)
+	return err
+}
+
+func (c *IngressClient) DispatchReindex(ctx context.Context, job spaces.ReindexJob) error {
+	key := crypto.UUIDv7()
+	_, err := ingress.WorkflowSend[spaces.ReindexJob](c.client, ServiceSpaceReindex, key, "Run").Send(ctx, job)
+	return err
+}
+
 func (a *TurnRuntimeAdapter) Submit(ctx context.Context, org, user, chat string, req threads.SubmitTurnRequest) (*threads.TurnCommand, error) {
 	id := req.MessageID
 	if id == "" {
@@ -93,7 +109,7 @@ func (a *TurnRuntimeAdapter) Submit(ctx context.Context, org, user, chat string,
 		}
 	}
 	in := SubmitRequest{ProfileID: profileID, MessageID: id, OrgID: org, UserID: user, ChatID: chat, Text: text, AttachmentIDs: req.AttachmentIDs,
-		Mode: req.SendMode, ProjectID: req.ProjectID, Unattended: req.Unattended}
+		SpaceRefs: req.SpaceRefs, Mode: req.SendMode, ProjectID: req.ProjectID, Unattended: req.Unattended}
 	result, err := a.Ingress.Submit(ctx, chat, in)
 	return &result, apiError(err)
 }
@@ -407,4 +423,7 @@ func (a *TurnRuntimeAdapter) ReconcileLegacyTurns(ctx context.Context) error {
 	return transferErr
 }
 
-var _ threads.TurnRuntime = (*TurnRuntimeAdapter)(nil)
+var (
+	_ threads.TurnRuntime        = (*TurnRuntimeAdapter)(nil)
+	_ spaces.IngestDispatcher = (*IngressClient)(nil)
+)

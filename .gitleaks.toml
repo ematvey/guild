@@ -1,0 +1,14 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures and public identifiers that are not credentials"
+paths = [
+  '''(^|/)tests?/''',
+  '''_test\.go$''',
+  '''\.test\.ts$''',
+]
+regexes = [
+  '''43CAE6759A0E1B4D''',
+  '''bf14cf48-bd7d-5fb6-6c0f-9047919fb0d8''',
+]

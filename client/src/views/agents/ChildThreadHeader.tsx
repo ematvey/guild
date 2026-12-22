@@ -4,6 +4,7 @@
 import { ArrowLeft } from "lucide-react";
 import { stripMarkdown } from "@guild/ui/lib/strip-markdown";
 import type { ChatTree } from "../../lib/api/chats";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 export function ChildThreadHeader({ tree, onBack }: { tree: ChatTree | null; onBack: (chatId: string) => void }) {
   const parent = tree?.parent ?? null;
@@ -17,14 +18,14 @@ export function ChildThreadHeader({ tree, onBack }: { tree: ChatTree | null; onB
         onClick={() => onBack(parent.chat_id)}
         aria-label={`Back to ${parentTitle}`}
         title={`Back to ${parentTitle}`}
-        className="flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        className="flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
       >
         <ArrowLeft className="size-3.5 shrink-0" />
-        <span className="max-w-40 truncate">{parentTitle}</span>
+        <FadeText className="max-w-40 ">{parentTitle}</FadeText>
       </button>
-      <span className="min-w-0 truncate font-medium">{title}</span>
+      <FadeText className="min-w-0 font-medium">{title}</FadeText>
       {tree.agent_name && (
-        <span className="max-w-40 shrink-0 truncate text-2xs text-muted-foreground">{tree.agent_name}</span>
+        <FadeText className="max-w-40 shrink-0 text-sm text-muted-foreground">{tree.agent_name}</FadeText>
       )}
     </div>
   );

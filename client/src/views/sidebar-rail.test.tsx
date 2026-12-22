@@ -7,7 +7,7 @@ function menu(extra: Partial<Parameters<typeof SidebarMenu>[0]> = {}) {
     <SidebarMenu
       onOpenSettings={() => {}}
       onSetupDevice={() => {}}
-      onOpenControl={() => {}}
+      onOpenOrgSettings={() => {}}
       onOpenHelp={() => {}}
       email="member@example.com"
       onSignOut={() => {}}
@@ -21,6 +21,12 @@ describe("SidebarMenu", () => {
     const html = menu();
     expect(html).toContain('title="Account"');
     expect(html).not.toContain('aria-label="Expand sidebar"');
+  });
+
+  it("scales the top row with the rest of the interface", () => {
+    const html = renderToStaticMarkup(<WorkSidebarHeader onToggle={() => {}} />);
+    expect(html).toContain("h-11");
+    expect(html).not.toContain("[--spacing:0.25rem]");
   });
 
   it("keeps the same desktop header controls in both sidebar states", () => {

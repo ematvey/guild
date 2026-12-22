@@ -27,6 +27,7 @@ import { skillsPageState, withCatalogQuery, withSkillFile, type SkillsRoute } fr
 import type { SkillInstall, SkillItem, SkillMe } from "./skills-api";
 import { useSkillCatalog } from "./skills-store";
 import { PageHeader } from "../../components/page-header";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** One catalog row's view model. */
 export interface SkillRow {
@@ -239,7 +240,7 @@ export function SkillsPanel({
   const empty =
     skills === null ? null : skillsEmptyState(query, filtered.length, filterKind !== "all" || query.trim() !== "");
 
-  if (import.meta.env.MODE === "control" && editor !== null) {
+  if (route.management && editor !== null) {
     return (
       <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col">
         <SkillEditor
@@ -311,7 +312,7 @@ export function SkillsPanel({
   const catalogFilters = (
     <>
       <Select value={filterKind} onValueChange={(v) => setFilterKind(v as SkillFilterKind)}>
-        <SelectTrigger aria-label="Filter skills" className="h-8 w-40 text-xs">
+        <SelectTrigger aria-label="Filter skills" className="h-8 w-40 text-sm">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -323,7 +324,7 @@ export function SkillsPanel({
         </SelectContent>
       </Select>
       <Select value={sortKey} onValueChange={(v) => setSortKey(v as SkillSortKey)}>
-        <SelectTrigger aria-label="Sort skills" className="h-8 w-40 text-xs">
+        <SelectTrigger aria-label="Sort skills" className="h-8 w-40 text-sm">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -339,7 +340,7 @@ export function SkillsPanel({
 
   const header = (
     <PageHeader
-      variant={route.management ? "bar" : "work"}
+      variant="work"
       title={route.management ? "Skills" : "Customize"}
       actions={publishAction}
       tabs={
@@ -379,17 +380,22 @@ export function SkillsPanel({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {route.management && header}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-scrollable>
-        {!route.management && header}
+        {header}
         {workToolbar}
-        <div className={route.management ? "console-content" : "work-page-content pb-8 pt-3"}>
-          {import.meta.env.MODE === "control" && tab === "activity" && <ActivityFeed />}
+        <div className="work-page-content pb-8 pt-3">
+          {route.management && tab === "activity" && <ActivityFeed />}
           {tab === "machine" && HAS_ENGINE && <LocalSkills />}
           {tab === "catalog" && (
-            <div className={route.management ? "console-panel divide-y divide-border" : "grid gap-3 lg:grid-cols-2"}>
+            <div
+              className={
+                route.management
+                  ? "min-w-0 divide-y divide-border rounded-xl border border-border bg-card"
+                  : "grid gap-3 lg:grid-cols-2"
+              }
+            >
               {route.management && (
-                <div className="console-toolbar border-b-0">
+                <div className="flex flex-wrap items-center gap-2 px-4 py-3 sm:px-5">
                   {searchField}
                   {catalogFilters}
                 </div>
@@ -463,7 +469,7 @@ export function SkillsPanel({
                                 name={row.ownerKind === "user" ? row.ownerLabel : undefined}
                                 className="size-5 text-[9px]"
                               />
-                              <span className="hidden max-w-32 truncate md:inline">{row.ownerLabel}</span>
+                              <FadeText className="hidden max-w-32 md:inline">{row.ownerLabel}</FadeText>
                             </span>
                           )}
                           <span className="min-w-[90px] whitespace-nowrap text-right">

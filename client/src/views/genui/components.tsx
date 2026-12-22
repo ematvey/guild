@@ -45,9 +45,10 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@guild/ui/components/chart";
-import { MD_CLASS, mdComponents } from "../markdown";
+import { MD_CLASS, chatUrlTransform, mdComponents } from "../markdown";
 import { GenuiAnswerContext, GenuiInertContext, answeredBy } from "./actions";
 import * as More from "./components-more";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 type R<N extends GenuiComponentName> = ComponentRenderer<GenuiProps<N>>;
 type Tone = "neutral" | "info" | "success" | "warning" | "danger";
@@ -73,7 +74,7 @@ const Card: R<"Card"> = ({ props, renderNode }) => (
   <section className="flex min-w-0 flex-1 flex-col gap-3 rounded-xl border border-border bg-card p-4 text-card-foreground">
     {(props.title || props.description) && (
       <header className="space-y-0.5">
-        {props.title && <h3 className="text-lg font-semibold text-foreground">{props.title}</h3>}
+        {props.title && <h3 className="text-base font-semibold text-foreground">{props.title}</h3>}
         {props.description && <p className="text-base text-muted-foreground">{props.description}</p>}
       </header>
     )}
@@ -138,7 +139,7 @@ const TEXT_CLASS = {
 
 const Text: R<"Text"> = ({ props }) => (
   <div className={`${MD_CLASS} ${TEXT_CLASS[props.variant ?? "body"]} [&_p]:m-0`}>
-    <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+    <Markdown remarkPlugins={[remarkGfm]} components={mdComponents} urlTransform={chatUrlTransform}>
       {props.text}
     </Markdown>
   </div>
@@ -150,8 +151,8 @@ const Metric: R<"Metric"> = ({ props }) => {
   const Icon = props.trend ? TREND_ICON[props.trend] : null;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1 rounded-xl border border-border bg-card px-4 py-3">
-      <span className="truncate text-base text-muted-foreground">{props.label}</span>
-      <span className="truncate text-base font-semibold tabular-nums text-foreground">{String(props.value)}</span>
+      <FadeText className="text-base text-muted-foreground">{props.label}</FadeText>
+      <FadeText className="text-base font-semibold tabular-nums text-foreground">{String(props.value)}</FadeText>
       {(props.delta || Icon) && (
         <span className="flex items-center gap-1 text-base text-muted-foreground">
           {Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}
@@ -188,7 +189,7 @@ const Progress: R<"Progress"> = ({ props }) => {
   return (
     <div className="flex flex-col gap-1">
       <div className="flex justify-between gap-2 text-base text-muted-foreground">
-        <span className="truncate">{props.label}</span>
+        <FadeText>{props.label}</FadeText>
         <span className="tabular-nums">{max === 100 ? `${Math.round(pct)}%` : `${props.value} / ${max}`}</span>
       </div>
       <div

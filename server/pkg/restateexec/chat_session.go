@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/restatedev/sdk-go"
-	"guild.dev/server/pkg/agentloop"
 	"guild.dev/server/pkg/threads"
 )
 
@@ -105,7 +104,6 @@ func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (th
 			if !res.Started {
 				return res.Command, nil
 			}
-			state.SessionEnded = false
 			remember(&state, input.MessageID)
 			s.launchWorkflow(ctx, &state, input, false)
 			res.Command.Status, res.Command.InvocationID = "running", &state.ActiveInvocationID
@@ -127,7 +125,6 @@ func (s *ChatSession) Submit(ctx restate.ObjectContext, input SubmitRequest) (th
 	if err := s.hydrate(ctx, &state); err != nil {
 		return empty, err
 	}
-	state.SessionEnded = false
 	remember(&state, input.MessageID)
 	if state.ActiveTurnID == "" {
 		if err := s.dispatch(ctx, &state, input, false); err != nil {
@@ -164,7 +161,7 @@ func (s *ChatSession) launchWorkflow(ctx restate.ObjectContext, state *ChatState
 	state.ActivitySeq = restate.UUID(ctx).String()
 	state.ActiveTurnID, state.Active, state.Compacting = input.MessageID, input, compact
 	state.TurnNumber++
-	req := TurnInput{Number: state.TurnNumber, SubmitRequest: input, Messages: state.Messages, Occupancy: state.Occupancy, Sandbox: state.Sandbox, StartSession: len(state.Messages) == 0}
+	req := TurnInput{Number: state.TurnNumber, SubmitRequest: input, Messages: state.Messages, Occupancy: state.Occupancy, Sandbox: state.Sandbox}
 	restate.Set(ctx, chatStateKey, *state)
 	invocation := restate.WorkflowSend(ctx, workflow, input.MessageID, "Run").Send(req)
 	state.ActiveInvocationID = invocation.GetInvocationId()
@@ -461,13 +458,6 @@ func (s *ChatSession) settle(ctx restate.ObjectContext, state *ChatState, result
 		}
 		restate.ObjectSend(ctx, chatService, in.ParentChatID, "DeliverSubagentResult").Send(SubagentDelivery{ID: in.SubagentID, Result: delivery, Parent: parent})
 	}
-	if s.deps.Hooks != nil && !state.Compacting {
-		post := PostTurnInput{Turn: in, Result: delivery}
-		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "after_turn"})
-		if in.SubagentID != "" && in.Kind != "subagent_result" {
-			restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{PostTurnInput: post, Event: "on_subagent_complete"})
-		}
-	}
 	ephemeral := in.Ephemeral
 	if state.HistoryStale {
 		state.Hydrated = false
@@ -691,20 +681,6 @@ func (s *ChatSession) EndSession(ctx restate.ObjectContext, req SessionEndReques
 		sandbox = SandboxRef{ActorName: req.ActorName, ActorUID: req.ActorUID}
 	}
 	changed := false
-	if s.deps.Hooks != nil && !state.SessionEnded {
-		turn := SubmitRequest{OrgID: req.OrgID, UserID: req.UserID, ChatID: chat}
-		if state.Active.OrgID != "" {
-			turn.ProfileID = state.Active.ProfileID
-			turn.Principal = state.Active.Principal
-		}
-		restate.ServiceSend(ctx, retentionService, "Deliver").Send(RetentionRequest{
-			PostTurnInput: PostTurnInput{Turn: turn, Result: TurnResult{Status: req.Reason}},
-			Event:         agentloop.HookEventSessionEnd,
-			Metadata:      map[string]string{"reason": req.Reason, "actor_uid": sandbox.ActorUID},
-		})
-		state.SessionEnded = true
-		changed = true
-	}
 	if req.Reason == "thread_archived" || req.Reason == "thread_deleted" {
 		if len(state.Queue) > 0 {
 			state.Queue = nil

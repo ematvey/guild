@@ -3,12 +3,17 @@
 import type { ReactNode } from "react";
 import { Menu } from "lucide-react";
 import { Button } from "@guild/ui/components/button";
+import { TRAFFIC_LIGHTS_INSET, titleBarDragDeep } from "../../../lib/titlebar";
+import { FadeText } from "@guild/ui/components/fade-text";
 
 /** Mobile: a route page has no drawer control of its own, so it gets this
  *  bar. The chat view carries the drawer button in its own header. */
 export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void; title?: string }) {
   return (
-    <header className="flex items-center gap-2 border-b border-border px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-base">
+    <header
+      {...titleBarDragDeep}
+      className={`flex items-center gap-2 border-b border-border px-3 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-sm ${TRAFFIC_LIGHTS_INSET}`}
+    >
       <Button
         variant="ghost"
         size="icon"
@@ -18,7 +23,7 @@ export function MobileNavBar({ onOpenDrawer, title }: { onOpenDrawer: () => void
       >
         <Menu />
       </Button>
-      {title !== undefined && <span className="min-w-0 flex-1 truncate font-medium">{title}</span>}
+      {title !== undefined && <FadeText className="min-w-0 flex-1 font-medium">{title}</FadeText>}
     </header>
   );
 }
@@ -34,10 +39,7 @@ export function RoutePage({
   children: ReactNode;
 }) {
   return (
-    <section
-      aria-label={title}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-base"
-    >
+    <section aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background text-sm">
       {onOpenDrawer && <MobileNavBar onOpenDrawer={onOpenDrawer} />}
       {children}
     </section>

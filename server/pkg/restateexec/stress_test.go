@@ -602,14 +602,14 @@ func TestStressEngineConcurrencyAndChaos(t *testing.T) {
 		chatIDs := make([]string, numChats)
 		for i := range numChats {
 			f := &stopFixture{
-				idx:         i,
-				chatID:      createChat(t, defaultProfile.ID),
-				turnID:      crypto.UUIDv7(),
-				partialText: fmt.Sprintf("partial-stream-chat-%d", i),
-				stopAndSend: i >= 3,
+				idx:          i,
+				chatID:       createChat(t, defaultProfile.ID),
+				turnID:       crypto.UUIDv7(),
+				partialText:  fmt.Sprintf("partial-stream-chat-%d", i),
+				stopAndSend:  i >= 3,
 				useQueueThen: i == 5,
-				entered:     make(chan struct{}, 1),
-				aborted:     make(chan time.Time, 1),
+				entered:      make(chan struct{}, 1),
+				aborted:      make(chan time.Time, 1),
 			}
 			if f.stopAndSend {
 				f.replacementID = crypto.UUIDv7()

@@ -51,7 +51,7 @@
     {
       "id": "team",
       "definition": "A group of org members used for grants and usage attribution.",
-      "canonical": "controlcenter/src/settings/TeamsSection.tsx",
+      "canonical": "client/src/views/org/settings/TeamsSection.tsx",
       "types": [
         "TeamRow"
       ],
@@ -215,7 +215,7 @@
     {
       "id": "usage-event",
       "definition": "One row in PostgreSQL recording a model request's tokens and cost.",
-      "canonical": "controlcenter/src/settings/UsageSection.tsx",
+      "canonical": "client/src/views/org/settings/UsageSection.tsx",
       "types": [],
       "aliases": [
         "spend"
