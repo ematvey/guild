@@ -75,7 +75,7 @@ export function PageHeader({
                 workPage
                   ? "text-lg font-bold tracking-tight"
                   : work
-                    ? "text-lg font-bold tracking-tight"
+                    ? "text-sm font-bold"
                     : "text-lg font-semibold tracking-tight"
               }
             >

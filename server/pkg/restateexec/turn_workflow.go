@@ -537,14 +537,14 @@ func applyHistoryGuidance(sections *agentloop.PromptSections, policy agentloop.T
 	}
 }
 
-func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
+func buildTurnSystemPrompt(in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, hasSandbox bool, startedAt time.Time) string {
 	sections := settings.Sections
 	if sections.CommunicationGuidance == "" {
 		sections.CommunicationGuidance = agentloop.DefaultCommunicationGuidance
 	}
 	sections.DeferredTools = catalog.DeferredCatalogPrompt()
-	if w.deps.Sandbox != nil {
-		sections.SandboxGuidance = "You have an isolated sandbox workspace at `/data/workspace`. Use the sandbox tools (`exec`, `read`, `write`, `edit`, `stage_attachment`, `upload_file`) to work with files there. Call `upload_file` with a workspace-relative path to attach a generated file to your reply. Do not mention `/data/workspace` or tool names in your reply unless the user asks."
+	if hasSandbox {
+		sections.SandboxGuidance = "A private workspace at `/data/workspace` is available when a task requires running commands or creating/editing files (via `exec`, `read`, `write`, `edit`, `stage_attachment`, `upload_file`); attach generated files with `upload_file`. Only use it when needed, and keep workspace paths and tool names out of user-facing replies unless asked."
 	}
 	if in.Kind == "routine" {
 		sections.RoutineGuidance = buildRoutineGuidance(in.SubmitRequest, startedAt)
@@ -553,7 +553,15 @@ func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, sett
 	if settings.Policy.SpaceToolsDisabled() {
 		sections.SpacesCatalog = ""
 	}
-	prompt := agentloop.AssembleSystemPrompt(settings.SystemPrompt, sections)
+	basePrompt := settings.SystemPrompt
+	if strings.TrimSpace(basePrompt) == "" {
+		basePrompt = agentloop.DefaultSystemPrompt
+	}
+	return agentloop.AssembleSystemPrompt(basePrompt, sections)
+}
+
+func (w *TurnWorkflow) modelStep(ctx restate.WorkflowContext, in TurnInput, settings TurnSettings, catalog agentloop.ToolCatalog, messages []agentloop.ModelMessage, startedAt time.Time, step int, suffix string) (modelStep, error) {
+	prompt := buildTurnSystemPrompt(in, settings, catalog, w.deps.Sandbox != nil, startedAt)
 	if prompt != "" {
 		messages = append([]agentloop.ModelMessage{{Role: "system", Text: prompt}}, messages...)
 	}

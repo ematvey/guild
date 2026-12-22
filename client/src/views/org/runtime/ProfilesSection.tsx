@@ -593,7 +593,7 @@ function ProfileEditor({
               <textarea
                 className="min-h-60 w-full resize-y rounded-md border border-input bg-background px-3.5 py-2.5 font-mono text-sm leading-relaxed outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring/50 disabled:opacity-50"
                 maxLength={MAX_SYSTEM_PROMPT_CHARS}
-                placeholder="Instructions applied to every session using this profile…"
+                placeholder="Leave blank to use Guild's default assistant prompt, or enter custom instructions for this profile…"
                 value={draft.system_prompt}
                 onChange={(e) => update("system_prompt", e.currentTarget.value)}
               />

@@ -624,7 +624,7 @@ func TestWorkerCallbacks_CloudProjectSpaceResolutionAndNoMachineBinding(t *testi
 	if machineReader.calls.Load() != 0 {
 		t.Fatalf("expected 0 machineReader calls for cloud project, got %d", machineReader.calls.Load())
 	}
-	for _, want := range []string{projSpaceID, "Cloud Launch", "[project workspace]", "(agent-writable)", onDemandSpace.ID, "Archive Notes"} {
+	for _, want := range []string{projSpaceID, "Cloud Launch", "[project workspace]", "(editable)", onDemandSpace.ID, "Archive Notes"} {
 		if !strings.Contains(sections.SpacesCatalog, want) {
 			t.Fatalf("SpacesCatalog missing %q:\n%s", want, sections.SpacesCatalog)
 		}

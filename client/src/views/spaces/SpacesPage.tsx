@@ -2192,6 +2192,10 @@ export function SpaceWorkspace({
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
+      onDropCapture={() => {
+        dragDepthRef.current = 0;
+        setIsDraggingFiles(false);
+      }}
       onDrop={(e) => void handleDrop(e)}
     >
       {/* Trashed Space Banner */}

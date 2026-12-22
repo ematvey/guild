@@ -126,10 +126,13 @@ survive process restarts.
 
 ## Memory and files
 
-The agent loop adds the Member’s installed Skill catalog and matching Skill
-instructions, OpenUI guidance when App tools are enabled, static pull-only
-conversation history guidance when history tools are enabled, and the bound
-Project’s `AGENTS.md` (when attached to a paired Machine) to the system prompt.
+The agent loop starts from the Profile’s `system_prompt` (default Profiles seed
+a concise, user-facing assistant prompt editable in Control Center, and empty
+`system_prompt` values fall back to it) and adds the Member’s installed Skill
+catalog and matching Skill instructions, OpenUI guidance when App tools are
+enabled, static pull-only conversation history guidance when history tools are
+enabled, the bound Project’s `AGENTS.md` (when attached to a paired Machine),
+and trailing platform-hygiene guidance to the system prompt.
 When a Thread is bound to a Project, its Turns automatically include the
 Project's owned Space (`projects.space_id`, `kind = 'project'`) in Space
 search and tools (`spaces_list`, `spaces_search`, `space_list_documents`,

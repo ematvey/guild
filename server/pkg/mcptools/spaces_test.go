@@ -366,7 +366,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		{Kind: "document", ID: handbookDoc.ID, Label: "Deployment Runbook"},
 	})
 	for _, want := range []string{
-		"## Spaces & Project Workspace (RAG)",
+		"## Spaces & Project Workspace",
 		"`spaces_list`",
 		"`spaces_search`",
 		"`space_list_documents`",
@@ -875,14 +875,14 @@ func TestSpaceMCPTools_AgentWritableDoubleGateAndVersioning(t *testing.T) {
 		t.Fatalf("expected permission error for read-only member update, got %+v", res)
 	}
 
-	// Prompt annotates (agent-writable) for editor but NOT for reader.
+	// Prompt annotates (editable) for editor but NOT for reader.
 	editorPrompt := h.BuildSpacesPromptSection(ctx, editorActor, nil, nil)
-	if !strings.Contains(editorPrompt, "(agent-writable)") {
-		t.Fatalf("expected (agent-writable) in editor prompt:\n%s", editorPrompt)
+	if !strings.Contains(editorPrompt, "(editable)") {
+		t.Fatalf("expected (editable) in editor prompt:\n%s", editorPrompt)
 	}
 	readerPrompt := h.BuildSpacesPromptSection(ctx, readerActor, nil, nil)
-	if strings.Contains(readerPrompt, "(agent-writable)") {
-		t.Fatalf("did not expect (agent-writable) in read-only member prompt:\n%s", readerPrompt)
+	if strings.Contains(readerPrompt, "(editable)") {
+		t.Fatalf("did not expect (editable) in read-only member prompt:\n%s", readerPrompt)
 	}
 
 	// spaces_list exposes agent_writable=true.
@@ -1095,7 +1095,7 @@ func TestSpaceMCPTools_ProjectWorkspaceSpaceIntegration(t *testing.T) {
 		"Q3 Cloud Launch",
 		projSpaceID,
 		"[project workspace]",
-		"(agent-writable)",
+		"(editable)",
 		"space_list_documents",
 		"/data/workspace",
 		"space_create_document",
