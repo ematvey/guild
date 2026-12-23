@@ -1908,6 +1908,18 @@
         }
       }
     },
+    "MachineRoot": {
+      "description": "One approved local root folder exposed by a Member-owned paired Machine.",
+      "type": "object",
+      "required": ["id", "label", "folder", "created_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "folder": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/DateTime" }
+      }
+    },
     "MachineInfo": {
       "description": "One machine-registry row joined with the hub's live socket state.",
       "type": "object",
@@ -1939,6 +1951,11 @@
         "connected": {
           "type": "boolean",
           "description": "The machine's singleton socket is live now."
+        },
+        "roots": {
+          "type": "array",
+          "description": "Member-approved local folders accessible on this Machine. Omitted when empty.",
+          "items": { "$ref": "#/$defs/MachineRoot" }
         }
       }
     },

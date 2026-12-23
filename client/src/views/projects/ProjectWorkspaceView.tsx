@@ -9,6 +9,7 @@ import {
   ArrowCounterClockwise,
   ArrowUp,
   CalendarDot,
+  CaretDown,
   CaretLeft,
   CaretRight,
   Chat,
@@ -16,7 +17,9 @@ import {
   DotsThree,
   FileText,
   Folder,
+  HardDrive,
   MagnifyingGlass,
+  Monitor,
   Paperclip,
   PencilSimple,
   Plus,
@@ -1027,7 +1030,9 @@ export function ProjectWorkspaceView({
                               i === Math.min(mentionIndex, spaceMentionMatches.length - 1) ? "bg-accent" : ""
                             }`}
                           >
-                            {item.kind === "project" ? (
+                            {item.kind === "folder" ? (
+                              <HardDrive className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            ) : item.kind === "project" ? (
                               <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                             ) : (
                               <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1040,6 +1045,12 @@ export function ProjectWorkspaceView({
                             </FadeText>
                             {item.kind === "project" && (
                               <span className="shrink-0 text-xs text-muted-foreground/80">Project</span>
+                            )}
+                            {item.kind === "folder" && (
+                              <span
+                                aria-hidden="true"
+                                className={`size-1.5 shrink-0 rounded-full ${item.machineOnline ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                              />
                             )}
                             {subtitle && (
                               <FadeText className="flex-1 text-sm text-muted-foreground" fadeWidth={16}>
@@ -1236,7 +1247,12 @@ export function ProjectWorkspaceView({
                                         onClick={() => toggleHomeSpaceRef(item)}
                                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-accent"
                                       >
-                                        {item.kind === "project" ? (
+                                        {item.kind === "folder" ? (
+                                          <HardDrive
+                                            className="size-3.5 shrink-0 text-muted-foreground"
+                                            aria-hidden="true"
+                                          />
+                                        ) : item.kind === "project" ? (
                                           <Folder
                                             className="size-3.5 shrink-0 text-muted-foreground"
                                             aria-hidden="true"
@@ -1307,6 +1323,94 @@ export function ProjectWorkspaceView({
                           })}
                         </DropdownMenuContent>
                       </DropdownMenu>
+
+                      {machines && machines.length > 0 && (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 shrink-0 gap-1.5 rounded-full px-2.5 text-sm font-normal text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                              title={
+                                onlineMachines.length > 0
+                                  ? `Auto — ${onlineMachines.length} ${onlineMachines.length === 1 ? "device" : "devices"} online`
+                                  : "Auto — cloud sandbox (paired devices offline)"
+                              }
+                            >
+                              <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <span>Auto</span>
+                              <CaretDown className="size-3 shrink-0 text-muted-foreground/80" aria-hidden="true" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="start" className="w-72">
+                            <DropdownMenuLabel>Execution target</DropdownMenuLabel>
+                            <div className="px-2 py-1.5 text-xs leading-snug text-muted-foreground">
+                              Agent automatically uses cloud sandbox or any online device’s approved folders. Pick a
+                              folder to focus this turn.
+                            </div>
+                            <DropdownMenuSeparator />
+                            <div data-scrollable className="max-h-64 overflow-y-auto">
+                              {machines.map((m) => {
+                                const roots = m.roots ?? [];
+                                return (
+                                  <div key={m.machine_id} className="py-1">
+                                    <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
+                                      <span
+                                        aria-hidden="true"
+                                        className={`size-1.5 shrink-0 rounded-full ${m.connected ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+                                      />
+                                      <FadeText className="min-w-0 flex-1 text-foreground/90" fadeWidth={12}>
+                                        {m.name}
+                                      </FadeText>
+                                      <span className="shrink-0 text-xs text-muted-foreground/75">
+                                        {m.connected ? "online" : "offline"}
+                                      </span>
+                                    </div>
+                                    {roots.length > 0 ? (
+                                      roots.map((r) => (
+                                        <DropdownMenuItem
+                                          key={r.id}
+                                          onSelect={() =>
+                                            toggleHomeSpaceRef({
+                                              id: `root:${r.id}`,
+                                              name: `${m.name}/${r.label}`,
+                                              description: r.folder,
+                                              kind: "folder",
+                                              machineName: m.name,
+                                              machineOnline: m.connected,
+                                            })
+                                          }
+                                        >
+                                          <HardDrive
+                                            className="size-3.5 shrink-0 text-muted-foreground"
+                                            aria-hidden="true"
+                                          />
+                                          <div className="min-w-0 flex-1">
+                                            <FadeText className="text-sm text-foreground" fadeWidth={12}>
+                                              {r.label}
+                                            </FadeText>
+                                            <FadeText
+                                              className="font-mono text-xs text-muted-foreground"
+                                              fadeWidth={12}
+                                            >
+                                              {r.folder}
+                                            </FadeText>
+                                          </div>
+                                        </DropdownMenuItem>
+                                      ))
+                                    ) : (
+                                      <div className="px-2 py-1 text-xs text-muted-foreground/70">
+                                        No allowed folders yet (add in Settings → Devices)
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
                     </div>
                     <Button
                       type="button"

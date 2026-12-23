@@ -2,6 +2,8 @@ package machines_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -142,5 +144,88 @@ func TestExecuteRestateToolReadDoesNotRequireReceipt(t *testing.T) {
 		if !isErr || out != "Missing tool approval receipt." {
 			t.Fatalf("expected %s without receipt to fail with missing receipt, got isErr=%v out=%q", writeTool, isErr, out)
 		}
+	}
+
+	// 6. Dynamic paired-Machine approved roots: AddRoot, prompt discovery, machine_list, machine_read,
+	//    single-use approval receipt on machine_write, cross-member isolation, and RemoveRoot.
+	store := machines.NewStore(pool)
+	root, err := store.AddRoot(ctx, orgID, userID, machineID, "/home/user/notes", "Notes")
+	if err != nil {
+		t.Fatalf("AddRoot: %v", err)
+	}
+	listedMachines, err := store.ListForUser(ctx, orgID, userID)
+	if err != nil || len(listedMachines) != 1 || len(listedMachines[0].Roots) != 1 || listedMachines[0].Roots[0].ID != root.ID {
+		t.Fatalf("expected ListForUser to hydrate added root, got %+v (err=%v)", listedMachines, err)
+	}
+	if !mcpHandler.HasDynamicRoots(ctx, orgID, userID) {
+		t.Fatalf("expected HasDynamicRoots=true for alice")
+	}
+	promptSec := mcpHandler.BuildMachinesPromptSection(ctx, orgID, userID)
+	for _, want := range []string{"## Paired Machines & Approved Folders", "Workstation", "(online)", "Notes", root.ID, "/home/user/notes"} {
+		if !strings.Contains(promptSec, want) {
+			t.Fatalf("BuildMachinesPromptSection missing %q:\n%s", want, promptSec)
+		}
+	}
+	if got := mcpHandler.BuildMachinesPromptSection(ctx, orgID, crypto.UUIDv7()); got != "" {
+		t.Fatalf("expected empty machines prompt for unrelated member, got %q", got)
+	}
+
+	// 6a. machine_list without root_id returns alice's machines + roots.
+	listOut, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_list", `{}`, "", nil, nil)
+	if isErr || !strings.Contains(listOut, root.ID) || !strings.Contains(listOut, "Workstation") {
+		t.Fatalf("machine_list failed: isErr=%v out=%s", isErr, listOut)
+	}
+
+	// 6b. machine_read reads a file inside the approved root without a Project binding.
+	dynReadArgs := fmt.Sprintf(`{"root_id":%q,"path":"README.md"}`, root.ID)
+	dynReadOut, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_read", dynReadArgs, "", nil, nil)
+	if isErr || !strings.Contains(dynReadOut, "hello restate") {
+		t.Fatalf("machine_read failed: isErr=%v out=%s", isErr, dynReadOut)
+	}
+
+	// 6c. Cross-member isolation: another Member cannot resolve alice's root_id.
+	otherUser := crypto.UUIDv7()
+	deniedOut, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, otherUser, chatID, turnID, "machine_read", dynReadArgs, "", nil, nil)
+	if !isErr || !strings.Contains(deniedOut, "approved folder not found") {
+		t.Fatalf("expected cross-member machine_read denial, got isErr=%v out=%q", isErr, deniedOut)
+	}
+
+	// 6d. machine_write requires an exact single-use approval receipt and rejects reuse.
+	dynWriteMap := map[string]any{"root_id": root.ID, "path": "note.txt", "content": "hi"}
+	dynWriteJSON, _ := json.Marshal(dynWriteMap)
+	if out, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_write", string(dynWriteJSON), "", nil, nil); !isErr || out != "Missing tool approval receipt." {
+		t.Fatalf("expected machine_write without receipt to fail, got isErr=%v out=%q", isErr, out)
+	}
+	dynReceipt := crypto.UUIDv7()
+	_, dynWriteHash, err := machines.ArgsHash(dynWriteMap)
+	if err != nil {
+		t.Fatalf("ArgsHash(dynWriteMap): %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO thread_events (id, chat_id, type, payload) VALUES ($1, $2, 'approval_request', '{}'::jsonb)`,
+		dynReceipt, chatID,
+	); err != nil {
+		t.Fatalf("insert dynamic approval_request event: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO dispatch_approvals (request_event_id, org_id, chat_id, runtime_run_id, tool_name, arguments_hash, approved)
+		 VALUES ($1, $2, $3, $4, 'machine_write', $5, true)`,
+		dynReceipt, orgID, chatID, turnID, dynWriteHash,
+	); err != nil {
+		t.Fatalf("insert dynamic dispatch_approvals: %v", err)
+	}
+	if out, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_write", string(dynWriteJSON), dynReceipt, nil, nil); isErr {
+		t.Fatalf("expected approved machine_write to succeed, got error: %s", out)
+	}
+	if out, isErr := mcpHandler.ExecuteDynamicRestateTool(ctx, orgID, userID, chatID, turnID, "machine_write", string(dynWriteJSON), dynReceipt, nil, nil); !isErr {
+		t.Fatalf("expected reused machine_write receipt to fail, got %s", out)
+	}
+
+	// 6e. RemoveRoot removes the approved folder.
+	if err := store.RemoveRoot(ctx, orgID, userID, machineID, root.ID); err != nil {
+		t.Fatalf("RemoveRoot: %v", err)
+	}
+	if mcpHandler.HasDynamicRoots(ctx, orgID, userID) {
+		t.Fatalf("expected HasDynamicRoots=false after removing only root")
 	}
 }

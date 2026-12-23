@@ -13,7 +13,7 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown, ArrowElbowUpLeft, Folder, SpinnerGap, Stack } from "@phosphor-icons/react";
+import { ArrowDown, ArrowElbowUpLeft, Folder, HardDrive, SpinnerGap, Stack } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
@@ -54,13 +54,22 @@ function UserMessageText({ text, items }: { text: string; items: readonly Mentio
       nodes.push(<span key={`t-${cursor}`}>{text.slice(cursor, m.start)}</span>);
     }
     const isProject = m.item.kind === "project";
+    const isFolder = m.item.kind === "folder";
     nodes.push(
       <span
         key={`m-${m.start}`}
-        title={isProject ? `Project: ${m.item.name}` : `Space: ${m.item.name}`}
+        title={
+          isFolder
+            ? `Local folder on ${m.item.machineName ?? "device"}: ${m.item.description ?? m.item.name}`
+            : isProject
+              ? `Project: ${m.item.name}`
+              : `Space: ${m.item.name}`
+        }
         className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-foreground/[0.09] px-1.5 py-0.5 align-baseline text-sm font-medium leading-snug text-foreground"
       >
-        {isProject ? (
+        {isFolder ? (
+          <HardDrive className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        ) : isProject ? (
           <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         ) : (
           <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

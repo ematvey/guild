@@ -84,8 +84,14 @@ Turn is terminal.
 Interactive approvals and questions suspend the workflow on durable
 promises. A waiting Turn holds neither compute nor the `ChatSession` lock.
 Approval mode and exact-call receipts govern tool dispatch. Paired-Machine
-`project_exec` passes the static exec policy. Unattended runs deny calls that still require a human
-decision.
+`project_exec` and root-addressed `machine_exec` pass the static exec policy.
+A Member can configure approved local root folders (`machine_roots`) on their
+own paired Machines so any Turn owned by that Member dynamically discovers
+online Machines and operates inside those folders via `machine_list`,
+`machine_read`, `machine_write`, `machine_edit`, and `machine_exec` without
+requiring a 1:1 Project-to-Machine lock; other Members never see or access
+another Member's Machines even inside a Shared Project. Unattended runs deny
+calls that still require a human decision.
 
 ## Substrate sandboxes
 

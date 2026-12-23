@@ -70,7 +70,7 @@ func composeWorkerToolPolicy(policy runtime.MCPPolicy, admitted restateexec.Subm
 }
 
 func machineToolServerSlug(name string) string {
-	if name == "project_status" || name == "project_read" {
+	if machines.IsMachineReadTool(name) {
 		return "guild-machine"
 	}
 	return "guild-machine-write"
@@ -299,6 +299,9 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 					instructionParts = append(instructionParts, header+"\n\n"+instructions)
 				}
 			}
+			if machineSection := machineTools.BuildMachinesPromptSection(ctx, turn.OrgID, turn.UserID); machineSection != "" {
+				instructionParts = append(instructionParts, machineSection)
+			}
 		}
 		if len(instructionParts) > 0 {
 			sections.MachineInstructions = strings.Join(instructionParts, "\n\n")
@@ -485,25 +488,35 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
 			return
 		}
-		if _, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID); err != nil {
+		_, hasProjectBinding := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID)
+		hasDynamicRoots := machineTools.HasDynamicRoots(r.Context(), turn.OrgID, turn.UserID)
+		if hasProjectBinding != nil && !hasDynamicRoots {
 			WriteJSON(w, http.StatusOK, []agentloop.ToolDef{})
 			return
 		}
 		tools := make([]agentloop.ToolDef, 0)
-		for _, def := range machineTools.RestateToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist) {
-			name, _ := def["name"].(string)
-			if !toolPolicy.Allows(machineToolServerSlug(name), name) {
-				continue
+		appendDefs := func(defs []map[string]any) {
+			for _, def := range defs {
+				name, _ := def["name"].(string)
+				if !toolPolicy.Allows(machineToolServerSlug(name), name) {
+					continue
+				}
+				description, _ := def["description"].(string)
+				schema, _ := json.Marshal(def["inputSchema"])
+				tools = append(tools, agentloop.ToolDef{Name: name, Description: description, InputSchema: schema})
 			}
-			description, _ := def["description"].(string)
-			schema, _ := json.Marshal(def["inputSchema"])
-			tools = append(tools, agentloop.ToolDef{Name: name, Description: description, InputSchema: schema})
+		}
+		if hasProjectBinding == nil {
+			appendDefs(machineTools.RestateToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist))
+		}
+		if hasDynamicRoots {
+			appendDefs(machineTools.RestateDynamicToolDefinitions(actor.ToolAllowlist, actor.ToolDenylist))
 		}
 		WriteJSON(w, http.StatusOK, tools)
 	})
 	workerCallback(mux, restateexec.MachineDispatchPath, key, func(w http.ResponseWriter, r *http.Request, req restateexec.MachineDispatch) {
 		turn := req.Turn
-		isReadMachineTool := req.Call.Name == "project_status" || req.Call.Name == "project_read"
+		isReadMachineTool := machines.IsMachineReadTool(req.Call.Name)
 		if ingress == nil || req.AwakeableID == "" || len(req.AwakeableID) > 256 ||
 			strings.ContainsAny(req.AwakeableID, "/?#") ||
 			(req.ApprovalEventID != "" && !crypto.IsUUID(req.ApprovalEventID)) ||
@@ -517,10 +530,14 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 			return
 		}
 		actor := resolved.actor
-		binding, err := machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID)
-		if err != nil {
-			w.WriteHeader(http.StatusConflict)
-			return
+		isDynamic := machines.IsDynamicMachineTool(req.Call.Name)
+		var binding *machines.ActiveProjectBinding
+		if !isDynamic {
+			binding, err = machineTools.RestateProject(r.Context(), turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID)
+			if err != nil {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientToolTimeout)
 		var stopSub *nats.Subscription
@@ -547,7 +564,17 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 				}
 				cancel()
 			}()
-			content, failed := machineTools.ExecuteRestateTool(ctx, binding, req.Call.Name, req.Call.Arguments, req.ApprovalEventID, actor.ToolAllowlist, actor.ToolDenylist)
+			var content string
+			var failed bool
+			if isDynamic {
+				content, failed = machineTools.ExecuteDynamicRestateTool(
+					ctx, turn.OrgID, turn.UserID, turn.ChatID, turn.MessageID,
+					req.Call.Name, req.Call.Arguments, req.ApprovalEventID,
+					actor.ToolAllowlist, actor.ToolDenylist,
+				)
+			} else {
+				content, failed = machineTools.ExecuteRestateTool(ctx, binding, req.Call.Name, req.Call.Arguments, req.ApprovalEventID, actor.ToolAllowlist, actor.ToolDenylist)
+			}
 			result := agentloop.ToolResult{Content: content, IsError: failed}
 			resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer resolveCancel()

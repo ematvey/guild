@@ -325,13 +325,13 @@ func (w *TurnWorkflow) executeTool(ctx restate.WorkflowContext, in TurnInput, se
 	if machine && w.deps.Machine == nil {
 		return toolError("paired Machine is unavailable"), nil, nil
 	}
-	if machine && call.Name == "project_exec" {
+	if machine && (call.Name == "project_exec" || call.Name == "machine_exec") {
 		if w.deps.MachineExecPolicy == nil {
 			return toolError("paired Machine shell execution is disabled"), nil, nil
 		}
 		var args struct{ Command string }
 		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || args.Command == "" {
-			return toolError("project_exec requires a command"), nil, nil
+			return toolError(call.Name + " requires a command"), nil, nil
 		}
 		if decision := w.deps.MachineExecPolicy.EvaluateCommand(args.Command); decision.Kind == machines.DecisionDeny {
 			return toolError(decision.Reason), nil, nil
@@ -575,9 +575,9 @@ func isBuiltinTool(name string) bool {
 
 func localMCPServer(name string) string {
 	switch name {
-	case "project_status", "project_read":
+	case "project_status", "project_read", "machine_list", "machine_read":
 		return "guild-machine"
-	case "project_write", "project_edit", "project_exec":
+	case "project_write", "project_edit", "project_exec", "machine_write", "machine_edit", "machine_exec":
 		return "guild-machine-write"
 	default:
 		return "guild-tools"

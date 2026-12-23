@@ -279,6 +279,15 @@ pub struct EventRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// One approved local root folder exposed by a Member-owned paired Machine.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct MachineRoot {
+    pub id: String,
+    pub label: String,
+    pub folder: String,
+    pub created_at: DateTime<Utc>,
+}
+
 /// One durable machine-registry row for the machines page (spec §2.3),
 /// joined with the hub's live socket state. Connected rows sort before
 /// offline ones, then by last_seen_at descending.
@@ -301,6 +310,9 @@ pub struct MachineInfo {
     pub last_seen_at: DateTime<Utc>,
     /// The machine's singleton socket is live right now.
     pub connected: bool,
+    /// Member-approved local folders accessible on this Machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<MachineRoot>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

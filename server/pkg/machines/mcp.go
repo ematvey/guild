@@ -45,7 +45,7 @@ type ActorResolver interface {
 	ResolveActor(ctx context.Context, audience, authHeader string) (*ActorIdentity, error)
 }
 
-// ActiveProjectBinding is the verified Thread + Project + Member ownership context for an Actor call.
+// ActiveProjectBinding is the verified Thread + Project/Root + Member ownership context for an Actor call.
 type ActiveProjectBinding struct {
 	OrgID           string
 	UserID          string
@@ -55,7 +55,16 @@ type ActiveProjectBinding struct {
 	Folder          string
 	TaskID          string
 	WriteBound      bool
+	DynamicRoot     bool
+	toolName        string
 	approvalEventID string
+}
+
+func (b *ActiveProjectBinding) effectiveTool(fallback string) string {
+	if b != nil && b.toolName != "" {
+		return b.toolName
+	}
+	return fallback
 }
 
 // MCPConfig configures the read-only and write/exec paired-Machine Actor MCP endpoints.
@@ -770,6 +779,9 @@ func (h *MCPHandler) claimWriteApproval(ctx context.Context, b *ActiveProjectBin
 		return false, err
 	}
 	if b.approvalEventID != "" {
+		if b.DynamicRoot {
+			return h.approvals.claimRestateDynamic(ctx, b, tool, hash)
+		}
 		return h.approvals.claimRestate(ctx, b, tool, hash)
 	}
 	return h.approvals.Claim(ctx, ApprovalClaim{
@@ -836,9 +848,10 @@ func (h *MCPHandler) execProjectWrite(ctx context.Context, b *ActiveProjectBindi
 		dispatchArgs["content_base64"] = b64
 	}
 
-	claimed, err := h.claimWriteApproval(ctx, b, "project_write", origArgs)
+	writeTool := b.effectiveTool("project_write")
+	claimed, err := h.claimWriteApproval(ctx, b, writeTool, origArgs)
 	if err != nil {
-		return mcpText("Failed to verify approval for project_write.", true)
+		return mcpText("Failed to verify approval for "+writeTool+".", true)
 	}
 	if !claimed {
 		return mcpText("approval_required: project_write requires an unused approval for this exact Project and arguments.", true)
@@ -905,9 +918,10 @@ func (h *MCPHandler) execProjectEdit(ctx context.Context, b *ActiveProjectBindin
 		}
 	}
 
-	claimed, err := h.claimWriteApproval(ctx, b, "project_edit", origArgs)
+	editTool := b.effectiveTool("project_edit")
+	claimed, err := h.claimWriteApproval(ctx, b, editTool, origArgs)
 	if err != nil {
-		return mcpText("Failed to verify approval for project_edit.", true)
+		return mcpText("Failed to verify approval for "+editTool+".", true)
 	}
 	if !claimed {
 		return mcpText("approval_required: project_edit requires an unused approval for this exact Project and arguments.", true)
@@ -1037,9 +1051,10 @@ func (h *MCPHandler) execProjectExec(ctx context.Context, b *ActiveProjectBindin
 		}
 	}
 
-	claimed, err := h.claimWriteApproval(ctx, b, "project_exec", origArgs)
+	execTool := b.effectiveTool("project_exec")
+	claimed, err := h.claimWriteApproval(ctx, b, execTool, origArgs)
 	if err != nil {
-		return mcpText("Failed to verify approval for project_exec.", true)
+		return mcpText("Failed to verify approval for "+execTool+".", true)
 	}
 	if !claimed {
 		return mcpText("approval_required: project_exec requires an unused approval for this exact Project and command.", true)

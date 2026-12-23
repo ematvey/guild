@@ -386,6 +386,16 @@ func (s *Store) CreateWithOptions(ctx context.Context, orgID, userID string, opt
 			}
 			return err
 		}
+		if isMachineProject {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
+				 VALUES ($1, $2, $3, $4, $5)
+				 ON CONFLICT (org_id, user_id, machine_id, folder) DO NOTHING`,
+				orgID, userID, machineID, name, folder,
+			); err != nil {
+				return err
+			}
+		}
 		return notifyProjectsTx(ctx, tx, orgID, userID, id, "created")
 	})
 	if err != nil {

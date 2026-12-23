@@ -228,3 +228,18 @@ func (s *ApprovalStore) claimRestate(ctx context.Context, b *ActiveProjectBindin
 		b.approvalEventID, b.TaskID, b.OrgID, b.ChatID, tool, hash, b.UserID, b.ProjectID, b.MachineID, b.Folder)
 	return tag.RowsAffected() == 1, err
 }
+
+// claimRestateDynamic consumes the single-use approval receipt for a dynamic
+// paired-Machine tool call (machine_write, machine_edit, machine_exec) bound to
+// the active Turn, Member, and exact canonical arguments hash (which includes root_id).
+func (s *ApprovalStore) claimRestateDynamic(ctx context.Context, b *ActiveProjectBinding, tool, hash string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE dispatch_approvals da SET consumed_at=now()
+  FROM turn_commands tc, chats c
+  WHERE da.request_event_id=$1 AND da.runtime_run_id=$2 AND da.org_id=$3 AND da.chat_id=$4
+    AND da.tool_name=$5 AND da.arguments_hash=$6 AND da.approved AND da.consumed_at IS NULL
+    AND tc.id::text=da.runtime_run_id AND tc.chat_id=da.chat_id AND tc.org_id=da.org_id
+    AND tc.user_id=$7 AND tc.status='running' AND NOT tc.stop_requested
+    AND c.id=tc.chat_id AND c.archived_at IS NULL AND c.deleted_at IS NULL`,
+		b.approvalEventID, b.TaskID, b.OrgID, b.ChatID, tool, hash, b.UserID)
+	return tag.RowsAffected() == 1, err
+}

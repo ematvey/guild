@@ -392,7 +392,7 @@ func TestSpaceMCPTools_DefinitionsSearchReadAccessAndPrompt(t *testing.T) {
 		"Description: Patent filings and prior art notes",
 		"Project instructions: Cite claim numbers verbatim.",
 		"Local folder: `/home/user/patents` on `WORKSTATION-A`",
-		"this chat is not bound to this Project",
+		"`machine_list` / `machine_read` / `machine_exec`",
 		"[Document Title](/spaces/<space_id>/doc/<document_id>)",
 		"?chunk=<chunk_index>",
 	} {

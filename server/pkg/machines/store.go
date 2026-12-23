@@ -40,36 +40,47 @@ func errConflict(code, msg string) *APIError {
 }
 func errInternal(msg string) *APIError { return &APIError{http.StatusInternalServerError, "internal", msg} }
 
+// MachineRoot is one Member-approved local root folder exposed by a paired Machine.
+type MachineRoot struct {
+	ID        string `json:"id"`
+	MachineID string `json:"-"`
+	Label     string `json:"label"`
+	Folder    string `json:"folder"`
+	CreatedAt string `json:"created_at"`
+}
+
 // MachineRow represents one durable paired-Machine registry record.
 type MachineRow struct {
-	MachineID           string  `json:"machine_id"`
-	OrgID               string  `json:"org_id"`
-	UserID              string  `json:"user_id"`
-	Label               *string `json:"label"`
-	HardwareFingerprint *string `json:"hardware_fingerprint"`
-	OS                  *string `json:"os"`
-	OSVersion           *string `json:"os_version"`
-	AppVersion          *string `json:"app_version"`
-	LastIP              *string `json:"last_ip"`
-	FirstConnectedAt    string  `json:"first_connected_at"`
-	LastConnectedAt     string  `json:"last_connected_at"`
-	LastSeenAt          string  `json:"last_seen_at"`
-	RePairedAt          *string `json:"re_paired_at"`
-	Online              bool    `json:"online"`
+	MachineID           string        `json:"machine_id"`
+	OrgID               string        `json:"org_id"`
+	UserID              string        `json:"user_id"`
+	Label               *string       `json:"label"`
+	HardwareFingerprint *string       `json:"hardware_fingerprint"`
+	OS                  *string       `json:"os"`
+	OSVersion           *string       `json:"os_version"`
+	AppVersion          *string       `json:"app_version"`
+	LastIP              *string       `json:"last_ip"`
+	FirstConnectedAt    string        `json:"first_connected_at"`
+	LastConnectedAt     string        `json:"last_connected_at"`
+	LastSeenAt          string        `json:"last_seen_at"`
+	RePairedAt          *string       `json:"re_paired_at"`
+	Online              bool          `json:"online"`
+	Roots               []MachineRoot `json:"roots,omitempty"`
 }
 
 // MachineInfo is the wire representation matching protocol/rest.schema.json#/$defs/MachineInfo.
 type MachineInfo struct {
-	MachineID        string `json:"machine_id"`
-	Name             string `json:"name"`
-	OS               string `json:"os,omitempty"`
-	OSVersion        string `json:"os_version,omitempty"`
-	AppVersion       string `json:"app_version,omitempty"`
-	LastIP           string `json:"last_ip,omitempty"`
-	FirstConnectedAt string `json:"first_connected_at"`
-	LastConnectedAt  string `json:"last_connected_at"`
-	LastSeenAt       string `json:"last_seen_at"`
-	Connected        bool   `json:"connected"`
+	MachineID        string        `json:"machine_id"`
+	Name             string        `json:"name"`
+	OS               string        `json:"os,omitempty"`
+	OSVersion        string        `json:"os_version,omitempty"`
+	AppVersion       string        `json:"app_version,omitempty"`
+	LastIP           string        `json:"last_ip,omitempty"`
+	FirstConnectedAt string        `json:"first_connected_at"`
+	LastConnectedAt  string        `json:"last_connected_at"`
+	LastSeenAt       string        `json:"last_seen_at"`
+	Connected        bool          `json:"connected"`
+	Roots            []MachineRoot `json:"roots,omitempty"`
 }
 
 // ToInfo projects a durable MachineRow into the wire MachineInfo contract.
@@ -97,6 +108,9 @@ func (r MachineRow) ToInfo() MachineInfo {
 	}
 	if r.LastIP != nil && *r.LastIP != "" {
 		info.LastIP = *r.LastIP
+	}
+	if len(r.Roots) > 0 {
+		info.Roots = r.Roots
 	}
 	return info
 }
@@ -352,7 +366,7 @@ func (s *Store) UpsertConnected(ctx context.Context, in UpsertInput) (*UpsertOut
 	return &outcome, nil
 }
 
-// Get returns one Machine owned by (orgID, userID).
+// Get returns one Machine owned by (orgID, userID) with its approved roots.
 func (s *Store) Get(ctx context.Context, orgID, userID, machineID string) (*MachineRow, error) {
 	m, err := scanMachine(s.pool.QueryRow(ctx,
 		fmt.Sprintf(`SELECT %s FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3`, machineSelectColumns),
@@ -361,7 +375,14 @@ func (s *Store) Get(ctx context.Context, orgID, userID, machineID string) (*Mach
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound("no such machine")
 	}
-	return m, err
+	if err != nil {
+		return nil, err
+	}
+	list := []MachineRow{*m}
+	if err := s.hydrateRoots(ctx, orgID, userID, list); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
 }
 
 // ListForUser returns all Machines registered to (orgID, userID), ordered by last_connected_at DESC.
@@ -382,7 +403,135 @@ func (s *Store) ListForUser(ctx context.Context, orgID, userID string) ([]Machin
 		}
 		out = append(out, *m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateRoots(ctx, orgID, userID, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) hydrateRoots(ctx context.Context, orgID, userID string, machines []MachineRow) error {
+	if len(machines) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT id::text, machine_id, label, folder, created_at
+		 FROM machine_roots
+		 WHERE org_id = $1 AND user_id = $2
+		 ORDER BY lower(label) ASC, created_at ASC`,
+		orgID, userID,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byMachine := make(map[string][]MachineRoot, len(machines))
+	for rows.Next() {
+		var r MachineRoot
+		var created time.Time
+		if err := rows.Scan(&r.ID, &r.MachineID, &r.Label, &r.Folder, &created); err != nil {
+			return err
+		}
+		r.CreatedAt = created.UTC().Format(time.RFC3339Nano)
+		byMachine[r.MachineID] = append(byMachine[r.MachineID], r)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range machines {
+		if roots := byMachine[machines[i].MachineID]; len(roots) > 0 {
+			machines[i].Roots = roots
+		}
+	}
+	return nil
+}
+
+func defaultRootLabel(folder string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(folder), `/\`)
+	if trimmed == "" {
+		return strings.TrimSpace(folder)
+	}
+	idx := strings.LastIndexAny(trimmed, `/\`)
+	if idx >= 0 && idx+1 < len(trimmed) {
+		return trimmed[idx+1:]
+	}
+	return trimmed
+}
+
+// AddRoot approves a local folder on an owned paired Machine (idempotent on folder path)
+// and pushes a live machine_list update to the Member.
+func (s *Store) AddRoot(ctx context.Context, orgID, userID, machineID, folder, label string) (*MachineRoot, error) {
+	machineID = strings.TrimSpace(machineID)
+	folder = strings.TrimSpace(folder)
+	label = strings.TrimSpace(label)
+	if machineID == "" || folder == "" {
+		return nil, errBadRequest("machine_id and folder are required")
+	}
+	if strings.ContainsRune(folder, 0) || len(folder) > 1024 {
+		return nil, errBadRequest("invalid folder path")
+	}
+	if label == "" {
+		label = defaultRootLabel(folder)
+	}
+	if len(label) > 120 {
+		label = label[:120]
+	}
+
+	var out MachineRoot
+	err := db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM machines WHERE machine_id = $1 AND org_id = $2 AND user_id = $3)`,
+			machineID, orgID, userID,
+		).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return errNotFound("no such machine")
+		}
+		var created time.Time
+		if err := tx.QueryRow(ctx,
+			`INSERT INTO machine_roots (org_id, user_id, machine_id, label, folder)
+			 VALUES ($1, $2, $3, $4, $5)
+			 ON CONFLICT (org_id, user_id, machine_id, folder)
+			 DO UPDATE SET label = COALESCE(NULLIF(EXCLUDED.label, ''), machine_roots.label)
+			 RETURNING id::text, machine_id, label, folder, created_at`,
+			orgID, userID, machineID, label, folder,
+		).Scan(&out.ID, &out.MachineID, &out.Label, &out.Folder, &created); err != nil {
+			return err
+		}
+		out.CreatedAt = created.UTC().Format(time.RFC3339Nano)
+		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// RemoveRoot revokes one approved local root folder on an owned paired Machine.
+func (s *Store) RemoveRoot(ctx context.Context, orgID, userID, machineID, rootID string) error {
+	machineID = strings.TrimSpace(machineID)
+	rootID = strings.TrimSpace(rootID)
+	if machineID == "" || rootID == "" {
+		return errBadRequest("machine_id and root_id are required")
+	}
+	return db.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM machine_roots
+			 WHERE id = $1::uuid AND org_id = $2 AND user_id = $3 AND machine_id = $4`,
+			rootID, orgID, userID, machineID,
+		)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound("no such folder")
+		}
+		return notifyMachinesTx(ctx, tx, orgID, userID, machineID, "updated")
+	})
 }
 
 // Update modifies editable metadata on an owned Machine and notifies listeners.

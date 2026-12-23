@@ -18,6 +18,11 @@ var ErrMachineOffline = errors.New("machine_offline")
 // ErrMachineTimeout indicates the paired Machine did not reply before the deadline.
 var ErrMachineTimeout = errors.New("machine_timeout")
 
+// IsMachineOnline reports whether the paired Machine currently has a live hub socket.
+func (d *Dispatcher) IsMachineOnline(machineID string) bool {
+	return d != nil && d.sender != nil && d.sender.IsMachineOnline(machineID)
+}
+
 // MachineOutboundFrame is a server-to-Machine request dispatched over the hub socket.
 type MachineOutboundFrame struct {
 	Type      string         `json:"type"` // "tool_dispatch" or "machine_request"

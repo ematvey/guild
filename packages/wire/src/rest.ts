@@ -1118,6 +1118,14 @@ export interface UpdateProjectRequest {
   archived?: boolean;
 }
 
+/** One approved local root folder exposed by a Member-owned paired Machine. */
+export interface MachineRoot {
+  id: string;
+  label: string;
+  folder: string;
+  created_at: string;
+}
+
 /** One machine-registry row joined with the hub's live socket state. */
 export interface MachineInfo {
   machine_id: string;
@@ -1133,6 +1141,8 @@ export interface MachineInfo {
   last_seen_at: string;
   /** The machine's singleton socket is live now. */
   connected: boolean;
+  /** Member-approved local folders accessible on this Machine. */
+  roots?: MachineRoot[];
 }
 
 /** `POST /api/v1/threads/{id}/turns` body: the in-app turn submission. */

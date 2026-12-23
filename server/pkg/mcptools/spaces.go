@@ -1031,7 +1031,7 @@ func (h *Handler) BuildSpacesPromptSection(
 						fmt.Fprintf(&b, "  - Local folder: `%s`", folder)
 					}
 					if !ref.IsCurrentProject {
-						b.WriteString(" (this chat is not bound to this Project, so local filesystem tools for that folder are not attached here — you can still inspect its Project workspace documents or tell the user to start a chat inside this Project for local file access)")
+						b.WriteString(" (if this Machine is online and this folder is listed under Paired Machines & Approved Folders, you can inspect or run tools in it with `machine_list` / `machine_read` / `machine_exec` using its `root_id`; otherwise inspect its Project workspace documents)")
 					}
 					b.WriteString("\n")
 				}

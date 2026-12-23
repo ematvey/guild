@@ -8,6 +8,7 @@ import { daemonFs } from "../../../lib/fs-bridge";
 import { listSkills } from "../../../lib/skills";
 import { applyMention, detectMention, type MentionSpan } from "../../../lib/skill-mention";
 import { useSpaces } from "../../spaces/spaces-store";
+import { useMachines } from "../../../lib/machines-store";
 import { projectsStore } from "../chat-stores";
 import { BrowserSendStore } from "../../../lib/browser-send-store";
 import {
@@ -35,21 +36,23 @@ import { BUILTIN_COMMANDS, composerSkills, mentionCandidates, type ComposerSkill
 import { modalityOf } from "../attachments";
 import { HAS_ENGINE } from "../../../lib/session";
 
-/** One Space or Project workspace that can be referenced inline with `@Name`. */
+/** One Space, Project workspace, or approved paired-Machine folder that can be referenced inline with `@Name`. */
 export interface MentionableSpace {
   id: string;
   name: string;
   description?: string;
-  kind: "space" | "project";
+  kind: "space" | "project" | "folder";
   projectId?: string;
   documentCount?: number;
+  machineName?: string;
+  machineOnline?: boolean;
 }
 
 /** An explicitly picked `@` mention from the picker, preserving exact resource ID across duplicate names. */
 export interface PickedSpaceMention {
   spaceId: string;
   name: string;
-  kind: "space" | "project";
+  kind: "space" | "project" | "folder";
   projectId?: string;
 }
 
@@ -172,6 +175,7 @@ export function extractSpaceRefsFromPrompt(
   const seen = new Set<string>();
   const refs: SpaceRef[] = [];
   for (const m of matches) {
+    if (m.item.kind === "folder") continue;
     if (seen.has(m.item.id)) continue;
     seen.add(m.item.id);
     refs.push({ kind: "space", id: m.item.id, label: m.item.name });
@@ -179,10 +183,11 @@ export function extractSpaceRefsFromPrompt(
   return refs;
 }
 
-/** Returns all Spaces and Project workspaces the caller can `@`-mention. */
+/** Returns all Spaces, Project workspaces, and approved paired-Machine folders the caller can `@`-mention. */
 export function useMentionableSpaces(): MentionableSpace[] {
   const { spaces } = useSpaces();
   const projects = projectsStore.use();
+  const machines = useMachines();
   return useMemo<MentionableSpace[]>(() => {
     const byId = new Map<string, MentionableSpace>();
     for (const s of spaces) {
@@ -205,8 +210,22 @@ export function useMentionableSpaces(): MentionableSpace[] {
         documentCount: p.doc_count,
       });
     }
+    for (const m of machines ?? []) {
+      for (const r of m.roots ?? []) {
+        const rootKey = `root:${r.id}`;
+        if (byId.has(rootKey)) continue;
+        byId.set(rootKey, {
+          id: rootKey,
+          name: `${m.name}/${r.label}`,
+          description: r.folder,
+          kind: "folder",
+          machineName: m.name,
+          machineOnline: m.connected,
+        });
+      }
+    }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  }, [spaces, projects]);
+  }, [spaces, projects, machines]);
 }
 
 export function useComposer({

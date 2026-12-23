@@ -176,6 +176,9 @@ func ToolGuidance(tools []ToolDef) string {
 	if has["project_read"] || has["project_write"] || has["project_edit"] || has["project_exec"] {
 		blocks = append(blocks, "## Project tools\nUse `project_read` to inspect a file before you edit it. `project_write` and `project_edit` change the paired Machine and can require approval. `project_exec` runs a shell command under the static policy.")
 	}
+	if has["machine_list"] || has["machine_read"] || has["machine_write"] || has["machine_edit"] || has["machine_exec"] {
+		blocks = append(blocks, "## Paired Machine tools\nUse `machine_list` to discover the calling Member's online paired Machines and approved local folders (`root_id`) or browse a folder. Use `machine_read` to inspect a file before editing. `machine_write` and `machine_edit` modify files inside an approved folder and require approval. `machine_exec` runs a shell command inside an approved folder under the static policy and approval.")
+	}
 	if has["search_tools"] || has["call_tool"] {
 		blocks = append(blocks, "## Deferred tools\nUse `search_tools` to find a tool schema, then `call_tool` with the exact tool name and arguments. MCP tools are classified as read, write, or admin. Write and admin tools can require approval. If a call returns an error, read the message and change the arguments or use another tool.")
 	}

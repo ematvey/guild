@@ -69,6 +69,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/machines/{id}", h.requireUser(http.HandlerFunc(h.handleGet)))
 	mux.Handle("PATCH /api/v1/machines/{id}", h.requireUser(http.HandlerFunc(h.handleUpdate)))
 	mux.Handle("DELETE /api/v1/machines/{id}", h.requireUser(http.HandlerFunc(h.handleDelete)))
+	mux.Handle("POST /api/v1/machines/{id}/roots", h.requireUser(http.HandlerFunc(h.handleAddRoot)))
+	mux.Handle("DELETE /api/v1/machines/{id}/roots/{rootId}", h.requireUser(http.HandlerFunc(h.handleRemoveRoot)))
 	mux.Handle("POST /api/v1/machines/{id}/fs", h.requireUser(http.HandlerFunc(h.handleFS)))
 }
 
@@ -240,6 +242,63 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
+}
+
+func (h *Handler) handleAddRoot(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	if machineID == "" {
+		writeError(w, errBadRequest("invalid machine id"))
+		return
+	}
+	var body struct {
+		Folder string `json:"folder"`
+		Label  string `json:"label"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, err)
+		return
+	}
+	root, err := h.store.AddRoot(r.Context(), c.OrgID, c.UserID, machineID, body.Folder, body.Label)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	row, err := h.store.Get(r.Context(), c.OrgID, c.UserID, machineID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if h.hub != nil {
+		row.Online = h.hub.IsMachineOnline(row.MachineID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"root":    root,
+		"machine": row.ToInfo(),
+	})
+}
+
+func (h *Handler) handleRemoveRoot(w http.ResponseWriter, r *http.Request) {
+	c, ok := h.caller(r.Context())
+	if !ok {
+		writeError(w, errInternal("missing caller"))
+		return
+	}
+	machineID := strings.TrimSpace(r.PathValue("id"))
+	rootID := strings.TrimSpace(r.PathValue("rootId"))
+	if machineID == "" || rootID == "" {
+		writeError(w, errBadRequest("invalid machine or root id"))
+		return
+	}
+	if err := h.store.RemoveRoot(r.Context(), c.OrgID, c.UserID, machineID, rootID); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h *Handler) handleFS(w http.ResponseWriter, r *http.Request) {
