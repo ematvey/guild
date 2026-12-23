@@ -420,6 +420,51 @@ describe("startSocket", () => {
     vi.unstubAllGlobals();
   });
 
+  it("does not advance the thread_state watermark when the handler throws", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("localStorage", { getItem: () => "client" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, json: async () => ({ ticket: "ticket" }) })),
+    );
+    const sockets: FakeSocket[] = [];
+    let calls = 0;
+    const connection = startSocket({
+      onThreadList: () => {},
+      onChatStatus: () => {},
+      onFrame: () => {},
+      onSync: () => {},
+      onThreadState: () => {
+        calls++;
+        if (calls === 1) throw new Error("bad state");
+      },
+      getOpenChatId: () => "chat-1",
+      socketFactory: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0].open();
+    const state = {
+      type: "thread_state",
+      chat_id: "chat-1",
+      seq: 9,
+      text: "latest",
+      thinking: "",
+      events: [],
+      generating: false,
+    };
+    sockets[0].onmessage?.({ data: JSON.stringify(state) });
+    sockets[0].onmessage?.({ data: JSON.stringify(state) });
+    expect(calls).toBe(2);
+
+    connection.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it("reports a dropped read mark instead of claiming it was sent", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("localStorage", { getItem: () => "client" });

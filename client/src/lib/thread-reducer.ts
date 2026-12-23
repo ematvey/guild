@@ -739,8 +739,10 @@ export function eventsToBlocks(rows: ThreadEventRow[]): RenderBlock[] {
 /// a view takes this path; later publishes apply incrementally.
 export function threadStateBlocks(state: ThreadState): RenderBlock[] {
   let blocks = eventsToBlocks(state.events);
-  if (state.thinking) blocks = upsertThinking(blocks, state.thinking, true, `live-thinking-${state.chat_id}`);
-  if (state.text) blocks.push({ kind: "text", text: state.text, key: `unpersisted-${state.chat_id}` });
+  if (state.generating) {
+    if (state.thinking) blocks = upsertThinking(blocks, state.thinking, true, `live-thinking-${state.chat_id}`);
+    if (state.text) blocks.push({ kind: "text", text: state.text, key: `unpersisted-${state.chat_id}` });
+  }
   return blocks;
 }
 
@@ -1155,9 +1157,11 @@ export function createThreadReducer(): ThreadReducer {
       // card's elapsed clock resets on every publish.
       const liveThinkTs = v.blocks.filter((b) => b.kind === "reasoning" && b.key.startsWith("live-")).at(-1)?.ts;
       let blocks = v.blocks.filter((b) => !b.key.startsWith("unpersisted-") && !b.key.startsWith("live-"));
-      if (state.thinking)
-        blocks = upsertThinking(blocks, state.thinking, true, `live-thinking-${cid}`, liveThinkTs ?? nowIso());
-      if (state.text) blocks = [...blocks, { kind: "text", text: state.text, key: `unpersisted-${cid}` }];
+      if (state.generating) {
+        if (state.thinking)
+          blocks = upsertThinking(blocks, state.thinking, true, `live-thinking-${cid}`, liveThinkTs ?? nowIso());
+        if (state.text) blocks = [...blocks, { kind: "text", text: state.text, key: `unpersisted-${cid}` }];
+      }
       v.blocks = blocks;
       // Optimistic send: the durable user_message echo (matched by client
       // message id) settles the marker; before it, keep the command visible.

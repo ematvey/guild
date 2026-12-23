@@ -896,6 +896,19 @@ describe("authoritative socket state", () => {
     ).toEqual(["hello"]);
     expect(threadStateBlocks({ ...state, seq: 3, text: "hello!" }).map((b) => b.text)).toEqual(["hello!"]);
   });
+  it("ignores live buffers when the thread is not generating", () => {
+    const state = {
+      type: "thread_state" as const,
+      has_more_events: false,
+      chat_id: "chat-1",
+      seq: 2,
+      events: [],
+      text: "stale answer",
+      thinking: "stale thought",
+      generating: false,
+    };
+    expect(threadStateBlocks(state)).toEqual([]);
+  });
   it("renders a cross-tab user echo with no optimistic local send", () => {
     const state = {
       type: "thread_state" as const,
