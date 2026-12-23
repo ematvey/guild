@@ -60,22 +60,45 @@ describe("ThreadPane phase-in reveal", () => {
     },
   };
 
-  it("hides streaming prose while busy, reveals on settle, and drops the mask on animationEnd", () => {
-    const { container, rerender } = render(<ThreadPane {...baseProps} busy />);
+  it("hides streaming prose while busy, starts curtain reveal at opacity 0 on frame 0, and clears mask on finish", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1000);
+    globalThis.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+    globalThis.cancelAnimationFrame = () => {};
 
-    expect(container.textContent).not.toContain("Here is the final answer.");
-    expect(container.querySelector('[data-agent-reveal="true"]')).toBeNull();
+    try {
+      const { container, rerender } = render(<ThreadPane {...baseProps} busy />);
 
-    rerender(<ThreadPane {...baseProps} busy={false} phase={null} />);
+      expect(container.textContent).not.toContain("Here is the final answer.");
+      expect(container.querySelector('[data-agent-reveal="true"]')).toBeNull();
 
-    expect(container.textContent).toContain("Here is the final answer.");
-    const revealed = container.querySelector('[data-agent-reveal="true"]');
-    expect(revealed).not.toBeNull();
-    expect(revealed?.className).toContain("guild-message-reveal");
+      rerender(<ThreadPane {...baseProps} busy={false} phase={null} />);
 
-    // Once the curtain finishes, the reveal class clears so tall answers stay unmasked.
-    fireEvent.animationEnd(revealed!);
-    expect(container.querySelector('[data-agent-reveal="true"]')).toBeNull();
+      expect(container.textContent).toContain("Here is the final answer.");
+      const revealed = container.querySelector<HTMLElement>('[data-agent-reveal="true"]');
+      expect(revealed).not.toBeNull();
+      // Hidden synchronously on frame 0 before the first rAF tick.
+      expect(revealed?.style.opacity).toBe("0");
+      expect(revealed?.style.maskImage).toContain("linear-gradient");
+
+      // Advance past completion: mask and opacity inline styles clear cleanly.
+      nowSpy.mockReturnValue(2500);
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()!;
+        cb(2500);
+      }
+      expect(revealed?.style.opacity).toBe("");
+      expect(revealed?.style.maskImage).toBe("");
+    } finally {
+      nowSpy.mockRestore();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    }
   });
 
   it("does not trigger phase-in reveal when opening an already-settled thread", () => {

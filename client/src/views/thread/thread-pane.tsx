@@ -83,32 +83,84 @@ const TextBlock = memo(function TextBlock({
   onOpenOrigin?: (chatId: string) => void;
 }) {
   const placement = useMemo(() => ({ streaming: live, answer }), [live, answer]);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [revealDone, setRevealDone] = useState(false);
-  useEffect(() => {
+  const revealing = reveal && !revealDone;
+
+  // Height-adaptive feathered top-to-bottom curtain reveal driven from frame 0
+  // before first paint. Measuring the element's actual visible height keeps
+  // short 1-line replies and full-page responses equally smooth, and clears
+  // inline mask styles cleanly on completion so overflowing replies stay crisp.
+  useLayoutEffect(() => {
     if (!reveal) {
       setRevealDone(false);
       return;
     }
-    // Safety fallback so a background tab never keeps a long message masked.
-    const timer = window.setTimeout(() => setRevealDone(true), 800);
-    return () => window.clearTimeout(timer);
+    const el = rootRef.current;
+    if (!el) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const viewH = Math.round((window.innerHeight || 800) * 0.85);
+    const targetH = Math.max(60, Math.min(el.offsetHeight || 160, viewH));
+    const feather = Math.min(200, Math.max(80, Math.round(targetH * 0.45)));
+    const duration = reduced ? 160 : Math.round(Math.min(920, Math.max(540, 440 + targetH * 0.6)));
+
+    const applyMask = (mask: string) => {
+      el.style.maskImage = mask;
+      el.style.webkitMaskImage = mask;
+    };
+    const clearStyles = () => {
+      el.style.opacity = "";
+      applyMask("");
+    };
+
+    // Hide synchronously before first paint (frame 0).
+    el.style.opacity = "0";
+    if (!reduced) {
+      applyMask(`linear-gradient(to bottom, #000 0px, #000 ${-feather * 2}px, transparent 0px, transparent 100%)`);
+    }
+
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      if (reduced) {
+        el.style.opacity = String(t);
+      } else {
+        const eased = 1 - (1 - t) ** 2.2;
+        const y = -feather + eased * (targetH + feather * 2);
+        const op = Math.min(1, t / 0.28);
+        el.style.opacity = String(op);
+        applyMask(
+          `linear-gradient(to bottom, #000 0px, #000 ${Math.round(y - feather)}px, transparent ${Math.round(y + feather)}px, transparent 100%)`,
+        );
+      }
+      if (t < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        clearStyles();
+        setRevealDone(true);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      clearStyles();
+    };
   }, [reveal]);
-  const revealing = reveal && !revealDone;
+
   return (
     <div
+      ref={rootRef}
       data-agent-message
       data-message-seq={b.seq}
       data-agent-intermediate={intermediate ? "" : undefined}
       data-agent-reveal={revealing ? "true" : undefined}
-      onAnimationEnd={revealing ? () => setRevealDone(true) : undefined}
       className={
         highlighted
-          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2${revealing ? " guild-message-reveal" : ""}`
+          ? `${inWorkRun ? "group py-1.5" : "group"} guild-message-highlight -mx-2.5 px-2.5 py-2`
           : inWorkRun
             ? "group py-1.5"
-            : revealing
-              ? "group guild-message-reveal"
-              : "group"
+            : "group"
       }
     >
       <div
