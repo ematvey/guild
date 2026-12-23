@@ -13,7 +13,7 @@ import {
   type UIEvent,
 } from "react";
 import Markdown from "react-markdown";
-import { ArrowDown, ArrowElbowUpLeft, SpinnerGap } from "@phosphor-icons/react";
+import { ArrowDown, ArrowElbowUpLeft, Folder, SpinnerGap, Stack } from "@phosphor-icons/react";
 import { Button } from "@guild/ui/components/button";
 import { CHAT_MD_PLUGINS, MD_CLASS, MD_TABLE_CLASS, chatUrlTransform, mdComponents, WRAP_ANYWHERE } from "../markdown";
 import { FRAME_ROW_CLASS, FrameToggleContext } from "../frame";
@@ -37,7 +37,44 @@ import { QuestionCard } from "./question-card";
 import { TurnRail, type TurnRailItem } from "./components/TurnRail";
 import { GenuiPlacementContext, answersAfter } from "../genui/actions";
 import { AttachmentImageThumb, AttachmentFileChip } from "./attachments";
+import { findInlineSpaceMentions, useMentionableSpaces, type MentionableSpace } from "./hooks/use-composer";
 import { FadeText } from "@guild/ui/components/fade-text";
+
+/** Renders user message text with inline `@Space` / `@Project` mentions styled
+ *  as subtle inline tokens (icon + name) instead of raw plain text. */
+function UserMessageText({ text, items }: { text: string; items: readonly MentionableSpace[] }) {
+  const matches = useMemo(() => findInlineSpaceMentions(text, items), [text, items]);
+  if (matches.length === 0) {
+    return <div className="whitespace-pre-wrap">{text}</div>;
+  }
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  for (const m of matches) {
+    if (m.start > cursor) {
+      nodes.push(<span key={`t-${cursor}`}>{text.slice(cursor, m.start)}</span>);
+    }
+    const isProject = m.item.kind === "project";
+    nodes.push(
+      <span
+        key={`m-${m.start}`}
+        title={isProject ? `Project: ${m.item.name}` : `Space: ${m.item.name}`}
+        className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-foreground/[0.09] px-1.5 py-0.5 align-baseline text-sm font-medium leading-snug text-foreground"
+      >
+        {isProject ? (
+          <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        ) : (
+          <Stack className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span>{m.item.name}</span>
+      </span>,
+    );
+    cursor = m.end;
+  }
+  if (cursor < text.length) {
+    nodes.push(<span key={`t-${cursor}`}>{text.slice(cursor)}</span>);
+  }
+  return <div className="whitespace-pre-wrap">{nodes}</div>;
+}
 
 /** A settled or live agent text block. Markdown parsing dominates a long
  *  transcript, and the reducer keeps earlier block objects identical across
@@ -475,6 +512,7 @@ export function ThreadPane({
     return sections;
   }, [transcriptGroups]);
 
+  const mentionableSpaces = useMentionableSpaces();
   const sectionElements = useMemo(() => {
     const trailingElements = (
       <>
@@ -571,7 +609,7 @@ export function ThreadPane({
             <div
               className={`rounded-2xl bg-[var(--chat-user-message,var(--secondary))] px-4 py-2.5 text-base leading-[1.85] ${WRAP_ANYWHERE}`}
             >
-              {e.b.text && <div className="whitespace-pre-wrap">{e.b.text}</div>}
+              {e.b.text && <UserMessageText text={e.b.text} items={mentionableSpaces} />}
               {e.b.attachments && e.b.attachments.length > 0 && (
                 <div className="mt-1 flex max-w-full flex-wrap items-start justify-end gap-2">
                   {e.b.attachments
@@ -688,6 +726,7 @@ export function ThreadPane({
     highlightedSeq,
     expandSeq,
     revealKey,
+    mentionableSpaces,
   ]);
 
   if (blocks.length === 0) {
@@ -713,7 +752,7 @@ export function ThreadPane({
         <div
           ref={scroll.pane}
           data-scrollable
-          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable] md:px-14"
+          className="min-h-0 flex-1 overflow-x-clip overflow-y-auto overscroll-none [overflow-anchor:none] [scrollbar-gutter:stable] md:pl-7 md:pr-2 lg:px-8"
           onScroll={handlePaneScroll}
         >
           <div
@@ -770,7 +809,7 @@ export function ThreadPane({
           above the composer so it never covers it. */}
       {!scroll.atBottom && (
         <div
-          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:px-14"
+          className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:pl-10 md:pr-4 lg:px-10"
           style={{ bottom: scroll.composerH }}
         >
           <div className={`${CHAT_COLUMN_CLASS} flex justify-end`}>

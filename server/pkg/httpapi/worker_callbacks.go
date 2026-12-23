@@ -193,13 +193,36 @@ func registerWorkerCallbacks(mux *http.ServeMux, key string, ingress *restateexe
 		}
 		var spaceRefs []mcptools.SpaceRefPrompt
 		if len(rawRefs) > 0 {
+			var projectBySpaceID map[string]projects.ProjectRow
+			if projectsStore != nil {
+				if ownedProjects, perr := projectsStore.List(ctx, turn.OrgID, turn.UserID, false); perr == nil && len(ownedProjects) > 0 {
+					projectBySpaceID = make(map[string]projects.ProjectRow, len(ownedProjects))
+					for _, p := range ownedProjects {
+						if p.SpaceID != nil && strings.TrimSpace(*p.SpaceID) != "" {
+							projectBySpaceID[strings.TrimSpace(*p.SpaceID)] = p
+						}
+					}
+				}
+			}
 			spaceRefs = make([]mcptools.SpaceRefPrompt, 0, len(rawRefs))
 			for _, ref := range rawRefs {
-				spaceRefs = append(spaceRefs, mcptools.SpaceRefPrompt{
+				promptRef := mcptools.SpaceRefPrompt{
 					Kind:  ref.Kind,
 					ID:    ref.ID,
 					Label: ref.Label,
-				})
+				}
+				if strings.EqualFold(strings.TrimSpace(ref.Kind), "space") {
+					if proj, ok := projectBySpaceID[strings.TrimSpace(ref.ID)]; ok {
+						promptRef.ProjectID = proj.ID
+						promptRef.ProjectName = proj.Name
+						promptRef.ProjectFolder = proj.Folder
+						if proj.MachineLabel != nil {
+							promptRef.ProjectMachineLabel = *proj.MachineLabel
+						}
+						promptRef.IsCurrentProject = proj.ID == projectID
+					}
+				}
+				spaceRefs = append(spaceRefs, promptRef)
 			}
 		}
 		policy := profile.MCPPolicy
