@@ -229,4 +229,40 @@ func TestIntegrationUsageAndAdoptionAnalytics(t *testing.T) {
 	if len(hubspotAdoption.Members) != len(adoption.Members) {
 		t.Fatalf("expected bundled adoption members (%d) to match per-integration adoption (%d)", len(hubspotAdoption.Members), len(adoption.Members))
 	}
+
+	// 5. Restricting audience_mode to "admins" while retaining required_teams must exclude
+	// non-admin Revenue members from Adoption requirements, matching org-wide Compliance.
+	if _, err := store.UpsertIntegration(ctx, gateway.UpsertIntegrationInput{
+		OrgID:   org.orgID,
+		Name:    "hubspot-personal",
+		Kind:    "hubspot",
+		Label:   "HubSpot · Personal",
+		Mode:    "per_user_oauth",
+		URL:     "https://mcp.hubspot.com",
+		Enabled: true,
+		MemberAuth: &gateway.MemberAuthInput{
+			Enabled:       true,
+			Method:        "oauth_static",
+			Ceiling:       "write",
+			AudienceMode:  "admins",
+			RequiredTeams: []string{"Revenue"},
+		},
+	}); err != nil {
+		t.Fatalf("upsert hubspot-personal(admins): %v", err)
+	}
+	adminOnlyAdoption, err := store.GetIntegrationAdoption(ctx, org.orgID, "hubspot-personal", 14)
+	if err != nil {
+		t.Fatalf("GetIntegrationAdoption(admins): %v", err)
+	}
+	if adminOnlyAdoption.RequiredActiveTotal != 0 || adminOnlyAdoption.RequiredAllTotal != 0 {
+		t.Fatalf("expected ineligible non-admin required team members excluded from adoption, got %+v", adminOnlyAdoption)
+	}
+	adminOnlyComp, err := store.GetOrgCompliance(ctx, org.orgID, 14)
+	if err != nil {
+		t.Fatalf("GetOrgCompliance(admins): %v", err)
+	}
+	if adminOnlyComp.TotalRequiredAll != 0 || adminOnlyComp.Adoptions["hubspot-personal"].RequiredAllTotal != 0 {
+		t.Fatalf("expected compliance and bundled adoption to agree on 0 ineligible required members, got comp=%+v adoption=%+v",
+			adminOnlyComp, adminOnlyComp.Adoptions["hubspot-personal"])
+	}
 }
