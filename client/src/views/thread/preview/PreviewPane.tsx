@@ -71,7 +71,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
 
   if (view === "image") {
     return (
-      <div className="flex h-full items-center justify-center overflow-auto bg-secondary/40 p-4">
+      <div className="flex h-full items-center justify-center overflow-auto bg-secondary/40 p-4 pt-14">
         <img src={source.url} alt={source.filename} className="max-h-full max-w-full object-contain" />
       </div>
     );
@@ -87,7 +87,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
     return src === null ? (
       <PaneNote text="Opening…" />
     ) : (
-      <iframe src={src} title={source.filename} className="h-full w-full border-0 bg-white" />
+      <iframe src={src} title={source.filename} className="h-full w-full border-0 bg-white pt-11" />
     );
   }
   if (view === "html") {
@@ -97,7 +97,7 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
     // inherits this app's policy, so an inline script inside the page is
     // dropped there.
     if (source.link !== null) {
-      return <iframe src={source.link} title={source.filename} className="h-full w-full border-0 bg-white" />;
+      return <iframe src={source.link} title={source.filename} className="h-full w-full border-0 bg-white pt-11" />;
     }
     return text === null ? (
       <PaneNote text="Opening…" />
@@ -106,13 +106,13 @@ export function PreviewBody({ source }: { source: PreviewSource | null }) {
         srcDoc={text}
         title={source.filename}
         sandbox="allow-scripts allow-popups allow-forms"
-        className="h-full w-full border-0 bg-white"
+        className="h-full w-full border-0 bg-white pt-11"
       />
     );
   }
   if (view === "text") {
     return (
-      <pre className="h-full overflow-auto whitespace-pre-wrap break-words p-4 text-sm text-foreground">
+      <pre className="h-full overflow-auto whitespace-pre-wrap break-words px-5 pb-6 pt-14 text-sm text-foreground">
         {text ?? "Opening…"}
       </pre>
     );
@@ -241,13 +241,13 @@ export function PreviewPane(props: PreviewPaneProps) {
     : (source?.filename ?? "Preview");
 
   const body = (
-    <div className="flex h-full min-h-0 flex-col bg-background dark:bg-[#0f0f0f]">
-      {/* Unified borderless top bar: carries inline tabs and quiet unboxed
-          actions while clearing Windows caption buttons (and macOS traffic
+    <div className="relative flex h-full min-h-0 flex-col bg-background dark:bg-[#0f0f0f]">
+      {/* Unified liquid-glass top bar: floats above the scrolling reading
+          sheet while clearing Windows caption buttons (and macOS traffic
           lights in fullscreen/mobile) via the shared titlebar insets. */}
       <div
         {...titleBarDragDeep}
-        className={`relative z-10 flex ${TOP_ROW} shrink-0 items-center gap-2 bg-background px-3 dark:bg-[#0f0f0f] ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
+        className={`guild-liquid-glass-header [--guild-header-glass-bg:var(--background)] dark:[--guild-header-glass-bg:#0f0f0f] flex ${TOP_ROW} shrink-0 items-center gap-2 px-3 ${CAPTION_BUTTONS_INSET} ${full || isMobile ? TRAFFIC_LIGHTS_INSET : ""}`}
       >
         {shown.length > 1 ? (
           <InlinePreviewTabs
@@ -344,11 +344,6 @@ export function PreviewPane(props: PreviewPaneProps) {
         </div>
       </div>
       <div className="relative min-h-0 flex-1">
-        {/* Soft downward shading veil below the borderless preview top bar. */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 z-[9] h-6 bg-gradient-to-b from-background via-background/45 to-transparent dark:from-[#0f0f0f] dark:via-[#0f0f0f]/45"
-        />
         {activeRef?.kind === "space_doc" ? (
           <SpaceDocumentPreview
             docId={activeRef.id}

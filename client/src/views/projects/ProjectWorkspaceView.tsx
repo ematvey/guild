@@ -215,11 +215,11 @@ export function ProjectWorkspaceView({
   };
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       {/* Unified full-width Project top bar shared identically across Chats & Workspace */}
       <div
         {...titleBarDragDeep}
-        className={`relative z-10 flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 bg-background px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
+        className={`${activeTab === "chats" ? "guild-liquid-glass-header" : "relative z-10 bg-background"} flex ${TOP_ROW} shrink-0 items-center justify-between gap-3 px-3 sm:px-4 ${CAPTION_BUTTONS_INSET}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {onBackToProjects && (
@@ -332,7 +332,7 @@ export function ProjectWorkspaceView({
       {/* Main full-width content surface */}
       {activeTab === "chats" ? (
         <div data-scrollable className="min-h-0 flex-1 overflow-y-auto overscroll-none">
-          <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+          <div className="mx-auto w-full max-w-5xl px-4 pb-8 pt-16 sm:px-8">
             {projectChats.length > 0 && (
               <div className="mb-4 flex items-center gap-2 border-b border-border/60 pb-2">
                 <MagnifyingGlass className="size-3.5 shrink-0 text-muted-foreground/70" aria-hidden="true" />

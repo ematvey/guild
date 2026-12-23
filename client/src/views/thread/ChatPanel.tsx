@@ -722,14 +722,16 @@ export const ChatPanel = memo(function ChatPanel({
                 onDelete={headerDelete}
               />
 
-              <NotificationsOffer />
+              <div className="relative z-10 shrink-0 [&:not(:empty)]:pt-11">
+                <NotificationsOffer />
 
-              <SubagentsPanel
-                chatId={viewChatId}
-                nodes={subagentNodes}
-                readOnly={access === "readonly"}
-                onOpenChat={openChildChat}
-              />
+                <SubagentsPanel
+                  chatId={viewChatId}
+                  nodes={subagentNodes}
+                  readOnly={access === "readonly"}
+                  onOpenChat={openChildChat}
+                />
+              </div>
 
               <PreviewProvider value={openPreview}>
                 <GenuiHostContext.Provider value={genuiHost}>
