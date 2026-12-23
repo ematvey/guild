@@ -45,6 +45,7 @@ var DefaultNotifyChannels = []string{
 	"guild_spaces",
 	"guild_member_connections",
 	"guild_admin_integrations",
+	"guild_admin_compliance",
 	"guild_admin_llm_config",
 	"guild_admin_identity",
 	"guild_execution_profiles",
