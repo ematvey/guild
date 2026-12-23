@@ -1222,6 +1222,61 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 		t.Fatalf("guild_workspace member part did not push app_list")
 	}
 
+	// Live UpdateChat rename and pin/unpin must push updated thread_list frames over WS.
+	renamedTitle := "Renamed live chat"
+	pinnedTrue := true
+	if _, err := store.UpdateChat(ctx, orgID, activeChat.ID, alice, true, &renamedTitle, nil, &pinnedTrue); err != nil {
+		t.Fatalf("UpdateChat rename+pin: %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier rename+pin: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	var renamedRow *threads.ChatRow
+	for _, it := range items {
+		if it.Frame.Type != "thread_list" {
+			continue
+		}
+		for i := range it.Frame.Chats {
+			if it.Frame.Chats[i].ID == activeChat.ID {
+				row := it.Frame.Chats[i]
+				renamedRow = &row
+			}
+		}
+	}
+	if renamedRow == nil {
+		t.Fatalf("UpdateChat rename+pin did not push thread_list for chat %s", activeChat.ID)
+	}
+	if renamedRow.Title == nil || *renamedRow.Title != renamedTitle {
+		t.Fatalf("expected pushed title %q, got %v", renamedTitle, renamedRow.Title)
+	}
+	if renamedRow.PinnedAt == nil || *renamedRow.PinnedAt == "" {
+		t.Fatalf("expected pushed pinned_at to be set after pin")
+	}
+	pinnedFalse := false
+	if _, err := store.UpdateChat(ctx, orgID, activeChat.ID, alice, false, nil, nil, &pinnedFalse); err != nil {
+		t.Fatalf("UpdateChat unpin: %v", err)
+	}
+	if err := nh.Barrier(ctx); err != nil {
+		t.Fatalf("barrier unpin: %v", err)
+	}
+	items, _, _, _, _, _ = sink.Drain()
+	var unpinnedRow *threads.ChatRow
+	for _, it := range items {
+		if it.Frame.Type != "thread_list" {
+			continue
+		}
+		for i := range it.Frame.Chats {
+			if it.Frame.Chats[i].ID == activeChat.ID {
+				row := it.Frame.Chats[i]
+				unpinnedRow = &row
+			}
+		}
+	}
+	if unpinnedRow == nil || unpinnedRow.PinnedAt != nil {
+		t.Fatalf("expected pushed pinned_at to clear after unpin, got %+v", unpinnedRow)
+	}
+
 	// 3. Dedicated channels guild_projects, guild_machines, guild_machine_status (#13).
 	_ = db.Notify(ctx, pool, "guild_projects", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","project_id":"p1","action":"created"}`)
 	_ = db.Notify(ctx, pool, "guild_machines", `{"org_id":"`+orgID+`","user_id":"`+aliceID+`","machine_id":"m-1","action":"created"}`)

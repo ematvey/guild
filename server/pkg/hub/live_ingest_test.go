@@ -482,3 +482,59 @@ func TestAppRefreshPathsAreSerialized(t *testing.T) {
 	require.Equal(t, `[{"call":1}]`, apps[0])
 	require.Equal(t, `[{"call":2}]`, apps[1])
 }
+
+func TestMemberWorkspaceAppsRefreshDoesNotBlockDispatcher(t *testing.T) {
+	h := NewLiveHub()
+	orgID, userID := crypto.UUIDv7(), crypto.UUIDv7()
+	sink := NewSocketSink("work", nil)
+	member := &LiveMember{ConnID: crypto.UUIDv7(), OrgID: orgID, UserID: userID, Sink: sink}
+	member.SetUser(&auth.User{ID: userID, OrgID: orgID, Role: "member"})
+	h.RegisterMember(member)
+	defer h.UnregisterMember(userID, member.ConnID)
+
+	started := make(chan struct{}, 1)
+	unblock := make(chan struct{})
+	providers := SnapshotProviders{
+		Apps: func(ctx context.Context, org, uid string) (json.RawMessage, error) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-unblock:
+				return json.RawMessage(`[{"id":"app-1"}]`), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	feed := NewFeedForwarder(h, nil, nil, providers, nil)
+	defer feed.Close()
+
+	payload, err := json.Marshal(map[string]any{
+		"org_id":  orgID,
+		"user_id": userID,
+		"parts":   []string{"member"},
+	})
+	require.NoError(t, err)
+	start := time.Now()
+	feed.handleNotify("guild_workspace", string(payload))
+	require.Less(t, time.Since(start), 100*time.Millisecond)
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("member workspace Apps refresh did not start")
+	}
+	close(unblock)
+
+	require.Eventually(t, func() bool {
+		items, _, _, _, _, _ := sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "app_list" {
+				return true
+			}
+		}
+		return false
+	}, time.Second, 10*time.Millisecond)
+}
