@@ -54,6 +54,7 @@ type SnapshotProviders struct {
 	AdminProfiles        func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	Harnesses            func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
 	AdminIntegrations    func(ctx context.Context, orgID, userID string) (integrations json.RawMessage, err error)
+	AdminCompliance      func(ctx context.Context, orgID, userID string) (compliance json.RawMessage, err error)
 	AdminLLMConfig       func(ctx context.Context, orgID, userID string) (providers json.RawMessage, routes json.RawMessage, err error)
 	AdminIdentity        func(ctx context.Context, orgID, userID string) (providers json.RawMessage, scimTokens json.RawMessage, scimBaseURL string, err error)
 	Agents               func(ctx context.Context, orgID, userID string) (json.RawMessage, error)
@@ -377,6 +378,48 @@ func (f *FeedForwarder) refreshAdminIntegrations(ctx context.Context, orgID stri
 	}
 }
 
+func (f *FeedForwarder) refreshAdminCompliance(ctx context.Context, orgID string) {
+	targets := f.adminTargetsForFrame(orgID, "admin_compliance")
+	if len(targets) == 0 {
+		return
+	}
+	callerUserID := targets[0].UserID
+	var (
+		raw json.RawMessage
+		err error
+	)
+	for attempt := 0; ; attempt++ {
+		pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+		raw, err = f.providers.AdminCompliance(pctx, orgID, callerUserID)
+		cancel()
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || attempt >= len(catalogProviderRetryDelays) {
+			if ctx.Err() == nil {
+				f.logger.Warn("ws admin_compliance refresh failed",
+					"org_id", sanitizeLogField(orgID),
+					"attempts", attempt+1,
+					"err", err,
+				)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(catalogProviderRetryDelays[attempt]):
+		}
+	}
+	if len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	frame := ServerFrame{Type: "admin_compliance", Compliance: raw}
+	for _, m := range f.adminTargetsForFrame(orgID, "admin_compliance") {
+		m.Sink.Send(frame)
+	}
+}
+
 func (f *FeedForwarder) refreshAdminLLMConfig(ctx context.Context, orgID string) {
 	targets := f.adminTargetsForFrame(orgID, "admin_llm_config")
 	if len(targets) == 0 {
@@ -640,6 +683,21 @@ func (f *FeedForwarder) HandleRoleChange(ctx context.Context, member *LiveMember
 			member.Sink.Send(ServerFrame{Type: "admin_integrations", Integrations: json.RawMessage("[]")})
 		}
 	}
+	if f.providers.AdminCompliance != nil && sinkAllows(member.Sink, "admin_compliance") {
+		if newUser.Role == "admin" {
+			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
+			raw, err := f.providers.AdminCompliance(pctx, member.OrgID, member.UserID)
+			cancel()
+			if err == nil {
+				if len(raw) == 0 {
+					raw = json.RawMessage("{}")
+				}
+				member.Sink.Send(ServerFrame{Type: "admin_compliance", Compliance: raw})
+			}
+		} else {
+			member.Sink.Send(ServerFrame{Type: "admin_compliance", Compliance: json.RawMessage("{}")})
+		}
+	}
 	// Refresh Control Center admin LLM Gateway configuration on admin promotion or demotion.
 	if f.providers.AdminLLMConfig != nil && sinkAllows(member.Sink, "admin_llm_config") {
 		if newUser.Role == "admin" {
@@ -835,6 +893,12 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 							orgID := msg.OrgID
 							f.enqueueCatalogRefresh("apps:"+orgID, func(pctx context.Context) {
 								f.refreshApps(pctx, orgID)
+							})
+						}
+						if f.providers.AdminCompliance != nil {
+							orgID := msg.OrgID
+							f.enqueueAdminCatalogRefresh("admin_compliance:"+orgID, func(pctx context.Context) {
+								f.refreshAdminCompliance(pctx, orgID)
 							})
 						}
 						if f.providers.Spaces != nil {
@@ -1070,6 +1134,11 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 			f.enqueueCatalogRefresh(key, func(pctx context.Context) {
 				f.refreshMemberConnections(pctx, orgID, userID)
 			})
+			if f.providers.AdminCompliance != nil {
+				f.enqueueAdminCatalogRefresh("admin_compliance:"+orgID, func(pctx context.Context) {
+					f.refreshAdminCompliance(pctx, orgID)
+				})
+			}
 		}
 	case "guild_execution_profiles":
 		orgID := parseOrgNotifyPayload(payload)
@@ -1116,6 +1185,11 @@ func (f *FeedForwarder) handleNotify(channel, payload string) {
 		if orgID != "" && f.providers.AdminIntegrations != nil {
 			f.enqueueAdminCatalogRefresh("admin_integrations:"+orgID, func(pctx context.Context) {
 				f.refreshAdminIntegrations(pctx, orgID)
+			})
+		}
+		if orgID != "" && f.providers.AdminCompliance != nil {
+			f.enqueueAdminCatalogRefresh("admin_compliance:"+orgID, func(pctx context.Context) {
+				f.refreshAdminCompliance(pctx, orgID)
 			})
 		}
 	case "guild_admin_llm_config":
@@ -1791,6 +1865,19 @@ func (f *FeedForwarder) pushWorkspaceAndCatalogsToMember(ctx context.Context, me
 				raw = json.RawMessage("[]")
 			}
 			sink.Send(ServerFrame{Type: "admin_integrations", Integrations: raw})
+			return nil
+		})
+	}
+	if f.providers.AdminCompliance != nil && sinkAllows(sink, "admin_compliance") {
+		run("admin_compliance", func(pctx context.Context) error {
+			raw, err := f.providers.AdminCompliance(pctx, orgID, userID)
+			if err != nil {
+				return err
+			}
+			if len(raw) == 0 {
+				raw = json.RawMessage("{}")
+			}
+			sink.Send(ServerFrame{Type: "admin_compliance", Compliance: raw})
 			return nil
 		})
 	}

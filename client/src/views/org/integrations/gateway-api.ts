@@ -447,6 +447,7 @@ export interface OrgComplianceResponse {
   all_members_needing: number;
   integrations: OrgComplianceIntegrationSummary[];
   members: OrgComplianceMemberRow[];
+  adoptions?: Record<string, IntegrationAdoptionResponse>;
 }
 
 export type IntegrationTrackKind = "personal" | "shared" | "both";

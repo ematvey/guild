@@ -409,77 +409,25 @@ func adoptionStatusSortRank(m AdoptionMemberRow) int {
 	return 4
 }
 
-// GetIntegrationAdoption computes connection compliance for one Integration across active and all members.
-func (s *Store) GetIntegrationAdoption(ctx context.Context, orgID, slug string, activeDays int) (*IntegrationAdoptionResponse, error) {
-	activeDays = clampDays(activeDays, 14, 90)
-	it, err := s.GetIntegration(ctx, orgID, slug)
-	if err != nil {
-		return nil, err
-	}
-	if it == nil {
-		return nil, fmt.Errorf("integration %q not found", slug)
-	}
+type memberConnInfo struct {
+	status      string
+	lastError   string
+	connectedAt *time.Time
+}
 
-	members, err := s.loadOrgMembersWithActivity(ctx, orgID, activeDays)
-	if err != nil {
-		return nil, err
-	}
+type memberCallCounts struct {
+	calls  int
+	failed int
+}
 
-	// Personal connection status per user for this integration
-	type connInfo struct {
-		status      string
-		lastError   string
-		connectedAt *time.Time
-	}
-	connByUser := map[string]connInfo{}
-	cRows, err := s.pool.Query(ctx, `
-		SELECT user_id::text, status, COALESCE(last_error, ''), connected_at
-		FROM member_integration_connections
-		WHERE org_id = $1::uuid AND integration_name = $2
-	`, orgID, slug)
-	if err != nil {
-		return nil, err
-	}
-	defer cRows.Close()
-	for cRows.Next() {
-		var uid string
-		var ci connInfo
-		if cRows.Scan(&uid, &ci.status, &ci.lastError, &ci.connectedAt) == nil {
-			connByUser[uid] = ci
-		}
-	}
-	if err := cRows.Err(); err != nil {
-		return nil, err
-	}
-
-	// 30d call + failure counts per user for this integration
-	type callCounts struct{ calls, failed int }
-	callsByUser := map[string]callCounts{}
-	since30d := time.Now().UTC().AddDate(0, 0, -29).Truncate(24 * time.Hour)
-	aRows, err := s.pool.Query(ctx, `
-		SELECT
-			user_id::text,
-			COUNT(*)::int,
-			COUNT(*) FILTER (WHERE outcome <> 'ok' AND outcome <> 'approval_required')::int
-		FROM integration_audit_events
-		WHERE org_id = $1::uuid AND integration_name = $2 AND created_at >= $3 AND user_id IS NOT NULL
-		GROUP BY user_id
-	`, orgID, slug, since30d)
-	if err != nil {
-		return nil, err
-	}
-	defer aRows.Close()
-	for aRows.Next() {
-		var uid string
-		var cc callCounts
-		if aRows.Scan(&uid, &cc.calls, &cc.failed) == nil {
-			callsByUser[uid] = cc
-		}
-	}
-	if err := aRows.Err(); err != nil {
-		return nil, err
-	}
-
+func buildIntegrationAdoption(
+	orgID string,
+	it *IntegrationRow,
+	activeDays int,
+	members []orgMemberActivity,
+	connByUser map[string]memberConnInfo,
+	callsByUser map[string]memberCallCounts,
+) *IntegrationAdoptionResponse {
 	reqSet := map[string]bool{}
 	for _, t := range it.MemberAuth.RequiredTeams {
 		reqSet[strings.ToLower(strings.TrimSpace(t))] = true
@@ -582,7 +530,6 @@ func (s *Store) GetIntegrationAdoption(ctx context.Context, orgID, slug string, 
 		}
 
 		for _, tname := range m.teams {
-			// Only include teams relevant to this integration's audience or required teams.
 			if it.MemberAuth.AudienceMode == "teams" && !reqSet[strings.ToLower(tname)] {
 				matched := false
 				for _, at := range it.MemberAuth.AllowedTeams {
@@ -618,7 +565,6 @@ func (s *Store) GetIntegrationAdoption(ctx context.Context, orgID, slug string, 
 		if ri != rj {
 			return ri < rj
 		}
-		// Within same bucket, most recently active first, then email
 		ti, tj := res.Members[i].LastActiveAt, res.Members[j].LastActiveAt
 		if ti != nil && tj != nil && !ti.Equal(*tj) {
 			return ti.After(*tj)
@@ -640,11 +586,78 @@ func (s *Store) GetIntegrationAdoption(ctx context.Context, orgID, slug string, 
 		res.Teams = append(res.Teams, *teamStats[name])
 	}
 
-	return res, nil
+	return res
+}
+
+// GetIntegrationAdoption computes connection compliance for one Integration across active and all members.
+func (s *Store) GetIntegrationAdoption(ctx context.Context, orgID, slug string, activeDays int) (*IntegrationAdoptionResponse, error) {
+	activeDays = clampDays(activeDays, 14, 90)
+	it, err := s.GetIntegration(ctx, orgID, slug)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, fmt.Errorf("integration %q not found", slug)
+	}
+
+	members, err := s.loadOrgMembersWithActivity(ctx, orgID, activeDays)
+	if err != nil {
+		return nil, err
+	}
+
+	connByUser := map[string]memberConnInfo{}
+	cRows, err := s.pool.Query(ctx, `
+		SELECT user_id::text, status, COALESCE(last_error, ''), connected_at
+		FROM member_integration_connections
+		WHERE org_id = $1::uuid AND integration_name = $2
+	`, orgID, slug)
+	if err != nil {
+		return nil, err
+	}
+	defer cRows.Close()
+	for cRows.Next() {
+		var uid string
+		var ci memberConnInfo
+		if cRows.Scan(&uid, &ci.status, &ci.lastError, &ci.connectedAt) == nil {
+			connByUser[uid] = ci
+		}
+	}
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+
+	callsByUser := map[string]memberCallCounts{}
+	since30d := time.Now().UTC().AddDate(0, 0, -29).Truncate(24 * time.Hour)
+	aRows, err := s.pool.Query(ctx, `
+		SELECT
+			user_id::text,
+			COUNT(*)::int,
+			COUNT(*) FILTER (WHERE outcome <> 'ok' AND outcome <> 'approval_required')::int
+		FROM integration_audit_events
+		WHERE org_id = $1::uuid AND integration_name = $2 AND created_at >= $3 AND user_id IS NOT NULL
+		GROUP BY user_id
+	`, orgID, slug, since30d)
+	if err != nil {
+		return nil, err
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var uid string
+		var cc memberCallCounts
+		if aRows.Scan(&uid, &cc.calls, &cc.failed) == nil {
+			callsByUser[uid] = cc
+		}
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return buildIntegrationAdoption(orgID, it, activeDays, members, connByUser, callsByUser), nil
 }
 
 // GetOrgCompliance summarizes personal-connection compliance across all enabled Integrations
-// with required teams, surfacing active non-compliant members first.
+// with required teams, surfacing active non-compliant members first, and includes per-integration
+// adoption snapshots for every personal-auth integration.
 func (s *Store) GetOrgCompliance(ctx context.Context, orgID string, activeDays int) (*OrgComplianceResponse, error) {
 	activeDays = clampDays(activeDays, 14, 90)
 	integrations, err := s.ListIntegrations(ctx, orgID)
@@ -656,13 +669,10 @@ func (s *Store) GetOrgCompliance(ctx context.Context, orgID string, activeDays i
 		return nil, err
 	}
 
-	type connState struct {
-		status    string
-		lastError string
-	}
-	connByUser := map[string]map[string]connState{}
+	connByUser := map[string]map[string]memberConnInfo{}
+	connByIntegration := map[string]map[string]memberConnInfo{}
 	cRows, err := s.pool.Query(ctx, `
-		SELECT user_id::text, integration_name, status, COALESCE(last_error, '')
+		SELECT user_id::text, integration_name, status, COALESCE(last_error, ''), connected_at
 		FROM member_integration_connections
 		WHERE org_id = $1::uuid
 	`, orgID)
@@ -671,15 +681,50 @@ func (s *Store) GetOrgCompliance(ctx context.Context, orgID string, activeDays i
 	}
 	defer cRows.Close()
 	for cRows.Next() {
-		var uid, iname, st, lastErr string
-		if cRows.Scan(&uid, &iname, &st, &lastErr) == nil {
+		var uid, iname string
+		var ci memberConnInfo
+		if cRows.Scan(&uid, &iname, &ci.status, &ci.lastError, &ci.connectedAt) == nil {
 			if connByUser[uid] == nil {
-				connByUser[uid] = map[string]connState{}
+				connByUser[uid] = map[string]memberConnInfo{}
 			}
-			connByUser[uid][iname] = connState{status: st, lastError: lastErr}
+			connByUser[uid][iname] = ci
+			if connByIntegration[iname] == nil {
+				connByIntegration[iname] = map[string]memberConnInfo{}
+			}
+			connByIntegration[iname][uid] = ci
 		}
 	}
 	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+
+	callsByIntegration := map[string]map[string]memberCallCounts{}
+	since30d := time.Now().UTC().AddDate(0, 0, -29).Truncate(24 * time.Hour)
+	aRows, err := s.pool.Query(ctx, `
+		SELECT
+			integration_name,
+			user_id::text,
+			COUNT(*)::int,
+			COUNT(*) FILTER (WHERE outcome <> 'ok' AND outcome <> 'approval_required')::int
+		FROM integration_audit_events
+		WHERE org_id = $1::uuid AND created_at >= $2 AND user_id IS NOT NULL
+		GROUP BY integration_name, user_id
+	`, orgID, since30d)
+	if err != nil {
+		return nil, err
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var iname, uid string
+		var cc memberCallCounts
+		if aRows.Scan(&iname, &uid, &cc.calls, &cc.failed) == nil {
+			if callsByIntegration[iname] == nil {
+				callsByIntegration[iname] = map[string]memberCallCounts{}
+			}
+			callsByIntegration[iname][uid] = cc
+		}
+	}
+	if err := aRows.Err(); err != nil {
 		return nil, err
 	}
 
@@ -687,12 +732,24 @@ func (s *Store) GetOrgCompliance(ctx context.Context, orgID string, activeDays i
 		ActiveDays:   activeDays,
 		Integrations: []OrgComplianceIntegrationSummary{},
 		Members:      []OrgComplianceMemberRow{},
+		Adoptions:    map[string]*IntegrationAdoptionResponse{},
 	}
 
-	// Collect all enabled personal integrations that have required teams.
+	// Collect all enabled personal integrations that have required teams, and build live
+	// per-integration adoption snapshots for every personal-auth integration.
 	var tracked []*IntegrationRow
 	for i := range integrations {
 		it := &integrations[i]
+		if it.MemberAuth.Enabled {
+			res.Adoptions[it.Name] = buildIntegrationAdoption(
+				orgID,
+				it,
+				activeDays,
+				members,
+				connByIntegration[it.Name],
+				callsByIntegration[it.Name],
+			)
+		}
 		if !it.Enabled || !it.MemberAuth.Enabled || len(it.MemberAuth.RequiredTeams) == 0 {
 			continue
 		}

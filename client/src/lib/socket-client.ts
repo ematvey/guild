@@ -111,6 +111,8 @@ export interface SocketHandlers {
   onHarnesses?: (harnesses: HarnessRow[]) => void;
   /** Organization integrations and shared connections pushed to Control Center admins. */
   onAdminIntegrations?: (integrations: AdminIntegrationRow[]) => void;
+  /** Live organization personal-integration compliance and adoption pushed to Control Center admins. */
+  onAdminCompliance?: (compliance: Record<string, unknown>) => void;
   /** Sanitized Hosted LLM Gateway providers and model routes pushed to Control Center admins. */
   onAdminLLMConfig?: (providers: AdminLLMProviderRow[], routes: AdminLLMModelRouteRow[]) => void;
   /** Sanitized upstream identity providers and SCIM bearer tokens pushed to Control Center admins. */
@@ -274,6 +276,9 @@ export function routeMessage(message: ServerFrame, handlers: SocketHandlers): vo
       return;
     case "admin_integrations":
       handlers.onAdminIntegrations?.(message.integrations);
+      return;
+    case "admin_compliance":
+      handlers.onAdminCompliance?.(message.compliance);
       return;
     case "admin_llm_config":
       handlers.onAdminLLMConfig?.(message.providers, message.routes);

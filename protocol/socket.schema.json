@@ -58,6 +58,7 @@
     "AdminProfiles": { "$ref": "#/$defs/AdminProfiles" },
     "Harnesses": { "$ref": "#/$defs/Harnesses" },
     "AdminIntegrations": { "$ref": "#/$defs/AdminIntegrations" },
+    "AdminCompliance": { "$ref": "#/$defs/AdminCompliance" },
     "AdminLLMConfig": { "$ref": "#/$defs/AdminLLMConfig" },
     "AdminIdentity": { "$ref": "#/$defs/AdminIdentity" },
     "ChatTreeFrame": { "$ref": "#/$defs/ChatTreeFrame" },
@@ -96,7 +97,7 @@
     "ControlServerFrame": {
       "allOf": [
         {"$ref": "#/$defs/ServerFrame"},
-        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "space_list", "space_event", "harnesses", "admin_profiles", "admin_integrations", "admin_llm_config", "admin_identity", "org_event"]}}}
+        {"properties": {"type": {"enum": ["hello", "pong", "auth_required", "displaced", "error", "workspace_identity", "member_profile", "agent_list", "agent_run", "agent_threads", "agent_routines", "routine_list", "activity_run", "activity_run_unavailable", "activity_conversation", "activity_list", "activity_list_unavailable", "skill_catalog", "app_list", "space_list", "space_event", "harnesses", "admin_profiles", "admin_integrations", "admin_compliance", "admin_llm_config", "admin_identity", "org_event"]}}}
       ]
     },
     "WorkClientFrame": {
@@ -155,6 +156,7 @@
         { "$ref": "#/$defs/AdminProfiles" },
         { "$ref": "#/$defs/Harnesses" },
         { "$ref": "#/$defs/AdminIntegrations" },
+        { "$ref": "#/$defs/AdminCompliance" },
         { "$ref": "#/$defs/AdminLLMConfig" },
         { "$ref": "#/$defs/AdminIdentity" },
         { "$ref": "#/$defs/ChatTreeFrame" },
@@ -789,6 +791,16 @@
           "type": "array",
           "items": { "$ref": "https://guild.local/protocol/rest.schema.json#/$defs/AdminIntegrationRow" }
         }
+      }
+    },
+    "AdminCompliance": {
+      "description": "Live organization personal-integration connection compliance and per-integration adoption snapshot visible to Control Center admins. Sent on connect, reconnect, role changes, and whenever integration requirements or member connection statuses change.",
+      "type": "object",
+      "required": ["type", "compliance"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "admin_compliance" },
+        "compliance": { "type": "object" }
       }
     },
     "AdminLLMConfig": {

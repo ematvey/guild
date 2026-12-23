@@ -244,9 +244,24 @@ function AuditLogTable({ slug }: { slug: string }) {
 
 const PERIODS = [7, 30, 90] as const;
 
-export function UsageTab({ slug, initialUsage }: { slug: string; initialUsage?: IntegrationUsageResponse | null }) {
+export function UsageTab({
+  slug,
+  initialUsage,
+  view = "analytics",
+  onViewChange,
+}: {
+  slug: string;
+  initialUsage?: IntegrationUsageResponse | null;
+  view?: "analytics" | "audit";
+  onViewChange?: (next: "analytics" | "audit") => void;
+}) {
   const [days, setDays] = useState<(typeof PERIODS)[number]>(30);
-  const [view, setView] = useState<"analytics" | "audit">("analytics");
+  const [localView, setLocalView] = useState<"analytics" | "audit">(view);
+  const effectiveView = onViewChange ? view : localView;
+  const setView = (next: "analytics" | "audit") => {
+    if (onViewChange) onViewChange(next);
+    else setLocalView(next);
+  };
   const [usage, setUsage] = useState<IntegrationUsageResponse | null>(initialUsage ?? null);
   const [loading, setLoading] = useState(!initialUsage);
   const [error, setError] = useState<string | null>(null);
@@ -303,7 +318,9 @@ export function UsageTab({ slug, initialUsage }: { slug: string; initialUsage?: 
             type="button"
             onClick={() => setView("analytics")}
             className={
-              view === "analytics" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+              effectiveView === "analytics"
+                ? "font-medium text-foreground"
+                : "text-muted-foreground hover:text-foreground"
             }
           >
             Analytics
@@ -314,7 +331,9 @@ export function UsageTab({ slug, initialUsage }: { slug: string; initialUsage?: 
           <button
             type="button"
             onClick={() => setView("audit")}
-            className={view === "audit" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}
+            className={
+              effectiveView === "audit" ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+            }
           >
             Raw audit log{usage ? ` (${compactCount(usage.totals.calls)})` : ""}
           </button>
@@ -324,7 +343,7 @@ export function UsageTab({ slug, initialUsage }: { slug: string; initialUsage?: 
         </div>
       </div>
 
-      {view === "audit" ? (
+      {effectiveView === "audit" ? (
         <AuditLogTable slug={slug} />
       ) : error ? (
         <div role="alert" className="flex items-center gap-2 text-sm text-destructive">

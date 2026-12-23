@@ -96,6 +96,7 @@ type ServerFrame struct {
 	Profiles             json.RawMessage `json:"profiles,omitempty"`
 	Harnesses            json.RawMessage `json:"harnesses,omitempty"`
 	Integrations         json.RawMessage `json:"integrations,omitempty"`
+	Compliance           json.RawMessage `json:"compliance,omitempty"`
 	Providers            json.RawMessage `json:"providers,omitempty"`
 	Routes               json.RawMessage `json:"routes,omitempty"`
 	SCIMTokens           json.RawMessage `json:"scim_tokens,omitempty"`
@@ -132,7 +133,7 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 		f.Type != "thread_state" && f.Type != "context_usage" && f.Type != "live_frame" &&
 		f.Type != "thread_list" && f.Type != "archived_thread_list" && f.Type != "thread_events" &&
 		f.Type != "activity_run" && f.Type != "activity_list" && f.Type != "activity_conversation" &&
-		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
+		f.Type != "routine_list" && f.Type != "agent_list" && f.Type != "space_list" && f.Type != "space_event" && f.Type != "member_connections" && f.Type != "profiles" && f.Type != "admin_profiles" && f.Type != "harnesses" && f.Type != "admin_integrations" && f.Type != "admin_compliance" && f.Type != "admin_llm_config" && f.Type != "admin_identity" {
 		return raw, nil
 	}
 	var m map[string]json.RawMessage
@@ -235,6 +236,10 @@ func (f ServerFrame) MarshalJSON() ([]byte, error) {
 	case "admin_integrations":
 		if _, ok := m["integrations"]; !ok {
 			m["integrations"] = json.RawMessage("[]")
+		}
+	case "admin_compliance":
+		if _, ok := m["compliance"]; !ok {
+			m["compliance"] = json.RawMessage("{}")
 		}
 	case "admin_llm_config":
 		if _, ok := m["providers"]; !ok {
@@ -459,6 +464,7 @@ var DeferredUntilSync = map[string]bool{
 	"admin_profiles":            false,
 	"harnesses":                 false,
 	"admin_integrations":        false,
+	"admin_compliance":          false,
 	"admin_llm_config":          false,
 	"admin_identity":            false,
 	"agent_list":                false,

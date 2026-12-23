@@ -219,4 +219,14 @@ func TestIntegrationUsageAndAdoptionAnalytics(t *testing.T) {
 	if comp.ActiveMembersNeeding != 2 || comp.AllMembersNeeding != 3 || comp.TotalRequiredActive != 3 || comp.ConnectedRequiredActive != 1 {
 		t.Fatalf("unexpected org compliance response: %+v", comp)
 	}
+	hubspotAdoption := comp.Adoptions["hubspot-personal"]
+	if hubspotAdoption == nil {
+		t.Fatalf("expected comp.Adoptions[\"hubspot-personal\"] to be populated, got %+v", comp.Adoptions)
+	}
+	if hubspotAdoption.RequiredActiveTotal != 3 || hubspotAdoption.RequiredActiveConnected != 1 || hubspotAdoption.RequiredActiveExpired != 1 || hubspotAdoption.RequiredActiveMissing != 1 {
+		t.Fatalf("unexpected bundled adoption metrics: %+v", hubspotAdoption)
+	}
+	if len(hubspotAdoption.Members) != len(adoption.Members) {
+		t.Fatalf("expected bundled adoption members (%d) to match per-integration adoption (%d)", len(hubspotAdoption.Members), len(adoption.Members))
+	}
 }
