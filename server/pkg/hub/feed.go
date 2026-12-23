@@ -1398,12 +1398,16 @@ func (f *FeedForwarder) pushWorkspaceParts(ctx context.Context, orgID, userID st
 			if f.store != nil {
 				if chats, err := f.store.ListChats(ctx, orgID, userID, false); err == nil {
 					f.sendToUser(userID, ServerFrame{Type: "thread_list", Chats: chats})
+				} else {
+					f.logger.Warn("push workspace chats failed", "org_id", orgID, "user_id", sanitizeLogField(userID), "err", err)
 				}
 			}
 		case "archived":
 			if f.store != nil {
 				if chats, err := f.store.ListChats(ctx, orgID, userID, true); err == nil {
 					f.sendToUser(userID, ServerFrame{Type: "archived_thread_list", Chats: chats})
+				} else {
+					f.logger.Warn("push workspace archived chats failed", "org_id", orgID, "user_id", sanitizeLogField(userID), "err", err)
 				}
 			}
 		case "projects":

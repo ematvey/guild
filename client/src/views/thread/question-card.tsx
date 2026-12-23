@@ -17,14 +17,26 @@ export function QuestionCard({
 }) {
   const id = useId();
   const [answers, setAnswers] = useState<string[][]>(() => question.questions.map(() => []));
+  const [otherSelected, setOtherSelected] = useState<boolean[]>(() => question.questions.map(() => false));
+  const [otherTexts, setOtherTexts] = useState<string[]>(() => question.questions.map(() => ""));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const settled = question.answers;
   const canAnswer = chatId !== null && !settled;
-  const selections = answers.map((answer) => answer.filter((value) => value.trim() !== ""));
+  const selections = question.questions.map((_, index) => {
+    const base = (answers[index] ?? []).filter((value) => value.trim() !== "");
+    const custom = otherSelected[index] ? (otherTexts[index] ?? "").trim() : "";
+    return custom !== "" ? [...base, custom] : base;
+  });
   const hasAnswer = selections.some((answer) => answer.length > 0);
   function setAnswer(index: number, value: string[]) {
     setAnswers((current) => current.map((previous, i) => (i === index ? value : previous)));
+  }
+  function setOtherChecked(index: number, checked: boolean) {
+    setOtherSelected((current) => current.map((previous, i) => (i === index ? checked : previous)));
+  }
+  function setOtherText(index: number, value: string) {
+    setOtherTexts((current) => current.map((previous, i) => (i === index ? value : previous)));
   }
 
   if (!canAnswer) {
@@ -69,6 +81,7 @@ export function QuestionCard({
         <div className="max-h-[40dvh] space-y-4 overflow-y-auto overscroll-none px-4 pb-3 sm:px-5">
           {question.questions.map(({ question: prompt, choices, multiple }, index) => {
             const safeChoices = Array.isArray(choices) ? choices : [];
+            const isOther = otherSelected[index] ?? false;
             return (
               <fieldset className="min-w-0" key={index} disabled={sending || stopping}>
                 <legend className="mb-3 block text-base font-medium">{prompt}</legend>
@@ -93,6 +106,7 @@ export function QuestionCard({
                           checked={answers[index]?.includes(choice) ?? false}
                           onChange={(event) => {
                             const current = answers[index] ?? [];
+                            if (!multiple) setOtherChecked(index, false);
                             setAnswer(
                               index,
                               multiple
@@ -106,6 +120,47 @@ export function QuestionCard({
                         <span className="min-w-0 break-words">{choice}</span>
                       </label>
                     ))}
+                    <div
+                      className={`rounded-xl text-sm transition-colors ${
+                        isOther ? "bg-primary/10 ring-1 ring-primary/35" : "bg-background/65 hover:bg-background"
+                      }`}
+                    >
+                      <label className="flex min-h-9 cursor-pointer items-start gap-2 px-3 py-2">
+                        <input
+                          className="mt-0.5 shrink-0"
+                          name={`${id}-${index}`}
+                          type={multiple ? "checkbox" : "radio"}
+                          checked={isOther}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setOtherChecked(index, checked);
+                            if (!multiple && checked) {
+                              setAnswer(index, []);
+                            }
+                          }}
+                        />
+                        <span className="min-w-0 break-words">Other</span>
+                      </label>
+                      {isOther && (
+                        <div className="px-3 pb-2.5">
+                          <textarea
+                            autoFocus
+                            rows={2}
+                            aria-label={`${prompt} — Other`}
+                            placeholder="Write your answer or comment…"
+                            className="min-h-14 w-full resize-y rounded-lg border border-border bg-background/80 px-2.5 py-1.5 text-sm outline-none"
+                            value={otherTexts[index] ?? ""}
+                            onChange={(event) => setOtherText(index, event.currentTarget.value)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                                event.preventDefault();
+                                event.currentTarget.form?.requestSubmit();
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </fieldset>
