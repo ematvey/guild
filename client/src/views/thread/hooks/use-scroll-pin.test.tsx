@@ -604,5 +604,26 @@ describe("useScrollPin and older-page history loading", () => {
     });
     expect(dom.pane.scrollTop).toBe(1100);
     expect(result.current.atBottom).toBe(false);
+
+    // Continuous rail scrubbing interpolates smoothly between turns and to maxScroll.
+    const turnNode1 = document.createElement("div");
+    turnNode1.setAttribute("data-user-turn", "u1");
+    setRect(turnNode1, -876, 60); // stop 0: 1100 + (-876 - 100) - 24 = 100
+    dom.content.insertBefore(turnNode1, turnNode);
+    // turnNode ("u2") is at rect.top = 124 -> stop 1: 1100 + (124 - 100) - 24 = 1100
+    let hit: string | null = null;
+    act(() => {
+      hit = result.current.scroll.scrubToTurn(0.5);
+    });
+    expect(dom.pane.scrollTop).toBe(600);
+    expect(hit).toBe("u2");
+
+    // Dragging to the bottom edge (1.5) reaches maxScroll = 2600 - 600 = 2000.
+    setRect(turnNode1, -376, 60);
+    setRect(turnNode, 624, 60);
+    act(() => {
+      result.current.scroll.scrubToTurn(1.5);
+    });
+    expect(dom.pane.scrollTop).toBe(2000);
   });
 });

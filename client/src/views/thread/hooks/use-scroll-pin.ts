@@ -287,6 +287,44 @@ export function useScrollPin(input: {
     [pane, stick, setAtBottom],
   );
 
+  /** Continuously scrubs scroll position along user turns during a drag on
+   *  the left turn rail. Integer values `0..N-1` align squarely with turn `i`
+   *  (24px inset); fractional values interpolate smoothly between consecutive
+   *  turns; values in `(N-1, N-0.5]` interpolate from the last turn down to
+   *  the bottom of the pane. */
+  const scrubToTurn = useCallback(
+    (position: number): string | null => {
+      const el = pane.current;
+      if (!el) return null;
+      const nodes = Array.from(el.querySelectorAll<HTMLElement>("[data-user-turn]"));
+      if (nodes.length === 0) return null;
+      const paneTop = el.getBoundingClientRect().top;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const stops = nodes.map((node) =>
+        Math.min(maxScroll, Math.max(0, el.scrollTop + (node.getBoundingClientRect().top - paneTop) - 24)),
+      );
+      const lastIdx = stops.length - 1;
+      const clamped = Math.max(0, Math.min(lastIdx + 0.5, position));
+      let targetTop: number;
+      if (clamped <= lastIdx) {
+        const lo = Math.floor(clamped);
+        const hi = Math.min(lastIdx, lo + 1);
+        const frac = clamped - lo;
+        targetTop = stops[lo]! + (stops[hi]! - stops[lo]!) * frac;
+      } else {
+        const tailFrac = (clamped - lastIdx) / 0.5;
+        targetTop = stops[lastIdx]! + (maxScroll - stops[lastIdx]!) * tailFrac;
+      }
+      stick.current = false;
+      el.scrollTop = Math.round(targetTop);
+      const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+      setAtBottom(near);
+      const nearestIdx = Math.min(lastIdx, Math.max(0, Math.round(clamped)));
+      return nodes[nearestIdx]?.getAttribute("data-user-turn") ?? null;
+    },
+    [pane, stick, setAtBottom],
+  );
+
   // A frame toggle grows the content under the reader. Stop following the
   // bottom, or the pin scrolls the row that was just clicked out from under
   // the pointer one frame after the click.
@@ -295,5 +333,15 @@ export function useScrollPin(input: {
     setAtBottom(false);
   }, [stick, setAtBottom]);
 
-  return { composerH, paneH, setComposerEl, setContentEl, onScroll, scrollToBottom, scrollToTurn, onFrameToggle };
+  return {
+    composerH,
+    paneH,
+    setComposerEl,
+    setContentEl,
+    onScroll,
+    scrollToBottom,
+    scrollToTurn,
+    scrubToTurn,
+    onFrameToggle,
+  };
 }

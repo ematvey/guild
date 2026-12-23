@@ -792,6 +792,7 @@ export const ChatPanel = memo(function ChatPanel({
                       atBottom,
                       scrollToBottom: scroll.scrollToBottom,
                       scrollToTurn: scroll.scrollToTurn,
+                      scrubToTurn: scroll.scrubToTurn,
                     }}
                   />
                 </GenuiHostContext.Provider>

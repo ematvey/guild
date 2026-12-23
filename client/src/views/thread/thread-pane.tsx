@@ -179,6 +179,7 @@ export interface ThreadPaneScroll {
   atBottom: boolean;
   scrollToBottom: () => void;
   scrollToTurn?: (turnKey: string, behavior?: ScrollBehavior) => void;
+  scrubToTurn?: (position: number) => string | null;
 }
 
 export function ThreadPane({
@@ -368,6 +369,14 @@ export function ThreadPane({
       scroll.scrollToTurn?.(turnKey, "smooth");
     },
     [scroll.scrollToTurn],
+  );
+
+  const handleRailScrub = useCallback(
+    (position: number) => {
+      const hit = scroll.scrubToTurn?.(position);
+      if (hit) setActiveTurnKey((prev) => (prev === hit ? prev : hit));
+    },
+    [scroll.scrubToTurn],
   );
 
   // The transcript is the expensive subtree: every keystroke in the
@@ -651,7 +660,12 @@ export function ThreadPane({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {navigating && <ThreadProgress />}
-      <TurnRail items={turnItems} activeKey={effectiveActiveTurnKey} onSelect={handleRailSelect} />
+      <TurnRail
+        items={turnItems}
+        activeKey={effectiveActiveTurnKey}
+        onSelect={handleRailSelect}
+        onScrub={scroll.scrubToTurn ? handleRailScrub : undefined}
+      />
       <FrameToggleContext.Provider value={scroll.onFrameToggle}>
         <div
           ref={scroll.pane}

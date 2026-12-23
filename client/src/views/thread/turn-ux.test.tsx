@@ -135,15 +135,45 @@ describe("TurnRail", () => {
     expect(container.querySelector("[data-turn-rail]")).toBeNull();
   });
 
-  it("jumps when clicking a tick or a hover preview entry", () => {
+  it("jumps when clicking a tick or a hover preview entry, and scrubs on pointer drag", () => {
     const onSelect = vi.fn();
+    const onScrub = vi.fn();
     const { container, getByLabelText, getByText } = render(
-      <TurnRail items={items} activeKey="u2" onSelect={onSelect} />,
+      <TurnRail items={items} activeKey="u2" onSelect={onSelect} onScrub={onScrub} />,
     );
 
-    fireEvent.click(getByLabelText("Jump to message 1: First question"));
-    expect(onSelect).toHaveBeenCalledWith("u1");
+    const track = container.querySelector<HTMLElement>("[data-turn-rail-track]")!;
+    track.getBoundingClientRect = () =>
+      ({
+        top: 100,
+        bottom: 200,
+        left: 0,
+        right: 28,
+        width: 28,
+        height: 100,
+        x: 0,
+        y: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
 
+    // Click a tick (pointerdown + pointerup without dragging).
+    const tick1 = getByLabelText("Jump to message 1: First question");
+    fireEvent.pointerDown(tick1, { pointerId: 1, button: 0, clientY: 125 });
+    fireEvent.pointerUp(track, { pointerId: 1, button: 0, clientY: 125 });
+    expect(onSelect).toHaveBeenCalledWith("u1");
+    expect(onScrub).not.toHaveBeenCalled();
+
+    // Drag along the rail from tick 1 center (y=125) down to tick 2 center (y=175).
+    onSelect.mockClear();
+    fireEvent.pointerDown(track, { pointerId: 2, button: 0, clientY: 125 });
+    fireEvent.pointerMove(track, { pointerId: 2, button: 0, clientY: 150 });
+    fireEvent.pointerMove(track, { pointerId: 2, button: 0, clientY: 175 });
+    fireEvent.pointerUp(track, { pointerId: 2, button: 0, clientY: 175 });
+    expect(onScrub).toHaveBeenCalledWith(0.5);
+    expect(onScrub).toHaveBeenCalledWith(1);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Hover preview list click still jumps cleanly.
     const nav = container.querySelector("[data-turn-rail]")!;
     fireEvent.mouseEnter(nav);
     fireEvent.click(getByText("Follow-up question"));
