@@ -461,6 +461,7 @@ func TestAppRefreshPathsAreSerialized(t *testing.T) {
 	}
 
 	feed.handleNotify("guild_apps", `{"org_id":"`+orgID+`"}`)
+	feed.handleNotify("guild_workspace", `{"org_id":"`+orgID+`","user_id":"`+userID+`","parts":["member"]}`)
 	select {
 	case <-started:
 		t.Fatal("second App refresh started before the first finished")
