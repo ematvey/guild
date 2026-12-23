@@ -636,7 +636,7 @@ export function AccessTab({
           <div>
             {sharedConnections.map((conn, idx) => (
               <SharedAccessRow
-                key={conn.name}
+                key={`${row.name}:${conn.name}`}
                 slug={row.name}
                 conn={conn}
                 index={idx}

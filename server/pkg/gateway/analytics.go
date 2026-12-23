@@ -197,7 +197,6 @@ func (s *Store) GetIntegrationUsage(ctx context.Context, orgID, slug string, day
 		WHERE org_id = $1::uuid AND integration_name = $2 AND created_at >= $3
 		GROUP BY tool_name
 		ORDER BY COUNT(*) DESC, tool_name ASC
-		LIMIT 50
 	`, orgID, slug, since)
 	if err != nil {
 		return nil, err
