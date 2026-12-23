@@ -1488,16 +1488,18 @@ func (s *Store) CaptureThreadState(
 		return nil, err
 	}
 
-	phase := ""
+	text, thinking, phase := "", "", ""
 	if generating {
+		text = buffers.Text
+		thinking = buffers.Thinking
 		phase = buffers.Phase
 	}
 	return &ThreadStateCapture{
 		ChatID:              chatID,
 		Seq:                 watermark,
 		Events:              windowEvents,
-		Text:                buffers.Text,
-		Thinking:            buffers.Thinking,
+		Text:                text,
+		Thinking:            thinking,
 		Generating:          generating,
 		Phase:               phase,
 		ProjectID:           projectID,

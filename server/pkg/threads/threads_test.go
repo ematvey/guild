@@ -2901,3 +2901,32 @@ func TestPatchArchivedNotifiesSessionEnd(t *testing.T) {
 		t.Fatalf("expected EndSession(thread_archived) on PATCH archived=true, got %+v", rt.ended)
 	}
 }
+
+func TestCaptureThreadStateOmitsLiveBuffersWhenIdle(t *testing.T) {
+	f := setupThreadsTest(t)
+	ctx := context.Background()
+	chat, err := f.store.CreateChat(ctx, f.orgID, f.alice.ID, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateChat: %v", err)
+	}
+	buffers := threads.LiveBuffers{Text: "stale text", Thinking: "stale thinking", Phase: "working"}
+
+	idle, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, buffers, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState idle: %v", err)
+	}
+	if idle.Generating || idle.Text != "" || idle.Thinking != "" || idle.Phase != "" {
+		t.Fatalf("idle thread state leaked live buffers: %+v", idle)
+	}
+
+	if err := f.store.SetGenerating(ctx, f.orgID, f.alice.ID, chat.ID, true); err != nil {
+		t.Fatalf("SetGenerating: %v", err)
+	}
+	running, err := f.store.CaptureThreadState(ctx, f.orgID, chat.ID, f.alice, buffers, false)
+	if err != nil {
+		t.Fatalf("CaptureThreadState running: %v", err)
+	}
+	if !running.Generating || running.Text != buffers.Text || running.Thinking != buffers.Thinking || running.Phase != buffers.Phase {
+		t.Fatalf("running thread state lost live buffers: %+v", running)
+	}
+}

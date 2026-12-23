@@ -191,12 +191,6 @@ func (s *Service) PublishSkill(
 			return "", errForbidden("you are not a member of that team")
 		}
 	}
-	if ctrl != nil && ctrl.Tombstoned {
-		if err := s.store.ClearTombstone(ctx, actor.OrgID, "skill", slug); err != nil {
-			return "", err
-		}
-	}
-
 	versions, err := s.store.ItemVersions(ctx, actor.OrgID, "skill", slug)
 	if err != nil {
 		return "", err
@@ -206,6 +200,14 @@ func (s *Service) PublishSkill(
 	bundle, manifest, err := buildSkillBundle(slug, version, desc, bodyMD, extraFiles)
 	if err != nil {
 		return "", err
+	}
+	if err := ValidateSkillFrontmatter([]byte(bodyMD)); err != nil {
+		return "", errBadRequest(err.Error())
+	}
+	if ctrl != nil && ctrl.Tombstoned {
+		if err := s.store.ClearTombstone(ctx, actor.OrgID, "skill", slug); err != nil {
+			return "", err
+		}
 	}
 	if err := s.PublishRegistryBundle(ctx, actor, "skill", slug, version, desc, manifest, bundle); err != nil {
 		return "", err
@@ -364,6 +366,13 @@ func (s *Service) ForkSkill(
 	if err != nil {
 		return "", errInternal(err.Error())
 	}
+	skillMD := parsed.ReadFile("SKILL.md")
+	if skillMD == nil {
+		return "", errBadRequest("skill bundles must contain SKILL.md at the root")
+	}
+	if err := ValidateSkillFrontmatter(skillMD); err != nil {
+		return "", errBadRequest(err.Error())
+	}
 	if ctrl != nil && ctrl.Tombstoned {
 		if err := s.store.ClearTombstone(ctx, actor.OrgID, "skill", slug); err != nil {
 			return "", err
@@ -405,6 +414,9 @@ func (s *Service) PublishRegistryBundle(
 		skillMD := parsed.ReadFile("SKILL.md")
 		if skillMD == nil {
 			return errBadRequest("skill bundles must contain SKILL.md at the root")
+		}
+		if err := ValidateSkillFrontmatter(skillMD); err != nil {
+			return errBadRequest(err.Error())
 		}
 		files := make([]FileMeta, 0, len(parsed.Entries))
 		for _, e := range parsed.Entries {

@@ -82,6 +82,7 @@ Bursts are shaped:
 
 - A changed Thread view republishes after one quiet 100 ms tick (300 ms max) and only when changed.
 - Catalog and list pushes coalesce bursts and skip identical frames per socket. A Thread list whose row set and order are unchanged emits single `chat_row` deltas to clients supporting `chat_row`.
+- Org-wide connection and admin catalog refreshes run off the notification loop with bounded per-user provider calls, so a slow provider never stalls Thread and chat status pushes.
 
 When the Core NATS connection reconnects, each server replica re-pushes workspace, Agent, App, Space, Routine, and Skill state for every connected Member, re-captures every shown Thread, and reconciles paired-Machine presence across replicas (`guild.machine.presence.sync`).
 

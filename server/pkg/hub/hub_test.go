@@ -1205,11 +1205,17 @@ func TestFinding5_6_12_13_24_SyncAndNotifyChannels(t *testing.T) {
 	if err := nh.Barrier(ctx); err != nil {
 		t.Fatalf("barrier member workspace: %v", err)
 	}
-	items, _, _, _, _, _ = sink.Drain()
 	sawAppList := false
-	for _, it := range items {
-		if it.Frame.Type == "app_list" {
-			sawAppList = true
+	deadline := time.Now().Add(3 * time.Second)
+	for !sawAppList && time.Now().Before(deadline) {
+		items, _, _, _, _, _ = sink.Drain()
+		for _, it := range items {
+			if it.Frame.Type == "app_list" {
+				sawAppList = true
+			}
+		}
+		if !sawAppList {
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 	if !sawAppList {
@@ -1676,6 +1682,9 @@ func TestLiveToolFramesAndResetSnapshot(t *testing.T) {
 	chat, err := store.CreateChat(ctx, orgID, aliceID, nil, nil)
 	if err != nil {
 		t.Fatalf("CreateChat: %v", err)
+	}
+	if err := store.SetGenerating(ctx, orgID, aliceID, chat.ID, true); err != nil {
+		t.Fatalf("SetGenerating: %v", err)
 	}
 
 	aliceSink := hub.NewSocketSink("work", nil)
