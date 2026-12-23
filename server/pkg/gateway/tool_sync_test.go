@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -190,6 +191,44 @@ func TestProbeIntegrationIfStaleRespectsEnabledFreshnessAndDiffBeforeNotify(t *t
 	it, err := store.GetIntegration(ctx, org.orgID, "crm-live")
 	if err != nil || it == nil || len(it.DiscoveredTools) != 3 {
 		t.Fatalf("expected 3 persisted discovered tools, got %+v err=%v", it, err)
+	}
+
+	// 6. When upstream removes its last tool, a stale-while-revalidate shared refresh
+	// must persist the successful empty catalog and emit admin_integrations notify.
+	currentTools.Store([]map[string]any{})
+	if _, err := pool.Exec(ctx, `
+		UPDATE integration_connections
+		SET last_probed_at = now() - interval '2 hours'
+		WHERE org_id = $1::uuid AND integration_name = 'crm-live' AND name = 'default'
+	`, org.orgID); err != nil {
+		t.Fatalf("backdate shared connection last_probed_at: %v", err)
+	}
+	store.RefreshCache(ctx)
+	notifyCount.Store(0)
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+	mcpReq.Header.Set("Content-Type", "application/json")
+	mcpRec := httptest.NewRecorder()
+	router.ServeMCP(mcpRec, mcpReq, admin, "", "mcp")
+	if mcpRec.Code != http.StatusOK {
+		t.Fatalf("ServeMCP(tools/list) status=%d body=%s", mcpRec.Code, mcpRec.Body.String())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		it, _ = store.GetIntegration(ctx, org.orgID, "crm-live")
+		if it != nil && len(it.DiscoveredTools) == 0 && len(it.SharedConnections) == 1 && len(it.SharedConnections[0].DiscoveredTools) == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	it, _ = store.GetIntegration(ctx, org.orgID, "crm-live")
+	if it == nil || len(it.DiscoveredTools) != 0 || len(it.SharedConnections) != 1 || len(it.SharedConnections[0].DiscoveredTools) != 0 {
+		t.Fatalf("expected empty catalog persisted after shared refresh, got %+v", it)
+	}
+	if err := notifyHub.Barrier(ctx); err != nil {
+		t.Fatalf("Barrier(empty): %v", err)
+	}
+	if got := notifyCount.Load(); got != 1 {
+		t.Fatalf("expected 1 admin_integrations notify after empty catalog persisted, got %d", got)
 	}
 }
 

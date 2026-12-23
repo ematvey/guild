@@ -466,10 +466,10 @@ func buildIntegrationAdoption(
 			Teams:  m.teams,
 		}
 		qual, _, _, _ := EvaluateMemberAuth(it, caller)
-		req, reqTeams := RequiredTeamsForMember(it, m.teams)
-		if !qual && !req {
+		if !qual {
 			continue
 		}
+		req, reqTeams := RequiredTeamsForMember(it, m.teams)
 
 		ci, hasConn := connByUser[m.id]
 		status := "not_connected"
