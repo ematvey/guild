@@ -28,18 +28,31 @@ function compactCalls(n: number): string {
   return n.toLocaleString();
 }
 
+function formatSyncedAgo(iso?: string | null): string {
+  if (!iso) return "Not synced yet";
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms) || ms < 0) return "Synced just now";
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 1) return "Synced just now";
+  if (mins < 60) return `Synced ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Synced ${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `Synced ${days}d ago`;
+}
+
 export function ToolsTab({
   row,
   usage,
   onChanged,
-  onProbe,
-  probing,
+  onRefresh,
+  refreshing,
 }: {
   row: IntegrationRow;
   usage: IntegrationUsageResponse | null;
   onChanged: () => Promise<void>;
-  onProbe: () => Promise<void>;
-  probing: boolean;
+  onRefresh: () => Promise<void>;
+  refreshing: boolean;
 }) {
   const [curation, setCuration] = useState<Record<string, ToolCuration>>(row.tool_curation ?? {});
   const [dirty, setDirty] = useState(false);
@@ -138,12 +151,18 @@ export function ToolsTab({
     return (
       <EmptyState
         icon={Wrench}
-        title="No tools discovered yet"
-        hint="Probe the upstream MCP endpoint to discover and curate its tools."
+        title="No tools synced yet"
+        hint={
+          row.enabled
+            ? "Tools sync automatically from the upstream MCP server once connected."
+            : "Enable this integration to sync its tool catalog automatically."
+        }
         action={
-          <Button size="sm" onClick={() => void onProbe()} disabled={probing}>
-            <ArrowsClockwise className={`size-3.5 ${probing ? "animate-spin" : ""}`} /> Probe tools
-          </Button>
+          row.enabled ? (
+            <Button size="sm" variant="outline" onClick={() => void onRefresh()} disabled={refreshing}>
+              <ArrowsClockwise className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /> Refresh now
+            </Button>
+          ) : undefined
         }
       />
     );
@@ -162,7 +181,23 @@ export function ToolsTab({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="text-sm font-semibold text-foreground">Tool catalog &amp; per-tool policy</h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-sm font-semibold text-foreground">Tool catalog &amp; per-tool policy</h2>
+            <span className="text-sm text-muted-foreground">· {formatSyncedAgo(row.last_probed_at)}</span>
+            {row.enabled && (
+              <button
+                type="button"
+                onClick={() => void onRefresh()}
+                disabled={refreshing}
+                title="Refresh tool catalog now"
+                aria-label="Refresh tool catalog now"
+                className="inline-flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+              >
+                <ArrowsClockwise className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                <span>Refresh</span>
+              </button>
+            )}
+          </div>
           <p className="max-w-2xl text-sm text-muted-foreground">
             Control which tools are exposed, classify read vs. write vs. admin, and require confirmation before risky
             actions. Enabled read tools without confirmation are automatically safe for Guild Apps.

@@ -484,7 +484,7 @@ export function AccessTesterTab({ row }: { row: IntegrationRow }) {
 
             {totalTools === 0 ? (
               <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-                No tools discovered yet. Probe the integration first to evaluate tool-level access.
+                No tools synced yet. Enable and connect the integration to evaluate tool-level access.
               </p>
             ) : filteredTools.length === 0 ? (
               <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">

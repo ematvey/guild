@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,12 +22,27 @@ import (
 const (
 	memberEmptyProbeCooldown = 60 * time.Second
 	sharedEmptyProbeCooldown = 60 * time.Second
+	adminAutoProbeCooldown   = 60 * time.Second
+	memberToolSyncTTL        = 15 * time.Minute
+	sharedToolSyncTTL        = 15 * time.Minute
+	// DefaultToolSyncInterval is the default background cadence for syncing enabled
+	// integrations' MCP tool catalogs (diff-before-write).
+	DefaultToolSyncInterval = 30 * time.Minute
 )
 
 type probeCall struct {
 	done  chan struct{}
 	tools []DiscoveredTool
 	err   error
+}
+
+// ProbeIfStaleResult describes the outcome of a freshness-gated integration probe.
+type ProbeIfStaleResult struct {
+	Tools            []DiscoveredTool
+	ProbedConnection string
+	Fresh            bool
+	Skipped          bool
+	Reason           string
 }
 
 type MCPRouter struct {
@@ -38,6 +54,32 @@ type MCPRouter struct {
 	probeMu         sync.Mutex
 	emptyProbeUntil map[string]time.Time
 	inFlightProbes  map[string]*probeCall
+	lastSyncedAt    map[string]time.Time
+}
+
+func discoveredToolsEqual(a, b []DiscoveredTool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	ab, aerr := json.Marshal(a)
+	bb, berr := json.Marshal(b)
+	if aerr != nil || berr != nil {
+		return false
+	}
+	return string(ab) == string(bb)
+}
+
+func isUnknownToolError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unknown tool") ||
+		strings.Contains(lower, "tool not found") ||
+		strings.Contains(lower, "method not found")
 }
 
 // NewMCPRouter constructs the unified Tool Gateway MCP router.
@@ -310,7 +352,7 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	if it == nil || caller == nil || caller.IsBot || caller.UserID == "" || !it.MemberAuth.Enabled {
 		return nil, errors.New("personal connection probe requires an enabled member_auth integration and human caller")
 	}
-	probeKey := it.OrgID + ":" + caller.UserID + ":" + it.Name
+	probeKey := "member:" + it.OrgID + ":" + caller.UserID + ":" + it.Name
 	r.probeMu.Lock()
 	delete(r.emptyProbeUntil, probeKey)
 	r.probeMu.Unlock()
@@ -375,9 +417,9 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 	); err != nil {
 		return discovered, err
 	}
-	// Personal-only integrations have no shared connection to probe; once any member
-	// connection probes cleanly, clear stale probe errors and seed discovered_tools
-	// so Control Center reflects the live tool catalog.
+	// Personal-only integrations have no shared connection to probe; whenever any member
+	// connection probes cleanly and its tool catalog differs (or the org probe was in error),
+	// keep integrations.discovered_tools synchronized with the live MCP catalog.
 	hasShared := false
 	for i := range it.SharedConnections {
 		if it.SharedConnections[i].Enabled {
@@ -385,10 +427,203 @@ func (r *MCPRouter) ProbeMemberConnection(ctx context.Context, it *IntegrationRo
 			break
 		}
 	}
-	if !hasShared && (it.LastProbeStatus != "ok" || len(it.DiscoveredTools) == 0) {
+	if !hasShared && (it.LastProbeStatus != "ok" || !discoveredToolsEqual(it.DiscoveredTools, discovered)) {
 		_ = r.store.UpdateProbeResult(ctx, it.OrgID, it.Name, "ok", "", discovered)
 	}
+	r.recordLastSynced("member:" + it.OrgID + ":" + caller.UserID + ":" + it.Name)
 	return discovered, nil
+}
+
+func (r *MCPRouter) recordLastSynced(key string) {
+	r.probeMu.Lock()
+	if r.lastSyncedAt == nil {
+		r.lastSyncedAt = make(map[string]time.Time)
+	}
+	r.lastSyncedAt[key] = time.Now()
+	r.probeMu.Unlock()
+}
+
+func (r *MCPRouter) isFreshlySynced(key string, baseline time.Time, ttl time.Duration) bool {
+	if ttl <= 0 {
+		return false
+	}
+	r.probeMu.Lock()
+	ts := r.lastSyncedAt[key]
+	r.probeMu.Unlock()
+	if !ts.IsZero() && time.Since(ts) < ttl {
+		return true
+	}
+	if !baseline.IsZero() && time.Since(baseline) < ttl {
+		return true
+	}
+	return false
+}
+
+// ProbeIntegrationIfStale probes an enabled integration only when its cached tool catalog
+// is missing, errored, or older than maxAge. Disabled integrations are always skipped.
+func (r *MCPRouter) ProbeIntegrationIfStale(
+	ctx context.Context,
+	orgID, slug, connName string,
+	maxAge time.Duration,
+	caller *CallerIdentity,
+) (ProbeIfStaleResult, error) {
+	it, err := r.store.GetIntegration(ctx, orgID, slug)
+	if err != nil {
+		return ProbeIfStaleResult{}, err
+	}
+	if it == nil {
+		return ProbeIfStaleResult{}, errors.New("integration not found")
+	}
+	if !it.Enabled {
+		return ProbeIfStaleResult{Skipped: true, Reason: "disabled", Tools: it.DiscoveredTools}, nil
+	}
+	if maxAge > 0 && it.LastProbeStatus == "ok" && len(it.DiscoveredTools) > 0 &&
+		it.LastProbedAt != nil && time.Since(*it.LastProbedAt) < maxAge {
+		return ProbeIfStaleResult{Fresh: true, Tools: it.DiscoveredTools}, nil
+	}
+
+	probeKey := "admin:" + orgID + ":" + slug + ":" + strings.TrimSpace(connName)
+	r.probeMu.Lock()
+	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
+		r.probeMu.Unlock()
+		return ProbeIfStaleResult{Skipped: true, Reason: "cooldown", Tools: it.DiscoveredTools}, nil
+	}
+	if _, active := r.inFlightProbes[probeKey]; active {
+		r.probeMu.Unlock()
+		return ProbeIfStaleResult{Skipped: true, Reason: "in_flight", Tools: it.DiscoveredTools}, nil
+	}
+	call := &probeCall{done: make(chan struct{})}
+	if r.inFlightProbes == nil {
+		r.inFlightProbes = make(map[string]*probeCall)
+	}
+	r.inFlightProbes[probeKey] = call
+	r.probeMu.Unlock()
+
+	defer func() {
+		r.probeMu.Lock()
+		delete(r.inFlightProbes, probeKey)
+		r.probeMu.Unlock()
+		close(call.done)
+	}()
+
+	tools, probedConn, err := r.ProbeIntegration(ctx, orgID, slug, connName, caller)
+	if err != nil {
+		r.probeMu.Lock()
+		if r.emptyProbeUntil == nil {
+			r.emptyProbeUntil = make(map[string]time.Time)
+		}
+		r.emptyProbeUntil[probeKey] = time.Now().Add(adminAutoProbeCooldown)
+		r.probeMu.Unlock()
+		return ProbeIfStaleResult{ProbedConnection: probedConn}, err
+	}
+	return ProbeIfStaleResult{Tools: tools, ProbedConnection: probedConn}, nil
+}
+
+// TriggerBackgroundSync launches a non-blocking single-flight probe for an enabled integration.
+func (r *MCPRouter) TriggerBackgroundSync(orgID, slug, connName string, caller *CallerIdentity) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = r.ProbeIntegrationIfStale(ctx, orgID, slug, connName, 0, caller)
+	}()
+}
+
+// StartToolSync periodically refreshes stale MCP tool catalogs for enabled integrations across orgs.
+func (r *MCPRouter) StartToolSync(ctx context.Context, interval time.Duration, logger *slog.Logger) {
+	if r == nil || interval <= 0 {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	go func() {
+		initialDelay := min(30*time.Second, interval)
+		timer := time.NewTimer(initialDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		r.SyncStaleToolsPass(ctx, interval, logger)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				r.SyncStaleToolsPass(ctx, interval, logger)
+			}
+		}
+	}()
+}
+
+// SyncStaleToolsPass runs one staggered pass refreshing enabled integrations whose tool
+// catalogs are older than maxAge (diff-before-write avoids noise when unchanged).
+func (r *MCPRouter) SyncStaleToolsPass(ctx context.Context, maxAge time.Duration, logger *slog.Logger) {
+	if r == nil || r.store == nil {
+		return
+	}
+	integrations, err := r.store.ListEnabledIntegrationsForToolSync(ctx)
+	if err != nil {
+		if logger != nil && ctx.Err() == nil {
+			logger.Warn("tool sync list enabled integrations failed", "err", err)
+		}
+		return
+	}
+	for i := range integrations {
+		if ctx.Err() != nil {
+			return
+		}
+		it := integrations[i]
+		if !it.Enabled {
+			continue
+		}
+		if len(it.SharedConnections) > 0 {
+			for j := range it.SharedConnections {
+				if ctx.Err() != nil {
+					return
+				}
+				sc := it.SharedConnections[j]
+				if !sc.Enabled {
+					continue
+				}
+				if maxAge > 0 && sc.LastProbeStatus == "ok" && len(sc.DiscoveredTools) > 0 &&
+					sc.LastProbedAt != nil && time.Since(*sc.LastProbedAt) < maxAge {
+					continue
+				}
+				callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				_, _, _ = r.ProbeIntegration(callCtx, it.OrgID, it.Name, sc.Name, nil)
+				cancel()
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			continue
+		}
+		if !it.MemberAuth.Enabled {
+			continue
+		}
+		if maxAge > 0 && it.LastProbeStatus == "ok" && len(it.DiscoveredTools) > 0 &&
+			it.LastProbedAt != nil && time.Since(*it.LastProbedAt) < maxAge {
+			continue
+		}
+		uid, uerr := r.store.FindHealthyConnectedMemberUserID(ctx, it.OrgID, it.Name)
+		if uerr != nil || uid == "" {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		_, _ = r.ProbeMemberConnection(callCtx, &it, &CallerIdentity{OrgID: it.OrgID, UserID: uid})
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // ensureSharedConnectionTools lazily probes an enabled Shared Connection when its own
@@ -405,7 +640,15 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 	if it == nil || sc == nil {
 		return nil, errors.New("shared connection is not configured")
 	}
+	probeKey := "shared:" + it.OrgID + ":" + it.Name + ":" + sc.Name
 	if len(sc.DiscoveredTools) > 0 {
+		var baseline time.Time
+		if sc.LastProbedAt != nil {
+			baseline = *sc.LastProbedAt
+		}
+		if it.Enabled && sc.Enabled && !r.isFreshlySynced(probeKey, baseline, sharedToolSyncTTL) {
+			r.triggerSharedConnectionRefresh(it, sc, caller)
+		}
 		return sc.DiscoveredTools, nil
 	}
 	targetURL := firstNonEmpty(sc.URLOverride, it.URL)
@@ -413,7 +656,6 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 		return nil, errors.New("integration URL is empty")
 	}
 
-	probeKey := "shared:" + it.OrgID + ":" + it.Name + ":" + sc.Name
 	r.probeMu.Lock()
 	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
 		r.probeMu.Unlock()
@@ -435,49 +677,7 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 	r.inFlightProbes[probeKey] = call
 	r.probeMu.Unlock()
 
-	go func() {
-		defer close(call.done)
-		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-
-		var (
-			discovered []DiscoveredTool
-			probeErr   error
-		)
-		if _, err := mcp.ValidateURL(probeCtx, targetURL, r.policy); err != nil {
-			probeErr = err
-		} else if headers, err := r.buildSharedConnectionHeaders(probeCtx, it, sc, caller); err != nil {
-			probeErr = err
-		} else if _, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers); err != nil {
-			probeErr = err
-		} else {
-			discovered = make([]DiscoveredTool, 0, len(tools))
-			for _, t := range tools {
-				discovered = append(discovered, DiscoveredTool{
-					Name:        t.Name,
-					Description: t.Description,
-					Class:       classifyDefaultTool(t.Name, t.Annotations),
-					InputSchema: t.InputSchema,
-				})
-			}
-			if len(discovered) > 0 {
-				_ = r.store.UpdateSharedConnectionProbeResult(probeCtx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
-			}
-		}
-
-		call.tools = discovered
-		call.err = probeErr
-
-		r.probeMu.Lock()
-		delete(r.inFlightProbes, probeKey)
-		if probeErr != nil || len(discovered) == 0 {
-			if r.emptyProbeUntil == nil {
-				r.emptyProbeUntil = make(map[string]time.Time)
-			}
-			r.emptyProbeUntil[probeKey] = time.Now().Add(sharedEmptyProbeCooldown)
-		}
-		r.probeMu.Unlock()
-	}()
+	go r.runSharedConnectionProbe(context.WithoutCancel(ctx), probeKey, it, sc, caller, call)
 
 	select {
 	case <-call.done:
@@ -485,6 +685,89 @@ func (r *MCPRouter) ensureSharedConnectionTools(
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func (r *MCPRouter) triggerSharedConnectionRefresh(it *IntegrationRow, sc *SharedConnectionRow, caller *CallerIdentity) {
+	if it == nil || sc == nil || !it.Enabled || !sc.Enabled {
+		return
+	}
+	probeKey := "shared:" + it.OrgID + ":" + it.Name + ":" + sc.Name
+	r.probeMu.Lock()
+	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
+		r.probeMu.Unlock()
+		return
+	}
+	if _, ok := r.inFlightProbes[probeKey]; ok {
+		r.probeMu.Unlock()
+		return
+	}
+	call := &probeCall{done: make(chan struct{})}
+	if r.inFlightProbes == nil {
+		r.inFlightProbes = make(map[string]*probeCall)
+	}
+	r.inFlightProbes[probeKey] = call
+	r.probeMu.Unlock()
+
+	itCopy := *it
+	scCopy := *sc
+	go r.runSharedConnectionProbe(context.Background(), probeKey, &itCopy, &scCopy, caller, call)
+}
+
+func (r *MCPRouter) runSharedConnectionProbe(
+	parentCtx context.Context,
+	probeKey string,
+	it *IntegrationRow,
+	sc *SharedConnectionRow,
+	caller *CallerIdentity,
+	call *probeCall,
+) {
+	defer close(call.done)
+	targetURL := firstNonEmpty(sc.URLOverride, it.URL)
+	probeCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	defer cancel()
+
+	var (
+		discovered []DiscoveredTool
+		probeErr   error
+	)
+	if _, err := mcp.ValidateURL(probeCtx, targetURL, r.policy); err != nil {
+		probeErr = err
+	} else if headers, err := r.buildSharedConnectionHeaders(probeCtx, it, sc, caller); err != nil {
+		probeErr = err
+	} else if _, tools, err := r.mcpClient.ListTools(probeCtx, targetURL, headers); err != nil {
+		probeErr = err
+	} else {
+		discovered = make([]DiscoveredTool, 0, len(tools))
+		for _, t := range tools {
+			discovered = append(discovered, DiscoveredTool{
+				Name:        t.Name,
+				Description: t.Description,
+				Class:       classifyDefaultTool(t.Name, t.Annotations),
+				InputSchema: t.InputSchema,
+			})
+		}
+		if len(discovered) > 0 {
+			_ = r.store.UpdateSharedConnectionProbeResult(probeCtx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
+		}
+	}
+
+	call.tools = discovered
+	call.err = probeErr
+
+	r.probeMu.Lock()
+	delete(r.inFlightProbes, probeKey)
+	if probeErr != nil || len(discovered) == 0 {
+		if r.emptyProbeUntil == nil {
+			r.emptyProbeUntil = make(map[string]time.Time)
+		}
+		r.emptyProbeUntil[probeKey] = time.Now().Add(sharedEmptyProbeCooldown)
+	} else {
+		if r.lastSyncedAt == nil {
+			r.lastSyncedAt = make(map[string]time.Time)
+		}
+		r.lastSyncedAt[probeKey] = time.Now()
+	}
+	r.probeMu.Unlock()
 }
 
 // ensureMemberConnectionTools lazily probes a connected personal connection when its cached
@@ -496,16 +779,24 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 	caller *CallerIdentity,
 	mc *MemberConnectionRow,
 ) *MemberConnectionRow {
-	if mc == nil || mc.Status != "connected" || len(mc.DiscoveredTools) > 0 {
+	if mc == nil || mc.Status != "connected" {
 		return mc
 	}
 	if caller == nil || caller.IsBot || caller.UserID == "" || !it.MemberAuth.Enabled {
 		return mc
 	}
+	probeKey := "member:" + it.OrgID + ":" + caller.UserID + ":" + it.Name
+	if len(mc.DiscoveredTools) > 0 {
+		if it.Enabled && !r.isFreshlySynced(probeKey, mc.UpdatedAt, memberToolSyncTTL) {
+			if mQual, _, _, _ := EvaluateMemberAuth(it, caller); mQual {
+				r.triggerMemberConnectionRefresh(it, caller)
+			}
+		}
+		return mc
+	}
 	if mQual, _, _, _ := EvaluateMemberAuth(it, caller); !mQual {
 		return mc
 	}
-	probeKey := "member:" + it.OrgID + ":" + caller.UserID + ":" + it.Name
 	r.probeMu.Lock()
 	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
 		r.probeMu.Unlock()
@@ -562,6 +853,49 @@ func (r *MCPRouter) ensureMemberConnectionTools(
 	cp := *mc
 	cp.DiscoveredTools = probed
 	return &cp
+}
+
+func (r *MCPRouter) triggerMemberConnectionRefresh(it *IntegrationRow, caller *CallerIdentity) {
+	if it == nil || caller == nil || caller.IsBot || caller.UserID == "" || !it.Enabled || !it.MemberAuth.Enabled {
+		return
+	}
+	probeKey := "member:" + it.OrgID + ":" + caller.UserID + ":" + it.Name
+	r.probeMu.Lock()
+	if until := r.emptyProbeUntil[probeKey]; !until.IsZero() && time.Now().Before(until) {
+		r.probeMu.Unlock()
+		return
+	}
+	if _, ok := r.inFlightProbes[probeKey]; ok {
+		r.probeMu.Unlock()
+		return
+	}
+	call := &probeCall{done: make(chan struct{})}
+	if r.inFlightProbes == nil {
+		r.inFlightProbes = make(map[string]*probeCall)
+	}
+	r.inFlightProbes[probeKey] = call
+	r.probeMu.Unlock()
+
+	itCopy := *it
+	callerCopy := *caller
+	go func() {
+		defer close(call.done)
+		probeCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		probed, err := r.ProbeMemberConnection(probeCtx, &itCopy, &callerCopy)
+		call.tools = probed
+		call.err = err
+
+		r.probeMu.Lock()
+		delete(r.inFlightProbes, probeKey)
+		if err != nil || len(probed) == 0 {
+			if r.emptyProbeUntil == nil {
+				r.emptyProbeUntil = make(map[string]time.Time)
+			}
+			r.emptyProbeUntil[probeKey] = time.Now().Add(memberEmptyProbeCooldown)
+		}
+		r.probeMu.Unlock()
+	}()
 }
 
 // ServeMCP handles MCP JSON-RPC 2.0 requests (initialize, notifications/initialized, ping,
@@ -1089,6 +1423,13 @@ func (r *MCPRouter) callToolForCaller(
 	}
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
+		if it.Enabled && isUnknownToolError(err) {
+			if resolution.UsePersonal {
+				r.triggerMemberConnectionRefresh(it, caller)
+			} else if resolution.SharedConn != nil {
+				r.triggerSharedConnectionRefresh(it, resolution.SharedConn, caller)
+			}
+		}
 		r.store.RecordAudit(ctx, AuditEventRow{
 			OrgID: caller.OrgID, UserID: uidPtr, IntegrationName: it.Name,
 			ConnectionName: resolution.ConnectionLabel, ToolName: rawTool,

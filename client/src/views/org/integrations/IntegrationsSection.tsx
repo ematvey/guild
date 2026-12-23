@@ -5,7 +5,7 @@
 // breadcrumb detail page with governance tabs first (Overview, Access & Teams,
 // Tools, Usage, Adoption) and low-level locked Connection settings last.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -757,7 +757,7 @@ export function IntegrationsSection({
                       const statusText = !row.enabled
                         ? "Off"
                         : row.last_probe_status === "error"
-                          ? "Probe error"
+                          ? "Connection error"
                           : compGaps > 0
                             ? `${compGaps} need action`
                             : "Healthy";
@@ -895,16 +895,32 @@ function InstalledDetail({
     };
   }, [row.name, hasPersonal]);
 
-  const runProbe = async (connection?: string) => {
+  // Automatically refresh stale tool catalogs in the background when opening an enabled integration.
+  // The server enforces the 5-minute freshness window, single-flight deduplication, and diff-before-write.
+  const autoRefreshedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!row.enabled) return;
+    const key = `${row.name}:enabled`;
+    if (autoRefreshedKeyRef.current === key) return;
+    autoRefreshedKeyRef.current = key;
+    void probeIntegration(row.name, undefined, { ifStaleSeconds: 300 }).catch(() => {});
+  }, [row.name, row.enabled]);
+
+  const runSync = async (connection?: string, mode: "refresh" | "test" = "refresh") => {
     setProbing(true);
     try {
       const res = await probeIntegration(row.name, connection);
       if (res.ok) {
+        const count = res.tools?.length ?? 0;
         const via = res.probed_connection ? ` via ${res.probed_connection}` : "";
-        toast.success(`Discovered ${res.tools?.length ?? 0} tools from ${row.label || row.name}${via}`);
+        toast.success(
+          mode === "test"
+            ? `Connection verified · ${count} tools${via}`
+            : `Synced ${count} tools from ${row.label || row.name}${via}`,
+        );
         await onChanged();
       } else {
-        toast.error(res.error || "Probe failed");
+        toast.error(res.error || (mode === "test" ? "Connection test failed" : "Tool refresh failed"));
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -963,7 +979,7 @@ function InstalledDetail({
             <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
               <StatusDot row={row} needsAttention={activeGaps > 0} />
               <span className="text-foreground">
-                {!row.enabled ? "Off" : row.last_probe_status === "error" ? "Probe error" : "Healthy"}
+                {!row.enabled ? "Off" : row.last_probe_status === "error" ? "Connection error" : "Healthy"}
               </span>
               <span aria-hidden="true">·</span>
               <span>{trackAudienceLine(row)}</span>
@@ -985,9 +1001,6 @@ function InstalledDetail({
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void runProbe()} disabled={probing}>
-            <ArrowsClockwise className={`size-3.5 ${probing ? "animate-spin" : ""}`} /> Probe tools
-          </Button>
           <EnableSwitch row={row} onChanged={onChanged} />
         </div>
       </div>
@@ -1041,8 +1054,8 @@ function InstalledDetail({
           usage={usage}
           adoption={adoption}
           siblings={siblings}
-          onProbe={runProbe}
-          probing={probing}
+          onRetry={() => runSync(undefined, "test")}
+          retrying={probing}
           onTabChange={onTabChange}
           onOpenSibling={onOpenSibling}
         />
@@ -1059,7 +1072,13 @@ function InstalledDetail({
         />
       )}
       {tab === "tools" && (
-        <ToolsTab row={row} usage={usage} onChanged={onChanged} onProbe={() => runProbe()} probing={probing} />
+        <ToolsTab
+          row={row}
+          usage={usage}
+          onChanged={onChanged}
+          onRefresh={() => runSync(undefined, "refresh")}
+          refreshing={probing}
+        />
       )}
       {tab === "usage" && <UsageTab slug={row.name} initialUsage={usage} />}
       {tab === "adoption" && (
@@ -1073,6 +1092,8 @@ function InstalledDetail({
           onChanged={onChanged}
           onOpenSibling={onOpenSibling}
           onDelete={remove}
+          onTestConnection={() => runSync(undefined, "test")}
+          testingConnection={probing}
         />
       )}
     </div>
@@ -1086,8 +1107,8 @@ function OverviewTab({
   usage,
   adoption,
   siblings,
-  onProbe,
-  probing,
+  onRetry,
+  retrying,
   onTabChange,
   onOpenSibling,
 }: {
@@ -1095,8 +1116,8 @@ function OverviewTab({
   usage: IntegrationUsageResponse | null;
   adoption: IntegrationAdoptionResponse | null;
   siblings: IntegrationRow[];
-  onProbe: (connection?: string) => Promise<void>;
-  probing: boolean;
+  onRetry: () => Promise<void>;
+  retrying: boolean;
   onTabChange: (tab: InstalledTab) => void;
   onOpenSibling: (slug: string) => void;
 }) {
@@ -1148,12 +1169,12 @@ function OverviewTab({
           <div className="flex items-start gap-2.5 text-destructive">
             <WarningCircle className="mt-0.5 size-4 shrink-0" />
             <div>
-              <div className="font-medium">Last probe failed</div>
+              <div className="font-medium">Last tool sync failed</div>
               <div className="mt-0.5 font-mono">{row.last_probe_error}</div>
             </div>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void onProbe()} disabled={probing}>
-            Retry probe
+          <Button variant="outline" size="sm" onClick={() => void onRetry()} disabled={retrying}>
+            Retry
           </Button>
         </div>
       )}

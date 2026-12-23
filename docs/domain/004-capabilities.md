@@ -101,7 +101,7 @@ Work hosts the **Member Connections & Onboarding UI** focused on helping Members
 - Browser OAuth callbacks land directly on Guild Gateway (`/oauth/mcp/callback`), which validates state/PKCE, stores encrypted refresh/access tokens in its isolated vault, probes live tool discovery, notifies Guild Server to push updated connection status and badge counts to the Member's sockets, and renders a lightweight standalone completion page (attempting `window.close()` with a manual link back to Guild) instead of redirecting into the Work SPA and opening another persistent WebSocket.
 - Connected personal accounts are available automatically to that Member's hosted Turns (through Guild Gateway's Actor MCP endpoint) and to that Member's direct OIDC MCP clients (through Guild Gateway's direct OIDC MCP endpoint), strictly scoped to that Member. Non-human (`bot`) Actors never receive personal connections.
 
-Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime trace context so connector spans join the Task trace.
+Each Integration namespaces its Tools as `<slug>_<tool>` and propagates runtime trace context so connector spans join the Task trace. Guild Gateway keeps discovered tool catalogs synchronized automatically for enabled Integrations via event-triggered sync on configuration save and OAuth connect, stale-while-revalidate refresh on active use and when opening an enabled Integration's settings, and staggered periodic background sync; unchanged tool lists are skipped without emitting redundant notifications.
 
 ## Spaces
 

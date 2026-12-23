@@ -8,6 +8,7 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowsClockwise,
   CaretDown,
   CaretRight,
   Check,
@@ -641,6 +642,8 @@ export function ConnectionsTab({
   onChanged,
   onOpenSibling,
   onDelete,
+  onTestConnection,
+  testingConnection = false,
 }: {
   row: IntegrationRow;
   teams: OrgTeamRow[];
@@ -648,6 +651,8 @@ export function ConnectionsTab({
   onChanged: () => Promise<void>;
   onOpenSibling?: (slug: string) => void;
   onDelete?: () => Promise<void>;
+  onTestConnection?: () => Promise<void>;
+  testingConnection?: boolean;
 }) {
   // Low-level plumbing (OAuth credentials, tokens, upstream URL, delete) is locked by default.
   const [unlocked, setUnlocked] = useState(false);
@@ -936,9 +941,22 @@ export function ConnectionsTab({
               </p>
             </div>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(true)}>
-            <LockOpen className="size-3.5" /> Unlock to edit
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onTestConnection && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void onTestConnection()}
+                disabled={testingConnection}
+              >
+                <ArrowsClockwise className={`size-3.5 ${testingConnection ? "animate-spin" : ""}`} /> Test connection
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={() => setUnlocked(true)}>
+              <LockOpen className="size-3.5" /> Unlock to edit
+            </Button>
+          </div>
         </div>
 
         {/* Identity & upstream MCP */}

@@ -688,12 +688,20 @@ export const reorderSharedConnections = (slug: string, order: string[]) =>
     { order },
   );
 
-export const probeIntegration = (slug: string, connection?: string) =>
-  request<{ ok: boolean; tools: DiscoveredTool[]; probed_connection?: string; error?: string }>(
-    "POST",
-    `${BASE}/integrations/${encodeURIComponent(slug)}/probe`,
-    connection ? { connection } : undefined,
-  );
+export const probeIntegration = (slug: string, connection?: string, opts?: { ifStaleSeconds?: number }) => {
+  const body: { connection?: string; if_stale_seconds?: number } = {};
+  if (connection) body.connection = connection;
+  if (opts?.ifStaleSeconds && opts.ifStaleSeconds > 0) body.if_stale_seconds = opts.ifStaleSeconds;
+  return request<{
+    ok: boolean;
+    tools?: DiscoveredTool[];
+    probed_connection?: string;
+    fresh?: boolean;
+    skipped?: boolean;
+    reason?: string;
+    error?: string;
+  }>("POST", `${BASE}/integrations/${encodeURIComponent(slug)}/probe`, Object.keys(body).length > 0 ? body : undefined);
+};
 
 export const getAccessTestDirectory = (slug: string) =>
   request<AccessTestDirectoryResponse>("GET", `${BASE}/integrations/${encodeURIComponent(slug)}/access-test`);

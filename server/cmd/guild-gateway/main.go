@@ -131,6 +131,18 @@ func main() {
 		srvHandler.StartOAuthKeepAlive(rootCtx, oauthKeepAlive, logger)
 	}
 
+	toolSyncInterval := gateway.DefaultToolSyncInterval
+	if raw := strings.TrimSpace(os.Getenv("GUILD_GATEWAY_TOOL_SYNC_INTERVAL")); raw != "" {
+		if d, derr := time.ParseDuration(raw); derr == nil && d >= 0 {
+			toolSyncInterval = d
+		} else {
+			logger.Warn("invalid GUILD_GATEWAY_TOOL_SYNC_INTERVAL, using default", "value", raw, "default", toolSyncInterval)
+		}
+	}
+	if toolSyncInterval > 0 {
+		srvHandler.StartToolSync(rootCtx, toolSyncInterval, logger)
+	}
+
 	httpSrv := &http.Server{
 		Addr:              bindAddr,
 		Handler:           srvHandler,

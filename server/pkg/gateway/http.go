@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"guild.dev/server/pkg/auth"
@@ -43,14 +44,15 @@ type ServerConfig struct {
 
 // Server serves the complete semi-independent Guild Gateway (Hosted LLM + Integrations/Tool Gateway).
 type Server struct {
-	cfg           ServerConfig
-	store         *Store
-	oauth         *OAuthManager
-	mcp           *MCPRouter
-	llm           *LLMProxy
-	verifier      *JWKSVerifier
-	actorVerifier *JWKSVerifier
-	mux           *http.ServeMux
+	cfg             ServerConfig
+	store           *Store
+	oauth           *OAuthManager
+	mcp             *MCPRouter
+	llm             *LLMProxy
+	verifier        *JWKSVerifier
+	actorVerifier   *JWKSVerifier
+	mux             *http.ServeMux
+	autoSyncEnabled atomic.Bool
 }
 
 // NewServer constructs a Gateway Server with its own isolated Store and encryption key.
@@ -125,6 +127,15 @@ func (s *Server) MCPRouter() *MCPRouter { return s.mcp }
 func (s *Server) StartOAuthKeepAlive(ctx context.Context, interval time.Duration, logger *slog.Logger) {
 	if s.oauth != nil {
 		s.oauth.StartKeepAlive(ctx, interval, logger)
+	}
+}
+
+// StartToolSync enables event-triggered background tool sync on integration/connection saves
+// and starts the staggered periodic tool-catalog sync loop for enabled integrations.
+func (s *Server) StartToolSync(ctx context.Context, interval time.Duration, logger *slog.Logger) {
+	s.autoSyncEnabled.Store(true)
+	if s.mcp != nil && interval > 0 {
+		s.mcp.StartToolSync(ctx, interval, logger)
 	}
 }
 
@@ -1228,6 +1239,9 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if s.autoSyncEnabled.Load() && row != nil && row.Enabled {
+		s.mcp.TriggerBackgroundSync(row.OrgID, row.Name, "", c)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"integration": row})
 }
 
@@ -1252,6 +1266,9 @@ func (s *Server) handleUpsertSharedConnection(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	if s.autoSyncEnabled.Load() && it != nil && it.Enabled && conn != nil && conn.Enabled {
+		s.mcp.TriggerBackgroundSync(it.OrgID, it.Name, conn.Name, c)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connection": conn, "integration": it})
 }
@@ -1290,10 +1307,34 @@ func (s *Server) handleReorderSharedConnections(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleProbeIntegration(w http.ResponseWriter, r *http.Request, c *CallerIdentity) {
 	var body struct {
-		Connection string `json:"connection"`
+		Connection     string `json:"connection"`
+		IfStaleSeconds int    `json:"if_stale_seconds"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+	}
+	if body.IfStaleSeconds > 0 {
+		res, err := s.mcp.ProbeIntegrationIfStale(
+			r.Context(),
+			c.OrgID,
+			r.PathValue("slug"),
+			body.Connection,
+			time.Duration(body.IfStaleSeconds)*time.Second,
+			c,
+		)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, "probe_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"fresh":             res.Fresh,
+			"skipped":           res.Skipped,
+			"reason":            res.Reason,
+			"tools":             res.Tools,
+			"probed_connection": res.ProbedConnection,
+		})
+		return
 	}
 	tools, probedConn, err := s.mcp.ProbeIntegration(r.Context(), c.OrgID, r.PathValue("slug"), body.Connection, c)
 	if err != nil {

@@ -101,6 +101,9 @@ function mockGatewayFetch(extra?: (url: string, method: string, init?: RequestIn
         members: [],
       });
     }
+    if (url.includes("/probe")) {
+      return jsonResponse({ ok: true, fresh: true, tools: [] });
+    }
     if (url.includes("/usage")) {
       return jsonResponse(emptyUsageResponse("docs"));
     }
@@ -515,5 +518,47 @@ describe("Control Center optional tool ceilings and locked Connection tab", () =
       expect(screen.getByText("Marcus Cole")).toBeTruthy();
       expect(screen.getByText(/Not connected or expired/)).toBeTruthy();
     });
+  });
+
+  it("auto-refreshes stale tools when opening an enabled integration, skips disabled ones, and removes the Probe tools header button", async () => {
+    const probeBodies: Array<{ url: string; body: unknown }> = [];
+    mockGatewayFetch((url, method, init) => {
+      if (method === "POST" && url.includes("/probe")) {
+        probeBodies.push({
+          url,
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return jsonResponse({ ok: true, fresh: true, tools: [] });
+      }
+      return null;
+    });
+
+    const { rerender } = render(<IntegrationsSection detail="docs/tools" onDetailChange={() => {}} />);
+
+    act(() => {
+      applyAdminIntegrations([
+        sampleAdminIntegration({ name: "docs", enabled: true }),
+        sampleAdminIntegration({ name: "disabled-mcp", label: "Disabled MCP", enabled: false }),
+      ]);
+    });
+
+    await waitFor(() => {
+      expect(probeBodies.length).toBe(1);
+      expect(probeBodies[0]?.url).toContain("/integrations/docs/probe");
+      expect(probeBodies[0]?.body).toEqual({ if_stale_seconds: 300 });
+    });
+
+    // The redundant "Probe tools" header button is gone; Tools tab keeps a quiet Refresh action.
+    expect(screen.queryByRole("button", { name: /Probe tools/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Refresh tool catalog now/i })).toBeTruthy();
+
+    // Opening a disabled integration must not auto-refresh.
+    rerender(<IntegrationsSection detail="disabled-mcp/tools" onDetailChange={() => {}} />);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(probeBodies.length).toBe(1);
+
+    // Connection tab still exposes Test connection even while locked.
+    rerender(<IntegrationsSection detail="docs/connection" onDetailChange={() => {}} />);
+    expect(screen.getByRole("button", { name: /Test connection/i })).toBeTruthy();
   });
 });
