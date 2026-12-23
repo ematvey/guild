@@ -374,13 +374,13 @@ export const FollowUps: R<"FollowUps"> = ({ props }) => {
             disabled={inert}
             aria-pressed={chosen || undefined}
             onClick={() => void triggerAction(text)}
-            className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-base transition-colors disabled:cursor-default ${
+            className={`flex items-center gap-1.5 rounded-2xl border px-3.5 py-1.5 text-left text-base leading-snug transition-colors disabled:cursor-default ${
               chosen
                 ? "border-foreground text-foreground"
                 : "border-border text-muted-foreground enabled:hover:bg-accent enabled:hover:text-foreground disabled:opacity-60"
             }`}
           >
-            {chosen && <Check className="size-3.5" aria-hidden />}
+            {chosen && <Check className="size-3.5 shrink-0" aria-hidden />}
             {text}
           </button>
         );
@@ -569,7 +569,7 @@ export const Chips: R<"Chips"> = ({ props }) => {
             aria-pressed={on}
             disabled={inert}
             onClick={() => field.setValue(toggle(selected, o, !!props.multiple))}
-            className={`rounded-full border px-3 py-1 text-base transition-colors disabled:cursor-default ${
+            className={`rounded-2xl border px-3 py-1 text-left text-base leading-snug transition-colors disabled:cursor-default ${
               on
                 ? "border-foreground bg-foreground text-background"
                 : "border-border text-muted-foreground enabled:hover:bg-accent"
