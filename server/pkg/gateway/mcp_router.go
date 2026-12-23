@@ -790,7 +790,7 @@ func (r *MCPRouter) runSharedConnectionProbe(
 				InputSchema: t.InputSchema,
 			})
 		}
-		if len(discovered) > 0 {
+		if sc.LastProbeStatus != "ok" || !discoveredToolsEqual(sc.DiscoveredTools, discovered) {
 			_ = r.store.UpdateSharedConnectionProbeResult(probeCtx, it.OrgID, it.Name, sc.Name, "ok", "", discovered)
 		}
 	}
@@ -800,7 +800,7 @@ func (r *MCPRouter) runSharedConnectionProbe(
 
 	r.probeMu.Lock()
 	delete(r.inFlightProbes, probeKey)
-	if probeErr != nil || len(discovered) == 0 {
+	if probeErr != nil {
 		if r.emptyProbeUntil == nil {
 			r.emptyProbeUntil = make(map[string]time.Time)
 		}
@@ -810,6 +810,14 @@ func (r *MCPRouter) runSharedConnectionProbe(
 			r.lastSyncedAt = make(map[string]time.Time)
 		}
 		r.lastSyncedAt[probeKey] = time.Now()
+		if len(discovered) == 0 {
+			if r.emptyProbeUntil == nil {
+				r.emptyProbeUntil = make(map[string]time.Time)
+			}
+			r.emptyProbeUntil[probeKey] = time.Now().Add(sharedEmptyProbeCooldown)
+		} else {
+			delete(r.emptyProbeUntil, probeKey)
+		}
 	}
 	r.probeMu.Unlock()
 }
