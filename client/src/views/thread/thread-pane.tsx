@@ -771,7 +771,7 @@ export function ThreadPane({
       {!scroll.atBottom && (
         <div
           className="pointer-events-none absolute inset-x-0 z-20 px-3 sm:px-4 md:px-14"
-          style={{ bottom: scroll.composerH - 12 }}
+          style={{ bottom: scroll.composerH }}
         >
           <div className={`${CHAT_COLUMN_CLASS} flex justify-end`}>
             <button
