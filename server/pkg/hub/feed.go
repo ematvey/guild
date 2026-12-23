@@ -233,9 +233,8 @@ func (f *FeedForwarder) refreshMemberConnections(ctx context.Context, orgID, use
 		go func(uid string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
-			defer cancel()
 			if f.providers.MemberConnections != nil {
+				pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
 				if missing, conns, err := f.providers.MemberConnections(pctx, orgID, uid); err == nil {
 					m := missing
 					f.sendToUser(uid, ServerFrame{
@@ -244,12 +243,15 @@ func (f *FeedForwarder) refreshMemberConnections(ctx context.Context, orgID, use
 						Connections:          conns,
 					})
 				}
+				cancel()
 			}
 			// Integration or personal OAuth connection changes also affect Member App readiness badges.
 			if f.providers.Apps != nil {
+				pctx, cancel := context.WithTimeout(ctx, catalogProviderTimeout)
 				if raw, err := f.providers.Apps(pctx, orgID, uid); err == nil {
 					f.sendToUser(uid, ServerFrame{Type: "app_list", Apps: raw})
 				}
+				cancel()
 			}
 		}(uid)
 	}
