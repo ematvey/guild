@@ -808,7 +808,7 @@ export function ThreadComposer({
           </div>
           {/* One line, never wrapping: on narrow screens the labeled badges
               collapse to their icons (text stays in the title tooltip). */}
-          <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-0.5">
+          <div className="flex flex-nowrap items-center justify-between gap-x-2 px-1 pb-0.5 pt-2">
             <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5">
               <DropdownMenu
                 open={addMenuOpen}

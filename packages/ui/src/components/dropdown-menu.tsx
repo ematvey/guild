@@ -1,9 +1,74 @@
-import type * as React from "react";
+import * as React from "react";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 
 import { cn } from "../lib/utils";
 
-const DropdownMenu = DropdownMenuPrimitive.Root;
+// Global single-active coordinator: opening any DropdownMenu or
+// PointerContextMenu closes whichever other popup menu is currently open so
+// two menus never stack on top of each other.
+let activeMenuCloser: (() => void) | null = null;
+
+function DropdownMenu({
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  modal = false,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const onOpenChangeRef = React.useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      if (!isControlled) setUncontrolledOpen(next);
+      onOpenChangeRef.current?.(next);
+    },
+    [isControlled],
+  );
+
+  const closerRef = React.useRef<() => void>(() => {});
+  closerRef.current = () => setOpen(false);
+
+  const stableClose = React.useCallback(() => {
+    closerRef.current();
+  }, []);
+
+  React.useEffect(() => {
+    if (open) {
+      if (activeMenuCloser && activeMenuCloser !== stableClose) {
+        activeMenuCloser();
+      }
+      activeMenuCloser = stableClose;
+    } else if (activeMenuCloser === stableClose) {
+      activeMenuCloser = null;
+    }
+  }, [open, stableClose]);
+
+  React.useEffect(
+    () => () => {
+      if (activeMenuCloser === stableClose) {
+        activeMenuCloser = null;
+      }
+    },
+    [stableClose],
+  );
+
+  const handleOpenChange = React.useCallback(
+    (next: boolean) => {
+      if (next && activeMenuCloser && activeMenuCloser !== stableClose) {
+        activeMenuCloser();
+      }
+      setOpen(next);
+    },
+    [setOpen, stableClose],
+  );
+
+  return <DropdownMenuPrimitive.Root open={open} onOpenChange={handleOpenChange} modal={modal} {...props} />;
+}
+
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
 const DropdownMenuGroup = DropdownMenuPrimitive.Group;
 
